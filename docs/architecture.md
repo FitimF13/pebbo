@@ -108,6 +108,7 @@ flowchart LR
 - **Push notifications:** the core encrypts each notification for the receiving phone. Only the phone can decrypt it (on iOS in a notification service extension). Delivery uses the platform push services: Apple Push Notification service on iOS, and UnifiedPush (for example with ntfy, self-hostable) or Firebase Cloud Messaging on Android.
 - **Push gateway for the App Store app:** Apple only accepts pushes for an app signed with the publisher's key, so self-hosted Pebbos cannot reach the published iOS app directly. The project runs a small push gateway that forwards encrypted notifications to Apple, as Home Assistant and Nextcloud do for their apps. It sees only a device token and ciphertext, stores nothing and is open source. Self-hosters who build their own iOS app can use their own key instead.
 - **Outbound allowlist:** the core and every component run with a deny-by-default outbound policy. Each enabled connector adds only its own hosts. The settings show every host contacted. Tests run with the network blocked.
+- **Home stack:** the Home Assistant and Music Assistant that Pebbo installs itself (`pebbo.homestack`, decision 107) run in containers on an internal Docker network without a route or a resolver to the outside, and answer only on the loopback address of the computer. Their images are downloaded from `ghcr.io` and `pkg-containers.githubusercontent.com` when the owner installs the stack, and at no other time. See [home stack](home-stack.md).
 
 ## Technology stack
 

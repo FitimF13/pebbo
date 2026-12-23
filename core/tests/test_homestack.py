@@ -1,0 +1,1004 @@
+"""The home stack's lifecycle, against a recorded Docker and a Home Assistant fixture on loopback.
+
+Nothing here starts a container or leaves this computer. People, passwords and tokens are synthetic.
+"""
+
+import base64
+import contextlib
+import hashlib
+import io
+import json
+import struct
+import threading
+from collections.abc import Callable, Iterator, Sequence
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs
+
+import pytest
+
+from pebbo import netguard
+from pebbo.homestack import HomeStack, HomeStackError, Settings, images, layout
+from pebbo.homestack import __main__ as cli
+from pebbo.homestack import stack as stack_module
+from pebbo.homestack.container import snapshot
+from pebbo.homestack.docker import Completed, Service
+from pebbo.homestack.homeassistant import Client, HomeAssistantError, responds
+
+PROJECT = "pebbo-home"
+SANDBOX, GATEWAY, HOME_ASSISTANT, MUSIC_ASSISTANT = layout.SERVICES
+SEALED = f"{PROJECT}_sealed"
+REFERENCES = [image.reference for image in images.IMAGES]
+ROUTE = "There is a route to 203.0.113.1."
+
+
+# --- a Home Assistant that answers what setup asks ---
+
+
+class HomeAssistant:
+    """The state of a new Home Assistant, as far as setup touches it."""
+
+    def __init__(self) -> None:
+        self.port = 0
+        self.version = images.HOME_ASSISTANT.version
+        # As seeded by the home stack: the location and analytics steps never run.
+        self.done = {"user": False, "core_config": True, "analytics": True, "integration": False}
+        self.account: dict[str, str] = {}
+        self.codes: set[str] = set()
+        self.sessions: dict[str, str] = {}
+        self.revoked: list[str] = []
+        self.long_lived: dict[str, dict[str, Any]] = {}
+        self.components = ["frontend", "conversation"]
+        self.region: dict[str, str] = {}
+        self.client_ids: set[str] = set()
+        self.masked: list[bool] = []
+        self.websocket = True
+        self._count = 0
+
+    def fresh(self, prefix: str) -> str:
+        self._count += 1
+        return f"{prefix}-{self._count}-" + "s" * 150
+
+    @property
+    def onboarded(self) -> bool:
+        return all(self.done.values())
+
+
+_WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def _handler(home: HomeAssistant) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+        def _json(self, status: int, body: Any = None) -> None:
+            raw = b"" if body is None else json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _body(self) -> dict[str, Any]:
+            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if self.headers.get("Content-Type") == "application/x-www-form-urlencoded":
+                return {key: values[0] for key, values in parse_qs(raw.decode()).items()}
+            loaded: dict[str, Any] = json.loads(raw) if raw else {}
+            return loaded
+
+        def _bearer(self) -> str:
+            return (self.headers.get("Authorization") or "").removeprefix("Bearer ")
+
+        def _signed_in(self) -> bool:
+            return self._bearer() in home.long_lived or self._bearer() in home.sessions
+
+        def _code(self) -> str:
+            code = home.fresh("code")
+            home.codes.add(code)
+            return code
+
+        def do_GET(self) -> None:
+            if self.path == "/manifest.json":
+                self._json(200, {"name": "Home Assistant"})
+            elif self.path == "/api/onboarding":
+                steps = [{"step": step, "done": done} for step, done in home.done.items()]
+                self._json(200, steps)
+            elif self.path == "/api/websocket" and home.websocket:
+                self._websocket()
+            elif self.path == "/api/" and self._signed_in():
+                self._json(200, {"message": "API running."})
+            elif self.path == "/api/config" and self._signed_in():
+                configuration = {"version": home.version, "components": home.components, **home.region}
+                self._json(200, configuration)
+            elif self.path.startswith("/api/"):
+                self._json(401 if self.path != "/api/websocket" else 404)
+            else:
+                self._json(404)
+
+        def do_POST(self) -> None:
+            body = self._body()
+            if "client_id" in body:
+                home.client_ids.add(str(body["client_id"]))
+            if self.path == "/api/onboarding/users":
+                if home.done["user"]:
+                    self._json(403)
+                    return
+                home.account = {key: str(body[key]) for key in ("name", "username", "password", "language")}
+                home.done["user"] = True
+                self._json(200, {"auth_code": self._code()})
+            elif self.path == "/auth/login_flow":
+                self._json(200, {"type": "form", "flow_id": "login-1", "step_id": "init"})
+            elif self.path == "/auth/login_flow/login-1":
+                known = home.account and all(
+                    body.get(key) == home.account[key] for key in ("username", "password")
+                )
+                if known:
+                    self._json(200, {"type": "create_entry", "result": self._code()})
+                else:
+                    self._json(200, {"type": "form", "errors": {"base": "invalid_auth"}})
+            elif self.path == "/auth/token":
+                if body.get("grant_type") != "authorization_code" or body.get("code") not in home.codes:
+                    self._json(400, {"error": "invalid_request"})
+                    return
+                home.codes.discard(str(body["code"]))
+                access, refresh = home.fresh("access"), home.fresh("refresh")
+                home.sessions[access] = refresh
+                self._json(200, {"access_token": access, "refresh_token": refresh, "token_type": "Bearer"})
+            elif self.path == "/auth/revoke":
+                home.revoked.append(str(body.get("token")))
+                home.sessions = {
+                    access: refresh
+                    for access, refresh in home.sessions.items()
+                    if refresh != body.get("token")
+                }
+                self._json(200)
+            elif self.path == "/api/onboarding/integration" and self._bearer() in home.sessions:
+                home.done["integration"] = True
+                self._json(200, {"auth_code": self._code()})
+            elif self.path == "/api/config/config_entries/flow" and self._signed_in():
+                if body.get("handler") != "mcp_server":
+                    self._json(404)
+                elif "mcp_server" in home.components:
+                    self._json(200, {"type": "abort", "reason": "single_instance_allowed"})
+                else:
+                    self._json(200, {"type": "form", "flow_id": "mcp-1", "step_id": "user"})
+            elif self.path == "/api/config/config_entries/flow/mcp-1" and self._signed_in():
+                home.components.append("mcp_server")
+                self._json(200, {"type": "create_entry", "title": "Assist"})
+            else:
+                self._json(401)
+
+        # WebSocket, by hand: pings and split messages included, as a real server may send them.
+
+        def _frame(self, opcode: int, payload: bytes, final: bool = True) -> None:
+            head = (0x80 if final else 0) | opcode
+            if len(payload) < 126:
+                header = struct.pack("!BB", head, len(payload))
+            else:
+                header = struct.pack("!BBH", head, 126, len(payload))
+            self.wfile.write(header + payload)
+
+        def _send(self, message: dict[str, Any]) -> None:
+            raw = json.dumps(message).encode()
+            self._frame(0x9, b"ping")
+            self._frame(0x1, raw[: len(raw) // 2], final=False)
+            self._frame(0x0, raw[len(raw) // 2 :])
+
+        def _receive(self) -> dict[str, Any] | None:
+            while True:
+                head = self.rfile.read(2)
+                if len(head) < 2:
+                    return None
+                size = head[1] & 0x7F
+                if size == 126:
+                    (size,) = struct.unpack("!H", self.rfile.read(2))
+                home.masked.append(bool(head[1] & 0x80))
+                mask = self.rfile.read(4)
+                payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(self.rfile.read(size)))
+                if head[0] & 0x0F == 0x8:
+                    return None
+                if head[0] & 0x0F == 0x1:
+                    loaded: dict[str, Any] = json.loads(payload)
+                    return loaded
+
+        def _websocket(self) -> None:
+            key = self.headers.get("Sec-WebSocket-Key") or ""
+            digest = hashlib.sha1((key + _WEBSOCKET_GUID).encode(), usedforsecurity=False).digest()
+            self.send_response(101, "Switching Protocols")
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", base64.b64encode(digest).decode())
+            self.end_headers()
+            self.close_connection = True
+            self._send({"type": "auth_required", "ha_version": home.version})
+            hello = self._receive()
+            if hello is None or hello.get("access_token") not in home.sessions:
+                self._send({"type": "auth_invalid", "message": "Invalid access token"})
+                return
+            self._send({"type": "auth_ok", "ha_version": home.version})
+            while (command := self._receive()) is not None:
+                answer: dict[str, Any] = {"id": command.get("id"), "type": "result", "success": True}
+                if command.get("type") == "auth/long_lived_access_token":
+                    token = home.fresh("long-lived")
+                    home.long_lived[token] = {"name": command["client_name"], "lifespan": command["lifespan"]}
+                    answer["result"] = token
+                    self._send({"id": 4711, "type": "event"})  # something unrelated in between
+                elif command.get("type") == "config/core/update":
+                    home.region = {"time_zone": command["time_zone"], "language": command["language"]}
+                else:
+                    answer["success"] = False
+                self._send(answer)
+
+    return Handler
+
+
+@pytest.fixture
+def home() -> Iterator[HomeAssistant]:
+    state = HomeAssistant()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(state))
+    server.daemon_threads = True
+    state.port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    yield state
+    server.shutdown()
+    server.server_close()
+
+
+# --- a Docker that answers the command lines the home stack sends ---
+
+
+class Docker:
+    """Keeps every command line and answers like Docker would, without running anything."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.compose_version: str | None = "2.39.1"  # None: Docker is not installed
+        self.engine = True
+        self.registry = True
+        self.images: set[str] = set()
+        self.containers: dict[str, dict[str, str]] = {}
+        self.unhealthy: set[str] = set()
+        self.internal = True
+        self.shared = True
+        self.host_ip = "127.0.0.1"
+        self.report: dict[str, Any] = {"sealed": True, "problems": []}
+        self.configuration_valid = True
+        # Which of the two services ran while the snapshot tool did.
+        self.warm: list[list[str]] = []
+        self._tick = 0
+
+    def compose(self, command: str) -> list[list[str]]:
+        """The arguments of every recorded ``docker compose <command>``."""
+        found = []
+        for line in self.calls:
+            rest = line[8:] if line[1:3] == ["compose", "--project-name"] else []
+            rest = rest[2:] if rest[:2] == ["--profile", "tools"] else rest
+            if rest[:1] == [command]:
+                found.append(rest[1:])
+        return found
+
+    def changes(self) -> list[list[str]]:
+        """Every recorded command line that is not a mere question."""
+        questions = (["compose", "version"], ["version", "--format"], ["image", "inspect"])
+        asked = [line for line in self.calls if line[1:3] not in questions and line[2] != "inspect"]
+        return [line for line in asked if line[8:9] not in (["ps"], ["exec"])]
+
+    def _started(self) -> str:
+        self._tick += 1
+        return (datetime(2027, 1, 1) + timedelta(seconds=self._tick)).isoformat() + ".123456789Z"
+
+    def _run(self, name: str) -> None:
+        if self.containers.get(name, {}).get("State") != "running":
+            self.containers[name] = {"State": "running", "Health": "healthy", "StartedAt": self._started()}
+        self.containers[name]["Health"] = "unhealthy" if name in self.unhealthy else "healthy"
+
+    def restart_alone(self, name: str) -> None:
+        self.containers[name]["StartedAt"] = self._started()
+
+    def __call__(self, arguments: Sequence[str], cwd: Path | None, timeout: float) -> Completed:
+        line = list(arguments)
+        self.calls.append(line)
+        assert line[0] == "docker" and timeout > 0
+        if self.compose_version is None:
+            return Completed(127, "", "not installed")
+        if line[1:3] == ["compose", "version"]:
+            return Completed(0, self.compose_version + "\n")
+        if not self.engine:
+            return Completed(1, "", "Cannot connect to the Docker daemon.")
+        if line[1] == "version":
+            return Completed(0, "28.3.2\n")
+        if line[1:3] == ["image", "inspect"]:
+            return Completed(0 if line[-1] in self.images else 1, "")
+        if line[1] == "pull":
+            if self.registry:
+                self.images.add(line[-1])
+            return Completed(0 if self.registry else 1, "")
+        if line[1:3] == ["network", "inspect"]:
+            return Completed(0, json.dumps([{"Name": line[3], "Internal": self.internal}]))
+        if line[1:3] == ["container", "inspect"]:
+            return self._container(line[3].removeprefix("id-"))
+        assert line[1:8] == [
+            "compose",
+            "--project-name",
+            PROJECT,
+            "--file",
+            "compose.yaml",
+            "--ansi",
+            "never",
+        ]
+        assert cwd is not None
+        if not (cwd / "compose.yaml").is_file():
+            return Completed(1, "", "no configuration file provided")
+        return self._compose(line[8:], cwd)
+
+    def _container(self, name: str) -> Completed:
+        if name not in self.containers:
+            return Completed(1, "[]", "no such container")
+        published = {
+            "8123/tcp": [{"HostIp": self.host_ip, "HostPort": "8123"}],
+            "8095/tcp": [{"HostIp": self.host_ip, "HostPort": "8095"}],
+        }
+        joined = name in (HOME_ASSISTANT, MUSIC_ASSISTANT)
+        networks = {SANDBOX: [SEALED], GATEWAY: [f"{PROJECT}_edge", SEALED]}.get(name, [])
+        described = {
+            "Id": f"full-{name}",
+            "State": {"StartedAt": self.containers[name]["StartedAt"]},
+            "HostConfig": {
+                "NetworkMode": "container:full-sandbox" if joined and self.shared else "bridge",
+                "Privileged": False,
+                "PortBindings": published if name == GATEWAY else {},
+                "Dns": [] if joined else ["127.0.0.1"],
+            },
+            "NetworkSettings": {"Networks": {network: {} for network in networks}},
+        }
+        return Completed(0, json.dumps([described]))
+
+    def _compose(self, rest: list[str], cwd: Path) -> Completed:
+        command, names = rest[0], rest[1:]
+        if command == "ps":
+            listed = [
+                {
+                    "Service": name,
+                    "ID": f"id-{name}",
+                    "State": container["State"],
+                    "Health": container["Health"],
+                }
+                for name, container in self.containers.items()
+            ]
+            return Completed(0, "\n".join(json.dumps(item) for item in listed))
+        if command == "up":
+            assert names[names.index("--pull") + 1] == "never"
+            if not set(REFERENCES) <= self.images:
+                return Completed(1, "", "No such image")
+            self._run(SANDBOX)
+            if SANDBOX in self.unhealthy:
+                return Completed(1, "", "dependency failed to start")
+            for name in (GATEWAY, HOME_ASSISTANT, MUSIC_ASSISTANT):
+                self._run(name)
+            (cwd / "homeassistant" / ".HA_VERSION").write_text(
+                images.HOME_ASSISTANT.version, encoding="utf-8"
+            )
+            return Completed(1 if self.unhealthy else 0, "")
+        if command == "stop":
+            for name in names or list(self.containers):
+                self.containers[name].update(State="exited", Health="")
+            return Completed(0, "")
+        if command in ("start", "restart"):
+            for name in names:
+                if command == "restart":
+                    self.containers[name]["State"] = "exited"
+                self._run(name)
+            return Completed(0, "")
+        if command == "exec":
+            assert names[0] == "--no-TTY"
+            if self.containers.get(names[1], {}).get("State") != "running":
+                return Completed(1, "", "service is not running")
+            if names[1] == SANDBOX:
+                return Completed(0 if self.report["sealed"] else 1, json.dumps(self.report) + "\n")
+            assert "check_config" in names
+            return Completed(0 if self.configuration_valid else 1, "")
+        assert rest[:7] == ["--profile", "tools", "run", "--rm", "--no-deps", "--no-TTY", "snapshot"]
+        self.warm.append(
+            [
+                name
+                for name in (HOME_ASSISTANT, MUSIC_ASSISTANT)
+                if self.containers.get(name, {}).get("State") == "running"
+            ]
+        )
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            code = snapshot.main(rest[7:], cwd)
+        return Completed(code, printed.getvalue())
+
+
+@pytest.fixture
+def docker() -> Docker:
+    return Docker()
+
+
+@pytest.fixture(autouse=True)
+def music(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """Whether Music Assistant answers on its fixed port, which no test may really use."""
+    answers = {"up": True}
+
+    def fake(port: int, path: str, timeout: float = 5.0) -> bool:
+        assert (port, path) == (8095, "/info")
+        return answers["up"]
+
+    monkeypatch.setattr(stack_module, "responds", fake)
+    return answers
+
+
+def stamps() -> Callable[[], str]:
+    count = iter(range(1, 1000))
+    return lambda: f"20270101T{next(count):06d}Z"
+
+
+def make(docker: Docker, home: HomeAssistant, *, free: bool = True, language: str = "de") -> HomeStack:
+    return HomeStack(
+        Settings(port=home.port),
+        language=language,
+        runner=docker,
+        port_free=lambda port: free,
+        stamp=stamps(),
+        sleep=lambda seconds: None,
+    )
+
+
+def tree(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()
+    }
+
+
+def secret(directory: Path, name: str) -> str:
+    return (directory / "secrets" / name).read_text(encoding="utf-8")
+
+
+# --- plan ---
+
+
+def test_plan_names_every_step_and_download_and_changes_nothing(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    docker.compose_version = None
+    steps = make(docker, home).plan(tmp_path)
+
+    hosts = "ghcr.io and pkg-containers.githubusercontent.com"
+    assert steps == [
+        "Docker is not installed. Install Docker with Docker Compose 2.20 or newer; Pebbo does not.",
+        f"Write the home stack's files to {tmp_path / 'home-stack'}.",
+        f"Download Home Assistant {images.HOME_ASSISTANT.version} (about 692 MB) from {hosts}.",
+        f"Download Music Assistant {images.MUSIC_ASSISTANT.version} (about 758 MB) from {hosts}.",
+        "Start Home Assistant and Music Assistant for this computer only, on "
+        f"http://127.0.0.1:{home.port} and http://127.0.0.1:8095, without a way to the internet.",
+        'Create the Home Assistant account "owner", keep its first password in '
+        f"{tmp_path / 'home-stack' / 'secrets' / 'home-assistant-first-login.txt'}, switch on its MCP "
+        "server and give Pebbo its own access token.",
+    ]
+    assert list(tmp_path.iterdir()) == []
+    assert docker.changes() == []
+    assert home.account == {} and home.client_ids == set()
+
+
+def test_plan_downloads_only_what_docker_does_not_have(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    docker.images.add(images.HOME_ASSISTANT.reference)
+    downloads = [step for step in stack.plan(tmp_path) if step.startswith("Download")]
+    assert len(downloads) == 1 and downloads[0].startswith("Download Music Assistant")
+
+    docker.engine = False
+    steps = stack.plan(tmp_path)
+    assert steps[0] == "Docker is not running. Start it yourself; Pebbo does not start Docker."
+    assert len([step for step in steps if step.startswith("Download")]) == 2
+    assert docker.changes() == []
+
+
+@pytest.mark.parametrize("version", ["1.29.2", "2.19.1", "unknown"])
+def test_an_old_docker_compose_is_refused(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, version: str
+) -> None:
+    docker.compose_version = version
+    stack = make(docker, home)
+    assert "Docker Compose" in stack.plan(tmp_path)[0]
+    with pytest.raises(HomeStackError, match="Docker Compose"):
+        stack.install(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+# --- install ---
+
+
+def test_install_starts_a_sealed_stack_and_prepares_home_assistant(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    connection = stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+
+    assert connection.url == stack.url == f"http://127.0.0.1:{home.port}/api/mcp/assist"
+    assert home.long_lived == {connection.token: {"name": "Pebbo", "lifespan": 3650}}
+    assert connection.token not in repr(connection)
+    assert secret(directory, "home-assistant-token") == connection.token + "\n"
+
+    login = secret(directory, "home-assistant-first-login.txt")
+    assert home.account["name"] == "Owner" and home.account["language"] == "de"
+    assert len(home.account["password"]) >= 20
+    assert "Username: owner\n" in login and f"Password: {home.account['password']}\n" in login
+    assert f"http://127.0.0.1:{home.port}" in login
+
+    assert home.onboarded
+    assert home.region == {"time_zone": "Europe/Zurich", "language": "de"}
+    assert "mcp_server" in home.components
+    assert len(home.revoked) == 1 and home.sessions == {}  # the session of setup is gone again
+    assert home.client_ids == {f"http://127.0.0.1:{home.port}/"}
+    assert home.masked and all(home.masked)
+
+    # Docker downloaded exactly the two pinned images and nothing while starting.
+    assert [line[-1] for line in docker.calls if line[1] == "pull"] == REFERENCES
+    (up,) = docker.compose("up")
+    assert up == ["--detach", "--pull", "never", "--no-build", "--wait", "--wait-timeout", "900"]
+    assert not {"down", "rm", "kill", "prune", "--volumes", "-v"} & {
+        word for line in docker.calls for word in line
+    }
+    assert all(container["State"] == "running" for container in docker.containers.values())
+    assert stack.plan(tmp_path) == []
+
+
+def test_installing_again_keeps_everything_and_returns_the_same_connection(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    first = make(docker, home).install(tmp_path)
+    directory = tmp_path / "home-stack"
+    (directory / "homeassistant" / "configuration.yaml").write_text("frontend:\nlight:\n", encoding="utf-8")
+    before, account = tree(directory), dict(home.account)
+
+    second = make(docker, home, free=False).install(tmp_path)  # its own ports are in use, by itself
+
+    assert second == first
+    assert tree(directory) == before
+    assert home.account == account and len(home.long_lived) == 1
+    assert len([line for line in docker.calls if line[1] == "pull"]) == 2
+    assert docker.warm == []  # no snapshot, because no version changed
+
+
+@pytest.mark.parametrize("problem", ["not installed", "not running", "port in use"])
+def test_install_writes_nothing_when_it_cannot_start(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, problem: str
+) -> None:
+    docker.compose_version = None if problem == "not installed" else docker.compose_version
+    docker.engine = problem != "not running"
+    expected = {
+        "not installed": "Docker is not installed.",
+        "not running": "Pebbo does not start Docker",
+        "port in use": "connect that one instead",
+    }
+    with pytest.raises(HomeStackError, match=expected[problem]):
+        make(docker, home, free=problem != "port in use").install(tmp_path)
+    assert list(tmp_path.iterdir()) == []
+    assert docker.changes() == []
+    assert home.account == {}
+
+
+def test_install_stops_when_an_image_cannot_be_downloaded(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    docker.registry = False
+    with pytest.raises(HomeStackError, match=r"could not be downloaded from ghcr\.io"):
+        make(docker, home).install(tmp_path)
+    assert docker.compose("up") == []
+    assert home.account == {}
+
+    docker.registry = True
+    assert make(docker, home).install(tmp_path).token in home.long_lived
+
+
+def test_the_services_never_start_on_a_network_that_is_not_sealed(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    docker.unhealthy = {SANDBOX}
+    with pytest.raises(HomeStackError, match="not sealed off from the internet"):
+        make(docker, home).install(tmp_path)
+    assert HOME_ASSISTANT not in docker.containers and MUSIC_ASSISTANT not in docker.containers
+    assert home.account == {}
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("route", ROUTE),
+        ("external", "Docker does not report the stack's network as internal."),
+        ("unshared", "Home Assistant does not use the sealed network."),
+        ("published", "Port 8123/tcp is reachable from other computers."),
+    ],
+)
+def test_a_stack_that_is_not_sealed_is_stopped_before_it_gets_an_account(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, fault: str, message: str
+) -> None:
+    docker.report = {"sealed": False, "problems": [ROUTE]} if fault == "route" else docker.report
+    docker.internal = fault != "external"
+    docker.shared = fault != "unshared"
+    docker.host_ip = "0.0.0.0" if fault == "published" else docker.host_ip  # noqa: S104
+
+    with pytest.raises(HomeStackError) as raised:
+        make(docker, home).install(tmp_path)
+
+    assert "were stopped again" in str(raised.value) and message in str(raised.value)
+    assert docker.compose("stop") == [[HOME_ASSISTANT, MUSIC_ASSISTANT]]
+    assert docker.containers[HOME_ASSISTANT]["State"] == "exited"
+    assert home.account == {}
+    assert not (tmp_path / "home-stack" / "secrets" / "home-assistant-token").exists()
+
+
+def test_an_interrupted_install_is_completed_with_the_same_account(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    home.websocket = False
+    with pytest.raises(HomeStackError, match="refused the connection for commands"):
+        make(docker, home).install(tmp_path)
+    account = dict(home.account)
+    assert account and home.sessions == {} and home.long_lived == {}
+
+    home.websocket = True
+    connection = make(docker, home).install(tmp_path)
+
+    assert home.account == account
+    assert connection.token in home.long_lived
+    assert home.onboarded and home.sessions == {}
+
+
+def test_a_lost_token_is_replaced_with_the_first_sign_in(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    first = make(docker, home).install(tmp_path)
+    (tmp_path / "home-stack" / "secrets" / "home-assistant-token").unlink()
+    second = make(docker, home).install(tmp_path)
+    assert second.token != first.token and second.token in home.long_lived
+
+    home.long_lived.clear()  # revoked in Home Assistant
+    third = make(docker, home).install(tmp_path)
+    assert list(home.long_lived) == [third.token]
+    assert secret(tmp_path / "home-stack", "home-assistant-token") == third.token + "\n"
+
+
+def test_an_account_pebbo_cannot_use_is_left_alone(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    make(docker, home).install(tmp_path)
+    home.account["password"] = "changed by the owner"  # noqa: S105
+    home.long_lived.clear()
+    before = tree(tmp_path / "home-stack")
+
+    with pytest.raises(HomeStackError, match="long-lived access token") as raised:
+        make(docker, home).install(tmp_path)
+
+    assert "changed by the owner" not in str(raised.value)
+    assert tree(tmp_path / "home-stack") == before
+    assert home.long_lived == {}
+
+
+def test_a_new_version_gets_a_snapshot_first_and_keeps_the_old_file(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    first = make(docker, home).install(tmp_path)
+    directory = tmp_path / "home-stack"
+    earlier = (
+        (directory / "compose.yaml")
+        .read_text(encoding="utf-8")
+        .replace(images.HOME_ASSISTANT.digest, "sha256:" + "0" * 64)
+    )
+    (directory / "compose.yaml").write_text(earlier, encoding="utf-8", newline="\n")
+
+    second = make(docker, home).install(tmp_path)
+
+    assert second == first
+    assert snapshot.names(directory) == ["20270101T000001Z-before-update"]
+    assert docker.warm == [[]]  # taken while both services were stopped
+    assert (directory / "replaced" / "20270101T000001Z" / "compose.yaml").read_text(
+        encoding="utf-8"
+    ) == earlier
+    assert images.HOME_ASSISTANT.digest in (directory / "compose.yaml").read_text(encoding="utf-8")
+    assert all(container["State"] == "running" for container in docker.containers.values())
+
+
+# --- check ---
+
+
+def test_check_is_empty_without_a_stack_and_all_ok_with_one(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    assert stack.check(tmp_path) == []
+    assert docker.calls == []
+
+    connection = stack.install(tmp_path)
+    before, asked = tree(tmp_path), len(docker.changes())
+    checks = stack.check(tmp_path)
+
+    assert [(check.id, check.status) for check in checks] == [
+        ("home_stack_files", "ok"),
+        ("home_stack_services", "ok"),
+        ("home_stack_network", "ok"),
+        ("home_stack_access", "ok"),
+        ("home_stack_home_assistant", "ok"),
+        ("home_stack_music_assistant", "ok"),
+    ]
+    assert tree(tmp_path) == before and len(docker.changes()) == asked
+    shown = " ".join(check.message + check.fix for check in checks)
+    assert connection.token not in shown and home.account["password"] not in shown
+
+
+def test_check_names_what_is_wrong_and_how_to_correct_it(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, music: dict[str, bool]
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+
+    def found(identifier: str) -> tuple[str, str, str]:
+        (check,) = [check for check in stack.check(tmp_path) if check.id == identifier]
+        return check.status, check.message, check.fix
+
+    music["up"] = False
+    assert found("home_stack_music_assistant")[0] == "error"
+    home.version = "2099.1.0"
+    assert found("home_stack_home_assistant")[:2] == (
+        "warning",
+        "Home Assistant 2099.1.0 runs instead of the pinned version.",
+    )
+    home.components.remove("mcp_server")
+    assert found("home_stack_home_assistant")[:2] == ("error", "Home Assistant's MCP server is switched off.")
+    home.long_lived.clear()
+    status, message, fix = found("home_stack_home_assistant")
+    assert (status, message) == ("error", "Pebbo has no valid access token for Home Assistant.")
+    assert "long-lived access token" in fix
+
+    docker.host_ip = "0.0.0.0"  # noqa: S104
+    assert found("home_stack_access")[:2] == (
+        "error",
+        "Port 8123/tcp is reachable from other computers. Port 8095/tcp is reachable from other computers.",
+    )
+    docker.report = {"sealed": False, "problems": [ROUTE]}
+    assert found("home_stack_network")[:2] == ("error", ROUTE)
+
+    with (directory / "homeassistant" / "configuration.yaml").open("a", encoding="utf-8") as file:
+        file.write("default_config:\nmy:\n")
+    status, message, _ = found("home_stack_configuration")
+    assert status == "warning" and "default_config, my" in message
+    (directory / "tools" / "forward.py").write_text("# changed\n", encoding="utf-8")
+    assert found("home_stack_files")[:2] == (
+        "warning",
+        "These files differ from this version of Pebbo: tools/forward.py.",
+    )
+
+    docker.containers[HOME_ASSISTANT]["Health"] = "unhealthy"
+    status, message, fix = found("home_stack_services")
+    assert (status, message) == ("error", "Not running or not ready: Home Assistant.")
+    assert fix == "Start the stack: uv run python -m pebbo.homestack start"
+    assert stack.check(tmp_path)[-1].id == "home_stack_services"  # nothing is asked of a stopped stack
+
+    docker.engine = False
+    assert found("home_stack_docker")[:2] == ("error", "Docker is not running, so the home stack is stopped.")
+
+
+# --- start, stop, restart ---
+
+
+def test_stop_keeps_everything_and_start_brings_it_back(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    before = tree(tmp_path)
+
+    stack.stop(tmp_path)
+    assert docker.compose("stop") == [[]]
+    assert [service.state for service in stack.status(tmp_path)] == ["exited"] * 4
+    assert tree(tmp_path) == before and set(REFERENCES) <= docker.images
+
+    stack.start(tmp_path)
+    assert stack.status(tmp_path)[0] == Service(SANDBOX, "id-sandbox", "running", "healthy")
+    assert all(service.ready for service in stack.status(tmp_path))
+    assert docker.compose("restart") == []
+
+
+def test_start_reconnects_services_that_outlived_their_network(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    docker.restart_alone(SANDBOX)
+    stack.start(tmp_path)
+    assert docker.compose("restart") == [[HOME_ASSISTANT, MUSIC_ASSISTANT]]
+    stack.start(tmp_path)
+    assert len(docker.compose("restart")) == 1
+
+
+def test_restart_refuses_a_configuration_with_errors(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+
+    docker.configuration_valid = False
+    with pytest.raises(HomeStackError, match="was not restarted"):
+        stack.restart(tmp_path)
+    assert docker.compose("restart") == []
+
+    docker.configuration_valid = True
+    stack.restart(tmp_path)
+    assert docker.compose("restart") == [[HOME_ASSISTANT, MUSIC_ASSISTANT]]
+    (check,) = [arguments for arguments in docker.compose("exec") if "check_config" in arguments][-1:]
+    assert check[:2] == ["--no-TTY", HOME_ASSISTANT]
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "restart", "snapshot"])
+def test_nothing_runs_where_no_stack_is_installed(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, action: str
+) -> None:
+    with pytest.raises(HomeStackError, match="not installed here"):
+        getattr(make(docker, home), action)(tmp_path)
+    assert docker.calls == [] and list(tmp_path.iterdir()) == []
+
+
+# --- snapshot and restore ---
+
+
+def test_a_snapshot_is_cold_and_a_restore_keeps_what_it_replaces(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+    configuration = directory / "homeassistant" / "configuration.yaml"
+    good = configuration.read_text(encoding="utf-8")
+
+    name = stack.snapshot(tmp_path)
+    assert name == "20270101T000002Z-manual" and stack.snapshots(tmp_path) == [name]
+    assert docker.warm == [[]]
+    assert all(container["State"] == "running" for container in docker.containers.values())
+
+    configuration.write_text("broken: [\n", encoding="utf-8")
+    stack.restore(tmp_path, name)
+
+    assert configuration.read_text(encoding="utf-8") == good
+    (kept,) = (directory / "replaced").iterdir()
+    assert (kept / "homeassistant" / "configuration.yaml").read_text(encoding="utf-8") == "broken: [\n"
+    assert docker.warm == [[], []]
+    assert all(container["State"] == "running" for container in docker.containers.values())
+    assert (directory / "backups" / f"{name}.tar.gz").is_file()
+    with tarfile_names(directory / "backups" / f"{name}.tar.gz") as members:
+        assert not any("secrets" in member for member in members)
+
+    with pytest.raises(HomeStackError, match="no snapshot named missing"):
+        stack.restore(tmp_path, "missing")
+
+
+@contextlib.contextmanager
+def tarfile_names(path: Path) -> Iterator[list[str]]:
+    import tarfile
+
+    with tarfile.open(path) as archive:
+        yield archive.getnames()
+
+
+# --- Home Assistant's local API ---
+
+
+def test_the_client_never_uses_a_proxy(home: HomeAssistant, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    client = Client(home.port)
+    assert client.ready()
+    assert client.onboarding() == {
+        "user": False,
+        "core_config": True,
+        "analytics": True,
+        "integration": False,
+    }
+    assert responds(home.port, "/manifest.json") and not responds(home.port, "/missing")
+
+
+def test_the_client_reports_a_home_assistant_that_is_not_there(home: HomeAssistant) -> None:
+    with ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as unused:
+        closed = unused.server_address[1]
+    client = Client(closed, timeout=0.5)
+    assert not client.ready()
+    with pytest.raises(HomeAssistantError, match="does not answer on this computer"):
+        client.onboarding()
+    with pytest.raises(HomeAssistantError, match="does not answer on this computer"):
+        client.long_lived_token("synthetic", "Pebbo")
+
+
+def test_the_client_refuses_what_home_assistant_refuses(home: HomeAssistant) -> None:
+    client = Client(home.port)
+    with pytest.raises(HomeAssistantError, match="did not accept the sign-in"):
+        client.tokens("unknown code")
+    with pytest.raises(HomeAssistantError, match="did not accept the sign-in"):
+        client.long_lived_token("unknown access token", "Pebbo")
+    assert client.set_region("unknown access token", "Europe/Zurich", "de") is False
+    assert client.sign_in("owner", "wrong") is None
+    assert not client.token_valid("unknown token")
+    assert client.configuration("unknown token") == {}
+    with pytest.raises(HomeAssistantError, match="did not add its MCP server"):
+        client.enable_mcp("unknown token")
+    assert home.long_lived == {} and home.region == {}
+
+
+# --- the command line ---
+
+
+@pytest.fixture
+def command(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Callable[..., int]]:
+    def build(settings: Settings, *, language: str) -> HomeStack:
+        assert settings.port == 8123
+        return make(docker, home, language=language)
+
+    monkeypatch.setattr(cli, "HomeStack", build)
+    yield lambda *arguments: cli.main(["--data-dir", str(tmp_path), *arguments])
+    netguard.uninstall()
+
+
+def test_the_command_line_walks_through_the_whole_life_of_a_stack(
+    tmp_path: Path, home: HomeAssistant, command: Callable[..., int], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert command("check") == 0
+    assert capsys.readouterr().out == "The home stack is not installed here.\n"
+    assert command("plan") == 0
+    assert "Download Home Assistant" in capsys.readouterr().out
+
+    assert command("--language", "en", "install") == 0
+    shown = capsys.readouterr().out
+    assert (
+        f"http://127.0.0.1:{home.port}/api/mcp/assist" in shown and "home-assistant-first-login.txt" in shown
+    )
+    assert home.account["language"] == "en"
+    (token,) = home.long_lived
+    assert token not in shown and home.account["password"] not in shown
+
+    assert command("plan") == 0
+    assert capsys.readouterr().out == "Nothing to do.\n"
+    assert command("check", "--json") == 0
+    assert {item["status"] for item in json.loads(capsys.readouterr().out)} == {"ok"}
+    assert command("status") == 0
+    assert "homeassistant: running healthy" in capsys.readouterr().out
+
+    assert command("snapshot") == 0
+    name = capsys.readouterr().out.strip()
+    assert command("snapshots") == 0
+    assert capsys.readouterr().out.strip() == name
+    assert command("restore", name) == 0
+    assert command("restart") == 0 and command("stop") == 0
+    assert command("check") == 1
+    assert "[error] home_stack_services" in capsys.readouterr().out
+    assert command("start") == 0
+
+    assert command("restore", "missing") == 1
+    assert capsys.readouterr().err == "Error: There is no snapshot named missing.\n"
+    assert command("--port", "8095", "plan") == 1
+    assert "must be between 1024 and 65535" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        command("uninstall")
+
+
+def test_the_command_line_renders_the_files_for_review(
+    tmp_path: Path, command: Callable[..., int], capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = tmp_path / "rendered"
+    assert command("render", str(target)) == 0
+    assert "compose.yaml" in capsys.readouterr().out.splitlines()
+    assert tree(target) == {
+        name: text.encode()
+        for name, text in {**layout.managed_files(Settings()), **layout.seeded_files()}.items()
+    }
