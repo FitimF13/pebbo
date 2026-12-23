@@ -10,7 +10,7 @@ Pebbo's language model can run on several computers. The owner lists them in the
 | Gaming PC (worker, optional) | Ollama only | `pebbo-ministral` (Ministral 3 8B) |
 
 1. **On the gaming PC**, let Ollama accept connections from the home network: set the environment variable `OLLAMA_HOST=0.0.0.0` (and `OLLAMA_NUM_PARALLEL=2`), restart Ollama and allow it through the firewall for private networks. Create the Pebbo model there once with `uv run pebbo download-models` or `ollama create`.
-2. **On the always-on box**, run the core as usual. Without an NVIDIA GPU, Pebbo automatically uses a small Whisper model on the CPU (`PEBBO_WHISPER_CPU_MODEL`, default `small`). Run `uv run pebbo download-models` once on the box so that model is there. Point `PEBBO_LLM_MODEL` at the box's small model.
+2. **On the always-on box**, run the core as usual. Without an NVIDIA GPU, Pebbo automatically uses a small Whisper model on the CPU (`PEBBO_WHISPER_CPU_MODEL`, default `small`). Run `uv run pebbo download-models` once on the box so that model is there. Point `PEBBO_LLM_MODEL` at the box's small model; a model that exists in Ollama is kept as it is.
 3. **In the control centre**, tab **Rechner**, add the gaming PC with its address (for example `http://192.168.1.30`) and the model `pebbo-ministral`, and move it to the top. "Dieser Rechner" (the box) stays as the fallback.
 
 Computers must be on the home network or a private VPN. Ollama has no sign-in, so it must never be reachable from the internet.

@@ -1,0 +1,406 @@
+"""``pebbo doctor``: find out why an instance does not run, and what to do about it.
+
+The doctor changes nothing. It contacts only what this instance already uses: Pebbo itself and
+Ollama at their configured addresses, and the MCP servers the owner added. A server with an
+allowed public address is reported but not contacted.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import json
+import os
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
+from importlib import metadata, util
+from pathlib import Path
+
+from pebbo import settings
+from pebbo.config import ServerConfig, VoiceConfig
+from pebbo.local_http import NotLocalError, fetch
+from pebbo.models_router import has_model, listed_models
+from pebbo.setup import home, models
+from pebbo.setup.home import HomeStack
+from pebbo.setup.install import DATABASE
+from pebbo.setup.report import Item, Report, command, shell_path
+from pebbo.store import McpServer
+
+# Ministral 3 8B and Whisper large-v3-turbo together need a card sold as 8 GB (decision 33).
+GPU_MEMORY_MIB = 7500
+_TIMEOUT = 3.0
+
+
+def run_doctor(
+    data_dir: Path,
+    environ: Mapping[str, str],
+    invalid: Sequence[str] = (),
+    stack: HomeStack | None = None,
+) -> Report:
+    """Check the instance. ``environ`` already contains the stored settings.
+
+    Args:
+        data_dir: The instance's data directory.
+        environ: The environment the configuration was read from.
+        invalid: Problems with ``PEBBO_*`` variables that the caller found and set aside.
+        stack: The managed home stack, if this version has one.
+    """
+    report = Report("doctor", data_dir)
+    voice, server = VoiceConfig(), ServerConfig()
+    database = data_dir / DATABASE
+    checks: list[tuple[str, Callable[[], list[Item]]]] = [
+        ("settings", lambda: _settings(data_dir, environ, invalid)),
+        ("data_dir", lambda: _data_dir(data_dir)),
+        ("database", lambda: _database(database, data_dir)),
+        ("graphics_card", lambda: _graphics_card(voice, data_dir)),
+        ("speech_models", lambda: _speech_models(voice, data_dir)),
+        ("speaker_model", lambda: _speaker_model(data_dir)),
+        ("language_model", lambda: _language_model(voice, database, data_dir)),
+        ("port", lambda: _port(server, data_dir)),
+        ("web_app", lambda: _web_app(server)),
+        ("home_assistant", lambda: _servers(database, report)),
+    ]
+    if stack is not None:
+        checks.append(("managed_home", lambda: stack.check(data_dir)))
+    for name, check in checks:
+        try:
+            report.items += check()
+        except Exception as error:
+            # The message could quote data, so only name the kind of error.
+            report.items.append(Item(name, "error", f"This check failed: {type(error).__name__}."))
+    if report.ok:
+        report.next.append(command("serve", data_dir))
+    return report
+
+
+def _settings(data_dir: Path, environ: Mapping[str, str], invalid: Sequence[str]) -> list[Item]:
+    items = [
+        Item("environment", "error", problem, "Correct or remove this environment variable.")
+        for problem in invalid
+    ]
+    try:
+        stored = settings.load(data_dir)
+    except settings.SettingsError as error:
+        fix = f"Correct {data_dir / settings.FILE_NAME}. An earlier version may be in the .bak file."
+        return [*items, *(Item("settings", "error", problem, fix) for problem in error.problems)]
+    if not stored.exists:
+        fix = command("setup", data_dir)
+        return [*items, Item("settings", "warning", "Pebbo is not set up here. Defaults apply.", fix)]
+    if stored.unknown:
+        message = f"Ignored unknown settings: {', '.join(stored.unknown)}."
+        items.append(Item("settings", "warning", message, "Check the spelling or update Pebbo."))
+    else:
+        items.append(Item("settings", "ok", f"{settings.FILE_NAME} is valid."))
+    if names := settings.overrides(stored.values, environ):
+        message = f"The environment replaces stored settings: {', '.join(names)}."
+        items.append(Item("environment", "warning", message, "Unset them to use the settings file."))
+    return items
+
+
+def _data_dir(data_dir: Path) -> list[Item]:
+    if not data_dir.exists():
+        return [Item("data_dir", "error", f"{data_dir} does not exist.", command("setup", data_dir))]
+    if not data_dir.is_dir() or not os.access(data_dir, os.R_OK | os.W_OK | os.X_OK):
+        fix = "Give your user write access or choose another directory with --data-dir."
+        return [Item("data_dir", "error", f"{data_dir} is not a writable directory.", fix)]
+    return [Item("data_dir", "ok", f"{data_dir} is writable.")]
+
+
+def _database(database: Path, data_dir: Path) -> list[Item]:
+    if not database.exists():
+        return [Item("database", "error", "There is no database yet.", command("setup", data_dir))]
+    try:
+        with closing(home.read_only(database)) as connection:
+            healthy = connection.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+            owner = (
+                home.has_table(connection, "people")
+                and connection.execute("SELECT 1 FROM people WHERE role = 'owner'").fetchone()
+            )
+    except sqlite3.OperationalError:
+        fix = "Close other programs that use the database and check its file permissions."
+        return [Item("database", "error", "The database cannot be opened.", fix)]
+    except sqlite3.DatabaseError:
+        healthy, owner = False, None
+    if not healthy:
+        fix = "Stop Pebbo, keep a copy of the damaged file and restore your last backup."
+        return [Item("database", "error", "The database is damaged.", fix)]
+    items = [Item("database", "ok", "The database is healthy.")]
+    if sys.platform != "win32" and database.stat().st_mode & 0o077:
+        fix = f"chmod 600 {shell_path(database)}"
+        items.append(Item("database_access", "warning", "Other users can access the database.", fix))
+    if owner:
+        items.append(Item("owner", "ok", "This Pebbo has an owner."))
+    else:
+        fix = "Start Pebbo and enter your first name in the control centre."
+        items.append(Item("owner", "warning", "This Pebbo has no owner yet.", fix))
+    return items
+
+
+def _graphics_card(voice: VoiceConfig, data_dir: Path) -> list[Item]:
+    from pebbo.hardware import has_cuda
+
+    if voice.whisper_device == "cpu":
+        return [Item("graphics_card", "skipped", "Speech recognition is set to the CPU.")]
+    name, memory = _nvidia_card()
+    usable = has_cuda()
+    if voice.whisper_device == "cuda" and not usable:
+        fix = f"Update the NVIDIA driver or run {command('setup --set whisper_device=auto', data_dir)}"
+        message = "Speech recognition is set to an NVIDIA graphics card, but none is usable."
+        return [Item("graphics_card", "error", message, fix)]
+    if not name and not usable:
+        fix = "See the hardware section of docs/owner-agent.md. A second computer can run the language model."
+        message = "No NVIDIA graphics card found. Pebbo uses a small speech model on the CPU."
+        return [Item("graphics_card", "warning", message, fix)]
+    if not usable:
+        message = f"{name} is not usable, so Pebbo uses a small speech model on the CPU."
+        return [Item("graphics_card", "warning", message, "Update the NVIDIA driver.")]
+    if sys.platform != "darwin" and not _installed("nvidia-cublas-cu12", "nvidia-cudnn-cu12"):
+        message = f"{name or 'The graphics card'} is there, but its libraries are not installed."
+        return [Item("graphics_card", "error", message, "uv sync --extra gpu")]
+    if memory and memory < GPU_MEMORY_MIB:
+        fix = "Use a smaller language model or run it on a second computer, see docs/compute.md."
+        return [Item("graphics_card", "warning", f"{name} has only {memory} MiB of memory.", fix)]
+    details = f"{name} with {memory} MiB" if name else "An NVIDIA graphics card"
+    return [Item("graphics_card", "ok", f"{details} is ready.")]
+
+
+def _nvidia_card() -> tuple[str, int]:
+    """Name and memory in MiB of the first card, from the driver's own tool."""
+    tool = shutil.which("nvidia-smi")
+    if tool is None:
+        return "", 0
+    try:
+        output = subprocess.run(  # noqa: S603 - fixed arguments
+            [tool, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout
+        name, _, memory = output.splitlines()[0].rpartition(",")
+        return name.strip(), int(memory)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return "", 0
+
+
+def _installed(*packages: str) -> bool:
+    try:
+        for package in packages:
+            metadata.version(package)
+    except metadata.PackageNotFoundError:
+        return False
+    return True
+
+
+def _speech_models(voice: VoiceConfig, data_dir: Path) -> list[Item]:
+    from pebbo.hardware import speech_model
+
+    whisper = speech_model(
+        voice.whisper_model, voice.whisper_device, voice.whisper_compute_type, voice.whisper_cpu_model
+    )[0]
+    missing = []
+    if not whisper_downloaded(whisper):
+        missing.append(f"Whisper {whisper}")
+    if not voice_downloaded(voice.tts_voice):
+        missing.append("the German Pocket TTS voice")
+    if missing:
+        message = f"Not downloaded yet: {' and '.join(missing)}."
+        return [Item("speech_models", "error", message, command("setup --download-models", data_dir))]
+    return [Item("speech_models", "ok", "The speech models are on this computer.")]
+
+
+def whisper_downloaded(name: str) -> bool:
+    """Whether the model is in the local cache. Never contacts a server."""
+    from faster_whisper.utils import download_model
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    if Path(name).is_dir():
+        return (Path(name) / "model.bin").is_file()
+    try:
+        return (Path(download_model(name, local_files_only=True)) / "model.bin").is_file()
+    except (LocalEntryNotFoundError, ValueError):  # Missing, or no such model.
+        return False
+
+
+def voice_downloaded(voice: str) -> bool:
+    """Whether the German Pocket TTS files are in the local cache. Never contacts a server."""
+    from huggingface_hub import try_to_load_from_cache
+    from huggingface_hub.constants import HF_HUB_CACHE
+
+    # Read the pinned files from the package without importing it, which would load PyTorch.
+    package = util.find_spec("pocket_tts")
+    if package is None or package.origin is None:
+        return False
+    config = (Path(package.origin).parent / "config" / "german.yaml").read_text(encoding="utf-8")
+
+    def cached(key: str) -> bool:
+        match = re.search(rf"^\s*{key}: hf://([^/\s]+/[^/\s]+)/(\S+)@(\w+)\s*$", config, re.MULTILINE)
+        return match is not None and isinstance(
+            try_to_load_from_cache(match[1], match[2], revision=match[3]), str
+        )
+
+    weights = cached("weights_path") or cached("weights_path_without_voice_cloning")
+    repository = Path(HF_HUB_CACHE) / "models--kyutai--pocket-tts-without-voice-cloning"
+    pattern = f"snapshots/*/languages/german/embeddings/{voice}.safetensors"
+    known_voice = Path(voice).is_file() or (
+        re.fullmatch(r"\w+", voice) is not None and any(repository.glob(pattern))
+    )
+    return weights and cached("tokenizer_path") and known_voice
+
+
+def _speaker_model(data_dir: Path) -> list[Item]:
+    from pebbo.people.speaker import MODEL_FILE
+
+    if (data_dir / "models" / MODEL_FILE).is_file():
+        return [Item("speaker_model", "ok", "The speaker recognition model is on this computer.")]
+    message = "Without the speaker recognition model, everyone is a guest."
+    return [Item("speaker_model", "warning", message, command("setup --download-models", data_dir))]
+
+
+def _model_state(base_url: str, model: str) -> tuple[str, set[str]]:
+    """``ok``, ``no_model``, ``not_local`` or ``unreachable``, and the installed models."""
+    try:
+        installed = listed_models(base_url, _TIMEOUT)
+    except NotLocalError:
+        return "not_local", set()
+    except (OSError, ValueError):
+        return "unreachable", set()
+    return ("ok" if has_model(installed, model) else "no_model"), installed
+
+
+def _language_model(voice: VoiceConfig, database: Path, data_dir: Path) -> list[Item]:
+    where, model, base = models.address(voice.llm_base_url), voice.llm_model, voice.llm_base_model
+    state, installed = _model_state(voice.llm_base_url, model)
+    if state == "ok":
+        return [Item("language_model", "ok", f"{model} is available at {where}.")]
+    here = models.on_this_computer(voice.llm_base_url)
+    if state == "not_local":
+        message = "The language model address is not on the home network."
+        fix = command("setup --set llm_base_url=http://127.0.0.1:11434/v1", data_dir)
+    elif state == "no_model":
+        message = f"Ollama at {where} answers but does not have {model}."
+        create = command("setup --download-models", data_dir)
+        if not here:
+            fix = f"Create {model} on that computer or choose one it has, see docs/compute.md."
+        elif has_model(installed, base):
+            fix = create
+        else:
+            fix = f"ollama pull {base}, then {create}"
+    else:
+        message = f"No Ollama answers at {where}."
+        fix = (
+            "Install Ollama from https://ollama.com or start it, then run doctor again."
+            if here
+            else "Start Ollama on that computer and let it answer on the home network, see docs/compute.md."
+        )
+    others = models.compute_devices(database)
+    if any(_model_state(url, name)[0] == "ok" for url, name in others):
+        return [Item("language_model", "warning", f"{message} Another compute device answers.", fix)]
+    return [Item("language_model", "error", message, fix)]
+
+
+def _port(server: ServerConfig, data_dir: Path) -> list[Item]:
+    host = server.host.strip("[]")
+    everywhere = host in ("0.0.0.0", "::")  # noqa: S104 - comparing, not binding
+    target = "127.0.0.1" if everywhere else host
+    reach = "from the home network" if host not in ("127.0.0.1", "localhost", "::1") else "on this computer"
+    problem = _bind_problem(host, server.port)
+    if problem is None:
+        return [Item("port", "ok", f"Port {server.port} is free. Pebbo will answer {reach}.")]
+    if problem == errno.EADDRNOTAVAIL:
+        fix = command("setup --set host=127.0.0.1", data_dir)
+        return [Item("port", "error", "The host setting is not an address of this computer.", fix)]
+    authority = f"[{target}]" if ":" in target else target
+    try:
+        health = json.loads(fetch(f"http://{authority}:{server.port}/health", timeout=_TIMEOUT))
+        running = isinstance(health, dict) and health.get("status") == "ok" and "version" in health
+    except (OSError, ValueError):
+        running = False
+    if running:
+        return [Item("port", "ok", f"Pebbo is running on port {server.port}.")]
+    fix = f"Stop the other program or run {command('setup --set port=8101', data_dir)}"
+    message = f"Another program uses port {server.port}, or the system reserves it."
+    return [Item("port", "error", message, fix)]
+
+
+def _bind_problem(host: str, port: int) -> int | None:
+    """Why Pebbo could not listen there, as an errno. Nothing listens, so no firewall asks."""
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as probe:
+        if sys.platform == "win32":
+            # Without this, Windows lets two programs share a port on different addresses.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            # A port that Pebbo itself just left counts as free, as it does for the real server.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((host, port))
+        except OSError as error:
+            unavailable = {errno.EADDRNOTAVAIL, getattr(errno, "WSAEADDRNOTAVAIL", errno.EADDRNOTAVAIL)}
+            return errno.EADDRNOTAVAIL if error.errno in unavailable else errno.EADDRINUSE
+    return None
+
+
+def _web_app(server: ServerConfig) -> list[Item]:
+    if server.web_dist and (Path(server.web_dist) / "index.html").is_file():
+        return [Item("web_app", "ok", "The PC app and control centre are built.")]
+    if server.web_dist:
+        return [Item("web_app", "error", "web_dist has no index.html.", "Correct or remove web_dist.")]
+    fix = "In the repository root: pnpm install, then pnpm --filter @pebbo/web build"
+    return [Item("web_app", "warning", "The PC app and control centre are not built.", fix)]
+
+
+def _servers(database: Path, report: Report) -> list[Item]:
+    try:
+        servers = home.saved_servers(database)
+    except sqlite3.Error:
+        return [Item("home_assistant", "skipped", "The database cannot be read.")]
+    if not servers:
+        return [Item("home_assistant", "skipped", "No smart home is connected. This is optional.")]
+    report.secrets += [server.token for server in servers]
+    return [asyncio.run(_server(server)) for server in servers]
+
+
+async def _server(server: McpServer) -> Item:
+    from pebbo.tools import mcp
+
+    # The owner chose the name, so the report uses the number the core logs as well.
+    name = f"integration_{server.id}"
+    if not server.enabled:
+        return Item(name, "skipped", "This integration is switched off.")
+    if server.allow_public:
+        return Item(name, "skipped", "Its public address is allowed, so doctor does not contact it.")
+    where = models.address(server.url)
+    try:
+        async with asyncio.timeout(mcp.LIST_TIMEOUT), mcp.open_session(server) as client:
+            tools = (await client.list_tools()).tools  # The first page is enough.
+    except Exception as error:
+        message, fix = {
+            mcp.TOKEN_REFUSED: (
+                f"{where} refused the access token.",
+                "Create a new long-lived token and store it, see docs/smart-home.md.",
+            ),
+            mcp.NOT_LOCAL: (
+                "This integration's address is not on the home network.",
+                "Use its local address.",
+            ),
+            mcp.NOT_FOUND: ("This integration's host name cannot be found.", "Use its IP address."),
+            mcp.BAD_URL: ("This integration's address is not valid.", "Correct it in the control centre."),
+        }.get(
+            mcp.describe(error),
+            (
+                f"{where} does not answer as an MCP server.",
+                "Start Home Assistant and add its Model Context Protocol Server integration.",
+            ),
+        )
+        return Item(name, "error", message, fix)
+    if not tools:
+        fix = "Expose devices to Assist in Home Assistant, see docs/smart-home.md."
+        return Item(name, "warning", f"{where} is connected but offers no tools.", fix)
+    return Item(name, "ok", f"{where} is connected and offers {len(tools)} tools.")
