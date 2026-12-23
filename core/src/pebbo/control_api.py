@@ -41,7 +41,9 @@ class MemoryOut(BaseModel):
     kind: Literal["fact", "preference", "summary"]
     text: str
     # Where the memory comes from: "said" (asked to remember), "learned" (in passing),
-    # "summary" (conversation summary) or "control" (added in the control centre).
+    # "quoted" (conversation summary in the person's words), "withdrawn" (such a summary from before
+    # the person asked to forget something) or "summary" (written by the model in older versions),
+    # both no longer used in answers, or "control centre" (added there).
     source: str
     created_at: float
 
@@ -231,6 +233,9 @@ def control_router(store: Store) -> APIRouter:
 
     @router.delete("/memories/{memory_id}", status_code=204)
     def delete_memory(memory_id: int) -> None:
+        memory = store.memory_by_id(memory_id)
+        if memory is not None and memory.person_id is not None and memory.kind != "summary":
+            store.withdraw_summaries(memory.person_id)  # A quote could still hold the deleted fact.
         if not store.delete_memory(memory_id):
             raise HTTPException(404, "Diesen Eintrag gibt es nicht mehr.")
 
