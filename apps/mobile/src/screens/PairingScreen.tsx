@@ -1,122 +1,184 @@
-import { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState, type Ref } from 'react';
+import { KeyboardAvoidingView, ScrollView, StyleSheet, TextInput, View, type TextInputInstance, type TextInputProps } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import type { PairingTarget } from '@pebbo/contracts';
+import { announce } from '../accessibility';
+import type { Fetch } from '../api/client';
 import { Face } from '../components/Face';
-import { Button, Card, ErrorText, Muted, Title } from '../components/ui';
-import { DEFAULT_PHONE_NAME, pairPhone, type Credentials } from '../pairing';
-import { secureCredentials } from '../storage';
-import { radius, useTheme } from '../theme';
+import { NativeButton } from '../components/NativeButton';
+import { AppText, Card, Muted, Notice, Title } from '../components/ui';
+import { errorCode, type ErrorCode } from '../errors';
+import { useStrings } from '../i18n';
+import type { Strings } from '../i18n/de';
+import { pairPhone, type Credentials } from '../pairing';
+import type { ValueStore } from '../storage';
+import { column, radius, TOUCH, useTheme } from '../theme';
+
+export type PairingNotice = keyof Strings['notices'];
 
 interface Props {
   /** Address and code from a scanned QR code. */
   target: PairingTarget | undefined;
   /** Why the app is back at pairing, for example because the phone was removed. */
-  notice: string | undefined;
+  notice: PairingNotice | undefined;
+  fetch: Fetch;
+  store: ValueStore;
   onPaired(credentials: Credentials): void;
 }
 
-export function PairingScreen({ target, notice, onPaired }: Props) {
+export function PairingScreen({ target, notice, fetch, store, onPaired }: Props) {
   const theme = useTheme();
+  const strings = useStrings();
+  const texts = strings.pairing;
   const [address, setAddress] = useState(target?.address ?? '');
   const [code, setCode] = useState(target?.code ?? '');
-  const [name, setName] = useState(DEFAULT_PHONE_NAME);
+  const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<ErrorCode>();
+  const codeInput = useRef<TextInputInstance>(null);
+  const nameInput = useRef<TextInputInstance>(null);
 
   useEffect(() => {
     if (!target) return;
     setAddress(target.address);
     setCode(target.code);
+    setError(undefined);
   }, [target]);
 
+  const ready = address.trim() !== '' && code.length === 6 && !busy;
+
   async function submit() {
+    if (!ready) return;
     setBusy(true);
     setError(undefined);
     try {
-      const credentials = await pairPhone({ address, code, name }, { fetch, store: secureCredentials });
+      const credentials = await pairPhone({ address, code, name: name.trim() || texts.defaultName }, { fetch, store });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      announce(texts.done(credentials.person.name));
       onPaired(credentials);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Das Koppeln hat nicht geklappt.');
+      const problem = errorCode(cause);
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      announce(strings.errors[problem]);
+      setError(problem);
       setBusy(false);
     }
   }
 
-  const input = [styles.input, { color: theme.text, backgroundColor: theme.background, borderColor: theme.cardBorder }];
-
   return (
-    <SafeAreaView style={[styles.fill, { backgroundColor: theme.background }]}>
-      <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    <KeyboardAvoidingView behavior="padding" style={[styles.fill, { backgroundColor: theme.background }]}>
+      <SafeAreaView style={styles.fill}>
+        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
           <View style={styles.hero}>
-            <Face expression={target ? 'happy' : 'curious'} size={150} />
-            <Title>Hoi! Ich bin Pebbo.</Title>
-            <Muted>
-              Koppel dein Handy mit deinem Pebbo zu Hause. Öffne dafür am Computer das Kontrollzentrum, geh zu «Geräte»
-              und erstelle unter «Handys» einen Code für dich.
-            </Muted>
+            <Face expression={target ? 'happy' : 'curious'} size={160} />
+            <Title centred>{texts.title}</Title>
+            <Muted centred>{target ? texts.scanned : texts.intro}</Muted>
           </View>
-          {notice && <ErrorText>{notice}</ErrorText>}
-          <Card>
-            <Text style={[styles.label, { color: theme.muted }]}>
-              {target
-                ? 'Der QR-Code ist gelesen. Prüf den Namen und tipp auf «Koppeln».'
-                : 'Scanne den QR-Code mit der Kamera-App, oder gib Adresse und Code hier ein.'}
-            </Text>
-            <Text style={[styles.label, { color: theme.text }]}>Adresse von Pebbo</Text>
-            <TextInput
-              accessibilityLabel="Adresse von Pebbo"
+          {notice && <Notice>{strings.notices[notice]}</Notice>}
+          {!target && (
+            <View style={styles.steps}>
+              {texts.steps.map((step, index) => (
+                <View key={step} accessible accessibilityLabel={`${index + 1}. ${step}`} style={styles.step}>
+                  <View style={[styles.number, { backgroundColor: theme.soft }]}>
+                    <AppText maxFontSizeMultiplier={1.6} style={[styles.numberText, { color: theme.text }]}>
+                      {index + 1}
+                    </AppText>
+                  </View>
+                  <AppText style={[styles.stepText, { color: theme.text }]}>{step}</AppText>
+                </View>
+              ))}
+            </View>
+          )}
+          <Card style={styles.form}>
+            <Field
+              label={texts.address}
               value={address}
               onChangeText={setAddress}
               placeholder="192.168.1.20"
-              placeholderTextColor={theme.muted}
               autoCapitalize="none"
               autoCorrect={false}
-              keyboardType="url"
-              style={input}
+              inputMode="url"
+              returnKeyType="next"
+              submitBehavior="submit"
+              onSubmitEditing={() => codeInput.current?.focus()}
             />
-            <Text style={[styles.label, { color: theme.text }]}>Code</Text>
-            <TextInput
-              accessibilityLabel="Code"
+            <Field
+              ref={codeInput}
+              label={texts.code}
+              hint={texts.codeHint}
               value={code}
               onChangeText={(value) => setCode(value.replace(/\D/g, '').slice(0, 6))}
               placeholder="123456"
-              placeholderTextColor={theme.muted}
-              keyboardType="number-pad"
+              inputMode="numeric"
               textContentType="oneTimeCode"
-              maxLength={6}
-              style={[input, styles.code]}
+              autoComplete="one-time-code"
+              returnKeyType="next"
+              submitBehavior="submit"
+              onSubmitEditing={() => nameInput.current?.focus()}
+              style={styles.code}
             />
-            <Text style={[styles.label, { color: theme.text }]}>Name dieses Handys</Text>
-            <TextInput
-              accessibilityLabel="Name dieses Handys"
+            <Field
+              ref={nameInput}
+              label={texts.name}
               value={name}
               onChangeText={setName}
+              placeholder={texts.defaultName}
               maxLength={40}
-              style={input}
+              returnKeyType="go"
+              onSubmitEditing={() => void submit()}
             />
-            {error && <ErrorText>{error}</ErrorText>}
-            <Button label="Koppeln" onPress={() => void submit()} busy={busy} disabled={!address.trim() || code.length !== 6} />
+            {error && <Notice>{strings.errors[error]}</Notice>}
+            <NativeButton wide label={busy ? texts.busy : texts.submit} disabled={!ready} onPress={() => void submit()} />
           </Card>
-          <Muted>
-            Pebbo läuft bei dir zu Hause. Das Handy spricht nur mit deinem Pebbo, nie mit einem fremden Server.
-          </Muted>
+          <Muted centred>{texts.privacy}</Muted>
         </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+      </SafeAreaView>
+    </KeyboardAvoidingView>
+  );
+}
+
+function Field({ label, hint, style, ref, ...props }: TextInputProps & { label: string; hint?: string; ref?: Ref<TextInputInstance> }) {
+  const theme = useTheme();
+  return (
+    <View style={styles.field}>
+      {/* The input carries the label for the screen reader, so it is not read twice. */}
+      <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.labels}>
+        <AppText style={[styles.label, { color: theme.text }]}>{label}</AppText>
+        {hint && <Muted>{hint}</Muted>}
+      </View>
+      <TextInput
+        ref={ref}
+        accessibilityLabel={label}
+        {...(hint ? { accessibilityHint: hint } : {})}
+        placeholderTextColor={theme.muted}
+        selectionColor={theme.accent}
+        keyboardAppearance={theme.dark ? 'dark' : 'light'}
+        style={[styles.input, { color: theme.text, backgroundColor: theme.background, borderColor: theme.muted }, style]}
+        {...props}
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  content: { padding: 20, gap: 18 },
+  content: { ...column, padding: 20, gap: 20 },
   hero: { alignItems: 'center', gap: 12, paddingTop: 16 },
-  label: { fontSize: 14, fontWeight: '600' },
+  steps: { gap: 12 },
+  step: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  number: { minWidth: 28, minHeight: 28, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },
+  numberText: { fontSize: 15, fontWeight: '700' },
+  stepText: { flex: 1, fontSize: 16, lineHeight: 23, paddingTop: 2 },
+  form: { gap: 16 },
+  field: { gap: 6 },
+  labels: { gap: 1 },
+  label: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
   input: {
+    minHeight: TOUCH,
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius.card / 1.5,
+    borderRadius: radius.field,
+    borderCurve: 'continuous',
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 17,

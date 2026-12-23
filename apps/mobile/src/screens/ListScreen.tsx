@@ -1,10 +1,15 @@
 import { useCallback, useState, type ReactElement } from 'react';
-import { Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
-import { Icon } from '../components/Icons';
-import { Card, ErrorText, Muted } from '../components/ui';
+import { Alert, FlatList, Platform, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-screens/experimental';
+import { useFocusEffect, useNavigation, type NavigationProp } from '@react-navigation/native';
+import { announce } from '../accessibility';
+import { NativeButton } from '../components/NativeButton';
+import { Card, EmptyState, Loading, Notice } from '../components/ui';
+import type { ErrorCode } from '../errors';
+import { useStrings } from '../i18n';
+import type { TabParams } from '../navigation';
 import { useSession } from '../session';
-import { useTheme } from '../theme';
+import { column, useTheme } from '../theme';
 
 export interface ListItem {
   id: number;
@@ -16,96 +21,124 @@ interface Props<T> {
   load(): Promise<T[]>;
   toItem(value: T): ListItem;
   remove(value: T): Promise<void>;
-  removeLabel: string;
-  confirm: string;
-  empty: string;
+  texts: { remove: string; confirm: string; removed: string; emptyTitle: string; empty: string };
   header?: ReactElement;
 }
 
 /** A list from the core that can be refreshed and whose entries can be removed. */
-export function ListScreen<T>({ load, toItem, remove, removeLabel, confirm, empty, header }: Props<T>) {
+export function ListScreen<T>({ load, toItem, remove, texts, header }: Props<T>) {
   const theme = useTheme();
-  const { explain } = useSession();
+  const strings = useStrings();
+  const { handle } = useSession();
+  const navigation = useNavigation<NavigationProp<TabParams>>();
   const [values, setValues] = useState<T[]>();
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string>();
+  const [removing, setRemoving] = useState<number>();
+  const [error, setError] = useState<ErrorCode>();
 
   const refresh = useCallback(async () => {
-    setRefreshing(true);
     try {
       setValues(await load());
       setError(undefined);
     } catch (cause) {
-      setError(explain(cause));
-    } finally {
-      setRefreshing(false);
+      setError(handle(cause));
     }
-  }, [load, explain]);
+  }, [load, handle]);
 
   useFocusEffect(
     useCallback(() => {
       void refresh();
     }, [refresh]),
   );
+
+  async function pull() {
+    setRefreshing(true);
+    await refresh();
+    setRefreshing(false);
+  }
+
+  async function removeNow(value: T, id: number) {
+    setRemoving(id);
+    try {
+      await remove(value);
+      setValues((current) => current?.filter((other) => toItem(other).id !== id));
+      announce(texts.removed);
+      await refresh();
+    } catch (cause) {
+      const code = handle(cause);
+      setError(code);
+      announce(strings.errors[code]);
+    } finally {
+      setRemoving(undefined);
+    }
+  }
+
   function ask(value: T) {
     const item = toItem(value);
-    Alert.alert(confirm, item.title, [
-      { text: 'Abbrechen', style: 'cancel' },
-      {
-        text: removeLabel,
-        style: 'destructive',
-        onPress: () =>
-          void remove(value)
-            .then(refresh)
-            .catch((cause: unknown) => setError(explain(cause))),
-      },
+    Alert.alert(texts.confirm, item.title, [
+      { text: strings.common.cancel, style: 'cancel' },
+      { text: texts.remove, style: 'destructive', onPress: () => void removeNow(value, item.id) },
     ]);
   }
 
+  const retry = { label: strings.common.retry, onPress: () => void refresh() };
+
+  function placeholder() {
+    if (values) {
+      const openChat = { label: strings.common.openChat, onPress: () => navigation.navigate('Chat') };
+      return <EmptyState face="curious" title={texts.emptyTitle} text={texts.empty} action={openChat} />;
+    }
+    return error ? <EmptyState face="sad" text={strings.errors[error]} action={retry} /> : <Loading />;
+  }
+
   return (
-    <FlatList
-      style={{ backgroundColor: theme.background }}
-      contentContainerStyle={styles.content}
-      data={values ?? []}
-      keyExtractor={(value) => String(toItem(value).id)}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={theme.accent} />}
-      ListHeaderComponent={
-        <View style={styles.header}>
-          {header}
-          {error && <ErrorText>{error}</ErrorText>}
-        </View>
-      }
-      ListEmptyComponent={values ? <Muted>{empty}</Muted> : undefined}
-      renderItem={({ item: value }) => {
-        const item = toItem(value);
-        return (
-          <Card style={styles.item}>
-            <View style={styles.itemText}>
-              <Text style={[styles.title, { color: theme.text }]}>{item.title}</Text>
-              {item.meta && <Text style={[styles.meta, { color: theme.muted }]}>{item.meta}</Text>}
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`${removeLabel}: ${item.title}`}
-              hitSlop={10}
-              onPress={() => ask(value)}
-              style={[styles.remove, { backgroundColor: theme.danger }]}
-            >
-              <Icon name="trash" color={theme.dangerText} size={18} />
-            </Pressable>
-          </Card>
-        );
-      }}
-    />
+    // iOS insets the list for the tab bar itself, on Android the screen has to.
+    <SafeAreaView edges={{ bottom: Platform.OS === 'android' }}>
+      <FlatList
+        contentInsetAdjustmentBehavior="automatic"
+        style={{ backgroundColor: theme.background }}
+        contentContainerStyle={styles.content}
+        data={values ?? []}
+        keyExtractor={(value) => String(toItem(value).id)}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={() => void pull()} tintColor={theme.accent} colors={[theme.accent]} />
+        }
+        ListHeaderComponent={
+          <View style={styles.header}>
+            {header}
+            {error && values && <Notice action={retry}>{`${strings.errors[error]} ${strings.common.stale}`}</Notice>}
+          </View>
+        }
+        ListEmptyComponent={placeholder}
+        renderItem={({ item: value }) => {
+          const item = toItem(value);
+          return (
+            <Card style={[styles.item, removing === item.id && styles.removing]}>
+              <View accessible style={styles.itemText}>
+                <Text style={[styles.title, { color: theme.text }]}>{item.title}</Text>
+                {item.meta && <Text style={[styles.meta, { color: theme.muted }]}>{item.meta}</Text>}
+              </View>
+              <NativeButton
+                kind="danger"
+                icon="trash"
+                label={`${texts.remove}: ${item.title}`}
+                disabled={removing !== undefined}
+                onPress={() => ask(value)}
+              />
+            </Card>
+          );
+        }}
+      />
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 16, gap: 10 },
-  header: { gap: 10 },
+  content: { ...column, padding: 16, gap: 10, flexGrow: 1 },
+  header: { gap: 12 },
   item: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   itemText: { flex: 1, gap: 4 },
-  title: { fontSize: 16, lineHeight: 22 },
-  meta: { fontSize: 13 },
-  remove: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  removing: { opacity: 0.5 },
+  title: { fontSize: 17, lineHeight: 23 },
+  meta: { fontSize: 14, lineHeight: 19 },
 });

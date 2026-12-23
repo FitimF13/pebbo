@@ -1,0 +1,84 @@
+/**
+ * Due reminders while the app is open. The app asks the core every few seconds, shows what
+ * is due and acknowledges it. Push notifications while the app is closed need the push
+ * gateway, which is not built yet (see docs/phone.md).
+ */
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AppState } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import type { AppNotification } from '@pebbo/contracts';
+import { announce } from './accessibility';
+import { useStrings } from './i18n';
+import { acknowledgedUntil } from './pending';
+import { useSession } from './session';
+
+export const POLL_MS = 15_000;
+
+interface Notifications {
+  /** Due and not yet acknowledged. */
+  pending: AppNotification[];
+  acknowledge(): void;
+  /** Whether the last question reached the core. `true` until one failed. */
+  reachable: boolean;
+}
+
+const NotificationsContext = createContext<Notifications>({ pending: [], acknowledge: () => undefined, reachable: true });
+
+export const useNotifications = () => useContext(NotificationsContext);
+
+export function NotificationsProvider({ children }: { children: ReactNode }) {
+  const { client, handle } = useSession();
+  const strings = useStrings();
+  const [pending, setPending] = useState<AppNotification[]>([]);
+  const [reachable, setReachable] = useState(true);
+  const known = useRef(new Set<number>());
+  // Read when a reminder arrives, so changing the language does not restart the polling.
+  const texts = useRef(strings);
+  texts.current = strings;
+
+  const poll = useCallback(async () => {
+    try {
+      const due = await client.notifications();
+      const fresh = due.filter((notification) => !known.current.has(notification.id));
+      if (fresh.length > 0) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+        announce(`${texts.current.due.title(fresh.length)}: ${fresh.map((notification) => notification.text).join(', ')}`);
+      }
+      known.current = new Set(due.map((notification) => notification.id));
+      setPending(due);
+      setReachable(true);
+    } catch (error) {
+      const code = handle(error);
+      setReachable(code !== 'offline' && code !== 'timeout');
+    }
+  }, [client, handle]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const start = () => {
+      void poll();
+      timer ??= setInterval(() => void poll(), POLL_MS);
+    };
+    const stop = () => {
+      if (timer) clearInterval(timer);
+      timer = undefined;
+    };
+    if (AppState.currentState === 'active') start();
+    const subscription = AppState.addEventListener('change', (state) => (state === 'active' ? start() : stop()));
+    return () => {
+      stop();
+      subscription.remove();
+    };
+  }, [poll]);
+
+  const acknowledge = useCallback(() => {
+    const until = acknowledgedUntil(pending);
+    if (until === undefined) return;
+    setPending([]);
+    // If the core does not hear it, the next question brings the reminders back.
+    client.acknowledge(until).catch(handle);
+  }, [client, pending, handle]);
+
+  const value = useMemo(() => ({ pending, acknowledge, reachable }), [pending, acknowledge, reachable]);
+  return <NotificationsContext.Provider value={value}>{children}</NotificationsContext.Provider>;
+}

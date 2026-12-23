@@ -1,0 +1,204 @@
+/**
+ * A phone for the screen tests: the whole app on react-native-web, with a synthetic Pebbo behind
+ * `fetch`, stores in memory and stand-ins for the native parts. Import it before the app.
+ */
+import { act, cleanup, render } from '@testing-library/react';
+import { AccessibilityInfo, Alert, Linking, type AlertButton } from 'react-native';
+import { afterEach, vi } from 'vitest';
+import type { AppMemory, AppNotification, AppReminder } from '@pebbo/contracts';
+import { App, type Services } from '../App';
+import type { ValueStore } from '../storage';
+
+const native = vi.hoisted(() => ({
+  locales: [{ languageTag: 'de-CH', languageCode: 'de' }] as { languageTag: string; languageCode: string }[],
+  localeListeners: new Set<() => void>(),
+}));
+
+vi.mock('expo-localization', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    useLocales: () =>
+      useSyncExternalStore(
+        (listener) => {
+          native.localeListeners.add(listener);
+          return () => native.localeListeners.delete(listener);
+        },
+        () => native.locales,
+      ),
+  };
+});
+vi.mock('expo-haptics', () => ({
+  impactAsync: async () => undefined,
+  notificationAsync: async () => undefined,
+  ImpactFeedbackStyle: { Light: 'light' },
+  NotificationFeedbackType: { Success: 'success', Warning: 'warning', Error: 'error' },
+}));
+vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 6 }));
+vi.mock('expo-status-bar', () => ({ StatusBar: () => null }));
+// The native tab bar exists only on phones. The same navigator drawn by React Navigation stands in for it.
+vi.mock('@react-navigation/bottom-tabs/unstable', async () => {
+  const { createBottomTabNavigator } = await import('@react-navigation/bottom-tabs');
+  const { createElement } = await import('react');
+  return {
+    createNativeBottomTabNavigator: () => {
+      const { Navigator, Screen } = createBottomTabNavigator();
+      return {
+        Navigator: (props: { children: { props: { options: object } }[] }) =>
+          createElement(
+            Navigator as never,
+            { screenOptions: { animation: 'none', lazy: false } } as never,
+            ...props.children.map((child) =>
+              createElement(Screen as never, {
+                ...child.props,
+                options: { ...child.props.options, tabBarIcon: () => null },
+              } as never),
+            ),
+          ),
+        Screen: () => null,
+      };
+    },
+  };
+});
+
+// jsdom lays nothing out, so there is no size to observe.
+vi.stubGlobal(
+  'ResizeObserver',
+  class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+);
+
+/** Change the phone's language, as its settings would while the app is open. */
+export function setPhoneLanguage(...tags: string[]): void {
+  act(() => {
+    native.locales = tags.map((languageTag) => ({ languageTag, languageCode: languageTag.split('-')[0] ?? '' }));
+    native.localeListeners.forEach((listener) => listener());
+  });
+}
+
+export type MemoryStore = ValueStore & { value: string | null };
+
+export function memoryStore(value: string | null = null): MemoryStore {
+  const store = {
+    value,
+    load: async () => store.value,
+    save: async (next: string) => {
+      store.value = next;
+    },
+    clear: async () => {
+      store.value = null;
+    },
+  };
+  return store;
+}
+
+export const ADDRESS = 'http://192.168.1.20:8100';
+const PERSON = { id: 2, name: 'Sara', role: 'adult' };
+export const CREDENTIALS = { address: ADDRESS, token: 'tok', phoneId: 7, phoneName: 'Testhandy', person: PERSON };
+
+/** A synthetic Pebbo. Change its fields to change what it answers. */
+export class FakePebbo {
+  reminders: AppReminder[] = [];
+  memories: AppMemory[] = [];
+  notifications: AppNotification[] = [];
+  offline = false;
+  /** Answer every request with this status. */
+  status: number | undefined;
+  calls: string[] = [];
+  chat: (text: string) => object | Promise<object> = (text) => ({ answer: `Echo: ${text}`, emotion: 'happy', actions: [] });
+
+  fetch: Services['fetch'] = async (url, init) => {
+    const method = init?.method ?? 'GET';
+    const path = url.replace(`${ADDRESS}/api/app`, '');
+    this.calls.push(`${method} ${path}`);
+    if (this.offline) throw new TypeError('Network request failed');
+    if (this.status) return Response.json({ detail: 'Eine Meldung vom Core.' }, { status: this.status });
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, string>) : {};
+    const done = new Response(null, { status: 204 });
+    const id = Number(path.split('/')[2]);
+    switch (`${method} ${path.replace(/\/\d+$/, '')}`) {
+      case 'POST /pair':
+        return body.code === '042817'
+          ? Response.json({ token: 'tok', phone: { id: 7, name: body.name }, person: PERSON })
+          : Response.json({ detail: 'Falscher Code.' }, { status: 404 });
+      case 'GET /me':
+        return Response.json({ person: PERSON, phone: { id: 7, name: 'Testhandy' }, version: '9.8.7' });
+      case 'GET /reminders':
+        return Response.json(this.reminders);
+      case 'DELETE /reminders':
+        this.reminders = this.reminders.filter((reminder) => reminder.id !== id);
+        return done;
+      case 'GET /memories':
+        return Response.json(this.memories);
+      case 'DELETE /memories':
+        this.memories = this.memories.filter((memory) => memory.id !== id);
+        return done;
+      case 'GET /notifications':
+        return Response.json(this.notifications);
+      case 'POST /notifications/ack':
+        this.notifications = [];
+        return done;
+      case 'POST /chat':
+        return Response.json(await this.chat(body.text ?? ''));
+      default:
+        return done;
+    }
+  };
+}
+
+/** What the screen reader was asked to say. */
+export const announced: string[] = [];
+/** The last native dialog. */
+export const dialog: { title: string; text: string; buttons: AlertButton[] } = { title: '', text: '', buttons: [] };
+let openLink: ((event: { url: string }) => void) | undefined;
+
+/** Tap a button of the last native dialog. */
+export async function answerDialog(label: string): Promise<void> {
+  const button = dialog.buttons.find((candidate) => candidate.text === label);
+  if (!button) throw new Error(`The dialog has no button "${label}".`);
+  await act(async () => button.onPress?.());
+}
+
+/** Open a link with the app, as the phone's camera does. */
+export function openUrl(url: string): void {
+  act(() => openLink?.({ url }));
+}
+
+export interface PhoneOptions {
+  paired?: boolean;
+  language?: string | null;
+  credentials?: MemoryStore;
+  pebbo?: FakePebbo;
+}
+
+export async function startApp({ paired = true, language = null, credentials, pebbo = new FakePebbo() }: PhoneOptions = {}) {
+  vi.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation((text) => void announced.push(text));
+  vi.spyOn(AccessibilityInfo, 'isReduceMotionEnabled').mockResolvedValue(true);
+  vi.spyOn(AccessibilityInfo, 'addEventListener').mockReturnValue({ remove: () => undefined } as never);
+  vi.spyOn(Alert, 'alert').mockImplementation((title, text, buttons) => {
+    Object.assign(dialog, { title, text: text ?? '', buttons: buttons ?? [] });
+  });
+  vi.spyOn(Linking, 'getInitialURL').mockResolvedValue(null);
+  vi.spyOn(Linking, 'addEventListener').mockImplementation(((_: string, listener: typeof openLink) => {
+    openLink = listener;
+    return { remove: () => (openLink = undefined) };
+  }) as never);
+  const services = {
+    fetch: pebbo.fetch,
+    credentials: credentials ?? memoryStore(paired ? JSON.stringify(CREDENTIALS) : null),
+    language: memoryStore(language),
+  };
+  const view = render(<App services={services} />);
+  await act(async () => undefined);
+  return { pebbo, services, view };
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  announced.length = 0;
+  Object.assign(dialog, { title: '', text: '', buttons: [] });
+  native.locales = [{ languageTag: 'de-CH', languageCode: 'de' }];
+});
