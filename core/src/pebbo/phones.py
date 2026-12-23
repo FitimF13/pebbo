@@ -19,18 +19,19 @@ import secrets
 import socket
 import time
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from pebbo import __version__, clock
+from pebbo import __version__
 from pebbo.chat import ChatUnavailable, TextChat
 from pebbo.config import ServerConfig
 from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
-from pebbo.store import Person, Phone, Reminder, Role, Store
+from pebbo.delivery import delivery_for
+from pebbo.delivery.api import OutboxItemOut, delivery_routes, outbox_item, reach_of
+from pebbo.store import Person, Phone, Role, Store
 
 PAIRING_SECONDS = 10 * 60
 # Wrong codes in a row after which every open pairing ends.
@@ -234,32 +235,21 @@ class ChatOut(BaseModel):
     actions: list[str]
 
 
-class NotificationOut(BaseModel):
-    id: int
-    kind: Literal["reminder"]
-    text: str
-    due_at: float
-    due_text: str
-
-
 class AcknowledgeIn(BaseModel):
-    # Everything due up to this time was shown.
-    until: float
+    # The entries that were shown. A phone can only acknowledge what it was given.
+    ids: list[int] | None = Field(default=None, max_length=500)
+    # Older apps: everything this phone was given that was due up to this time.
+    until: float | None = None
+
+    @model_validator(mode="after")
+    def names_something(self) -> "AcknowledgeIn":
+        if self.ids is None and self.until is None:
+            raise ValueError("Give the ids that were shown.")
+        return self
 
 
 def _person_info(person: Person) -> PersonInfo:
     return PersonInfo(id=person.id, name=person.name, role=person.role)
-
-
-def _notification(reminder: Reminder) -> NotificationOut:
-    due = datetime.fromtimestamp(reminder.due_at, clock.timezone())
-    return NotificationOut(
-        id=reminder.id,
-        kind="reminder",
-        text=reminder.text,
-        due_at=reminder.due_at,
-        due_text=clock.spoken_datetime(due),
-    )
 
 
 def _bearer(value: str) -> str:
@@ -270,8 +260,9 @@ def _bearer(value: str) -> str:
 def app_router(store: Store, chat: TextChat | None = None) -> APIRouter:
     """The API of the phone app. Everything except pairing acts for the phone's person only."""
     router = APIRouter(prefix="/api/app")
+    reach = delivery_for(store)
 
-    def session(authorization: Annotated[str, Header()] = "") -> AppSession:
+    def session(request: Request, authorization: Annotated[str, Header()] = "") -> AppSession:
         phone = store.phone_by_token_hash(token_hash(_bearer(authorization))) if authorization else None
         person = store.person(phone.person_id) if phone is not None else None
         if phone is None or person is None:
@@ -279,6 +270,8 @@ def app_router(store: Store, chat: TextChat | None = None) -> APIRouter:
         now = time.time()
         if phone.last_seen_at is None or now - phone.last_seen_at > _TOUCH_SECONDS:
             store.touch_phone(phone.id, now)
+        # A request with a valid token is a sign of where the phone is (pebbo.delivery).
+        reach.app_seen(phone, reach_of(request))
         return AppSession(phone, person)
 
     Session = Annotated[AppSession, Depends(session)]
@@ -350,11 +343,16 @@ def app_router(store: Store, chat: TextChat | None = None) -> APIRouter:
         return ChatOut(answer=reply.answer, emotion=reply.emotion, actions=reply.actions)
 
     @router.get("/notifications")
-    def notifications(current: Session) -> list[NotificationOut]:
-        return [_notification(reminder) for reminder in store.phone_notifications(current.phone)]
+    def notifications(current: Session) -> list[OutboxItemOut]:
+        """The person's phone outbox: due reminders that nobody acknowledged yet."""
+        return [outbox_item(item) for item in reach.serve(current.phone)]
 
     @router.post("/notifications/ack", status_code=204)
     def acknowledge(body: AcknowledgeIn, current: Session) -> None:
-        store.acknowledge_phone_notifications(current.phone.id, min(body.until, time.time()))
+        if body.ids is not None:
+            reach.acknowledge(current.phone, ids=body.ids)
+        elif body.until is not None:
+            reach.acknowledge(current.phone, until=body.until)
 
+    router.include_router(delivery_routes(reach, session))
     return router

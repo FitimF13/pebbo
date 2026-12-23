@@ -48,7 +48,7 @@ Pebbo has no command words. After every sentence it decides from the conversatio
 
 - "Merk dir, dass ich Kaffee ohne Zucker trinke" stores a fact for the person speaking. "Vergiss das" removes the last one. "Ich trinke ihn jetzt ohne Zucker" updates the old fact.
 - Lasting things mentioned in passing ("Mein Bruder Leon spielt Fussball") are stored quietly. The control centre marks them as learned in passing.
-- "Erinnere mich in zehn Minuten an den Tee" or "Erinnere mich morgen früh ans Training" plans a reminder. "Morgen früh" means 07:30, "heute Abend" 19:00. Pebbo says the reminder out loud when it is due. If no PC app is connected at that moment, it says it as soon as one connects.
+- "Erinnere mich in zehn Minuten an den Tee" or "Erinnere mich morgen früh ans Training" plans a reminder. "Morgen früh" means 07:30, "heute Abend" 19:00. When it is due, Pebbo says the reminder out loud only if it recognised your voice in the last minutes and heard nobody else. Otherwise, and when you do not answer, it waits in the phone app. See [delivering reminders](delivery.md).
 - Saying the same thing twice does not store it twice. A fact that is almost the same as a stored one, or a reminder for the same task within ten minutes of an open one, is recognised and not stored again.
 - When a conversation ends, Pebbo keeps one or two things you said ("Sara sagte: «Mein Bruder Leon spielt Fussball.»"), so it knows what you talked about. It quotes only sentences in which it clearly recognised your voice, so very short ones are left out. Greetings, Pebbo's answers and what a guest said are not part of it. After "Vergiss das", "Behalte das für dich" or when you delete a fact, Pebbo stops using everything it quoted from you until then. Such entries, and summaries from older versions, are marked "Frühere Zusammenfassung, Pebbo nutzt sie nicht mehr" and stay until you delete them.
 - Pebbo is asked to answer in one or two short sentences, and longer when you want to know more ("Erklär mir das genauer"), ask for an overview or something is dangerous. The language model decides, so an answer can still turn out longer. Pebbo cuts nothing but closing phrases such as "Wie kann ich dir helfen?".
@@ -116,8 +116,9 @@ Environment variables, all optional:
 | `PEBBO_PUBLIC_URL` | `http://<host>:<port>`, with `PEBBO_HOST=0.0.0.0` the detected home network address | Address another instance uses to reach this one |
 | `PEBBO_TIMEZONE` | `Europe/Zurich` | Time zone for reminders |
 | `PEBBO_DECISION_MODEL` | same as `PEBBO_LLM_MODEL` | Ollama model of the action agent that picks tools after every sentence |
-| `PEBBO_QUIET_HOURS` | `22:00-07:00` | Quiet hours: routines do not speak in this window |
-| `PEBBO_PRESENCE_AWAY_MINUTES` | `60` | Minutes without hearing a person after which they count as away, for "when I leave" routines |
+| `PEBBO_QUIET_HOURS` | `22:00-07:00` | Quiet hours: routines do not speak in this window, and reminders go to the phone unless they are urgent or the person set other hours |
+| `PEBBO_PRESENCE_AWAY_MINUTES` | `60` | Minutes without hearing a person after which they count as away, for "when I leave" routines, and no longer as at home for reminders |
+| `PEBBO_PRESENCE_NEAR_MINUTES` | `10` | Minutes after a recognised voice during which Pebbo may say that person's reminders out loud, and during which another voice keeps them silent |
 | `PEBBO_LATITUDE`, `PEBBO_LONGITUDE` | none | Location for sunrise and sunset routines, computed locally |
 | `PEBBO_LOG_TRANSCRIPTS` | off | Set to `1` to log what was said at `INFO`, for troubleshooting only |
 | `PEBBO_LOG_LEVEL` | `INFO` | `INFO` logs who was recognised (as a person number and similarity), new voice requests and chosen actions, never what was said. `DEBUG` also logs transcripts and timings for troubleshooting. Do not share such logs, they contain what was said. |

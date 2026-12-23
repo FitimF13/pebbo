@@ -16,7 +16,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - Memories per person, told apart by voice (CAM++), with guest mode for unknown voices.
 - Conversation summaries quote what the person clearly said, so a mistake in an answer does not come back later. After "Vergiss das" earlier quotes are no longer used. Older summaries stay visible but unused.
-- Reminders in natural language ("in zwei Minuten", "morgen um acht"), spoken at the desk.
+- Reminders in natural language ("in zwei Minuten", "morgen um acht"). Pebbo says a due reminder only to the person it just recognised and when nobody else was heard. Otherwise, during quiet hours and without an answer, it waits in that person's phone app. See [delivering reminders](delivery.md).
 - Pebbo never claims to have done something it has not done: spoken confirmations come from the tools that ran.
 
 ### Act
@@ -31,7 +31,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 ### Phone
 
-- A native iOS and Android app (Expo): pair it with a code or the QR code from the control centre, chat with Pebbo by text with the same personality and tools, and see your reminders and memories. Due reminders show up while the app is open. The app speaks German and English, uses the platforms' own tab bar, headers and buttons, and works with screen readers, large text and reduced motion. It connects only to a Pebbo on the local network. See [phone app](phone.md).
+- A native iOS and Android app (Expo): pair it with a code or the QR code from the control centre, chat with Pebbo by text with the same personality and tools, and see your reminders and memories. Due reminders that Pebbo did not say, or that nobody answered, wait in the app until you acknowledge them. The app speaks German and English, uses the platforms' own tab bar, headers and buttons, and works with screen readers, large text and reduced motion. It connects only to a Pebbo on the local network. See [phone app](phone.md).
 
 ### More than one computer
 

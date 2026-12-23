@@ -36,6 +36,9 @@ class SpeakerTap(FrameProcessor):
         super().__init__()
         self._state = state
         self._chunks: list[np.ndarray] = []
+        # The newest stretch of speech alone, and whether earlier ones are collected with it.
+        self._stretch: list[np.ndarray] = []
+        self._joined = False
         self._pre_roll: deque[np.ndarray] = deque()
         self._rate = SAMPLE_RATE
         self._collecting = False
@@ -50,15 +53,22 @@ class SpeakerTap(FrameProcessor):
                 self._since = self._state.turn_count
         elif isinstance(frame, VADUserStartedSpeakingFrame) and not self._collecting:
             self._collecting = True
+            self._joined = bool(self._chunks)
             if not self._chunks:
                 self._since = self._state.turn_count
+            self._stretch = list(self._pre_roll)
             self._chunks.extend(self._pre_roll)
             self._pre_roll.clear()
         elif isinstance(frame, VADUserStoppedSpeakingFrame) and self._collecting:
             self._collecting = False
-            samples = self._samples()
+            samples = self._samples(self._chunks)
             if len(samples):
-                self._state.identify_in_background(samples, fresh=self._since == self._state.turn_count)
+                self._state.identify_in_background(
+                    samples,
+                    fresh=self._since == self._state.turn_count,
+                    stretch=self._samples(self._stretch) if self._joined else None,
+                )
+            self._stretch = []
         elif isinstance(frame, InputAudioRawFrame):
             self._rate = frame.sample_rate
             self._add(np.frombuffer(frame.audio, dtype=np.int16))
@@ -67,8 +77,11 @@ class SpeakerTap(FrameProcessor):
     def _add(self, chunk: np.ndarray) -> None:
         if self._collecting:
             self._chunks.append(chunk)
+            self._stretch.append(chunk)
             while self._collected() > self._rate * _MAX_SECONDS:
                 self._chunks.pop(0)
+            while sum(len(part) for part in self._stretch) > self._rate * _MAX_SECONDS:
+                self._stretch.pop(0)
             return
         self._pre_roll.append(chunk)
         while sum(len(c) for c in self._pre_roll) > self._rate * _PRE_ROLL_SECONDS:
@@ -77,10 +90,10 @@ class SpeakerTap(FrameProcessor):
     def _collected(self) -> int:
         return sum(len(chunk) for chunk in self._chunks)
 
-    def _samples(self) -> np.ndarray:
-        if not self._chunks:
+    def _samples(self, chunks: list[np.ndarray]) -> np.ndarray:
+        if not chunks:
             return np.zeros(0, dtype=np.float32)
-        audio = np.concatenate(self._chunks).astype(np.float32) / 32768.0
+        audio = np.concatenate(chunks).astype(np.float32) / 32768.0
         if self._rate != SAMPLE_RATE:
             audio = resample_poly(audio, SAMPLE_RATE, self._rate)
         return audio.astype(np.float32)

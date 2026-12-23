@@ -381,29 +381,6 @@ def test_chat_reports_when_the_model_is_not_running(store: Store, monkeypatch: p
     assert client.post("/api/app/chat", json={"text": ""}, headers=bearer(token)).status_code == 422
 
 
-def test_due_reminders_wait_for_the_app_until_it_acknowledges_them(store: Store) -> None:
-    alex = store.add_person("Alex", "owner")
-    sara = store.add_person("Sara", "adult")
-    client = TestClient(create_app(store=store))
-    token = pair(client, alex.id)["token"]
-    phone = store.phones()[0]
-    store.add_reminder(alex.id, "Von früher", phone.created_at - 10)
-    due = store.add_reminder(alex.id, "Paket mitnehmen", phone.created_at + 0.001)
-    store.add_reminder(alex.id, "Später", time.time() + 3600)
-    store.add_reminder(sara.id, "Nicht meins", phone.created_at + 0.001)
-
-    pending = client.get("/api/app/notifications", headers=bearer(token)).json()
-    assert [(n["id"], n["kind"], n["text"]) for n in pending] == [(due.id, "reminder", "Paket mitnehmen")]
-    acknowledged = client.post(
-        "/api/app/notifications/ack", json={"until": time.time()}, headers=bearer(token)
-    )
-    assert acknowledged.status_code == 204
-    assert client.get("/api/app/notifications", headers=bearer(token)).json() == []
-    reminder = store.reminder_by_id(due.id)
-    assert reminder is not None and reminder.status == "delivered"
-    assert [r.text for r in store.reminders(sara.id)] == ["Nicht meins"]
-
-
 def test_the_chat_model_must_be_at_home() -> None:
     from pebbo.chat import complete
 

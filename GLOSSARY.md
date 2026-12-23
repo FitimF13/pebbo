@@ -63,3 +63,7 @@ _Avoid_: Sync, transfer, export
 **Routine**:
 A behaviour a person taught Pebbo in plain language, which Pebbo confirms, saves and then runs on its own.
 _Avoid_: Automation, rule, script
+
+**Outbox**:
+The due reminders of one person that wait for their phone until the person acknowledges them, because Pebbo could not say them out loud or got no answer.
+_Avoid_: Queue, inbox, notification list

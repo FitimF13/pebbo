@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from pebbo import clock
+from pebbo.delivery import delivery_for
 from pebbo.people.speaker import merged
 from pebbo.store import Device, Memory, Person, Reminder, Role, Store, VoiceClaim
 
@@ -190,6 +191,8 @@ def control_router(store: Store) -> APIRouter:
         if require_person(person_id).role == "owner":
             raise HTTPException(400, "Der Besitzer kann nicht entfernt werden.")
         store.remove_person(person_id)
+        # A later person may get the same number and must not inherit where this one was.
+        delivery_for(store).forget_person(person_id)
 
     @router.delete("/people/{person_id}/voice", status_code=204)
     def reset_voice(person_id: int) -> None:

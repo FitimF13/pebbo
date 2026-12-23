@@ -43,6 +43,11 @@ def create_app(
 
     store = store or (voice.store if voice is not None else None)
     routines, calendars = _planning(store, voice)
+    delivery = None
+    if store is not None:
+        from pebbo.delivery import delivery_for
+
+        delivery = delivery_for(store)
     integrations = None
     if store is not None:
         from pebbo.tools.mcp import McpTools
@@ -52,6 +57,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if delivery is not None:
+            # Due reminders reach the phone outbox also when no voice pipeline is loaded.
+            delivery.router.start()
         if voice is not None:
             voice.scheduler.start()
             if voice.router is not None:
@@ -71,6 +79,8 @@ def create_app(
             await voice.scheduler.stop()
             if voice.router is not None:
                 await voice.router.stop()
+        if delivery is not None:
+            await delivery.router.stop()
 
     app = FastAPI(
         title="Pebbo core",

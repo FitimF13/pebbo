@@ -276,7 +276,7 @@ async def run_conversation(
     async def on_connected(_transport: object, _client: object) -> None:
         logger.info("Client connected")
         await send({"type": "wake", "state": "asleep" if config.require_wake_phrase else "awake"})
-        services.scheduler.connect(speak)
+        services.scheduler.connect(speak, state.voice_source)
         await services.scheduler.deliver_due()
 
     @transport.event_handler("on_client_disconnected")

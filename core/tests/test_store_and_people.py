@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from pebbo import clock
+from pebbo.delivery import delivery_for
 from pebbo.people.speaker import MATCH_THRESHOLD, Identification, best_match, merged, normalise
 from pebbo.reminders import ReminderScheduler, reminder_text
 from pebbo.store import LEGACY_SUMMARY, QUOTED_SUMMARY, Store
@@ -176,17 +177,24 @@ def test_reminder_wording_mentions_late_delivery(store: Store) -> None:
     assert "du hattest eine Erinnerung" in reminder_text(reminder, alex, reminder.due_at + 600)
 
 
-def test_scheduler_speaks_due_reminders_only_when_someone_listens(store: Store) -> None:
+def test_scheduler_says_a_reminder_only_to_a_recognised_voice(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PEBBO_QUIET_HOURS", "12:00-12:00")  # the test may run at night
     alex = store.add_person("Alex", "owner")
     store.add_reminder(alex.id, "Paket mitnehmen", time.time() - 1)
     scheduler = ReminderScheduler(store)
+    heard = delivery_for(store).whereabouts
+    desk = object()
     spoken: list[str] = []
 
     async def speak(text: str) -> None:
         spoken.append(text)
 
     assert asyncio.run(scheduler.deliver_due()) == 0
-    scheduler.connect(speak)
+    scheduler.connect(speak, desk)
+    assert asyncio.run(scheduler.deliver_due()) == 0  # connected, but nobody was recognised
+    heard.voice_recognised(heard.voice_started(desk), alex.id)
     assert asyncio.run(scheduler.deliver_due()) == 1
     assert spoken == ["Alex, ich soll dich erinnern: Paket mitnehmen."]
     assert asyncio.run(scheduler.deliver_due()) == 0
