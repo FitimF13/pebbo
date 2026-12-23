@@ -1,0 +1,554 @@
+"""Encryption at rest for the credentials an instance must be able to use again.
+
+Access tokens of integrations, private calendar addresses and the token for calling another
+instance are stored encrypted (decision 109). Tokens that are only checked, such as a phone's,
+stay hashes and never come here.
+
+- Values are encrypted and authenticated with Fernet from the ``cryptography`` library. Nothing
+  here designs cryptography: this module only decides which key a value gets and where keys live.
+- Each instance has its own keys in ``keys/keyring.json`` in its data directory, next to but
+  outside the database. The directory is created for the instance's user only.
+- A stored value says which key sealed it. A missing, wrong or damaged key never yields a value
+  and never gets replaced: reading reports the value as locked, and storing is refused as long as
+  it could strand what is already stored.
+- Values from before this existed stay as they are until ``pebbo secrets migrate`` encrypts them
+  after a backup (``pebbo.setup.credentials``). Until then such an instance keeps working as before.
+
+For backups (:func:`export_keyring`, :func:`install_keyring`, :func:`inspect`): a database is only
+complete together with its keyring.
+
+Messages of :class:`VaultError` are safe to show and to share. No function here logs, prints or
+puts a secret or a key into an error.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import secrets
+import sqlite3
+import stat
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import closing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from cryptography.fernet import Fernet, InvalidToken
+
+KEY_DIR = "keys"
+KEY_FILE = "keyring.json"
+VERSION = 1
+# A sealed value is "sealed-v1:<key id>:<Fernet token>". Anything else is a value from before.
+PREFIX = "sealed-v1:"
+
+# Every column with a secret the core must read back. The tables belong to different modules and
+# may not exist yet. A new secret column must be added here, so migration, rotation and the
+# checks cover it.
+SECRET_COLUMNS = (("mcp_servers", "token"), ("calendar_sources", "url"), ("peers", "outgoing_token"))
+
+# What the control centre says when a secret cannot be stored. Its texts are German.
+NOT_STORED = "Zugangsdaten können gerade nicht sicher gespeichert werden. «pebbo doctor» sagt, was fehlt."
+
+_KEY_ID = re.compile(r"[0-9a-f]{16}")
+
+
+class VaultError(Exception):
+    """Credentials cannot be stored or read. The message is safe to show and to share."""
+
+
+class KeyMissing(VaultError):
+    def __init__(self) -> None:
+        super().__init__("The key for the stored credentials is missing.")
+
+
+class KeyDamaged(VaultError):
+    def __init__(self) -> None:
+        super().__init__("The key file for the stored credentials cannot be read.")
+
+
+class WrongKey(VaultError):
+    def __init__(self) -> None:
+        super().__init__("Stored credentials were encrypted with a key this instance does not have.")
+
+
+class DamagedValue(VaultError):
+    def __init__(self) -> None:
+        super().__init__("A stored credential is damaged or was encrypted with another key.")
+
+
+@dataclass(frozen=True)
+class _Key:
+    id: str
+    created_at: float
+    secret: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Keyring:
+    """The keys of one instance. The first seals new values, the others only open older ones."""
+
+    keys: tuple[_Key, ...] = field(repr=False)
+
+    @classmethod
+    def generate(cls) -> Keyring:
+        return cls((_new_key(),))
+
+    @classmethod
+    def parse(cls, document: bytes) -> Keyring:
+        """Read a keyring file.
+
+        Raises:
+            KeyDamaged: It is not a complete keyring of a version this Pebbo knows.
+        """
+        try:
+            content = json.loads(document.decode("utf-8"))
+            if content["version"] != VERSION or not content["keys"]:
+                raise ValueError
+            keys = tuple(
+                _Key(str(key["id"]), float(key["created_at"]), str(key["key"])) for key in content["keys"]
+            )
+            for key in keys:
+                if not _KEY_ID.fullmatch(key.id):
+                    raise ValueError
+                Fernet(key.secret)
+            if len({key.id for key in keys}) != len(keys):
+                raise ValueError
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise KeyDamaged from None
+        return cls(keys)
+
+    def document(self) -> bytes:
+        keys = [{"id": key.id, "created_at": key.created_at, "key": key.secret} for key in self.keys]
+        return (json.dumps({"version": VERSION, "keys": keys}, indent=2) + "\n").encode("utf-8")
+
+    @property
+    def primary(self) -> str:
+        return self.keys[0].id
+
+    @property
+    def ids(self) -> frozenset[str]:
+        return frozenset(key.id for key in self.keys)
+
+    def with_new_key(self) -> Keyring:
+        """This keyring with a fresh first key. The earlier keys stay, so older values and
+        backups of the database can still be read."""
+        return Keyring((_new_key(), *self.keys))
+
+    def seal(self, value: str) -> str:
+        key = self.keys[0]
+        return f"{PREFIX}{key.id}:{Fernet(key.secret).encrypt(value.encode('utf-8')).decode('ascii')}"
+
+    def open(self, stored: str) -> str:
+        """Decrypt a sealed value.
+
+        Raises:
+            WrongKey: The key that sealed it is not in this keyring.
+            DamagedValue: The value was changed, cut off or sealed with another key of that name.
+        """
+        wanted, _, token = stored[len(PREFIX) :].partition(":")
+        key = next((key for key in self.keys if key.id == wanted), None)
+        if key is None:
+            raise WrongKey
+        try:
+            return Fernet(key.secret).decrypt(token.encode("ascii")).decode("utf-8")
+        except (InvalidToken, UnicodeError):
+            raise DamagedValue from None
+
+
+def _new_key() -> _Key:
+    return _Key(secrets.token_hex(8), time.time(), Fernet.generate_key().decode("ascii"))
+
+
+def is_sealed(stored: str) -> bool:
+    return stored.startswith(PREFIX)
+
+
+def sealed_with(stored: str) -> str:
+    """The id of the key that sealed a value."""
+    return stored[len(PREFIX) :].partition(":")[0]
+
+
+def open_value(stored: str, keyring: Keyring | None) -> str:
+    """A stored value as the core uses it. A value from before encryption is returned as it is.
+
+    Raises:
+        VaultError: The value is sealed and cannot be opened.
+    """
+    if not is_sealed(stored):
+        return stored
+    if keyring is None:
+        raise KeyMissing
+    return keyring.open(stored)
+
+
+def read_value(stored: str, keyring: Keyring | None) -> tuple[str, bool]:
+    """A stored value and whether it is locked. A locked value is returned as an empty text."""
+    try:
+        return open_value(stored, keyring), False
+    except VaultError:
+        return "", True
+
+
+# Key files --------------------------------------------------------------------
+
+
+def default_key_dir(database: Path) -> Path:
+    return database.parent / KEY_DIR
+
+
+def load_keyring(key_dir: Path) -> Keyring | None:
+    """The instance's keyring, or ``None`` if it has none yet. Changes nothing.
+
+    Raises:
+        KeyDamaged: There is a key file, but it cannot be used.
+    """
+    try:
+        document = (key_dir / KEY_FILE).read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise KeyDamaged from None
+    return Keyring.parse(document)
+
+
+def create_keyring(key_dir: Path) -> Keyring:
+    """Give an instance its first key, unless another process just did. Never replaces a file."""
+    return _write_new(key_dir, Keyring.generate())
+
+
+def export_keyring(key_dir: Path) -> bytes | None:
+    """The keyring as a backup must keep it, checked, or ``None`` if the instance has none yet.
+
+    The result opens every stored credential, so it may only go into an encrypted backup.
+    """
+    keyring = load_keyring(key_dir)
+    return keyring.document() if keyring else None
+
+
+def install_keyring(key_dir: Path, document: bytes) -> None:
+    """Put a keyring from a backup into a data directory, readable for this user only.
+
+    Raises:
+        KeyDamaged: The document is not a keyring.
+        VaultError: The directory already has a different keyring. It is never replaced.
+    """
+    wanted = Keyring.parse(document)
+    if _write_new(key_dir, wanted) != wanted:
+        raise VaultError("This data directory already has a different key. It was not replaced.")
+
+
+def replace_keyring(key_dir: Path, keyring: Keyring) -> None:
+    """Swap the key file for a newer version of itself in one step. For key rotation only."""
+    target = key_dir / KEY_FILE
+    temporary = _temporary(key_dir, keyring)
+    try:
+        os.replace(temporary, target)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise VaultError("The new key could not be saved. The earlier key is still in place.") from None
+
+
+def _temporary(key_dir: Path, keyring: Keyring) -> Path:
+    private_directory(key_dir)
+    try:
+        handle, name = tempfile.mkstemp(prefix=".keyring-", dir=key_dir)  # Readable for its owner only.
+        with os.fdopen(handle, "wb") as file:
+            file.write(keyring.document())
+            file.flush()
+            os.fsync(file.fileno())
+    except OSError:
+        raise VaultError("The key could not be saved in the data directory.") from None
+    return Path(name)
+
+
+def _write_new(key_dir: Path, keyring: Keyring) -> Keyring:
+    """Create the key file completely or not at all. Returns the keyring that is in place then."""
+    temporary = _temporary(key_dir, keyring)
+    target = key_dir / KEY_FILE
+    try:
+        if sys.platform == "win32":
+            os.rename(temporary, target)  # Fails on Windows if the target exists.
+        else:
+            os.link(temporary, target)  # A rename would silently replace the target here.
+    except FileExistsError:
+        existing = load_keyring(key_dir)
+        if existing is None:
+            raise KeyDamaged from None
+        return existing
+    except OSError:
+        raise VaultError("The key could not be saved in the data directory.") from None
+    finally:
+        temporary.unlink(missing_ok=True)
+    return keyring
+
+
+def private_directory(path: Path) -> None:
+    """Create a directory that only this user and the system's administrators can use.
+
+    An existing directory stays as it is. ``pebbo doctor`` reports one that others can read.
+    """
+    if path.is_dir():
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(FileExistsError):
+            if sys.platform == "win32":
+                _create_private_directory(path)
+            else:
+                os.mkdir(path, 0o700)
+    except OSError:
+        raise VaultError("A private directory could not be created in the data directory.") from None
+
+
+def others_have_access(path: Path) -> bool:
+    """Whether other ordinary users of this computer can read a file or directory."""
+    if sys.platform == "win32":
+        return bool(_BROAD_ACCESS.search(_access_list(path)))
+    return bool(stat.S_IMODE(path.stat().st_mode) & 0o077)
+
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    # The access list Python itself applies for os.mkdir(mode=0o700) since 3.12.4: the system,
+    # administrators and the owner, inherited by the files inside, nothing from the parent.
+    _PRIVATE_ACCESS = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"
+    # Allow entries for everyone, authenticated, ordinary, interactive, network, anonymous,
+    # guest and domain users.
+    _BROAD_ACCESS = re.compile(r"\(A;[^;)]*;[^;)]*;[^;)]*;[^;)]*;(WD|AU|BU|IU|NU|AN|BG|LG|DU|DG)\)")
+    _SDDL_REVISION = 1
+    _SE_FILE_OBJECT = 1
+    _DACL = 4
+
+    class _SecurityAttributes(ctypes.Structure):
+        _fields_ = (
+            ("length", wintypes.DWORD),
+            ("descriptor", wintypes.LPVOID),
+            ("inherit_handle", wintypes.BOOL),
+        )
+
+    def _free(pointer: Any) -> None:
+        free = ctypes.WinDLL("kernel32", use_last_error=True).LocalFree
+        free.argtypes = (wintypes.HLOCAL,)
+        free.restype = wintypes.HLOCAL
+        free(pointer)
+
+    def _create_private_directory(path: Path) -> None:
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        convert = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+        convert.argtypes = (
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.LPVOID),
+            wintypes.LPVOID,
+        )
+        convert.restype = wintypes.BOOL
+        create = kernel32.CreateDirectoryW
+        create.argtypes = (wintypes.LPCWSTR, ctypes.POINTER(_SecurityAttributes))
+        create.restype = wintypes.BOOL
+        descriptor = wintypes.LPVOID()
+        if not convert(_PRIVATE_ACCESS, _SDDL_REVISION, ctypes.byref(descriptor), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
+            if not create(str(path), ctypes.byref(attributes)):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            _free(descriptor)
+
+    def _access_list(path: Path) -> str:
+        """Who may access a path, in Windows' own text form (SDDL)."""
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        read = advapi32.GetNamedSecurityInfoW
+        read.argtypes = (
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.LPVOID,
+            wintypes.LPVOID,
+            wintypes.LPVOID,
+            ctypes.POINTER(wintypes.LPVOID),
+        )
+        read.restype = wintypes.DWORD
+        convert = advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW
+        convert.argtypes = (
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.LPWSTR),
+            wintypes.LPVOID,
+        )
+        convert.restype = wintypes.BOOL
+        descriptor = wintypes.LPVOID()
+        failed = read(str(path), _SE_FILE_OBJECT, _DACL, None, None, None, None, ctypes.byref(descriptor))
+        if failed:
+            raise ctypes.WinError(failed)
+        try:
+            text = wintypes.LPWSTR()
+            if not convert(descriptor, _SDDL_REVISION, _DACL, ctypes.byref(text), None):
+                raise ctypes.WinError(ctypes.get_last_error())
+            try:
+                return text.value or ""
+            finally:
+                _free(text)
+        finally:
+            _free(descriptor)
+
+
+# The secrets in a database ----------------------------------------------------
+
+
+def stored_secrets(db: sqlite3.Connection) -> Iterator[tuple[str, str, int, str]]:
+    """Every stored secret as (table, column, row id, stored value). Empty values are skipped."""
+    for table, column in SECRET_COLUMNS:
+        known = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,))
+        if known.fetchone() is None:
+            continue
+        query = f"SELECT rowid, {column} FROM {table} WHERE {column} != '' ORDER BY rowid"  # noqa: S608
+        for row_id, value in db.execute(query).fetchall():
+            yield table, column, int(row_id), str(value)
+
+
+@dataclass(frozen=True)
+class Protection:
+    """How the stored credentials of an instance are protected right now."""
+
+    # "ready", "none" (no key yet) or "damaged".
+    key: str
+    # Stored without encryption, from before it existed.
+    plain: int = 0
+    # Sealed with the key for new values.
+    current: int = 0
+    # Sealed with an older key that is still in the keyring.
+    retired: int = 0
+    # Sealed, but no key opens them.
+    locked: int = 0
+    # Other users of this computer can read the key.
+    exposed: bool = False
+
+    @property
+    def usable(self) -> bool:
+        """Whether every stored credential can be read."""
+        return self.key != "damaged" and not self.locked
+
+
+def inspect(database: Path, key_dir: Path | None = None) -> Protection:
+    """Check the credentials of an instance without changing anything.
+
+    A backup uses it to verify that a database and a keyring belong together before they go live.
+
+    Raises:
+        sqlite3.Error: The database cannot be read.
+    """
+    key_dir = key_dir or default_key_dir(database)
+    try:
+        keyring, key = load_keyring(key_dir), "ready"
+    except KeyDamaged:
+        keyring, key = None, "damaged"
+    if keyring is None and key == "ready":
+        key = "none"
+    counts = {"plain": 0, "current": 0, "retired": 0, "locked": 0}
+    if database.exists():
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+            for _table, _column, _row, stored in stored_secrets(db):
+                counts[_state(stored, keyring)] += 1
+    exposed = False
+    with contextlib.suppress(OSError):
+        exposed = any(others_have_access(path) for path in (key_dir, key_dir / KEY_FILE) if path.exists())
+    return Protection(key, exposed=exposed, **counts)
+
+
+def _state(stored: str, keyring: Keyring | None) -> str:
+    if not is_sealed(stored):
+        return "plain"
+    try:
+        open_value(stored, keyring)
+    except VaultError:
+        return "locked"
+    return "current" if keyring and sealed_with(stored) == keyring.primary else "retired"
+
+
+class Vault:
+    """Seals and opens the secrets of one open instance database."""
+
+    def __init__(self, key_dir: Path | None, db: sqlite3.Connection, lock: threading.Lock) -> None:
+        """``key_dir`` is ``None`` for a database in memory, whose key lives in memory as well."""
+        self._key_dir = key_dir
+        self._db = db
+        self._db_lock = lock
+        self._keyring = Keyring.generate() if key_dir is None else None
+
+    def _load(self) -> Keyring | None:
+        if self._key_dir is not None:
+            # Another process may have created or rotated the key since this one last looked.
+            self._keyring = load_keyring(self._key_dir)
+        return self._keyring
+
+    def _for_writing(self) -> Keyring | None:
+        """The keyring that seals a new value, or ``None`` while this instance stores values as before."""
+        keyring = self._load()
+        with self._db_lock:
+            stored = [value for _table, _column, _row, value in stored_secrets(self._db)]
+        sealed = {sealed_with(value) for value in stored if is_sealed(value)}
+        if keyring is None:
+            if sealed:
+                raise KeyMissing
+            if stored:
+                return None  # Unencrypted values from before: encrypted together by an explicit migration.
+            assert self._key_dir is not None  # noqa: S101 - a database in memory always has a keyring
+            keyring = self._keyring = create_keyring(self._key_dir)
+        elif not sealed <= keyring.ids:
+            # A new value under this key would be lost once the right key is back.
+            raise WrongKey
+        return keyring
+
+    def ensure_writable(self) -> None:
+        """Raise :class:`VaultError` now if a secret could not be stored. May create the first key."""
+        self._for_writing()
+
+    def seal(self, value: str) -> str:
+        """A secret as it is stored. An empty value stays empty.
+
+        Call it without holding the database lock.
+
+        Raises:
+            VaultError: Storing the value could strand it or values that are already stored.
+        """
+        if not value:
+            return ""
+        keyring = self._for_writing()
+        if keyring is not None:
+            return keyring.seal(value)
+        if is_sealed(value):
+            raise VaultError("This value cannot be stored before the stored credentials are encrypted.")
+        return value
+
+    def open(self, stored: str) -> str:
+        """A stored secret as the core uses it.
+
+        Raises:
+            VaultError: The value is sealed and cannot be opened. Nothing is changed.
+        """
+        if not is_sealed(stored):
+            return stored
+        keyring = self._keyring
+        if keyring is None or sealed_with(stored) not in keyring.ids:
+            keyring = self._load()
+        return open_value(stored, keyring)
+
+    def read(self, stored: str) -> tuple[str, bool]:
+        """A stored secret and whether it is locked. A locked secret is returned as an empty text."""
+        try:
+            return self.open(stored), False
+        except VaultError:
+            return "", True

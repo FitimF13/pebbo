@@ -29,6 +29,7 @@ from pebbo.calendars.storage import CalendarBook, CalendarSource, calendar_book
 from pebbo.store import Store
 
 Fetch = Callable[[str], str]
+LOCKED = "Die gespeicherte Adresse ist nicht lesbar. «pebbo doctor» sagt, was fehlt."
 MAX_BYTES = 5 * 1024 * 1024
 SYNC_INTERVAL_SECONDS = 30 * 60
 _LOCAL_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal", ".localdomain")
@@ -95,6 +96,9 @@ def sync_source(store: Store, source: CalendarSource, fetch: Fetch = fetch_url) 
     book = calendar_book(store)
     if source.external and not source.allow_external:
         raise PermissionError("Externer Host nicht freigegeben.")
+    if source.locked:
+        book.synced(source.id, LOCKED)
+        raise CalendarAddressError(LOCKED)
     if source.external:
         netguard.allow((source.host,))
     try:

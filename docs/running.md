@@ -59,7 +59,7 @@ Pebbo has no command words. After every sentence it decides from the conversatio
 - When a conversation ends, Pebbo keeps one or two things you said ("Sara sagte: «Mein Bruder Leon spielt Fussball.»"), so it knows what you talked about. It quotes only sentences in which it clearly recognised your voice, so very short ones are left out. Greetings, Pebbo's answers and what a guest said are not part of it. After "Vergiss das", "Behalte das für dich" or when you delete a fact, Pebbo stops using everything it quoted from you until then. Such entries, and summaries from older versions, are marked "Frühere Zusammenfassung, Pebbo nutzt sie nicht mehr" and stay until you delete them.
 - Pebbo is asked to answer in one or two short sentences, and longer when you want to know more ("Erklär mir das genauer"), ask for an overview or something is dangerous. The language model decides, so an answer can still turn out longer. Pebbo cuts nothing but closing phrases such as "Wie kann ich dir helfen?".
 - The control centre shows everything per person and lets you delete or add entries and cancel reminders.
-- All of this is stored in one local database (`%LOCALAPPDATA%\Pebbo\pebbo.sqlite3` on Windows, `~/.local/share/pebbo/` on Linux, or `PEBBO_DATA_DIR`). Voices are stored as numeric fingerprints, never as recordings.
+- All of this is stored in one local database (`%LOCALAPPDATA%\Pebbo\pebbo.sqlite3` on Windows, `~/.local/share/pebbo/` on Linux, or `PEBBO_DATA_DIR`). Voices are stored as numeric fingerprints, never as recordings. Access tokens and private calendar addresses are encrypted in it, see [stored credentials](#stored-credentials-and-their-key).
 
 ## Routines, calendar and the morning briefing
 
@@ -82,6 +82,41 @@ The physical Pebbo (an ESP32-S3-BOX-3 in a printed case) connects to the running
 ## The phone app
 
 Start the core with `PEBBO_HOST=0.0.0.0`, open the control centre, go to **Geräte** and create a code for a person under **Handys**. Scan the QR code with the phone's camera to open the Pebbo app, or type the address and the code in the app. The phone then chats with Pebbo as that person and shows their reminders and memories. Building and installing the app is described in [phone app](phone.md#building-the-app).
+
+## Stored credentials and their key
+
+Pebbo encrypts the credentials it has to use again: access tokens of integrations, the addresses of calendar subscriptions (a private calendar link contains a secret) and the token for a second instance. Tokens that Pebbo only checks, such as a phone's, are stored as hashes. The key is created with the first credential and lives outside the database, in the `keys` directory of the data directory:
+
+| | Windows | Linux |
+| --- | --- | --- |
+| Key file | `%LOCALAPPDATA%\Pebbo\keys\keyring.json` | `~/.local/share/pebbo/keys/keyring.json` |
+| Who can read it | Your user, the system and administrators. The `keys` directory takes over no access rights from the directory above. | Only your user: the directory has mode 700, the file mode 600. |
+
+With `--data-dir` or `PEBBO_DATA_DIR` the `keys` directory is inside that directory. `pebbo doctor` checks the stored credentials and warns when other users of the computer can read the key. A `keys` directory you copy or restore yourself keeps the access rights you give it.
+
+- **Back up the `keys` directory together with the database.** The database alone does not reveal the credentials, and without the key nobody can read them, including you. Keep a copy of the key as safe as a password.
+- **If the key is missing, damaged or from another instance,** Pebbo still starts and talks. The integrations, calendars and handoffs that need a stored credential are off, new credentials are refused, and nothing is overwritten. `pebbo doctor` says what is wrong. Restore the `keys` directory from your backup. If the key is lost for good, remove the affected integrations, calendar subscriptions and the other instance in the control centre and add them again. Pebbo makes a new key only when no stored credential needs the old one.
+
+### After updating from an earlier version
+
+Earlier versions stored these credentials as they were entered. Pebbo keeps working with them and never converts them on its own. `pebbo doctor`, `pebbo setup` and the log of `pebbo serve` point them out. Convert them once:
+
+```sh
+uv run pebbo secrets migrate --dry-run   # shows what would happen
+uv run pebbo secrets migrate
+```
+
+The command first copies the database to `backups` in the data directory and checks the copy. Then it encrypts all credentials in one step. If anything fails, none is changed and the command can be repeated. A running Pebbo keeps working. The copy still contains the credentials unencrypted, so delete it once Pebbo works. To go back instead, stop Pebbo and put the copy in the place of `pebbo.sqlite3`.
+
+### A new key
+
+```sh
+uv run pebbo secrets rotate
+```
+
+This adds a new key and encrypts every stored credential with it, again all or none. Earlier keys stay in `keyring.json`, so a backup of the database from before the change can still be read. If the command is interrupted, every credential stays readable and running it again finishes the change. Back up the `keys` directory afterwards. If someone may have copied the key and the database, also replace the tokens where they were issued, for example in Home Assistant.
+
+Both commands accept `--json` and `--data-dir`, contact nothing and never print a credential or a key.
 
 ## For smooth conversations
 

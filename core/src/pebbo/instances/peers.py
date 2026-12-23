@@ -21,6 +21,7 @@ from typing import Any
 from loguru import logger
 
 from pebbo.store import Store
+from pebbo.vault import NOT_STORED, VaultError
 
 INVITE_SECONDS = 10 * 60
 _INSERT_PEER = (
@@ -36,6 +37,8 @@ CREATE TABLE IF NOT EXISTS peers (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     address TEXT NOT NULL,
+    -- Used to call the other instance, so it is stored encrypted (pebbo.vault). The token the
+    -- other instance calls us with is only checked and stays a hash.
     outgoing_token TEXT NOT NULL,
     incoming_token_hash TEXT NOT NULL UNIQUE,
     created_at REAL NOT NULL
@@ -126,6 +129,12 @@ class Peers:
             cursor = self.store._db.execute(sql, params)
             return int(cursor.lastrowid or 0)
 
+    def _seal(self, token: str) -> str:
+        try:
+            return self.store.vault.seal(token)
+        except VaultError as error:
+            raise PeerError(NOT_STORED) from error
+
     # Pairing --------------------------------------------------------------
 
     def invite(self, now: float | None = None) -> str:
@@ -156,11 +165,12 @@ class Peers:
                 logger.warning("Too many wrong pairing codes, open invitations were withdrawn")
             raise PeerError("Dieser Code ist ungültig oder abgelaufen.")
         self._failed_attempts = 0
+        sealed = self._seal(token_for_them)  # Before the code is used up, so a failure keeps it valid.
         self._write("DELETE FROM peer_invites WHERE code = ?", (code.strip(),))
         token_for_us = secrets.token_urlsafe(32)
         self._write(
             _INSERT_PEER,
-            (name.strip()[:40] or "Pebbo", address.rstrip("/"), token_for_them, _hash(token_for_us), now),
+            (name.strip()[:40] or "Pebbo", address.rstrip("/"), sealed, _hash(token_for_us), now),
         )
         logger.info("Paired with another Pebbo instance")
         return token_for_us
@@ -169,6 +179,11 @@ class Peers:
         """Pair with the instance at ``address`` using the code it shows."""
         address = address.rstrip("/")
         token_for_them = secrets.token_urlsafe(32)
+        try:
+            # Before the other instance pairs, so it is not left with a peer that never stored its token.
+            self.store.vault.ensure_writable()
+        except VaultError as error:
+            raise PeerError(NOT_STORED) from error
         try:
             reply = self._transport(
                 f"{address}/api/peer/pair",
@@ -182,7 +197,7 @@ class Peers:
             raise PeerError(str(reply.get("detail", "Die Kopplung hat nicht geklappt.")))
         peer_id = self._write(
             _INSERT_PEER,
-            (their_name[:40], address, token_for_us, _hash(token_for_them), time.time()),
+            (their_name[:40], address, self._seal(token_for_us), _hash(token_for_them), time.time()),
         )
         peer = self.peer(peer_id)
         if peer is None:
@@ -257,11 +272,11 @@ class Peers:
                 reply = self._transport(
                     f"{peer['address']}/api/peer/handoff",
                     {"from": self.name, "person": row["person_name"], "content": row["content"]},
-                    peer["outgoing_token"],
+                    self.store.vault.open(peer["outgoing_token"]),
                 )
                 # Only a confirmed receipt counts, not any answer.
                 status = "sent" if reply.get("status") == "received" else "failed"
-            except (OSError, urllib.error.URLError, ValueError) as error:
+            except (OSError, urllib.error.URLError, ValueError, VaultError) as error:
                 logger.warning("Handoff could not be sent: {}", type(error).__name__)
                 status = "failed"
         self._write(

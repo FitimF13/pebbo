@@ -86,4 +86,3 @@ The first time Pebbo recognises a person on a day, from 05:00, and there is some
 - Presence from phones, the phone app and Bluetooth beacons (phase 4).
 - Triggers for calendar events ("when a meeting starts") and actions that send a push or ask the other instance.
 - Calendar connectors with sign-in (iCloud, Google, Microsoft 365) and phones subscribing to Pebbo's calendar (Radicale, decision 27).
-- Encrypting stored subscription addresses together with other credentials.

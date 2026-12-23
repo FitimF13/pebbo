@@ -28,7 +28,7 @@ The instances reach each other on the same network or over a private VPN such as
 1. In the home control centre, tab **Büro & Zuhause**, click **Code erzeugen**. The code is valid for ten minutes. After five wrong codes in a row, every open code is withdrawn, so nobody on the network can guess it; just create a new one.
 2. In the office control centre, same tab, enter the home address (for example `http://192.168.1.10:8100`) and the code, then **Verbinden**.
 
-Each instance now holds its own token for the other. **Trennen** on either side revokes it at once.
+Each instance now holds its own token for the other. **Trennen** on either side revokes it at once. The token for calling the other instance is stored encrypted with the instance's own key, and the token the other instance calls with only as a hash (see [stored credentials](running.md#stored-credentials-and-their-key)).
 
 ## Handoffs
 

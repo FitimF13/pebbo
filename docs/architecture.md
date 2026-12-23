@@ -60,7 +60,7 @@ During development everything runs on the gaming PC. The services that later mov
 | **Calendar** | Pebbo's own appointments per person or household and read-only ICS subscriptions from hosts the owner allowed (`pebbo.calendars`), feeding the context and the morning briefing (`pebbo.briefing`). |
 | **Integrations** | Home Assistant, Music Assistant, calendars and optional providers, each as a connector that declares its actions, inputs, permissions and outbound hosts. MCP servers (`pebbo.tools.mcp`) are configured in the control centre; their tools are registered in the tool registry with the server's permission, and Home Assistant's device states feed the per-turn context. See [smart home and music](smart-home.md). |
 | **Pairing service** | Short-lived codes for phones, bodies, compute workers and the second instance. Revocation takes effect immediately. |
-| **Setup and diagnostics** | `pebbo setup` prepares an instance and `pebbo doctor` checks it (`pebbo.setup`). Settings live in `settings.json` in the data directory (`pebbo.settings`), credentials only in the database. A managed Home Assistant plugs in through the `HomeStack` protocol in `pebbo.setup.home`. |
+| **Setup and diagnostics** | `pebbo setup` prepares an instance and `pebbo doctor` checks it (`pebbo.setup`). Settings live in `settings.json` in the data directory (`pebbo.settings`), credentials only in the database, encrypted with the instance's key (`pebbo.vault`). `pebbo secrets` encrypts credentials from earlier versions and changes the key. A managed Home Assistant plugs in through the `HomeStack` protocol in `pebbo.setup.home`. |
 | **Settings and app API** | Serves the phone app (`/api/app/`, see [phone app](phone.md)) and the settings pages. |
 
 ## Voice pipeline
@@ -90,7 +90,8 @@ flowchart LR
 - **Every record belongs to a person or to the household.** Queries are always scoped to the identified person, so personal data cannot leak into a guest or another person's answer.
 - **The conversation context belongs to one person.** When another voice speaks during a conversation, the turns so far are summarised for the person who spoke them and removed from the language model's context (decision 98). A summary only quotes turns in which the person's own voice was recognised. The voices heard are tied to each turn, separately from the quick guess Pebbo answers with (decision 101).
 - **Voice fingerprints** are numeric embeddings. Recordings are never stored.
-- **Credentials** for integrations are encrypted at rest on the always-on box and never sent to the relay.
+- **Credentials** that Pebbo must use again are encrypted in the database with a key that each instance keeps outside it, in `keys/` of its data directory (decision 109, `pebbo.vault`): access tokens of integrations, addresses of calendar subscriptions and the token for another instance. Tokens that are only checked are stored as hashes. Credentials are never sent to the relay. Without its key an instance keeps running, but uses and stores no credential and never makes a new key while a stored one depends on the old.
+- **Backups need the database and the keyring together.** `pebbo.vault` is the interface for that: `export_keyring()` returns the checked keyring for an encrypted archive, `install_keyring()` writes it into a fresh data directory for this user only and never replaces a different one, and `inspect()` tells, without changing anything, whether every stored credential can be read before a restored instance goes live. `pebbo.setup.credentials.snapshot()` makes a consistent, checked copy of the database.
 - **The relay** stores only encrypted push messages in transit and connection metadata.
 
 ## Security model
@@ -122,6 +123,7 @@ flowchart LR
 | Shared TypeScript packages | API contracts and client logic shared by the phone apps and the web app | |
 | Face | A parametric face definition shared by the web renderer (SVG or canvas) and the device renderer (LVGL) | |
 | Storage | SQLite per instance with sqlite-vec for memory search | Public domain, MIT or Apache-2.0 |
+| Stored credentials | Fernet from [cryptography](https://github.com/pyca/cryptography), with a keyring per instance | Apache-2.0 or BSD-3-Clause |
 | Packaging | Docker Compose for the core, Home Assistant and Music Assistant, a simple installer for workers | |
 | Quality | Type checks, tests without network access and continuous integration from the first commit | |
 

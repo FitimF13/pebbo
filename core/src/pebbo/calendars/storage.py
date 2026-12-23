@@ -94,6 +94,9 @@ class CalendarSource:
     allow_external: bool
     last_synced_at: float | None
     last_error: str | None
+    # The address is stored encrypted, because a private calendar link contains a secret. Locked
+    # means it cannot be read, for example because the instance's key is missing; ``url`` is empty then.
+    locked: bool = False
 
 
 class CalendarBook:
@@ -101,6 +104,8 @@ class CalendarBook:
 
     def __init__(self, store: Store) -> None:
         self._db, self._lock = store.extension(SCHEMA)
+        # Not the store itself: ``_books`` must not keep a closed store alive.
+        self._vault = store.vault
 
     # Events ---------------------------------------------------------------
 
@@ -216,11 +221,13 @@ class CalendarBook:
     def add_source(
         self, person_id: int | None, name: str, url: str, host: str, *, external: bool
     ) -> CalendarSource:
+        """Add a subscription. Raises ``VaultError`` if its address cannot be stored safely."""
+        sealed = self._vault.seal(url)
         with self._lock, self._db:
             cursor = self._db.execute(
                 "INSERT INTO calendar_sources (person_id, name, url, host, external, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (person_id, name.strip() or host, url, host, int(external), time.time()),
+                (person_id, name.strip() or host, sealed, host, int(external), time.time()),
             )
         source = self.source(int(cursor.lastrowid or 0))
         if source is None:
@@ -230,12 +237,12 @@ class CalendarBook:
     def source(self, source_id: int) -> CalendarSource | None:
         with self._lock:
             row = self._db.execute("SELECT * FROM calendar_sources WHERE id = ?", (source_id,)).fetchone()
-        return _source(row) if row else None
+        return self._source(row) if row else None
 
     def sources(self) -> list[CalendarSource]:
         with self._lock:
             rows = self._db.execute("SELECT * FROM calendar_sources ORDER BY id").fetchall()
-        return [_source(row) for row in rows]
+        return [self._source(row) for row in rows]
 
     def allow_external(self, source_id: int, allowed: bool) -> None:
         with self._lock, self._db:
@@ -258,6 +265,21 @@ class CalendarBook:
     def delete_source(self, source_id: int) -> bool:
         with self._lock, self._db:
             return self._db.execute("DELETE FROM calendar_sources WHERE id = ?", (source_id,)).rowcount > 0
+
+    def _source(self, row: sqlite3.Row) -> CalendarSource:
+        url, locked = self._vault.read(row["url"])
+        return CalendarSource(
+            id=row["id"],
+            person_id=row["person_id"],
+            name=row["name"],
+            url=url,
+            host=row["host"],
+            external=bool(row["external"]),
+            allow_external=bool(row["allow_external"]),
+            last_synced_at=row["last_synced_at"],
+            last_error=row["last_error"],
+            locked=locked,
+        )
 
 
 def _zone(name: str | None) -> tzinfo:
@@ -282,20 +304,6 @@ def _event(row: sqlite3.Row) -> CalendarEvent:
         time_zone=row["time_zone"],
         rrule=row["rrule"],
         exdates=tuple(json.loads(row["exdates"] or "[]")),
-    )
-
-
-def _source(row: sqlite3.Row) -> CalendarSource:
-    return CalendarSource(
-        id=row["id"],
-        person_id=row["person_id"],
-        name=row["name"],
-        url=row["url"],
-        host=row["host"],
-        external=bool(row["external"]),
-        allow_external=bool(row["allow_external"]),
-        last_synced_at=row["last_synced_at"],
-        last_error=row["last_error"],
     )
 
 

@@ -54,6 +54,7 @@ BAD_URL = "Die Adresse muss mit http:// oder https:// beginnen."
 NOT_FOUND = "Diese Adresse finde ich nicht."
 UNREACHABLE = "Nicht erreichbar. Läuft der Server und stimmt die Adresse?"
 TOKEN_REFUSED = "Der Server hat den Zugangstoken abgelehnt."  # noqa: S105 (a message)
+TOKEN_LOCKED = "Der gespeicherte Zugangstoken ist nicht lesbar. «pebbo doctor» sagt, was fehlt."  # noqa: S105
 DISABLED = "Ausgeschaltet."
 
 # Seconds to connect and list a server's tools.
@@ -86,6 +87,10 @@ class HostNotAllowed(Exception):
 
 class TokenRefused(Exception):
     """The server answered 401 or 403."""
+
+
+class TokenLocked(Exception):
+    """A token is stored for the server, but the instance's key does not open it."""
 
 
 @dataclass
@@ -299,6 +304,8 @@ def public_host(server: McpServer) -> str | None:
 @asynccontextmanager
 async def open_session(server: McpServer) -> AsyncIterator[Client]:
     """An MCP session with the server, after checking its address."""
+    if server.locked:
+        raise TokenLocked  # Never connect without the token the owner stored.
     await check_address(server)
     headers = {"Authorization": f"Bearer {server.token}"} if server.token else {}
     refused: list[int] = []
@@ -350,6 +357,8 @@ def describe(error: BaseException) -> str:
     for cause in _causes(error):
         if isinstance(cause, HostNotAllowed):
             return str(cause)
+        if isinstance(cause, TokenLocked):
+            return TOKEN_LOCKED
         if isinstance(cause, TokenRefused) or (
             isinstance(cause, httpx2.HTTPStatusError) and cause.response.status_code in (401, 403)
         ):

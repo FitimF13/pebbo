@@ -7,6 +7,7 @@ license = "Apache-2.0"
 requires-python = ">=3.12,<3.14"
 dependencies = [
     "av>=19.0.2",
+    "cryptography>=50.0.2",
     "fastapi>=0.162.5",
     "mcp>=2.3.0",
     "pipecat-ai[local-smart-turn,openai,pocket-tts,silero,webrtc,websocket,whisper]>=1.16.0",
