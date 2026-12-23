@@ -167,7 +167,7 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 - The mouth moves only while Pebbo speaks and follows its voice.
 - The language model adds an emotion tag to each reply. The tag is never spoken.
 - Pebbo falls asleep after a while without anyone nearby.
-- **Never by colour or motion alone:** on the PC, every state has its own light, posture, face, sign on the screen and text. A mute wins over every other state. Failures say what is missing and what to do (decision 105).
+- **Never by colour or motion alone:** on the PC, every state shows in the light, the posture, the face and a text. Sleeping, listening, thinking, muted and no connection also have a sign on the screen. A mute wins over every other state. Failures say what is missing and what to do (decision 105).
 - **Less motion:** all animations stop when the system asks for reduced motion or the switch in the control centre is on. Faces still change.
 - **Screen readers** hear lasting states (asleep, waking up, ready, muted, failures), not every turn, so they do not talk over Pebbo.
 

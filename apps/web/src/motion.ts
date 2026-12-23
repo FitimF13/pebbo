@@ -10,7 +10,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 export interface Motion {
-  /** No blinking, swaying or pulsing. Every state still has its own face, light, sign and text. */
+  /** No blinking, swaying or pulsing. Every state still shows in the face, the light and the text. */
   reduced: boolean;
   /** The operating system asks for it, so it cannot be switched off here. */
   fromSystem: boolean;

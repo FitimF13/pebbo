@@ -41,7 +41,7 @@ export function expressionFor(state: PebboState): Expression {
 }
 
 /**
- * The one state Pebbo is in. Its light, body, sign and status text all follow it:
+ * The one state Pebbo is in. Its light, body, face and status text all follow it:
  * - `asleep`: not connected, the microphone is off
  * - `waking`: connecting
  * - `failed`: something is missing (see voice/problems.ts)

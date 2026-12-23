@@ -60,7 +60,7 @@ The core deliberately does not use `fastapi[standard]`, because that extra pulls
 - **Texts** live in `apps/web/src/i18n/de.ts` and `en.ts`. `de.ts` defines the shape, so a text missing in English does not compile. Never write visible text or accessible names into a component. Swiss spelling, without ß.
 - **Messages of the core** are German. Add the English version of a new one to `apps/web/src/i18n/core.ts`; until then the interface quotes it, marked as German. Wrap other texts the core wrote itself in `CoreText`.
 - **Dates and times** go through `format` from `useI18n()`.
-- **States** come from `modeOf` and `faceOf` in `apps/web/src/face/expressions.ts`. A new state needs a face, a light in `styles/robot.css`, a sign and a text.
+- **States** come from `modeOf` and `faceOf` in `apps/web/src/face/expressions.ts`. A new state needs a face, a light and a posture in `styles/robot.css` and a text, and a sign in `face/Face.tsx` if its face could be mistaken for another one.
 - **Data in the control centre** goes through `useResource` and `Panel`, which handle loading, errors and outdated data. Use `RemoveButton` for everything that cannot be undone.
 - **Colours** are tokens in `apps/web/src/styles/tokens.css`. `styles.test.ts` checks their contrast in both schemes. Style sheets load nothing from elsewhere.
 - **Motion:** `data-motion="reduced"` on the page stops all CSS animations. Timers in components must check `useMotion()` themselves.
