@@ -55,6 +55,10 @@ pnpm --filter @pebbo/web dev     # PC app on http://localhost:5173, proxies /api
 
 The core deliberately does not use `fastapi[standard]`, because that extra pulls in a cloud deployment CLI.
 
+Keep the development server on this computer and do not start it with `--host`. Its proxy passes requests on to the core from this computer without forwarding headers, so a client on the home network could then reach the control centre through it.
+
+The direct uvicorn start above is for the health endpoint only. It skips the server options and the log setup of `pebbo serve` (`SERVER_OPTIONS` in `core/src/pebbo/access.py` and `core/src/pebbo/logs.py`), so it writes an access log and full tracebacks. The access rules still apply, including the refusal of forwarding headers.
+
 ## Network guard
 
 Tests may only reach loopback addresses. Any other connection fails immediately:
