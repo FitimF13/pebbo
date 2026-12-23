@@ -2,7 +2,7 @@
 
 The phone app is the daily companion to Pebbo (decision 42): chat with Pebbo, see and cancel your reminders, see and delete what Pebbo knows about you, and get due reminders while the app is open. It is a native iOS and Android app built with Expo and React Native (decision 29) in [`apps/mobile`](../apps/mobile). Everything else stays in the web control centre.
 
-This is the first part of phase 4 of the [roadmap](roadmap.md). It works on the home network without any external account. Push notifications, the relay for use away from home and the App Store release are still open, see [what is still open](#what-is-still-open).
+This is the first part of phase 4 of the [roadmap](roadmap.md). The app speaks German and English and uses the platforms' own tab bar, headers and buttons (decision 102). It works on the home network without any external account. Push notifications, the relay for use away from home and the App Store release are still open, see [what is still open](#what-is-still-open).
 
 ## Pairing a phone
 
@@ -11,14 +11,17 @@ Every phone belongs to exactly one person. Only the owner pairs phones, in the c
 1. Start the core so that it listens on the home network: `PEBBO_HOST=0.0.0.0` (see [running Pebbo](running.md#settings)). The control centre still answers only on this computer.
 2. Open the control centre, go to **Geräte**, and under **Handys** choose the person and click **Code erstellen**. Pebbo shows a six-digit code and a QR code. If the computer has several addresses on the network (for example a virtual network of Docker or WSL), pick the one of the home Wi-Fi.
 3. On the phone, scan the QR code with the camera app. It opens the Pebbo app with the address and the code filled in. Without a camera, open the app and type the address (for example `192.168.1.20`, the port 8100 is added) and the code.
-4. Give the phone a name and tap **Koppeln**. The phone is now listed in the control centre under the person.
+4. Give the phone a name and tap **Koppeln** (**Pair**). The phone is now listed in the control centre under the person.
 
 How it works:
 
 - The QR code contains a link `pebbo://pair?address=http://192.168.1.20:8100&code=123456`. It is drawn in the browser by [uqr](https://github.com/unjs/uqr). No QR service is contacted.
 - The code is valid for ten minutes and only once. Creating a new code for the same person ends the earlier one. After five wrong codes every open code ends, so the six digits cannot be guessed.
 - The phone exchanges the code once at `POST /api/app/pair` for its own random token (256 bit). The token is kept in the Keychain on iOS and the Keystore on Android (expo-secure-store, only on this device and not in backups). The core stores only a SHA-256 hash of the token and of the code.
+- The app forgets a token only for the pairing it belongs to. An answer that arrives after unpairing, for example from a chat that took long, does not touch a new pairing.
 - Every request of the app carries the token. The core looks it up on every request, so **Entkoppeln** in the control centre ends the phone's access at once. Removing a person removes their phones. **Entkoppeln** in the app's settings removes the phone on the core too.
+- The app connects only to a Pebbo on the local network, for a typed address as well as for a scanned one. It accepts private and loopback addresses (`192.168.x.x`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `127.x.x.x`, IPv6 `fc00::/7` and `::1`), names without a dot such as `pebbo`, and names ending in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.localhost`, with `http://` or `https://`. It refuses everything else before it sends anything, does not follow redirects, and drops a stored address that does not fit. The rule is `localAddress` in [`packages/contracts/src/phone.ts`](../packages/contracts/src/phone.ts).
+- iOS allows plain HTTP only to IP addresses, names without a dot and `.local` names. Under another local name, such as `pebbo.lan`, an iPhone needs HTTPS or the IP address.
 - A phone acts only for its person. It sees only that person's memories and reminders, and Pebbo answers it with that person's context. The person and the permissions are checked by the core, never by the app.
 
 ## Using the app
@@ -26,9 +29,40 @@ How it works:
 - **Chat:** write to Pebbo. Pebbo answers with the same personality and the same knowledge as when you talk to it, and its face at the top shows its feeling. It acts the same way: "Merk dir, ich trinke Kaffee ohne Zucker" stores a fact, "Erinnere mich morgen um acht ans Paket" plans a reminder, "Vergiss das" removes the last fact. What Pebbo did appears as small confirmations under its answer.
 - **Erinnerungen:** your open reminders. Swipe down to refresh, tap the bin to cancel one.
 - **Gedächtnis:** what Pebbo knows about you and where it comes from. Summaries Pebbo no longer uses are marked. Deleting a fact also stops the use of earlier summaries. Tap the bin to delete an entry.
-- **Einstellungen:** who this phone belongs to, the Pebbo it talks to, and **Entkoppeln**.
+- **Einstellungen:** who this phone belongs to, the Pebbo it talks to and whether it answers, the language, and **Entkoppeln**. If Pebbo cannot be reached while unpairing, the phone still forgets its access, and the app says to remove the phone in the control centre too.
 - **Due reminders:** while the app is open, it asks Pebbo every 15 seconds for reminders that became due. They appear at the top of the chat, the phone vibrates, and **Gesehen** acknowledges them. An acknowledged reminder counts as delivered, so Pebbo does not say it out loud later. When the app is closed, reminders are only spoken by Pebbo, because push notifications are not built yet.
 - Light and dark mode follow the phone's setting.
+
+### Languages
+
+The app follows the phone's language: German for German (Swiss German and Low German included), English for English, and otherwise the next of the phone's languages it knows, or English. **Einstellungen > Sprache** (**Settings > Language**) sets it to German or English. The change applies at once, also to an error that is on the screen, and is kept on the phone. Dates and times follow the phone's region if it fits the language.
+
+Pebbo itself answers in German for now (decision 90 brings English). Its answers, its confirmations and the texts of reminders and memories are shown as they are. The app shows its own texts for errors, never the core's German messages.
+
+### Every state has a screen
+
+| State | What the app shows |
+| --- | --- |
+| Nothing there yet | Pebbo's face, one sentence on how to start and a button to the chat |
+| Pebbo cannot be reached, or answers too late | The reason and **Nochmals versuchen** (**Try again**), which shows that it is loading and asks only once at a time. A list that was loaded before stays, marked as the last state. |
+| A message was not answered | The reason under the message and **Nochmals senden** (**Send again**) |
+| The language model is not running | What to check on the computer |
+| The phone was removed in the control centre | Pairing, with the reason |
+| The phone's secure storage fails | Pairing, with what to do |
+| A QR code with an address outside the home network | Pairing, with the hint to choose the address on the home Wi-Fi in the control centre or to type it. Nothing is sent. |
+| A QR code that is incomplete | Pairing, with the hint to create a new one |
+| A QR code while the phone is already paired | A dialog that says to unpair first |
+
+### Accessibility
+
+- **Screen readers** (VoiceOver, TalkBack): every control has a label and a role. A message is read as one, with who wrote it and what Pebbo did. New answers, due reminders, errors, a lost connection, finished actions and the reason for being back at pairing are announced. Pebbo's face says its feeling. The app's own texts carry their language, so German is not read with an English voice.
+- **Large text:** all text follows the phone's text size without a limit, except the step numbers on the pairing screen. From 1.35 times the normal size on, the values in the settings move below their labels.
+- **Reduced motion:** Pebbo does not blink, the glow line does not breathe and lists jump instead of gliding.
+- **Contrast:** every text colour has at least 4.5 to 1 on its background, in light and dark, also in the native buttons. Tests check it. Buttons that are switched off get the system's paler colours.
+- **Touch and keyboard:** buttons and fields are at least 48 points high. The chat stays above the keyboard, and Return sends the message.
+- **Safe areas and tablets:** content keeps clear of the notch, the home indicator and the tab bar, and stays in a column of at most 600 points on wide screens.
+
+### How the chat answers
 
 Pebbo writes its answer while the action agent decides, as in a voice conversation. In the app, the answer is cleaned like speech (no stage directions such as "*Das System hat …*", emojis or markdown), does not repeat a confirmation that is shown under it, and is replaced by the tool's result when a tool read what was asked, such as "Was habe ich morgen?", "Was steht heute an?" or "Welche Routinen habe ich?".
 
@@ -57,18 +91,18 @@ The control centre manages phones with `GET /api/control/phones`, `POST /api/con
 
 The core answers `/api/app/` and the body endpoints `/xiaozhi/` from private addresses of the home network (`192.168.x.x`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, IPv6 `fc00::/7`). Public addresses and link-local addresses are refused, as are paths with `.` or `..` segments and requests with an `Origin` header, so a web page in a browser cannot speak for a phone. From the computer itself the app API is always reachable, also under another host name such as `10.0.2.2` from the Android emulator. Everything else, the control centre and the PC app included, answers only on the computer itself (`pebbo.access`).
 
-`PEBBO_APP_ADDRESS` overrides the address put into the QR code, for example `http://pebbo.local:8100`.
+`PEBBO_APP_ADDRESS` overrides the address put into the QR code, for example `http://pebbo.local:8100`. The app accepts only [local addresses](#pairing-a-phone). With any other address here, it refuses the QR code and says why.
 
 On the home network the app talks to the core over plain HTTP. The Wi-Fi encryption protects it from outside, but other devices on the same network could read the traffic, including the token. Encrypted connections come with the relay (decision 38). Until then, pair phones only on a home network you trust.
 
 ## Building the app
 
-The app is plain Expo with these native modules: expo-secure-store, expo-haptics, expo-status-bar, expo-system-ui, react-native-svg, react-native-screens and react-native-safe-area-context. Always start the Expo CLI through the package scripts. They run `scripts/expo.mjs`, which sets `EXPO_NO_TELEMETRY=1` (no usage data to Expo) and `EXPO_OFFLINE=1` (no requests to Expo's servers).
+The app is plain Expo with these native modules: expo-secure-store, expo-haptics, expo-localization, expo-status-bar, expo-system-ui, @expo/ui, react-native-svg, react-native-screens and react-native-safe-area-context. Always start the Expo CLI through the package scripts. They run `scripts/expo.mjs`, which sets `EXPO_NO_TELEMETRY=1` (no usage data to Expo) and `EXPO_OFFLINE=1` (no requests to Expo's servers).
 
 ```sh
 pnpm install                              # once, at the repository root
 pnpm --filter @pebbo/mobile typecheck
-pnpm --filter @pebbo/mobile test          # unit tests of the API client and pairing, offline
+pnpm --filter @pebbo/mobile test          # the whole app against a synthetic Pebbo, offline
 pnpm --filter @pebbo/mobile build         # bundles the app for iOS and Android offline into apps/mobile/dist
 ```
 
@@ -117,6 +151,19 @@ A debug build loads its code from Metro on the computer, so the phone and that c
 
 Only the Pebbo it was paired with. It has no analytics, no crash reporting, no update service (expo-updates is not included) and no in-app camera. The QR code is read by the phone's own camera app, which opens the `pebbo://pair` link. An in-app scanner was left out because expo-camera scans codes on Android with Google ML Kit, which according to Google's terms may contact Google's servers and send usage metrics.
 
+## How the app is built
+
+| Part | Where | Notes |
+| --- | --- | --- |
+| Tabs and headers | `src/navigation.tsx` | The platforms' own: `UITabBarController` and `UINavigationBar` on iOS, Material's bottom navigation and toolbar on Android, through React Navigation and react-native-screens. A new area is one more entry in `TABS`. React Navigation still exports its native tabs as `unstable`, so `@react-navigation/bottom-tabs` stays on 7.21.x until someone checks a newer version. |
+| Buttons and the language switch | `src/components/NativeButton.*.tsx`, `@expo/ui` | SwiftUI on iOS, Jetpack Compose (Material 3) on Android. `NativeButton.tsx` is a stand-in that only the tests use. |
+| Icons | `src/components/platformIcons.ts` | SF Symbols on iOS. On Android, images in `assets/icons/` drawn from the paths in `Icons.tsx`. |
+| Texts | `src/i18n/` | `de.ts` defines which texts exist and `en.ts` must have the same ones, or the type check fails. `locales/` holds the system's own question for access to the local network. |
+| Errors | `src/errors.ts` | Codes that are translated when they are shown |
+| Services | `src/App.tsx` | `Services` is everything the app needs from outside: `fetch` and the stores for the credentials and the language |
+
+Later parts of phase 4 connect here: a demo mode for the store review passes its own `Services` to `App`, push notifications feed `NotificationsProvider` (`src/notifications.tsx`), several instances become several sessions (`src/session.tsx`), approvals are one more tab, and the relay extends `localAddress`.
+
 ## What is still open
 
 These parts of phase 4 need external accounts or services and are not built yet:
@@ -132,6 +179,23 @@ Also not in this first version: talking to Pebbo by voice in the app, approvals,
 
 - Core (`core/tests/test_phones.py`, offline with the network guard): pairing, single-use and expiring codes, wrong-code limit, hashed storage, token checks, immediate revocation, the access policy (app API from the home network yes, from public addresses no, control centre from the home network no), chat with a fake model including tools, history and model errors, scoping of one person's data, and due reminders.
 - Control centre (`apps/web/src/control/Phones.test.tsx`): creating a pairing with code and local QR code, the warning when the core only listens locally, closing the code once used, and removing a phone.
-- App (`apps/mobile/src/*.test.ts`) and contracts (`packages/contracts/src/phone.test.ts`): the API client, pairing from a QR link or typed input, stored credentials, chat messages and the pairing link.
+- App (`apps/mobile/src`, offline with the network guard and synthetic data):
+  - The whole app on react-native-web with a synthetic Pebbo (`App.test.tsx`): pairing, switching the language, chat, reminders, memories, settings and signing out, with their empty, error and offline states and what a screen reader is told.
+  - What the native buttons hand to SwiftUI and Compose (`NativeButton.test.tsx`), with stand-ins for the native views.
+  - The API client, stored credentials, the choice of language, dates, complete texts in both languages and the contrast of the colours.
+- Contracts (`packages/contracts/src/phone.test.ts`): the pairing link and which addresses count as local.
+- `pnpm build` bundles the app for iOS and Android. This proves that the code and its imports fit together, not that a phone draws them correctly.
 
-Not tested automatically: the app's screens on a real device or simulator.
+### Checks on a device
+
+The tests do not compile or run any native view. The native tab bar, headers, buttons and language switch have not been built and checked on a device or simulator yet. Before a release, go through this list with synthetic data on one iPhone and one Android phone, in German and in English:
+
+1. Pair with the QR code from the camera app and with a typed address. Allow access to the local network; the question appears in the phone's language.
+2. All four tabs: the bar and the headers look like the platform's own, content scrolls clear of both, and the badge shows a due reminder.
+3. Chat with the keyboard open: the input stays visible, there is no gap above the keyboard, and Return sends.
+4. Turn off Wi-Fi: every tab says so, and works again afterwards.
+5. Change the language in the app and in the phone's settings.
+6. VoiceOver and TalkBack: every control is reachable and named once, answers are announced, and the dialogs for deleting and unpairing can be used.
+7. The largest text size: nothing is cut off or overlaps, also in the native buttons.
+8. Reduced motion, dark mode, and a tablet or landscape window.
+9. Unpair with Pebbo running and with Pebbo off.

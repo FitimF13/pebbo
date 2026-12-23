@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Svg, { Ellipse, G, Path } from 'react-native-svg';
 import { FACES, type EyeShape, type Expression, type MouthShape } from '@pebbo/contracts';
+import { useReducedMotion } from '../accessibility';
+import { useLocalisation } from '../i18n';
 import { useTheme } from '../theme';
 
 const EYE_X = 60;
@@ -13,8 +15,10 @@ const CHEEK = '#ff8fa3';
 /** Pebbo's glowing screen face, drawn from the same parameters as on the PC and the body. */
 export function Face({ expression, size = 96 }: { expression: Expression; size?: number }) {
   const theme = useTheme();
+  const { language, strings } = useLocalisation();
   const face = FACES[expression];
-  const blinking = useBlink(face.eyes === 'open');
+  const reduced = useReducedMotion();
+  const blinking = useBlink(face.eyes === 'open' && !reduced);
   const eyes = blinking ? 'closed' : face.eyes;
   const height = (size * 120) / 200;
 
@@ -22,10 +26,13 @@ export function Face({ expression, size = 96 }: { expression: Expression; size?:
     <View
       accessible
       accessibilityRole="image"
-      accessibilityLabel={`Pebbo: ${expression}`}
+      accessibilityLabel={strings.face.label(strings.face.expressions[expression])}
+      accessibilityLanguage={language}
       style={[
         styles.screen,
         { width: size, height, backgroundColor: theme.screen, shadowColor: theme.glowStrong, borderRadius: size / 4 },
+        // In the dark, only its edge sets the screen apart from the background.
+        theme.dark && { borderWidth: 1, borderColor: theme.cardBorder },
       ]}
     >
       <Svg width={size} height={height} viewBox="0 0 200 120">
@@ -67,22 +74,30 @@ function Cheek({ x, blush, lines }: { x: number; blush: number; lines: boolean }
 }
 
 function Mouth({ shape }: { shape: MouthShape }) {
+  return (
+    <G x={100} y={86}>
+      <MouthLine shape={shape} />
+    </G>
+  );
+}
+
+function MouthLine({ shape }: { shape: MouthShape }) {
   const line = { fill: 'none', stroke: LIGHT, strokeWidth: 6, strokeLinecap: 'round' as const };
   switch (shape) {
     case 'open':
-      return <Ellipse x={100} y={86} fill={MOUTH} rx={12} ry={8} />;
+      return <Ellipse fill={MOUTH} rx={12} ry={8} />;
     case 'grin':
-      return <Path x={100} y={86} fill={MOUTH} d="M -15 -4 Q 0 18 15 -4 Z" />;
+      return <Path fill={MOUTH} d="M -15 -4 Q 0 18 15 -4 Z" />;
     case 'o':
-      return <Ellipse x={100} y={86} fill={MOUTH} rx={8} ry={9} />;
+      return <Ellipse fill={MOUTH} rx={8} ry={9} />;
     case 'small':
-      return <Ellipse x={100} y={86} fill={MOUTH} rx={5} ry={3.2} />;
+      return <Ellipse fill={MOUTH} rx={5} ry={3.2} />;
     case 'flat':
-      return <Path x={100} y={86} {...line} d="M -10 0 H 10" />;
+      return <Path {...line} d="M -10 0 H 10" />;
     case 'frown':
-      return <Path x={100} y={86} {...line} d="M -12 5 Q 0 -6 12 5" />;
+      return <Path {...line} d="M -12 5 Q 0 -6 12 5" />;
     default:
-      return <Path x={100} y={86} {...line} d="M -13 -3 Q 0 10 13 -3" />;
+      return <Path {...line} d="M -13 -3 Q 0 10 13 -3" />;
   }
 }
 
@@ -108,7 +123,6 @@ function useBlink(enabled: boolean): boolean {
 
 const styles = StyleSheet.create({
   screen: {
-    overflow: 'hidden',
     shadowOpacity: 0.45,
     shadowRadius: 14,
     shadowOffset: { width: 0, height: 4 },

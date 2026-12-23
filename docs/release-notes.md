@@ -31,7 +31,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 ### Phone
 
-- A native iOS and Android app (Expo): pair it with a code or the QR code from the control centre, chat with Pebbo by text with the same personality and tools, and see your reminders and memories. Due reminders show up while the app is open. See [phone app](phone.md).
+- A native iOS and Android app (Expo): pair it with a code or the QR code from the control centre, chat with Pebbo by text with the same personality and tools, and see your reminders and memories. Due reminders show up while the app is open. The app speaks German and English, uses the platforms' own tab bar, headers and buttons, and works with screen readers, large text and reduced motion. It connects only to a Pebbo on the local network. See [phone app](phone.md).
 
 ### More than one computer
 
@@ -46,5 +46,5 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 ### Known limits
 
 - The body firmware and case are not yet verified on a printed and assembled unit.
-- The iOS app store submission follows later. The phone app works only on the home network and has no push notifications yet.
+- The iOS app store submission follows later. The phone app works only on the home network and has no push notifications yet. Its native tab bar, headers and buttons are not yet checked on a device, and Pebbo's own answers are German in both languages of the app.
 - Home Assistant, the routines and ICS subscriptions are tested against local fakes only, not yet against a real Home Assistant or a real calendar feed. Device-state triggers for routines are not yet connected to Home Assistant.
