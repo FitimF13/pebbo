@@ -9,6 +9,7 @@ Home Assistant only as an MCP server in its database.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -126,8 +127,18 @@ def existing_entry(servers: list[McpServer], url: str) -> McpServer | None:
     return same or next((server for server in servers if slug(server.name) == slug(NAME)), None)
 
 
+def is_ip_address(url: str) -> bool:
+    try:
+        ipaddress.ip_address(urlsplit(url).hostname or "")
+    except ValueError:
+        return False
+    return True
+
+
 def check_local(url: str) -> None:
-    """Refuse an address outside the home network. Only looks the name up."""
+    """Refuse a host name that leads outside the home network. Only looks the name up."""
+    if is_ip_address(url):
+        return  # local_url() has checked it.
     from pebbo.tools.mcp import NOT_FOUND, HostNotAllowed, check_address
 
     candidate = McpServer(0, NAME, url, "", "household", True, False, 0.0)

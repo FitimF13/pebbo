@@ -1,7 +1,7 @@
 """Command line entry point: ``pebbo setup``, ``doctor``, ``serve`` and ``download-models``.
 
 Exit codes: 0 when everything worked, 1 when a check or step failed, 2 when the arguments or the
-settings file are not usable and nothing was done.
+settings are not usable and nothing was done. The doctor reports unusable settings as a failed check.
 """
 
 from __future__ import annotations
@@ -11,9 +11,14 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pebbo.config import VoiceConfig
 
 
 def _serve() -> int:
@@ -45,7 +50,11 @@ def _serve() -> int:
 
     voice_config, server_config = VoiceConfig(), ServerConfig()
     data_dir = default_data_dir()
-    store = Store(data_dir / "pebbo.sqlite3")
+    try:
+        store = Store(data_dir / "pebbo.sqlite3")
+    except (OSError, sqlite3.Error) as error:
+        logger.error("Pebbo cannot open its database ({}). Run 'pebbo doctor'.", type(error).__name__)
+        return 1
     speaker_model = data_dir / "models" / MODEL_FILE
     recognizer = SpeakerRecognizer(store, speaker_model) if speaker_model.exists() else None
     if recognizer is None:
@@ -76,7 +85,7 @@ def _serve() -> int:
 
 
 def _download_models() -> int:
-    from pebbo.runtime import MODEL_HOSTS, prepare_environment
+    from pebbo.runtime import MODEL_HOSTS, SPEAKER_MODEL_HOSTS, download, prepare_environment
 
     prepare_environment(offline=False)
 
@@ -85,9 +94,38 @@ def _download_models() -> int:
     netguard.install(MODEL_HOSTS)
 
     from pebbo.config import VoiceConfig
+    from pebbo.people.speaker import MODEL_FILE, MODEL_URL
+    from pebbo.setup.home import SetupError
+    from pebbo.setup.models import prepare_language_model
+    from pebbo.store import default_data_dir
+
+    config, data_dir = VoiceConfig(), default_data_dir()
+    try:
+        _download_speech_models(config)
+        target = data_dir / "models" / MODEL_FILE
+        if not target.exists():
+            print("Downloading the speaker recognition model (CAM++, Apache-2.0) from GitHub ...")
+            netguard.allow(SPEAKER_MODEL_HOSTS)
+            download(MODEL_URL, target)
+    except Exception as error:
+        # The message could quote paths or addresses, so only name the kind of error.
+        print(
+            f"A model download failed ({type(error).__name__}). Check the internet connection, the", end=" "
+        )
+        print("free disk space and the model names, then repeat this command.")
+        return 1
+    try:
+        print(prepare_language_model(config, data_dir / "pebbo.sqlite3"))
+    except SetupError as error:
+        print(error)
+        return 1
+    print("Done. Pebbo now loads these models offline.")
+    return 0
+
+
+def _download_speech_models(config: VoiceConfig) -> None:
     from pebbo.voice.models import preload, speech_model
 
-    config = VoiceConfig()
     speech = speech_model(
         config.whisper_model, config.whisper_device, config.whisper_compute_type, config.whisper_cpu_model
     )
@@ -97,23 +135,6 @@ def _download_models() -> int:
     from pocket_tts import TTSModel
 
     TTSModel.load_model(language="german").get_state_for_audio_prompt(config.tts_voice)
-
-    from pebbo.voice.ollama_setup import create_model
-
-    print(f"Creating the Ollama model '{config.llm_model}' from '{config.llm_base_model}' ...")
-    print(f"(Install the base model first with: ollama pull {config.llm_base_model})")
-    create_model(config.llm_base_url, config.llm_model, config.llm_base_model)
-    from pebbo.people.speaker import MODEL_FILE, MODEL_URL
-    from pebbo.runtime import download
-    from pebbo.store import default_data_dir
-
-    target = default_data_dir() / "models" / MODEL_FILE
-    if not target.exists():
-        print("Downloading the speaker recognition model (CAM++, Apache-2.0) from GitHub ...")
-        netguard.allow(("github.com", ".githubusercontent.com"))
-        download(MODEL_URL, target)
-    print("Done. Pebbo now loads these models offline.")
-    return 0
 
 
 def _setup(arguments: argparse.Namespace, data_dir: Path) -> int:
@@ -151,6 +172,21 @@ def _doctor(arguments: argparse.Namespace, data_dir: Path) -> int:
     report = run_doctor(data_dir, os.environ, list(invalid.values()), managed_home_stack())
     print(report.as_json() if arguments.json else report.as_text())
     return 0 if report.ok else 1
+
+
+def _check_configuration() -> None:
+    """Refuse values that would only show up as a traceback while Pebbo starts."""
+    from pebbo import settings
+    from pebbo.config import ServerConfig, VoiceConfig
+
+    try:
+        VoiceConfig()
+        server = ServerConfig()
+    except ValueError:
+        problems = settings.invalid_variables(os.environ).values()
+        raise settings.SettingsError(problems or ["A PEBBO_ variable has an unusable value."]) from None
+    if server.web_dist and not Path(server.web_dist).is_dir():
+        raise settings.SettingsError(["web_dist is not a directory. Correct or remove it."])
 
 
 def _local_only() -> None:
@@ -212,16 +248,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _doctor(arguments, data_dir)
         os.environ["PEBBO_DATA_DIR"] = str(data_dir)
         settings.apply(settings.load(data_dir).values, os.environ)
+        _check_configuration()
         return _serve() if arguments.command == "serve" else _download_models()
     except (settings.SettingsError, SetupError) as error:
-        problems = error.problems if isinstance(error, settings.SettingsError) else [str(error)]
-        problems = [redact(problem) for problem in problems]
-        if getattr(arguments, "json", False):
-            print(json.dumps({"command": arguments.command, "ok": False, "errors": problems}, indent=2))
-        else:
-            for problem in problems:
-                print(f"pebbo {arguments.command}: {problem}", file=sys.stderr)
-        return 2
+        problems, code = getattr(error, "problems", [str(error)]), 2
+    except Exception as error:
+        if arguments.command not in ("setup", "doctor"):
+            raise
+        # The message could quote paths or data, so only name the kind of error.
+        problems, code = [f"Unexpected problem ({type(error).__name__})."], 1
+    problems = [redact(problem) for problem in problems]
+    if getattr(arguments, "json", False):
+        print(json.dumps({"command": arguments.command, "ok": False, "errors": problems}, indent=2))
+    else:
+        for problem in problems:
+            print(f"pebbo {arguments.command}: {problem}", file=sys.stderr)
+    return code
 
 
 if __name__ == "__main__":

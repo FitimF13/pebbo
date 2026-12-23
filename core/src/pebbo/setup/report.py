@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -99,4 +101,15 @@ def command(arguments: str, data_dir: Path) -> str:
     from pebbo.store import default_data_dir
 
     line = f"uv run pebbo {arguments}"
-    return line if data_dir == default_data_dir() else f'{line} --data-dir "{data_dir}"'
+    return line if data_dir == default_data_dir() else f"{line} --data-dir {shell_path(data_dir)}"
+
+
+def shell_path(path: Path) -> str:
+    """A path as a shell argument that still works after the home directory became ``~``."""
+    if sys.platform == "win32":
+        return f'"{path}"'  # The pebbo commands expand ~ themselves, PowerShell does not.
+    home = Path.home()
+    if path != home and path.is_relative_to(home):
+        # Only an unquoted ~ is expanded by the shell.
+        return f"~/{shlex.quote(path.relative_to(home).as_posix())}"
+    return shlex.quote(str(path))

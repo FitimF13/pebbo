@@ -17,21 +17,19 @@ import socket
 import sqlite3
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from importlib import metadata, util
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlsplit
 
-from pebbo import netguard, settings
+from pebbo import settings
 from pebbo.config import ServerConfig, VoiceConfig
-from pebbo.setup import home
+from pebbo.local_http import NotLocalError, fetch
+from pebbo.models_router import has_model, listed_models
+from pebbo.setup import home, models
 from pebbo.setup.home import HomeStack
 from pebbo.setup.install import DATABASE
-from pebbo.setup.report import Item, Report, command
+from pebbo.setup.report import Item, Report, command, shell_path
 from pebbo.store import McpServer
 
 # Ministral 3 8B and Whisper large-v3-turbo together need a card sold as 8 GB (decision 33).
@@ -60,7 +58,7 @@ def run_doctor(
         ("settings", lambda: _settings(data_dir, environ, invalid)),
         ("data_dir", lambda: _data_dir(data_dir)),
         ("database", lambda: _database(database, data_dir)),
-        ("graphics_card", lambda: _graphics_card(voice)),
+        ("graphics_card", lambda: _graphics_card(voice, data_dir)),
         ("speech_models", lambda: _speech_models(voice, data_dir)),
         ("speaker_model", lambda: _speaker_model(data_dir)),
         ("language_model", lambda: _language_model(voice, database, data_dir)),
@@ -134,7 +132,7 @@ def _database(database: Path, data_dir: Path) -> list[Item]:
         return [Item("database", "error", "The database is damaged.", fix)]
     items = [Item("database", "ok", "The database is healthy.")]
     if sys.platform != "win32" and database.stat().st_mode & 0o077:
-        fix = f'chmod 600 "{database}"'
+        fix = f"chmod 600 {shell_path(database)}"
         items.append(Item("database_access", "warning", "Other users can access the database.", fix))
     if owner:
         items.append(Item("owner", "ok", "This Pebbo has an owner."))
@@ -144,19 +142,24 @@ def _database(database: Path, data_dir: Path) -> list[Item]:
     return items
 
 
-def _graphics_card(voice: VoiceConfig) -> list[Item]:
+def _graphics_card(voice: VoiceConfig, data_dir: Path) -> list[Item]:
     from pebbo.hardware import has_cuda
 
     if voice.whisper_device == "cpu":
         return [Item("graphics_card", "skipped", "Speech recognition is set to the CPU.")]
     name, memory = _nvidia_card()
-    if not name and not has_cuda():
+    usable = has_cuda()
+    if voice.whisper_device == "cuda" and not usable:
+        fix = f"Update the NVIDIA driver or run {command('setup --set whisper_device=auto', data_dir)}"
+        message = "Speech recognition is set to an NVIDIA graphics card, but none is usable."
+        return [Item("graphics_card", "error", message, fix)]
+    if not name and not usable:
         fix = "See the hardware section of docs/owner-agent.md. A second computer can run the language model."
         message = "No NVIDIA graphics card found. Pebbo uses a small speech model on the CPU."
         return [Item("graphics_card", "warning", message, fix)]
-    if not has_cuda():
-        fix = "Update the NVIDIA driver."
-        return [Item("graphics_card", "error", f"{name} is not usable for speech recognition.", fix)]
+    if not usable:
+        message = f"{name} is not usable, so Pebbo uses a small speech model on the CPU."
+        return [Item("graphics_card", "warning", message, "Update the NVIDIA driver.")]
     if sys.platform != "darwin" and not _installed("nvidia-cublas-cu12", "nvidia-cudnn-cu12"):
         message = f"{name or 'The graphics card'} is there, but its libraries are not installed."
         return [Item("graphics_card", "error", message, "uv sync --extra gpu")]
@@ -260,68 +263,46 @@ def _speaker_model(data_dir: Path) -> list[Item]:
     return [Item("speaker_model", "warning", message, command("setup --download-models", data_dir))]
 
 
-def _get_json(url: str) -> Any:
-    """Fetch JSON from a local service, never through a proxy from the environment."""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(url, timeout=_TIMEOUT) as response:
-        return json.loads(response.read(1_000_000) or b"{}")
-
-
-def _address(url: str) -> str:
-    parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc}"
-
-
-def _model_state(base_url: str, model: str) -> str:
-    """``ok``, ``no_model``, ``not_local`` or ``unreachable``."""
-    parts = urlsplit(base_url)
+def _model_state(base_url: str, model: str) -> tuple[str, set[str]]:
+    """``ok``, ``no_model``, ``not_local`` or ``unreachable``, and the installed models."""
     try:
-        infos = socket.getaddrinfo(parts.hostname, parts.port or 80, type=socket.SOCK_STREAM)
-        if not all(netguard.is_local_address(str(info[4][0])) for info in infos):
-            return "not_local"
-        listed = _get_json(f"{base_url.rstrip('/')}/models")
-        entries = listed.get("data") or []
-        names = {str(entry.get("id", "")) for entry in entries}
-    except (OSError, ValueError, AttributeError, TypeError):
-        return "unreachable"
-    return "ok" if model in names or f"{model}:latest" in names else "no_model"
+        installed = listed_models(base_url, _TIMEOUT)
+    except NotLocalError:
+        return "not_local", set()
+    except (OSError, ValueError):
+        return "unreachable", set()
+    return ("ok" if has_model(installed, model) else "no_model"), installed
 
 
 def _language_model(voice: VoiceConfig, database: Path, data_dir: Path) -> list[Item]:
-    where, model = _address(voice.llm_base_url), voice.llm_model
-    state = _model_state(voice.llm_base_url, model)
+    where, model, base = models.address(voice.llm_base_url), voice.llm_model, voice.llm_base_model
+    state, installed = _model_state(voice.llm_base_url, model)
     if state == "ok":
         return [Item("language_model", "ok", f"{model} is available at {where}.")]
-    message, fix = {
-        "no_model": (
-            f"Ollama at {where} answers but does not have {model}.",
-            f"ollama pull {voice.llm_base_model}, then {command('setup --download-models', data_dir)}",
-        ),
-        "not_local": (
-            "The language model address is not on the home network.",
-            command("setup --set llm_base_url=http://127.0.0.1:11434/v1", data_dir),
-        ),
-        "unreachable": (
-            f"No Ollama answers at {where}.",
-            "Install Ollama from https://ollama.com or start it, then run doctor again.",
-        ),
-    }[state]
-    if any(_model_state(url, name) == "ok" for url, name in _compute_devices(database)):
+    here = models.on_this_computer(voice.llm_base_url)
+    if state == "not_local":
+        message = "The language model address is not on the home network."
+        fix = command("setup --set llm_base_url=http://127.0.0.1:11434/v1", data_dir)
+    elif state == "no_model":
+        message = f"Ollama at {where} answers but does not have {model}."
+        create = command("setup --download-models", data_dir)
+        if not here:
+            fix = f"Create {model} on that computer or choose one it has, see docs/compute.md."
+        elif has_model(installed, base):
+            fix = create
+        else:
+            fix = f"ollama pull {base}, then {create}"
+    else:
+        message = f"No Ollama answers at {where}."
+        fix = (
+            "Install Ollama from https://ollama.com or start it, then run doctor again."
+            if here
+            else "Start Ollama on that computer and let it answer on the home network, see docs/compute.md."
+        )
+    others = models.compute_devices(database)
+    if any(_model_state(url, name)[0] == "ok" for url, name in others):
         return [Item("language_model", "warning", f"{message} Another compute device answers.", fix)]
     return [Item("language_model", "error", message, fix)]
-
-
-def _compute_devices(database: Path) -> list[tuple[str, str]]:
-    if not database.exists():
-        return []
-    try:
-        with closing(home.read_only(database)) as connection:
-            if not home.has_table(connection, "compute_devices"):
-                return []
-            rows = connection.execute("SELECT base_url, model FROM compute_devices ORDER BY position, id")
-            return [(row["base_url"], row["model"]) for row in rows]
-    except sqlite3.Error:  # Reported by the database check.
-        return []
 
 
 def _port(server: ServerConfig, data_dir: Path) -> list[Item]:
@@ -337,7 +318,7 @@ def _port(server: ServerConfig, data_dir: Path) -> list[Item]:
         return [Item("port", "error", "The host setting is not an address of this computer.", fix)]
     authority = f"[{target}]" if ":" in target else target
     try:
-        health = _get_json(f"http://{authority}:{server.port}/health")
+        health = json.loads(fetch(f"http://{authority}:{server.port}/health", timeout=_TIMEOUT))
         running = isinstance(health, dict) and health.get("status") == "ok" and "version" in health
     except (OSError, ValueError):
         running = False
@@ -395,7 +376,7 @@ async def _server(server: McpServer) -> Item:
         return Item(name, "skipped", "This integration is switched off.")
     if server.allow_public:
         return Item(name, "skipped", "Its public address is allowed, so doctor does not contact it.")
-    where = _address(server.url)
+    where = models.address(server.url)
     try:
         async with asyncio.timeout(mcp.LIST_TIMEOUT), mcp.open_session(server) as client:
             tools = (await client.list_tools()).tools  # The first page is enough.

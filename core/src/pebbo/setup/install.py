@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pebbo import settings
+from pebbo.runtime import describe_hosts
 from pebbo.setup import home
 from pebbo.setup.home import HomeStack, SetupError
 from pebbo.setup.report import Item, Report, command
@@ -43,6 +44,8 @@ class _Step:
     status: str
     message: str
     run: Callable[[], None] | None = None
+    # Said only once the step is done, because owners act on it.
+    notes: tuple[str, ...] = ()
 
 
 def download_models(data_dir: Path) -> None:
@@ -96,6 +99,8 @@ def run_setup(
 def _apply(steps: list[_Step], report: Report) -> None:
     for step in steps:
         if step.run is None:
+            if report.ok and not report.dry_run:
+                report.notes += step.notes
             report.items.append(Item(step.id, step.status, step.message))
         elif report.dry_run:
             report.items.append(Item(step.id, "planned", step.message))
@@ -112,6 +117,7 @@ def _apply(steps: list[_Step], report: Report) -> None:
                 report.items.append(Item(step.id, "failed", f"This step failed: {reason}."))
             else:
                 report.items.append(Item(step.id, step.status, step.message))
+                report.notes += step.notes
 
 
 def _directory_step(data_dir: Path) -> _Step:
@@ -169,15 +175,21 @@ def _home_steps(options: SetupOptions, stack: HomeStack | None, report: Report) 
     if options.managed_home:
         return _managed_steps(options, stack, report)
     url = home.assist_url(options.home_assistant_url or "")
-    home.check_local(url)
+    if options.dry_run:
+        if not home.is_ip_address(url):
+            report.notes.append("The preview does not look up the Home Assistant host name.")
+    else:
+        home.check_local(url)
     token = home.read_token(options.token_file) if options.token_file is not None else None
+    notes = []
     if token:
         report.secrets.append(token)
-        report.notes.append("The access token is now in the local database. Delete the token file.")
+        notes.append("The access token is in the local database. The token file is no longer needed.")
     status, message, change = home.connect(servers, url, token)
-    if change is not None:
-        report.notes.append("Restart Pebbo if it is running, so it connects again.")
-    return [_Step("home_assistant", status, message, _in_store(database, change) if change else None)]
+    if change is None:
+        return [_Step("home_assistant", status, message, notes=tuple(notes))]
+    notes.append("Restart Pebbo if it is running, so it connects again.")
+    return [_Step("home_assistant", status, message, _in_store(database, change), tuple(notes))]
 
 
 def _managed_steps(options: SetupOptions, stack: HomeStack | None, report: Report) -> list[_Step]:
@@ -229,7 +241,7 @@ def _models_step(options: SetupOptions, download: Callable[[Path], None]) -> _St
     return _Step(
         "models",
         "changed",
-        "Download missing speech and speaker models from huggingface.co and github.com and create "
-        "Pebbo's model in the local Ollama.",
+        f"Download missing speech and speaker models. Hosts: {describe_hosts()}. Then create Pebbo's "
+        "model in the Ollama on this computer, unless it exists or another computer runs it.",
         lambda: download(options.data_dir),
     )

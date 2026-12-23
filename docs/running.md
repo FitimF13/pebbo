@@ -25,9 +25,9 @@ uv run pebbo setup --download-models   # the only setup step that downloads
 uv run pebbo doctor
 ```
 
-`pebbo setup` creates the data directory, `settings.json` and the database. With `--dry-run` it only shows what would change. It never downloads or deletes anything on its own, and a second run keeps your settings and data. `pebbo doctor` checks the instance without changing it and says how to fix each problem. It contacts only Pebbo and Ollama at their configured addresses and the MCP servers you added, and skips servers with an allowed public address.
+`pebbo setup` creates the data directory, `settings.json` and the database. With `--dry-run` it only shows what would change, without looking up any host name. It never downloads or deletes anything on its own, and a second run keeps your settings and data. `pebbo doctor` checks the instance without changing it and says how to fix each problem. It contacts only Pebbo and Ollama at their configured addresses and the MCP servers you added, and skips servers with an allowed public address.
 
-`pebbo setup --download-models` (or `pebbo download-models`) downloads Whisper and the German Pocket TTS model from Hugging Face, the CAM++ speaker recognition model from the sherpa-onnx releases on GitHub, and creates the Ollama model `pebbo-ministral` with a small context window. During this step the network guard allows only these hosts.
+`pebbo setup --download-models` (or `pebbo download-models`) downloads Whisper and the German Pocket TTS model from Hugging Face, the CAM++ speaker recognition model from the sherpa-onnx releases on GitHub, and then creates the Ollama model `pebbo-ministral` with a small context window. During this step the network guard allows only `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `github.com` and `*.githubusercontent.com`. A model that exists in Ollama is kept, so choose a new `PEBBO_LLM_MODEL` name after changing `PEBBO_LLM_BASE_MODEL`. If the language model runs on another computer, nothing is created here. If Ollama or the base model is missing, the command says so and ends with exit code 1, and the speech models stay downloaded. `ollama pull` is Ollama's own download and not covered by Pebbo's guard.
 
 Let Ollama answer two requests at once, so Pebbo can decide what to do while it answers: set the user environment variable `OLLAMA_NUM_PARALLEL=2` and restart Ollama (on Windows: quit the Ollama tray app and start it again).
 
@@ -105,7 +105,7 @@ uv run pebbo setup --set port=8200 --set timezone=Europe/Berlin
 uv run pebbo setup --unset port
 ```
 
-They are kept in `settings.json` in the data directory, with the previous version in `settings.json.bak`. An environment variable wins over the file. `PEBBO_DATA_DIR` and `PEBBO_LOG_TRANSCRIPTS` exist only as variables. Use `--data-dir` to choose the data directory for one command.
+They are kept in `settings.json` in the data directory, with the previous version in `settings.json.bak`. An environment variable wins over the file, and `serve` refuses to start with a value it cannot use. `PEBBO_DATA_DIR` and `PEBBO_LOG_TRANSCRIPTS` exist only as variables. Use `--data-dir` to choose the data directory for one command.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

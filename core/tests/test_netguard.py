@@ -99,3 +99,14 @@ def test_blocks_asyncio_datagrams_to_public_addresses() -> None:
     except netguard.OutboundConnectionBlocked:
         return
     assert any(isinstance(error, netguard.OutboundConnectionBlocked) for error in errors)
+
+
+def test_uninstall_does_not_bring_back_a_replaced_function() -> None:
+    netguard.uninstall()
+    lookup = socket.getaddrinfo
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(socket, "getaddrinfo", lambda *_args: [])
+        netguard.install()
+    netguard.uninstall()
+
+    assert socket.getaddrinfo is lookup

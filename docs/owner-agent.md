@@ -26,7 +26,7 @@ Allow about 20 GB of free disk space. The models take about 8 GB: Ministral 3 8B
 
 ## 2. Install the programs
 
-The owner needs [uv](https://docs.astral.sh/uv/), Node.js 22.13 or newer and [Ollama](https://ollama.com). Then, in the repository root (needs internet: PyPI and the npm registry):
+The owner needs [uv](https://docs.astral.sh/uv/), Node.js 22.13 or newer and [Ollama](https://ollama.com). Then, in the repository root. This needs internet: the npm registry (`registry.npmjs.org`), PyPI (`pypi.org`, `files.pythonhosted.org`) and, if uv has to install Python, `github.com` with its download hosts.
 
 ```sh
 corepack enable
@@ -57,12 +57,17 @@ Only if phones, a Pebbo body or a second instance should connect, and after aski
 
 ## 4. Download the models
 
-Ask first. This contacts `ollama.com`, `huggingface.co` and `github.com`.
+Ask first. Two programs download:
+
+- **Ollama** fetches the language model from its own registry (`registry.ollama.ai`) and the storage hosts it redirects to. Ollama decides about these connections, Pebbo's network guard does not cover them.
+- **Pebbo** fetches the speech and speaker models. Its network guard allows only `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `github.com` and `*.githubusercontent.com` during this step.
 
 ```sh
 ollama pull ministral-3:8b
 uv run pebbo setup --download-models
 ```
+
+The second command also creates Pebbo's own model from the pulled one. It keeps a model that exists. If Ollama is not running or the base model is missing, it ends with exit code 1 and says what to do; repeat it afterwards. If the language model runs on another computer (`llm_base_url`, or a compute device in the control centre while no Ollama answers here), nothing is created on this one.
 
 For a different language model, pull it and set both names before downloading, for example `--set llm_base_model=ministral-3:3b --set llm_model=pebbo-small`. Set the user environment variable `OLLAMA_NUM_PARALLEL=2` and restart Ollama, so Pebbo can decide and answer at the same time.
 
@@ -78,7 +83,7 @@ An existing Home Assistant can be connected. Installing one together with Pebbo 
    uv run pebbo setup --home-assistant-url http://192.168.1.20:8123 --home-assistant-token-file <file>
    ```
 
-4. Ask the owner to delete the file. The token is now in Pebbo's local database.
+4. Only when the report says that the token is in the local database, ask the owner to delete the file. After a preview or a failed step it is still needed.
 
 Alternatively, the owner enters the address and token in the control centre.
 
@@ -98,12 +103,18 @@ Repeat `doctor` and follow each **Fix** line until no error is left. Warnings do
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Everything worked. There may be warnings. |
-| 1 | A check or step failed. The JSON has `"ok": false` and the failed entries in `items`. |
-| 2 | The arguments or the settings file are not usable, and nothing was changed. The JSON has `errors`. A mistyped option prints a usage message to standard error instead. |
+| 1 | A check or step failed. The JSON has `"ok": false` and the failed entries in `items`, or `errors` after an unexpected problem. |
+| 2 | The arguments or the settings are not usable, and nothing was changed. `doctor` reports unusable settings as a failed check with code 1 instead. The JSON has `errors`. A mistyped option prints a usage message to standard error instead. |
 
 Each entry in `items` has an `id`, a `status`, a `message` and a `fix`. A check is `ok`, `warning`, `error` or `skipped`. A step is `planned`, `created`, `changed`, `unchanged`, `skipped` or `failed`. `next` lists the commands to run next.
 
 Reports hide tokens, credentials in addresses, the location and the home directory. They still contain local addresses and the name of the graphics card, so ask the owner before you share one.
+
+## What the reports cannot tell
+
+- `doctor` looks for model files and lists Ollama's models. It does not load a model, so a damaged file or too little free GPU memory only shows when Pebbo starts.
+- It does not contact an MCP server with an allowed public address.
+- The network guard covers Pebbo's own Python code. Other programs such as Ollama, and native code inside libraries, open their own connections. Pebbo switches off the known ones, including the native Xet downloader of Hugging Face.
 
 ## Several instances and updates
 

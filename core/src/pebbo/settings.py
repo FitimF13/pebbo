@@ -141,6 +141,8 @@ class Setting:
     name: str
     check: Callable[[str], str]
     private: bool = False
+    # Whether an empty variable means "not set" to the code that reads it.
+    empty: bool = False
 
     @property
     def variable(self) -> str:
@@ -152,19 +154,19 @@ SETTINGS = {
     for setting in (
         Setting("host", _host),
         Setting("port", _number(1, 65535, whole=True)),
-        Setting("app_address", local_url),
-        Setting("public_url", local_url),
-        Setting("web_dist", _directory),
+        Setting("app_address", local_url, empty=True),
+        Setting("public_url", local_url, empty=True),
+        Setting("web_dist", _directory, empty=True),
         Setting("instance_name", _name),
         Setting("timezone", _timezone),
-        Setting("quiet_hours", _hours),
+        Setting("quiet_hours", _hours, empty=True),
         Setting("presence_away_minutes", _number(1, 1440)),
-        Setting("latitude", _number(-90, 90), private=True),
-        Setting("longitude", _number(-180, 180), private=True),
+        Setting("latitude", _number(-90, 90), private=True, empty=True),
+        Setting("longitude", _number(-180, 180), private=True, empty=True),
         Setting("llm_base_url", _llm_url),
         Setting("llm_model", _model),
         Setting("llm_base_model", _model),
-        Setting("decision_model", _model),
+        Setting("decision_model", _model, empty=True),
         Setting("whisper_model", _model),
         Setting("whisper_cpu_model", _model),
         Setting("whisper_device", _one_of("auto", "cuda", "cpu")),
@@ -178,13 +180,18 @@ SETTINGS = {
 }
 
 
+def _normalised(name: str) -> str:
+    """Accept a setting by its own name and by its variable, in any case."""
+    return name.strip().lower().removeprefix("pebbo_")
+
+
 def parse_changes(pairs: Iterable[str]) -> dict[str, str]:
     """Read ``name=value`` arguments."""
     changes: dict[str, str] = {}
     problems: list[str] = []
     for pair in pairs:
         name, separator, value = pair.partition("=")
-        name = name.strip().lower().removeprefix("pebbo_")
+        name = _normalised(name)
         if not separator:
             problems.append("A setting must look like name=value.")
         elif name == "data_dir":
@@ -214,7 +221,14 @@ class SettingsFile:
     def changed(self, changes: Mapping[str, str], unset: Iterable[str] = ()) -> SettingsFile:
         """This file with some settings changed or removed. Everything else stays as it is."""
         stored = dict(self.document.get("settings", {}))
-        for name in unset:
+        for given in unset:
+            # An entry Pebbo does not know can be removed by its exact name.
+            name = given if given in stored else _normalised(given)
+            if name not in stored and name not in SETTINGS:
+                known = ", ".join(SETTINGS)
+                raise SettingsError([f"Unknown setting to remove. Known settings: {known}."])
+            if name in changes:
+                raise SettingsError([f"{name} cannot be set and removed at the same time."])
             stored.pop(name, None)
         # Keep the owner's own notation of a value that does not change.
         stored.update({name: value for name, value in changes.items() if self.values.get(name) != value})
@@ -298,9 +312,9 @@ def invalid_variables(environ: Mapping[str, str]) -> dict[str, str]:
     """``PEBBO_*`` variables with an unusable value, with what they must look like."""
     problems: dict[str, str] = {}
     for setting in SETTINGS.values():
-        value = environ.get(setting.variable, "")
-        if not value or setting.name == "web_dist":
-            continue  # Unset or switched off. As a variable, web_dist may be a relative path.
+        value = environ.get(setting.variable)
+        if value is None or (setting.empty and not value) or setting.name == "web_dist":
+            continue  # As a variable, web_dist may be a relative path.
         try:
             setting.check(value)
         except ValueError as error:

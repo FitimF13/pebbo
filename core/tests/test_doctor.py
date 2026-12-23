@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 import uvicorn
+from loguru import logger
 from mcp.server.mcpserver import MCPServer
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -119,6 +120,7 @@ def clean_process() -> Iterator[None]:
     os.environ.clear()
     os.environ.update(before)
     netguard.uninstall()
+    logger.remove()  # A command may have added this test's own standard error.
 
 
 @pytest.fixture
@@ -199,8 +201,31 @@ def test_missing_language_model_and_ollama(ready: Run, ollama: str) -> None:
     code, items = ready("--set", "llm_model=not-there")
     assert code == 1 and "ollama pull" in items["language_model"]["fix"]
 
+    with http_service({"/v1/models": {"data": [{"id": "ministral-3:8b"}]}}) as url:
+        code, items = ready("--set", f"llm_base_url={url}/v1")
+    # The base model is there, so only Pebbo's own model has to be created.
+    assert code == 1 and items["language_model"]["fix"].startswith("uv run pebbo setup --download-models")
+
     code, items = ready("--set", f"llm_base_url=http://127.0.0.1:{free_port()}/v1")
     assert code == 1 and "No Ollama answers" in items["language_model"]["message"]
+
+
+def test_hints_for_a_language_model_on_another_computer(
+    ready: Run, ollama: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lookup = socket.getaddrinfo
+
+    def local_names(host: Any, *args: Any, **kwargs: Any) -> Any:
+        return lookup("127.0.0.1" if host == "worker.test" else host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", local_names)
+    worker = ollama.replace("127.0.0.1", "worker.test")
+
+    assert ready("--set", f"llm_base_url={worker}")[0] == 0
+    for change in ("llm_model=not-there", f"llm_base_url=http://worker.test:{free_port()}/v1"):
+        code, items = ready("--set", change)
+        fix = items["language_model"]["fix"]
+        assert code == 1 and "that computer" in fix and "--download-models" not in fix
 
 
 def test_another_compute_device_keeps_pebbo_running(ready: Run, data_dir: Path, ollama: str) -> None:
@@ -269,6 +294,9 @@ def test_invalid_variables_and_overrides(ready: Run) -> None:
     assert code == 1 and "PEBBO_PORT" in items["environment"]["message"]
     assert "hunter2" not in json.dumps(items)
 
+    os.environ["PEBBO_PORT"] = ""
+    assert ready()[0] == 1
+
     os.environ["PEBBO_LLM_MODEL"] = MODEL
     os.environ["PEBBO_PORT"] = str(free_port())
     code, items = ready()
@@ -285,6 +313,17 @@ def test_damaged_files_are_reported_and_kept(ready: Run, data_dir: Path, name: s
 
     assert code == 1 and items["settings" if name.endswith("json") else "database"]["status"] == "error"
     assert (data_dir / name).read_bytes() == b"{ damaged " * 200
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_a_readable_database_is_a_warning_with_a_working_fix(ready: Run, data_dir: Path) -> None:
+    (data_dir / "pebbo.sqlite3").chmod(0o644)
+
+    code, items = ready()
+
+    assert code == 0 and items["database_access"]["status"] == "warning"
+    subprocess.run(["/bin/sh", "-c", items["database_access"]["fix"]], check=True)  # noqa: S603
+    assert "database_access" not in ready()[1]
 
 
 def add_server(
@@ -333,14 +372,17 @@ def test_managed_home_checks_are_included(ready: Run, data_dir: Path) -> None:
 def test_graphics_card(monkeypatch: pytest.MonkeyPatch) -> None:
     from pebbo.config import VoiceConfig
 
-    def check(card: tuple[str, int], cuda: bool, libraries: bool = True) -> str:
+    def check(card: tuple[str, int], cuda: bool, libraries: bool = True, device: str = "auto") -> str:
         monkeypatch.setattr(doctor, "_nvidia_card", lambda: card)
         monkeypatch.setattr(doctor, "_installed", lambda *_packages: libraries)
         monkeypatch.setattr("pebbo.hardware.has_cuda", lambda: cuda)
-        return doctor._graphics_card(VoiceConfig())[0].status
+        return doctor._graphics_card(VoiceConfig(whisper_device=device), Path("synthetic"))[0].status
 
     assert check(("", 0), cuda=False) == "warning"
-    assert check(("Synthetic RTX", 8188), cuda=False) == "error"
+    # Pebbo still runs on the CPU then, unless the owner insists on the card.
+    assert check(("Synthetic RTX", 8188), cuda=False) == "warning"
+    assert check(("Synthetic RTX", 8188), cuda=False, device="cuda") == "error"
+    assert check(("", 0), cuda=False, device="cuda") == "error"
     assert check(("Synthetic RTX", 8188), cuda=True, libraries=False) == "error"
     assert check(("Synthetic RTX", 4096), cuda=True) == "warning"
     assert check(("Synthetic RTX", 8188), cuda=True) == "ok"
@@ -368,14 +410,22 @@ def fake_model_cache(cache: Path) -> None:
 
 
 def test_setup_and_doctor_as_real_programs(tmp_path: Path, ollama: str) -> None:
-    """A fresh computer in separate processes: missing models first, then a complete instance."""
+    """A fresh computer in separate processes: missing models first, then a complete instance.
+
+    The processes install the test guard before they start Pebbo.
+    """
+    guarded = (
+        "import sys, pytest_socket; pytest_socket.socket_allow_hosts(['127.0.0.1', '::1']); "
+        "import conftest; from pebbo.__main__ import main; sys.exit(main())"
+    )
     data_dir, cache = tmp_path / "instance", tmp_path / "cache"
     environment = {name: value for name, value in os.environ.items() if not name.startswith("PEBBO_")}
     environment |= {"HF_HUB_CACHE": str(cache), "HTTP_PROXY": "http://127.0.0.1:9", "PYTHONUTF8": "1"}
+    environment["PYTHONPATH"] = str(Path(__file__).parent)
 
     def pebbo(*arguments: str) -> tuple[int, dict[str, Any]]:
         result = subprocess.run(  # noqa: S603 - fixed arguments
-            [sys.executable, "-m", "pebbo", *arguments, "--json", "--data-dir", str(data_dir)],
+            [sys.executable, "-c", guarded, *arguments, "--json", "--data-dir", str(data_dir)],
             capture_output=True,
             text=True,
             env=environment,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -11,13 +12,14 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from loguru import logger
 
 from pebbo import netguard, settings
 from pebbo.__main__ import main
 from pebbo.setup import home
 from pebbo.setup.home import HomeConnection, SetupError
 from pebbo.setup.install import SetupOptions, run_setup
-from pebbo.setup.report import Item, redact
+from pebbo.setup.report import Item, redact, shell_path
 from pebbo.store import Store
 
 TOKEN = "synthetic-home-token"  # noqa: S105 (a fake token)
@@ -38,6 +40,7 @@ def clean_process() -> Iterator[None]:
     os.environ.clear()
     os.environ.update(before)
     netguard.uninstall()
+    logger.remove()  # A command may have added this test's own standard error.
 
 
 @pytest.fixture
@@ -171,6 +174,7 @@ def test_new_files_are_private(setup: Run, data_dir: Path) -> None:
         "whisper_model=https://models.example/x",
         "web_dist=relative/path",
         "require_wake_phrase=maybe",
+        "tts_pitch=nan",
     ],
 )
 def test_unusable_settings_are_refused_before_any_change(setup: Run, data_dir: Path, change: str) -> None:
@@ -218,7 +222,46 @@ def test_text_errors_go_to_standard_error(data_dir: Path, capsys: pytest.Capture
     assert captured.err == "pebbo setup: port must be a whole number from 1 to 65535.\n"
 
 
+def test_unset_accepts_every_spelling_and_refuses_typos(setup: Run, data_dir: Path) -> None:
+    setup("--set", "port=8123", "--set", "tts_voice=alba")
+    path = data_dir / "settings.json"
+
+    assert setup("--unset", "PEBBO_PORT", "--unset", " TTS_Voice ")[0] == 0
+    assert json.loads(path.read_text("utf-8"))["settings"] == {}
+
+    before = snapshot(data_dir)
+    for arguments in (("--unset", "prot"), ("--set", "port=8123", "--unset", "Port")):
+        code, report = setup(*arguments)
+        assert code == 2 and report["errors"]
+        assert snapshot(data_dir) == before
+
+
+def test_an_unexpected_problem_has_no_traceback(setup: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_args: Any) -> None:
+        raise RuntimeError(f"detail {TOKEN}")
+
+    monkeypatch.setattr("pebbo.setup.install.run_setup", fail)
+
+    code, report = setup()
+
+    assert code == 1 and report["errors"] == ["Unexpected problem (RuntimeError)."]
+
+
 # Models -------------------------------------------------------------------
+
+
+def test_the_report_names_every_download_host(data_dir: Path) -> None:
+    from pebbo.runtime import MODEL_HOSTS, SPEAKER_MODEL_HOSTS
+
+    options = SetupOptions(data_dir, download_models=True, dry_run=True)
+    text = run_setup(options, {}).as_text()
+    documentation = Path(__file__).parents[2] / "docs"
+
+    for host in (*MODEL_HOSTS, *SPEAKER_MODEL_HOSTS):
+        shown = f"*{host}" if host.startswith(".") else host
+        assert shown in text
+        for page in ("owner-agent.md", "running.md"):
+            assert f"`{shown}`" in (documentation / page).read_text("utf-8")
 
 
 def test_models_are_downloaded_only_on_request(data_dir: Path) -> None:
@@ -254,6 +297,61 @@ def test_existing_home_assistant_is_connected(setup: Run, data_dir: Path, token_
     assert (server.name, server.url, server.token) == ("Home Assistant", ASSIST_URL, TOKEN)
     assert server.permission == "household" and not server.allow_public
     assert TOKEN not in (data_dir / "settings.json").read_text("utf-8")
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_the_token_file_is_called_unneeded_only_after_storing_the_token(
+    data_dir: Path,
+    token_file: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    as_json: bool,
+) -> None:
+    hint = "no longer needed"
+
+    def run(*extra: str) -> tuple[int, str]:
+        arguments = ["--home-assistant-url", HOME_URL, "--home-assistant-token-file", str(token_file)]
+        arguments += ["--json"] if as_json else []
+        code = main(["setup", "--data-dir", str(data_dir), *arguments, *extra])
+        output = capsys.readouterr()
+        assert TOKEN not in output.out + output.err
+        return code, output.out
+
+    code, output = run("--dry-run")
+    assert code == 0 and hint not in output and "in the local database" not in output
+
+    def fail(*_args: Any, **_options: Any) -> None:
+        raise OSError(f"disk full {TOKEN}")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(Store, "add_mcp_server", fail)
+        code, output = run()
+    assert code == 1 and hint not in output and "in the local database" not in output
+
+    for _repeated in range(2):  # Stored now, then found to be stored already.
+        code, output = run()
+        assert code == 0 and hint in output
+
+
+def test_the_preview_looks_up_no_host_name(
+    setup: Run, data_dir: Path, token_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lookups: list[Any] = []
+
+    def lookup(host: Any, *_args: Any, **_options: Any) -> Any:
+        lookups.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 8123))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    arguments = ("--home-assistant-url", "http://home.test:8123", "--home-assistant-token-file")
+
+    code, report = setup(*arguments, str(token_file), "--dry-run")
+    assert code == 0 and lookups == []
+    assert any("does not look up" in note for note in report["notes"])
+
+    code, report = setup(*arguments, str(token_file))
+    assert code == 2 and lookups == ["home.test"]
+    assert not data_dir.exists()
 
 
 def test_an_entry_from_the_control_centre_keeps_its_choices(
@@ -439,6 +537,33 @@ def test_serve_refuses_a_damaged_settings_file(data_dir: Path, served: dict[str,
     assert served == {}
 
 
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("PORT", "hunter2"), ("PORT", ""), ("TTS_PITCH", ""), ("WEB_DIST", "/hunter2/none")],
+)
+def test_serve_refuses_unusable_variables(
+    data_dir: Path, served: dict[str, Any], capsys: pytest.CaptureFixture[str], name: str, value: str
+) -> None:
+    os.environ[f"PEBBO_{name}"] = value
+
+    assert main(["serve", "--data-dir", str(data_dir)]) == 2
+
+    errors = capsys.readouterr().err
+    assert name.lower() in errors.lower() and "hunter2" not in errors
+    assert served == {}
+
+
+def test_serve_with_a_damaged_database(
+    data_dir: Path, served: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    data_dir.mkdir()
+    (data_dir / "pebbo.sqlite3").write_bytes(b"damaged " * 200)
+
+    assert main(["serve", "--data-dir", str(data_dir)]) == 1
+    assert "pebbo doctor" in capsys.readouterr().err
+    assert served == {}
+
+
 # Settings and reports -----------------------------------------------------
 
 
@@ -452,3 +577,12 @@ def test_private_values_and_the_home_directory_are_hidden(data_dir: Path) -> Non
     options = SetupOptions(data_dir, changes={"latitude": "12.345", "longitude": "54.321"}, dry_run=True)
     assert "12.345" not in run_setup(options, {}).as_json()
     assert redact(f"{Path.home() / 'Pebbo'} http://u:p@h/") == f"~{os.sep}Pebbo http://<hidden>@h/"
+
+
+def test_paths_in_commands_work_after_redaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    inside = Path.home() / "my pebbo" / "pebbo.sqlite3"
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert redact(shell_path(inside)) == f'"~{os.sep}my pebbo{os.sep}pebbo.sqlite3"'
+    monkeypatch.setattr(sys, "platform", "linux")
+    # In a POSIX shell a quoted ~ stays a plain character, so it is outside the quotes.
+    assert redact(shell_path(inside)) == "~/'my pebbo/pebbo.sqlite3'"
