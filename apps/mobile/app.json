@@ -12,15 +12,21 @@
       "supportsTablet": true,
       "infoPlist": {
         "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true },
-        "NSLocalNetworkUsageDescription": "Pebbo verbindet sich in deinem Heimnetz mit deinem Pebbo."
+        "NSLocalNetworkUsageDescription": "Pebbo connects to your Pebbo on your home network.",
+        "CFBundleAllowMixedLocalizations": true
       }
     },
     "android": {
       "package": "org.pebbo.app",
       "edgeToEdgeEnabled": true
     },
+    "locales": {
+      "de": "./locales/de.json",
+      "en": "./locales/en.json"
+    },
     "plugins": [
       "expo-secure-store",
+      ["expo-localization", { "supportedLocales": ["de", "en"] }],
       ["expo-build-properties", { "android": { "usesCleartextTraffic": true } }]
     ]
   }

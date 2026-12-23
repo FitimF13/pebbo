@@ -29,12 +29,22 @@ Home Assistant and Music Assistant run as separate programs and are not bundled.
 
 | Component | Used for | Licence | Source |
 | --- | --- | --- | --- |
-| Expo SDK 58 (`expo`, `expo-secure-store`, `expo-haptics`, `expo-status-bar`, `expo-system-ui`, `expo-build-properties`) | Phone app framework, token storage in Keychain and Keystore, haptics. The Expo CLI runs only through `apps/mobile/scripts/expo.mjs` with `EXPO_NO_TELEMETRY=1` and `EXPO_OFFLINE=1`. expo-updates and expo-dev-client are not used, so the app has no update or account service. | MIT | [expo/expo](https://github.com/expo/expo) |
+| Expo SDK 58 (`expo`, `expo-secure-store`, `expo-haptics`, `expo-status-bar`, `expo-system-ui`, `expo-localization`, `expo-build-properties`) | Phone app framework, token storage in Keychain and Keystore, haptics, the phone's language. The Expo CLI runs only through `apps/mobile/scripts/expo.mjs` with `EXPO_NO_TELEMETRY=1` and `EXPO_OFFLINE=1`. expo-updates and expo-dev-client are not used, so the app has no update or account service. | MIT | [expo/expo](https://github.com/expo/expo) |
+| `@expo/ui` 58 | The platforms' own buttons and language switch: SwiftUI on iOS, Jetpack Compose on Android | MIT | [expo/expo](https://github.com/expo/expo) |
 | React Native 0.88 | Native app runtime | MIT | [facebook/react-native](https://github.com/facebook/react-native) |
-| React Navigation 7 (`@react-navigation/native`, `@react-navigation/bottom-tabs`) | Tabs in the app | MIT | [react-navigation](https://github.com/react-navigation/react-navigation) |
+| React Navigation 7 (`@react-navigation/native`, `@react-navigation/bottom-tabs`) | The platforms' own tab bar and headers in the app | MIT | [react-navigation](https://github.com/react-navigation/react-navigation) |
 | react-native-screens, react-native-safe-area-context | Native screens and safe areas | MIT | [software-mansion](https://github.com/software-mansion/react-native-screens), [th3rdwave](https://github.com/th3rdwave/react-native-safe-area-context) |
 | react-native-svg | Pebbo's face and icons in the app | MIT | [software-mansion/react-native-svg](https://github.com/software-mansion/react-native-svg) |
 | uqr | Drawing the pairing QR code in the control centre, locally | MIT | [unjs/uqr](https://github.com/unjs/uqr) |
+
+Development only: the phone app's tests run on react-native-web (MIT) in jsdom (MIT) with Testing Library (MIT). None of them is part of the app.
+
+Audit of the packages added for the native controls and languages (2026-12-23, by reading and searching the installed sources):
+
+- `@expo/ui` 58.0.30 (published 2026-11-26, brings `sf-symbols-typescript`, MIT): no telemetry, analytics or cloud service found. Its Android image loader can fetch `http(s)` images. Pebbo passes it only images bundled with the app.
+- `expo-localization` 58.0.5 (published 2026-10-19, brings `rtl-detect`, BSD-3-Clause): reads the phone's settings, no network code found.
+- `react-native-web` 0.21.4 (published 2026-10-08, tests only): the version Expo SDK 58 recommends.
+- expo-symbols was not used, because it brings a package of Google fonts and the native tab bar draws SF Symbols itself.
 
 The app has no in-app QR scanner: expo-camera scans codes on Android with Google ML Kit, which may contact Google's servers and send usage metrics. The phone's own camera app opens the pairing link instead (see [phone app](phone.md#what-the-app-contacts)).
 
@@ -54,7 +64,7 @@ Voices in the Kyutai voice collection marked as non-commercial (Expresso, EARS) 
 
 Checked on 2026-11-21 with the installed packages of the core and `pnpm licenses list --prod`:
 
-- The web app's runtime dependencies are MIT licensed. The libraries the phone app uses at runtime (listed above) are MIT licensed. The Expo CLI and Metro, which build the phone app, bring build tools under other permissive licences (Apache-2.0, BSD, ISC, BlueOak-1.0.0, 0BSD, Unlicense, CC0, CC BY 4.0 for the caniuse-lite data, Python-2.0 for argparse), lightningcss (MPL-2.0, unmodified) and node-forge (BSD-3-Clause or GPL-2.0, used under BSD-3-Clause). None of these build tools ends up in the app (checked on 2026-11-21 with `pnpm licenses list --prod --filter @pebbo/mobile`).
+- The web app's runtime dependencies are MIT licensed. The libraries the phone app uses at runtime (listed above) are MIT licensed, except `rtl-detect` (BSD-3-Clause). The Expo CLI and Metro, which build the phone app, bring build tools under other permissive licences (Apache-2.0, BSD, ISC, BlueOak-1.0.0, 0BSD, Unlicense, CC0, CC BY 4.0 for the caniuse-lite data, Python-2.0 for argparse), lightningcss (MPL-2.0, unmodified) and node-forge (BSD-3-Clause or GPL-2.0, used under BSD-3-Clause). None of these build tools ends up in the app (checked on 2026-11-21 with `pnpm licenses list --prod --filter @pebbo/mobile`).
 - All Python dependencies are under permissive licences (MIT, BSD, Apache-2.0, ISC, PSF and similar), with two exceptions that are allowed:
   - `num2words` (LGPL), used unmodified as a library by the speech pipeline. Pebbo does not bundle or change it.
   - NVIDIA's CUDA runtime packages (`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`, `nvidia-cuda-nvrtc-cu12`, NVIDIA licence), installed only with the optional `gpu` extra on the user's machine and never redistributed by Pebbo.

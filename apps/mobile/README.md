@@ -1,6 +1,6 @@
 # Pebbo phone app
 
-Native iOS and Android app built with Expo and React Native: pairing, chat with Pebbo, reminders, memories and settings. How to pair, build and run it, and what is still open, is in [phone app](../../docs/phone.md).
+Native iOS and Android app built with Expo and React Native: pairing, chat with Pebbo, reminders, memories and settings, in German and English. How to pair, build and run it, how it is built, the checks on a device and what is still open are in [phone app](../../docs/phone.md).
 
 ```sh
 pnpm --filter @pebbo/mobile typecheck

@@ -1,11 +1,12 @@
-import { describe, expect, test } from 'vitest';
-import { ApiError, createClient, pair, UNPAIRED, UNREACHABLE, type Fetch } from './client';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { ApiError, createClient, pair, type Fetch } from './client';
 
 interface Call {
   url: string;
   method: string;
   headers: Record<string, string>;
   body: unknown;
+  redirect: RequestRedirect | undefined;
 }
 
 function fakeCore(reply: (call: Call) => Response): { fetch: Fetch; calls: Call[] } {
@@ -16,6 +17,7 @@ function fakeCore(reply: (call: Call) => Response): { fetch: Fetch; calls: Call[
       method: init?.method ?? 'GET',
       headers: (init?.headers ?? {}) as Record<string, string>,
       body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      redirect: init?.redirect,
     };
     calls.push(call);
     return reply(call);
@@ -24,6 +26,10 @@ function fakeCore(reply: (call: Call) => Response): { fetch: Fetch; calls: Call[
 }
 
 const ADDRESS = 'http://192.168.1.20:8100';
+const clientFor = (fetch: Fetch) => createClient({ address: ADDRESS, token: 't', fetch });
+const answering = (reply: () => Response) => clientFor(fakeCore(reply).fetch);
+
+afterEach(() => vi.useRealTimers());
 
 describe('createClient', () => {
   test('sends the token with every request to the paired Pebbo only', async () => {
@@ -53,26 +59,52 @@ describe('createClient', () => {
     expect(core.calls[3]?.body).toEqual({ until: 1700000000 });
   });
 
-  test('reports a removed phone, server messages and an unreachable core', async () => {
-    const removed = createClient({ address: ADDRESS, token: 'alt', fetch: fakeCore(() => new Response('{}', { status: 401 })).fetch });
-    const error = await removed.me().catch((cause: unknown) => cause);
-    expect(error).toBeInstanceOf(ApiError);
-    expect((error as ApiError).unpaired).toBe(true);
-    expect((error as ApiError).message).toBe(UNPAIRED);
+  test('reports every failure as a code the app can translate', async () => {
+    const failure = (status: number, detail = 'Eine Meldung vom Core.') =>
+      answering(() => Response.json({ detail }, { status }))
+        .chat('Hoi')
+        .catch((error: unknown) => error);
 
-    const busy = createClient({
-      address: ADDRESS,
-      token: 't',
-      fetch: fakeCore(() => Response.json({ detail: 'Pebbo kann gerade nicht nachdenken.' }, { status: 503 })).fetch,
-    });
-    await expect(busy.chat('Hoi')).rejects.toThrow('Pebbo kann gerade nicht nachdenken.');
+    expect(await failure(401)).toBeInstanceOf(ApiError);
+    expect(await failure(401)).toMatchObject({ code: 'unpaired', status: 401 });
+    expect(await failure(503)).toMatchObject({ code: 'unavailable', status: 503 });
+    expect(await failure(500)).toMatchObject({ code: 'failed', status: 500 });
+    const offline = clientFor(() => Promise.reject(new TypeError('Network request failed')));
+    await expect(offline.memories()).rejects.toMatchObject({ code: 'offline', status: 0 });
+    // A router's web page, for example, is no Pebbo.
+    const page = answering(() => new Response('<html></html>'));
+    await expect(page.me()).rejects.toMatchObject({ code: 'failed', status: 0 });
+  });
 
-    const offline = createClient({
-      address: ADDRESS,
-      token: 't',
-      fetch: () => Promise.reject(new TypeError('Network request failed')),
-    });
-    await expect(offline.memories()).rejects.toMatchObject({ status: 0, message: UNREACHABLE });
+  test('gives up when Pebbo takes too long, later for an answer in the chat', async () => {
+    vi.useFakeTimers();
+    const silent = clientFor(
+      (_, init) => new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')))),
+    );
+    const settled: string[] = [];
+    const chat = silent.chat('Hoi').catch((error: ApiError) => settled.push(`chat ${error.code}`));
+    const list = silent.reminders().catch((error: ApiError) => settled.push(`list ${error.code}`));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(settled).toEqual(['list timeout']);
+    await vi.advanceTimersByTimeAsync(80_000);
+    expect(settled).toEqual(['list timeout', 'chat timeout']);
+    await Promise.all([chat, list]);
+  });
+
+  test('follows no redirect', async () => {
+    const core = fakeCore(() => Response.json([]));
+    await clientFor(core.fetch).reminders();
+    expect(core.calls[0]?.redirect).toBe('error');
+
+    const redirected = answering(() => Object.defineProperty(Response.json([]), 'redirected', { value: true }));
+    await expect(redirected.reminders()).rejects.toMatchObject({ code: 'failed' });
+  });
+
+  test('an entry that is already gone counts as deleted', async () => {
+    const gone = answering(() => Response.json({ detail: 'x' }, { status: 404 }));
+    await expect(gone.deleteMemory(5)).resolves.toBeUndefined();
+    await expect(gone.cancelReminder(5)).resolves.toBeUndefined();
+    await expect(gone.me()).rejects.toMatchObject({ code: 'failed' });
   });
 });
 
@@ -86,4 +118,9 @@ test('pair sends the code and the phone name without a token', async () => {
   expect(reply.token).toBe('neu');
   expect(core.calls[0]).toMatchObject({ url: `${ADDRESS}/api/app/pair`, method: 'POST', body: { code: '042817', name: 'Saras Handy' } });
   expect(core.calls[0]?.headers.Authorization).toBeUndefined();
+});
+
+test('a refused code is an error of its own', async () => {
+  const core = fakeCore(() => Response.json({ detail: 'Falscher Code.' }, { status: 404 }));
+  await expect(pair(core.fetch, ADDRESS, '111111', '')).rejects.toMatchObject({ code: 'code', status: 404 });
 });
