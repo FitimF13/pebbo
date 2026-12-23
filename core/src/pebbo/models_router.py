@@ -14,14 +14,13 @@ import asyncio
 import json
 import sqlite3
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
 from loguru import logger
 
+from pebbo.local_http import fetch
 from pebbo.netguard import is_local_address
 from pebbo.store import Store
 
@@ -50,18 +49,29 @@ class ComputeDevice:
     position: int
 
 
+def listed_models(base_url: str, timeout: float = _TIMEOUT) -> set[str]:
+    """The models of the Ollama at ``base_url`` (OpenAI-style, ending in /v1).
+
+    Raises ``OSError`` or ``ValueError`` when nothing at home answers there like Ollama.
+    """
+    listed = json.loads(fetch(f"{base_url.rstrip('/')}/models", timeout=timeout) or b"{}")
+    # Ollama without any model answers with null instead of an empty list.
+    entries = (listed.get("data") or []) if isinstance(listed, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError("The answer is not a list of models.")
+    return {str(entry.get("id", "")) for entry in entries if isinstance(entry, dict)}
+
+
+def has_model(installed: set[str], model: str) -> bool:
+    return model in installed or f"{model}:latest" in installed
+
+
 def model_available(base_url: str, model: str, timeout: float = _TIMEOUT) -> bool:
-    """Whether the Ollama at ``base_url`` (OpenAI-style, ending in /v1) answers and has ``model``."""
-    url = f"{base_url.rstrip('/')}/models"
-    if not url.startswith(("http://", "https://")):
-        return False
+    """Whether the Ollama at ``base_url`` answers and has ``model``."""
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310 - scheme checked
-            listed = json.loads(response.read() or b"{}")
-    except (OSError, urllib.error.URLError, ValueError):
+        return has_model(listed_models(base_url, timeout), model)
+    except (OSError, ValueError):
         return False
-    names = {str(entry.get("id", "")) for entry in listed.get("data", []) if isinstance(entry, dict)}
-    return model in names or f"{model}:latest" in names
 
 
 class ModelRouter:
