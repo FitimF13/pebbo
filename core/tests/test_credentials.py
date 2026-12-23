@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from clients import local_client
 from loguru import logger
 
 from pebbo import netguard, vault
@@ -455,7 +455,7 @@ def test_without_its_key_an_instance_runs_but_uses_and_stores_no_credential(
     with pytest.raises(vault.KeyMissing):
         store.update_mcp_server(server.id, token=OTHER_TOKEN)
 
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     listed = {entry["name"]: entry for entry in client.get("/api/control/integrations").json()}
     assert listed["Home Assistant"]["has_token"] and not listed["Offen"]["has_token"]
     refreshed = client.post(f"/api/control/integrations/{server.id}/refresh").json()
@@ -502,7 +502,7 @@ def test_a_lost_key_is_replaced_only_once_nothing_depends_on_it(database: Path, 
     shutil.rmtree(data_dir / "keys")
 
     store = Store(database)
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     for server in store.mcp_servers():
         assert client.delete(f"/api/control/integrations/{server.id}").status_code == 204
     with pytest.raises(vault.KeyMissing):  # The calendar and the other instance still need the old key.

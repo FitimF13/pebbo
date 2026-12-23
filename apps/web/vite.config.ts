@@ -3,8 +3,10 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   plugins: [react()],
-  // During development the PC app talks to a locally running `pebbo serve`.
-  server: { proxy: { '/api': 'http://127.0.0.1:8100' } },
+  // During development the PC app talks to a locally running `pebbo serve`. The proxy must
+  // pass on the Host of the page: the core only accepts a request whose Origin is its Host.
+  // The short form ('/api': 'http://...') would replace the Host with the target's.
+  server: { proxy: { '/api': { target: 'http://127.0.0.1:8100', changeOrigin: false } } },
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/network-guard.ts'],

@@ -35,8 +35,10 @@ def _serve() -> int:
     import uvicorn
     from loguru import logger
 
+    from pebbo.access import SERVER_OPTIONS
     from pebbo.app import create_app
     from pebbo.config import ServerConfig, VoiceConfig
+    from pebbo.logs import configure_logging
     from pebbo.models_router import ComputeDevice, ModelRouter
     from pebbo.people.speaker import MODEL_FILE, SpeakerRecognizer
     from pebbo.reminders import ReminderScheduler
@@ -48,9 +50,9 @@ def _serve() -> int:
     from pebbo.voice.pipeline import VoiceServices
 
     disable_onnxruntime_telemetry()
-    logger.remove()
-    # diagnose would add the values of variables to tracebacks, such as addresses and tokens.
-    logger.add(sys.stderr, level=os.environ.get("PEBBO_LOG_LEVEL", "INFO"), diagnose=False)
+    # One sink for every log. It never adds the values of variables to a traceback, such as
+    # addresses and tokens, and reduces attached errors to their type and place (pebbo.logs).
+    configure_logging(os.environ.get("PEBBO_LOG_LEVEL", "INFO"), sys.stderr)
 
     voice_config, server_config = VoiceConfig(), ServerConfig()
     data_dir = default_data_dir()
@@ -89,7 +91,7 @@ def _serve() -> int:
         create_app(services, server_config.web_dist),
         host=server_config.host,
         port=server_config.port,
-        log_level="warning",
+        **SERVER_OPTIONS,
     )
     return 0
 

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from clients import local_client
 from fastapi.testclient import TestClient
 
 from pebbo import clock, phones
@@ -44,7 +45,7 @@ def bearer(token: str) -> dict[str, str]:
 
 def test_a_phone_pairs_once_with_the_code_and_gets_its_own_token(store: Store) -> None:
     alex = store.add_person("Alex", "owner")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
 
     pairing = client.post("/api/control/phones/pairings", json={"person_id": alex.id}).json()
     assert len(pairing["code"]) == 6 and pairing["code"].isdigit()
@@ -68,7 +69,7 @@ def test_a_phone_pairs_once_with_the_code_and_gets_its_own_token(store: Store) -
 
 def test_only_hashes_of_tokens_and_codes_are_stored(store: Store, tmp_path: Any) -> None:
     alex = store.add_person("Alex", "owner")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     pairing = client.post("/api/control/phones/pairings", json={"person_id": alex.id}).json()
     code = pairing["code"]
 
@@ -82,7 +83,7 @@ def test_only_hashes_of_tokens_and_codes_are_stored(store: Store, tmp_path: Any)
 
 def test_requests_without_a_valid_token_are_refused(store: Store) -> None:
     alex = store.add_person("Alex", "owner")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     token = pair(client, alex.id)["token"]
 
     assert client.get("/api/app/me").status_code == 401
@@ -95,7 +96,7 @@ def test_requests_without_a_valid_token_are_refused(store: Store) -> None:
 def test_removing_a_phone_ends_its_access_at_once(store: Store) -> None:
     alex = store.add_person("Alex", "owner")
     sara = store.add_person("Sara", "adult")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     first = pair(client, alex.id)
     second = pair(client, alex.id)
     third = pair(client, sara.id)
@@ -114,7 +115,7 @@ def test_removing_a_phone_ends_its_access_at_once(store: Store) -> None:
 
 def test_wrong_codes_end_open_pairings(store: Store) -> None:
     alex = store.add_person("Alex", "owner")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     code = client.post("/api/control/phones/pairings", json={"person_id": alex.id}).json()["code"]
     wrong = [f"{(int(code) + n) % 1_000_000:06d}" for n in range(1, phones.MAX_FAILED_ATTEMPTS + 1)]
 
@@ -126,7 +127,7 @@ def test_wrong_codes_end_open_pairings(store: Store) -> None:
 
 def test_expired_codes_and_unknown_people_are_refused(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     alex = store.add_person("Alex", "owner")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     assert client.post("/api/control/phones/pairings", json={"person_id": 99}).status_code == 404
 
     monkeypatch.setattr(phones, "PAIRING_SECONDS", -1)
@@ -182,7 +183,7 @@ def test_browser_pages_cannot_speak_for_a_phone() -> None:
 
 def test_the_access_policy_holds_for_real_requests(store: Store) -> None:
     alex = store.add_person("Alex", "owner")
-    local = TestClient(create_app(store=store))
+    local = local_client(create_app(store=store))
     token = pair(local, alex.id)["token"]
     phone = TestClient(create_app(store=store), client=("192.168.1.40", 50000))
     outside = TestClient(create_app(store=store), client=("8.8.8.8", 50000))
@@ -203,7 +204,7 @@ def test_a_phone_sees_and_changes_only_its_own_persons_data(store: Store) -> Non
         store.add_memory(person.id, "summary", "Zitat", source=QUOTED_SUMMARY)
     alex_reminder = store.add_reminder(alex.id, "Zahnarzt", time.time() + 3600)
     sara_reminder = store.add_reminder(sara.id, "Training", time.time() + 3600)
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     token = pair(client, sara.id)["token"]
 
     memories = client.get("/api/app/memories", headers=bearer(token)).json()
@@ -256,7 +257,7 @@ def test_chat_answers_as_pebbo_and_acts_through_the_tools(
     sara = store.add_person("Sara", "adult")
     store.add_memory(alex.id, "fact", "Mag Kaffee ohne Zucker")
     store.add_memory(sara.id, "fact", "Spielt Tennis")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     token = pair(client, sara.id)["token"]
 
     model.answers.append("[happy] Gern! Hab ich mir gemerkt.")
@@ -299,7 +300,7 @@ def test_chat_answers_without_stage_directions_or_markup(
     # Seen with the real model: "Gern! *Das System hat deine Präferenz gespeichert.*"
     model = FakeModel(monkeypatch)
     alex = store.add_person("Alex", "owner")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     token = pair(client, alex.id)["token"]
 
     model.answers.append("[neutral] Gern! *Das System hat die Erinnerung geplant.* Bis **morgen** 😊 [happy]")
@@ -320,7 +321,7 @@ def test_a_tool_that_answers_the_question_replaces_the_guessed_answer(
     # "Morgen hast du keine Termine." The model answers before the calendar was read.
     model = FakeModel(monkeypatch)
     alex = store.add_person("Alex", "owner")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     token = pair(client, alex.id)["token"]
 
     model.answers.append("[curious] Ich weiss es nicht. Soll ich nachschauen?")
@@ -335,7 +336,7 @@ def test_chat_answers_lose_only_closing_pleasantries(store: Store, monkeypatch: 
     now = datetime.now(clock.timezone())
     calendar_book(store).add_event(alex.id, "Zahnarzt", now, now + timedelta(minutes=30))
     store.add_reminder(alex.id, "Training", now.timestamp())
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     token = pair(client, alex.id)["token"]
     long = "Das wird ein guter Tag. Ich freu mich für dich. Dein Kabel ist beschädigt. Zieh den Stecker."
 
@@ -356,7 +357,7 @@ def test_chat_answers_lose_only_closing_pleasantries(store: Store, monkeypatch: 
 def test_chat_history_is_short_and_per_phone(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     model = FakeModel(monkeypatch)
     alex = store.add_person("Alex", "owner")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     first, second = pair(client, alex.id)["token"], pair(client, alex.id)["token"]
 
     for n in range(8):
@@ -373,7 +374,7 @@ def test_chat_history_is_short_and_per_phone(store: Store, monkeypatch: pytest.M
 def test_chat_reports_when_the_model_is_not_running(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     FakeModel(monkeypatch)
     alex = store.add_person("Alex", "owner")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     token = pair(client, alex.id)["token"]
 
     reply = client.post("/api/app/chat", json={"text": "Hallo"}, headers=bearer(token))
@@ -384,7 +385,7 @@ def test_chat_reports_when_the_model_is_not_running(store: Store, monkeypatch: p
 def test_due_reminders_wait_for_the_app_until_it_acknowledges_them(store: Store) -> None:
     alex = store.add_person("Alex", "owner")
     sara = store.add_person("Sara", "adult")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     token = pair(client, alex.id)["token"]
     phone = store.phones()[0]
     store.add_reminder(alex.id, "Von früher", phone.created_at - 10)
