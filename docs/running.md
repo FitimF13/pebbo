@@ -99,7 +99,7 @@ With `--data-dir` or `PEBBO_DATA_DIR` the `keys` directory is inside that direct
 
 ### After updating from an earlier version
 
-Earlier versions stored these credentials as they were entered. Pebbo keeps working with them and never converts them on its own. `pebbo doctor`, `pebbo setup` and the log of `pebbo serve` point them out. Convert them once:
+Earlier versions stored these credentials as they were entered. Pebbo keeps working with them and never converts them on its own. Until you convert them, credentials you add are stored the same way. `pebbo doctor`, `pebbo setup` and the log of `pebbo serve` point them out. Convert them once:
 
 ```sh
 uv run pebbo secrets migrate --dry-run   # shows what would happen
