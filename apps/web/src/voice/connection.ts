@@ -1,9 +1,12 @@
+import { MicrophoneUnavailable, OfferRefused } from './problems';
 import { clientReadyMessage, parseMessage, type PebboEvent } from './rtvi';
 
 export interface ConnectionHandlers {
   onEvent(event: PebboEvent): void;
   onAudio(stream: MediaStream): void;
   onClosed(): void;
+  /** The microphone was unplugged or its permission was taken back. */
+  onMicrophoneLost(): void;
 }
 
 /**
@@ -13,6 +16,7 @@ export interface ConnectionHandlers {
 export class PebboConnection {
   private peer: RTCPeerConnection | undefined;
   private microphone: MediaStream | undefined;
+  private muted = false;
 
   constructor(
     private readonly handlers: ConnectionHandlers,
@@ -20,9 +24,15 @@ export class PebboConnection {
   ) {}
 
   async connect(): Promise<void> {
+    if (!navigator.mediaDevices?.getUserMedia) throw new MicrophoneUnavailable();
     this.microphone = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
+    // Mute before the first sound leaves the page, for a conversation that resumes muted.
+    this.setMuted(this.muted);
+    for (const track of this.microphone.getAudioTracks()) {
+      track.addEventListener('ended', () => this.handlers.onMicrophoneLost());
+    }
     const peer = new RTCPeerConnection({ iceServers: [] });
     this.peer = peer;
     for (const track of this.microphone.getAudioTracks()) peer.addTrack(track, this.microphone);
@@ -48,12 +58,13 @@ export class PebboConnection {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sdp: peer.localDescription?.sdp, type: 'offer' }),
     });
-    if (!response.ok) throw new Error(`Pebbo did not accept the connection (${response.status}).`);
+    if (!response.ok) throw new OfferRefused(response.status);
     const answer = (await response.json()) as RTCSessionDescriptionInit;
     await peer.setRemoteDescription(answer);
   }
 
   setMuted(muted: boolean): void {
+    this.muted = muted;
     for (const track of this.microphone?.getAudioTracks() ?? []) track.enabled = !muted;
   }
 

@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, test, vi } from 'vitest';
-import { ControlCenter } from './ControlCenter';
-import { Integrations, type Integration } from './Integrations';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { expect, test } from 'vitest';
+import { button, clickAndConfirm, mockCore, refuse, renderPanel } from '../test/core';
+import { Integrations } from './Integrations';
+import type { Integration } from './integrationsApi';
 
 const homeAssistant: Integration = {
   id: 1,
@@ -33,109 +34,77 @@ const broken: Integration = {
   status: { state: 'error', message: 'Der Server hat den Zugangstoken abgelehnt.', tools: [], live_context: false, checked_at: 0 },
 };
 
-interface Call {
-  url: string;
-  method: string;
-  body?: unknown;
-}
-
-function mockApi(integrations: Integration[]) {
-  const calls: Call[] = [];
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string, init?: RequestInit) => {
-      const method = init?.method ?? 'GET';
-      calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-      if (method === 'DELETE') return new Response(null, { status: 204 });
-      if (method !== 'GET') return new Response(JSON.stringify(homeAssistant), { status: 200 });
-      if (url === '/api/control/integrations') return new Response(JSON.stringify(integrations), { status: 200 });
-      if (url === '/api/control/people') {
-        return new Response(JSON.stringify([{ id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 }]), {
-          status: 200,
-        });
-      }
-      return new Response('[]', { status: 200 });
-    }),
-  );
-  return calls;
-}
-
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
-
-test('the control centre has an integrations tab', async () => {
-  mockApi([homeAssistant]);
-  render(<ControlCenter onClose={() => undefined} />);
-
-  fireEvent.click(await screen.findByRole('button', { name: 'Integrationen' }));
-  expect(await screen.findByText('2 Werkzeuge · kennt den Zustand der Geräte')).toBeDefined();
-  expect(screen.getByText('Verbunden')).toBeDefined();
-});
-
 test('shows status, permission and allowed public hosts, never a token', async () => {
-  mockApi([homeAssistant, broken]);
-  render(<Integrations />);
+  mockCore({ '/integrations': [homeAssistant, broken] });
+  renderPanel(<Integrations />);
 
-  expect(await screen.findByText('Der Server hat den Zugangstoken abgelehnt.')).toBeDefined();
+  expect(await screen.findByText('2 Werkzeuge · kennt den Zustand der Geräte')).toBeDefined();
+  expect(screen.getByText('Der Server hat den Zugangstoken abgelehnt.')).toBeDefined();
   expect(screen.getByText('Öffentliche Adresse erlaubt: 203.0.113.9')).toBeDefined();
   expect(screen.getByText('http://192.168.1.20:8123/api/mcp · Token gespeichert')).toBeDefined();
   expect(screen.getByText('https://203.0.113.9/mcp · Kein Token')).toBeDefined();
-  const permission = screen.getByLabelText('Wer darf Werkstatt benutzen') as HTMLSelectElement;
-  expect(permission.value).toBe('owner');
+  expect((screen.getByLabelText('Wer darf Werkstatt benutzen') as HTMLSelectElement).value).toBe('owner');
+});
+
+test('translates what the core says about an integration', async () => {
+  mockCore({ '/integrations': [broken] });
+  renderPanel(<Integrations />, 'en');
+  expect(await screen.findByText('The server rejected the access token.')).toBeDefined();
 });
 
 test('adds Home Assistant with a token, permission and the public switch off', async () => {
-  const calls = mockApi([]);
-  render(<Integrations />);
+  const core = mockCore();
+  renderPanel(<Integrations />);
 
-  expect(await screen.findByText(/Noch keine Integration/)).toBeDefined();
-  const add = screen.getByRole('button', { name: 'Hinzufügen' }) as HTMLButtonElement;
-  expect(add.disabled).toBe(true);
-  fireEvent.change(screen.getByPlaceholderText('http://homeassistant.local:8123/api/mcp/assist'), {
-    target: { value: 'http://192.168.1.20:8123/api/mcp' },
+  expect(await screen.findByText('Noch keine Integration')).toBeDefined();
+  expect(button('Hinzufügen').disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('Adresse des MCP-Servers'), { target: { value: 'http://192.168.1.20:8123/api/mcp' } });
+  const token = screen.getByLabelText('Zugangstoken') as HTMLInputElement;
+  fireEvent.change(token, { target: { value: 'secret' } });
+  expect(token.type).toBe('password');
+  fireEvent.click(button('Hinzufügen'));
+
+  await core.received('POST', '/integrations', {
+    name: 'Home Assistant',
+    url: 'http://192.168.1.20:8123/api/mcp',
+    token: 'secret',
+    permission: 'household',
+    allow_public: false,
   });
-  fireEvent.change(screen.getByPlaceholderText('Langlebiger Zugangstoken'), { target: { value: 'secret' } });
-  fireEvent.click(add);
+  await waitFor(() => expect(token.value).toBe(''));
+});
 
-  await waitFor(() =>
-    expect(calls).toContainEqual({
-      url: '/api/control/integrations',
-      method: 'POST',
-      body: {
-        name: 'Home Assistant',
-        url: 'http://192.168.1.20:8123/api/mcp',
-        token: 'secret',
-        permission: 'household',
-        allow_public: false,
-      },
-    }),
-  );
-  expect((screen.getByPlaceholderText('Langlebiger Zugangstoken') as HTMLInputElement).value).toBe('');
+test('explains how to allow a public address and keeps the form', async () => {
+  mockCore({
+    'POST /integrations': refuse(
+      400,
+      'Diese Adresse liegt nicht im Heimnetz. Erlaube die öffentliche Adresse ausdrücklich, wenn du ihr vertraust.',
+    ),
+  });
+  renderPanel(<Integrations />, 'en');
+  const address = (await screen.findByLabelText('Address of the MCP server')) as HTMLInputElement;
+  fireEvent.change(address, { target: { value: 'https://203.0.113.9/mcp' } });
+  fireEvent.click(button('Add'));
+  expect((await screen.findByRole('alert')).textContent).toContain('This address is not on the home network.');
+  expect(address.value).toBe('https://203.0.113.9/mcp');
 });
 
 test('changes permission, reconnects, switches off and removes', async () => {
-  const calls = mockApi([homeAssistant]);
-  render(<Integrations />);
+  const core = mockCore({ '/integrations': [homeAssistant] });
+  renderPanel(<Integrations />);
 
-  const permission = await screen.findByLabelText('Wer darf Home Assistant benutzen');
-  fireEvent.change(permission, { target: { value: 'owner' } });
-  await waitFor(() =>
-    expect(calls).toContainEqual({ url: '/api/control/integrations/1', method: 'PATCH', body: { permission: 'owner' } }),
-  );
-  fireEvent.click(screen.getByRole('button', { name: 'Neu verbinden' }));
-  await waitFor(() => expect(calls).toContainEqual({ url: '/api/control/integrations/1/refresh', method: 'POST' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Ausschalten' }));
-  await waitFor(() =>
-    expect(calls).toContainEqual({ url: '/api/control/integrations/1', method: 'PATCH', body: { enabled: false } }),
-  );
-  fireEvent.click(screen.getByRole('button', { name: 'Token ändern' }));
+  fireEvent.change(await screen.findByLabelText('Wer darf Home Assistant benutzen'), { target: { value: 'owner' } });
+  await core.received('PATCH', '/integrations/1', { permission: 'owner' });
+  fireEvent.click(button('Neu verbinden: Home Assistant'));
+  await core.received('POST', '/integrations/1/refresh');
+  fireEvent.click(button('Ausschalten: Home Assistant'));
+  await core.received('PATCH', '/integrations/1', { enabled: false });
+  fireEvent.click(button('Token ändern: Home Assistant'));
   fireEvent.change(screen.getByLabelText('Neuer Token für Home Assistant'), { target: { value: 'new-token' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Speichern' }));
-  await waitFor(() =>
-    expect(calls).toContainEqual({ url: '/api/control/integrations/1', method: 'PATCH', body: { token: 'new-token' } }),
-  );
-  fireEvent.click(screen.getByRole('button', { name: 'Entfernen' }));
-  await waitFor(() => expect(calls).toContainEqual({ url: '/api/control/integrations/1', method: 'DELETE' }));
+  fireEvent.click(button('Speichern'));
+  await core.received('PATCH', '/integrations/1', { token: 'new-token' });
+  // Once it is stored, the token is gone from the page.
+  await waitFor(() => expect(screen.queryByLabelText('Neuer Token für Home Assistant')).toBeNull());
+  clickAndConfirm('Entfernen: Home Assistant');
+  await core.received('DELETE', '/integrations/1');
 });

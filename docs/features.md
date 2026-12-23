@@ -159,7 +159,7 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 
 | Group | Examples |
 | --- | --- |
-| Basic states | Sleeping, waking up, listening, thinking, speaking with lip sync |
+| Basic states | Sleeping, waking up, waiting for "Hey Pebbo", ready, listening, thinking, speaking with lip sync, muted, no connection |
 | Feelings | Happy, laughing, surprised, sad, embarrassed, a bit sulky, proud |
 | Idle life | Random blinking, looking around, yawning, a wink or a hum when nothing happens for a while |
 | Touch | Giggles when someone taps its head |
@@ -167,12 +167,20 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 - The mouth moves only while Pebbo speaks and follows its voice.
 - The language model adds an emotion tag to each reply. The tag is never spoken.
 - Pebbo falls asleep after a while without anyone nearby.
+- **Never by colour or motion alone:** on the PC, every state has its own light, posture, face, sign on the screen and text. A mute wins over every other state. Failures say what is missing and what to do (decision 105).
+- **Less motion:** all animations stop when the system asks for reduced motion or the switch in the control centre is on. Faces still change.
+- **Screen readers** hear lasting states (asleep, waking up, ready, muted, failures), not every turn, so they do not talk over Pebbo.
 
 **LED ring and wings** show status (listening, thinking, muted in red, error), mood (colour and pulse) and waiting notifications (a soft glow). Brightness dims at night.
 
 ## Control centre
 
 The full control centre runs in the browser and is served by the core. It manages people and voices, memories, reminders, routines, devices, compute devices, providers and integrations. The phone apps contain only the daily essentials and link to the web control centre for everything else.
+
+- **Languages:** German and English with a switch that the browser remembers. Dates follow the region of the browser. Texts that Pebbo wrote itself, such as routine descriptions, stay German for now (decision 105).
+- **Every section** has its own address, for example `#/control/calendar`, and says when it is loading, empty, not allowed or shows the last known state because the core does not answer.
+- **Safe to use:** deleting, removing and disconnecting ask first and say what is lost with it. An error stays until it is read, and what was typed is kept.
+- **Accessible:** everything works with the keyboard, has a name for screen readers and keeps a contrast of at least 4.5:1 for text, in light and dark colours. On narrow windows the navigation folds into a menu.
 
 ## Settings: compute devices and providers
 

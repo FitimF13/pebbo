@@ -7,6 +7,6 @@ export default defineConfig({
   server: { proxy: { '/api': 'http://127.0.0.1:8100' } },
   test: {
     environment: 'jsdom',
-    setupFiles: ['./src/test/network-guard.ts'],
+    setupFiles: ['./src/test/network-guard.ts', './src/test/browser.ts'],
   },
 });

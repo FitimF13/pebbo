@@ -22,8 +22,8 @@ The instances reach each other on the same network or over a private VPN such as
 
 ## Pair them
 
-1. In the home control centre, tab **Büro & Zuhause**, click **Code erzeugen**. The code is valid for ten minutes. After five wrong codes in a row, every open code is withdrawn, so nobody on the network can guess it; just create a new one.
-2. In the office control centre, same tab, enter the home address (for example `http://192.168.1.10:8100`) and the code, then **Verbinden**.
+1. In the home control centre, section **Büro & Zuhause**, click **Code erzeugen**. The code is valid for ten minutes. After five wrong codes in a row, every open code is withdrawn, so nobody on the network can guess it; just create a new one.
+2. In the office control centre, same section, enter the home address (for example `http://192.168.1.10:8100`) and the code, then **Verbinden**.
 
 Each instance now holds its own token for the other. **Trennen** on either side revokes it at once.
 

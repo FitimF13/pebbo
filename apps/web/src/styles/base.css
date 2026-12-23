@@ -1,0 +1,206 @@
+* {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--page);
+  color: var(--text);
+  font-family: ui-rounded, 'SF Pro Rounded', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  font-size: 100%;
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+}
+
+h1,
+h2,
+h3,
+p,
+ul {
+  margin: 0;
+}
+
+ul {
+  padding: 0;
+  list-style: none;
+}
+
+h1,
+h2,
+h3 {
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Two rings, so the focus is visible on cream, plum and the dark screen. */
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.on-screen :focus-visible {
+  outline-color: var(--glow);
+}
+[tabindex='-1']:focus-visible {
+  outline: none;
+}
+
+.icon {
+  width: 1.35em;
+  height: 1.35em;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Buttons ---------------------------------------------------------------- */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 1.1rem;
+  border: 1.5px solid transparent;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.95rem;
+  line-height: 1.2;
+  transition:
+    transform 160ms var(--spring),
+    background-color 160ms;
+}
+.button:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--accent-soft), var(--accent) 14%);
+}
+.button:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.button:disabled {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--text-muted);
+  cursor: default;
+}
+.button-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.button-primary:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--accent), var(--text) 18%);
+}
+.button-danger {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  color: var(--danger);
+}
+.button-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+.button-danger-solid,
+.button-danger-solid:hover:not(:disabled) {
+  background: var(--danger);
+  color: var(--surface);
+}
+
+/* Language switch -------------------------------------------------------- */
+
+.switcher {
+  display: inline-flex;
+  margin: 0;
+  padding: 0.2rem;
+  border: 0;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+}
+.on-screen .switcher {
+  background: var(--screen-raised);
+}
+.switcher label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.35rem;
+  padding: 0 0.9rem;
+  border-radius: 99px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.on-screen .switcher label {
+  color: var(--screen-muted);
+}
+.switcher input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.switcher label:has(input:checked) {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.on-screen .switcher label:has(input:checked) {
+  background: var(--glow);
+  color: var(--screen);
+}
+.switcher label:has(input:focus-visible) {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.on-screen .switcher label:has(input:focus-visible) {
+  outline-color: var(--glow);
+}
+
+/* The switch for less motion and prefers-reduced-motion end up in the same attribute. */
+:root[data-motion='reduced'] *,
+:root[data-motion='reduced'] *::before,
+:root[data-motion='reduced'] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+@media (forced-colors: active) {
+  .button,
+  .switcher label:has(input:checked) {
+    border: 1.5px solid ButtonBorder;
+  }
+}

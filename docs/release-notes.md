@@ -31,6 +31,13 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - A native iOS and Android app (Expo): pair it with a code or the QR code from the control centre, chat with Pebbo by text with the same personality and tools, and see your reminders and memories. Due reminders show up while the app is open. See [phone app](phone.md).
 
+### Face and control centre
+
+- Pebbo on the PC is one figure: its light, posture, face, a sign on its screen and a text all show whether it sleeps, wakes up, waits, listens, thinks, speaks, is muted or has a problem. Every problem says what to do about it.
+- The face and the control centre are in German and English, with a switch, dates in the format of your region and light and dark colours. Pebbo itself and the texts it writes, such as routine descriptions, are German for now.
+- Made for the keyboard and screen readers, in narrow and wide windows, and without animations if you prefer less motion.
+- The control centre has an address for each section, says when something is loading, empty, not allowed or out of date, and asks before it deletes or disconnects anything.
+
 ### More than one computer
 
 - A second instance for the office with its own data. Handoffs between the two instances need an approval. See [office](office.md).

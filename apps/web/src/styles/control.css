@@ -1,0 +1,758 @@
+/* The control centre: a rail made of Pebbo's screen and plain lists beside it. */
+.control {
+  display: grid;
+  grid-template-columns: 17.5rem minmax(0, 1fr);
+  min-height: 100dvh;
+}
+
+.skip-link {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 10;
+  padding: 0.7rem 1.1rem;
+  border: 0;
+  border-radius: 99px;
+  background: var(--glow);
+  color: var(--screen);
+  font-weight: 700;
+  transform: translateY(-5rem);
+}
+.skip-link:focus-visible {
+  transform: none;
+}
+
+/* Rail ------------------------------------------------------------------- */
+
+.rail {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  height: 100dvh;
+  padding: 1rem 0.9rem 1.25rem;
+  overflow-y: auto;
+  background: var(--screen);
+  color: var(--screen-text);
+  scrollbar-width: thin;
+  scrollbar-color: var(--screen-raised) transparent;
+}
+.rail a {
+  color: inherit;
+  text-decoration: none;
+}
+.rail-pebbo {
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.75rem;
+  border-radius: var(--radius);
+  background: radial-gradient(120% 90% at 50% 0, var(--screen-raised), transparent 75%);
+}
+.rail-pebbo:hover .rail-back {
+  color: var(--glow);
+}
+.rail-pebbo .face {
+  width: 100%;
+  max-width: 13rem;
+  margin-inline: auto;
+}
+.rail-back {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-weight: 700;
+}
+.rail-status {
+  display: block;
+  color: var(--screen-muted);
+  font-size: 0.9rem;
+}
+.rail-menu {
+  display: none;
+}
+.rail-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1.4rem;
+}
+.rail nav {
+  display: grid;
+  gap: 1.1rem;
+}
+.rail-group > p {
+  padding: 0 0.8rem 0.3rem;
+  color: var(--screen-muted);
+  font-size: 0.85rem;
+}
+.rail-group a {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.8rem;
+  border-radius: var(--radius-small);
+  font-weight: 550;
+}
+.rail-group a:hover {
+  background: var(--screen-raised);
+}
+.rail-group a .icon {
+  color: var(--screen-muted);
+}
+/* The open section glows like Pebbo's ring. */
+.rail-group a[aria-current='page'] {
+  background: linear-gradient(90deg, rgb(255 190 120 / 0.24), rgb(255 190 120 / 0.05));
+  font-weight: 700;
+}
+.rail-group a[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  inset: 0.65rem auto 0.65rem 0;
+  width: 4px;
+  border-radius: 99px;
+  background: var(--glow);
+  box-shadow: 0 0 12px 1px #ffb36b;
+}
+.rail-group a[aria-current='page'] .icon {
+  color: var(--glow);
+}
+.display-settings {
+  display: grid;
+  justify-items: start;
+  gap: 0.6rem;
+  margin-top: auto;
+  padding: 1rem 0.8rem 0;
+  border-top: 1px solid var(--screen-raised);
+}
+.rail-note,
+.rail-core {
+  color: var(--screen-muted);
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+.rail-core {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding-inline: 0.8rem;
+}
+.rail-core::before {
+  content: '';
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: #8adfb2;
+}
+.rail-core[data-reachable='false']::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px #ff9f9f;
+}
+
+/* Not tall enough for the whole rail: Pebbo's face moves beside the text. */
+@media (max-height: 62rem) {
+  .rail {
+    gap: 1rem;
+  }
+  .rail-pebbo {
+    grid-template-columns: 5.2rem minmax(0, 1fr);
+    align-items: center;
+    padding: 0.5rem;
+  }
+  .rail-body {
+    gap: 1rem;
+  }
+  .rail nav {
+    gap: 0.8rem;
+  }
+  .rail-group a {
+    min-height: 2.5rem;
+  }
+}
+
+/* Main column ------------------------------------------------------------ */
+
+.control-main {
+  display: grid;
+  align-content: start;
+  gap: 1.75rem;
+  width: 100%;
+  max-width: 64rem;
+  padding: 2.75rem clamp(1rem, 4vw, 3.5rem) 6rem;
+}
+.control-title h1 {
+  font-size: clamp(1.8rem, 1.5rem + 1.2vw, 2.4rem);
+  font-weight: 750;
+}
+.control-title p {
+  margin-top: 0.35rem;
+  color: var(--text-muted);
+}
+.panel,
+.group {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+.panel {
+  gap: 1.75rem;
+}
+.group .panel {
+  gap: 1rem;
+}
+.group > h2,
+.card > h2 {
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+.group-empty,
+.hint {
+  color: var(--text-muted);
+}
+.hint {
+  max-width: 44rem;
+  font-size: 0.92rem;
+  text-wrap: pretty;
+}
+
+/* Lists ------------------------------------------------------------------ */
+
+.entries {
+  margin: 0;
+  padding: 0;
+  overflow: clip;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  list-style: none;
+}
+.entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  padding: 0.9rem 1.1rem;
+}
+.entry + .entry {
+  border-top: 1px solid var(--line);
+}
+.entry-main {
+  flex: 1 1 11rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.entry-title {
+  font-weight: 650;
+}
+.entry-meta {
+  color: var(--text-muted);
+  font-size: 0.92rem;
+}
+.entry-problem {
+  color: var(--danger);
+  font-size: 0.92rem;
+}
+.entry-actions {
+  justify-content: flex-end;
+  margin-left: auto;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.pebble,
+.rank {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.75rem;
+  height: 2.5rem;
+  border-radius: var(--pebble);
+  background: var(--accent-soft);
+  font-weight: 750;
+}
+.pebble[data-hue='1'] {
+  background: light-dark(#ffe0b8, #5a4022);
+}
+.pebble[data-hue='2'] {
+  background: light-dark(#d9e6d3, #34452f);
+}
+.pebble[data-hue='3'] {
+  background: light-dark(#f7d5d3, #583337);
+}
+.pebble[data-hue='4'] {
+  background: light-dark(#d2e2ec, #2d4353);
+}
+.when {
+  flex: none;
+  min-width: 4.5rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge {
+  display: inline-block;
+  margin-left: 0.3rem;
+  padding: 0.12rem 0.6rem;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.badge-good {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.badge-notice {
+  background: var(--notice-soft);
+  color: var(--notice);
+}
+.badge-bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* Requests wait for a decision and glow like Pebbo's ring. ----------------- */
+
+.requests {
+  display: grid;
+  gap: 0.75rem;
+}
+.request {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1.1rem 1.25rem;
+  border: 1.5px solid light-dark(#e3a04f, #b9813f);
+  border-radius: var(--radius);
+  background: var(--notice-soft);
+  box-shadow: 0 0 1.75rem -0.5rem light-dark(#ffb866, #a8691f);
+}
+.handoff-content {
+  margin: 0;
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Forms ------------------------------------------------------------------ */
+
+.card {
+  display: grid;
+  gap: 0.9rem;
+  padding: 1.25rem;
+  border-radius: var(--radius);
+  background: var(--surface-sunk);
+}
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.85rem;
+}
+.field {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+.field-grow {
+  flex: 1 1 15rem;
+}
+.field-hint {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+.control :is(input:not([type='checkbox'], [type='radio']), select) {
+  min-height: 2.75rem;
+  max-width: 100%;
+  padding: 0.5rem 0.8rem;
+  border: 1.5px solid var(--field-line);
+  border-radius: var(--radius-small);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 400;
+}
+.field > :is(input, select) {
+  width: 100%;
+}
+.control ::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+.control .code-input {
+  min-width: 11rem;
+  font-size: 1.25rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.25em;
+}
+.inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+.inline-form input {
+  flex: 1 1 11rem;
+}
+
+.switch {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0 0.6rem;
+  min-height: 2.75rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.switch-track {
+  width: 2.9rem;
+  height: 1.7rem;
+  padding: 0.2rem;
+  border: 2px solid var(--field-line);
+  border-radius: 99px;
+}
+.switch-track::after {
+  content: '';
+  display: block;
+  width: 0.95rem;
+  height: 0.9rem;
+  border-radius: var(--pebble);
+  background: var(--field-line);
+  transition: transform 220ms var(--spring);
+}
+.switch input:checked + .switch-track {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.switch input:checked + .switch-track::after {
+  background: var(--on-accent);
+  transform: translateX(1.2rem);
+}
+.on-screen .switch-track {
+  border-color: var(--screen-muted);
+}
+.on-screen .switch-track::after {
+  background: var(--screen-muted);
+}
+.on-screen .switch input:checked + .switch-track {
+  border-color: var(--glow);
+  background: var(--glow);
+}
+.on-screen .switch input:checked + .switch-track::after {
+  background: var(--screen);
+}
+.switch input:focus-visible + .switch-track {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.on-screen .switch input:focus-visible + .switch-track {
+  outline-color: var(--glow);
+}
+.switch:has(input:disabled) {
+  cursor: default;
+}
+.switch-hint {
+  grid-column: 2;
+  max-width: 40rem;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+  font-weight: 400;
+}
+.on-screen .switch-hint {
+  color: var(--screen-muted);
+}
+
+/* Messages --------------------------------------------------------------- */
+
+.message {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.8rem 1.1rem;
+  border-radius: var(--radius-small);
+}
+.message > :nth-child(2) {
+  flex: 1;
+}
+.message-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.message-notice {
+  background: var(--notice-soft);
+  color: var(--notice);
+}
+.icon-button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin: -0.4rem -0.6rem -0.4rem 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+.icon-button:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.waiting {
+  color: var(--notice);
+  font-weight: 600;
+}
+.waiting:empty,
+.entry-meta:empty {
+  display: none;
+}
+
+.notice {
+  position: fixed;
+  right: 1.5rem;
+  bottom: 1.5rem;
+  z-index: 5;
+  max-width: min(26rem, calc(100vw - 2rem));
+  padding: 0.8rem 1.2rem;
+  border-radius: 99px;
+  background: var(--screen);
+  color: var(--screen-text);
+  font-weight: 600;
+  box-shadow:
+    0 0 0 1.5px var(--glow),
+    0 12px 34px rgb(0 0 0 / 0.3);
+  transition:
+    transform 260ms var(--spring),
+    opacity 200ms;
+}
+.notice[data-visible='false'] {
+  opacity: 0;
+  transform: translateY(1rem);
+  pointer-events: none;
+}
+
+.dialog {
+  width: min(30rem, calc(100vw - 2rem));
+  padding: 1.5rem;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 80px rgb(0 0 0 / 0.4);
+}
+.dialog::backdrop {
+  background: rgb(20 14 26 / 0.6);
+}
+.dialog-question {
+  margin-bottom: 1.25rem;
+  font-size: 1.1rem;
+  font-weight: 600;
+  text-wrap: pretty;
+}
+.dialog .actions {
+  gap: 0.9rem;
+  justify-content: flex-end;
+}
+
+/* Pebbo explains what is empty, loading or missing. */
+.mini-screen {
+  flex: none;
+  width: 9.5rem;
+  padding: 0.6rem 0.7rem;
+  border: 5px solid light-dark(#dccabb, #5d5060);
+  border-radius: 38% / 46%;
+  background: var(--screen);
+}
+.face-note,
+.loading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.1rem 1.5rem;
+  padding: 1.5rem 0.25rem;
+}
+/* A quick answer from the core should not flash a loading screen. */
+.loading {
+  color: var(--text-muted);
+  animation: appear 200ms 250ms backwards;
+}
+.face-note-text {
+  display: grid;
+  flex: 1 1 15rem;
+  justify-items: start;
+  gap: 0.4rem;
+  max-width: 34rem;
+  color: var(--text-muted);
+}
+.face-note-title {
+  color: var(--text);
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+.face-note .button {
+  margin-top: 0.4rem;
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Details ---------------------------------------------------------------- */
+
+.answer {
+  margin-top: 0.5rem;
+  padding: 0.6rem 0.9rem;
+  border-radius: 0.3rem 1rem 1rem;
+  background: var(--accent-soft);
+}
+.run-log {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0.75rem 0 0;
+  padding: 0.75rem 0 0;
+  border-top: 1px dashed var(--line);
+  font-size: 0.92rem;
+  list-style: none;
+}
+.step {
+  display: flex;
+  gap: 0.5rem;
+  color: var(--text-muted);
+}
+.step .icon {
+  margin-top: 0.1rem;
+  color: var(--success);
+}
+.step[data-ok='false'] .icon {
+  color: var(--danger);
+}
+
+.code {
+  color: var(--accent);
+  font-size: 2rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.14em;
+  line-height: 1.2;
+}
+.pairing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.5rem;
+}
+.qr {
+  flex: none;
+  width: 12rem;
+  height: 12rem;
+  border: 0.5rem solid #fff;
+  border-radius: 0.9rem;
+}
+.pairing-info {
+  display: grid;
+  flex: 1 1 16rem;
+  gap: 0.7rem;
+}
+.address {
+  overflow-wrap: anywhere;
+}
+
+/* Narrow windows and strong zoom: the rail becomes a bar with a menu. ------ */
+
+@media (max-width: 56rem) {
+  .control {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+  .rail {
+    z-index: 4;
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    height: auto;
+    max-height: 100dvh;
+    padding: 0.5rem 0.75rem;
+  }
+  .rail-pebbo {
+    grid-template-columns: 4.2rem minmax(0, 1fr);
+    align-items: center;
+    flex: 1 1 12rem;
+    min-width: 0;
+    padding: 0.35rem;
+    background: none;
+  }
+  .rail-menu {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 2.75rem;
+    padding: 0.4rem 1rem;
+    border: 0;
+    border-radius: 99px;
+    background: var(--screen-raised);
+    color: inherit;
+    font-weight: 650;
+  }
+  .rail-body {
+    flex: 1 0 100%;
+    padding: 0.75rem 0 1rem;
+  }
+  .rail:not([data-open='true']) .rail-body {
+    display: none;
+  }
+  .rail nav {
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    align-items: start;
+  }
+  .display-settings {
+    margin-top: 0;
+  }
+  .control-main {
+    padding-top: 1.75rem;
+  }
+  .entry-actions {
+    flex: 1 1 100%;
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+  .notice {
+    right: 1rem;
+    bottom: 1rem;
+  }
+}
+
+@media (forced-colors: active) {
+  .switch-track,
+  .switch-track::after,
+  .badge,
+  .notice,
+  .dialog {
+    border: 1.5px solid CanvasText;
+  }
+  .switch input:checked + .switch-track {
+    background: Highlight;
+  }
+  .rail-group a[aria-current='page'] {
+    outline: 2px solid Highlight;
+  }
+}

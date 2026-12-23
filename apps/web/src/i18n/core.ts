@@ -1,0 +1,144 @@
+/**
+ * The core answers with German messages. The control centre translates the ones it knows and
+ * quotes any other message as it is, so nothing gets lost when the core learns a new one.
+ */
+import { CoreError } from '../control/api';
+import type { Language, Messages } from './index';
+
+interface Translation {
+  de: string;
+  en: string;
+}
+
+const same = (de: string, en: string): [string, Translation] => [de, { de, en }];
+
+const KNOWN = new Map<string, Translation>([
+  // People and voices
+  same('Diese Person gibt es nicht.', 'This person does not exist.'),
+  same('Gib einen Namen ein.', 'Enter a name.'),
+  same('Die erste Person ist der Besitzer.', 'The first person is the owner.'),
+  same('Es gibt schon einen Besitzer.', 'There is already an owner.'),
+  same('Der Besitzer kann nicht entfernt werden.', 'The owner cannot be removed.'),
+  same('Stimmerkennung ist für diese Person ausgeschaltet.', 'Voice recognition is turned off for this person.'),
+  same('Diese Anfrage gibt es nicht mehr.', 'This request no longer exists.'),
+  ['A person needs a name.', { de: 'Gib einen Namen ein.', en: 'Enter a name.' }],
+  ['This Pebbo already has an owner.', { de: 'Es gibt schon einen Besitzer.', en: 'There is already an owner.' }],
+  // Memory and reminders
+  same('Diesen Eintrag gibt es nicht mehr.', 'This entry no longer exists.'),
+  same('Diese Erinnerung ist nicht mehr offen.', 'This reminder is no longer open.'),
+  ['A memory needs text.', { de: 'Der Eintrag ist leer.', en: 'The entry is empty.' }],
+  // Bodies and phones
+  same(
+    'Kein Gerät zeigt diesen Code. Prüfe ihn oder starte das Gerät neu.',
+    'No device shows this code. Check it or restart the device.',
+  ),
+  same('Dieses Gerät gibt es nicht.', 'This device does not exist.'),
+  same('Dieses Handy gibt es nicht.', 'This phone does not exist.'),
+  same('Diese Kopplung ist nicht mehr offen.', 'This pairing is no longer open.'),
+  // Routines
+  same('Diese Routine gibt es nicht mehr.', 'This routine no longer exists.'),
+  same('Diese Routine hat die Person noch nicht bestätigt.', 'The person has not confirmed this routine yet.'),
+  same('Ein Entwurf kann nicht pausiert werden.', 'A draft cannot be paused.'),
+  // Calendar
+  same('Datum oder Uhrzeit stimmen nicht.', 'The date or time is not valid.'),
+  same('Diesen Kalender gibt es nicht mehr.', 'This calendar no longer exists.'),
+  same('Der Termin konnte nicht gelesen werden.', 'The appointment could not be read.'),
+  same('Diesen Termin gibt es nicht mehr.', 'This appointment no longer exists.'),
+  same('Termine aus einem abonnierten Kalender sind nur lesbar.', 'Appointments from a subscribed calendar are read-only.'),
+  same('Der Kalender konnte nicht gelesen werden.', 'The calendar could not be read.'),
+  same('Der Kalender ist zu gross.', 'The calendar is too large.'),
+  same('Externer Host nicht freigegeben.', 'The external host is not allowed.'),
+  same('Die Adresse muss mit https:// oder webcal:// beginnen.', 'The address must start with https:// or webcal://.'),
+  same('Bitte keine Zugangsdaten in der Adresse.', 'Please do not put credentials in the address.'),
+  same(
+    'Kalender ausserhalb des Heimnetzes gehen nur über https://.',
+    'Calendars outside the home network only work over https://.',
+  ),
+  ['An event needs a title.', { de: 'Der Termin braucht einen Titel.', en: 'The appointment needs a title.' }],
+  // Integrations
+  same('Diese Integration gibt es nicht.', 'This integration does not exist.'),
+  same('Eine Integration mit diesem Namen gibt es schon.', 'There is already an integration with this name.'),
+  same('Der Server hat den Zugangstoken abgelehnt.', 'The server rejected the access token.'),
+  same(
+    'Diese Adresse liegt nicht im Heimnetz. Erlaube die öffentliche Adresse ausdrücklich, wenn du ihr vertraust.',
+    'This address is not on the home network. Allow the public address explicitly if you trust it.',
+  ),
+  same('Die Adresse muss mit http:// oder https:// beginnen.', 'The address must start with http:// or https://.'),
+  same('Diese Adresse finde ich nicht.', 'This address cannot be found.'),
+  same(
+    'Nicht erreichbar. Läuft der Server und stimmt die Adresse?',
+    'Not reachable. Is the server running and is the address correct?',
+  ),
+  same('Ausgeschaltet.', 'Turned off.'),
+  // Compute devices
+  same('Die Adresse muss mit http:// beginnen.', 'The address must start with http://.'),
+  same('Rechner müssen im Heimnetz oder im privaten VPN sein.', 'Computers must be on the home network or in the private VPN.'),
+  same(
+    'Diesen Rechner gibt es nicht oder er lässt sich nicht entfernen.',
+    'This computer does not exist or cannot be removed.',
+  ),
+  // Two instances
+  same('Diese Instanz ist nicht verbunden.', 'This instance is not connected.'),
+  same('Dieser Code ist ungültig oder abgelaufen.', 'This code is invalid or has expired.'),
+  same('Die andere Instanz ist nicht erreichbar.', 'The other instance cannot be reached.'),
+  same('Die andere Instanz ist nicht mehr verbunden.', 'The other instance is no longer connected.'),
+  same('Die Kopplung hat nicht geklappt.', 'Pairing did not work.'),
+  same('Diese Übergabe wartet nicht mehr auf eine Freigabe.', 'This handoff is no longer waiting for approval.'),
+  same('Die Übergabe konnte nicht gespeichert werden.', 'The handoff could not be saved.'),
+  same('Die Übergabe ist verschwunden.', 'The handoff is gone.'),
+  [
+    'Only http and https addresses are allowed.',
+    { de: 'Die Adresse muss mit http:// oder https:// beginnen.', en: 'The address must start with http:// or https://.' },
+  ],
+  same('Das hat nicht geklappt.', 'That did not work.'),
+]);
+
+/** Messages that contain a name, with the name as the first group. */
+const PATTERNS: [RegExp, (name: string) => string][] = [
+  [/^Es gibt schon jemanden namens (.+)\.$/, (name) => `There is already someone called ${name}.`],
+  [
+    /^Der Host (.+) liegt ausserhalb des Heimnetzes und ist nicht freigegeben\.$/,
+    (host) => `The host ${host} is outside the home network and is not allowed.`,
+  ],
+];
+
+/** A message of the core in the chosen language, or nothing if it is not known. */
+export function translateFromCore(language: Language, message: string): string | undefined {
+  const known = KNOWN.get(message.trim());
+  if (known) return known[language];
+  for (const [pattern, translate] of PATTERNS) {
+    const name = pattern.exec(message.trim())?.[1];
+    if (name !== undefined) return language === 'de' ? message : translate(name);
+  }
+  return undefined;
+}
+
+/** The web framework's own words say less than the texts here. */
+const FRAMEWORK_WORDS = new Set(['Not Found', 'Forbidden', 'Method Not Allowed', 'Internal Server Error']);
+
+export type ErrorKind = 'unreachable' | 'forbidden' | 'missing' | 'generic';
+
+export interface ErrorMessage {
+  kind: ErrorKind;
+  text: string;
+  /** The core's own words when there is no translation. They are German. */
+  original?: string;
+}
+
+/** What went wrong, in the chosen language. */
+export function errorMessage(language: Language, t: Messages, error: unknown): ErrorMessage {
+  if (!(error instanceof CoreError)) return { kind: 'unreachable', text: t.errors.unreachable };
+  const kind: ErrorKind = error.status === 403 ? 'forbidden' : error.status === 404 ? 'missing' : 'generic';
+  if (error.detail && !FRAMEWORK_WORDS.has(error.detail)) {
+    const known = translateFromCore(language, error.detail);
+    if (known) return { kind, text: known };
+    if (language === 'de') return { kind, text: error.detail };
+    return { kind, text: t.errors.coreSays, original: error.detail };
+  }
+  if (error.status === 403) return { kind, text: t.errors.forbidden };
+  if (error.status === 404) return { kind, text: t.errors.missing };
+  if (error.status === 422) return { kind, text: t.errors.invalid };
+  // The development proxy and the browser answer with a gateway error when the core is not running.
+  if ([502, 503, 504].includes(error.status)) return { kind: 'unreachable', text: t.errors.unreachable };
+  return { kind, text: error.status >= 500 ? t.errors.server : t.errors.generic };
+}

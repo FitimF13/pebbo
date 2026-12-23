@@ -43,22 +43,26 @@ export interface Device {
   last_seen_at: number | null;
 }
 
-export const ROLE_NAMES: Record<Role, string> = {
-  owner: 'Besitzer',
-  adult: 'Erwachsen',
-  child: 'Kind',
-  colleague: 'Kollege',
-};
-
 const BASE = '/api/control';
+
+/** The core refused a request. `detail` is its own message, usually in German (see i18n/core.ts). */
+export class CoreError extends Error {
+  constructor(
+    readonly status: number,
+    readonly detail?: string,
+  ) {
+    super(detail ?? `The core answered with status ${status}.`);
+    this.name = 'CoreError';
+  }
+}
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const options: RequestInit = { ...init };
   if (init?.body) options.headers = { 'Content-Type': 'application/json' };
   const response = await fetch(`${BASE}${path}`, options);
   if (!response.ok) {
-    const detail = await response.json().catch(() => undefined) as { detail?: unknown } | undefined;
-    throw new Error(typeof detail?.detail === 'string' ? detail.detail : 'Das hat nicht geklappt.');
+    const body = (await response.json().catch(() => undefined)) as { detail?: unknown } | undefined;
+    throw typeof body?.detail === 'string' ? new CoreError(response.status, body.detail) : new CoreError(response.status);
   }
   return (response.status === 204 ? undefined : await response.json()) as T;
 }
