@@ -2,8 +2,10 @@
  * Pairing this phone with a Pebbo: from the QR code's link or a typed address and code to
  * stored credentials. The token is kept in the platform's secure storage (see storage.ts).
  */
-import { isPairingCode, normalizeAddress, type PersonInfo } from '@pebbo/contracts';
+import { isPairingCode, localAddress, type PersonInfo } from '@pebbo/contracts';
 import { pair, type Fetch } from './api/client';
+import { AppError, errorCode } from './errors';
+import type { ValueStore } from './storage';
 
 export interface Credentials {
   address: string;
@@ -13,30 +15,21 @@ export interface Credentials {
   person: PersonInfo;
 }
 
-/** Where the credentials are kept. On the phone this is expo-secure-store. */
-export interface CredentialStore {
-  load(): Promise<string | null>;
-  save(value: string): Promise<void>;
-  clear(): Promise<void>;
-}
-
 export interface PairingInput {
   address: string;
   code: string;
   name: string;
 }
 
-export const DEFAULT_PHONE_NAME = 'Mein Handy';
-
-/** Pair with the core and store the credentials. Throws an error with a German message. */
+/** Pair with the core and store the credentials. `errorCode` tells what went wrong. */
 export async function pairPhone(
   input: PairingInput,
-  deps: { fetch: Fetch; store: CredentialStore },
+  deps: { fetch: Fetch; store: ValueStore },
 ): Promise<Credentials> {
-  const address = normalizeAddress(input.address);
+  const address = localAddress(input.address);
   const code = input.code.replace(/\D/g, '');
-  if (!isPairingCode(code)) throw new Error('Der Code hat sechs Ziffern.');
-  const name = input.name.trim().slice(0, 40) || DEFAULT_PHONE_NAME;
+  if (!isPairingCode(code)) throw new AppError('codeFormat');
+  const name = input.name.trim().slice(0, 40);
   const reply = await pair(deps.fetch, address, code, name);
   const credentials: Credentials = {
     address,
@@ -45,13 +38,15 @@ export async function pairPhone(
     phoneName: reply.phone.name,
     person: reply.person,
   };
-  await deps.store.save(JSON.stringify(credentials));
+  try {
+    await deps.store.save(JSON.stringify(credentials));
+  } catch {
+    throw new AppError('storage');
+  }
   return credentials;
 }
 
-/** The stored credentials, or `undefined` if this phone is not paired. */
-export async function loadCredentials(store: CredentialStore): Promise<Credentials | undefined> {
-  const raw = await store.load();
+function parseCredentials(raw: string | null): Credentials | undefined {
   if (!raw) return undefined;
   try {
     const value = JSON.parse(raw) as Partial<Credentials>;
@@ -62,21 +57,43 @@ export async function loadCredentials(store: CredentialStore): Promise<Credentia
       typeof value.phoneName === 'string' &&
       typeof value.person?.name === 'string'
     ) {
-      return value as Credentials;
+      // Throws, like unreadable credentials, if the address is not on the local network.
+      return { ...(value as Credentials), address: localAddress(value.address) };
     }
   } catch {
-    // Unreadable credentials are treated as not paired.
+    // Unusable credentials are treated as not paired.
   }
-  await store.clear();
   return undefined;
 }
 
-/** Unpair: tell the core if it is reachable, and forget the token in any case. */
-export async function unpairPhone(unpair: () => Promise<void>, store: CredentialStore): Promise<void> {
+/** The stored credentials, or `undefined` if this phone is not paired. */
+export async function loadCredentials(store: ValueStore): Promise<Credentials | undefined> {
+  const raw = await store.load();
+  const credentials = parseCredentials(raw);
+  if (raw && !credentials) await store.clear();
+  return credentials;
+}
+
+/** Delete the stored credentials of one pairing. Those of a newer pairing stay. */
+export async function forgetCredentials(store: ValueStore, token: string): Promise<void> {
+  // What cannot be read cannot be used either, so it is deleted.
+  const stored = parseCredentials(await store.load().catch(() => null));
+  if (stored && stored.token !== token) return;
+  await store.clear();
+}
+
+/**
+ * Unpair: tell the core if it is reachable, and forget the token in any case. Returns whether the
+ * core knows. If not, the person has to remove the phone in the control centre as well.
+ */
+export async function unpairPhone(unpair: () => Promise<void>, store: ValueStore, token: string): Promise<boolean> {
+  let told = true;
   try {
     await unpair();
-  } catch {
-    // The core may be unreachable or may have removed the phone already.
+  } catch (error) {
+    // "unpaired" means the core removed this phone already.
+    told = errorCode(error) === 'unpaired';
   }
-  await store.clear();
+  await forgetCredentials(store, token);
+  return told;
 }

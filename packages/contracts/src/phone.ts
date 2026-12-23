@@ -118,8 +118,8 @@ export function pairingLink({ address, code }: PairingTarget): string {
   return `${PAIRING_SCHEME}//pair?${query.toString()}`;
 }
 
-/** Read a pairing link from the QR code, or `undefined` if it is not one. */
-export function parsePairingLink(link: string): PairingTarget | undefined {
+/** The address and code of a complete pairing link, with the address as it was written. */
+function readPairingLink(link: string): PairingTarget | undefined {
   let url: URL;
   try {
     url = new URL(link.trim());
@@ -132,33 +132,95 @@ export function parsePairingLink(link: string): PairingTarget | undefined {
   if (target !== 'pair') return undefined;
   const code = url.searchParams.get('code') ?? '';
   const address = url.searchParams.get('address') ?? '';
-  if (!CODE.test(code) || !address) return undefined;
+  return CODE.test(code) && address ? { address, code } : undefined;
+}
+
+/** Read a pairing link from the QR code, or `undefined` if it is not one for a Pebbo on the local network. */
+export function parsePairingLink(link: string): PairingTarget | undefined {
+  const read = readPairingLink(link);
   try {
-    return { address: normalizeAddress(address), code };
+    return read && { address: localAddress(read.address), code: read.code };
   } catch {
     return undefined;
   }
 }
 
+/** Whether a pairing link is complete but leads out of the local network, so an app can say what to change. */
+export function isPublicPairingLink(link: string): boolean {
+  const read = readPairingLink(link);
+  if (!read) return false;
+  try {
+    localAddress(read.address);
+    return false;
+  } catch (error) {
+    return error instanceof AddressError && error.problem === 'public';
+  }
+}
+
+export type AddressProblem = 'empty' | 'invalid' | 'scheme' | 'public';
+
+const ADDRESS_MESSAGES: Record<AddressProblem, string> = {
+  empty: 'Gib die Adresse deines Pebbos ein.',
+  invalid: 'Diese Adresse verstehe ich nicht.',
+  scheme: 'Die Adresse muss mit http:// beginnen.',
+  public: 'Diese Adresse liegt nicht in deinem Heimnetz.',
+};
+
+/** Why an address was refused. Apps with several languages show their own text for `problem`. */
+export class AddressError extends Error {
+  constructor(readonly problem: AddressProblem) {
+    super(ADDRESS_MESSAGES[problem]);
+    this.name = 'AddressError';
+  }
+}
+
 /**
  * Turn what someone typed, such as "192.168.1.20" or "http://pebbo.local:8100/", into the
- * core's base address. Throws for anything that is not an http address.
+ * core's base address. Throws an `AddressError` for anything that is not an http address.
  */
 export function normalizeAddress(input: string): string {
   const trimmed = input.trim();
-  if (!trimmed) throw new Error('Gib die Adresse deines Pebbos ein.');
+  if (!trimmed) throw new AddressError('empty');
   const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed);
   let url: URL;
   try {
     url = new URL(hasScheme ? trimmed : `http://${trimmed}`);
   } catch {
-    throw new Error('Diese Adresse verstehe ich nicht.');
+    throw new AddressError('invalid');
   }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('Die Adresse muss mit http:// beginnen.');
-  if (!url.hostname) throw new Error('Diese Adresse verstehe ich nicht.');
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new AddressError('scheme');
+  if (!url.hostname) throw new AddressError('invalid');
   // Without a scheme, someone typed only the host, so the core's default port applies.
   const port = url.port || (hasScheme ? '' : String(DEFAULT_PORT));
   return `${url.protocol}//${url.hostname}${port ? `:${port}` : ''}`;
+}
+
+// Names that home routers and mDNS give to devices. None of them is a public top-level domain.
+const LOCAL_SUFFIXES = ['.local', '.lan', '.home', '.home.arpa', '.internal', '.localhost'];
+
+/**
+ * Whether a URL's host is this device or on the local network, by the same private ranges the core
+ * accepts phones from (see core/src/pebbo/access.py). Names are judged by their form only.
+ */
+export function isLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (host.startsWith('[')) return host === '[::1]' || /^\[f[cd][0-9a-f]{2}:/.test(host);
+  if (/^[0-9.]+$/.test(host)) {
+    const parts = host.split('.');
+    if (parts.length !== 4 || !parts.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)) return false;
+    const [a, b] = parts.map(Number) as [number, number];
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  }
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(host)) return false;
+  // A name without a dot, such as "pebbo", only exists on the local network.
+  return host.includes('.') ? LOCAL_SUFFIXES.some((suffix) => host.endsWith(suffix)) : /^[a-z]/.test(host);
+}
+
+/** Like `normalizeAddress`, but only for a Pebbo on the local network. */
+export function localAddress(input: string): string {
+  const address = normalizeAddress(input);
+  if (!isLocalHost(new URL(address).hostname)) throw new AddressError('public');
+  return address;
 }
 
 export function isPairingCode(code: string): boolean {
