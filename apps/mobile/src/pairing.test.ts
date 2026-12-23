@@ -3,7 +3,7 @@ import { pairingLink, parsePairingLink, type AppNotification } from '@pebbo/cont
 import type { Fetch } from './api/client';
 import { appendMessages, markFailed, myMessage, pebboMessage, VISIBLE_MESSAGES, withoutMessage } from './chat';
 import { AppError, errorCode } from './errors';
-import { loadCredentials, pairPhone, unpairPhone } from './pairing';
+import { forgetCredentials, loadCredentials, pairPhone, unpairPhone } from './pairing';
 import { acknowledgedUntil } from './pending';
 import type { ValueStore } from './storage';
 
@@ -88,13 +88,30 @@ describe('stored credentials', () => {
   test('unpairing forgets the token in any case and tells whether Pebbo knows', async () => {
     const unpair = async (answer: () => Promise<void>) => {
       const store = memoryStore('{"token": "x"}');
-      const told = await unpairPhone(answer, store);
+      const told = await unpairPhone(answer, store, 'x');
       expect(store.value).toBeNull();
       return told;
     };
     expect(await unpair(async () => undefined)).toBe(true);
     expect(await unpair(() => Promise.reject(new AppError('unpaired')))).toBe(true);
     expect(await unpair(() => Promise.reject(new AppError('offline')))).toBe(false);
+  });
+
+  test('forgetting one pairing keeps a newer one', async () => {
+    const input = { address: '192.168.1.20', code: '042817', name: 'x' };
+    const store = memoryStore();
+    await pairPhone(input, { fetch: paired, store });
+    await forgetCredentials(store, 'older');
+    await unpairPhone(async () => undefined, store, 'older');
+    expect(await loadCredentials(store)).toMatchObject({ token: 'tok' });
+    await forgetCredentials(store, 'tok');
+    expect(store.value).toBeNull();
+  });
+
+  test('credentials that cannot be read are forgotten too', async () => {
+    const store = memoryStore('x');
+    await forgetCredentials({ ...store, load: () => Promise.reject(new Error('broken')), clear: store.clear }, 'tok');
+    expect(store.value).toBeNull();
   });
 });
 

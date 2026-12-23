@@ -3,7 +3,7 @@ import { FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, 
 import { SafeAreaView } from 'react-native-screens/experimental';
 import * as Haptics from 'expo-haptics';
 import type { Expression } from '@pebbo/contracts';
-import { announce, useReducedMotion } from '../accessibility';
+import { useReducedMotion } from '../accessibility';
 import { appendMessages, markFailed, myMessage, pebboMessage, withoutMessage, type ChatMessage } from '../chat';
 import { DueReminders } from '../components/DueReminders';
 import { Face } from '../components/Face';
@@ -13,7 +13,7 @@ import { AppText, Done, Muted, Title } from '../components/ui';
 import { useStrings } from '../i18n';
 import { useKeyboardOpen } from '../keyboard';
 import { useNotifications } from '../notifications';
-import { useSession } from '../session';
+import { useReport, useSession } from '../session';
 import { column, radius, TOUCH, useTheme } from '../theme';
 
 // How long Pebbo keeps the face of its last answer.
@@ -22,7 +22,8 @@ const EMOTION_MS = 6000;
 export function ChatScreen() {
   const theme = useTheme();
   const strings = useStrings();
-  const { client, credentials, handle } = useSession();
+  const { client, credentials, announce } = useSession();
+  const report = useReport();
   const { reachable } = useNotifications();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState('');
@@ -51,10 +52,9 @@ export function ChatScreen() {
       setExpression(reply.emotion);
       announce(spoken('Pebbo', reply.message, strings.chat.done));
     } catch (error) {
-      const code = handle(error);
+      const code = report(error);
       setMessages((current) => markFailed(current, message.id, code));
       setExpression('sad');
-      announce(strings.errors[code]);
     } finally {
       setThinking(false);
     }

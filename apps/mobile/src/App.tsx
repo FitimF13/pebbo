@@ -2,14 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Linking, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { parsePairingLink, type PairingTarget } from '@pebbo/contracts';
+import { isPublicPairingLink, parsePairingLink, type PairingTarget } from '@pebbo/contracts';
+import { announce } from './accessibility';
 import { createClient, type Fetch } from './api/client';
 import { errorCode } from './errors';
 import { LanguageProvider, useStrings } from './i18n';
 import { Navigation } from './navigation';
 import { NotificationsProvider } from './notifications';
-import { loadCredentials, unpairPhone, type Credentials } from './pairing';
-import { PairingScreen, type PairingNotice } from './screens/PairingScreen';
+import { forgetCredentials, loadCredentials, unpairPhone, type Credentials } from './pairing';
+import { PairingScreen, type NoticeReason, type PairingNotice } from './screens/PairingScreen';
 import { SessionContext, type Session } from './session';
 import { languageStore, secureCredentials, type ValueStore } from './storage';
 import { useTheme } from './theme';
@@ -28,7 +29,16 @@ const PHONE: Services = {
 };
 
 // Also matches pairing links the app cannot use, to say so instead of doing nothing.
-const PAIRING_LINK = /^pebbo:(\/\/)?pair\b/i;
+const PAIRING_LINK = /^\s*pebbo:(\/\/)?pair\b/i;
+
+type Scan = { target: PairingTarget } | { problem: NoticeReason };
+
+function readScan(url: string | null | undefined): Scan | undefined {
+  if (!url || !PAIRING_LINK.test(url)) return undefined;
+  const target = parsePairingLink(url);
+  if (target) return { target };
+  return { problem: isPublicPairingLink(url) ? 'linkPublic' : 'link' };
+}
 
 export function App({ services = PHONE }: { services?: Services }) {
   const theme = useTheme();
@@ -47,6 +57,7 @@ function Main({ services }: { services: Services }) {
   const strings = useStrings();
   // undefined while loading, null when this phone is not paired.
   const [credentials, setCredentials] = useState<Credentials | null>();
+  const [scan, setScan] = useState<Scan>();
   const [target, setTarget] = useState<PairingTarget>();
   const [notice, setNotice] = useState<PairingNotice>();
 
@@ -54,7 +65,7 @@ function Main({ services }: { services: Services }) {
     loadCredentials(services.credentials).then(
       (stored) => setCredentials(stored ?? null),
       () => {
-        setNotice('storage');
+        setNotice({ reason: 'storage' });
         setCredentials(null);
       },
     );
@@ -63,13 +74,8 @@ function Main({ services }: { services: Services }) {
   // The QR code in the control centre is a pebbo://pair link that the camera opens here.
   useEffect(() => {
     const open = (url: string | null | undefined) => {
-      const link = url ? parsePairingLink(url) : undefined;
-      if (link) {
-        setTarget(link);
-        setNotice(undefined);
-      } else if (url && PAIRING_LINK.test(url)) {
-        setNotice('link');
-      }
+      const read = readScan(url);
+      if (read) setScan(read);
     };
     void Linking.getInitialURL().then(open);
     const subscription = Linking.addEventListener('url', ({ url }) => open(url));
@@ -77,14 +83,21 @@ function Main({ services }: { services: Services }) {
   }, []);
 
   useEffect(() => {
-    if (credentials && target) {
+    // A link can arrive before the app knows whether this phone is paired.
+    if (!scan || credentials === undefined) return;
+    setScan(undefined);
+    if (credentials) {
       Alert.alert(strings.pairing.alreadyTitle, strings.pairing.alreadyText, [{ text: strings.common.ok }]);
-      setTarget(undefined);
+    } else if ('target' in scan) {
+      setTarget(scan.target);
+      setNotice(undefined);
+    } else {
+      setNotice({ reason: scan.problem });
     }
-  }, [credentials, target, strings]);
+  }, [scan, credentials, strings]);
 
-  const leave = useCallback((reason?: PairingNotice) => {
-    setNotice(reason);
+  const leave = useCallback((reason?: NoticeReason) => {
+    setNotice(reason && { reason });
     setCredentials(null);
   }, []);
 
@@ -120,25 +133,40 @@ function Paired({
 }: {
   credentials: Credentials;
   services: Services;
-  leave(reason?: PairingNotice): void;
+  leave(reason?: NoticeReason): void;
 }) {
   const session = useMemo<Session>(() => {
-    const client = createClient({ address: credentials.address, token: credentials.token, fetch: services.fetch });
+    const { address, token } = credentials;
+    const client = createClient({ address, token, fetch: services.fetch });
+    // Requests can outlive the session: an answer in the chat takes up to 90 seconds. By then the
+    // phone may be paired again, so a late answer must not touch the new pairing.
+    let ended = false;
     return {
       credentials,
       client,
+      announce: (text) => {
+        if (!ended) announce(text);
+      },
       handle: (error) => {
         const code = errorCode(error);
-        if (code === 'unpaired') {
+        if (code === 'unpaired' && !ended) {
+          ended = true;
           // The token is worthless now. If it cannot be deleted, the next start ends up here again.
-          services.credentials.clear().catch(() => undefined);
+          forgetCredentials(services.credentials, token).catch(() => undefined);
           leave('removed');
         }
         return code;
       },
       unpair: async () => {
-        const told = await unpairPhone(client.unpair, services.credentials);
-        leave(told ? undefined : 'unpairedHereOnly');
+        ended = true;
+        try {
+          const told = await unpairPhone(client.unpair, services.credentials, token);
+          leave(told ? undefined : 'unpairedHereOnly');
+          return told;
+        } catch (error) {
+          ended = false;
+          throw error;
+        }
       },
     };
   }, [credentials, services, leave]);

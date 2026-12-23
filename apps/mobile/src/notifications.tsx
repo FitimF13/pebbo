@@ -7,8 +7,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AppState } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { AppNotification } from '@pebbo/contracts';
-import { announce } from './accessibility';
-import { useStrings } from './i18n';
+import { useLatestStrings } from './i18n';
 import { acknowledgedUntil } from './pending';
 import { useSession } from './session';
 
@@ -27,14 +26,12 @@ const NotificationsContext = createContext<Notifications>({ pending: [], acknowl
 export const useNotifications = () => useContext(NotificationsContext);
 
 export function NotificationsProvider({ children }: { children: ReactNode }) {
-  const { client, handle } = useSession();
-  const strings = useStrings();
+  const { client, handle, announce } = useSession();
+  const strings = useLatestStrings();
   const [pending, setPending] = useState<AppNotification[]>([]);
   const [reachable, setReachable] = useState(true);
   const known = useRef(new Set<number>());
-  // Read when a reminder arrives, so changing the language does not restart the polling.
-  const texts = useRef(strings);
-  texts.current = strings;
+  const connected = useRef(true);
 
   const poll = useCallback(async () => {
     try {
@@ -42,16 +39,21 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       const fresh = due.filter((notification) => !known.current.has(notification.id));
       if (fresh.length > 0) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-        announce(`${texts.current.due.title(fresh.length)}: ${fresh.map((notification) => notification.text).join(', ')}`);
+        announce(`${strings.current.due.title(fresh.length)}: ${fresh.map((notification) => notification.text).join(', ')}`);
       }
       known.current = new Set(due.map((notification) => notification.id));
       setPending(due);
+      connected.current = true;
       setReachable(true);
     } catch (error) {
       const code = handle(error);
-      setReachable(code !== 'offline' && code !== 'timeout');
+      const lost = code === 'offline' || code === 'timeout';
+      // Said once, not every few seconds.
+      if (lost && connected.current) announce(strings.current.errors[code]);
+      connected.current = !lost;
+      setReachable(!lost);
     }
-  }, [client, handle]);
+  }, [client, handle, announce, strings]);
 
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | undefined;

@@ -2,13 +2,13 @@ import { useCallback, useState, type ReactElement } from 'react';
 import { Alert, FlatList, Platform, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-screens/experimental';
 import { useFocusEffect, useNavigation, type NavigationProp } from '@react-navigation/native';
-import { announce } from '../accessibility';
 import { NativeButton } from '../components/NativeButton';
 import { Card, EmptyState, Loading, Notice } from '../components/ui';
 import type { ErrorCode } from '../errors';
 import { useStrings } from '../i18n';
 import type { TabParams } from '../navigation';
-import { useSession } from '../session';
+import { useReport, useSession } from '../session';
+import { useSingleRun } from '../singleRun';
 import { column, useTheme } from '../theme';
 
 export interface ListItem {
@@ -29,21 +29,23 @@ interface Props<T> {
 export function ListScreen<T>({ load, toItem, remove, texts, header }: Props<T>) {
   const theme = useTheme();
   const strings = useStrings();
-  const { handle } = useSession();
+  const { announce } = useSession();
+  const report = useReport();
   const navigation = useNavigation<NavigationProp<TabParams>>();
   const [values, setValues] = useState<T[]>();
   const [refreshing, setRefreshing] = useState(false);
   const [removing, setRemoving] = useState<number>();
   const [error, setError] = useState<ErrorCode>();
 
-  const refresh = useCallback(async () => {
+  const ask = useCallback(async () => {
     try {
       setValues(await load());
       setError(undefined);
     } catch (cause) {
-      setError(handle(cause));
+      setError(report(cause));
     }
-  }, [load, handle]);
+  }, [load, report]);
+  const { run: refresh, settled, running } = useSingleRun(ask);
 
   useFocusEffect(
     useCallback(() => {
@@ -61,19 +63,19 @@ export function ListScreen<T>({ load, toItem, remove, texts, header }: Props<T>)
     setRemoving(id);
     try {
       await remove(value);
+      // A list that was asked for before may still hold the entry.
+      await settled();
       setValues((current) => current?.filter((other) => toItem(other).id !== id));
       announce(texts.removed);
       await refresh();
     } catch (cause) {
-      const code = handle(cause);
-      setError(code);
-      announce(strings.errors[code]);
+      setError(report(cause));
     } finally {
       setRemoving(undefined);
     }
   }
 
-  function ask(value: T) {
+  function confirmRemove(value: T) {
     const item = toItem(value);
     Alert.alert(texts.confirm, item.title, [
       { text: strings.common.cancel, style: 'cancel' },
@@ -81,7 +83,11 @@ export function ListScreen<T>({ load, toItem, remove, texts, header }: Props<T>)
     ]);
   }
 
-  const retry = { label: strings.common.retry, onPress: () => void refresh() };
+  const retry = {
+    label: running ? strings.common.loading : strings.common.retry,
+    disabled: running,
+    onPress: () => void refresh(),
+  };
 
   function placeholder() {
     if (values) {
@@ -123,7 +129,7 @@ export function ListScreen<T>({ load, toItem, remove, texts, header }: Props<T>)
                 icon="trash"
                 label={`${texts.remove}: ${item.title}`}
                 disabled={removing !== undefined}
-                onPress={() => ask(value)}
+                onPress={() => confirmRemove(value)}
               />
             </Card>
           );

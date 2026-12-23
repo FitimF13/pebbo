@@ -33,7 +33,9 @@ export const de = {
     storage: 'Das Handy konnte den Zugang nicht sicher speichern.',
   } satisfies Record<ErrorCode, string>,
   notices: {
-    link: 'Dieser QR-Code gehört nicht zu einem Pebbo in deinem Heimnetz. Erstelle im Kontrollzentrum einen neuen.',
+    link: 'Mit diesem QR-Code lässt sich das Handy nicht koppeln. Erstelle im Kontrollzentrum einen neuen.',
+    linkPublic:
+      'Die Adresse in diesem QR-Code liegt nicht in deinem Heimnetz. Wähle im Kontrollzentrum die Adresse in deinem Heim-WLAN und scanne den Code nochmals, oder gib sie hier ein.',
     removed: 'Dieses Handy wurde im Kontrollzentrum entkoppelt. Kopple es neu, um weiter mit Pebbo zu chatten.',
     unpairedHereOnly:
       'Das Handy hat seinen Zugang gelöscht, aber Pebbo war nicht erreichbar. Entferne es auch im Kontrollzentrum unter «Geräte».',
@@ -110,6 +112,7 @@ export const de = {
     empty: 'Erzähl Pebbo etwas, zum Beispiel «Merk dir, ich trinke Kaffee ohne Zucker».',
     origins: {
       summary: 'Gesprächszusammenfassung',
+      unusedSummary: 'Frühere Zusammenfassung, Pebbo nutzt sie nicht mehr',
       learned: 'Nebenbei gelernt',
       controlCentre: 'Im Kontrollzentrum eingetragen',
       told: 'Du hast es Pebbo gesagt',
@@ -134,6 +137,7 @@ export const de = {
     unpair: 'Entkoppeln',
     unpairing: 'Wird entkoppelt …',
     unpairTitle: 'Handy entkoppeln?',
+    unpaired: 'Handy entkoppelt',
     unpairText: 'Danach kann dieses Handy nicht mehr mit Pebbo chatten, bis du es neu koppelst.',
   },
   roles: { owner: 'Besitzer', adult: 'Erwachsen', child: 'Kind', colleague: 'Kollege' } as Record<Role, string>,

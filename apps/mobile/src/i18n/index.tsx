@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useLocales } from 'expo-localization';
 import type { ValueStore } from '../storage';
 import { de, type Strings } from './de';
@@ -72,4 +72,12 @@ export function useLocalisation(): Localisation {
 
 export function useStrings(): Strings {
   return useLocalisation().strings;
+}
+
+/** The current texts for effects and callbacks that must not run again when the language changes. */
+export function useLatestStrings(): RefObject<Strings> {
+  const strings = useStrings();
+  const latest = useRef(strings);
+  latest.current = strings;
+  return latest;
 }

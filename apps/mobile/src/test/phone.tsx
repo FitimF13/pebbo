@@ -104,6 +104,10 @@ export class FakePebbo {
   memories: AppMemory[] = [];
   notifications: AppNotification[] = [];
   offline = false;
+  /** The token the next pairing gets. */
+  token = 'tok';
+  /** Every request waits for this. */
+  gate: Promise<void> | undefined;
   /** Answer every request with this status. */
   status: number | undefined;
   calls: string[] = [];
@@ -113,6 +117,7 @@ export class FakePebbo {
     const method = init?.method ?? 'GET';
     const path = url.replace(`${ADDRESS}/api/app`, '');
     this.calls.push(`${method} ${path}`);
+    await this.gate;
     if (this.offline) throw new TypeError('Network request failed');
     if (this.status) return Response.json({ detail: 'Eine Meldung vom Core.' }, { status: this.status });
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, string>) : {};
@@ -121,7 +126,7 @@ export class FakePebbo {
     switch (`${method} ${path.replace(/\/\d+$/, '')}`) {
       case 'POST /pair':
         return body.code === '042817'
-          ? Response.json({ token: 'tok', phone: { id: 7, name: body.name }, person: PERSON })
+          ? Response.json({ token: this.token, phone: { id: 7, name: body.name }, person: PERSON })
           : Response.json({ detail: 'Falscher Code.' }, { status: 404 });
       case 'GET /me':
         return Response.json({ person: PERSON, phone: { id: 7, name: 'Testhandy' }, version: '9.8.7' });
@@ -140,12 +145,21 @@ export class FakePebbo {
       case 'POST /notifications/ack':
         this.notifications = [];
         return done;
-      case 'POST /chat':
-        return Response.json(await this.chat(body.text ?? ''));
+      case 'POST /chat': {
+        const reply = await this.chat(body.text ?? '');
+        return reply instanceof Response ? reply : Response.json(reply);
+      }
       default:
         return done;
     }
   };
+}
+
+/** A gate for `FakePebbo.gate`, or an answer that arrives when the test says so. */
+export function later<T = void>() {
+  let arrive: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => (arrive = resolve));
+  return { promise, arrive: (value: T) => act(async () => arrive(value)) };
 }
 
 /** What the screen reader was asked to say. */

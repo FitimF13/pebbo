@@ -16,8 +16,13 @@ import { PLATFORM_ICONS } from './platformIcons';
 /** A SwiftUI button. The system draws it, scales its text and tells VoiceOver about it. */
 export function NativeButton({ label, onPress, kind = 'primary', icon, disabled = false, wide = false }: NativeButtonProps) {
   const theme = useTheme();
-  // On the accent colour SwiftUI writes in white, which is hard to read on the light accent of dark mode.
-  const text = kind === 'primary' && !disabled ? theme.accentText : undefined;
+  // Always the filled style with both colours from the theme. SwiftUI's quieter styles write in the
+  // tint on a pale layer of the same tint, which is hard to read. Disabled, the system picks the colours.
+  const [background, text] = {
+    primary: [theme.accent, theme.accentText],
+    quiet: [theme.soft, theme.text],
+    danger: [theme.danger, theme.dangerText],
+  }[kind] as [string, string];
   return (
     <Host
       matchContents={wide ? { vertical: true } : true}
@@ -26,21 +31,20 @@ export function NativeButton({ label, onPress, kind = 'primary', icon, disabled 
       style={wide ? { width: '100%' } : { minWidth: TOUCH, minHeight: TOUCH }}
     >
       <Button
-        role={kind === 'danger' ? 'destructive' : 'default'}
         onPress={onPress}
         modifiers={[
-          buttonStyle(kind === 'primary' ? 'borderedProminent' : 'bordered'),
+          buttonStyle('borderedProminent'),
           buttonBorderShape(icon ? 'circle' : 'capsule'),
           controlSize('large'),
-          tint(kind === 'danger' ? theme.dangerText : theme.accent),
+          tint(background),
           disabledModifier(disabled),
           accessibilityLabel(label),
         ]}
       >
         {icon ? (
-          <Image systemName={PLATFORM_ICONS[icon].ios} size={17} {...(text ? { color: text } : {})} />
+          <Image systemName={PLATFORM_ICONS[icon].ios} size={17} {...(disabled ? {} : { color: text })} />
         ) : (
-          <Text modifiers={[...(wide ? [frame({ maxWidth: Infinity })] : []), ...(text ? [foregroundStyle(text)] : [])]}>
+          <Text modifiers={[...(wide ? [frame({ maxWidth: Infinity })] : []), ...(disabled ? [] : [foregroundStyle(text)])]}>
             {label}
           </Text>
         )}

@@ -31,7 +31,9 @@ export const en: Strings = {
     storage: 'The phone could not store its access securely.',
   },
   notices: {
-    link: 'This QR code does not belong to a Pebbo on your home network. Create a new one in the control centre.',
+    link: 'This QR code cannot pair the phone. Create a new one in the control centre.',
+    linkPublic:
+      'The address in this QR code is not on your home network. In the control centre, choose the address on your home Wi-Fi and scan the code again, or enter the address here.',
     removed: 'This phone was unpaired in the control centre. Pair it again to keep chatting with Pebbo.',
     unpairedHereOnly:
       'The phone has deleted its access, but Pebbo could not be reached. Also remove it in the control centre under “Geräte” (devices).',
@@ -107,6 +109,7 @@ export const en: Strings = {
     empty: 'Tell Pebbo something, for example “Remember that I take my coffee without sugar”.',
     origins: {
       summary: 'Conversation summary',
+      unusedSummary: 'Earlier summary, Pebbo no longer uses it',
       learned: 'Picked up along the way',
       controlCentre: 'Entered in the control centre',
       told: 'You told Pebbo',
@@ -131,6 +134,7 @@ export const en: Strings = {
     unpair: 'Unpair',
     unpairing: 'Unpairing …',
     unpairTitle: 'Unpair this phone?',
+    unpaired: 'Phone unpaired',
     unpairText: 'This phone can then no longer chat with Pebbo until you pair it again.',
   },
   roles: { owner: 'Owner', adult: 'Adult', child: 'Child', colleague: 'Colleague' },

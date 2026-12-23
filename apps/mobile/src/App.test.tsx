@@ -7,6 +7,7 @@ import {
   CREDENTIALS,
   dialog,
   FakePebbo,
+  later,
   memoryStore,
   openUrl,
   setPhoneLanguage,
@@ -68,7 +69,9 @@ describe('pairing', () => {
   test('sends nothing to an address outside the home network', async () => {
     const { pebbo } = await startApp({ paired: false });
     openUrl('pebbo://pair?address=https://pebbo.example.org&code=042817');
-    expect(screen.getByRole('alert').textContent).toMatch(/gehört nicht zu einem Pebbo in deinem Heimnetz/);
+    const hint = /liegt nicht in deinem Heimnetz\. Wähle im Kontrollzentrum die Adresse in deinem Heim-WLAN/;
+    expect(screen.getByRole('alert').textContent).toMatch(hint);
+    expect(announced.at(-1)).toMatch(hint);
     expect(screen.getByLabelText<HTMLInputElement>('Code').value).toBe('');
     type('Adresse von Pebbo', 'https://pebbo.example.org');
     type('Code', '042817');
@@ -94,11 +97,27 @@ describe('pairing', () => {
   test('does not hang when the stored access cannot be read', async () => {
     await startApp({ credentials: { ...memoryStore(), load: () => Promise.reject(new Error('broken')) } });
     expect(screen.getByRole('alert').textContent).toMatch(/liess sich nicht lesen/);
+    expect(announced.at(-1)).toMatch(/liess sich nicht lesen/);
   });
 
-  test('a paired phone has to be unpaired before it pairs again', async () => {
+  test('says each time that a QR code cannot be used', async () => {
+    await startApp({ paired: false, language: 'en' });
+    openUrl('pebbo://pair?address=http://192.168.1.20:8100');
+    openUrl('pebbo://pair?address=http://192.168.1.20:8100');
+    const text = 'This QR code cannot pair the phone. Create a new one in the control centre.';
+    expect(screen.getByRole('alert').textContent).toBe(text);
+    expect(announced).toEqual([text, text]);
+    openUrl('pebbo://pair?address=http://192.168.1.20:8100&code=042817');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(announced.at(-1)).toMatch(/The QR code has been read/);
+  });
+
+  test.each([
+    ['', 'http://192.168.1.30:8100'],
+    [', also for an unusable code', 'https://pebbo.example.org'],
+  ])('a paired phone has to be unpaired before it pairs again%s', async (_, address) => {
     await startApp();
-    openUrl('pebbo://pair?address=http://192.168.1.30:8100&code=042817');
+    openUrl(`pebbo://pair?address=${address}&code=042817`);
     expect(dialog.title).toBe('Schon gekoppelt');
     expect(screen.getByText('Hoi Sara!')).toBeDefined();
   });
@@ -200,6 +219,7 @@ describe('chat', () => {
     pebbo.offline = true;
     await startApp({ pebbo });
     expect(await screen.findByText('Nicht erreichbar')).toBeDefined();
+    expect(announced).toEqual(['Pebbo ist gerade nicht erreichbar. Bist du im gleichen WLAN wie Pebbo?']);
   });
 });
 
@@ -259,6 +279,46 @@ describe('memories', () => {
     expect(await screen.findByText('Noch nichts gemerkt')).toBeDefined();
   });
 
+  test.each([
+    ['de', 'Gedächtnis', 'Gesprächszusammenfassung', 'Frühere Zusammenfassung, Pebbo nutzt sie nicht mehr'],
+    ['en', 'Memory', 'Conversation summary', 'Earlier summary, Pebbo no longer uses it'],
+  ])('marks summaries that are no longer used (%s)', async (language, tab, used, unused) => {
+    const pebbo = new FakePebbo();
+    const summary = (id: number, source: string) => ({ ...memory, id, kind: 'summary' as const, text: `Aus ${source}`, source });
+    pebbo.memories = [summary(1, 'quoted'), summary(2, 'withdrawn'), summary(3, 'summary')];
+    await startApp({ pebbo, language });
+    openTab(tab);
+    const originOf = async (source: string) => (await screen.findByText(`Aus ${source}`)).nextSibling?.textContent;
+    expect(await originOf('quoted')).toBe(used);
+    expect(await originOf('withdrawn')).toBe(unused);
+    expect(await originOf('summary')).toBe(unused);
+  });
+
+  test('asks only once at a time when loading again', async () => {
+    const pebbo = new FakePebbo();
+    pebbo.memories = [memory];
+    pebbo.status = 500;
+    await startApp({ pebbo });
+    openTab('Gedächtnis');
+    const retry = await screen.findByRole('button', { name: 'Nochmals versuchen' });
+    expect(announced).toEqual(['Das hat nicht geklappt.']);
+
+    const gate = later();
+    pebbo.gate = gate.promise;
+    pebbo.status = undefined;
+    pebbo.calls.length = 0;
+    fireEvent.click(retry);
+    const loading = screen.getByRole('button', { name: 'Wird geladen …' });
+    expect(loading.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(loading);
+    // Coming back to the tab does not ask a second time either.
+    openTab('Chat');
+    openTab('Gedächtnis');
+    expect(pebbo.calls.filter((call) => call === 'GET /memories')).toHaveLength(1);
+    await gate.arrive();
+    expect(await screen.findByText('Mag Tee')).toBeDefined();
+  });
+
   test('can be loaded again after an error, and keeps the last state while offline', async () => {
     const pebbo = new FakePebbo();
     pebbo.memories = [memory];
@@ -301,6 +361,46 @@ describe('settings and signing out', () => {
     expect(pebbo.calls).toContain('DELETE /me');
     expect(services.credentials.value).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(announced.at(-1)).toBe('Handy entkoppelt');
+  });
+
+  test('stays paired and says so when the access cannot be deleted', async () => {
+    const credentials = { ...memoryStore(JSON.stringify(CREDENTIALS)), clear: () => Promise.reject(new Error('locked')) };
+    await startApp({ credentials });
+    openTab('Einstellungen');
+    fireEvent.click(button('Entkoppeln'));
+    await answerDialog('Entkoppeln');
+    expect((await screen.findByRole('alert')).textContent).toBe('Das hat nicht geklappt.');
+    expect(announced.at(-1)).toBe('Das hat nicht geklappt.');
+    expect(button('Entkoppeln').getAttribute('aria-disabled')).not.toBe('true');
+  });
+
+  test.each([
+    ['refusal', () => new Response('{}', { status: 401 })],
+    ['answer', () => Response.json({ answer: 'Zu spät', emotion: 'happy', actions: [] })],
+  ])('a late %s to an earlier pairing leaves the new one alone', async (_, reply) => {
+    const pebbo = new FakePebbo();
+    const late = later<Response>();
+    pebbo.chat = () => late.promise;
+    const { services } = await startApp({ pebbo });
+    type('Nachricht an Pebbo', 'Hallo');
+    fireEvent.click(button('Senden'));
+    await waitFor(() => expect(pebbo.calls).toContain('POST /chat'));
+    openTab('Einstellungen');
+    fireEvent.click(button('Entkoppeln'));
+    await answerDialog('Entkoppeln');
+    await screen.findByText('Hoi! Ich bin Pebbo.');
+
+    pebbo.token = 'new';
+    openUrl('pebbo://pair?address=http://192.168.1.20:8100&code=042817');
+    fireEvent.click(button('Koppeln'));
+    await screen.findByText('Hoi Sara!');
+    const said = [...announced];
+    await late.arrive(reply());
+
+    expect(screen.getByText('Hoi Sara!')).toBeDefined();
+    expect(JSON.parse(services.credentials.value ?? '')).toMatchObject({ token: 'new' });
+    expect(announced).toEqual(said);
   });
 
   test('unpairs without Pebbo too, and says what is left to do', async () => {
@@ -310,6 +410,7 @@ describe('settings and signing out', () => {
     fireEvent.click(button('Entkoppeln'));
     await answerDialog('Entkoppeln');
     expect((await screen.findByRole('alert')).textContent).toMatch(/Entferne es auch im Kontrollzentrum/);
+    expect(announced.at(-1)).toMatch(/Entferne es auch im Kontrollzentrum/);
     expect(services.credentials.value).toBeNull();
   });
 
@@ -319,6 +420,7 @@ describe('settings and signing out', () => {
     const { services } = await startApp({ pebbo });
     expect((await screen.findByRole('alert')).textContent).toMatch(/im Kontrollzentrum entkoppelt/);
     await waitFor(() => expect(services.credentials.value).toBeNull());
+    expect(announced).toEqual([expect.stringMatching(/im Kontrollzentrum entkoppelt/)]);
   });
 
   test('ignores a stored address outside the home network', async () => {

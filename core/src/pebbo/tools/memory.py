@@ -52,7 +52,7 @@ def memory_text(text: str) -> str:
 
 
 def known_facts(store: Store, person_id: int) -> list[str]:
-    return [m.text for m in store.memories(person_id) if m.kind != "summary"]
+    return [m.text for m in store.facts(person_id)]
 
 
 def introduces_self(utterance: str, name: str) -> bool:
@@ -83,11 +83,7 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
         return ToolResult(ok=False, outcome="empty")
     store = context.store
     known = next(
-        (
-            m
-            for m in store.memories(person.id)
-            if m.kind != "summary" and similarity(m.text, fact) >= SAME_FACT
-        ),
+        (m for m in store.facts(person.id) if similarity(m.text, fact) >= SAME_FACT),
         None,
     )
     quiet = passive(arguments)
@@ -114,7 +110,7 @@ def _replaced(store: Store, person_id: int, old: str, new: str) -> Memory | None
     thing ("Trinkt Kaffee mit Zucker" and "Trinkt Kaffee ohne Zucker"), which small models
     often do not mark as a change.
     """
-    facts = [m for m in store.memories(person_id) if m.kind != "summary"]
+    facts = store.facts(person_id)
     if old:
         named = max(facts, key=lambda m: similarity(m.text, old), default=None)
         if named is not None and similarity(named.text, old) >= 0.6 and overlap(named.text, new) > 0:
@@ -132,7 +128,11 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     person = speaker(context)
     what = text_argument(arguments, "what")
     store = context.store
-    candidates = [m for m in store.memories(person.id) if m.kind != "summary"]
+    candidates = store.facts(person.id)
+    # A quote from a conversation could still hold what is to be forgotten, in any wording.
+    store.withdraw_summaries(person.id)
+    if context.state is not None:
+        context.state.note_forget()
     created = context.state.created_memories if context.state is not None else []
     target = None
     if what.lower() in _LAST and created:

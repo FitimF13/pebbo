@@ -6,10 +6,11 @@ import type { Strings } from '../i18n/de';
 import { useSession } from '../session';
 import { ListScreen } from './ListScreen';
 
-function origin(memory: AppMemory, origins: Strings['memories']['origins']): string {
-  if (memory.kind === 'summary') return origins.summary;
-  if (memory.source === 'learned') return origins.learned;
-  if (memory.source === 'control centre') return origins.controlCentre;
+function origin({ kind, source }: AppMemory, origins: Strings['memories']['origins']): string {
+  // Only summaries in the person's own words are still used (decision 101).
+  if (kind === 'summary') return source === 'quoted' ? origins.summary : origins.unusedSummary;
+  if (source === 'learned') return origins.learned;
+  if (source === 'control centre') return origins.controlCentre;
   return origins.told;
 }
 

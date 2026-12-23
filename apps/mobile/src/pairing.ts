@@ -46,9 +46,7 @@ export async function pairPhone(
   return credentials;
 }
 
-/** The stored credentials, or `undefined` if this phone is not paired. */
-export async function loadCredentials(store: ValueStore): Promise<Credentials | undefined> {
-  const raw = await store.load();
+function parseCredentials(raw: string | null): Credentials | undefined {
   if (!raw) return undefined;
   try {
     const value = JSON.parse(raw) as Partial<Credentials>;
@@ -65,15 +63,30 @@ export async function loadCredentials(store: ValueStore): Promise<Credentials | 
   } catch {
     // Unusable credentials are treated as not paired.
   }
-  await store.clear();
   return undefined;
+}
+
+/** The stored credentials, or `undefined` if this phone is not paired. */
+export async function loadCredentials(store: ValueStore): Promise<Credentials | undefined> {
+  const raw = await store.load();
+  const credentials = parseCredentials(raw);
+  if (raw && !credentials) await store.clear();
+  return credentials;
+}
+
+/** Delete the stored credentials of one pairing. Those of a newer pairing stay. */
+export async function forgetCredentials(store: ValueStore, token: string): Promise<void> {
+  // What cannot be read cannot be used either, so it is deleted.
+  const stored = parseCredentials(await store.load().catch(() => null));
+  if (stored && stored.token !== token) return;
+  await store.clear();
 }
 
 /**
  * Unpair: tell the core if it is reachable, and forget the token in any case. Returns whether the
  * core knows. If not, the person has to remove the phone in the control centre as well.
  */
-export async function unpairPhone(unpair: () => Promise<void>, store: ValueStore): Promise<boolean> {
+export async function unpairPhone(unpair: () => Promise<void>, store: ValueStore, token: string): Promise<boolean> {
   let told = true;
   try {
     await unpair();
@@ -81,6 +94,6 @@ export async function unpairPhone(unpair: () => Promise<void>, store: ValueStore
     // "unpaired" means the core removed this phone already.
     told = errorCode(error) === 'unpaired';
   }
-  await store.clear();
+  await forgetCredentials(store, token);
   return told;
 }

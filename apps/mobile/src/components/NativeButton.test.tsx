@@ -6,6 +6,7 @@
 import { cleanup, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { contrast } from '../test/contrast';
 import { light } from '../theme';
 import { NativeButton as AndroidButton } from './NativeButton.android';
 import { NativeButton as IosButton } from './NativeButton.ios';
@@ -76,9 +77,16 @@ describe('iOS', () => {
 
   test('an icon keeps its label for VoiceOver', () => {
     render(<IosButton label="Löschen: Mag Tee" icon="trash" kind="danger" onPress={() => undefined} disabled />);
-    expect(props('Button').role).toBe('destructive');
     expect(modifiers('Button')).toMatchObject({ accessibilityLabel: 'Löschen: Mag Tee', disabled: true });
     expect(props('Image').systemName).toBe('trash');
+  });
+
+  // The filled style takes exactly these two colours, the bordered one would mix its own.
+  test.each(['primary', 'quiet', 'danger'] as const)('a %s button is readable', (kind) => {
+    render(<IosButton label="Nochmals senden" kind={kind} onPress={() => undefined} />);
+    expect(modifiers('Button').buttonStyle).toBe('borderedProminent');
+    const [background, text] = [modifiers('Button').tint, modifiers('Text').foregroundStyle] as [string, string];
+    expect(contrast(text, background)).toBeGreaterThanOrEqual(4.5);
   });
 });
 

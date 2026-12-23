@@ -9,13 +9,18 @@ import { Face } from '../components/Face';
 import { NativeButton } from '../components/NativeButton';
 import { AppText, Card, Muted, Notice, Title } from '../components/ui';
 import { errorCode, type ErrorCode } from '../errors';
-import { useStrings } from '../i18n';
+import { useLatestStrings, useStrings } from '../i18n';
 import type { Strings } from '../i18n/de';
 import { pairPhone, type Credentials } from '../pairing';
 import type { ValueStore } from '../storage';
 import { column, radius, TOUCH, useTheme } from '../theme';
 
-export type PairingNotice = keyof Strings['notices'];
+export type NoticeReason = keyof Strings['notices'];
+
+/** An object, so the same reason given again is also said again. */
+export interface PairingNotice {
+  reason: NoticeReason;
+}
 
 interface Props {
   /** Address and code from a scanned QR code. */
@@ -38,13 +43,19 @@ export function PairingScreen({ target, notice, fetch, store, onPaired }: Props)
   const [error, setError] = useState<ErrorCode>();
   const codeInput = useRef<TextInputInstance>(null);
   const nameInput = useRef<TextInputInstance>(null);
+  const latest = useLatestStrings();
 
   useEffect(() => {
     if (!target) return;
     setAddress(target.address);
     setCode(target.code);
     setError(undefined);
-  }, [target]);
+    announce(latest.current.pairing.scanned);
+  }, [target, latest]);
+
+  useEffect(() => {
+    if (notice) announce(latest.current.notices[notice.reason]);
+  }, [notice, latest]);
 
   const ready = address.trim() !== '' && code.length === 6 && !busy;
 
@@ -75,7 +86,7 @@ export function PairingScreen({ target, notice, fetch, store, onPaired }: Props)
             <Title centred>{texts.title}</Title>
             <Muted centred>{target ? texts.scanned : texts.intro}</Muted>
           </View>
-          {notice && <Notice>{strings.notices[notice]}</Notice>}
+          {notice && <Notice>{strings.notices[notice.reason]}</Notice>}
           {!target && (
             <View style={styles.steps}>
               {texts.steps.map((step, index) => (

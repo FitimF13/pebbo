@@ -118,8 +118,8 @@ export function pairingLink({ address, code }: PairingTarget): string {
   return `${PAIRING_SCHEME}//pair?${query.toString()}`;
 }
 
-/** Read a pairing link from the QR code, or `undefined` if it is not one for a Pebbo on the local network. */
-export function parsePairingLink(link: string): PairingTarget | undefined {
+/** The address and code of a complete pairing link, with the address as it was written. */
+function readPairingLink(link: string): PairingTarget | undefined {
   let url: URL;
   try {
     url = new URL(link.trim());
@@ -132,11 +132,28 @@ export function parsePairingLink(link: string): PairingTarget | undefined {
   if (target !== 'pair') return undefined;
   const code = url.searchParams.get('code') ?? '';
   const address = url.searchParams.get('address') ?? '';
-  if (!CODE.test(code) || !address) return undefined;
+  return CODE.test(code) && address ? { address, code } : undefined;
+}
+
+/** Read a pairing link from the QR code, or `undefined` if it is not one for a Pebbo on the local network. */
+export function parsePairingLink(link: string): PairingTarget | undefined {
+  const read = readPairingLink(link);
   try {
-    return { address: localAddress(address), code };
+    return read && { address: localAddress(read.address), code: read.code };
   } catch {
     return undefined;
+  }
+}
+
+/** Whether a pairing link is complete but leads out of the local network, so an app can say what to change. */
+export function isPublicPairingLink(link: string): boolean {
+  const read = readPairingLink(link);
+  if (!read) return false;
+  try {
+    localAddress(read.address);
+    return false;
+  } catch (error) {
+    return error instanceof AddressError && error.problem === 'public';
   }
 }
 

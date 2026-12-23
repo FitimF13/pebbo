@@ -9,7 +9,8 @@ import { AppText, Card, Muted, Notice, SectionTitle } from '../components/ui';
 import type { ErrorCode } from '../errors';
 import { useLocalisation } from '../i18n';
 import { LANGUAGE_PREFERENCES } from '../i18n/language';
-import { useSession } from '../session';
+import { useReport, useSession } from '../session';
+import { useSingleRun } from '../singleRun';
 import { column, useTheme } from '../theme';
 
 type Connection = { state: 'connecting' } | { state: 'connected'; version: string } | { state: 'failed'; error: ErrorCode };
@@ -17,22 +18,23 @@ type Connection = { state: 'connecting' } | { state: 'connected'; version: strin
 export function SettingsScreen() {
   const theme = useTheme();
   const { strings, preference, setPreference } = useLocalisation();
-  const { client, credentials, unpair, handle } = useSession();
+  const { client, credentials, unpair } = useSession();
+  const report = useReport();
   const [connection, setConnection] = useState<Connection>({ state: 'connecting' });
   const [unpairing, setUnpairing] = useState(false);
   const [error, setError] = useState<ErrorCode>();
   const texts = strings.settings;
 
-  const connect = useCallback(async (): Promise<Connection> => {
-    let result: Connection;
+  const ask = useCallback(async (): Promise<boolean> => {
     try {
-      result = { state: 'connected', version: (await client.me()).version };
+      setConnection({ state: 'connected', version: (await client.me()).version });
+      return true;
     } catch (cause) {
-      result = { state: 'failed', error: handle(cause) };
+      setConnection({ state: 'failed', error: report(cause) });
+      return false;
     }
-    setConnection(result);
-    return result;
-  }, [client, handle]);
+  }, [client, report]);
+  const { run: connect, running: connecting } = useSingleRun(ask);
 
   useFocusEffect(
     useCallback(() => {
@@ -42,16 +44,17 @@ export function SettingsScreen() {
 
   async function check() {
     setConnection({ state: 'connecting' });
-    const result = await connect();
-    announce(result.state === 'failed' ? strings.errors[result.error] : texts.connected);
+    if (await connect()) announce(texts.connected);
   }
 
   async function unpairNow() {
     setUnpairing(true);
+    setError(undefined);
     try {
-      await unpair();
+      // If the core does not know, the pairing screen says what is left to do.
+      if (await unpair()) announce(texts.unpaired);
     } catch (cause) {
-      setError(handle(cause));
+      setError(report(cause));
       setUnpairing(false);
     }
   }
@@ -89,7 +92,7 @@ export function SettingsScreen() {
             kind="quiet"
             wide
             label={texts.check}
-            disabled={connection.state === 'connecting'}
+            disabled={connecting}
             onPress={() => void check()}
           />
         </Card>

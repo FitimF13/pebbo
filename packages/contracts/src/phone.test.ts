@@ -1,5 +1,13 @@
 import { describe, expect, test } from 'vitest';
-import { AddressError, isPairingCode, localAddress, normalizeAddress, pairingLink, parsePairingLink } from './phone';
+import {
+  AddressError,
+  isPairingCode,
+  isPublicPairingLink,
+  localAddress,
+  normalizeAddress,
+  pairingLink,
+  parsePairingLink,
+} from './phone';
 
 describe('pairing link', () => {
   test('round-trips the address and the code', () => {
@@ -15,6 +23,15 @@ describe('pairing link', () => {
     expect(parsePairingLink('pebbo://pair?address=ftp://10.0.0.2&code=123456')).toBeUndefined();
     expect(parsePairingLink('kein link')).toBeUndefined();
     expect(parsePairingLink('pebbo://pair?address=http://pebbo.example.org&code=123456')).toBeUndefined();
+  });
+
+  test('tells a public address from a broken link', () => {
+    expect(isPublicPairingLink('pebbo://pair?address=http://pebbo.example.org&code=123456')).toBe(true);
+    expect(isPublicPairingLink('pebbo://pair?address=203.0.113.7&code=123456')).toBe(true);
+    expect(isPublicPairingLink('pebbo://pair?address=http://10.0.0.2:8100&code=123456')).toBe(false);
+    expect(isPublicPairingLink('pebbo://pair?address=http://pebbo.example.org&code=12345')).toBe(false);
+    expect(isPublicPairingLink('pebbo://pair?address=ftp://10.0.0.2&code=123456')).toBe(false);
+    expect(isPublicPairingLink('https://pebbo.example.org/pair?address=x&code=123456')).toBe(false);
   });
 });
 

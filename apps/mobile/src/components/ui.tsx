@@ -45,15 +45,21 @@ export function SectionTitle({ children }: { children: ReactNode }) {
   );
 }
 
+interface Action {
+  label: string;
+  onPress(): void;
+  disabled?: boolean;
+}
+
 /** Something went wrong, with a way out where there is one. */
-export function Notice({ children, action }: { children: ReactNode; action?: { label: string; onPress(): void } }) {
+export function Notice({ children, action }: { children: ReactNode; action?: Action }) {
   const theme = useTheme();
   return (
     <View style={[styles.notice, { backgroundColor: theme.danger }]}>
       <AppText accessibilityRole="alert" style={[styles.noticeText, { color: theme.dangerText }]}>
         {children}
       </AppText>
-      {action && <NativeButton kind="quiet" label={action.label} onPress={action.onPress} />}
+      {action && <NativeButton kind="quiet" {...action} />}
     </View>
   );
 }
@@ -68,14 +74,14 @@ export function EmptyState({
   face: Expression;
   title?: string;
   text: string;
-  action?: { label: string; onPress(): void };
+  action?: Action;
 }) {
   return (
     <View style={styles.empty}>
       <Face expression={face} size={120} />
       {title && <Title centred>{title}</Title>}
       <Muted centred>{text}</Muted>
-      {action && <NativeButton kind="quiet" label={action.label} onPress={action.onPress} />}
+      {action && <NativeButton kind="quiet" {...action} />}
     </View>
   );
 }

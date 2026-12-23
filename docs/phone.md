@@ -18,6 +18,7 @@ How it works:
 - The QR code contains a link `pebbo://pair?address=http://192.168.1.20:8100&code=123456`. It is drawn in the browser by [uqr](https://github.com/unjs/uqr). No QR service is contacted.
 - The code is valid for ten minutes and only once. Creating a new code for the same person ends the earlier one. After five wrong codes every open code ends, so the six digits cannot be guessed.
 - The phone exchanges the code once at `POST /api/app/pair` for its own random token (256 bit). The token is kept in the Keychain on iOS and the Keystore on Android (expo-secure-store, only on this device and not in backups). The core stores only a SHA-256 hash of the token and of the code.
+- The app forgets a token only for the pairing it belongs to. An answer that arrives after unpairing, for example from a chat that took long, does not touch a new pairing.
 - Every request of the app carries the token. The core looks it up on every request, so **Entkoppeln** in the control centre ends the phone's access at once. Removing a person removes their phones. **Entkoppeln** in the app's settings removes the phone on the core too.
 - The app connects only to a Pebbo on the local network, for a typed address as well as for a scanned one. It accepts private and loopback addresses (`192.168.x.x`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `127.x.x.x`, IPv6 `fc00::/7` and `::1`), names without a dot such as `pebbo`, and names ending in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.localhost`, with `http://` or `https://`. It refuses everything else before it sends anything, does not follow redirects, and drops a stored address that does not fit. The rule is `localAddress` in [`packages/contracts/src/phone.ts`](../packages/contracts/src/phone.ts).
 - iOS allows plain HTTP only to IP addresses, names without a dot and `.local` names. Under another local name, such as `pebbo.lan`, an iPhone needs HTTPS or the IP address.
@@ -27,7 +28,7 @@ How it works:
 
 - **Chat:** write to Pebbo. Pebbo answers with the same personality and the same knowledge as when you talk to it, and its face at the top shows its feeling. It acts the same way: "Merk dir, ich trinke Kaffee ohne Zucker" stores a fact, "Erinnere mich morgen um acht ans Paket" plans a reminder, "Vergiss das" removes the last fact. What Pebbo did appears as small confirmations under its answer.
 - **Erinnerungen:** your open reminders. Swipe down to refresh, tap the bin to cancel one.
-- **Gedächtnis:** what Pebbo knows about you and where it comes from. Tap the bin to delete an entry.
+- **Gedächtnis:** what Pebbo knows about you and where it comes from. Summaries Pebbo no longer uses are marked. Deleting a fact also stops the use of earlier summaries. Tap the bin to delete an entry.
 - **Einstellungen:** who this phone belongs to, the Pebbo it talks to and whether it answers, the language, and **Entkoppeln**. If Pebbo cannot be reached while unpairing, the phone still forgets its access, and the app says to remove the phone in the control centre too.
 - **Due reminders:** while the app is open, it asks Pebbo every 15 seconds for reminders that became due. They appear at the top of the chat, the phone vibrates, and **Gesehen** acknowledges them. An acknowledged reminder counts as delivered, so Pebbo does not say it out loud later. When the app is closed, reminders are only spoken by Pebbo, because push notifications are not built yet.
 - Light and dark mode follow the phone's setting.
@@ -43,25 +44,31 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 | State | What the app shows |
 | --- | --- |
 | Nothing there yet | Pebbo's face, one sentence on how to start and a button to the chat |
-| Pebbo cannot be reached, or answers too late | The reason and **Nochmals versuchen** (**Try again**). A list that was loaded before stays, marked as the last state. |
+| Pebbo cannot be reached, or answers too late | The reason and **Nochmals versuchen** (**Try again**), which shows that it is loading and asks only once at a time. A list that was loaded before stays, marked as the last state. |
 | A message was not answered | The reason under the message and **Nochmals senden** (**Send again**) |
 | The language model is not running | What to check on the computer |
 | The phone was removed in the control centre | Pairing, with the reason |
 | The phone's secure storage fails | Pairing, with what to do |
-| A QR code that is not from a Pebbo at home | Pairing, with the reason. Nothing is sent. |
+| A QR code with an address outside the home network | Pairing, with the hint to choose the address on the home Wi-Fi in the control centre or to type it. Nothing is sent. |
+| A QR code that is incomplete | Pairing, with the hint to create a new one |
+| A QR code while the phone is already paired | A dialog that says to unpair first |
 
 ### Accessibility
 
-- **Screen readers** (VoiceOver, TalkBack): every control has a label and a role. A message is read as one, with who wrote it and what Pebbo did. New answers, due reminders, errors and finished actions are announced. Pebbo's face says its feeling. The app's own texts carry their language, so German is not read with an English voice.
+- **Screen readers** (VoiceOver, TalkBack): every control has a label and a role. A message is read as one, with who wrote it and what Pebbo did. New answers, due reminders, errors, a lost connection, finished actions and the reason for being back at pairing are announced. Pebbo's face says its feeling. The app's own texts carry their language, so German is not read with an English voice.
 - **Large text:** all text follows the phone's text size without a limit, except the step numbers on the pairing screen. From 1.35 times the normal size on, the values in the settings move below their labels.
 - **Reduced motion:** Pebbo does not blink, the glow line does not breathe and lists jump instead of gliding.
-- **Contrast:** every text colour has at least 4.5 to 1 on its background, in light and dark. A test checks it.
+- **Contrast:** every text colour has at least 4.5 to 1 on its background, in light and dark, also in the native buttons. Tests check it. Buttons that are switched off get the system's paler colours.
 - **Touch and keyboard:** buttons and fields are at least 48 points high. The chat stays above the keyboard, and Return sends the message.
 - **Safe areas and tablets:** content keeps clear of the notch, the home indicator and the tab bar, and stays in a column of at most 600 points on wide screens.
+
+### How the chat answers
 
 Pebbo writes its answer while the action agent decides, as in a voice conversation. In the app, the answer is cleaned like speech (no stage directions such as "*Das System hat …*", emojis or markdown), does not repeat a confirmation that is shown under it, and is replaced by the tool's result when a tool read what was asked, such as "Was habe ich morgen?", "Was steht heute an?" or "Welche Routinen habe ich?".
 
 The chat thinks on the same compute device as a new voice conversation (see [compute](compute.md)). It keeps the last ten messages per phone in the core's memory, so "das" in "vergiss das" refers to the right thing. They are not stored in the database and are gone when the core restarts. Text chats are not summarised yet.
+
+Pebbo is asked to keep everyday answers to one or two short sentences, as when it speaks. Only closing phrases such as "Wie kann ich dir helfen?" are removed from longer answers, nothing else is cut (decision 101).
 
 ## App API
 
@@ -84,7 +91,7 @@ The control centre manages phones with `GET /api/control/phones`, `POST /api/con
 
 The core answers `/api/app/` and the body endpoints `/xiaozhi/` from private addresses of the home network (`192.168.x.x`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, IPv6 `fc00::/7`). Public addresses and link-local addresses are refused, as are paths with `.` or `..` segments and requests with an `Origin` header, so a web page in a browser cannot speak for a phone. From the computer itself the app API is always reachable, also under another host name such as `10.0.2.2` from the Android emulator. Everything else, the control centre and the PC app included, answers only on the computer itself (`pebbo.access`).
 
-`PEBBO_APP_ADDRESS` overrides the address put into the QR code, for example `http://pebbo.local:8100`. The app accepts only [local addresses](#pairing-a-phone).
+`PEBBO_APP_ADDRESS` overrides the address put into the QR code, for example `http://pebbo.local:8100`. The app accepts only [local addresses](#pairing-a-phone). With any other address here, it refuses the QR code and says why.
 
 On the home network the app talks to the core over plain HTTP. The Wi-Fi encryption protects it from outside, but other devices on the same network could read the traffic, including the token. Encrypted connections come with the relay (decision 38). Until then, pair phones only on a home network you trust.
 
