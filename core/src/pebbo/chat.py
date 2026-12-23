@@ -33,6 +33,7 @@ from pebbo.voice.assistant import (
     context_message,
     refresh,
 )
+from pebbo.voice.brevity import shorten
 from pebbo.voice.emotion import EMOTIONS, split_emotion
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.session import ConversationState
@@ -178,7 +179,7 @@ class TextChat:
             actions = confirmation_sentences(results)
             emotion, rest = split_emotion(answer)
             # The same cleaning as before speech: no stage directions, emojis or markdown.
-            answer_text = honest_answer(clean_for_speech(rest), actions)
+            answer_text = shorten(honest_answer(clean_for_speech(rest), actions), messages)
             # The model answered before the tools ran. When a tool read what was asked, such as
             # the calendar of a day, its sentence is the answer and the model's guess is dropped.
             answers = [r.say for _name, r in results if r.ok and r.say and r.outcome in ANSWERING_OUTCOMES]

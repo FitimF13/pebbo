@@ -328,7 +328,13 @@ function Memories({ memories, people, run }: { memories: Memory[]; people: Perso
                 <li key={memory.id} className="card item">
                   <div className="item-main">
                     <p>{memory.text}</p>
-                    {memory.kind === 'summary' && <p className="item-meta">Gesprächszusammenfassung</p>}
+                    {memory.kind === 'summary' && (
+                      <p className="item-meta">
+                        {memory.source === 'summary'
+                          ? 'Ältere Zusammenfassung, Pebbo nutzt sie nicht mehr'
+                          : 'Gesprächszusammenfassung'}
+                      </p>
+                    )}
                     {memory.source === 'learned' && <p className="item-meta">Nebenbei gelernt</p>}
                   </div>
                   <button type="button" className="quiet" onClick={() => void run(() => controlApi.deleteMemory(memory.id))}>

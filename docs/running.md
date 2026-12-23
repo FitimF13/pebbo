@@ -50,7 +50,8 @@ Pebbo has no command words. After every sentence it decides from the conversatio
 - Lasting things mentioned in passing ("Mein Bruder Leon spielt Fussball") are stored quietly. The control centre marks them as learned in passing.
 - "Erinnere mich in zehn Minuten an den Tee" or "Erinnere mich morgen früh ans Training" plans a reminder. "Morgen früh" means 07:30, "heute Abend" 19:00. Pebbo says the reminder out loud when it is due. If no PC app is connected at that moment, it says it as soon as one connects.
 - Saying the same thing twice does not store it twice. A fact that is almost the same as a stored one, or a reminder for the same task within ten minutes of an open one, is recognised and not stored again.
-- When a conversation ends, Pebbo keeps a one- or two-sentence summary for the person, so it knows what you talked about. Pure greetings and goodbyes are not summarised, and what a guest said never ends up in your summary.
+- When a conversation ends, Pebbo keeps one or two things you said, quoted with your corrections ("Sara sagte: «Ich gehe am Freitag ins Kino.» «Nein, am Samstag.»"), so it knows what you talked about. Greetings, goodbyes, what Pebbo answered, what you asked it to forget and what a guest said are not part of it. Summaries from older versions are marked "Ältere Zusammenfassung, Pebbo nutzt sie nicht mehr" and stay until you delete them.
+- Everyday answers are one or two sentences. Ask for more ("Erklär mir das genauer", "Erzähl mir eine Geschichte") to get a longer answer. Warnings and what a tool reads back, such as your appointments, are never shortened.
 - The control centre shows everything per person and lets you delete or add entries and cancel reminders.
 - All of this is stored in one local database (`%LOCALAPPDATA%\Pebbo\pebbo.sqlite3` on Windows, `~/.local/share/pebbo/` on Linux, or `PEBBO_DATA_DIR`). Voices are stored as numeric fingerprints, never as recordings.
 

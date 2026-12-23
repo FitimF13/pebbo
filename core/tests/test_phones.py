@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from pebbo import clock, phones
 from pebbo.access import allowed
 from pebbo.app import create_app
+from pebbo.calendars.storage import calendar_book
 from pebbo.config import ServerConfig
 from pebbo.store import Store
 from pebbo.voice import assistant
@@ -321,6 +322,32 @@ def test_a_tool_that_answers_the_question_replaces_the_guessed_answer(
     model.actions.append([("list_events", {"day": "morgen"})])
     reply = client.post("/api/app/chat", json={"text": "Was habe ich morgen?"}, headers=bearer(token)).json()
     assert reply == {"answer": "Morgen hast du keine Termine.", "emotion": "curious", "actions": []}
+
+
+def test_everyday_chat_answers_are_short_and_tool_answers_whole(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = FakeModel(monkeypatch)
+    alex = store.add_person("Alex", "owner")
+    now = datetime.now(clock.timezone())
+    calendar_book(store).add_event(alex.id, "Zahnarzt", now, now + timedelta(minutes=30))
+    store.add_reminder(alex.id, "Training", now.timestamp())
+    client = TestClient(create_app(store=store))
+    token = pair(client, alex.id)["token"]
+    long = "Das wird ein guter Tag. Ich freu mich für dich. Die Sonne scheint. Was machst du?"
+
+    def ask(text: str) -> dict[str, Any]:
+        model.answers.append(f"[happy] {long}")
+        reply: dict[str, Any] = client.post(
+            "/api/app/chat", json={"text": text}, headers=bearer(token)
+        ).json()
+        return reply
+
+    assert ask("Ich habe morgen frei")["answer"] == "Das wird ein guter Tag. Ich freu mich für dich."
+    assert ask("Erzähl mir mehr darüber")["answer"] == long
+    model.actions.append([("daily_briefing", {})])
+    briefing = ask("Und was steht an?")["answer"]  # A greeting, the appointments and the reminders.
+    assert "Alex!" in briefing and "Zahnarzt" in briefing and "Training" in briefing
 
 
 def test_chat_history_is_short_and_per_phone(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:

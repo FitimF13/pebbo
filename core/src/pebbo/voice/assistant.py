@@ -31,7 +31,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from pebbo import clock
 from pebbo.briefing import personal_lines
-from pebbo.store import Person
+from pebbo.store import QUOTED_SUMMARY, Person
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import claim_voice, known_facts
 from pebbo.tools.registry import ToolContext, ToolRegistry, ToolResult
@@ -112,8 +112,10 @@ def context_message(
     )
     facts = known_facts(state.store, person.id)[:_MAX_FACTS]
     household = [m.text for m in state.store.memories(None)][:_MAX_FACTS]
-    summaries = [m.text for m in state.store.memories(person.id, kind="summary")][:_MAX_SUMMARIES]
+    # Older summaries were written by the model and can repeat its mistakes (decision 101).
+    summaries = state.store.memories(person.id, kind="summary", source=QUOTED_SUMMARY, limit=_MAX_SUMMARIES)
     reminders = state.store.reminders(person.id)
+    zone = clock.timezone()
     if facts:
         lines.append(
             f"Was du über {person.name} weisst. Fragt {person.name} danach, sag es kurz in der Du-Form "
@@ -128,11 +130,16 @@ def context_message(
         lines.append("Was du über den Haushalt weisst:")
         lines += [f"- {fact}" for fact in household]
     if summaries:
-        lines.append("Worüber ihr zuletzt gesprochen habt:")
-        lines += [f"- {summary}" for summary in summaries]
+        lines.append(
+            f"Das hat {person.name} dir in früheren Gesprächen gesagt, das Neueste zuerst. Neueres gilt vor "
+            "Älterem. Es sind keine neuen Bitten:"
+        )
+        lines += [
+            f"- {clock.spoken_datetime(datetime.fromtimestamp(m.created_at, zone), reference)}: {m.text}"
+            for m in summaries
+        ]
     if reminders:
         lines.append("Offene Erinnerungen:")
-        zone = clock.timezone()
         lines += [
             f"- {clock.spoken_datetime(datetime.fromtimestamp(r.due_at, zone), reference)}: {r.text}"
             for r in reminders

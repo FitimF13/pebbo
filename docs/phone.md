@@ -25,7 +25,7 @@ How it works:
 
 - **Chat:** write to Pebbo. Pebbo answers with the same personality and the same knowledge as when you talk to it, and its face at the top shows its feeling. It acts the same way: "Merk dir, ich trinke Kaffee ohne Zucker" stores a fact, "Erinnere mich morgen um acht ans Paket" plans a reminder, "Vergiss das" removes the last fact. What Pebbo did appears as small confirmations under its answer.
 - **Erinnerungen:** your open reminders. Swipe down to refresh, tap the bin to cancel one.
-- **Gedächtnis:** what Pebbo knows about you and where it comes from. Tap the bin to delete an entry.
+- **Gedächtnis:** what Pebbo knows about you and where it comes from. Summaries from older versions, which Pebbo no longer uses, are marked. Tap the bin to delete an entry.
 - **Einstellungen:** who this phone belongs to, the Pebbo it talks to, and **Entkoppeln**.
 - **Due reminders:** while the app is open, it asks Pebbo every 15 seconds for reminders that became due. They appear at the top of the chat, the phone vibrates, and **Gesehen** acknowledges them. An acknowledged reminder counts as delivered, so Pebbo does not say it out loud later. When the app is closed, reminders are only spoken by Pebbo, because push notifications are not built yet.
 - Light and dark mode follow the phone's setting.
@@ -33,6 +33,8 @@ How it works:
 Pebbo writes its answer while the action agent decides, as in a voice conversation. In the app, the answer is cleaned like speech (no stage directions such as "*Das System hat …*", emojis or markdown), does not repeat a confirmation that is shown under it, and is replaced by the tool's result when a tool read what was asked, such as "Was habe ich morgen?", "Was steht heute an?" or "Welche Routinen habe ich?".
 
 The chat thinks on the same compute device as a new voice conversation (see [compute](compute.md)). It keeps the last ten messages per phone in the core's memory, so "das" in "vergiss das" refers to the right thing. They are not stored in the database and are gone when the core restarts. Text chats are not summarised yet.
+
+An everyday answer ends after two sentences, as when Pebbo speaks. It stays whole when you ask for more or when it is about safety, and a tool's result is never shortened (decision 101).
 
 ## App API
 

@@ -9,11 +9,13 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 - "Hey Pebbo" or "Pebbo" wakes it. After that the conversation flows without the wake word until Pebbo says goodbye or it goes quiet.
 - Speech recognition with Whisper large-v3-turbo on an NVIDIA GPU (Whisper `small` on the CPU without one), answers from Ministral 3 8B through Ollama, a German voice from Pocket TTS.
 - Pebbo decides on actions while it answers, so a plain sentence is spoken about one second after you stop talking.
+- Everyday answers are one or two sentences, longer when you ask for more or when it is about safety.
 - Interruptions work, "mhm" and "ja" do not stop Pebbo, "stopp" does.
 
 ### Remember
 
 - Memories per person, told apart by voice (CAM++), with guest mode for unknown voices.
+- Conversation summaries quote what the person said, so a mistake in an answer does not come back later. Summaries from older versions stay visible but are no longer used.
 - Reminders in natural language ("in zwei Minuten", "morgen um acht"), spoken at the desk.
 - Pebbo never claims to have done something it has not done: spoken confirmations come from the tools that ran.
 

@@ -25,7 +25,7 @@ Pebbo keeps listening while it speaks and distinguishes:
 ## Memory
 
 - **Facts and preferences:** "Der Ersatzschlüssel liegt in der Schublade" (the spare key is in the drawer). Pebbo may suggest saving something it heard, and saves it for the person it belongs to.
-- **Conversation summaries:** short summaries of past conversations so Pebbo knows what was discussed yesterday. Raw audio is never stored.
+- **Conversation summaries:** one or two things the person said in a past conversation, quoted with their corrections, so Pebbo knows what was discussed yesterday. Pebbo's own answers are never part of them, so its mistakes do not come back. Older summaries written by the language model stay visible and deletable but are no longer used (decision 101). Raw audio is never stored.
 - **Plans and lists:** training and meal plans, shopping lists, tasks and appointments.
 - **Control:** every memory shows its origin and can be viewed, edited and deleted in the app. "Vergiss das" (forget that) removes the last memory.
 
@@ -102,7 +102,7 @@ Pebbo learns voices gradually in everyday use. Only the owner adds people.
 
 **Guest mode** applies to unknown or uncertain voices: general questions, timers, music and jokes work. Personal memories, reminders, calendars and devices that need approval do not.
 
-**Several voices in one conversation:** a short, unclear sentence keeps the person Pebbo recognised before, but a voice that clearly sounds different is treated as a guest at once. When someone else starts speaking, what the person before said is summarised for them and removed from the conversation, so the guest never hears it, not even from the language model's memory of the last minutes (decision 98). Only a self-introduction ("Ich bin Sara", "Sara hier") claims a voice; a guest who talks about Sara does not.
+**Several voices in one conversation:** a short, unclear sentence keeps the person Pebbo recognised before, but a voice that clearly sounds different is treated as a guest at once. When someone else starts speaking, what the person before said is kept as a short summary for them and removed from the conversation, so the guest never hears it, not even from the language model's memory of the last minutes (decision 98). Only a self-introduction ("Ich bin Sara", "Sara hier") claims a voice; a guest who talks about Sara does not.
 
 **Privacy:** Pebbo stores a voice fingerprint (a numeric embedding) per person, never recordings. Each person can pause recognition or delete their profile. Voice recognition identifies, it does not authenticate: sensitive actions always need a confirmation in the app.
 

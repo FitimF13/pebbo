@@ -41,7 +41,8 @@ class MemoryOut(BaseModel):
     kind: Literal["fact", "preference", "summary"]
     text: str
     # Where the memory comes from: "said" (asked to remember), "learned" (in passing),
-    # "summary" (conversation summary) or "control" (added in the control centre).
+    # "quoted" (conversation summary in the person's words), "summary" (older summary written by
+    # the model, no longer used in answers) or "control centre" (added there).
     source: str
     created_at: float
 
