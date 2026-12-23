@@ -23,6 +23,13 @@ SIMILAR_NAME = 0.75
 
 Role = Literal["owner", "adult", "child", "colleague"]
 MemoryKind = Literal["fact", "preference", "summary"]
+# Where a conversation summary comes from. Until decision 101 the language model wrote them from
+# both sides of a conversation, so they can repeat Pebbo's mistakes. They stay visible and
+# deletable, but only summaries that quote the person are given to the language model.
+LEGACY_SUMMARY = "summary"
+QUOTED_SUMMARY = "quoted"
+# A quoted summary from before the person asked to forget something. Kept, but no longer used.
+WITHDRAWN_SUMMARY = "withdrawn"
 ROLES: tuple[Role, ...] = ("owner", "adult", "child", "colleague")
 
 SCHEMA = """
@@ -312,7 +319,12 @@ class Store:
         return Memory(int(cursor.lastrowid or 0), person_id, kind, text, source, now)
 
     def memories(
-        self, person_id: int | None = None, *, kind: MemoryKind | None = None, limit: int = 200
+        self,
+        person_id: int | None = None,
+        *,
+        kind: MemoryKind | None = None,
+        source: str | None = None,
+        limit: int = 200,
     ) -> list[Memory]:
         """Memories of one person (``None`` means household memories), newest first."""
         query = "SELECT * FROM memories WHERE person_id IS ?"
@@ -320,10 +332,23 @@ class Store:
         if kind:
             query += " AND kind = ?"
             values.append(kind)
+        if source:
+            query += " AND source = ?"
+            values.append(source)
         query += " ORDER BY created_at DESC, id DESC LIMIT ?"
         values.append(limit)
         with self._lock:
             rows = self._db.execute(query, values).fetchall()
+        return [self._memory(row) for row in rows]
+
+    def facts(self, person_id: int | None) -> list[Memory]:
+        """Facts and preferences of one person, newest first, however many summaries there are."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM memories WHERE person_id IS ? AND kind != 'summary' "
+                "ORDER BY created_at DESC, id DESC LIMIT 200",
+                (person_id,),
+            ).fetchall()
         return [self._memory(row) for row in rows]
 
     def all_memories(self) -> list[Memory]:
@@ -342,13 +367,22 @@ class Store:
         with self._lock, self._db:
             return self._db.execute("DELETE FROM memories WHERE id = ?", (memory_id,)).rowcount > 0
 
-    def prune_summaries(self, person_id: int, keep: int = 20) -> None:
+    def withdraw_summaries(self, person_id: int) -> None:
+        """Stop using a person's quoted summaries. They stay visible until someone deletes them."""
         with self._lock, self._db:
             self._db.execute(
-                "DELETE FROM memories WHERE person_id = ? AND kind = 'summary' AND id NOT IN "
-                "(SELECT id FROM memories WHERE person_id = ? AND kind = 'summary' "
-                "ORDER BY created_at DESC LIMIT ?)",
-                (person_id, person_id, keep),
+                "UPDATE memories SET source = ? WHERE person_id = ? AND kind = 'summary' AND source = ?",
+                (WITHDRAWN_SUMMARY, person_id, QUOTED_SUMMARY),
+            )
+
+    def prune_summaries(self, person_id: int, keep: int = 20) -> None:
+        """Keep the newest quoted summaries. Those no longer in use are never removed here."""
+        with self._lock, self._db:
+            self._db.execute(
+                "DELETE FROM memories WHERE person_id = ? AND kind = 'summary' AND source = ? AND id NOT IN "
+                "(SELECT id FROM memories WHERE person_id = ? AND kind = 'summary' AND source = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT ?)",
+                (person_id, QUOTED_SUMMARY, person_id, QUOTED_SUMMARY, keep),
             )
 
     @staticmethod

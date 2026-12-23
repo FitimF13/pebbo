@@ -5,6 +5,7 @@ import { useSession } from '../session';
 import { ListScreen } from './ListScreen';
 
 function origin(memory: AppMemory): string {
+  if (memory.kind === 'summary' && memory.source !== 'quoted') return 'Frühere Zusammenfassung, Pebbo nutzt sie nicht mehr';
   if (memory.kind === 'summary') return 'Gesprächszusammenfassung';
   if (memory.source === 'learned') return 'Nebenbei gelernt';
   if (memory.source === 'control centre') return 'Im Kontrollzentrum eingetragen';
