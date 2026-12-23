@@ -280,10 +280,13 @@ class ActionAgent:
         llm_base_url: str = "",
         decision_model: str = "",
         registry: ToolRegistry | None = None,
+        origin: str = "voice",
     ) -> None:
         self._state = state
         self._decider = (llm_base_url, decision_model)
         self._registry = registry or builtin_tools()
+        # Where the person's words come from: a voice, or "phone:<id>" for the text chat.
+        self._origin = origin
 
     async def source_context(self) -> list[str]:
         """What the tool sources add to the context, for example device states. Never for guests."""
@@ -303,7 +306,7 @@ class ActionAgent:
         self, person: Person | None, messages: list[dict[str, Any]]
     ) -> list[tuple[str, ToolResult]]:
         """Decide what to do after a sentence and do it."""
-        tool_context = ToolContext(self._state.store, person, self._state)
+        tool_context = ToolContext(self._state.store, person, self._state, origin=self._origin)
         last = messages[-1] if messages else {}
         if last.get("role") == "user" and isinstance(last.get("content"), str):
             self._state.last_utterance = last["content"]

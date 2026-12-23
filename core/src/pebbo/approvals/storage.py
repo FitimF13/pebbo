@@ -1,0 +1,428 @@
+"""Approvals, the owner's rules and the audit log, in their own tables of the instance database.
+
+An approval moves from ``pending`` to exactly one end state. Every change of state is a single
+statement that names the state it expects, so two decisions at the same moment cannot both win,
+and an approval that was used, withdrawn or has expired can never run.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+import weakref
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from pebbo.store import Store
+
+# allow: runs without asking. confirm: the person who asked confirms it on their own phone.
+# owner: only the owner approves it. refuse: never runs. Later ones are stricter.
+Policy = Literal["allow", "confirm", "owner", "refuse"]
+POLICIES: tuple[Policy, ...] = ("allow", "confirm", "owner", "refuse")
+
+# pending: waits for the approver. executing: approved and running, which uses the approval up.
+# done and failed: it ran. denied: the approver or the owner said no. revoked: the person who
+# asked withdrew it. expired: nobody decided in time. invalid: something it was bound to changed.
+Status = Literal["pending", "executing", "done", "failed", "denied", "revoked", "expired", "invalid"]
+CLOSED: tuple[Status, ...] = ("done", "failed", "denied", "revoked", "expired", "invalid")
+
+KEEP_CLOSED = 500
+KEEP_AUDIT = 5000
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS approval_rules (
+    id INTEGER PRIMARY KEY,
+    tool TEXT NOT NULL DEFAULT '',
+    device TEXT NOT NULL DEFAULT '',
+    policy TEXT NOT NULL CHECK (policy IN ('allow', 'confirm', 'owner', 'refuse')),
+    -- What the rule was made for. A rule relaxes only that, see pebbo.approvals.policy.
+    domain TEXT NOT NULL DEFAULT '',
+    definition TEXT NOT NULL DEFAULT '',
+    updated_at REAL NOT NULL,
+    UNIQUE (tool, device)
+);
+CREATE TABLE IF NOT EXISTS approvals (
+    id INTEGER PRIMARY KEY,
+    tool TEXT NOT NULL,
+    source TEXT NOT NULL,
+    arguments TEXT NOT NULL,
+    targets TEXT NOT NULL,
+    policy TEXT NOT NULL CHECK (policy IN ('confirm', 'owner')),
+    reason TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    actor_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    requester_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    approver_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    digest TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'executing', 'done', 'failed', 'denied',
+        'revoked', 'expired', 'invalid')),
+    outcome TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    decided_at REAL,
+    decided_by INTEGER REFERENCES people(id) ON DELETE SET NULL,
+    decided_via TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS approvals_by_status ON approvals (status, expires_at);
+-- No foreign keys: the log outlives the approvals and the people it names.
+CREATE TABLE IF NOT EXISTS approval_audit (
+    id INTEGER PRIMARY KEY,
+    at REAL NOT NULL,
+    event TEXT NOT NULL,
+    approval_id INTEGER,
+    tool TEXT NOT NULL DEFAULT '',
+    targets TEXT NOT NULL DEFAULT '',
+    person_id INTEGER,
+    via TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
+@dataclass(frozen=True)
+class Rule:
+    """What the owner decided for a tool, a device, or a tool on one device."""
+
+    id: int
+    # A tool's name in the registry, or "" for every tool.
+    tool: str
+    # A device's name in lower case, or "" for every device.
+    device: str
+    policy: Policy
+    # The kind of device and the definition of the tool the rule was made for.
+    domain: str
+    definition: str
+    updated_at: float
+
+
+@dataclass(frozen=True)
+class Approval:
+    """One request to run exactly one call, once."""
+
+    id: int
+    tool: str
+    source: str
+    # The exact arguments. Removed when the approval is closed.
+    arguments: dict[str, Any]
+    # The devices the call reaches, each as {"name", "domain", "area", "kind"}.
+    targets: list[dict[str, str]]
+    policy: Policy
+    # Why it needs an approval, as a code (see pebbo.approvals.policy).
+    reason: str
+    # Where the request came from: "voice", "phone:<id>", "routine:<id>" or "".
+    origin: str
+    # Whose permissions the call uses, who asked for it and who is meant to approve it.
+    actor_id: int
+    requester_id: int
+    approver_id: int
+    digest: str
+    status: Status
+    outcome: str
+    created_at: float
+    expires_at: float
+    decided_at: float | None
+    decided_by: int | None
+    decided_via: str
+
+
+@dataclass(frozen=True)
+class AuditEntry:
+    id: int
+    at: float
+    # requested, refused, approved, executed, failed, denied, revoked, expired, invalid, rule.
+    event: str
+    approval_id: int | None
+    tool: str
+    # The names of the devices, never the arguments.
+    targets: str
+    person_id: int | None
+    via: str
+    # A code, never something a person said or a tool returned.
+    detail: str
+
+
+class ApprovalBook:
+    """Thread-safe access to the approval tables."""
+
+    def __init__(self, store: Store) -> None:
+        self._db, self._lock = store.extension(SCHEMA)
+
+    # Rules ----------------------------------------------------------------
+
+    def rules(self) -> list[Rule]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM approval_rules ORDER BY id").fetchall()
+        return [_rule(row) for row in rows]
+
+    def set_rule(self, tool: str, device: str, policy: Policy, domain: str, definition: str) -> Rule:
+        """Add the rule for this tool and device, or replace it."""
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO approval_rules (tool, device, policy, domain, definition, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (tool, device) DO UPDATE SET "
+                "policy = excluded.policy, domain = excluded.domain, definition = excluded.definition, "
+                "updated_at = excluded.updated_at",
+                (tool, device, policy, domain, definition, time.time()),
+            )
+            row = self._db.execute(
+                "SELECT * FROM approval_rules WHERE tool = ? AND device = ?", (tool, device)
+            ).fetchone()
+        return _rule(row)
+
+    def remove_rule(self, rule_id: int) -> Rule | None:
+        with self._lock, self._db:
+            row = self._db.execute("SELECT * FROM approval_rules WHERE id = ?", (rule_id,)).fetchone()
+            if row is None:
+                return None
+            self._db.execute("DELETE FROM approval_rules WHERE id = ?", (rule_id,))
+        return _rule(row)
+
+    # Approvals ------------------------------------------------------------
+
+    def add(
+        self,
+        *,
+        tool: str,
+        source: str,
+        arguments: dict[str, Any],
+        targets: list[dict[str, str]],
+        policy: Policy,
+        reason: str,
+        origin: str,
+        actor_id: int,
+        requester_id: int,
+        approver_id: int,
+        digest: str,
+        now: float,
+        expires_at: float,
+        max_open: int,
+    ) -> tuple[Approval | None, bool]:
+        """Open an approval. Returns it and whether it is new.
+
+        The same call that is still waiting is returned instead of a second one. ``None`` means
+        the person already has ``max_open`` requests waiting.
+        """
+        with self._lock, self._db:
+            row = self._db.execute(
+                "SELECT * FROM approvals WHERE digest = ? AND status = 'pending' AND expires_at > ?",
+                (digest, now),
+            ).fetchone()
+            if row is not None:
+                return _approval(row), False
+            waiting = self._db.execute(
+                "SELECT COUNT(*) FROM approvals WHERE requester_id = ? AND status = 'pending' "
+                "AND expires_at > ?",
+                (requester_id, now),
+            ).fetchone()
+            if int(waiting[0]) >= max_open:
+                return None, False
+            cursor = self._db.execute(
+                "INSERT INTO approvals (tool, source, arguments, targets, policy, reason, origin, actor_id, "
+                "requester_id, approver_id, digest, status, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+                (
+                    tool,
+                    source,
+                    json.dumps(arguments, ensure_ascii=False),
+                    json.dumps(targets, ensure_ascii=False),
+                    policy,
+                    reason,
+                    origin,
+                    actor_id,
+                    requester_id,
+                    approver_id,
+                    digest,
+                    now,
+                    expires_at,
+                ),
+            )
+            row = self._db.execute("SELECT * FROM approvals WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        return _approval(row), True
+
+    def approval(self, approval_id: int) -> Approval | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM approvals WHERE id = ?", (approval_id,)).fetchone()
+        return _approval(row) if row else None
+
+    def approvals(self, *, since: float = 0.0, limit: int = 100) -> list[Approval]:
+        """The waiting approvals first, then those closed since a point in time, newest first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM approvals WHERE status IN ('pending', 'executing') "
+                "OR COALESCE(decided_at, created_at) >= ? "
+                "ORDER BY status IN ('pending', 'executing') DESC, id DESC LIMIT ?",
+                (since, limit),
+            ).fetchall()
+        return [_approval(row) for row in rows]
+
+    def claim(self, approval_id: int, decided_by: int, via: str, now: float) -> bool:
+        """Use a waiting approval up. Only one caller ever gets ``True`` for an approval."""
+        with self._lock, self._db:
+            return (
+                self._db.execute(
+                    "UPDATE approvals SET status = 'executing', decided_at = ?, decided_by = ?, "
+                    "decided_via = ? WHERE id = ? AND status = 'pending' AND expires_at > ?",
+                    (now, decided_by, via, approval_id, now),
+                ).rowcount
+                > 0
+            )
+
+    def close(
+        self, approval_id: int, status: Status, now: float, decided_by: int | None = None, via: str = ""
+    ) -> bool:
+        """End a waiting approval without running it. ``False`` if it was no longer waiting."""
+        with self._lock, self._db:
+            return (
+                self._db.execute(
+                    "UPDATE approvals SET status = ?, arguments = '{}', decided_at = ?, decided_by = ?, "
+                    "decided_via = ? WHERE id = ? AND status = 'pending'",
+                    (status, now, decided_by, via, approval_id),
+                ).rowcount
+                > 0
+            )
+
+    def finish(self, approval_id: int, status: Status, outcome: str) -> None:
+        """Record how an approved call went. Its arguments are no longer needed."""
+        with self._lock, self._db:
+            self._db.execute(
+                "UPDATE approvals SET status = ?, outcome = ?, arguments = '{}' "
+                "WHERE id = ? AND status = 'executing'",
+                (status, outcome, approval_id),
+            )
+
+    def expire(self, now: float) -> list[Approval]:
+        """Close the approvals nobody decided in time and return them."""
+        with self._lock, self._db:
+            rows = self._db.execute(
+                "SELECT * FROM approvals WHERE status = 'pending' AND expires_at <= ?", (now,)
+            ).fetchall()
+            if rows:
+                self._db.execute(
+                    "UPDATE approvals SET status = 'expired', arguments = '{}', decided_at = ? "
+                    "WHERE status = 'pending' AND expires_at <= ?",
+                    (now, now),
+                )
+            self._db.execute(
+                "DELETE FROM approvals WHERE status NOT IN ('pending', 'executing') AND id NOT IN "
+                "(SELECT id FROM approvals WHERE status NOT IN ('pending', 'executing') "
+                "ORDER BY id DESC LIMIT ?)",
+                (KEEP_CLOSED,),
+            )
+        return [_approval(row) for row in rows]
+
+    def interrupted(self) -> list[Approval]:
+        """Close the approvals that were running when the core stopped. They are never run again."""
+        with self._lock, self._db:
+            rows = self._db.execute("SELECT * FROM approvals WHERE status = 'executing'").fetchall()
+            self._db.execute(
+                "UPDATE approvals SET status = 'failed', outcome = 'interrupted', arguments = '{}' "
+                "WHERE status = 'executing'"
+            )
+        return [_approval(row) for row in rows]
+
+    # Audit ----------------------------------------------------------------
+
+    def log(
+        self,
+        event: str,
+        *,
+        approval_id: int | None = None,
+        tool: str = "",
+        targets: str = "",
+        person_id: int | None = None,
+        via: str = "",
+        detail: str = "",
+        now: float | None = None,
+    ) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO approval_audit (at, event, approval_id, tool, targets, person_id, via, detail) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    time.time() if now is None else now,
+                    event,
+                    approval_id,
+                    tool,
+                    targets,
+                    person_id,
+                    via,
+                    detail,
+                ),
+            )
+            self._db.execute(
+                "DELETE FROM approval_audit WHERE id NOT IN "
+                "(SELECT id FROM approval_audit ORDER BY id DESC LIMIT ?)",
+                (KEEP_AUDIT,),
+            )
+
+    def audit(self, limit: int = 100) -> list[AuditEntry]:
+        """The newest entries first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM approval_audit ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [
+            AuditEntry(
+                row["id"],
+                row["at"],
+                row["event"],
+                row["approval_id"],
+                row["tool"],
+                row["targets"],
+                row["person_id"],
+                row["via"],
+                row["detail"],
+            )
+            for row in rows
+        ]
+
+
+def _rule(row: sqlite3.Row) -> Rule:
+    return Rule(
+        row["id"],
+        row["tool"],
+        row["device"],
+        row["policy"],
+        row["domain"],
+        row["definition"],
+        row["updated_at"],
+    )
+
+
+def _approval(row: sqlite3.Row) -> Approval:
+    return Approval(
+        id=row["id"],
+        tool=row["tool"],
+        source=row["source"],
+        arguments=json.loads(row["arguments"]),
+        targets=json.loads(row["targets"]),
+        policy=row["policy"],
+        reason=row["reason"],
+        origin=row["origin"],
+        actor_id=row["actor_id"],
+        requester_id=row["requester_id"],
+        approver_id=row["approver_id"],
+        digest=row["digest"],
+        status=row["status"],
+        outcome=row["outcome"],
+        created_at=row["created_at"],
+        expires_at=row["expires_at"],
+        decided_at=row["decided_at"],
+        decided_by=row["decided_by"],
+        decided_via=row["decided_via"],
+    )
+
+
+_books: weakref.WeakKeyDictionary[Store, ApprovalBook] = weakref.WeakKeyDictionary()
+_books_lock = threading.Lock()
+
+
+def approval_book(store: Store) -> ApprovalBook:
+    """The approval tables of this database, created on first use."""
+    with _books_lock:
+        book = _books.get(store)
+        if book is None:
+            book = _books[store] = ApprovalBook(store)
+        return book

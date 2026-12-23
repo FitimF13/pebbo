@@ -197,7 +197,15 @@ class RoutineEngine:
                     self.store.add_reminder(person.id, action["text"], due)
                     entry.update(ok=True, outcome="planned")
             else:
-                context = ToolContext(self.store, person, None)
+                # The call uses the runner's permissions, but it stays the request of the person who
+                # taught the routine. A call that needs an approval is held like any other.
+                context = ToolContext(
+                    self.store,
+                    person,
+                    None,
+                    origin=f"routine:{routine.id}",
+                    requester=self.store.person(routine.person_id),
+                )
                 result = await self.registry.call(action["tool"], dict(action.get("arguments", {})), context)
                 entry.update(ok=result.ok, outcome=result.outcome or ("done" if result.ok else "failed"))
                 if result.say:

@@ -15,6 +15,9 @@ Rules:
 - A server that is down or misbehaves never breaks the conversation: listing and calling
   report a status or a short German sentence instead of raising.
 - Tokens and tool arguments are never logged at ``INFO``.
+- What a call may do without an approval is decided by ``pebbo.approvals``, from the device
+  overview of the server (:meth:`McpTools.devices`) and never from what the server says about
+  its own tools.
 
 Pebbo opens a fresh MCP session for each call. On the home network this costs a few
 milliseconds and avoids stale sessions after the server restarts.
@@ -41,6 +44,7 @@ from mcp.types import CallToolResult, Implementation, TextContent
 from mcp.types import Tool as McpTool
 
 from pebbo import __version__, netguard
+from pebbo.approvals.policy import ToolInfo
 from pebbo.store import McpServer, Store
 from pebbo.tools.registry import ContextSource, Tool, ToolContext, ToolRegistry, ToolResult
 
@@ -103,6 +107,9 @@ class ServerStatus:
 class _Live:
     tool: str
     text: str = ""
+    # The devices of the last reading, or ``None`` if it failed. An old list is never kept: what
+    # may run without an approval is decided from it.
+    overview: list[dict[str, str]] | None = None
     fetched_at: float = -LIVE_SECONDS
     task: asyncio.Task[None] | None = None
 
@@ -234,15 +241,24 @@ def _devices(text: str) -> list[dict[str, str]]:
     return [device for device in devices if device.get("names")]
 
 
-def live_summary(server_name: str, raw: str) -> str:
-    """A compact summary of a live context result for Pebbo's context, at most ``LIVE_MAX_CHARS``."""
-    text = raw
+def _live_text(raw: str) -> str:
+    """The text of a live context result, which Home Assistant wraps in JSON."""
     try:
         payload = json.loads(raw)
     except ValueError:
-        payload = None
-    if isinstance(payload, dict) and isinstance(payload.get("result"), str):
-        text = payload["result"]
+        return raw
+    result = payload.get("result") if isinstance(payload, dict) else None
+    return result if isinstance(result, str) else raw
+
+
+def live_devices(raw: str) -> list[dict[str, str]]:
+    """The devices in a live context result, each with its names, domain, state, areas and attributes."""
+    return _devices(_live_text(raw))
+
+
+def live_summary(server_name: str, raw: str) -> str:
+    """A compact summary of a live context result for Pebbo's context, at most ``LIVE_MAX_CHARS``."""
+    text = _live_text(raw)
     # Devices are grouped by room. With "Stehlampe (Wohnzimmer)" the action agent copied the
     # room into the device name, which Home Assistant does not find.
     rooms: dict[str, list[str]] = {}
@@ -369,6 +385,8 @@ class McpTools:
         self._status: dict[int, ServerStatus] = {}
         self._sources: dict[int, str] = {}
         self._live: dict[int, _Live] = {}
+        # Each registered tool with its server and its own name there, in lower case.
+        self._names: dict[str, tuple[int, str]] = {}
         self._public_hosts: set[str] = set()
 
     def status(self, server_id: int) -> ServerStatus:
@@ -451,6 +469,7 @@ class McpTools:
                 )
             )
             names.append(name)
+            self._names[name] = (server.id, key)
         if live is not None:
             self._live[server.id] = _Live(live)
             self._registry.add_context(
@@ -463,6 +482,7 @@ class McpTools:
         if source is not None:
             self._registry.unregister_source(source)
         self._live.pop(server_id, None)
+        self._names = {name: known for name, known in self._names.items() if known[0] != server_id}
 
     def _sync_public_hosts(self) -> None:
         """Let exactly the public hosts the owner allowed through the network guard."""
@@ -525,11 +545,42 @@ class McpTools:
 
     async def _fetch_live(self, server_id: int, live: _Live) -> None:
         server = self._store.mcp_server(server_id)
-        text = ""
+        text, overview = "", None
         try:
             if server is not None:
                 result = await self.call(server_id, live.tool, {})
-                text = "" if result.is_error else live_summary(server.name, _text(result))
+                if not result.is_error:
+                    text, overview = live_summary(server.name, _text(result)), live_devices(_text(result))
         except Exception as error:
             logger.warning("Device states of MCP server {} unavailable: {}", server_id, type(error).__name__)
-        live.text, live.fetched_at = text, time.monotonic()
+        live.text, live.overview, live.fetched_at = text, overview, time.monotonic()
+
+    def describe(self, tool: str) -> ToolInfo | None:
+        """What Pebbo knows about one of the registered tools, for ``pebbo.approvals``."""
+        known = self._names.get(tool)
+        server = self._store.mcp_server(known[0]) if known is not None else None
+        if known is None or server is None or not server.enabled:
+            return None
+        # The settings a call runs with. The token is left out: it must not end up in a fingerprint.
+        config = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
+        return ToolInfo(intent=known[1], config=config, overview=server.id in self._live)
+
+    async def devices(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
+        """The devices of a tool source, or ``None`` without a current overview. Never raises.
+
+        A reading is good for ``LIVE_SECONDS`` and is dropped after every device action. With
+        ``fresh`` the devices are read again now, for the moment an approved call is about to run.
+        """
+        server_id = next((key for key, value in self._sources.items() if value == source), None)
+        live = self._live.get(server_id) if server_id is not None else None
+        if server_id is None or live is None:
+            return None
+        if fresh and live.task is not None and not live.task.done():
+            await asyncio.wait({live.task}, timeout=CALL_TIMEOUT + 1)
+        if fresh or time.monotonic() - live.fetched_at >= LIVE_SECONDS:
+            if live.task is None or live.task.done():
+                live.task = asyncio.create_task(self._fetch_live(server_id, live))
+            await asyncio.wait({live.task}, timeout=CALL_TIMEOUT + 1)
+            if not live.task.done():
+                return None
+        return live.overview if time.monotonic() - live.fetched_at < LIVE_SECONDS else None

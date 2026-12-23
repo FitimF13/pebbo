@@ -7,6 +7,10 @@ teaching new phrases. The registry, not the model, checks who may use a tool.
 
 Every tool returns a :class:`ToolResult`. Its ``say`` is a short factual sentence spoken
 after Pebbo's answer, so Pebbo never has to claim an action itself.
+
+The registry is where a call is carried out, so the checks sit here: it reads the person again,
+checks the tool's permission and asks its :class:`Guard` whether the call needs an approval
+first (see ``pebbo.approvals``). Voice, text chat and routines all run their tools through it.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from loguru import logger
 
@@ -41,6 +45,12 @@ class ToolContext:
     person: Person | None
     # The conversation state (pebbo.voice.session.ConversationState), if any.
     state: Any = None
+    # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". It names the channel in
+    # approvals and their log and grants nothing.
+    origin: str = ""
+    # Who asked for the call when that is not the person whose permissions it uses, for example
+    # the person who taught a routine that runs with the owner's approval.
+    requester: Person | None = None
 
 
 @dataclass
@@ -91,12 +101,20 @@ class ContextSource:
     permission: Permission = "household"
 
 
+class Guard(Protocol):
+    """Decides right before a call runs whether it may run now (see ``pebbo.approvals``)."""
+
+    async def check(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult | None:
+        """``None`` lets the call run. A result is returned instead of running it."""
+
+
 class ToolRegistry:
     """The tools available to the action agent."""
 
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
         self._contexts: dict[str, ContextSource] = {}
+        self.guard: Guard | None = None
 
     def register(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
@@ -148,16 +166,21 @@ class ToolRegistry:
         return None
 
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
-        """Run a tool after checking the permission. Never raises."""
+        """Run a tool after checking the permission and the guard. Never raises."""
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(ok=False, outcome="unknown")
+        if context.person is not None:
+            # The model took its time to decide. The person may have been removed or have another
+            # role by now, so the permission is checked for who they are at this moment.
+            context.person = context.store.person(context.person.id)
         denied = self.denial(tool, context)
         if denied is not None:
             # Something the agent chose on its own is not worth a refusal.
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
         try:
-            return await tool.run(context, arguments)
+            held = await self.guard.check(tool, arguments, context) if self.guard is not None else None
+            return held if held is not None else await tool.run(context, arguments)
         except Exception as error:
             logger.exception("Tool {} failed", name)
             return ToolResult(
