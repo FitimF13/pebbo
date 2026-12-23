@@ -23,6 +23,7 @@ from pebbo.people.speaker import (
     merged,
 )
 from pebbo.presence import presence_for
+from pebbo.routines.talk import RoutineTalk
 from pebbo.store import Person, Store
 
 # An uncertain short turn does not turn a recognised person into a guest.
@@ -91,6 +92,12 @@ class ConversationState:
     history_owner: int | None = None
     # Whether the context holds a guest's turns, which are dropped when a person speaks.
     history_guest: bool = False
+    # The question about a routine Pebbo asked in this conversation. Never shared with another one.
+    routines: RoutineTalk = field(default_factory=RoutineTalk)
+    # A chat on the paired phone of ``person``. Its token says who writes, a voice only suggests it.
+    by_phone: bool = False
+    # The phone of this chat was removed. A message still being thought about does nothing more.
+    ended: bool = False
     # The turns in the language model's context, each with the voices heard in it.
     turns: list[SpokenTurn] = field(default_factory=list)
     # Grows with every turn and conversation, so audio can be told apart by the turn it is from.
@@ -111,6 +118,12 @@ class ConversationState:
     def history_person(self) -> Person | None:
         """The person the conversation in the context belongs to, ``None`` if only guests spoke."""
         return self.store.person(self.history_owner) if self.history_owner is not None else None
+
+    def surely(self, person_id: int) -> bool:
+        """Whether the last message is certainly from this person, not just carried over to them."""
+        if self.by_phone:
+            return self.person is not None and self.person.id == person_id and not self.ended
+        return bool(self.turns) and self.turns[-1].spoken_by(person_id)
 
     def begin_turn(self, message: dict[str, Any]) -> None:
         """Tie the voices heard since the last turn to this one."""
@@ -264,6 +277,8 @@ class ConversationState:
         self.last_utterance = ""
         self.history_owner = None
         self.history_guest = False
+        self.routines.end()
+        self.routines = RoutineTalk()
         self.turns.clear()
         self._voices = []
         self.turn_count += 1

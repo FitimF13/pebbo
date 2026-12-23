@@ -18,6 +18,13 @@ from typing import Any
 from loguru import logger
 
 from pebbo import clock
+from pebbo.routines.model import RoutineError
+
+NOT_REACHED = (
+    "Das konnte ich gerade nicht verarbeiten, deshalb habe ich nichts gespeichert. Sag es mir bitte "
+    "gleich noch einmal."
+)
+SEVERAL = "Das sind mehrere Routinen auf einmal. Sag sie mir bitte einzeln, eine nach der anderen."
 
 
 @dataclass(frozen=True)
@@ -26,6 +33,8 @@ class RoutineRequest:
 
     text: str
     person: str
+    # The person's sentence word for word, when ``text`` is the action agent's version of it.
+    said: str = ""
     # The routine Pebbo just read back, as JSON in the routine format, when the person changes it.
     draft: str = ""
     # Name and short description of each tool a routine action may use.
@@ -34,7 +43,8 @@ class RoutineRequest:
     devices: Sequence[str] = ()
 
 
-# Returns the arguments of ``teach_routine`` in the full format, or ``None``.
+# Returns the arguments of ``teach_routine`` in the full format, or ``None`` if the model did not
+# fill them in. Raises :class:`RoutineError` when there is something better to tell the person.
 Structurer = Callable[[RoutineRequest, dict[str, Any]], Awaitable[dict[str, Any] | None]]
 # The language model to use right now: base URL and model name.
 Endpoint = Callable[[], tuple[str, str]]
@@ -44,6 +54,7 @@ PROMPT = "\n".join(
         "Du wandelst eine Routine, die {person} Pebbo beibringen will, in genau einen Aufruf von "
         "teach_routine um. Pebbo ist ein kleiner Tischroboter bei einer Familie. Jetzt ist {now}, {weekday}.",
         "{draft}",
+        "{said}",
         "Werkzeuge, die eine Aktion vom Typ tool benutzen kann:",
         "{tools}",
         "{devices}",
@@ -67,12 +78,18 @@ def prompt(request: RoutineRequest) -> str:
         if request.draft
         else ""
     )
+    said = (
+        f"Wörtlich gesagt hat {request.person}: «{request.said}» Weicht die Nachricht davon ab, gilt das."
+        if request.said and request.said != request.text
+        else ""
+    )
     tools = "\n".join(f"- {name}: {description}" for name, description in request.tools) or "- (keine)"
     return PROMPT.format(
         person=request.person,
         now=moment.strftime("%Y-%m-%d %H:%M"),
         weekday=clock.WEEKDAYS[moment.weekday()],
         draft=draft,
+        said=said,
         tools=tools,
         devices="\n".join(block for block in request.devices if block),
     )
@@ -100,12 +117,21 @@ def llm_structurer(endpoint: Endpoint, timeout: float = 20.0) -> Structurer:
             try:
                 raw = await asyncio.to_thread(llm_request, base_url, "/v1/chat/completions", body, timeout)
                 calls = parse_tool_calls(json.loads(raw))
-            except (OSError, ValueError) as error:
+            except OSError as error:
                 logger.warning("Routine could not be structured: {}", type(error).__name__)
-                return None
+                raise RoutineError(NOT_REACHED) from error
+            except ValueError as error:
+                logger.warning("The routine came back unreadable: {}", type(error).__name__)
+                calls = []
+            found: list[dict[str, Any]] = []
             for name, arguments in calls:
-                if name == schema["name"]:
-                    return arguments
+                if name == schema["name"] and arguments not in found:
+                    found.append(arguments)
+            if len(found) > 1:
+                # Taking the first would drop the others without a word.
+                raise RoutineError(SEVERAL)
+            if found:
+                return found[0]
             body["temperature"] = 0.4  # The same request would give the same answer again.
         return None
 
