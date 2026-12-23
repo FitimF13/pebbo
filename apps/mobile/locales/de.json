@@ -1,0 +1,5 @@
+{
+  "ios": {
+    "NSLocalNetworkUsageDescription": "Pebbo verbindet sich in deinem Heimnetz mit deinem Pebbo."
+  }
+}

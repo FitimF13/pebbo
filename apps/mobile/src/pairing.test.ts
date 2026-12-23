@@ -1,11 +1,13 @@
 import { describe, expect, test } from 'vitest';
 import { pairingLink, parsePairingLink, type AppNotification } from '@pebbo/contracts';
 import type { Fetch } from './api/client';
-import { appendMessages, emotionOf, markFailed, myMessage, pebboMessage, VISIBLE_MESSAGES } from './chat';
-import { loadCredentials, pairPhone, unpairPhone, type CredentialStore } from './pairing';
+import { appendMessages, markFailed, myMessage, pebboMessage, VISIBLE_MESSAGES, withoutMessage } from './chat';
+import { AppError, errorCode } from './errors';
+import { forgetCredentials, loadCredentials, pairPhone, unpairPhone } from './pairing';
 import { acknowledgedUntil } from './pending';
+import type { ValueStore } from './storage';
 
-function memoryStore(initial: string | null = null): CredentialStore & { value: string | null } {
+function memoryStore(initial: string | null = null): ValueStore & { value: string | null } {
   const store = {
     value: initial,
     load: async () => store.value,
@@ -47,19 +49,24 @@ describe('pairPhone', () => {
     const store = memoryStore();
     const credentials = await pairPhone({ address: '192.168.1.20', code: '042 817', name: '' }, { fetch: paired, store });
     expect(credentials.address).toBe('http://192.168.1.20:8100');
-    expect(credentials.phoneName).toBe('Mein Handy');
+    expect(credentials.phoneName).toBe('');
   });
 
   test('stores nothing when the code is wrong or malformed', async () => {
     const store = memoryStore();
-    await expect(pairPhone({ address: '192.168.1.20', code: '111111', name: 'x' }, { fetch: paired, store })).rejects.toThrow(
-      'Falscher Code.',
-    );
-    await expect(pairPhone({ address: '192.168.1.20', code: '123', name: 'x' }, { fetch: paired, store })).rejects.toThrow(
-      'sechs Ziffern',
-    );
-    await expect(pairPhone({ address: '', code: '042817', name: 'x' }, { fetch: paired, store })).rejects.toThrow();
+    const attempt = (address: string, code: string) =>
+      pairPhone({ address, code, name: 'x' }, { fetch: paired, store }).then(() => 'paired', errorCode);
+    expect(await attempt('192.168.1.20', '111111')).toBe('code');
+    expect(await attempt('192.168.1.20', '123')).toBe('codeFormat');
+    expect(await attempt('', '042817')).toBe('addressEmpty');
+    expect(await attempt('https://pebbo.example.org', '042817')).toBe('addressPublic');
     expect(store.value).toBeNull();
+  });
+
+  test('says when the access cannot be kept', async () => {
+    const store = { ...memoryStore(), save: () => Promise.reject(new Error('locked')) };
+    const input = { address: '192.168.1.20', code: '042817', name: 'x' };
+    await expect(pairPhone(input, { fetch: paired, store })).rejects.toMatchObject({ code: 'storage' });
   });
 });
 
@@ -71,9 +78,39 @@ describe('stored credentials', () => {
     expect(await loadCredentials(memoryStore('kein json'))).toBeUndefined();
   });
 
-  test('unpairing forgets the token even when Pebbo is unreachable', async () => {
-    const store = memoryStore('{"token": "x"}');
-    await unpairPhone(() => Promise.reject(new Error('offline')), store);
+  test('an address outside the local network is not used any more', async () => {
+    const credentials = { token: 'tok', phoneId: 7, phoneName: 'x', person: { id: 2, name: 'Sara', role: 'adult' } };
+    const store = memoryStore(JSON.stringify({ ...credentials, address: 'http://pebbo.example.org' }));
+    expect(await loadCredentials(store)).toBeUndefined();
+    expect(store.value).toBeNull();
+  });
+
+  test('unpairing forgets the token in any case and tells whether Pebbo knows', async () => {
+    const unpair = async (answer: () => Promise<void>) => {
+      const store = memoryStore('{"token": "x"}');
+      const told = await unpairPhone(answer, store, 'x');
+      expect(store.value).toBeNull();
+      return told;
+    };
+    expect(await unpair(async () => undefined)).toBe(true);
+    expect(await unpair(() => Promise.reject(new AppError('unpaired')))).toBe(true);
+    expect(await unpair(() => Promise.reject(new AppError('offline')))).toBe(false);
+  });
+
+  test('forgetting one pairing keeps a newer one', async () => {
+    const input = { address: '192.168.1.20', code: '042817', name: 'x' };
+    const store = memoryStore();
+    await pairPhone(input, { fetch: paired, store });
+    await forgetCredentials(store, 'older');
+    await unpairPhone(async () => undefined, store, 'older');
+    expect(await loadCredentials(store)).toMatchObject({ token: 'tok' });
+    await forgetCredentials(store, 'tok');
+    expect(store.value).toBeNull();
+  });
+
+  test('credentials that cannot be read are forgotten too', async () => {
+    const store = memoryStore('x');
+    await forgetCredentials({ ...store, load: () => Promise.reject(new Error('broken')), clear: store.clear }, 'tok');
     expect(store.value).toBeNull();
   });
 });
@@ -81,15 +118,18 @@ describe('stored credentials', () => {
 describe('chat messages', () => {
   test('keeps Pebbo’s actions and a known emotion', () => {
     const reply = { answer: 'Gern!', emotion: 'happy', actions: ['Hab ich mir gemerkt: Mag Tee.'] };
-    expect(pebboMessage(reply)).toMatchObject({ from: 'pebbo', text: 'Gern!', actions: reply.actions });
-    expect(emotionOf(reply)).toBe('happy');
-    expect(emotionOf({ ...reply, emotion: 'ignore' })).toBe('neutral');
+    expect(pebboMessage(reply)).toMatchObject({
+      message: { from: 'pebbo', text: 'Gern!', actions: reply.actions },
+      emotion: 'happy',
+    });
+    expect(pebboMessage({ ...reply, emotion: 'ignore' }).emotion).toBe('neutral');
   });
 
   test('marks failed messages and keeps only the latest on screen', () => {
     const first = myMessage(' Hallo ');
     expect(first.text).toBe('Hallo');
-    expect(markFailed([first], first.id)[0]?.failed).toBe(true);
+    expect(markFailed([first], first.id, 'offline')[0]?.failed).toBe('offline');
+    expect(withoutMessage([first], first.id)).toEqual([]);
     const many = Array.from({ length: VISIBLE_MESSAGES + 5 }, (_, n) => myMessage(`Nachricht ${n}`));
     const shown = appendMessages([], ...many);
     expect(shown).toHaveLength(VISIBLE_MESSAGES);
