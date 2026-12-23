@@ -25,7 +25,7 @@ from pebbo.voice import assistant
 from pebbo.voice.actions import decision_message, known_block, parse_tool_calls, recent_lines
 from pebbo.voice.assistant import ActionGate, PersonalContext, confirmation
 from pebbo.voice.honesty import HonestSpeech
-from pebbo.voice.session import ConversationState
+from pebbo.voice.session import ConversationState, Voice
 
 Decision = list[tuple[str, dict[str, Any]]]
 
@@ -80,6 +80,9 @@ class Conversation:
     def say(self, text: str, decision: Decision, answer: str = "Gern!") -> list[str]:
         """Say a sentence, let the model answer ``answer``, and return what Pebbo speaks after it."""
         self.decision = decision
+        if self.state.person is not None:
+            # What speaker identification finds when the person the test set speaks this turn.
+            self.state._voices.append(Voice(0, fresh=True, person_id=self.state.person.id))
         self.context.add_message({"role": "user", "content": text})
         self.through_gate.clear()
 

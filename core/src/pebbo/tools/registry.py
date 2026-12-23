@@ -31,6 +31,9 @@ GUEST_UNCONFIRMED = (
     "Danach sag es mir einfach nochmal."
 )
 OWNER_ONLY = "Das darf bei mir nur der Besitzer."
+VOICE_UNSURE = (
+    "Ich war mir gerade nicht sicher, wer das gesagt hat. Sag es mir bitte noch einmal in einem ganzen Satz."
+)
 
 
 @dataclass
@@ -41,6 +44,12 @@ class ToolContext:
     person: Person | None
     # The conversation state (pebbo.voice.session.ConversationState), if any.
     state: Any = None
+    # Pebbo assumes a known person is speaking, but did not surely hear their voice in this
+    # turn. ``person`` is then ``None``: nothing is done for them or read about them.
+    unsure: bool = False
+    # Asked right before a tool runs. ``False`` once whoever asked lost the right to, for
+    # example a phone that was unpaired while the model decided. Then nothing runs.
+    allowed: Callable[[], bool] | None = None
 
 
 @dataclass
@@ -141,6 +150,8 @@ class ToolRegistry:
         if tool.permission == "everyone":
             return None
         if person is None:
+            if context.unsure:
+                return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
             claimed = bool(getattr(context.state, "claimed_names", None))
             return ToolResult(GUEST_UNCONFIRMED if claimed else GUEST_UNKNOWN, ok=False, outcome="denied")
         if tool.permission == "owner" and person.role != "owner":
@@ -148,10 +159,12 @@ class ToolRegistry:
         return None
 
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
-        """Run a tool after checking the permission. Never raises."""
+        """Run a tool after checking that the context still stands, and the permission. Never raises."""
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(ok=False, outcome="unknown")
+        if context.allowed is not None and not context.allowed():
+            return ToolResult(ok=False, outcome="revoked")
         denied = self.denial(tool, context)
         if denied is not None:
             # Something the agent chose on its own is not worth a refusal.
