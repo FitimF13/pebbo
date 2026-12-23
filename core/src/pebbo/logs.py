@@ -97,3 +97,8 @@ def configure_logging(level: str | int = "INFO", sink: Any = None) -> None:
         backtrace=False,
     )
     logging.basicConfig(handlers=[_ToLoguru()], level=logging.WARNING, force=True)
+    # A library that was given a handler of its own would write past this sink.
+    for name in list(logging.root.manager.loggerDict):
+        library = logging.getLogger(name)
+        library.handlers.clear()
+        library.propagate = True

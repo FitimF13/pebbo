@@ -1,5 +1,6 @@
 """Errors attached to log lines show their type and place in the code, not what they carried."""
 
+import io
 import logging
 import sys
 from collections.abc import Iterator
@@ -62,6 +63,12 @@ def test_causes_and_grouped_errors_are_reduced_as_well() -> None:
 
 
 def test_errors_of_the_server_and_other_libraries_take_the_same_path(lines: list[str]) -> None:
+    # A server that was configured with a log of its own, as uvicorn does by default.
+    own = io.StringIO()
+    server = logging.getLogger("uvicorn")
+    server.addHandler(logging.StreamHandler(own))
+    server.propagate = False
+
     configure_logging("INFO", sink=lines.append)
 
     try:
@@ -75,6 +82,7 @@ def test_errors_of_the_server_and_other_libraries_take_the_same_path(lines: list
     assert "uvicorn.error" in text and "Exception in ASGI application" in text
     assert "builtins.ValueError" in text and "in fail" in text
     assert "Odd {braces} and <tags>" in text and "Too quiet" not in text
+    assert own.getvalue() == ""
     assert SPOKEN not in text and CREDENTIAL not in text
 
 
