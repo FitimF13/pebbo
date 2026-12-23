@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
+from clients import local_client
 from pipecat.processors.aggregators.llm_context import LLMContext
 
 from pebbo.app import create_app
@@ -55,7 +55,7 @@ def test_context_message_is_replaced_not_stacked() -> None:
 
 
 def test_control_api_manages_people_memories_reminders_and_claims(store: Store) -> None:
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
 
     assert client.post("/api/control/people", json={"name": "Sara", "role": "adult"}).status_code == 400
     owner = client.post("/api/control/people", json={"name": "Alex", "role": "owner"}).json()
@@ -87,7 +87,7 @@ def test_control_api_manages_people_memories_reminders_and_claims(store: Store) 
 
 def test_people_have_distinct_names_and_german_errors(store: Store) -> None:
     # Names match voices, introductions and handoffs, so "Sara" and "sara" would be ambiguous.
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     client.post("/api/control/people", json={"name": "Alex", "role": "owner"})
     sara = client.post("/api/control/people", json={"name": "Sara", "role": "adult"}).json()
 
