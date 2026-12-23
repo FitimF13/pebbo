@@ -45,6 +45,7 @@ from pebbo.voice.assistant import (
 )
 from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, SpokenTextMemory
 from pebbo.voice.emotion import EmotionTagProcessor
+from pebbo.voice.first_words import FirstClauseAggregator
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.models import SharedWhisperSTTService, speech_model
 from pebbo.voice.pitch import PitchShifter
@@ -107,7 +108,7 @@ class VoiceServices:
 
     def stt(self) -> SharedWhisperSTTService:
         name, device, compute_type = self.speech
-        return SharedWhisperSTTService(
+        stt = SharedWhisperSTTService(
             device=device,
             compute_type=compute_type,
             settings=SharedWhisperSTTService.Settings(
@@ -116,12 +117,18 @@ class VoiceServices:
                 hotwords=RECOGNITION_HOTWORDS,
             ),
         )
+        stt.keep_gpu_awake = self.config.keep_gpu_awake and device != "cpu"
+        return stt
 
     def tts(self, honest: HonestSpeech) -> PocketTTSService:
-        return PocketTTSService(
+        tts = PocketTTSService(
             settings=PocketTTSService.Settings(voice=self.config.tts_voice, language=self.language),
             text_transforms=[("*", honest.transform), ("*", speech_transform)],
         )
+        if self.config.speak_first_clause:
+            # Pipecat has no parameter for the aggregator that cuts the answer into sentences.
+            tts._text_aggregator = FirstClauseAggregator(language=tts.text_aggregation_language)
+        return tts
 
     def device(self) -> ComputeDevice:
         """The compute device for a new conversation."""

@@ -3,8 +3,8 @@
 Before each answer Pebbo adds a context message: the time, who is speaking, what Pebbo
 knows about that person and their open reminders. The conversation model only talks. After
 each sentence the action agent (``pebbo.voice.actions``) picks tools from the registry
-(``pebbo.tools``), the registry checks the permissions and the tools run. Pebbo's answer is
-then generated knowing what really happened.
+(``pebbo.tools``), the registry checks the permissions and the tools run. Pebbo answers at
+once, without tool results, and says what the tools really did right after its answer.
 """
 
 from __future__ import annotations
@@ -23,8 +23,9 @@ from pipecat.frames.frames import (
     LLMContextFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
-    LLMTextFrame,
     TTSSpeakFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.processors.aggregators.llm_context import LLMContext, LLMContextMessage
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
@@ -37,6 +38,7 @@ from pebbo.tools.memory import claim_voice, known_facts
 from pebbo.tools.registry import ToolContext, ToolRegistry, ToolResult
 from pebbo.voice.actions import GUEST, choose_actions
 from pebbo.voice.honesty import HonestSpeech
+from pebbo.voice.ollama_setup import llm_request
 from pebbo.voice.persona import SYSTEM_PROMPT
 from pebbo.voice.session import ConversationState
 
@@ -59,8 +61,11 @@ KNOWLEDGE_RULE = (
 ROLE_NAMES = {"owner": "Besitzer", "adult": "erwachsen", "child": "Kind", "colleague": "Kollege"}
 _MAX_FACTS = 30
 _MAX_SUMMARIES = 3
-# Pebbo answers without acting rather than keep someone waiting longer than this.
+# Pebbo gives up on a decision after this long, and the request to the model ends with it.
 _DECISION_TIMEOUT_SECONDS = 5.0
+# A confirmation that is ready while the person speaks waits for their pause, and then this
+# long for their words: a new sentence starts a turn, which drops the confirmation.
+_CONFIRMATION_PAUSE_SECONDS = 1.5
 # Pebbo answers without the tool sources' context (such as device states) rather than wait longer.
 _SOURCE_CONTEXT_TIMEOUT_SECONDS = 1.5
 
@@ -203,59 +208,71 @@ class SpokenAnswer:
 
 
 class ActionGate(FrameProcessor):
-    """Holds Pebbo's answer back until the action agent has decided, then adds what was done.
+    """Says what Pebbo's tools did right after its answer, never in the middle of it.
 
-    Sits right after the language model. Deciding and answering run at the same time, so a
-    sentence without actions costs no extra time. The answer starts speaking once the
-    decision is in, and the tools' short confirmation follows the answer, never in the middle
-    of it.
+    Sits right after the language model. The answer is never held back: the conversation
+    model has no tools, so its answer holds no tool results and can be spoken while the action
+    agent still decides. The tools' short confirmation is spoken once the answer has ended and
+    the tools have really run. A confirmation of an answer the person interrupted is dropped,
+    and Pebbo does not start one while the person is speaking.
     """
-
-    _ANSWER = (LLMFullResponseStartFrame, LLMTextFrame, LLMFullResponseEndFrame)
 
     def __init__(self) -> None:
         super().__init__()
         self._turn = 0
-        self._holding = False
-        self._held: list[tuple[Frame, FrameDirection]] = []
+        self._open = False  # whether this turn may still get a confirmation
+        self._answer_started = False
         self._answer_ended = False
         self._after: str = ""
+        self._person_speaking = False
+        self._pauses: set[asyncio.Task[None]] = set()
 
-    def hold(self) -> int:
-        """Hold the next answer. Returns the turn to pass to :meth:`release`."""
+    def begin(self) -> int:
+        """Start a turn. Returns the turn to pass to :meth:`confirm`."""
         self._turn += 1
-        self._holding, self._held, self._answer_ended, self._after = True, [], False, ""
+        self._open, self._answer_started, self._answer_ended, self._after = True, False, False, ""
         return self._turn
 
-    async def release(self, turn: int, say: str = "") -> None:
-        """Let the held answer through and say ``say`` after it."""
-        if turn != self._turn or not self._holding:
+    async def confirm(self, turn: int, say: str = "") -> None:
+        """Say ``say`` after the answer of ``turn``, now if that answer has already ended."""
+        if turn != self._turn or not self._open or not say:
             return
-        self._holding = False
-        held, self._held = self._held, []
-        for frame, direction in held:
-            await self.push_frame(frame, direction)
-        if say and self._answer_ended:
-            await self.push_frame(TTSSpeakFrame(say))
-        else:
-            self._after = say
+        self._after = say
+        if self._answer_ended:
+            await self._say_after()
+
+    async def _say_after(self) -> None:
+        """Speak the waiting confirmation, unless the person is speaking right now."""
+        if self._person_speaking or not self._after:
+            return
+        say, self._after = self._after, ""
+        await self.push_frame(TTSSpeakFrame(say))
+
+    async def _say_after_pause(self, turn: int) -> None:
+        await asyncio.sleep(_CONFIRMATION_PAUSE_SECONDS)
+        if turn == self._turn and self._answer_ended:
+            await self._say_after()
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
-        if isinstance(frame, InterruptionFrame):
-            self._holding, self._held, self._after = False, [], ""
-        if direction == FrameDirection.DOWNSTREAM and isinstance(frame, self._ANSWER):
-            if isinstance(frame, LLMFullResponseEndFrame):
-                self._answer_ended = True
-            if self._holding:
-                self._held.append((frame, direction))
-                return
-            await self.push_frame(frame, direction)
-            if isinstance(frame, LLMFullResponseEndFrame) and self._after:
-                say, self._after = self._after, ""
-                await self.push_frame(TTSSpeakFrame(say))
-            return
+        if isinstance(frame, InterruptionFrame) and self._answer_started:
+            # The interruption that begins a turn can arrive after begin(), but always before
+            # that turn's answer. Only an answer that was under way loses its confirmation.
+            self._open, self._after = False, ""
+        elif isinstance(frame, VADUserStartedSpeakingFrame):
+            self._person_speaking = True
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            self._person_speaking = False
+            if self._after and self._answer_ended:
+                pause = asyncio.create_task(self._say_after_pause(self._turn))
+                self._pauses.add(pause)
+                pause.add_done_callback(self._pauses.discard)
+        if direction == FrameDirection.DOWNSTREAM and isinstance(frame, LLMFullResponseStartFrame):
+            self._answer_started = True
         await self.push_frame(frame, direction)
+        if direction == FrameDirection.DOWNSTREAM and isinstance(frame, LLMFullResponseEndFrame):
+            self._answer_ended = True
+            await self._say_after()
 
 
 class ActionAgent:
@@ -330,11 +347,17 @@ class ActionAgent:
                     facts,
                     reminders,
                     devices,
+                    # The request ends with the wait, so an abandoned decision frees the model.
+                    timeout=_DECISION_TIMEOUT_SECONDS,
                 ),
                 _DECISION_TIMEOUT_SECONDS,
             )
-        except Exception:  # The conversation goes on without the action.
-            logger.exception("Could not decide on actions")
+        except TimeoutError:  # The conversation goes on without the action.
+            logger.warning("No decision on actions within {:.0f} s", _DECISION_TIMEOUT_SECONDS)
+            return []
+        except Exception as error:
+            # Without a traceback: it would hold the request, with what was said.
+            logger.warning("Could not decide on actions: {}", type(error).__name__)
             return []
         logger.debug("Decided in {:.2f} s", time.monotonic() - started)
         return actions
@@ -354,10 +377,11 @@ class ActionAgent:
 class PersonalContext(FrameProcessor):
     """Puts Pebbo's context message into the conversation and acts on each sentence.
 
-    After every sentence the action agent decides which tools to use while the language
-    model already answers (Ollama runs both at once). The :class:`ActionGate` holds the answer
-    until the decision is in, and the tools' short factual sentences are spoken right after
-    it. The answer itself never claims an action (see ``pebbo.voice.honesty``).
+    After every sentence the language model answers at once, and the action agent decides
+    which tools to use as soon as the answer's first words are out (Ollama runs both at once,
+    but started together the decision delays the answer). The :class:`ActionGate` speaks the
+    tools' short factual sentences right after the answer. The answer itself never claims an
+    action (see ``pebbo.voice.honesty``).
 
     The context only ever holds one recognised person's conversation. When someone else
     speaks, the earlier turns are handed to ``on_history_dropped`` (to be summarised for
@@ -405,11 +429,11 @@ class PersonalContext(FrameProcessor):
         if self._is_new_turn():
             self._keep_history_private(frame.context)
             self._restore_interrupted_answer(frame.context)
-            turn = self._gate.hold() if self._gate is not None else 0
+            turn = self._gate.begin() if self._gate is not None else 0
             if self._speech is not None:
                 self._speech.allow_claims(False)
             task = asyncio.create_task(
-                self._act_and_release(turn, self._state.person, conversation_messages(frame.context))
+                self._act_and_confirm(turn, self._state.person, conversation_messages(frame.context))
             )
             self._background.add(task)
             task.add_done_callback(self._background.discard)
@@ -460,7 +484,7 @@ class PersonalContext(FrameProcessor):
         self._handled = self._turn
         return True
 
-    async def _act_and_release(
+    async def _act_and_confirm(
         self, turn: int, person: Person | None, messages: list[dict[str, Any]]
     ) -> None:
         say = ""
@@ -470,7 +494,7 @@ class PersonalContext(FrameProcessor):
             if say and self._speech is not None:
                 self._speech.allow(say)
             if self._gate is not None:
-                await self._gate.release(turn, say)
+                await self._gate.confirm(turn, say)
 
 
 def refresh(context: LLMContext, text: str) -> None:
@@ -481,6 +505,23 @@ def refresh(context: LLMContext, text: str) -> None:
     """
     messages = [m for m in context.get_messages() if not _is_context(m)]
     context.set_messages([{"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{text}"}, *messages])
+
+
+def warm_up(base_url: str, model: str) -> None:
+    """Let the conversation model read the persona once, before anyone speaks.
+
+    The persona starts every answer's prompt and stays in the model server's cache afterwards.
+    """
+    body = {
+        "model": model,
+        "stream": False,
+        "max_tokens": 1,
+        "messages": [
+            {"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{CONTEXT_MARKER}"},
+            {"role": "user", "content": "Hallo"},
+        ],
+    }
+    llm_request(base_url, "/v1/chat/completions", body, timeout=120)
 
 
 def conversation_messages(context: LLMContext) -> list[dict[str, Any]]:

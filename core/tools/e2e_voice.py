@@ -7,6 +7,9 @@ Usage:
     uv run python tools/e2e_voice.py SCRIPT.json [--url http://127.0.0.1:8100] [--out reply.wav]
 
 SCRIPT.json is a list of steps: {"at": seconds, "clip": "path.wav"} or {"at": seconds, "end": true}.
+
+The tool only talks to a core on this computer and contacts no STUN server (see local_client.py).
+Use clips of synthetic voices only.
 """
 
 from __future__ import annotations
@@ -21,10 +24,10 @@ import wave
 from collections.abc import Callable
 from pathlib import Path
 
-import aiohttp
 import numpy as np
-from aiortc import MediaStreamTrack, RTCPeerConnection, RTCSessionDescription
+from aiortc import MediaStreamTrack, RTCSessionDescription
 from av import AudioFrame
+from local_client import install_guard, local_url, peer_connection, request_json
 from scipy.signal import resample_poly
 
 RATE = 48_000
@@ -78,7 +81,7 @@ class ScriptedMicrophone(MediaStreamTrack):
 async def run(script: list[dict[str, object]], url: str, out: str) -> None:
     steps = [(float(step["at"]), load_clip(str(step["clip"]))) for step in script if "clip" in step]  # type: ignore[arg-type]
     end_at = max(float(step["at"]) for step in script)  # type: ignore[arg-type]
-    pc = RTCPeerConnection()
+    pc = peer_connection()
     pc.addTrack(ScriptedMicrophone(steps, lambda message: print(stamp(), message)))
     channel = pc.createDataChannel("pipecat")
     received: list[np.ndarray] = []
@@ -141,11 +144,8 @@ async def run(script: list[dict[str, object]], url: str, out: str) -> None:
         recorders.append(asyncio.ensure_future(record()))
 
     await pc.setLocalDescription(await pc.createOffer())
-    async with aiohttp.ClientSession() as session:
-        response = await session.post(
-            f"{url}/api/offer", json={"sdp": pc.localDescription.sdp, "type": "offer"}
-        )
-        answer = await response.json()
+    offer = {"sdp": pc.localDescription.sdp, "type": "offer"}
+    answer = await request_json(url, "/api/offer", "POST", offer)
     await pc.setRemoteDescription(RTCSessionDescription(sdp=answer["sdp"], type=answer["type"]))
     await asyncio.sleep(end_at)
     await pc.close()
@@ -165,9 +165,9 @@ def main() -> None:
     parser.add_argument("--url", default="http://127.0.0.1:8100")
     parser.add_argument("--out", default="pebbo-reply.wav")
     arguments = parser.parse_args()
-    asyncio.run(
-        run(json.loads(Path(arguments.script).read_text(encoding="utf-8")), arguments.url, arguments.out)
-    )
+    url = local_url(arguments.url)
+    install_guard()
+    asyncio.run(run(json.loads(Path(arguments.script).read_text(encoding="utf-8")), url, arguments.out))
 
 
 if __name__ == "__main__":

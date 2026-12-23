@@ -233,7 +233,7 @@ class FakeModel:
             return self.answers.pop(0)
 
         def choose_actions(
-            _base_url: str, _model: str, _tools: Any, messages: Any, *_known: Any
+            _base_url: str, _model: str, _tools: Any, messages: Any, *_known: Any, **_options: Any
         ) -> list[tuple[str, dict[str, Any]]]:
             self.decided.append(list(messages))
             return self.actions.pop(0) if self.actions else []

@@ -1,11 +1,13 @@
 """Pebbo decides after every sentence which tools to use while it answers, and confirms after."""
 
 import asyncio
+import time
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from loguru import logger
 from pipecat.frames.frames import (
     Frame,
     InterruptionFrame,
@@ -14,13 +16,15 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     LLMTextFrame,
     TTSSpeakFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection
 
 from pebbo import clock
 from pebbo.store import Store
-from pebbo.tools.registry import GUEST_UNKNOWN, ContextSource, ToolResult
+from pebbo.tools.registry import GUEST_UNKNOWN, ContextSource, Tool, ToolContext, ToolResult
 from pebbo.voice import assistant
 from pebbo.voice.actions import decision_message, known_block, parse_tool_calls, recent_lines
 from pebbo.voice.assistant import ActionGate, PersonalContext, confirmation
@@ -39,7 +43,12 @@ def capture(processor: Any, into: list[Frame]) -> None:
     async def push(frame: Frame, _direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
         into.append(frame)
 
+    async def no_tasks_to_cancel() -> None:
+        return None
+
     processor.push_frame = push
+    # An interruption cancels the processor's own task, which only exists in a running pipeline.
+    processor._start_interruption = no_tasks_to_cancel
 
 
 class Conversation:
@@ -57,6 +66,7 @@ class Conversation:
         self.through_gate: list[Frame] = []
         self.decision: Decision = []
         self.seen: list[dict[str, Any]] = []
+        self.decision_takes = 0.0
 
         def decide(
             _url: str,
@@ -67,11 +77,19 @@ class Conversation:
             facts: Any,
             reminders: Any,
             devices: Any = (),
+            timeout: float = 30.0,
         ) -> Decision:
             self.seen.append(
-                {"lines": recent_lines(messages, name), "facts": list(facts), "devices": list(devices)}
+                {
+                    "lines": recent_lines(messages, name),
+                    "facts": list(facts),
+                    "devices": list(devices),
+                    "timeout": timeout,
+                }
             )
-            return self.decision
+            decision = self.decision
+            time.sleep(self.decision_takes)
+            return decision
 
         capture(self.processor, self.pushed)
         capture(self.gate, self.through_gate)
@@ -95,6 +113,19 @@ class Conversation:
     def handle(self) -> None:
         asyncio.run(self.processor._handle_context(LLMContextFrame(self.context), FrameDirection.DOWNSTREAM))
 
+    async def hear(self, text: str, decision: Decision) -> None:
+        """A sentence arrives and the answer model is asked. Its answer is up to the test."""
+        self.decision = decision
+        self.context.add_message({"role": "user", "content": text})
+        await self.processor._handle_context(LLMContextFrame(self.context), FrameDirection.DOWNSTREAM)
+
+    async def answer(self, *frames: Frame) -> None:
+        for frame in frames:
+            await self.gate.process_frame(frame, FrameDirection.DOWNSTREAM)
+
+    def spoken_after(self) -> list[str]:
+        return [frame.text for frame in self.through_gate if isinstance(frame, TTSSpeakFrame)]
+
 
 def test_facts_mentioned_in_passing_are_learned_quietly(
     store: Store, monkeypatch: pytest.MonkeyPatch
@@ -112,9 +143,7 @@ def test_facts_mentioned_in_passing_are_learned_quietly(
     assert spoken == [] and conversation.speech.filter("Gemerkt!") == ""
 
 
-def test_the_answer_waits_for_the_decision_and_the_confirmation_follows_it(
-    store: Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_confirmation_follows_the_answer(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     conversation = Conversation(store, monkeypatch)
     alex = conversation.state.person = store.add_person("Alex", "owner")
     store.add_memory(alex.id, "fact", "Trinkt Kaffee mit Zucker")
@@ -180,26 +209,256 @@ def test_another_voice_does_not_see_what_the_person_before_said(
     assert conversation.state.history_owner == sara.id and len(dropped) == 1
 
 
-def test_the_gate_holds_the_answer_until_released() -> None:
+def gate_and_frames() -> tuple[ActionGate, list[Frame]]:
     gate = ActionGate()
     passed: list[Frame] = []
     capture(gate, passed)
+    return gate, passed
+
+
+def names(frames: list[Frame]) -> list[str]:
+    return [type(frame).__name__ for frame in frames]
+
+
+def test_the_gate_lets_the_answer_through_before_the_decision() -> None:
+    gate, passed = gate_and_frames()
 
     async def run() -> None:
-        turn = gate.hold()
+        turn = gate.begin()
         await gate.process_frame(LLMFullResponseStartFrame(), FrameDirection.DOWNSTREAM)
         await gate.process_frame(LLMTextFrame("Hoi!"), FrameDirection.DOWNSTREAM)
-        assert passed == []
-        await gate.release(turn, "Hab ich mir gemerkt: Mag Tee.")
-        assert [type(frame).__name__ for frame in passed] == ["LLMFullResponseStartFrame", "LLMTextFrame"]
+        # The answer is not held back while the action agent still decides.
+        assert names(passed) == ["LLMFullResponseStartFrame", "LLMTextFrame"]
+        # What the tools did is never spoken into the middle of the answer.
+        await gate.confirm(turn, "Hab ich mir gemerkt: Mag Tee.")
+        assert names(passed) == ["LLMFullResponseStartFrame", "LLMTextFrame"]
         await gate.process_frame(LLMFullResponseEndFrame(), FrameDirection.DOWNSTREAM)
-        assert isinstance(passed[-1], TTSSpeakFrame)
-        stale = gate.hold()
-        await gate.process_frame(InterruptionFrame(), FrameDirection.DOWNSTREAM)
-        await gate.release(stale, "zu spät")
-        assert not any(isinstance(frame, TTSSpeakFrame) and frame.text == "zu spät" for frame in passed)
+        assert names(passed)[-2:] == ["LLMFullResponseEndFrame", "TTSSpeakFrame"]
+        assert passed[-1].text == "Hab ich mir gemerkt: Mag Tee."  # type: ignore[attr-defined]
 
     asyncio.run(run())
+
+
+def test_a_confirmation_after_the_answer_has_ended_is_spoken_at_once() -> None:
+    gate, passed = gate_and_frames()
+
+    async def run() -> None:
+        turn = gate.begin()
+        for frame in (LLMFullResponseStartFrame(), LLMTextFrame("Gern!"), LLMFullResponseEndFrame()):
+            await gate.process_frame(frame, FrameDirection.DOWNSTREAM)
+        assert not any(isinstance(frame, TTSSpeakFrame) for frame in passed)
+        await gate.confirm(turn, "Ich erinnere dich morgen um 07:30: Training.")
+        assert isinstance(passed[-1], TTSSpeakFrame)
+        # Without anything to say nothing is spoken: there is no filler.
+        await gate.confirm(turn, "")
+        assert sum(isinstance(frame, TTSSpeakFrame) for frame in passed) == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("decided", ["before the interruption", "after the interruption"])
+def test_an_interrupted_answer_gets_no_confirmation(decided: str) -> None:
+    gate, passed = gate_and_frames()
+
+    async def run() -> None:
+        turn = gate.begin()
+        await gate.process_frame(LLMFullResponseStartFrame(), FrameDirection.DOWNSTREAM)
+        await gate.process_frame(LLMTextFrame("Gern, ich"), FrameDirection.DOWNSTREAM)
+        if decided == "before the interruption":
+            await gate.confirm(turn, "Hab ich mir gemerkt: Mag Tee.")
+        await gate.process_frame(InterruptionFrame(), FrameDirection.DOWNSTREAM)
+        if decided == "after the interruption":
+            await gate.confirm(turn, "Hab ich mir gemerkt: Mag Tee.")
+        await gate.process_frame(LLMFullResponseEndFrame(), FrameDirection.DOWNSTREAM)
+        assert not any(isinstance(frame, TTSSpeakFrame) for frame in passed)
+
+    asyncio.run(run())
+
+
+def test_the_interruption_that_starts_a_turn_keeps_its_confirmation() -> None:
+    gate, passed = gate_and_frames()
+
+    async def run() -> None:
+        # The person speaks into the answer before. That interruption can pass the gate after
+        # the new turn began, but before the new answer: it belongs to the old answer.
+        turn = gate.begin()
+        await gate.process_frame(InterruptionFrame(), FrameDirection.DOWNSTREAM)
+        for frame in (LLMFullResponseStartFrame(), LLMTextFrame("Gern!"), LLMFullResponseEndFrame()):
+            await gate.process_frame(frame, FrameDirection.DOWNSTREAM)
+        await gate.confirm(turn, "Hab ich mir gemerkt: Mag Tee.")
+        assert isinstance(passed[-1], TTSSpeakFrame)
+
+    asyncio.run(run())
+
+
+def test_a_late_confirmation_of_an_earlier_turn_is_dropped() -> None:
+    gate, passed = gate_and_frames()
+
+    async def run() -> None:
+        earlier = gate.begin()
+        gate.begin()
+        for frame in (LLMFullResponseStartFrame(), LLMTextFrame("Hoi!"), LLMFullResponseEndFrame()):
+            await gate.process_frame(frame, FrameDirection.DOWNSTREAM)
+        await gate.confirm(earlier, "zu spät")
+        assert not any(isinstance(frame, TTSSpeakFrame) for frame in passed)
+
+    asyncio.run(run())
+
+
+def test_pebbo_does_not_start_a_confirmation_while_the_person_speaks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(assistant, "_CONFIRMATION_PAUSE_SECONDS", 0.03)
+    gate, passed = gate_and_frames()
+
+    def confirmations() -> list[str]:
+        return [frame.text for frame in passed if isinstance(frame, TTSSpeakFrame)]
+
+    async def answer() -> int:
+        turn = gate.begin()
+        for frame in (LLMFullResponseStartFrame(), LLMTextFrame("Mach ich!"), LLMFullResponseEndFrame()):
+            await gate.process_frame(frame, FrameDirection.DOWNSTREAM)
+        return turn
+
+    async def run() -> None:
+        # The short answer is over and the tools are still running when the person speaks again.
+        turn = await answer()
+        await gate.process_frame(VADUserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await gate.confirm(turn, "Ich erinnere dich um 07:30: Training.")
+        assert confirmations() == []
+        # It was only a sound such as "mhm": after the pause the confirmation is spoken.
+        await gate.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        assert confirmations() == []
+        await asyncio.sleep(0.1)
+        assert confirmations() == ["Ich erinnere dich um 07:30: Training."]
+
+        # It was a new sentence: its turn begins within the pause and the confirmation is dropped.
+        turn = await answer()
+        await gate.process_frame(VADUserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await gate.confirm(turn, "Hab ich mir gemerkt: Mag Tee.")
+        await gate.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await answer()
+        await asyncio.sleep(0.1)
+        assert len(confirmations()) == 1
+
+        # It was "Stopp" or "Warte mal": that interrupts Pebbo, and the confirmation is dropped.
+        turn = await answer()
+        await gate.process_frame(VADUserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await gate.confirm(turn, "Hab ich mir gemerkt: Mag Kaffee.")
+        await gate.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await gate.process_frame(InterruptionFrame(), FrameDirection.DOWNSTREAM)
+        await asyncio.sleep(0.1)
+        assert len(confirmations()) == 1
+
+        # The person speaks during a long answer and stops: the confirmation follows the answer.
+        turn = gate.begin()
+        await gate.process_frame(LLMFullResponseStartFrame(), FrameDirection.DOWNSTREAM)
+        await gate.process_frame(VADUserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await gate.confirm(turn, "Hab ich mir gemerkt: Mag Saft.")
+        await gate.process_frame(LLMFullResponseEndFrame(), FrameDirection.DOWNSTREAM)
+        assert len(confirmations()) == 1
+        await gate.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await asyncio.sleep(0.1)
+        assert confirmations()[1:] == ["Hab ich mir gemerkt: Mag Saft."]
+
+    asyncio.run(run())
+
+
+def test_the_answer_is_spoken_while_the_decision_is_still_open(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation = Conversation(store, monkeypatch)
+    conversation.state.person = store.add_person("Alex", "owner")
+    conversation.decision_takes = 0.2
+
+    async def run() -> None:
+        await conversation.hear("Merk dir, dass ich Tee mag", [("remember", {"text": "Mag Tee"})])
+        await asyncio.sleep(0.05)
+        assert len(conversation.seen) == 1  # The decision started with the answer and is under way.
+        await conversation.answer(LLMFullResponseStartFrame(), LLMTextFrame("Gern!"))
+        assert names(conversation.through_gate) == ["LLMFullResponseStartFrame", "LLMTextFrame"]
+        await conversation.answer(LLMFullResponseEndFrame())
+        assert conversation.spoken_after() == []  # The tool has not run yet: nothing is promised.
+        assert store.memories(conversation.state.person.id) == []  # type: ignore[union-attr]
+        await conversation.processor.wait_for_decisions()
+
+    asyncio.run(run())
+    assert conversation.spoken_after() == ["Hab ich mir gemerkt: Mag Tee."]
+    assert names(conversation.through_gate)[-2:] == ["LLMFullResponseEndFrame", "TTSSpeakFrame"]
+    assert conversation.speech.filter("Hab ich mir gemerkt: Mag Tee.") != ""
+
+
+def test_a_decision_that_is_ready_first_is_confirmed_after_the_answer(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation = Conversation(store, monkeypatch)
+    conversation.state.person = store.add_person("Alex", "owner")
+
+    async def run() -> None:
+        await conversation.hear("Merk dir, dass ich Tee mag", [("remember", {"text": "Mag Tee"})])
+        await conversation.processor.wait_for_decisions()
+        assert len(conversation.seen) == 1 and conversation.spoken_after() == []
+        await conversation.answer(
+            LLMFullResponseStartFrame(), LLMTextFrame("Gern!"), LLMFullResponseEndFrame()
+        )
+
+    asyncio.run(run())
+    assert conversation.spoken_after() == ["Hab ich mir gemerkt: Mag Tee."]
+
+
+def test_a_decision_that_takes_too_long_is_given_up(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    conversation = Conversation(store, monkeypatch)
+    alex = conversation.state.person = store.add_person("Alex", "owner")
+    monkeypatch.setattr(assistant, "_DECISION_TIMEOUT_SECONDS", 0.05)
+    conversation.decision_takes = 0.3
+
+    spoken = conversation.say("Merk dir, dass ich Tee mag", [("remember", {"text": "Mag Tee"})])
+
+    # The answer is spoken, nothing is stored and nothing is confirmed.
+    assert spoken == [] and store.memories(alex.id) == []
+    assert any(isinstance(frame, LLMTextFrame) for frame in conversation.through_gate)
+    # The request to the model ends with the wait, so the abandoned decision frees the model.
+    assert conversation.seen[0]["timeout"] == 0.05
+
+
+def test_a_failed_tool_says_so_after_the_answer(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    conversation = Conversation(store, monkeypatch)
+    conversation.state.person = store.add_person("Alex", "owner")
+
+    async def broken(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        raise OSError("device offline")
+
+    conversation.processor._agent._registry.register(Tool("lamp_on", "Switches the lamp on.", {}, broken))
+    spoken = conversation.say("Mach die Lampe an", [("lamp_on", {})], answer="Mach ich!")
+
+    assert spoken == ["Das hat leider nicht geklappt."]
+    assert names(conversation.through_gate)[-2:] == ["LLMFullResponseEndFrame", "TTSSpeakFrame"]
+
+
+def test_a_confirmation_for_one_person_is_not_spoken_to_the_next(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation = Conversation(store, monkeypatch)
+    sara = conversation.state.person = store.add_person("Sara", "owner")
+    conversation.decision_takes = 0.2
+
+    async def run() -> None:
+        await conversation.hear("Merk dir, dass ich Tee mag", [("remember", {"text": "Mag Tee"})])
+        await conversation.answer(LLMFullResponseStartFrame(), LLMTextFrame("Gern!"))
+        await asyncio.sleep(0.05)  # Sara's decision is on its way.
+        conversation.state.person = None  # A guest speaks into the answer.
+        await conversation.answer(InterruptionFrame())
+        await conversation.hear("Was trinkt Sara gern?", [])
+        await conversation.answer(
+            LLMFullResponseStartFrame(), LLMTextFrame("Das weiss ich nicht."), LLMFullResponseEndFrame()
+        )
+        await conversation.processor.wait_for_decisions()
+
+    asyncio.run(run())
+    # Sara's fact is stored for her, but its confirmation is not read out to the guest.
+    assert [memory.text for memory in store.memories(sara.id)] == ["Mag Tee"]
+    assert conversation.spoken_after() == []
+    assert "Tee" not in conversation.seen[-1]["lines"]
 
 
 def test_each_sentence_is_decided_once_with_the_lines_before(
@@ -263,12 +522,19 @@ def test_a_failing_decision_still_lets_the_answer_through(
     conversation = Conversation(store, monkeypatch)
     conversation.state.person = store.add_person("Alex", "owner")
 
-    def broken(*_args: Any) -> Decision:
-        raise OSError("model offline")
+    def broken(*_args: Any, **_options: Any) -> Decision:
+        raise OSError("model offline: Merk dir, dass ich Tee mag")
 
     monkeypatch.setattr(assistant, "choose_actions", broken)
-    assert conversation.say("Merk dir, dass ich Tee mag", []) == []
+    logged: list[str] = []
+    sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
+    try:
+        assert conversation.say("Merk dir, dass ich Tee mag", []) == []
+    finally:
+        logger.remove(sink)
     assert any(isinstance(frame, LLMTextFrame) for frame in conversation.through_gate)
+    # The log names the kind of error only: the request holds what the person said.
+    assert any("OSError" in line for line in logged) and not any("Tee" in line for line in logged)
 
 
 def test_the_decision_sees_the_devices_of_household_members_only(

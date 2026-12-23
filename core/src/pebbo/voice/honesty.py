@@ -6,6 +6,10 @@ fixed sentences. Small models still sometimes say "Ich hab's mir gemerkt" on the
 also to guests for whom nothing is stored. Such sentences are not spoken. When the system did
 carry out an action, the answer may confirm it. Sentences the system speaks itself, such as
 due reminders, are registered here and always pass.
+
+The first clause of an answer is spoken before the rest of its sentence is written (see
+``pebbo.voice.first_words``). The rest is therefore judged together with that clause, so a
+claim cannot pass in two halves, and when the clause is dropped the rest goes with it.
 """
 
 from __future__ import annotations
@@ -67,6 +71,8 @@ _EATS = re.compile(
     re.IGNORECASE,
 )
 _SPACES = re.compile(r"\s+")
+# A clause that was handed over ahead of the rest of its sentence ends like this.
+_CLAUSE_END = re.compile(r"(?:[,:]|\s[–—-])\s*$")
 
 
 def claims_action(sentence: str) -> bool:
@@ -94,10 +100,16 @@ class HonestSpeech:
     def __init__(self, remembered: int = 20) -> None:
         self._allowed: deque[str] = deque(maxlen=remembered)
         self._claims_allowed = False
+        # The first clause of the sentence being spoken, and whether it was dropped.
+        self._clause = ("", False)
 
     def allow_claims(self, allowed: bool) -> None:
-        """Whether the next answer may confirm actions, because the system really carried them out."""
+        """Whether the next answer may confirm actions, because the system really carried them out.
+
+        Called before each answer, so a clause of an interrupted answer is forgotten too.
+        """
         self._claims_allowed = allowed
+        self._clause = ("", False)
 
     def allow(self, text: str) -> None:
         self._allowed.append(_normal(text))
@@ -107,11 +119,18 @@ class HonestSpeech:
         return bool(normal) and any(normal in allowed for allowed in self._allowed)
 
     def filter(self, sentence: str) -> str:
+        """What may be spoken of ``sentence``: all of it or nothing.
+
+        ``sentence`` is a sentence, the first clause of one, or the rest after that clause.
+        """
         if self.is_allowed(sentence):
             return sentence
-        if claims_to_eat(sentence) or (claims_action(sentence) and not self._claims_allowed):
-            return ""
-        return sentence
+        (clause, dropped), self._clause = self._clause, ("", False)
+        whole = f"{clause} {sentence}" if clause else sentence
+        drop = dropped or claims_to_eat(whole) or (claims_action(whole) and not self._claims_allowed)
+        if _CLAUSE_END.search(sentence):
+            self._clause = (whole, drop)
+        return "" if drop else sentence
 
     async def transform(self, text: str, _text_type: object) -> str:
         """Pipecat text transform, applied to each sentence right before it is spoken."""

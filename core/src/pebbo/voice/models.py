@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncGenerator, Callable
 from functools import lru_cache
 from typing import Any
@@ -11,7 +12,15 @@ import numpy as np
 import pipecat.services.pocket_tts.tts as pocket_tts_service
 from faster_whisper import WhisperModel
 from loguru import logger
-from pipecat.frames.frames import Frame, TranscriptionFrame
+from pipecat.frames.frames import (
+    CancelFrame,
+    EndFrame,
+    Frame,
+    TranscriptionFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
+)
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.whisper.stt import WhisperSTTService
 from pipecat.utils.time import time_now_iso8601
 from pocket_tts import TTSModel
@@ -75,6 +84,21 @@ pocket_tts_service.TTSModel = _CachedPocketTTSModel  # type: ignore[attr-defined
 
 # A second look for the wake phrase only makes sense for short utterances.
 _SECOND_LOOK_MAX_SECONDS = 8
+# Whisper's encoder reads 30 seconds at a time: 3000 frames of 10 ms.
+_ENCODER_FRAMES = 3000
+# The pause between two passes that keep the GPU awake, and how long a sentence is kept up with.
+_AWAKE_PAUSE_SECONDS = 0.8
+_AWAKE_AT_MOST_SECONDS = 30.0
+
+
+def wake_gpu(model: WhisperModel) -> None:
+    """Run Whisper's encoder once over silence, so the GPU is at speed for the next sentence.
+
+    A laptop GPU slows down within two seconds without work. On the reference PC the
+    transcript of a sentence then took 0.63 s instead of 0.30 s. A shorter pass does not
+    bring the GPU up to speed.
+    """
+    model.encode(np.zeros((model.model.n_mels, _ENCODER_FRAMES), dtype=np.float32))
 
 
 class SharedWhisperSTTService(WhisperSTTService):
@@ -85,9 +109,36 @@ class SharedWhisperSTTService(WhisperSTTService):
     together with the greeting because of that same hotword. While Pebbo sleeps, an
     utterance that does not seem to address Pebbo is therefore transcribed a second time
     without the hotword before it is ignored.
+
+    In a conversation the GPU is kept at speed while the person speaks (see :func:`wake_gpu`),
+    because the transcript is needed the moment they stop. While Pebbo sleeps it is not, so
+    talk in the room that is not meant for Pebbo costs no extra energy.
     """
 
     asleep: Callable[[], bool] | None = None
+    keep_gpu_awake = False
+    _awake: asyncio.Task[None] | None = None
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            await self._keep_awake(True)
+        elif isinstance(frame, (VADUserStoppedSpeakingFrame, EndFrame, CancelFrame)):
+            await self._keep_awake(False)
+        await super().process_frame(frame, direction)
+
+    async def _keep_awake(self, speaking: bool) -> None:
+        if self._awake is not None:
+            await self.cancel_task(self._awake)
+            self._awake = None
+        in_conversation = self.asleep is None or not self.asleep()
+        if speaking and self.keep_gpu_awake and in_conversation and self._model is not None:
+            self._awake = self.create_task(self._stay_awake(self._model), "stay_awake")
+
+    async def _stay_awake(self, model: WhisperModel) -> None:
+        started = time.monotonic()
+        while time.monotonic() - started < _AWAKE_AT_MOST_SECONDS:
+            await asyncio.to_thread(wake_gpu, model)
+            await asyncio.sleep(_AWAKE_PAUSE_SECONDS)
 
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame, None]:
         frames = [frame async for frame in super().run_stt(audio)]
@@ -131,3 +182,16 @@ def preload(whisper_name: str, whisper_device: str, whisper_compute_type: str, t
     """Load the speech models before the first conversation starts."""
     whisper_model(whisper_name, whisper_device, whisper_compute_type)
     _pocket_tts_model(tts_language, False, None)
+
+
+def warm_up(speech: tuple[str, str, str], language: str, tts_language: str, voice: str) -> None:
+    """Run speech recognition and speech synthesis once, on silence and one word.
+
+    The first run of each is slow: on the reference PC the first transcription took over
+    three seconds instead of 0.3, and the first synthesised word 0.8 instead of 0.3.
+    """
+    segments, _ = whisper_model(*speech).transcribe(np.zeros(16_000, dtype=np.float32), language=language)
+    list(segments)  # Transcription is lazy and only runs when its segments are read.
+    tts = _pocket_tts_model(tts_language, False, None)
+    for _chunk in tts.generate_audio_stream(tts.get_state_for_audio_prompt(voice), "Hallo."):
+        pass
