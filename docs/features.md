@@ -145,7 +145,7 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 - **Look:** Pebbo's character (its face, the cream, lavender and warm glow palette from the concept, playful details) combined with the clean, modern feel of current apps such as the ChatGPT and T3 Code mobile apps. Light and dark mode.
 - **Content:** chat with Pebbo (text and voice), reminders, memories, routines, approvals, people and settings, and switching between home and office.
 - **Pairing:** the app connects to any self-hosted Pebbo by scanning a QR code shown in the settings. There is no central Pebbo account or server.
-- **Status:** the first version pairs on the home network and has the text chat, reminders, memories and settings. Push, the relay and the App Store release are still open. See [phone app](phone.md).
+- **Status:** the app pairs on the home network and has the text chat, reminders, memories and settings, in German and English, with the platforms' own tabs, headers and buttons (decision 102). It is not checked on a device yet. Push, the relay and the App Store release are still open. See [phone app](phone.md).
 - **Away from home:** works through the relay. Lock-screen notifications use neutral text and the content is end-to-end encrypted.
 - **Distribution:**
   - **Self-build for everyone:** anyone can build, sign and install the iOS and Android apps from the repository, with documented steps.

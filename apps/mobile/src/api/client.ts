@@ -12,30 +12,29 @@ import type {
   MeResponse,
   PairResponse,
 } from '@pebbo/contracts';
+import { AppError, type ErrorCode } from '../errors';
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
-export const UNREACHABLE = 'Pebbo ist gerade nicht erreichbar. Bist du im gleichen WLAN wie Pebbo?';
-export const UNPAIRED = 'Dieses Handy ist nicht mehr mit Pebbo gekoppelt.';
-const FAILED = 'Das hat nicht geklappt.';
 const TIMEOUT_MS = 15_000;
 // Pebbo thinks and acts before it answers, which can take a while on a small computer.
 const CHAT_TIMEOUT_MS = 90_000;
 
-export class ApiError extends Error {
+/** The core answered with an error, or not at all. */
+export class ApiError extends AppError {
   constructor(
-    message: string,
-    /** The HTTP status, or 0 if the core could not be reached. */
+    code: ErrorCode,
+    /** The HTTP status, or 0 if there was no usable answer. */
     readonly status: number,
   ) {
-    super(message);
+    super(code);
     this.name = 'ApiError';
   }
+}
 
-  /** The core no longer knows this phone: it was removed in the control centre. */
-  get unpaired(): boolean {
-    return this.status === 401;
-  }
+function codeOf(status: number): ErrorCode {
+  if (status === 401) return 'unpaired';
+  return status === 503 ? 'unavailable' : 'failed';
 }
 
 async function call<T>(
@@ -48,18 +47,22 @@ async function call<T>(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
-    response = await fetchImpl(url, { ...init, signal: controller.signal });
+    // A Pebbo never redirects, so the app talks only to the address it was paired with.
+    response = await fetchImpl(url, { ...init, redirect: 'error', signal: controller.signal });
   } catch {
-    throw new ApiError(UNREACHABLE, 0);
+    throw new ApiError(controller.signal.aborted ? 'timeout' : 'offline', 0);
   } finally {
     clearTimeout(timer);
   }
-  if (!response.ok) {
-    if (response.status === 401) throw new ApiError(UNPAIRED, 401);
-    const body = (await response.json().catch(() => undefined)) as { detail?: unknown } | undefined;
-    throw new ApiError(typeof body?.detail === 'string' ? body.detail : FAILED, response.status);
+  if (response.redirected) throw new ApiError('failed', 0);
+  if (!response.ok) throw new ApiError(codeOf(response.status), response.status);
+  if (response.status === 204) return undefined as T;
+  try {
+    return (await response.json()) as T;
+  } catch {
+    // Something else than a Pebbo answers at this address, for example a router's web page.
+    throw new ApiError('failed', 0);
   }
-  return (response.status === 204 ? undefined : await response.json()) as T;
 }
 
 function json(method: string, body?: unknown, headers: Record<string, string> = {}): RequestInit {
@@ -69,8 +72,13 @@ function json(method: string, body?: unknown, headers: Record<string, string> = 
 }
 
 /** Exchange a pairing code once for this phone's own token. */
-export function pair(fetchImpl: Fetch, address: string, code: string, name: string): Promise<PairResponse> {
-  return call<PairResponse>(fetchImpl, `${address}/api/app/pair`, json('POST', { code, name }));
+export async function pair(fetchImpl: Fetch, address: string, code: string, name: string): Promise<PairResponse> {
+  try {
+    return await call<PairResponse>(fetchImpl, `${address}/api/app/pair`, json('POST', { code, name }));
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) throw new ApiError('code', 404);
+    throw error;
+  }
 }
 
 export interface ClientOptions {
@@ -86,14 +94,19 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
   const auth = { Authorization: `Bearer ${token}` };
   const request = <T>(method: string, path: string, body?: unknown, timeoutMs?: number) =>
     call<T>(fetchImpl, `${address}/api/app${path}`, json(method, body, auth), timeoutMs);
+  // An entry that is already gone is what the person wanted, so deleting it twice is no error.
+  const remove = (path: string) =>
+    request<void>('DELETE', path).catch((error: unknown) => {
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
+    });
 
   return {
     me: () => request<MeResponse>('GET', '/me'),
     unpair: () => request<void>('DELETE', '/me'),
     reminders: () => request<AppReminder[]>('GET', '/reminders'),
-    cancelReminder: (id: number) => request<void>('DELETE', `/reminders/${id}`),
+    cancelReminder: (id: number) => remove(`/reminders/${id}`),
     memories: () => request<AppMemory[]>('GET', '/memories'),
-    deleteMemory: (id: number) => request<void>('DELETE', `/memories/${id}`),
+    deleteMemory: (id: number) => remove(`/memories/${id}`),
     chat: (text: string) => request<ChatResponse>('POST', '/chat', { text }, CHAT_TIMEOUT_MS),
     notifications: () => request<AppNotification[]>('GET', '/notifications'),
     acknowledge: (until: number) => request<void>('POST', '/notifications/ack', { until }),
