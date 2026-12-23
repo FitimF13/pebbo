@@ -38,6 +38,11 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 - A second instance for the office with its own data. Handoffs between the two instances need an approval. See [office](office.md).
 - Compute devices: Pebbo thinks on the best reachable computer and falls back to the always-on box. See [compute](compute.md).
 
+### Setup
+
+- `pebbo setup` prepares an instance and can be repeated safely, `pebbo doctor` explains what is missing. Both have JSON output for agents. Nothing is downloaded without `--download-models`. See the [guide for the owner's agent](owner-agent.md).
+- `pebbo serve` reads the stored settings and serves the built PC app without environment variables.
+
 ### Security and privacy
 
 - A network guard blocks every outbound connection in tests. Third-party software is audited for telemetry, see [third-party software](third-party.md).

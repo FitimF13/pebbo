@@ -8,9 +8,12 @@ On the office computer (or a second core on the same computer for testing), give
 
 ```sh
 cd core
-PEBBO_INSTANCE_NAME="Büro" PEBBO_DATA_DIR=~/pebbo-office PEBBO_PORT=8101 \
-PEBBO_HOST=0.0.0.0 PEBBO_PUBLIC_URL=http://<address of this computer>:8101 uv run pebbo serve
+uv run pebbo setup --data-dir ~/pebbo-office --set instance_name=Büro --set port=8101 \
+  --set host=0.0.0.0 --set public_url=http://<address of this computer>:8101
+uv run pebbo serve --data-dir ~/pebbo-office
 ```
+
+Setup stores these values for this instance only. As environment variables they are:
 
 | Variable | Meaning |
 | --- | --- |
