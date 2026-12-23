@@ -5,6 +5,10 @@ conversation (see ``pebbo.voice.assistant``): the action agent picks tools from 
 registry while the language model answers, the registry checks the permissions, and the
 tools' sentences are returned after the answer. Each phone keeps a short history of its
 own, so "vergiss das" still knows what "das" is.
+
+What the routine tools say is the whole answer, because the model wrote its own before they ran.
+When the action agent fails or leaves something out, the reply says that nothing was done, and
+as long as a routine waits for a yes, the reply says that it is not saved.
 """
 
 from __future__ import annotations
@@ -24,10 +28,12 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 
 from pebbo.config import VoiceConfig
 from pebbo.netguard import is_local_address
+from pebbo.routines.model import ROUTINE_TOOLS
 from pebbo.store import Person, Store
-from pebbo.tools.registry import ToolRegistry
+from pebbo.tools.registry import ToolRegistry, ToolResult
 from pebbo.voice.assistant import (
     TRANSCRIPT_LEVEL,
+    UNDECIDED,
     ActionAgent,
     confirmation_sentences,
     context_message,
@@ -48,6 +54,12 @@ _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 EMPTY_ANSWER = "Hm, dazu fällt mir gerade nichts ein."
 # Outcomes of tools that read out what the person asked for: appointments, the day, routines.
 ANSWERING_OUTCOMES = frozenset({"listed", "briefed", "tested", "empty"})
+# What the reply adds when something the model may have promised did not happen.
+NOTHING_DONE = "Ob ich dafür etwas tun soll, konnte ich gerade nicht prüfen. Getan habe ich nichts."
+NOT_POSSIBLE = "Das kann ich noch nicht, getan habe ich dafür nichts."
+ONLY_THE_ROUTINE = "Sonst habe ich jetzt nichts getan."
+TRY_AGAIN = "Das konnte ich gerade nicht verarbeiten. Schreib es mir bitte noch einmal."
+_NOTES = {"undecided": NOTHING_DONE, "unknown": NOT_POSSIBLE, "left_out": ONLY_THE_ROUTINE}
 
 
 @dataclass(frozen=True)
@@ -119,9 +131,29 @@ def honest_answer(text: str, allowed: list[str]) -> str:
     return " ".join(sentence for sentence in kept if sentence).strip()
 
 
+def _answers(name: str, result: ToolResult) -> bool:
+    """Whether a tool's sentence is the answer itself, so the model's own answer is dropped."""
+    if not result.say:
+        return False
+    return name in ROUTINE_TOOLS or (result.ok and result.outcome in ANSWERING_OUTCOMES)
+
+
+def _open_note(state: ConversationState, person: Person) -> str:
+    """Says that a routine still waits for a yes, so silence is never mistaken for success."""
+    question = state.routines.open(person.id)
+    if question is None:
+        return ""
+    if question.kind == "delete":
+        return f"Die Routine «{question.name}» ist nicht gelöscht."
+    return f"Die Routine «{question.name}» ist noch nicht gespeichert."
+
+
 @dataclass
 class _Session:
     state: ConversationState
+    # Whose conversation it is. The database gives the numbers of removed phones and people away
+    # again, so the time of the pairing belongs to it as well.
+    owner: tuple[int, float | None]
     history: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=HISTORY_MESSAGES))
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -139,19 +171,27 @@ class TextChat:
 
     def forget(self, phone_id: int) -> None:
         """Drop a phone's conversation, for example when it is unpaired."""
-        self._sessions.pop(phone_id, None)
+        session = self._sessions.pop(phone_id, None)
+        if session is not None:
+            session.state.ended = True
 
     def history(self, phone_id: int) -> list[dict[str, Any]]:
         session = self._sessions.get(phone_id)
         return list(session.history) if session else []
 
-    async def reply(self, phone_id: int, person: Person, text: str) -> ChatReply:
+    async def reply(
+        self, phone_id: int, person: Person, text: str, *, paired_at: float | None = None
+    ) -> ChatReply:
+        """Answer a message. ``paired_at`` tells a phone from an earlier one with the same number."""
         session = self._sessions.get(phone_id)
-        if session is None:
-            session = _Session(ConversationState(self._store, recognizer=None))
+        if session is None or session.owner != (person.id, paired_at):
+            self.forget(phone_id)
+            session = _Session(ConversationState(self._store, recognizer=None), (person.id, paired_at))
             self._sessions[phone_id] = session
         async with session.lock:
             state = session.state
+            if state.ended:
+                raise ChatUnavailable
             state.person = person
             state.people_in_conversation.add(person.id)
             logger.log(TRANSCRIPT_LEVEL, "App message: {}", text)
@@ -169,22 +209,35 @@ class TextChat:
                 asyncio.to_thread(complete, model.base_url, model.model, prompt),
                 return_exceptions=True,
             )
-            if isinstance(answer, BaseException):
-                logger.opt(exception=answer).warning("The language model did not answer the app")
-                raise ChatUnavailable from answer
+            if state.ended:
+                raise ChatUnavailable
             if isinstance(results, BaseException):
-                logger.opt(exception=results).warning("The action agent failed for the app")
-                results = []
+                logger.warning("The action agent failed for the app: {}", type(results).__name__)
+                results = [("decision", UNDECIDED)]
+            if isinstance(answer, BaseException):
+                logger.warning("The language model did not answer the app: {}", type(answer).__name__)
+                if not any(result.say for _name, result in results):
+                    raise ChatUnavailable from answer
+                # The tools did run. An error would make the person ask for the same thing twice.
+                answer = ""
             actions = confirmation_sentences(results)
             emotion, rest = split_emotion(answer)
             # The same cleaning as before speech: no stage directions, emojis or markdown.
             answer_text = honest_answer(clean_for_speech(rest), actions)
             # The model answered before the tools ran. When a tool read what was asked, such as
             # the calendar of a day, its sentence is the answer and the model's guess is dropped.
-            answers = [r.say for _name, r in results if r.ok and r.say and r.outcome in ANSWERING_OUTCOMES]
+            answers = [result.say for name, result in results if _answers(name, result)]
             if answers:
                 answer_text = " ".join(answers)
                 actions = [sentence for sentence in actions if sentence not in answers]
+            notes = [_NOTES[r.outcome] for _name, r in results if not r.say and r.outcome in _NOTES]
+            waiting = "" if answers else _open_note(state, person)
+            if waiting:
+                if NOTHING_DONE in notes:
+                    # The model may have answered as if the yes had counted.
+                    answer_text, notes = TRY_AGAIN, []
+                notes.append(waiting)
+            actions += [note for note in notes if note not in actions]
             if not answer_text and not actions:
                 answer_text = EMPTY_ANSWER
             session.history.append({"role": "user", "content": text})

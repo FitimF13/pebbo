@@ -58,7 +58,7 @@ Pebbo has no command words. After every sentence it decides from the conversatio
 
 Details and more examples are in [routines, calendar and the morning briefing](routines.md).
 
-- "Jeden Werktag um sieben sagst du mir guten Morgen" or "Wenn ich gehe und niemand mehr da ist, sag tschüss" teaches a routine. Pebbo reads it back and saves it only after your yes. "Probier es jetzt" shows what it would do, without doing it.
+- "Jeden Werktag um sieben sagst du mir guten Morgen" or "Wenn ich gehe und niemand mehr da ist, sag tschüss" teaches a routine. Pebbo reads it back and saves it only after your yes. "Probier es jetzt" shows what it would do, without doing it. This also works in the phone app's chat.
 - Routines run in the core even when no language model is available. Spoken routines need a connected PC app or body and stay silent during quiet hours.
 - "Trag mir morgen um neun den Zahnarzt ein" adds an appointment, "Was habe ich morgen?" reads a day. Today's appointments are part of Pebbo's context for the recognised person.
 - The first time Pebbo recognises you on a day (from 05:00), it offers a short overview of the day if something is planned.
@@ -136,6 +136,8 @@ A script is a JSON list of steps such as `{"at": 7, "clip": "hey-pebbo.wav"}` an
 ```sh
 uv run python tools/persona_probe.py --rounds 10 --model pebbo-ministral
 ```
+
+`core/tools/routine_probe.py` does the same for routines in the phone chat, from teaching to deleting, in a simulated home. It counts the dialogues that went right and everything that happened without being asked for, see [checking it with a real model](routines.md#checking-it-with-a-real-model).
 
 ## Measured on the reference PC
 

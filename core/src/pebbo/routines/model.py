@@ -14,7 +14,9 @@ JSON objects in Pebbo's own format:
 
 The action agent fills these in from a sentence. :func:`normalise` accepts the loose shapes
 small models produce and turns them into the stored format, or explains in German what is
-missing. :func:`describe` reads a routine back in natural German.
+missing. :func:`describe` reads a routine back in natural German, always from the stored
+parts. What a tool action does comes from the tool (:class:`~pebbo.tools.registry.Preview`), or
+its name and arguments are read back too, so the person hears what will really run.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from typing import Any
 
 from pebbo import clock
 from pebbo.store import Person, Store
+from pebbo.tools.registry import Preview
 
 TRIGGER_TYPES = ("time", "sunrise", "sunset", "arrive", "leave", "device")
 CONDITION_TYPES = (
@@ -49,6 +52,8 @@ ROUTINE_TOOLS = (
     "pause_routine",
     "test_routine",
 )
+# Works out what a tool call would do (see ToolRegistry.preview).
+PreviewTool = Callable[[str, dict[str, Any]], Preview]
 DEFAULT_COOLDOWN_MINUTES = 15
 DEFAULT_DAILY_LIMIT = 6
 MAX_ACTIONS = 10
@@ -116,6 +121,22 @@ def _infinitive(spoken: str) -> str:
     if words[0].lower() in ("alle", "die", "das", "den", "der"):
         words[0] = words[0].lower()
     return " ".join(words)
+
+
+def _with_details(spoken: str, tool: str, arguments: dict[str, Any]) -> str:
+    """The model's description of a tool call, with the tool and every value it left out.
+
+    The description is the model's own text. On its own it could say "Küchenlicht einschalten"
+    while the call names another device.
+    """
+    said = spoken.casefold()
+    details = [f"«{tool}»"]
+    for key, value in arguments.items():
+        items = value if isinstance(value, list) else [value]
+        left_out = [str(item) for item in items if str(item).casefold() not in said]
+        if left_out:
+            details.append(f"{key}: {', '.join(left_out)}")
+    return f"{spoken} ({', '.join(details)})"
 
 
 def _clock_text(value: Any) -> str:
@@ -244,7 +265,7 @@ def normalise_condition(raw: Any, store: Store, person: Person) -> dict[str, Any
     return {"type": kind}
 
 
-def normalise_action(raw: Any, tool_exists: Callable[[str], bool]) -> dict[str, Any]:
+def normalise_action(raw: Any, preview: PreviewTool) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise RoutineError("Was soll ich dann tun?")
     kind = _text(raw.get("type")).lower()
@@ -262,8 +283,8 @@ def normalise_action(raw: Any, tool_exists: Callable[[str], bool]) -> dict[str, 
         return {"type": "remind", "text": text, "in_minutes": _int(raw.get("in_minutes"), 0, 0, 24 * 60)}
     if kind == "tool":
         name = _text(raw.get("tool"))
-        if name in ROUTINE_TOOLS or not tool_exists(name):
-            raise RoutineError(f"Das kann ich in einer Routine noch nicht: {name or 'unbekannt'}.")
+        if name in ROUTINE_TOOLS:
+            raise RoutineError(f"Das kann ich in einer Routine noch nicht: {name}.")
         arguments = raw.get("arguments")
         # Small models fill unused arguments with empty values, which tools may reject.
         given = {
@@ -271,10 +292,15 @@ def normalise_action(raw: Any, tool_exists: Callable[[str], bool]) -> dict[str, 
             for key, value in (arguments if isinstance(arguments, dict) else {}).items()
             if value not in (None, "", [], {})
         }
+        plan = preview(name, given)
+        if plan.problem:
+            raise RoutineError(plan.problem)
         action: dict[str, Any] = {"type": "tool", "tool": name, "arguments": given}
         spoken = _infinitive(_text(raw.get("spoken"))[:80])
-        if spoken:
-            action["spoken"] = spoken
+        if plan.text:
+            action["spoken"] = plan.text
+        elif spoken:
+            action["spoken"] = _with_details(spoken, name, given)
         return action
     raise RoutineError("Was soll ich dann tun?")
 
@@ -285,7 +311,7 @@ def normalise(
     actions: Any,
     store: Store,
     person: Person,
-    tool_exists: Callable[[str], bool],
+    preview: PreviewTool,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """Check and clean what the action agent sent. Raises :class:`RoutineError`."""
     clean_trigger = normalise_trigger(trigger, store, person)
@@ -296,7 +322,7 @@ def normalise(
         raise RoutineError("Was soll ich dann tun?")
     if len(raw_actions) > MAX_ACTIONS:
         raise RoutineError(f"Eine Routine kann höchstens {MAX_ACTIONS} Dinge tun.")
-    clean_actions = [normalise_action(a, tool_exists) for a in raw_actions]
+    clean_actions = [normalise_action(a, preview) for a in raw_actions]
     return clean_trigger, clean_conditions, clean_actions
 
 
@@ -314,6 +340,18 @@ def limits(cooldown: Any, daily_limit: Any) -> tuple[int, int]:
         _int(cooldown, DEFAULT_COOLDOWN_MINUTES, 0, 7 * 24 * 60),
         _int(daily_limit, DEFAULT_DAILY_LIMIT, 1, 100),
     )
+
+
+def describe_limits(cooldown: int, daily: int) -> str:
+    """The limits in German when they are not the usual ones, so an invented limit is heard."""
+    parts = []
+    if cooldown == 0:
+        parts.append("Sie darf sofort wieder laufen.")
+    elif cooldown != DEFAULT_COOLDOWN_MINUTES:
+        parts.append(f"Zwischen zwei Läufen vergehen mindestens {cooldown} Minuten.")
+    if daily != DEFAULT_DAILY_LIMIT:
+        parts.append(f"Sie läuft höchstens {daily}-mal am Tag.")
+    return " ".join(parts)
 
 
 def people_referenced(trigger: dict[str, Any], conditions: Sequence[dict[str, Any]]) -> set[int]:

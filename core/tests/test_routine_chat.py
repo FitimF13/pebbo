@@ -1,0 +1,629 @@
+"""Teaching and confirming routines in the phone chat: from the first sentence to the simulated run.
+
+The tests write through the phone API to the real chat, action agent, second look and structurer. Only
+the model is a scripted stand-in on 127.0.0.1, and the home is simulated.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from fake_ollama import Call, FakeOllama, Kind, fake_ollama, tool_calls, verdict, words
+from pebbo import app, clock, phones
+from pebbo.app import create_app
+from pebbo.chat import (
+    NOT_POSSIBLE,
+    NOTHING_DONE,
+    ONLY_THE_ROUTINE,
+    TRY_AGAIN,
+    ChatModel,
+    ChatUnavailable,
+    TextChat,
+)
+from pebbo.routines.engine import DRAFT_SECONDS, NOT_APPROVED, Firing, RoutineScheduler
+from pebbo.routines.storage import Routine, RoutineBook, routine_book
+from pebbo.routines.structure import NOT_REACHED, SEVERAL, llm_structurer
+from pebbo.routines.talk import OPEN_SECONDS, RoutineTalk
+from pebbo.routines.tools import (
+    NEEDS_OWNER,
+    NO_STATES,
+    NOT_CHANGED,
+    NOT_UNDERSTOOD,
+    NOTHING_OPEN,
+    SAVE_QUESTION,
+    matching,
+    one_step,
+)
+from pebbo.store import Person, Store
+from pebbo.tools import builtin_tools
+from pebbo.tools.registry import NOT_WANTED
+from routine_probe import TURN_OFF, TURN_ON, SimulatedHome
+
+TEACH: Call = ("teach_routine", {"text": "Jeden Morgen um halb sieben das Küchenlicht an"})
+YES: Call = ("confirm_routine", {})
+# The tools of a core without voice, before the tests put a simulated home in their place.
+REGISTRY = app._registry
+
+
+def light(at: str = "06:30", device: str = "Küchenlicht", **more: Any) -> dict[str, Any]:
+    """A routine as the structurer's model fills it in."""
+    action = {"type": "tool", "tool": TURN_ON, "arguments": {"name": device}, "spoken": "Licht anmachen"}
+    return {"name": "Morgenlicht", "trigger": {"type": "time", "at": at}, "actions": [action], **more}
+
+
+@dataclass
+class Script:
+    """What the model answers to the next message. An exception makes that request fail."""
+
+    decide: Any = field(default_factory=lambda: tool_calls(("nothing", {})))
+    consent: Any = field(default_factory=lambda: verdict("anderes"))
+    structure: Any = field(default_factory=lambda: words("Das ist aber eine schöne Routine."))
+    answer: Any = field(default_factory=lambda: words("[neutral] Schauen wir mal."))
+
+
+class Home:
+    """A core with a simulated home and a scripted model, used through the phone API."""
+
+    def __init__(self, store: Store, ollama: FakeOllama, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.store, self.ollama, self.script = store, ollama, Script()
+        ollama.brain = self._think
+        model = ChatModel(f"{ollama.url}/v1", "test", "test")
+        self.registry = builtin_tools(llm_structurer(lambda: (model.base_url, model.model)))
+        self.devices = SimulatedHome()
+        self.devices.register(self.registry)
+        monkeypatch.setattr("pebbo.app._registry", lambda: self.registry)
+        self.client = TestClient(create_app(store=store, chat=TextChat(store, lambda: model, self.registry)))
+        self.spoken: list[str] = []
+        self.scheduler = RoutineScheduler(store, self.registry, self._speak)
+        self.book: RoutineBook = routine_book(store)
+
+    async def _speak(self, text: str) -> int:
+        self.spoken.append(text)
+        return 1
+
+    def _think(self, kind: Kind, _body: dict[str, Any]) -> dict[str, Any]:
+        value = getattr(self.script, kind)
+        if isinstance(value, Exception):
+            raise value
+        assert isinstance(value, dict)
+        return value
+
+    @property
+    def switched(self) -> list[tuple[str, str]]:
+        return self.devices.switched
+
+    def statuses(self) -> list[str]:
+        return [routine.status for routine in self.book.routines()]
+
+    def only(self) -> Routine:
+        [routine] = self.book.routines()
+        return routine
+
+    def phone(self, person: Person) -> Phone:
+        pairing = self.client.post("/api/control/phones/pairings", json={"person_id": person.id}).json()
+        paired = self.client.post("/api/app/pair", json={"code": pairing["code"], "name": "Testhandy"}).json()
+        return Phone(self, paired["phone"]["id"], paired["token"])
+
+    def at(self, moment: str, day: int = 1) -> None:
+        """Let a simulated moment pass."""
+        hour, minute = clock.parse_clock_time(moment)
+        time = clock.now().replace(hour=hour, minute=minute, second=0, microsecond=0) + timedelta(days=day)
+        asyncio.run(self._pass(time))
+
+    async def _pass(self, moment: datetime) -> None:
+        await self.scheduler.tick(moment - timedelta(minutes=1))
+        await self.scheduler.tick(moment)
+
+
+@dataclass
+class Phone:
+    home: Home
+    id: int
+    token: str
+
+    def says(
+        self,
+        text: str,
+        *calls: Call,
+        consent: Any = "zustimmung",
+        routine: dict[str, Any] | None = None,
+        **script: Any,
+    ) -> str:
+        """Write a message for which the agent picks ``calls``. Returns the whole reply."""
+        self.home.script = Script(**script)
+        if calls:
+            self.home.script.decide = tool_calls(*calls)
+        self.home.script.consent = verdict(consent) if isinstance(consent, str) else consent
+        if routine is not None:
+            self.home.script.structure = tool_calls(("teach_routine", routine))
+        reply = self.home.client.post(
+            "/api/app/chat", json={"text": text}, headers={"Authorization": f"Bearer {self.token}"}
+        )
+        assert reply.status_code == 200, reply.text
+        body = reply.json()
+        return " ".join(filter(None, [body["answer"], *body["actions"]]))
+
+
+@pytest.fixture
+def store() -> Iterator[Store]:
+    store = Store(":memory:")
+    yield store
+    store.close()
+
+
+@pytest.fixture
+def home(store: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[Home]:
+    monkeypatch.setenv("PEBBO_HOST", "0.0.0.0")  # noqa: S104 - only read, nothing binds
+    monkeypatch.setattr(phones, "local_addresses", lambda: ["192.168.1.20"])
+    with fake_ollama(lambda _kind, _body: {}) as ollama:
+        yield Home(store, ollama, monkeypatch)
+
+
+@pytest.fixture
+def sara(store: Store) -> Person:
+    return store.add_person("Sara", "owner")
+
+
+@pytest.fixture
+def mia(store: Store) -> Person:
+    return store.add_person("Mia", "child")
+
+
+def demote(store: Store, person: Person) -> None:
+    db, lock = store.extension("")
+    with lock, db:
+        db.execute("UPDATE people SET role = 'adult' WHERE id = ?", (person.id,))
+
+
+def test_a_routine_from_the_first_sentence_to_its_end(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+
+    said = phone.says("Mach jeden Morgen um halb sieben das Küchenlicht an", TEACH, routine=light())
+    assert said == (
+        "Ich habe verstanden: Jeden Tag um 06:30 werde ich Küchenlicht einschalten. " + SAVE_QUESTION
+    )
+    assert home.statuses() == ["draft"] and not home.switched
+    home.at("06:30")
+    assert not home.switched, "a draft never runs"
+
+    said = phone.says("Lieber erst um Viertel vor", TEACH, routine=light("06:45"))
+    assert "Jeden Tag um 06:45" in said and said.endswith(SAVE_QUESTION)
+    asked = home.ollama.asked("structure")[-1]["messages"][0]["content"]
+    assert "Gerade offen ist dieser Entwurf" in asked and "06:30" in asked
+    assert home.only().trigger["at"] == "06:45", "the new version replaced the draft"
+
+    assert phone.says("Ja, genau so", YES) == "Gespeichert: «Morgenlicht» gilt ab jetzt."
+    checked = home.ollama.asked("consent")[-1]["messages"][-1]["content"]
+    assert "Ja, genau so" in checked and "Jeden Tag um 06:45 werde ich Küchenlicht einschalten." in checked
+    assert home.statuses() == ["active"] and not home.switched
+
+    said = phone.says("Probier sie jetzt aus", ("test_routine", {}))
+    assert said == "Wenn «Morgenlicht» jetzt liefe, würde ich Küchenlicht einschalten."
+    assert not home.switched, "a dry run switches nothing"
+
+    home.at("06:44")
+    assert not home.switched
+    home.at("06:45")
+    assert home.switched == [("Küchenlicht", "on")]
+
+    said = phone.says("Pausier sie bitte", ("pause_routine", {"name": ""}), consent="bitte")
+    assert said == "«Morgenlicht» ist pausiert."
+    home.at("06:45", day=2)
+    assert len(home.switched) == 1, "a paused routine does not run"
+
+    said = phone.says("Lass sie wieder laufen", ("pause_routine", {"name": "", "resume": True}))
+    assert said == "«Morgenlicht» läuft wieder."
+    home.at("06:45", day=3)
+    assert len(home.switched) == 2
+
+    said = phone.says("Lösch sie", ("discard_routine", {"name": "Morgenlicht"}), consent="bitte")
+    assert said.endswith("Soll ich «Morgenlicht» wirklich löschen?") and home.statuses() == ["active"]
+    assert phone.says("Ja, weg damit", YES) == "Routine gelöscht: «Morgenlicht»."
+    home.at("06:45", day=4)
+    assert home.statuses() == [] and len(home.switched) == 2
+
+
+def test_no_to_a_draft_saves_nothing(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    assert phone.says("Nein, doch nicht", ("discard_routine", {})) == "Okay, die Routine speichere ich nicht."
+    assert home.statuses() == []
+    assert phone.says("Ja", YES) == NOTHING_OPEN
+    home.at("06:30")
+    assert not home.switched
+
+
+def test_no_to_deleting_keeps_the_routine(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    phone.says("Ja", YES)
+    phone.says("Lösch sie", ("discard_routine", {}))
+    # "Nein, doch nicht" fits discard_routine as well, so the second look decides.
+    said = phone.says("Nein, doch nicht", ("discard_routine", {}), consent="ablehnung")
+    assert said == "Okay, «Morgenlicht» bleibt." and home.statuses() == ["active"]
+    assert phone.says("Ja", YES) == NOTHING_OPEN
+
+
+@pytest.mark.parametrize(
+    ("consent", "note"),
+    [
+        ("frage", ""),
+        ("anderes", NOT_WANTED),
+        ("ablehnung", NOT_WANTED),
+        # Both answers of the second look have to agree.
+        (verdict("bitte", wanted=False), NOT_WANTED),
+        # Whatever is wrong with the second look, nothing is switched.
+        (words("Ja, klar!"), NOT_WANTED),
+        (words("[]"), NOT_WANTED),
+        (words(""), NOT_WANTED),
+        (RuntimeError("synthetic failure"), NOT_WANTED),
+    ],
+)
+def test_a_question_never_switches_a_device(home: Home, sara: Person, consent: Any, note: str) -> None:
+    phone = home.phone(sara)
+    said = phone.says(
+        "Brennt das Küchenlicht noch?",
+        (TURN_ON, {"name": "Küchenlicht"}),
+        consent=consent,
+        answer=words("[curious] Nein. Ich habe das Küchenlicht eingeschaltet."),
+    )
+    assert not home.switched
+    assert said == " ".join(filter(None, ["Nein.", note])), "no invented success"
+
+
+def test_a_request_switches_a_device_after_the_second_look(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    said = phone.says("Mach die Stehlampe aus", (TURN_OFF, {"name": "Stehlampe"}), consent="bitte")
+    assert home.switched == [("Stehlampe", "off")] and said.endswith("Erledigt.")
+    checked = home.ollama.asked("consent")[-1]["messages"][-1]["content"]
+    assert checked.endswith("Pebbo will jetzt: Stehlampe ausschalten")
+
+
+def test_a_question_about_the_draft_neither_saves_nor_switches(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    said = phone.says(
+        "Gilt das auch am Sonntag?", YES, consent="frage", answer=words("[neutral] Ja, täglich.")
+    )
+    assert said == "Ja, täglich. Die Routine «Morgenlicht» ist noch nicht gespeichert."
+    assert home.statuses() == ["draft"] and not home.switched
+
+
+def test_a_yes_counts_only_where_and_from_whom_pebbo_asked(home: Home, sara: Person, mia: Person) -> None:
+    phone, tablet, mias = home.phone(sara), home.phone(sara), home.phone(mia)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+
+    for other in (tablet, mias):
+        assert other.says("Ja, speichern", YES) == NOTHING_OPEN
+        assert (
+            other.says("Welche Routinen habe ich?", ("list_routines", {})) == "Du hast noch keine Routinen."
+        )
+        other.says("Weg damit", ("discard_routine", {"name": "Morgenlicht"}))
+        other.says("Weg damit", ("discard_routine", {}))
+    assert home.statuses() == ["draft"]
+
+    # Teaching on another phone leaves this draft alone, and each yes means its own.
+    tablet.says("Mach abends Licht", TEACH, routine=light("19:00", name="Abendlicht"))
+    mias.says("Mach mittags Licht", TEACH, routine=light("12:00", name="Mittagslicht"))
+    assert home.statuses() == ["draft"] * 3
+    assert phone.says("Ja", YES) == "Gespeichert: «Morgenlicht» gilt ab jetzt."
+    assert mias.says("Ja", YES) == "Gespeichert: «Mittagslicht» gilt ab jetzt."
+    saved = {r.name: (r.status, r.person_id) for r in home.book.routines()}
+    assert saved == {
+        "Morgenlicht": ("active", sara.id),
+        "Mittagslicht": ("active", mia.id),
+        "Abendlicht": ("draft", sara.id),
+    }
+
+    # The owner may manage everyone's routines, a child only their own.
+    said = mias.says("Pausier das Morgenlicht", ("pause_routine", {"name": "Morgenlicht"}), consent="bitte")
+    assert "Morgenlicht" not in said and home.book.routines(sara.id)[0].status != "paused"
+    said = phone.says(
+        "Pausier das Mittagslicht", ("pause_routine", {"name": "Mittagslicht"}), consent="bitte"
+    )
+    assert said == "«Mittagslicht» von Mia ist pausiert."
+
+
+def test_a_yes_that_comes_too_late_saves_nothing(
+    home: Home, sara: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    monkeypatch.setattr("pebbo.routines.talk.OPEN_SECONDS", -1)
+    assert phone.says("Ja", YES) == NOTHING_OPEN
+    assert home.statuses() == ["draft"] and OPEN_SECONDS < DRAFT_SECONDS
+
+    # The forgotten draft itself is removed later.
+    home.at("05:00")
+    assert home.statuses() == ["draft"]
+    monkeypatch.setattr("pebbo.routines.engine.DRAFT_SECONDS", -1)
+    home.at("05:00")
+    assert home.statuses() == []
+
+
+def test_a_yes_after_other_talk_reads_the_routine_again(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    said = phone.says("Magst du Regen?", answer=words("[happy] Sehr! Soll ich dir ein Regenlied summen?"))
+    assert said.endswith("Die Routine «Morgenlicht» ist noch nicht gespeichert.")
+
+    said = phone.says("Ja", YES)
+    assert said.startswith("Zur Sicherheit noch einmal: Jeden Tag um 06:30") and said.endswith(SAVE_QUESTION)
+    assert home.statuses() == ["draft"]
+    assert phone.says("Ja", YES) == "Gespeichert: «Morgenlicht» gilt ab jetzt."
+
+
+def test_a_yes_with_a_change_is_a_change(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    said = phone.says("Ja, aber erst um acht", YES, consent="aenderung", routine=light("08:00"))
+    assert "Jeden Tag um 08:00" in said and said.endswith(SAVE_QUESTION)
+    assert home.statuses() == ["draft"] and home.only().trigger["at"] == "08:00"
+    # The agent may also see the yes and the change as two tools. The change wins.
+    said = phone.says("Ja, aber lieber um neun", YES, TEACH, routine=light("09:00"))
+    assert "Jeden Tag um 09:00" in said and home.statuses() == ["draft"]
+
+
+def test_an_unclear_answer_is_asked_again(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    said = phone.says("Naja", YES, consent="anderes")
+    assert said.startswith("Das war für mich kein klares Ja.") and said.endswith(SAVE_QUESTION)
+    assert home.statuses() == ["draft"]
+    said = phone.says("Ja", YES, consent=RuntimeError("synthetic failure"))
+    assert said.endswith(SAVE_QUESTION) and home.statuses() == ["draft"]
+
+
+def test_teaching_a_routine_does_nothing_else(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    said = phone.says(
+        "Mach jeden Morgen das Küchenlicht an",
+        (TURN_ON, {"name": "Küchenlicht"}),
+        TEACH,
+        consent="bitte",
+        routine=light(),
+    )
+    assert not home.switched and home.statuses() == ["draft"]
+    assert SAVE_QUESTION in said and said.endswith(ONLY_THE_ROUTINE)
+
+
+def test_the_read_back_says_what_the_routine_really_does(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    # The model describes one device and calls another, and invents a limit nobody asked for.
+    wrong = light(device="Stehlampe", cooldown_minutes=120)
+    wrong["actions"][0]["spoken"] = "Küchenlicht einschalten"
+    said = phone.says("Mach morgens das Küchenlicht an", TEACH, routine=wrong)
+    assert "werde ich Stehlampe einschalten." in said and "Küchenlicht" not in said
+    assert "Zwischen zwei Läufen vergehen mindestens 120 Minuten." in said
+
+
+def test_devices_and_states_pebbo_does_not_know_are_refused(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    said = phone.says("Mach morgens das Dachlicht an", TEACH, routine=light(device="Dachlicht"))
+    assert said == "Das Gerät «Dachlicht» finde ich im Haus nicht."
+    waits = light() | {"trigger": {"type": "device", "entity": "Stehlampe", "to": "on"}}
+    assert phone.says("Wenn die Stehlampe angeht, mach Licht", TEACH, routine=waits) == NO_STATES
+    assert home.statuses() == []
+
+
+def test_a_routine_for_a_lock_needs_the_owner_also_when_it_runs(
+    home: Home, store: Store, sara: Person, mia: Person
+) -> None:
+    phone = home.phone(mia)
+    unlock = light("16:00", name="Haustür auf")
+    # The model does not notice that a lock concerns everyone. Pebbo does.
+    unlock |= {
+        "affects_others": False,
+        "actions": [{"type": "tool", "tool": TURN_OFF, "arguments": {"name": "Haustür"}}],
+    }
+    said = phone.says("Schliess um vier die Haustür auf", TEACH, routine=unlock)
+    assert "werde ich Haustür aufschliessen." in said and NEEDS_OWNER in said
+    said = phone.says("Ja", YES)
+    assert said == "Danke! «Haustür auf» gilt, sobald der Besitzer sie im Kontrollzentrum freigibt."
+    home.at("16:00")
+    assert home.statuses() == ["draft"] and not home.switched
+
+    # Saying it again or asking to resume does not replace the approval.
+    assert phone.says("Ja", YES) == NOTHING_OPEN
+    phone.says("Lass sie laufen", ("pause_routine", {"name": "", "resume": True}), consent="bitte")
+    assert home.statuses() == ["draft"]
+
+    routine = home.only()
+    approved = home.client.post(f"/api/control/routines/{routine.id}/status", json={"status": "active"})
+    assert approved.status_code == 200, approved.text
+    home.at("16:00", day=2)
+    assert home.switched == [("Haustür", "unlocked")]
+
+    # Whoever approved it is no longer the owner, so the lock stays shut.
+    demote(store, sara)
+    home.at("16:00", day=3)
+    assert len(home.switched) == 1
+    run = home.book.runs(routine.id)[0]
+    assert run.result == "skipped" and {"text": NOT_APPROVED, "ok": False} in run.conditions
+    phone.says("Pausier sie", ("pause_routine", {"name": ""}), consent="bitte")
+    said = phone.says(
+        "Lass sie wieder laufen", ("pause_routine", {"name": "", "resume": True}), consent="bitte"
+    )
+    assert said == "«Haustür auf» muss zuerst der Besitzer im Kontrollzentrum freigeben."
+
+
+def test_the_current_role_counts_not_the_one_from_the_question(
+    home: Home, store: Store, sara: Person
+) -> None:
+    phone = home.phone(sara)
+    unlock = light("16:00", name="Haustür auf")
+    unlock["actions"][0] |= {"tool": TURN_OFF, "arguments": {"name": "Haustür"}}
+    phone.says("Schliess um vier die Haustür auf", TEACH, routine=unlock)
+    demote(store, sara)
+    assert phone.says("Ja", YES).startswith("Danke! «Haustür auf» gilt, sobald der Besitzer")
+    assert home.statuses() == ["draft"]
+
+
+def test_when_the_model_fails_pebbo_says_that_nothing_was_done(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    broken = tool_calls(TEACH)
+    broken["tool_calls"][0]["function"]["arguments"] = '{"text": "Jeden Mor'
+    for decide in (RuntimeError("synthetic failure"), broken):
+        said = phone.says(
+            "Mach morgens Licht", decide=decide, answer=words("[happy] Gern! Die Routine läuft jetzt.")
+        )
+        assert said == f"Gern! {NOTHING_DONE}"
+    said = phone.says("Koch mir Tee", ("make_tea", {}), answer=words("[happy] Gern!"))
+    assert said == f"Gern! {NOT_POSSIBLE}"
+
+    # While a routine waits for a yes, a friendly answer would sound as if the yes had counted.
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    said = phone.says(
+        "Ja", decide=RuntimeError("synthetic failure"), answer=words("[happy] Super, mache ich!")
+    )
+    assert said == f"{TRY_AGAIN} Die Routine «Morgenlicht» ist noch nicht gespeichert."
+    assert home.statuses() == ["draft"] and not home.switched
+
+
+def test_when_the_routine_cannot_be_structured_nothing_is_saved(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    said = phone.says("Mach morgens Licht", TEACH, structure=RuntimeError("synthetic failure"))
+    assert said == NOT_REACHED
+    assert phone.says("Mach irgendwas", TEACH) == NOT_UNDERSTOOD
+    assert len(home.ollama.asked("structure")) == 3, "an answer in words is asked for once more"
+    several = tool_calls(("teach_routine", light()), ("teach_routine", light("19:00")))
+    assert phone.says("Mach morgens und abends Licht", TEACH, structure=several) == SEVERAL
+    assert home.statuses() == [] and phone.says("Ja", YES) == NOTHING_OPEN
+
+
+def test_a_failed_change_leaves_the_old_draft_unconfirmed(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    phone.says("Lieber um acht", TEACH, structure=RuntimeError("synthetic failure"))
+    said = phone.says("Ja", YES)
+    assert said.startswith("Zur Sicherheit noch einmal: Jeden Tag um 06:30"), "the yes meant eight o'clock"
+    assert home.statuses() == ["draft"]
+
+
+def test_the_reply_tells_what_was_done_when_only_the_answer_failed(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    said = phone.says("Ja", YES, answer=RuntimeError("synthetic failure"))
+    assert said == "Gespeichert: «Morgenlicht» gilt ab jetzt." and home.statuses() == ["active"]
+
+
+def test_names_that_fit_several_routines_are_asked_about(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    for name, at in (("Licht am Morgen", "06:30"), ("Licht am Abend", "19:00")):
+        phone.says("Mach Licht", TEACH, routine=light(at, name=name))
+        phone.says("Ja", YES)
+    said = phone.says("Pausier das Licht", ("pause_routine", {"name": "Licht"}), consent="bitte")
+    assert said.startswith("Welche Routine meinst du:") and home.statuses() == ["active", "active"]
+    for call in (("pause_routine", {"name": "Morgen"}), ("discard_routine", {"name": "Morgen"})):
+        said = phone.says("Wie war das mit dem Morgen?", call, consent="anderes")
+    assert home.statuses() == ["active", "active"], "an unclear wish changes no routine"
+    names = [r.name for r in matching(home.book.routines(), "die Routine am Morgen")]
+    assert names == ["Licht am Morgen"]
+
+
+def test_an_unclear_wish_pauses_nothing(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    phone.says("Ja", YES)
+    pause: Call = ("pause_routine", {"name": "Morgenlicht"})
+    assert phone.says("Hm, das Morgenlicht", pause, consent="anderes") == NOT_CHANGED
+    assert phone.says("Läuft das Morgenlicht?", pause, consent="frage") == "Schauen wir mal."
+    assert home.statuses() == ["active"]
+
+
+def test_a_routine_paused_or_deleted_at_the_last_moment_does_not_run(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    phone.says("Ja", YES)
+    routine = home.only()
+    home.book.set_status(routine.id, "paused")
+    assert asyncio.run(home.scheduler.engine.fire(routine, Firing("Test"))) is None
+    home.book.delete(routine.id)
+    assert asyncio.run(home.scheduler.engine.fire(routine, Firing("Test"))) is None
+    assert not home.switched
+
+
+def test_a_phone_removed_while_pebbo_thinks_changes_nothing(home: Home, sara: Person) -> None:
+    model = ChatModel(f"{home.ollama.url}/v1", "test", "test")
+    chat = TextChat(home.store, lambda: model, home.registry)
+
+    def removed_while(step: Kind, *calls: Call) -> None:
+        def think(kind: Kind, _body: dict[str, Any]) -> dict[str, Any]:
+            if kind == step:
+                chat.forget(1)
+            return {
+                "decide": tool_calls(*calls),
+                "consent": verdict("bitte"),
+                "structure": tool_calls(("teach_routine", light())),
+                "answer": words("[neutral] Gut."),
+            }[kind]
+
+        home.ollama.brain = think
+        with pytest.raises(ChatUnavailable):
+            asyncio.run(chat.reply(1, sara, "Mach das Küchenlicht an"))
+
+    removed_while("decide", (TURN_ON, {"name": "Küchenlicht"}))
+    removed_while("consent", (TURN_ON, {"name": "Küchenlicht"}))
+    assert not home.switched
+
+
+def test_a_new_phone_with_an_old_number_starts_from_scratch(home: Home, sara: Person) -> None:
+    # SQLite gives the number of a removed phone to the next one.
+    model = ChatModel(f"{home.ollama.url}/v1", "test", "test")
+    chat = TextChat(home.store, lambda: model, home.registry)
+    home.script = Script(
+        decide=tool_calls(TEACH),
+        structure=tool_calls(("teach_routine", light())),
+        consent=verdict("zustimmung"),
+    )
+    asyncio.run(chat.reply(1, sara, "Mach morgens Licht", paired_at=1.0))
+    home.script.decide = tool_calls(YES)
+    assert asyncio.run(chat.reply(1, sara, "Ja", paired_at=2.0)).answer == NOTHING_OPEN
+    assert [m["content"] for m in chat.history(1)] == ["Ja", NOTHING_OPEN]
+    assert home.statuses() == ["draft"]
+
+
+def test_a_core_without_voice_teaches_routines_too(
+    home: Home, sara: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("pebbo.app._registry", REGISTRY)
+    monkeypatch.setenv("PEBBO_LLM_BASE_URL", f"{home.ollama.url}/v1")
+    home.client = TestClient(create_app(store=home.store))
+    says = {
+        "name": "Gruss",
+        "trigger": {"type": "time", "at": "08:00"},
+        "actions": [{"type": "say", "text": "Hoi"}],
+    }
+    said = home.phone(sara).says("Sag um acht Hoi", TEACH, routine=says)
+    assert said == f"Ich habe verstanden: Jeden Tag um 08:00 sage ich «Hoi». {SAVE_QUESTION}"
+
+
+def test_one_sentence_is_one_step() -> None:
+    lamp: Call = (TURN_ON, {"name": "Küchenlicht"})
+    discard: Call = ("discard_routine", {})
+    noticed: Call = ("remember", {"text": "Steht früh auf", "explicit": False})
+    assert one_step([lamp, noticed]) == ([lamp, noticed], False)
+    assert one_step([lamp, TEACH, TEACH]) == ([TEACH], True)
+    assert one_step([noticed, TEACH]) == ([TEACH], False), "what nobody asked for is not worth a note"
+    assert one_step([YES, TEACH, discard]) == ([TEACH], False)
+    assert one_step([discard, YES]) == ([YES], False)
+    merged, _ = one_step([("teach_routine", {"text": "Licht an"}), ("teach_routine", {"text": "Musik an"})])
+    assert merged == [("teach_routine", {"text": "Licht an. Musik an"})]
+
+
+def test_the_agent_hears_what_pebbo_asked(home: Home, sara: Person, mia: Person) -> None:
+    assert RoutineTalk().decision_block("Sara", sara.id) == ""
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    phone.says("Ja", YES)
+    asked = home.ollama.asked("decide")[-1]["messages"][-1]["content"]
+    assert "Entwurf einer Routine" in asked and "Küchenlicht einschalten" in asked
+    phone.says("Danke")
+    assert "Entwurf einer Routine" not in home.ollama.asked("decide")[-1]["messages"][-1]["content"]

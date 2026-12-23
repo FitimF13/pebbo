@@ -4,7 +4,7 @@
 
 | Path | Content |
 | --- | --- |
-| `core/` | Core service in Python: FastAPI, the Pipecat voice pipeline, the network guard and `tools/e2e_voice.py` |
+| `core/` | Core service in Python: FastAPI, the Pipecat voice pipeline, the network guard, and in `tools/` the [end-to-end voice script and the model probes](running.md#testing-without-a-microphone) |
 | `apps/web/` | PC app with face and voice client, and web settings (React, Vite) |
 | `apps/mobile/` | Native iOS and Android app (Expo, React Native), see [phone app](phone.md) |
 | `packages/contracts/` | TypeScript types for the core's API, shared by the apps |
@@ -64,7 +64,7 @@ Tests may only reach loopback addresses. Any other connection fails immediately:
 
 Each guard has its own test that proves an external connection is rejected.
 
-The running core has its own guard as well (`core/src/pebbo/netguard.py`): it blocks TCP connections and UDP datagrams to public addresses unless a host is explicitly allowed, including those asyncio makes through the Windows IOCP proactor, and `pebbo.runtime` switches off the telemetry of ONNX Runtime and Hugging Face before those libraries load. Never weaken or bypass the guard. If a feature needs an external service, test it against a local fake.
+The running core has its own guard as well (`core/src/pebbo/netguard.py`): it blocks TCP connections and UDP datagrams to public addresses unless a host is explicitly allowed, including those asyncio makes through the Windows IOCP proactor, and `pebbo.runtime` switches off the telemetry of ONNX Runtime and Hugging Face before those libraries load. Never weaken or bypass the guard. If a feature needs an external service, test it against a local fake. `core/tests/fake_ollama.py` stands in for the language model on 127.0.0.1, so tests run Pebbo's real requests and parsing.
 
 Known gap: on Windows, asyncio's default Proactor event loop opens TCP connections through `ConnectEx` and sends datagrams through the proactor, which bypasses `socket.socket.connect` and `sendto`. Neither `pytest-socket` nor the runtime guard sees those connections. Code that connects with asyncio must check addresses itself (as `pebbo.tools.mcp` does), and tests must never point asyncio clients at public addresses, not even with the guards active.
 

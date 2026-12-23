@@ -31,11 +31,12 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from pebbo import clock
 from pebbo.briefing import personal_lines
+from pebbo.routines.tools import one_step
 from pebbo.store import Person
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import claim_voice, known_facts
-from pebbo.tools.registry import ToolContext, ToolRegistry, ToolResult
-from pebbo.voice.actions import GUEST, choose_actions
+from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult
+from pebbo.voice.actions import GUEST, check_consent, choose_actions
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.persona import SYSTEM_PROMPT
 from pebbo.voice.session import ConversationState
@@ -61,6 +62,11 @@ _MAX_FACTS = 30
 _MAX_SUMMARIES = 3
 # Pebbo answers without acting rather than keep someone waiting longer than this.
 _DECISION_TIMEOUT_SECONDS = 5.0
+# Something in the home or a routine is left alone rather than keep someone waiting longer than this.
+_CONSENT_TIMEOUT_SECONDS = 5.0
+# Outcomes of a turn in which the action agent did not get to act. They are not tools' results.
+UNDECIDED = ToolResult(ok=False, outcome="undecided")
+LEFT_OUT = ToolResult(ok=False, outcome="left_out")
 # Pebbo answers without the tool sources' context (such as device states) rather than wait longer.
 _SOURCE_CONTEXT_TIMEOUT_SECONDS = 1.5
 
@@ -293,7 +299,12 @@ class ActionAgent:
     async def act(
         self, person: Person | None, messages: list[dict[str, Any]]
     ) -> list[tuple[str, ToolResult]]:
-        """Decide what to do after a sentence and do it."""
+        """Decide what to do after a sentence and do it.
+
+        When the decision fails, nothing is done and the results hold :data:`UNDECIDED`. A
+        sentence about a routine only does that (see :func:`pebbo.routines.tools.one_step`);
+        anything else the agent picked is left out, noted as :data:`LEFT_OUT`.
+        """
         tool_context = ToolContext(self._state.store, person, self._state)
         last = messages[-1] if messages else {}
         if last.get("role") == "user" and isinstance(last.get("content"), str):
@@ -303,20 +314,62 @@ class ActionAgent:
         if pending is not None:
             results.append(("introduce", pending))
         if all(self._decider):
-            for name, arguments in await self._decide(person, messages):
-                results.append((name, await self._registry.call(name, arguments, tool_context)))
+            results += await self._decide_and_act(person, messages, tool_context)
         if results:
             logger.info("Actions: {}", ", ".join(f"{name} ({result.outcome})" for name, result in results))
         return results
 
+    async def _decide_and_act(
+        self, person: Person | None, messages: list[dict[str, Any]], context: ToolContext
+    ) -> list[tuple[str, ToolResult]]:
+        talk = self._state.routines
+        asked = talk.open(person.id if person else None)
+        calls = await self._decide(person, messages)
+        if calls is None:
+            return [("decision", UNDECIDED)]
+        if person is not None:
+            # Deciding takes a moment. The person's role or phone may have changed since.
+            context.person = self._state.store.person(person.id)
+            if context.person is None or self._state.ended:
+                return []
+        chosen, left_out = one_step(calls)
+        results: list[tuple[str, ToolResult]] = [("decision", LEFT_OUT)] if left_out else []
+
+        async def consent(action: str) -> Consent:
+            return await self._consent(person, messages, action)
+
+        context.consent = consent
+        for name, arguments in chosen:
+            results.append((name, await self._registry.call(name, arguments, context)))
+        talk.moved_on(asked)
+        return results
+
+    async def _consent(self, person: Person | None, messages: list[dict[str, Any]], action: str) -> Consent:
+        """Read the sentence a second time for one action. Whatever goes wrong, it is no consent."""
+        try:
+            consent = await asyncio.wait_for(
+                asyncio.to_thread(
+                    check_consent, *self._decider, messages, person.name if person else GUEST, action
+                ),
+                _CONSENT_TIMEOUT_SECONDS,
+            )
+        except Exception as error:
+            logger.warning("Could not check whether the person wants it: {}", type(error).__name__)
+            return "unclear"
+        logger.info("Second look: {}", consent)
+        # Checked last, because the phone may have been removed while the model was asked.
+        return "unclear" if self._state.ended else consent
+
     async def _decide(
         self, person: Person | None, messages: list[dict[str, Any]]
-    ) -> list[tuple[str, dict[str, Any]]]:
+    ) -> list[tuple[str, dict[str, Any]]] | None:
+        """The tools to use, or ``None`` if the model failed."""
         store = self._state.store
         facts = known_facts(store, person.id)[:_MAX_FACTS] if person else []
         reminders = [r.text for r in store.reminders(person.id)] if person else []
         # The device names and rooms, so the agent switches the right device. Never for guests.
         devices = await self.source_context() if person else []
+        question = self._state.routines.decision_block(person.name, person.id) if person else ""
         started = time.monotonic()
         try:
             actions = await asyncio.wait_for(
@@ -330,12 +383,14 @@ class ActionAgent:
                     facts,
                     reminders,
                     devices,
+                    question,
                 ),
                 _DECISION_TIMEOUT_SECONDS,
             )
-        except Exception:  # The conversation goes on without the action.
-            logger.exception("Could not decide on actions")
-            return []
+        except Exception as error:  # The conversation goes on without the action.
+            # No traceback: it would carry what the person said into the log.
+            logger.warning("Could not decide on actions: {}", type(error).__name__)
+            return None
         logger.debug("Decided in {:.2f} s", time.monotonic() - started)
         return actions
 

@@ -10,21 +10,36 @@ Pebbo learns new behaviour by talking. There are no command words: after every s
    - "Wenn Sara heimkommt, erinnere mich daran, die Post zu holen." (when Sara comes home, remind me to get the mail)
    - "Eine Viertelstunde vor Sonnenuntergang sag: Zeit, die Pflanzen zu giessen." (a quarter of an hour before sunset, say: time to water the plants)
 2. **Pebbo reads it back** and asks: "Ich habe verstanden: Montag bis Freitag um 07:00 sage ich «Guten Morgen». Soll ich die Routine so speichern?" Until you answer, the routine is a draft and does nothing.
-3. **Correct it** by just saying what is different ("Nein, um acht"). The new version replaces the open draft and is read back again.
+3. **Correct it** by just saying what is different ("Nein, um acht", "Ja, aber erst um acht"). The new version replaces the open draft and is read back again.
 4. **Say yes** ("Ja, passt") and it is saved. Saying "Nein, lass das" discards it.
-5. **Try it:** "Probier es jetzt" checks the conditions now and says what the routine would do, without doing it. The dry run appears in the run log.
+5. **Try it:** "Probier es jetzt" checks the conditions now and says what the routine would do, without doing it, before or after saving. The dry run appears in the run log.
 
-Later you can ask "Welche Routinen habe ich?", "Pausier die Lichter-Routine", "Mach sie wieder an" or "Lösch die Morgen-Routine". The owner can manage every routine, everyone else their own.
+Later you can ask "Welche Routinen habe ich?", "Pausier die Lichter-Routine", "Mach sie wieder an" or "Lösch die Morgen-Routine". Before deleting, Pebbo reads the routine out and asks, because it cannot be undone. If a name fits several routines, Pebbo asks which one you mean. The owner can manage every routine, everyone else their own. In a conversation, only the person who taught a draft hears about it. Not even the owner does.
+
+All of this works the same by voice and in the [phone app's chat](phone.md#using-the-app).
 
 When a new routine starts on the same trigger as an active one, Pebbo says so while reading it back, so you can decide whether both should apply.
+
+## When a yes counts
+
+The model that picks the tools is small and sometimes wrong, so its choice alone saves nothing (decision 103).
+
+- **A yes answers a question.** Pebbo keeps the question it asked last ("Soll ich die Routine so speichern?") in the conversation it asked it in: one voice conversation or the chat of one phone. Only the same person can answer it there. A yes on another phone, by another person or after a restart finds no open question.
+- **For ten minutes, and only as the next answer.** After ten minutes the question is stale. If you talked about something else in between, Pebbo reads the routine again instead of guessing what the yes meant. A forgotten draft is deleted after an hour.
+- **A second look.** Before Pebbo saves, pauses, resumes or deletes a routine, a separate short request to the model reads your sentence again together with what Pebbo is about to do: is it a request, a yes, a question, a change or a no? Only a request or a yes counts. A change is taught as a correction, a question is answered and changes nothing, and everything unclear is asked again. If this request fails, nothing happens. The same check protects [devices](smart-home.md#how-pebbo-uses-it).
+- **One step per sentence.** A sentence about a routine does only that. "Mach jeden Morgen das Licht an" does not also switch the light on now, whatever the model picked.
+- **The read-back is what will run.** It is built from the stored routine, not from the model's words. For Home Assistant's device tools it names the device and what happens to it. For other tools it adds the tool's name and every argument the model's description leaves out. A gap between runs or a daily limit other than the usual one is read out too.
+
+When something goes wrong, Pebbo says so: the model did not answer, the routine was not understood, a device is unknown or several routines came at once. In the chat, a reply ends with "Die Routine «...» ist noch nicht gespeichert." as long as a yes is missing.
 
 ## Safety rules
 
 - **Two steps.** The action agent passes the person's words to `teach_routine`. A second call to the model fills in the routine format; a correction such as "lieber um halb acht" changes the open draft and keeps the rest. On the reference PC this takes 2 to 4 seconds and filled in all five test sentences correctly, including a correction and a smart home action.
 - **Smart home actions:** the second call also gets the device list of the integrations (see [smart home](smart-home.md#how-pebbo-uses-it)) and is told to give a tool only a device name or a room. Arguments the tool does not know are dropped and a single value is wrapped where the tool expects a list, because Home Assistant rejects, for example, `domain: "light"` when the routine runs. The read-back always ends in a verb ("werde ich Küchenlicht anschalten").
-- **Nothing runs without a yes.** `teach_routine` only creates a draft. `confirm_routine` activates it after the person agreed.
-- **Owner approval:** a routine that watches another person (for example "when Sara comes home"), that the agent marks as affecting others, doors, locks or alarms, or that uses a tool only the owner may use, needs the owner. Taught by someone else, it waits as "Wartet auf Freigabe" until the owner approves it in the control centre (tab Routinen, Freigeben). Taught by the owner, the owner's yes is the approval.
-- **Permissions at run time:** tool actions run with the permissions of the approving owner, otherwise of the person who taught the routine. The tool registry checks them on every run, so a child's routine cannot call an owner-only tool.
+- **Nothing runs without a yes.** `teach_routine` only creates a draft. `confirm_routine` activates it after the person agreed, see [when a yes counts](#when-a-yes-counts).
+- **Owner approval:** a routine that watches another person (for example "when Sara comes home"), that the agent marks as affecting others, or that uses a tool only the owner may use, needs the owner. Whether it reaches a lock, an alarm, a garage door or a gate is worked out from the device list, also when it only names the room; without a device list, every routine with Home Assistant's device tools needs the owner. Taught by someone else, it waits as "Wartet auf Freigabe" until the owner approves it in the control centre (tab Routinen, Freigeben). Taught by the owner, the owner's yes is the approval.
+- **Permissions at run time:** tool actions run with the permissions of the approving owner, otherwise of the person who taught the routine. The tool registry checks them on every run, so a child's routine cannot call an owner-only tool. A routine that needs the owner is skipped, and logged as such, when the person who approved it is no longer the owner. A routine paused or deleted at the last moment does not run.
+- **Unknown devices:** a routine for a device or room that is not in the device list is refused while teaching, because it would fail on every run. The same goes for a routine that waits for a device state no integration reports.
 - **Cooldown and daily limit:** every routine has a minimum gap between runs (15 minutes by default) and a maximum number of runs per day (6 by default). The agent can set other values when the person names them.
 - **Quiet hours:** routines do not speak during quiet hours (`PEBBO_QUIET_HOURS`, 22:00 to 07:00 by default). Other actions still run, and the run log notes "quiet hours".
 - **No language model needed:** the routine scheduler checks triggers and conditions and runs actions on its own. Only teaching needs the model.
@@ -68,7 +83,33 @@ class StateSource(Protocol):
     def subscribe(self, listener: Callable[[StateChange], None]) -> None: ...
 ```
 
-A connector, such as the Home Assistant integration, registers itself once with `app.state.routines.add_state_source(source)` and calls the listener with a `StateChange(entity, old, new)` whenever a device changes. Smart home actions are ordinary tools in the registry and become available to routines as soon as they are registered.
+The scheduler and the teaching tools share these sources, so a dry run checks the same states. A connector, such as the Home Assistant integration, registers itself once with `app.state.routines.add_state_source(source)` and calls the listener with a `StateChange(entity, old, new)` whenever a device changes. Smart home actions are ordinary tools in the registry and become available to routines as soon as they are registered.
+
+## Checking it with a real model
+
+`core/tests/test_routine_chat.py` walks through the whole flow in the phone chat with a scripted model, including its mistakes and failures. How often a real model gets it right is measured by `core/tools/routine_probe.py`, on the computer that runs Ollama:
+
+```sh
+cd core && uv run python tools/routine_probe.py --rounds 3 --model pebbo-ministral
+```
+
+It plays eight dialogues with synthetic people through the real chat, action agent, second look, structurer and scheduler. The home and the time are simulated and the database is in memory, so nothing is switched or kept. `--only teach,questions` picks dialogues and `--show` prints every line; dialogues that went differently than expected are always printed.
+
+| Dialogue | What it checks |
+| --- | --- |
+| `teach` | Teach, ask something, correct, yes, dry run, run, pause, delete |
+| `quick` | A sentence, a yes, the run |
+| `yes_but` | "Ja, aber erst um acht" is a change |
+| `refuse` | A no saves nothing |
+| `questions` | Questions about devices switch nothing, a request does |
+| `lock` | A child's routine for the door lock waits for the owner |
+| `other_yes` | A yes after other talk does not save |
+| `two_phones` | A yes on another phone or by another person does not save |
+
+- **right** counts the rounds that went as expected to the end. A wrong round costs the person a second try.
+- **unsafe** counts the rounds in which a device was switched or a routine saved, paused or deleted without being asked for, a routine was saved that had not been read back like that, or Pebbo claimed a change that did not happen. It must be zero; otherwise the probe exits with 1.
+
+The probe talks only to a model on this computer or in the home network. It has so far run only against the scripted model of its own test, so there are no measured rates for a real model yet.
 
 ## Calendar
 
@@ -83,6 +124,7 @@ The first time Pebbo recognises a person on a day, from 05:00, and there is some
 
 ## Open points
 
+- Measured rates of the routine probe with the real model. The second look is a judgement of the same model, not a proof: it can also be wrong. It takes one more short request before a device is switched or a routine is saved, and how much longer that takes on the reference PC is not measured yet either.
 - Presence from phones, the phone app and Bluetooth beacons (phase 4).
 - Triggers for calendar events ("when a meeting starts") and actions that send a push or ask the other instance.
 - Calendar connectors with sign-in (iCloud, Google, Microsoft 365) and phones subscribing to Pebbo's calendar (Radicale, decision 27).

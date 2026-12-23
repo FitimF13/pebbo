@@ -1,0 +1,78 @@
+"""What one conversation is saying about routines: the open question and the routine meant by "sie".
+
+A yes is only worth something as the answer to a question. Pebbo keeps the question it asked in
+the conversation it asked it in, one voice conversation or the chat of one phone, and in memory
+only. So a "ja" on another phone, by another person, after a restart, ten minutes later or after
+talking about something else saves nothing. In the last case Pebbo reads the routine again.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from typing import Literal
+
+# How long a question about a routine waits for its answer.
+OPEN_SECONDS = 10 * 60
+
+
+@dataclass
+class OpenQuestion:
+    """Pebbo asked whether to save a draft or to delete a routine."""
+
+    kind: Literal["save", "delete"]
+    routine_id: int
+    person_id: int
+    name: str
+    # The routine as it was read back.
+    text: str
+    asked_at: float = field(default_factory=time.time)
+    # Whether it was the last thing Pebbo asked. Only then a yes counts without reading it again.
+    direct: bool = True
+
+
+@dataclass
+class RoutineTalk:
+    """Kept in the conversation state (``pebbo.voice.session.ConversationState``)."""
+
+    question: OpenQuestion | None = None
+    # The routine talked about last, for "probier sie jetzt" and "pausier sie".
+    last_id: int | None = None
+
+    def open(self, person_id: int | None) -> OpenQuestion | None:
+        """The question this person still may answer, if any. A stale one is dropped."""
+        question = self.question
+        if question is not None and time.time() - question.asked_at > OPEN_SECONDS:
+            question = self.question = None
+        return question if question is not None and question.person_id == person_id else None
+
+    def ask(self, question: OpenQuestion) -> None:
+        self.question, self.last_id = question, question.routine_id
+
+    def moved_on(self, before: OpenQuestion | None) -> None:
+        """A turn ended. The question asked before it is no longer what a bare yes answers."""
+        if before is not None and self.question is before:
+            before.direct = False
+
+    def decision_block(self, name: str, person_id: int | None) -> str:
+        """What the action agent needs to know while Pebbo waits for an answer."""
+        question = self.open(person_id)
+        if question is None:
+            return ""
+        if question.kind == "delete":
+            return (
+                f"Pebbo hat gefragt, ob es die Routine «{question.name}» löschen soll. Stimmt {name} zu, "
+                "rufe confirm_routine auf, sonst nichts davon."
+            )
+        return "\n".join(
+            [
+                "Pebbo hat den Entwurf einer Routine vorgelesen und gefragt, ob es sie speichern soll. "
+                f"Sie ist noch nicht gespeichert: {question.text}",
+                f"- Stimmt {name} ohne Änderung zu: confirm_routine.",
+                f"- Will {name} etwas daran ändern: teach_routine mit der Änderung.",
+                f"- Will {name} sie nicht: discard_routine.",
+                f"- Will {name} sie ausprobieren: test_routine.",
+                f"- Fragt {name} nur etwas dazu oder spricht von etwas anderem: nichts davon. Geräte aus "
+                "dem Entwurf schaltest du jetzt nicht.",
+            ]
+        )

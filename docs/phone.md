@@ -23,7 +23,7 @@ How it works:
 
 ## Using the app
 
-- **Chat:** write to Pebbo. Pebbo answers with the same personality and the same knowledge as when you talk to it, and its face at the top shows its feeling. It acts the same way: "Merk dir, ich trinke Kaffee ohne Zucker" stores a fact, "Erinnere mich morgen um acht ans Paket" plans a reminder, "Vergiss das" removes the last fact. What Pebbo did appears as small confirmations under its answer.
+- **Chat:** write to Pebbo. Pebbo answers with the same personality and the same knowledge as when you talk to it, and its face at the top shows its feeling. It acts the same way: "Merk dir, ich trinke Kaffee ohne Zucker" stores a fact, "Erinnere mich morgen um acht ans Paket" plans a reminder, "Vergiss das" removes the last fact. What Pebbo did appears as small confirmations under its answer. Routines are taught, confirmed, tried, paused and deleted here as well, see [routines](routines.md#teaching-a-routine).
 - **Erinnerungen:** your open reminders. Swipe down to refresh, tap the bin to cancel one.
 - **Gedächtnis:** what Pebbo knows about you and where it comes from. Tap the bin to delete an entry.
 - **Einstellungen:** who this phone belongs to, the Pebbo it talks to, and **Entkoppeln**.
@@ -33,6 +33,8 @@ How it works:
 Pebbo writes its answer while the action agent decides, as in a voice conversation. In the app, the answer is cleaned like speech (no stage directions such as "*Das System hat …*", emojis or markdown), does not repeat a confirmation that is shown under it, and is replaced by the tool's result when a tool read what was asked, such as "Was habe ich morgen?", "Was steht heute an?" or "Welche Routinen habe ich?".
 
 The chat thinks on the same compute device as a new voice conversation (see [compute](compute.md)). It keeps the last ten messages per phone in the core's memory, so "das" in "vergiss das" refers to the right thing. They are not stored in the database and are gone when the core restarts. Text chats are not summarised yet.
+
+A question Pebbo asked, such as "Soll ich die Routine so speichern?", also belongs to one phone and its person and waits ten minutes ([when a yes counts](routines.md#when-a-yes-counts)). Removing a phone ends its conversation at once, also while Pebbo is still thinking about a message. When Pebbo could not decide whether to do something, or only did part of it, the reply says what was not done. If only the written answer fails after a tool ran, the reply still tells what the tool did.
 
 ## App API
 
@@ -124,11 +126,12 @@ These parts of phase 4 need external accounts or services and are not built yet:
 - **App Store release** and signed builds through Codemagic (decision 29), with a demo mode for the review (phase 8).
 - **Presence-based delivery:** deciding between speaking and pushing by where the person is.
 
-Also not in this first version: talking to Pebbo by voice in the app, approvals, routines, switching between home and office, widgets and quick actions, and summaries of text chats.
+Also not in this first version: talking to Pebbo by voice in the app, approvals, routines, switching between home and office, widgets and quick actions, and summaries of text chats. The chat can teach and manage routines, but the app has no list of them yet.
 
 ## Tests
 
 - Core (`core/tests/test_phones.py`, offline with the network guard): pairing, single-use and expiring codes, wrong-code limit, hashed storage, token checks, immediate revocation, the access policy (app API from the home network yes, from public addresses no, control centre from the home network no), chat with a fake model including tools, history and model errors, scoping of one person's data, and due reminders.
+- Routines in the chat (`core/tests/test_routine_chat.py`, against a scripted model on 127.0.0.1 and a simulated home): teaching to deletion, questions and unclear answers, several phones and people, stale questions, approvals, and failures of every model request.
 - Control centre (`apps/web/src/control/Phones.test.tsx`): creating a pairing with code and local QR code, the warning when the core only listens locally, closing the code once used, and removing a phone.
 - App (`apps/mobile/src/*.test.ts`) and contracts (`packages/contracts/src/phone.test.ts`): the API client, pairing from a QR link or typed input, stored credentials, chat messages and the pairing link.
 

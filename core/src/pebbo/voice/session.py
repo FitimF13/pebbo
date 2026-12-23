@@ -19,6 +19,7 @@ from pebbo.people.speaker import (
     merged,
 )
 from pebbo.presence import presence_for
+from pebbo.routines.talk import RoutineTalk
 from pebbo.store import Person, Store
 
 # An uncertain short turn does not turn a recognised person into a guest.
@@ -48,6 +49,10 @@ class ConversationState:
     history_owner: int | None = None
     # Whether the context holds a guest's turns, which are dropped when a person speaks.
     history_guest: bool = False
+    # The question about a routine Pebbo asked in this conversation. Never shared with another one.
+    routines: RoutineTalk = field(default_factory=RoutineTalk)
+    # The phone of this chat was removed. A message still being thought about does nothing more.
+    ended: bool = False
     _pending: asyncio.Task[None] | None = None
 
     @property
@@ -118,3 +123,4 @@ class ConversationState:
         self.last_utterance = ""
         self.history_owner = None
         self.history_guest = False
+        self.routines = RoutineTalk()
