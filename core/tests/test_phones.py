@@ -13,8 +13,9 @@ from fastapi.testclient import TestClient
 from pebbo import clock, phones
 from pebbo.access import allowed
 from pebbo.app import create_app
+from pebbo.calendars.storage import calendar_book
 from pebbo.config import ServerConfig
-from pebbo.store import Store
+from pebbo.store import QUOTED_SUMMARY, WITHDRAWN_SUMMARY, Store
 from pebbo.voice import assistant
 
 
@@ -199,13 +200,15 @@ def test_a_phone_sees_and_changes_only_its_own_persons_data(store: Store) -> Non
     alex_fact = store.add_memory(alex.id, "fact", "Mag Kaffee ohne Zucker")
     sara_fact = store.add_memory(sara.id, "fact", "Spielt Tennis")
     store.add_memory(None, "fact", "Der Ersatzschlüssel liegt in der Schublade")
+    for person in (alex, sara):
+        store.add_memory(person.id, "summary", "Zitat", source=QUOTED_SUMMARY)
     alex_reminder = store.add_reminder(alex.id, "Zahnarzt", time.time() + 3600)
     sara_reminder = store.add_reminder(sara.id, "Training", time.time() + 3600)
     client = local_client(create_app(store=store))
     token = pair(client, sara.id)["token"]
 
     memories = client.get("/api/app/memories", headers=bearer(token)).json()
-    assert [m["text"] for m in memories] == ["Spielt Tennis"]
+    assert [m["text"] for m in memories] == ["Zitat", "Spielt Tennis"]
     reminders = client.get("/api/app/reminders", headers=bearer(token)).json()
     assert [r["text"] for r in reminders] == ["Training"] and reminders[0]["due_text"]
 
@@ -215,7 +218,10 @@ def test_a_phone_sees_and_changes_only_its_own_persons_data(store: Store) -> Non
 
     assert client.delete(f"/api/app/memories/{sara_fact.id}", headers=bearer(token)).status_code == 204
     assert client.delete(f"/api/app/reminders/{sara_reminder.id}", headers=bearer(token)).status_code == 204
-    assert store.memories(sara.id) == [] and store.reminders(sara.id) == []
+    assert store.facts(sara.id) == [] and store.reminders(sara.id) == []
+    # Deleting a fact also stops the use of quotes that may hold it, for this person only.
+    assert [m.source for m in store.memories(sara.id)] == [WITHDRAWN_SUMMARY]
+    assert [m.source for m in store.memories(alex.id, kind="summary")] == [QUOTED_SUMMARY]
 
 
 class FakeModel:
@@ -322,6 +328,30 @@ def test_a_tool_that_answers_the_question_replaces_the_guessed_answer(
     model.actions.append([("list_events", {"day": "morgen"})])
     reply = client.post("/api/app/chat", json={"text": "Was habe ich morgen?"}, headers=bearer(token)).json()
     assert reply == {"answer": "Morgen hast du keine Termine.", "emotion": "curious", "actions": []}
+
+
+def test_chat_answers_lose_only_closing_pleasantries(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    model = FakeModel(monkeypatch)
+    alex = store.add_person("Alex", "owner")
+    now = datetime.now(clock.timezone())
+    calendar_book(store).add_event(alex.id, "Zahnarzt", now, now + timedelta(minutes=30))
+    store.add_reminder(alex.id, "Training", now.timestamp())
+    client = local_client(create_app(store=store))
+    token = pair(client, alex.id)["token"]
+    long = "Das wird ein guter Tag. Ich freu mich für dich. Dein Kabel ist beschädigt. Zieh den Stecker."
+
+    def ask(text: str) -> dict[str, Any]:
+        model.answers.append(f"[happy] {long} Wie kann ich dir sonst noch helfen?")
+        reply: dict[str, Any] = client.post(
+            "/api/app/chat", json={"text": text}, headers=bearer(token)
+        ).json()
+        return reply
+
+    for question in ("Ich habe morgen frei", "Erzähl mal kurz", "Was habe ich heute vor?"):
+        assert ask(question)["answer"] == long
+    model.actions.append([("daily_briefing", {})])
+    briefing = ask("Und was steht an?")["answer"]  # A greeting, the appointments and the reminders.
+    assert "Alex!" in briefing and "Zahnarzt" in briefing and "Training" in briefing
 
 
 def test_chat_history_is_short_and_per_phone(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:

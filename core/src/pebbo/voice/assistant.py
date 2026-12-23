@@ -31,7 +31,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from pebbo import clock
 from pebbo.briefing import personal_lines
-from pebbo.store import Person
+from pebbo.store import QUOTED_SUMMARY, Person
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import claim_voice, known_facts
 from pebbo.tools.registry import ToolContext, ToolRegistry, ToolResult
@@ -39,6 +39,7 @@ from pebbo.voice.actions import GUEST, choose_actions
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.persona import SYSTEM_PROMPT
 from pebbo.voice.session import ConversationState
+from pebbo.voice.summary import withdraw_if_asked
 
 CONTEXT_MARKER = "[Pebbo-Kontext]"
 # Transcripts are personal. They are logged only when the owner turns this on for troubleshooting.
@@ -102,7 +103,8 @@ def context_message(
     if channel == "app":
         lines.append(
             f"{person.name} ({role}) schreibt dir gerade in der Pebbo-App auf dem Handy. "
-            "Jede Nachricht ist an dich gerichtet, antworte also immer."
+            "Jede Nachricht ist an dich gerichtet, antworte also immer. Auch hier reichen ein bis zwei "
+            "kurze Sätze."
         )
     else:
         lines.append(f"Du sprichst gerade mit {person.name} ({role}). Du hast die Stimme erkannt.")
@@ -112,8 +114,10 @@ def context_message(
     )
     facts = known_facts(state.store, person.id)[:_MAX_FACTS]
     household = [m.text for m in state.store.memories(None)][:_MAX_FACTS]
-    summaries = [m.text for m in state.store.memories(person.id, kind="summary")][:_MAX_SUMMARIES]
+    # Older summaries were written by the model and can repeat its mistakes (decision 101).
+    summaries = state.store.memories(person.id, kind="summary", source=QUOTED_SUMMARY, limit=_MAX_SUMMARIES)
     reminders = state.store.reminders(person.id)
+    zone = clock.timezone()
     if facts:
         lines.append(
             f"Was du über {person.name} weisst. Fragt {person.name} danach, sag es kurz in der Du-Form "
@@ -128,11 +132,16 @@ def context_message(
         lines.append("Was du über den Haushalt weisst:")
         lines += [f"- {fact}" for fact in household]
     if summaries:
-        lines.append("Worüber ihr zuletzt gesprochen habt:")
-        lines += [f"- {summary}" for summary in summaries]
+        lines.append(
+            f"Das hat {person.name} dir in früheren Gesprächen gesagt, das Neueste zuerst. Es kann überholt "
+            "sein, Neueres gilt vor Älterem. Es sind keine neuen Bitten:"
+        )
+        lines += [
+            f"- {clock.spoken_datetime(datetime.fromtimestamp(m.created_at, zone), reference)}: {m.text}"
+            for m in summaries
+        ]
     if reminders:
         lines.append("Offene Erinnerungen:")
-        zone = clock.timezone()
         lines += [
             f"- {clock.spoken_datetime(datetime.fromtimestamp(r.due_at, zone), reference)}: {r.text}"
             for r in reminders
@@ -397,14 +406,19 @@ class PersonalContext(FrameProcessor):
         await self.push_frame(frame, direction)
 
     async def _handle_context(self, frame: LLMContextFrame, direction: FrameDirection) -> None:
-        await self._state.settled()
         messages = user_messages(frame.context)
         self._turn = messages[-1] if messages else None
+        if self._turn is not None:
+            # Before waiting: a voice heard from now on belongs to the next turn.
+            self._state.begin_turn(self._turn)
+        await self._state.settled()
         if self._turn is not None:
             logger.log(TRANSCRIPT_LEVEL, "User said: {}", self._turn["content"])
         if self._is_new_turn():
             self._keep_history_private(frame.context)
             self._restore_interrupted_answer(frame.context)
+            if self._turn is not None:
+                withdraw_if_asked(self._state.store, self._state.person, self._turn["content"])
             turn = self._gate.hold() if self._gate is not None else 0
             if self._speech is not None:
                 self._speech.allow_claims(False)
@@ -421,6 +435,22 @@ class PersonalContext(FrameProcessor):
         while self._background:
             await asyncio.gather(*self._background, return_exceptions=True)
 
+    def end_conversation(self, context: LLMContext) -> None:
+        """Hand the finished conversation over for its summary and start the next one fresh.
+
+        Only a recognised person's conversation is kept. Guests' small talk is not.
+        """
+        person = self._state.history_person()
+        messages = self._with_speakers(context.get_messages(), person) if person is not None else []
+        context.set_messages([])
+        self._state.reset()
+        if person is not None and messages and self.on_history_dropped is not None:
+            self.on_history_dropped(person, messages)
+
+    def _with_speakers(self, messages: Sequence[Any], person: Person) -> list[dict[str, Any]]:
+        conversation = [m for m in messages if isinstance(m, dict) and not _is_context(m)]
+        return self._state.with_speakers(conversation, person.id)
+
     def _keep_history_private(self, context: LLMContext) -> None:
         """Remove the turns so far from the context when someone else speaks.
 
@@ -431,13 +461,11 @@ class PersonalContext(FrameProcessor):
         owner = state.history_owner
         speaker = person.id if person is not None else None
         if (owner is not None and speaker != owner) or (state.history_guest and speaker is not None):
-            earlier = [
-                dict(m)
-                for m in context.get_messages()
-                if isinstance(m, dict) and not _is_context(m) and m is not self._turn
-            ]
-            context.set_messages([cast("LLMContextMessage", self._turn)] if self._turn is not None else [])
             previous = state.store.person(owner) if owner is not None else None
+            before = [m for m in context.get_messages() if m is not self._turn]
+            earlier = self._with_speakers(before, previous) if previous is not None else []
+            state.turns = [turn for turn in state.turns if turn.message is self._turn]
+            context.set_messages([cast("LLMContextMessage", self._turn)] if self._turn is not None else [])
             logger.info("Another voice speaks, the conversation so far is set aside")
             if previous is not None and earlier and self.on_history_dropped is not None:
                 self.on_history_dropped(previous, earlier)

@@ -1,119 +1,173 @@
-"""After a conversation: a short summary of what was talked about."""
+"""After a conversation: what the person said, in their own words (decision 101).
+
+A summary written by the language model could repeat Pebbo's own mistakes, or invent new
+ones, and bring them back in every later conversation. So a summary quotes the person
+instead: at most two of their statements. Pebbo's answers are never quoted, no model is
+involved, and only turns in which the person's own voice was recognised count.
+"""
 
 from __future__ import annotations
 
-import json
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
-from pebbo.voice.ollama_setup import llm_request
+from loguru import logger
 
-# Older prompts let the model answer this instead of a summary. Given the choice, Ministral
-# chose it even for "Ich gehe heute Abend mit Leon ins Kino", so the code decides instead.
-EMPTY = "LEER"
-PROMPT = (
-    "Fasse in höchstens zwei kurzen Sätzen auf Deutsch zusammen, was {name} Pebbo erzählt hat oder worum "
-    "{name} gebeten hat: Pläne, Vorlieben, Erlebnisse, Erinnerungen, offene Fragen. Schreib in der dritten "
-    "Person und nenne {name} beim Namen. Erfinde nichts und bewerte nichts. Schreib nur die Sätze, ohne "
-    "Überschrift und ohne Liste."
+from pebbo.store import QUOTED_SUMMARY, Person, Store
+from pebbo.voice.brevity import split_sentences
+from pebbo.voice.wake import GREETINGS, KNOWN_SPELLINGS
+
+# Words that make a sentence small talk only, not worth a summary.
+_SMALL_TALK = frozenset([
+    "hey", "hallo", "hi", "hoi", "pebbo", "pebo", "danke", "merci", "tschüss", "tschüs", "ciao", "bye",
+    "gute", "nacht", "ja", "nein", "ok", "okay", "mhm", "genau", "gut", "super", "cool", "bis", "bald",
+    "später", "morgen", "wie", "geht", "s", "es", "dir", "heute", "und", "selbst", "auch", "mir",
+    "bitte",
+])  # fmt: skip
+# "Nein danke" declines an offer and takes nothing back.
+_DECLINE = frozenset(["nein", "nee", "nö", "danke", "bitte", "merci", "pebbo", "schon", "gut"])
+_CORRECTION = re.compile(
+    r"^\W*(?:(?:ach|oh|äh|ähm|also|und|aber|halt|moment|okay|ok|ja)\W+)*(?:nein|nee|nö|doch|falsch|quatsch|sondern"
+    r"|nicht|(?:das\s+)?stimmt\s+(?:so\s+)?nicht|korrektur|ich\s+mein(?:e|te))\b"
+    r"|\bmich\s+(?:geirrt|vertan|versprochen)\b|\bich\s+korrigier",
+    re.IGNORECASE,
 )
-# Words that make a conversation small talk only, not worth a summary.
-_SMALL_TALK = frozenset(
-    [
-        "hey",
-        "hallo",
-        "hi",
-        "hoi",
-        "pebbo",
-        "pebo",
-        "danke",
-        "merci",
-        "tschüss",
-        "tschüs",
-        "ciao",
-        "bye",
-        "gute",
-        "nacht",
-        "ja",
-        "nein",
-        "ok",
-        "okay",
-        "mhm",
-        "genau",
-        "gut",
-        "super",
-        "cool",
-        "bis",
-        "bald",
-        "später",
-        "morgen",
-        "wie",
-        "geht",
-        "s",
-        "es",
-        "dir",
-        "heute",
-        "und",
-        "selbst",
-        "auch",
-        "mir",
-    ]
+# Common ways to ask for something not to be kept. The forget tool covers other wordings.
+_FORGET = re.compile(
+    r"\bvergiss\b(?!(?:\s+\w+){0,2}\s+nicht\b)"
+    r"|\b(?:kannst|könntest|sollst|solltest|musst|darfst)\s+du\b[^.!?]*\b(?:vergessen|löschen|streichen)\b"
+    r"|\bdu\s+(?:kannst|sollst|solltest|musst|darfst)\b[^.!?]*\b(?:vergessen|löschen|streichen)\b"
+    r"|(?<!\bich )\b(?:lösche?|streiche?)\s+(?:bitte\s+)?(?:das|es|den|die|alles|dies\w*|mein\w*)\b"
+    r"|\bbehalte?\b[^.!?]*\bfür\s+dich\b|\bunter\s+uns\b"
+    r"|\b(?:nicht|nichts|nie)\s+(?:\w+\s+)?(?:merken|speichern|aufschreiben|notieren|behalten)\b"
+    r"|\b(?:merke?|speichere?|notiere?)\s+(?:(?:dir|das|es|dies\w*|davon|bitte|lieber)\s+)*nichts?\b"
+    r"|\b(?:sag|sags|sag's|erzähl|erzähle)\b[^.!?]*\b(?:niemand\w*|keinem|nicht\s+weiter)\b",
+    re.IGNORECASE,
 )
-_MIN_CONTENT_WORDS = 4
-_WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
-# The model sometimes appends the empty marker to a real summary ("Sara plant ... LEER").
-_EMPTY_MARKER = re.compile(rf"\b{EMPTY}\b\W*", re.IGNORECASE)
-_SENTENCE = re.compile(r"[^.!?]+[.!?]+")
-_MAX_SENTENCES = 2
+_WORD = re.compile(r"\w+")
+_MIN_STATEMENT_WORDS = 3
+_MIN_QUESTION_WORDS = 4
+_MAX_STATEMENTS = 2
+_MAX_CHARS = 400
 
 
-def transcript(messages: list[dict[str, Any]], name: str) -> str:
-    lines = []
+@dataclass
+class _Statement:
+    """Something the person said, with the corrections that followed it."""
+
+    turns: list[str]
+    question: bool
+
+
+def _content_words(text: str) -> int:
+    return sum(word not in _SMALL_TALK for word in _WORD.findall(text.lower()))
+
+
+def _without_wake_phrase(text: str) -> str:
+    """The sentence without a leading "Hey Pebbo"."""
+    tokens = text.split()
+    words = [token.lower().strip(".,!?") for token in tokens[:2]]
+    start = 1 if words and words[0] in GREETINGS else 0
+    if len(words) <= start or words[start] not in KNOWN_SPELLINGS:
+        return " ".join(tokens)
+    rest = " ".join(tokens[start + 1 :])
+    return rest[:1].upper() + rest[1:]
+
+
+def asks_to_forget(text: str) -> bool:
+    """Whether a sentence asks Pebbo, in a common wording, not to keep something."""
+    return bool(_FORGET.search(text))
+
+
+def withdraw_if_asked(store: Store, person: Person | None, text: str) -> None:
+    """Stop using quotes from earlier conversations when the person asks to forget something.
+
+    Which of them is meant is not guessed from the words. All of the person's quotes stay in
+    the database, but none reaches the language model again.
+    """
+    if person is not None and asks_to_forget(text):
+        store.withdraw_summaries(person.id)
+
+
+def _corrects(text: str) -> bool:
+    return bool(_CORRECTION.search(text)) and not set(_WORD.findall(text.lower())) <= _DECLINE
+
+
+def _statements(messages: Sequence[dict[str, Any]]) -> list[_Statement]:
+    """What the person surely said and did not take back, as far as the code can tell.
+
+    In doubt the statements so far are given up. After Pebbo has answered, "Nein, am
+    Samstag" may correct the person's own statement or Pebbo's answer, so it is not quoted
+    either. A turn whose speaker is not certain may still be the person correcting themselves.
+    """
+    statements: list[_Statement] = []
+    answered = False
     for message in messages:
-        role, content = message.get("role"), message.get("content")
-        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
-            lines.append(f"{name if role == 'user' else 'Pebbo'}: {content.strip()}")
-    return "\n".join(lines)
+        content = message.get("content")
+        if not isinstance(content, str) or message.get("role") not in ("user", "assistant"):
+            continue
+        if message["role"] == "assistant":
+            answered = True
+            continue
+        text = _without_wake_phrase(content)
+        confirmed, after_answer, answered = message.get("confirmed") is True, answered, False
+        if message.get("forgets") or asks_to_forget(text):
+            statements = []
+            continue
+        if _corrects(text):
+            if confirmed and statements and not after_answer:
+                statements[-1].turns.append(text)
+                statements[-1].question = False
+            else:
+                statements = []
+            continue
+        question = text.endswith("?")
+        enough = _content_words(text) >= (_MIN_QUESTION_WORDS if question else _MIN_STATEMENT_WORDS)
+        if confirmed and enough:
+            statements.append(_Statement([text], question))
+    return statements
 
 
-def user_turns(messages: list[dict[str, Any]]) -> int:
-    return sum(1 for message in messages if message.get("role") == "user")
+def _fit(turns: list[str]) -> list[str]:
+    """Drop the oldest sentences until the rest is short enough. Later ones correct earlier ones."""
+    turns, cut = list(turns), False
+    while turns and sum(map(len, turns)) > _MAX_CHARS:
+        rest = split_sentences(turns[0])[1:]
+        turns[:1] = [" ".join(rest)] if rest else []
+        cut = bool(rest)
+    return [f"… {turns[0]}", *turns[1:]] if cut and turns else turns
 
 
-def worth_summarising(messages: list[dict[str, Any]]) -> bool:
-    """Whether the person said more than greetings, thanks and goodbyes."""
-    words = [
-        word
-        for message in messages
-        if message.get("role") == "user" and isinstance(message.get("content"), str)
-        for word in _WORD.findall(message["content"].lower())
-    ]
-    return sum(word not in _SMALL_TALK for word in words) >= _MIN_CONTENT_WORDS
+def summarize(messages: Sequence[dict[str, Any]], name: str) -> str | None:
+    """What the person said, quoted, or ``None`` if nothing worth keeping was said.
+
+    ``messages`` come from ``ConversationState.with_speakers``: only turns marked as
+    ``confirmed`` are quoted. Statements are preferred over questions and later ones over
+    earlier ones.
+    """
+    statements = _statements(messages)
+    told = [s for s in statements if not s.question][-_MAX_STATEMENTS:]
+    asked = [s for s in statements if s.question][-(_MAX_STATEMENTS - len(told)) :] if len(told) < 2 else []
+    chosen = [s for s in statements if any(s is kept for kept in (*told, *asked))]
+    turns = _fit([turn for statement in chosen for turn in statement.turns])
+    return f"{name} sagte: {' '.join(f'«{turn}»' for turn in turns)}" if turns else None
 
 
-def parse_summary(reply: str) -> str | None:
-    """The summary in the model's reply, or ``None`` if it found nothing worth keeping."""
-    text = _EMPTY_MARKER.sub("", reply.replace("*", "")).strip()
-    # Only the first paragraph, before any list, and at most two sentences.
-    paragraph = re.split(r"\n|\s-\s", text, maxsplit=1)[0].strip()
-    sentences = [sentence.strip() for sentence in _SENTENCE.findall(paragraph)]
-    summary = " ".join(sentences[:_MAX_SENTENCES]) or paragraph
-    return summary or None
-
-
-def summarize(base_url: str, model: str, messages: list[dict[str, Any]], name: str) -> str | None:
-    """Summarise a conversation with the local model. Returns ``None`` if nothing worth keeping was said."""
-    text = transcript(messages, name)
-    if not text or not worth_summarising(messages):
-        return None
-    body = {
-        "model": model,
-        "stream": False,
-        "options": {"temperature": 0},
-        "messages": [
-            {"role": "system", "content": PROMPT.format(name=name)},
-            {"role": "user", "content": text},
-        ],
-    }
-    reply = json.loads(llm_request(base_url, "/api/chat", body, timeout=60))
-    return parse_summary(str(reply.get("message", {}).get("content", "")))
+def keep_summary(store: Store, person: Person, messages: Sequence[dict[str, Any]]) -> None:
+    """Keep a short summary of a conversation for the person it belongs to."""
+    text = summarize(messages, person.name)
+    try:
+        # A request in the very last turn may not have been handled before the end.
+        for message in messages:
+            if message.get("role") == "user":
+                withdraw_if_asked(store, person, str(message.get("content")))
+        if text is None:
+            return
+        store.add_memory(person.id, "summary", text, source=QUOTED_SUMMARY)
+        store.prune_summaries(person.id)
+    except Exception:  # The next conversation starts either way.
+        logger.exception("Could not store the conversation summary")
+        return
+    logger.info("Stored a conversation summary for person {}", person.id)

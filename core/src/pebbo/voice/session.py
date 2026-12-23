@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 from loguru import logger
@@ -23,6 +25,45 @@ from pebbo.store import Person, Store
 
 # An uncertain short turn does not turn a recognised person into a guest.
 _SECONDS_TO_LOSE_IDENTITY = 3.0
+# Stretches of speech remembered for one turn. While Pebbo sleeps there can be many.
+_MAX_VOICES = 50
+
+
+@dataclass(eq=False)
+class Voice:
+    """What speaker identification found for one stretch of speech."""
+
+    order: int
+    # Whether the audio holds nothing from before the last turn, which may be someone else's.
+    fresh: bool
+    too_short: bool = False
+    # The person the voice itself matched, never one carried over from the turn before. ``None``
+    # for a guest, an unclear voice and while the identification is still running.
+    person_id: int | None = None
+
+
+@dataclass(eq=False)
+class SpokenTurn:
+    """A turn Pebbo handled, with the voices heard since the turn before."""
+
+    message: dict[str, Any]
+    voices: list[Voice]
+    # Whether the forget tool ran for this turn.
+    forgets: bool = False
+
+    def spoken_by(self, person_id: int) -> bool:
+        """Whether the person's own voice, and no other, was recognised in this turn.
+
+        For the answer Pebbo may guess: it waits only briefly for the identification and
+        keeps the person through a short unclear turn. This decides what is kept as the
+        person's words, so an open, unclear or mixed identification counts as no.
+        """
+        return (
+            bool(self.voices)
+            and all(voice.fresh for voice in self.voices)
+            and all(voice.too_short or voice.person_id == person_id for voice in self.voices)
+            and not self.voices[-1].too_short
+        )
 
 
 @dataclass
@@ -48,6 +89,13 @@ class ConversationState:
     history_owner: int | None = None
     # Whether the context holds a guest's turns, which are dropped when a person speaks.
     history_guest: bool = False
+    # The turns in the language model's context, each with the voices heard in it.
+    turns: list[SpokenTurn] = field(default_factory=list)
+    # Grows with every turn and conversation, so audio can be told apart by the turn it is from.
+    turn_count: int = 0
+    _voices: list[Voice] = field(default_factory=list)
+    _heard: int = 0
+    _applied: int = 0
     _pending: asyncio.Task[None] | None = None
 
     @property
@@ -58,11 +106,47 @@ class ConversationState:
         """The person the conversation in the context belongs to, ``None`` if only guests spoke."""
         return self.store.person(self.history_owner) if self.history_owner is not None else None
 
-    def identify_in_background(self, samples: np.ndarray) -> None:
-        """Identify the speaker of an utterance without blocking the audio pipeline."""
+    def begin_turn(self, message: dict[str, Any]) -> None:
+        """Tie the voices heard since the last turn to this one."""
+        if self.turns and self.turns[-1].message is message:
+            return
+        self.turns.append(SpokenTurn(message, self._voices))
+        self._voices = []
+        self.turn_count += 1
+
+    def note_forget(self) -> None:
+        """The person asked to forget something: nothing said until now may be quoted."""
+        if self.turns:
+            self.turns[-1].forgets = True
+
+    def with_speakers(self, messages: Sequence[dict[str, Any]], person_id: int) -> list[dict[str, Any]]:
+        """Copies of context messages. User turns say whether the person surely spoke them."""
+        turns = {id(turn.message): turn for turn in self.turns}
+        marked = []
+        for message in messages:
+            copy = dict(message)
+            if message.get("role") == "user":
+                turn = turns.get(id(message))
+                copy["confirmed"] = turn is not None and turn.spoken_by(person_id)
+                copy["forgets"] = turn is not None and turn.forgets
+            marked.append(copy)
+        return marked
+
+    def identify_in_background(self, samples: np.ndarray, *, fresh: bool = True) -> None:
+        """Identify the speaker of an utterance without blocking the audio pipeline.
+
+        ``fresh`` is false when the samples also hold speech from before the last turn.
+        """
         if self.recognizer is None:
             return
-        self._pending = asyncio.create_task(self._identify(samples))
+        self._heard += 1
+        voice = Voice(self._heard, fresh)
+        self._voices.append(voice)
+        if len(self._voices) > _MAX_VOICES:
+            # Which voices were left out is no longer known, so this turn is nobody's for sure.
+            del self._voices[0]
+            self._voices[0].fresh = False
+        self._pending = asyncio.create_task(self._identify(samples, voice))
 
     async def settled(self, timeout: float = 0.6) -> None:
         """Wait briefly for a running identification, so the answer uses the right person."""
@@ -72,14 +156,20 @@ class ConversationState:
             except TimeoutError:
                 logger.debug("Speaker identification is still running")
 
-    async def _identify(self, samples: np.ndarray) -> None:
+    async def _identify(self, samples: np.ndarray, voice: Voice) -> None:
         if self.recognizer is None:
             return
         seconds = len(samples) / SAMPLE_RATE
         result = await asyncio.to_thread(self.recognizer.identify, samples)
+        voice.too_short = result is None
+        voice.person_id = result.person_id if result is not None else None
+        if voice.order <= self._applied:
+            logger.debug("A late speaker identification is ignored, someone spoke since")
+            return
         if result is None:
             logger.info("Speaker: {:.1f} s of speech is too short to identify", seconds)
             return
+        self._applied = voice.order
         self.apply(result, seconds)
         who = f"person {self.person.id}" if self.person else "guest"
         logger.info("Speaker: {} (similarity {:.2f}, {:.1f} s)", who, result.score, seconds)
@@ -118,3 +208,8 @@ class ConversationState:
         self.last_utterance = ""
         self.history_owner = None
         self.history_guest = False
+        self.turns.clear()
+        self._voices = []
+        self.turn_count += 1
+        # An identification still running belongs to the conversation that ended.
+        self._applied = self._heard
