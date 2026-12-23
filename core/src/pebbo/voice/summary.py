@@ -2,8 +2,8 @@
 
 A summary written by the language model could repeat Pebbo's own mistakes, or invent new
 ones, and bring them back in every later conversation. So a summary quotes the person
-instead: at most two of their statements with the corrections that followed. Pebbo's
-answers are never read, and no model is involved.
+instead: at most two of their statements. Pebbo's answers are never quoted, no model is
+involved, and only turns in which the person's own voice was recognised count.
 """
 
 from __future__ import annotations
@@ -26,21 +26,24 @@ _SMALL_TALK = frozenset([
     "später", "morgen", "wie", "geht", "s", "es", "dir", "heute", "und", "selbst", "auch", "mir",
     "bitte",
 ])  # fmt: skip
-# "Nein, das stimmt nicht" usually answers Pebbo. Next to the person's own statement it would
-# read as if they took it back, so only a correction that says something new is kept.
-_BARE_DENIAL = _SMALL_TALK | frozenset([
-    "nee", "nö", "doch", "das", "stimmt", "nicht", "falsch", "so", "war", "ist", "gar", "quatsch",
-    "aber", "überhaupt", "richtig",
-])  # fmt: skip
+# "Nein danke" declines an offer and takes nothing back.
+_DECLINE = frozenset(["nein", "nee", "nö", "danke", "bitte", "merci", "pebbo", "schon", "gut"])
 _CORRECTION = re.compile(
-    r"^\W*(?:nein|nee|nö|doch|falsch|quatsch|sondern|nicht|(?:das\s+)?stimmt\s+nicht|korrektur|ich\s+mein(?:e|te))\b"
+    r"^\W*(?:(?:ach|oh|äh|ähm|also|und|aber|halt|moment|okay|ok|ja)\W+)*(?:nein|nee|nö|doch|falsch|quatsch|sondern"
+    r"|nicht|(?:das\s+)?stimmt\s+(?:so\s+)?nicht|korrektur|ich\s+mein(?:e|te))\b"
     r"|\bmich\s+(?:geirrt|vertan|versprochen)\b|\bich\s+korrigier",
     re.IGNORECASE,
 )
+# Common ways to ask for something not to be kept. The forget tool covers other wordings.
 _FORGET = re.compile(
-    r"^\W*(?:bitte\s+)?(?:vergiss|vergesse|lösch\w*|streich\w*)\b(?!\s+(?:bitte\s+)?nicht\b)"
-    r"|\b(?:kannst|sollst)\s+du\b.*\b(?:vergessen|löschen)\b"
-    r"|\bmerk\s+dir\s+(?:das\s+)?(?:bitte\s+)?nicht\b",
+    r"\bvergiss\b(?!(?:\s+\w+){0,2}\s+nicht\b)"
+    r"|\b(?:kannst|könntest|sollst|solltest|musst|darfst)\s+du\b[^.!?]*\b(?:vergessen|löschen|streichen)\b"
+    r"|\bdu\s+(?:kannst|sollst|solltest|musst|darfst)\b[^.!?]*\b(?:vergessen|löschen|streichen)\b"
+    r"|(?<!\bich )\b(?:lösche?|streiche?)\s+(?:bitte\s+)?(?:das|es|den|die|alles|dies\w*|mein\w*)\b"
+    r"|\bbehalte?\b[^.!?]*\bfür\s+dich\b|\bunter\s+uns\b"
+    r"|\b(?:nicht|nichts|nie)\s+(?:\w+\s+)?(?:merken|speichern|aufschreiben|notieren|behalten)\b"
+    r"|\b(?:merke?|speichere?|notiere?)\s+(?:(?:dir|das|es|dies\w*|davon|bitte|lieber)\s+)*nichts?\b"
+    r"|\b(?:sag|sags|sag's|erzähl|erzähle)\b[^.!?]*\b(?:niemand\w*|keinem|nicht\s+weiter)\b",
     re.IGNORECASE,
 )
 _WORD = re.compile(r"\w+")
@@ -58,8 +61,8 @@ class _Statement:
     question: bool
 
 
-def _content_words(text: str, ignored: frozenset[str] = _SMALL_TALK) -> int:
-    return sum(word not in ignored for word in _WORD.findall(text.lower()))
+def _content_words(text: str) -> int:
+    return sum(word not in _SMALL_TALK for word in _WORD.findall(text.lower()))
 
 
 def _without_wake_phrase(text: str) -> str:
@@ -73,34 +76,57 @@ def _without_wake_phrase(text: str) -> str:
     return rest[:1].upper() + rest[1:]
 
 
-def _forget(statements: list[_Statement], request: str) -> list[_Statement]:
-    """What is left after "Vergiss das", or after "Vergiss das mit dem Kaffee"."""
-    if re.search(r"\balles\b", request, re.IGNORECASE):
-        return []
-    # German nouns are capitalised, so they name what is meant.
-    topics = {word.lower() for word in _WORD.findall(request)[1:] if word[0].isupper()}
-    meant = [s for s in statements if topics & set(_WORD.findall(" ".join(s.turns).lower()))]
-    return [s for s in statements if s not in (meant or statements[-1:])]
+def asks_to_forget(text: str) -> bool:
+    """Whether a sentence asks Pebbo, in a common wording, not to keep something."""
+    return bool(_FORGET.search(text))
+
+
+def withdraw_if_asked(store: Store, person: Person | None, text: str) -> None:
+    """Stop using quotes from earlier conversations when the person asks to forget something.
+
+    Which of them is meant is not guessed from the words. All of the person's quotes stay in
+    the database, but none reaches the language model again.
+    """
+    if person is not None and asks_to_forget(text):
+        store.withdraw_summaries(person.id)
+
+
+def _corrects(text: str) -> bool:
+    return bool(_CORRECTION.search(text)) and not set(_WORD.findall(text.lower())) <= _DECLINE
 
 
 def _statements(messages: Sequence[dict[str, Any]]) -> list[_Statement]:
+    """What the person surely said and did not take back, as far as the code can tell.
+
+    In doubt the statements so far are given up. After Pebbo has answered, "Nein, am
+    Samstag" may correct the person's own statement or Pebbo's answer, so it is not quoted
+    either. A turn whose speaker is not certain may still be the person correcting themselves.
+    """
     statements: list[_Statement] = []
+    answered = False
     for message in messages:
         content = message.get("content")
-        if message.get("role") != "user" or not isinstance(content, str):
+        if not isinstance(content, str) or message.get("role") not in ("user", "assistant"):
+            continue
+        if message["role"] == "assistant":
+            answered = True
             continue
         text = _without_wake_phrase(content)
-        if _FORGET.search(text):
-            statements = _forget(statements, text)
-        elif _CORRECTION.search(text) and not _content_words(text, _BARE_DENIAL):
+        confirmed, after_answer, answered = message.get("confirmed") is True, answered, False
+        if message.get("forgets") or asks_to_forget(text):
+            statements = []
             continue
-        elif _CORRECTION.search(text) and statements:
-            statements[-1].turns.append(text)
-            statements[-1].question = False
-        else:
-            question = text.endswith("?")
-            if _content_words(text) >= (_MIN_QUESTION_WORDS if question else _MIN_STATEMENT_WORDS):
-                statements.append(_Statement([text], question))
+        if _corrects(text):
+            if confirmed and statements and not after_answer:
+                statements[-1].turns.append(text)
+                statements[-1].question = False
+            else:
+                statements = []
+            continue
+        question = text.endswith("?")
+        enough = _content_words(text) >= (_MIN_QUESTION_WORDS if question else _MIN_STATEMENT_WORDS)
+        if confirmed and enough:
+            statements.append(_Statement([text], question))
     return statements
 
 
@@ -117,7 +143,9 @@ def _fit(turns: list[str]) -> list[str]:
 def summarize(messages: Sequence[dict[str, Any]], name: str) -> str | None:
     """What the person said, quoted, or ``None`` if nothing worth keeping was said.
 
-    Statements are preferred over questions and later ones over earlier ones.
+    ``messages`` come from ``ConversationState.with_speakers``: only turns marked as
+    ``confirmed`` are quoted. Statements are preferred over questions and later ones over
+    earlier ones.
     """
     statements = _statements(messages)
     told = [s for s in statements if not s.question][-_MAX_STATEMENTS:]
@@ -130,9 +158,13 @@ def summarize(messages: Sequence[dict[str, Any]], name: str) -> str | None:
 def keep_summary(store: Store, person: Person, messages: Sequence[dict[str, Any]]) -> None:
     """Keep a short summary of a conversation for the person it belongs to."""
     text = summarize(messages, person.name)
-    if text is None:
-        return
     try:
+        # A request in the very last turn may not have been handled before the end.
+        for message in messages:
+            if message.get("role") == "user":
+                withdraw_if_asked(store, person, str(message.get("content")))
+        if text is None:
+            return
         store.add_memory(person.id, "summary", text, source=QUOTED_SUMMARY)
         store.prune_summaries(person.id)
     except Exception:  # The next conversation starts either way.

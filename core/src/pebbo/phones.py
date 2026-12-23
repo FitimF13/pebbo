@@ -328,13 +328,15 @@ def app_router(store: Store, chat: TextChat | None = None) -> APIRouter:
 
     @router.get("/memories")
     def memories(current: Session) -> list[MemoryOut]:
-        return [_memory(memory) for memory in store.memories(current.person.id)]
+        return [_memory(memory) for memory in store.memories(current.person.id, limit=1000)]
 
     @router.delete("/memories/{memory_id}", status_code=204)
     def delete_memory(memory_id: int, current: Session) -> None:
         memory = store.memory_by_id(memory_id)
         if memory is None or memory.person_id != current.person.id:
             raise HTTPException(404, "Diesen Eintrag gibt es nicht.")
+        if memory.kind != "summary":
+            store.withdraw_summaries(current.person.id)  # A quote could still hold the deleted fact.
         store.delete_memory(memory_id)
 
     @router.post("/chat")

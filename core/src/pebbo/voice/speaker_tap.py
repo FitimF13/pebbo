@@ -39,21 +39,26 @@ class SpeakerTap(FrameProcessor):
         self._pre_roll: deque[np.ndarray] = deque()
         self._rate = SAMPLE_RATE
         self._collecting = False
+        # The turn count when the collected audio began.
+        self._since = state.turn_count
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if isinstance(frame, BotStartedSpeakingFrame):
             if self._collected() >= self._rate * MIN_SECONDS:
                 self._chunks = []
+                self._since = self._state.turn_count
         elif isinstance(frame, VADUserStartedSpeakingFrame) and not self._collecting:
             self._collecting = True
+            if not self._chunks:
+                self._since = self._state.turn_count
             self._chunks.extend(self._pre_roll)
             self._pre_roll.clear()
         elif isinstance(frame, VADUserStoppedSpeakingFrame) and self._collecting:
             self._collecting = False
             samples = self._samples()
             if len(samples):
-                self._state.identify_in_background(samples)
+                self._state.identify_in_background(samples, fresh=self._since == self._state.turn_count)
         elif isinstance(frame, InputAudioRawFrame):
             self._rate = frame.sample_rate
             self._add(np.frombuffer(frame.audio, dtype=np.int16))

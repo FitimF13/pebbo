@@ -38,6 +38,7 @@ from pebbo.voice.emotion import EMOTIONS, split_emotion
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speech_text import clean_for_speech
+from pebbo.voice.summary import withdraw_if_asked
 
 if TYPE_CHECKING:
     from pebbo.voice.pipeline import VoiceServices
@@ -156,6 +157,7 @@ class TextChat:
             state.person = person
             state.people_in_conversation.add(person.id)
             logger.log(TRANSCRIPT_LEVEL, "App message: {}", text)
+            withdraw_if_asked(self._store, person, text)
             messages = [*session.history, {"role": "user", "content": text}]
             model = self._model()
             agent = ActionAgent(state, model.base_url, model.decision_model, self._registry)
@@ -179,7 +181,7 @@ class TextChat:
             actions = confirmation_sentences(results)
             emotion, rest = split_emotion(answer)
             # The same cleaning as before speech: no stage directions, emojis or markdown.
-            answer_text = shorten(honest_answer(clean_for_speech(rest), actions), messages)
+            answer_text = shorten(honest_answer(clean_for_speech(rest), actions))
             # The model answered before the tools ran. When a tool read what was asked, such as
             # the calendar of a day, its sentence is the answer and the model's guess is dropped.
             answers = [r.say for _name, r in results if r.ok and r.say and r.outcome in ANSWERING_OUTCOMES]

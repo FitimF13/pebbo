@@ -40,7 +40,6 @@ from pebbo.voice.assistant import (
     ActionGate,
     PersonalContext,
     SpokenAnswer,
-    conversation_messages,
 )
 from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, SpokenTextMemory
 from pebbo.voice.brevity import ShortAnswerFilter
@@ -198,13 +197,7 @@ async def run_conversation(
 
     async def end_conversation() -> None:
         """Summarise the finished conversation and start the next one fresh."""
-        messages = conversation_messages(context)
-        # Only a recognised person's conversation is kept. Guests' small talk is not.
-        person = state.history_person()
-        context.set_messages([])
-        state.reset()
-        if person is not None:
-            summarise(person, messages)
+        personal.end_conversation(context)
 
     stt = services.stt()
     start_strategies: list[object] = [BackchannelAwareTurnStartStrategy(spoken=spoken)]
@@ -245,28 +238,29 @@ async def run_conversation(
         ),
     )
 
+    personal = PersonalContext(
+        state,
+        device.base_url,
+        device.model,
+        config.decision_model if device.id == 0 else "",
+        registry=services.registry,
+        speech=honest,
+        gate=gate,
+        on_history_dropped=summarise,
+        answer=answer,
+    )
     pipeline = Pipeline(
         [
             transport.input(),
             SpeakerTap(state),
             stt,
             user_aggregator,
-            PersonalContext(
-                state,
-                device.base_url,
-                device.model,
-                config.decision_model if device.id == 0 else "",
-                registry=services.registry,
-                speech=honest,
-                gate=gate,
-                on_history_dropped=summarise,
-                answer=answer,
-            ),
+            personal,
             services.llm(device),
             gate,
             EmotionTagProcessor(on_emotion),
             StageNoteFilter(),
-            ShortAnswerFilter(lambda: conversation_messages(context), honest.filter),
+            ShortAnswerFilter(honest.filter),
             services.tts(honest),
             PitchShifter(config.tts_pitch),
             SpokenTextRecorder(spoken, answer),

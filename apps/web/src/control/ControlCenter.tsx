@@ -330,9 +330,9 @@ function Memories({ memories, people, run }: { memories: Memory[]; people: Perso
                     <p>{memory.text}</p>
                     {memory.kind === 'summary' && (
                       <p className="item-meta">
-                        {memory.source === 'summary'
-                          ? 'Ältere Zusammenfassung, Pebbo nutzt sie nicht mehr'
-                          : 'Gesprächszusammenfassung'}
+                        {memory.source === 'quoted'
+                          ? 'Gesprächszusammenfassung'
+                          : 'Frühere Zusammenfassung, Pebbo nutzt sie nicht mehr'}
                       </p>
                     )}
                     {memory.source === 'learned' && <p className="item-meta">Nebenbei gelernt</p>}

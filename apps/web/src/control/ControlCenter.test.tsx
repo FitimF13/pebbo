@@ -57,7 +57,7 @@ test('lists memories and reminders in their tabs', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Gedächtnis' }));
   expect(screen.getByText('Mag Kaffee ohne Zucker')).toBeDefined();
   expect(screen.getByText('Nebenbei gelernt')).toBeDefined();
-  expect(screen.getByText('Ältere Zusammenfassung, Pebbo nutzt sie nicht mehr')).toBeDefined();
+  expect(screen.getByText('Frühere Zusammenfassung, Pebbo nutzt sie nicht mehr')).toBeDefined();
   expect(screen.getByText('Gesprächszusammenfassung')).toBeDefined();
   fireEvent.click(screen.getByRole('button', { name: 'Erinnerungen' }));
   expect(screen.getByText('Alex · morgen um 07:30')).toBeDefined();

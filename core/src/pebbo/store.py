@@ -28,6 +28,8 @@ MemoryKind = Literal["fact", "preference", "summary"]
 # deletable, but only summaries that quote the person are given to the language model.
 LEGACY_SUMMARY = "summary"
 QUOTED_SUMMARY = "quoted"
+# A quoted summary from before the person asked to forget something. Kept, but no longer used.
+WITHDRAWN_SUMMARY = "withdrawn"
 ROLES: tuple[Role, ...] = ("owner", "adult", "child", "colleague")
 
 SCHEMA = """
@@ -339,6 +341,16 @@ class Store:
             rows = self._db.execute(query, values).fetchall()
         return [self._memory(row) for row in rows]
 
+    def facts(self, person_id: int | None) -> list[Memory]:
+        """Facts and preferences of one person, newest first, however many summaries there are."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM memories WHERE person_id IS ? AND kind != 'summary' "
+                "ORDER BY created_at DESC, id DESC LIMIT 200",
+                (person_id,),
+            ).fetchall()
+        return [self._memory(row) for row in rows]
+
     def all_memories(self) -> list[Memory]:
         with self._lock:
             rows = self._db.execute("SELECT * FROM memories ORDER BY created_at DESC, id DESC").fetchall()
@@ -355,8 +367,16 @@ class Store:
         with self._lock, self._db:
             return self._db.execute("DELETE FROM memories WHERE id = ?", (memory_id,)).rowcount > 0
 
+    def withdraw_summaries(self, person_id: int) -> None:
+        """Stop using a person's quoted summaries. They stay visible until someone deletes them."""
+        with self._lock, self._db:
+            self._db.execute(
+                "UPDATE memories SET source = ? WHERE person_id = ? AND kind = 'summary' AND source = ?",
+                (WITHDRAWN_SUMMARY, person_id, QUOTED_SUMMARY),
+            )
+
     def prune_summaries(self, person_id: int, keep: int = 20) -> None:
-        """Keep the newest quoted summaries. Older ones written by the model are never removed here."""
+        """Keep the newest quoted summaries. Those no longer in use are never removed here."""
         with self._lock, self._db:
             self._db.execute(
                 "DELETE FROM memories WHERE person_id = ? AND kind = 'summary' AND source = ? AND id NOT IN "

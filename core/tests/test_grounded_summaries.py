@@ -6,28 +6,30 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from pipecat.frames.frames import Frame, LLMContextFrame
-from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.processors.frame_processor import FrameDirection
 
 from pebbo.app import create_app
-from pebbo.store import LEGACY_SUMMARY, QUOTED_SUMMARY, Person, Store
-from pebbo.voice.assistant import PersonalContext, context_message
+from pebbo.store import LEGACY_SUMMARY, QUOTED_SUMMARY, WITHDRAWN_SUMMARY, Person, Store
+from pebbo.tools import builtin_tools
+from pebbo.tools.memory import known_facts
+from pebbo.tools.registry import ToolContext
+from pebbo.voice.assistant import context_message
 from pebbo.voice.session import ConversationState
-from pebbo.voice.summary import keep_summary, summarize
+from pebbo.voice.summary import keep_summary, summarize, withdraw_if_asked
 
 COFFEE = "Ich trinke meinen Kaffee ohne Zucker."
 WRONG = "Klar, du trinkst deinen Kaffee mit viel Zucker und fährst nach Paris!"
 
 
 def dialogue(*turns: str) -> list[dict[str, Any]]:
-    """Turns of the person, and of Pebbo when they start with ">"."""
-    return [
-        {"role": "assistant", "content": turn[1:].strip()}
-        if turn.startswith(">")
-        else {"role": "user", "content": turn}
-        for turn in turns
-    ]
+    """Turns surely spoken by the person, of Pebbo (">"), or of an uncertain voice ("?")."""
+    messages: list[dict[str, Any]] = []
+    for turn in turns:
+        if turn.startswith(">"):
+            messages.append({"role": "assistant", "content": turn[1:].strip()})
+        else:
+            sure = not turn.startswith("?")
+            messages.append({"role": "user", "content": turn.lstrip("? "), "confirmed": sure})
+    return messages
 
 
 def said(*turns: str) -> str | None:
@@ -68,26 +70,116 @@ def test_a_summary_keeps_the_last_statements_before_questions() -> None:
     assert said("Hey, Papa kommt am Montag.") == "Sara sagte: «Hey, Papa kommt am Montag.»"
 
 
-def test_corrections_stay_with_what_they_correct() -> None:
-    assert said("Ich gehe am Freitag ins Kino.", "> Viel Spass!", "Nein, am Samstag.") == (
+def test_a_correction_right_after_a_statement_stays_with_it() -> None:
+    assert said("Ich gehe am Freitag ins Kino.", "Nein, am Samstag.") == (
         "Sara sagte: «Ich gehe am Freitag ins Kino.» «Nein, am Samstag.»"
     )
-    # A bare "no" answers Pebbo. Quoted alone it would take back what Sara said herself.
-    assert said(COFFEE, "> Also mit Zucker!", "Nein, das stimmt nicht!") == f"Sara sagte: «{COFFEE}»"
-    # Correcting Pebbo is a statement of its own.
-    assert said("Hallo", f"> {WRONG}", "Nein, ich trinke ihn schwarz.") == (
-        "Sara sagte: «Nein, ich trinke ihn schwarz.»"
-    )
 
 
-def test_a_forgotten_statement_is_not_quoted() -> None:
-    cinema = "Ich gehe am Freitag ins Kino."
-    assert said(cinema, COFFEE, "Vergiss das wieder.") == f"Sara sagte: «{cinema}»"
-    assert said(COFFEE, cinema, "Vergiss das mit dem Kaffee.") == f"Sara sagte: «{cinema}»"
-    assert said(COFFEE, cinema, "Bitte vergiss alles.") is None
-    assert said("Vergiss nicht, dass ich am Freitag frei habe.") == (
-        "Sara sagte: «Vergiss nicht, dass ich am Freitag frei habe.»"
-    )
+CINEMA = "Ich gehe am Freitag ins Kino."
+
+
+@pytest.mark.parametrize(
+    "correction",
+    ["Nein, am Samstag.", "Ach nein, das stimmt nicht!", "? Nein, am Samstag.", "Doch, am Montag."],
+)
+def test_an_ambiguous_correction_gives_up_what_was_said_before(correction: str) -> None:
+    # After Pebbo spoke, it may correct Sara's own statement or Pebbo's answer.
+    assert said(COFFEE, CINEMA, "> Am Montag hast du Zahnarzt.", correction) is None
+    later = "Mein Bruder Leon spielt Fussball."
+    assert said(CINEMA, "> Schön!", correction, "> Gut.", later) == f"Sara sagte: «{later}»"
+
+
+def test_declining_an_offer_takes_nothing_back() -> None:
+    assert said(COFFEE, "> Soll ich dir ein Rezept sagen?", "Nein danke.") == f"Sara sagte: «{COFFEE}»"
+    # Without the answer it replied to, nobody could tell what "ihn" was.
+    assert said(COFFEE, f"> {WRONG}", "Nein, ich trinke ihn schwarz.") is None
+
+
+FORGET = [
+    "Vergiss das wieder.",
+    "Nein, vergiss das.",
+    "Okay, vergiss das wieder.",
+    "Behalte das für dich.",
+    "Das musst du dir nicht merken.",
+    "Und vergiss das bitte.",
+    "Vergiss das mit meinen Kaffees.",
+    "Kannst du das bitte wieder vergessen?",
+    "Lösch das bitte.",
+    "Merk dir das bitte nicht.",
+    "? Vergiss das.",
+]
+
+
+@pytest.mark.parametrize("request_text", FORGET)
+def test_nothing_said_before_a_forget_request_is_quoted(request_text: str) -> None:
+    turns = (COFFEE, "> Gut.", CINEMA, "Wie spät ist es jetzt eigentlich?", "> Zehn Uhr.", request_text)
+    assert said(*turns) is None
+    later = "Mein Bruder Leon spielt Fussball."
+    assert said(*turns, "> Okay.", later) == f"Sara sagte: «{later}»"
+
+
+@pytest.mark.parametrize(
+    "text", ["Vergiss nicht, dass ich am Freitag frei habe.", "Merk dir, dass ich Tee nicht gern trinke."]
+)
+def test_other_sentences_are_no_forget_requests(text: str) -> None:
+    assert said(CINEMA, text) == f"Sara sagte: «{CINEMA}» «{text}»"
+
+
+def test_uncertain_voices_are_never_quoted() -> None:
+    assert said(COFFEE, "? Ich mag am liebsten Pfefferminztee.") == f"Sara sagte: «{COFFEE}»"
+    assert summarize([{"role": "user", "content": COFFEE}], "Sara") is None
+
+
+def sources(store: Store, person: Person) -> list[str]:
+    return [m.source for m in store.memories(person.id, kind="summary")]
+
+
+def test_a_forget_request_also_stops_older_quotes_without_deleting_them() -> None:
+    store = Store(":memory:")
+    sara, alex = store.add_person("Sara", "owner"), store.add_person("Alex", "adult")
+    for person in (sara, alex):
+        keep_summary(store, person, dialogue(COFFEE))
+    state = ConversationState(store, recognizer=None, person=sara)
+
+    withdraw_if_asked(store, None, "Vergiss das.")  # A guest changes nothing.
+    withdraw_if_asked(store, sara, "Was weisst du über Kaffee?")
+    assert "ohne Zucker" in context_message(state)
+    keep_summary(store, sara, dialogue(CINEMA, "Nein, vergiss das."))
+    assert "ohne Zucker" not in context_message(state)
+    assert sources(store, sara) == [WITHDRAWN_SUMMARY] and sources(store, alex) == [QUOTED_SUMMARY]
+    # Pruning leaves them alone.
+    store.prune_summaries(sara.id, keep=0)
+    assert sources(store, sara) == [WITHDRAWN_SUMMARY]
+
+
+def test_the_forget_tool_and_deleting_a_fact_stop_older_quotes() -> None:
+    store = Store(":memory:")
+    sara, alex = store.add_person("Sara", "owner"), store.add_person("Alex", "adult")
+    message = {"role": "user", "content": "Das mit dem Kaffee kannst du streichen"}
+    state = ConversationState(store, recognizer=None, person=sara)
+    state.begin_turn(message)
+    # Found by the action agent in any wording, also when no fact was stored.
+    keep_summary(store, sara, dialogue(COFFEE))
+    keep_summary(store, alex, dialogue(COFFEE))
+    context = ToolContext(store, sara, state)
+    result = asyncio.run(builtin_tools().call("forget", {"what": "Kaffee"}, context))
+    assert result.outcome == "missing" and sources(store, sara) == [WITHDRAWN_SUMMARY]
+    assert state.with_speakers([message], sara.id)[0]["forgets"]
+
+    client = TestClient(create_app(store=store))
+    fact = store.add_memory(alex.id, "fact", "Trinkt Kaffee ohne Zucker")
+    assert client.delete(f"/api/control/memories/{fact.id}").status_code == 204
+    assert sources(store, alex) == [WITHDRAWN_SUMMARY]
+
+
+def test_many_old_summaries_do_not_hide_facts() -> None:
+    store = Store(":memory:")
+    sara = store.add_person("Sara", "owner")
+    store.add_memory(sara.id, "fact", "Mag Tee")
+    for index in range(210):
+        store.add_memory(sara.id, "summary", f"Alt {index}", source=WITHDRAWN_SUMMARY)
+    assert known_facts(store, sara.id) == ["Mag Tee"]
 
 
 def test_a_long_story_keeps_its_end() -> None:
@@ -129,38 +221,3 @@ def test_only_quoted_summaries_are_context_also_after_a_restart(tmp_path: Path) 
     assert client.delete(f"/api/control/memories/{old.id}").status_code == 204
     assert store.memory_by_id(old.id) is None
     store.close()
-
-
-def test_each_speaker_gets_only_their_own_words() -> None:
-    store = Store(":memory:")
-    state = ConversationState(store, recognizer=None)
-
-    def keep(person: Person, messages: list[dict[str, Any]]) -> None:
-        keep_summary(store, person, messages)
-
-    processor = PersonalContext(state, on_history_dropped=keep)
-
-    async def push(_frame: Frame, _direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
-        return None
-
-    processor.push_frame = push  # type: ignore[method-assign,assignment]
-    context = LLMContext()
-    sara, alex = store.add_person("Sara", "owner"), store.add_person("Alex", "adult")
-
-    def say(person: Person | None, text: str) -> None:
-        state.person = person
-        context.add_message({"role": "user", "content": text})
-        asyncio.run(processor._handle_context(LLMContextFrame(context), FrameDirection.DOWNSTREAM))
-        context.add_message({"role": "assistant", "content": WRONG})
-
-    say(sara, COFFEE)
-    say(None, "Ich trinke am liebsten Pfefferminztee.")
-    say(alex, "Ich spiele am Montag Tennis.")
-    say(sara, "Danke Pebbo")
-
-    def quoted(person: Person) -> list[str]:
-        return [m.text for m in store.memories(person.id, kind="summary", source=QUOTED_SUMMARY)]
-
-    assert quoted(sara) == [f"Sara sagte: «{COFFEE}»"]
-    assert quoted(alex) == ["Alex sagte: «Ich spiele am Montag Tennis.»"]
-    assert not any("Pfefferminztee" in m.text or "Paris" in m.text for m in store.all_memories())

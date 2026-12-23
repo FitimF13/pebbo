@@ -1,22 +1,15 @@
-"""Keep everyday answers to one or two sentences (decision 101).
+"""Leave out the pleasantries a small model likes to add to its answers (decision 101).
 
-The persona asks for short answers, but a small model still rambles now and then. This
-filter ends an everyday answer after two sentences, in the voice conversation and in the
-app chat. It leaves an answer whole when
-
-- the person asked for more: a story, a recipe, an explanation, a list or what Pebbo knows,
-- the question or the answer is about safety, such as fire, poison or an emergency.
-
-It only sees what the language model writes. What tools read back and what Pebbo says on
-its own, such as reminders, never passes through it. When in doubt it lets an answer run
-long: a missing warning is worse than a sentence too many.
+How long an answer gets is up to the persona. Code cannot tell whether a third sentence is
+chatter or the warning that matters, so nothing is cut by length or topic. Only a few known
+closing phrases such as "Wie kann ich dir helfen?" are dropped, and only at the very end of
+an answer that already has two sentences. Everything else is always spoken and shown.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
-from typing import Any
+from collections.abc import Callable
 
 from pipecat.frames.frames import (
     Frame,
@@ -27,37 +20,21 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
-MAX_SENTENCES = 2
+SENTENCES = 2
 # "Hoi!" or "Klar, gern!" opens an answer and does not count as one of its sentences.
 _MIN_SENTENCE_WORDS = 3
-
-_DETAIL = re.compile(
-    r"ausführlich|\bdetail|\bgenauer\b|erklär|erläuter|beschreib|erzähl|geschichte|märchen|\bwitz|gedicht"
-    r"|\blied|rezept|zutaten|anleitung|\bschritt|\bwie\s+(?:funktioniert|geht\s+das|macht\s+man)"
-    r"|\bliste|aufzähl|\bzähl\b|\balle\b|\balles\s+(?:über|was|zu)\b|\bwelche"
-    r"|\bwas\s+(?:weisst|weißt)\s+du\b|\btermine\b|\berinnerungen\b|zusammenfass|\bfass\b|\blies\b|vorles"
-    r"|unterschied|vergleich|\btipps\b|\bideen\b|vorschläge|\bmehr\s+(?:dazu|darüber|davon|über|wissen|infos?)\b"
-    r"|^\W*(?:und\s+|mach\s+|red\s+)?weiter\b|^\W*mehr\b",
+# Whole sentences only. A sentence with anything else in it is not a pleasantry.
+_PLEASANTRY = re.compile(
+    r"(?:und\s+)?(?:"
+    r"(?:wie|womit|wobei)\s+kann\s+ich\s+(?:dir|euch)\s+(?:heute\s+|sonst\s+|noch\s+)*(?:weiter)?helfen"
+    r"|was\s+kann\s+ich\s+(?:heute\s+|sonst\s+|noch\s+)*für\s+(?:dich|euch)\s+tun"
+    r"|kann\s+ich\s+(?:dir|euch)\s+sonst\s+noch\s+(?:bei\s+)?(?:etwas\s+|was\s+|irgendwie\s+)?helfen"
+    r"|kann\s+ich\s+sonst\s+noch\s+(?:etwas|was)\s+für\s+(?:dich|euch)\s+tun"
+    r"|sonst\s+noch\s+(?:etwas|was)|was\s+gibt(?:['’]s|\s+es)\s+(?:sonst\s+)?neues"
+    r"|sag\s+(?:mir\s+)?(?:einfach\s+)?bescheid|ich\s+bin\s+(?:immer\s+)?für\s+(?:dich|euch)\s+da"
+    r")\s*[.!?…]*",
     re.IGNORECASE,
 )
-_BRIEF = re.compile(
-    r"\bin\s+(?:einem|zwei)\s+(?:satz|sätzen)\b|\bnicht\s+so\s+(?:ausführlich|lang)|\bkeine\s+details\b"
-    r"|\b(?:nur|ganz|dich)\s+kurz\b|\bkurz\s+und\s+knapp\b",
-    re.IGNORECASE,
-)
-# "Ja, bitte" after "Soll ich dir mehr dazu erzählen?" asks for the longer answer.
-_AGREES = re.compile(r"^\W*(?:ja|gern|gerne|klar|bitte|unbedingt|okay|ok|sicher)\b", re.IGNORECASE)
-_MAX_AGREEMENT_WORDS = 4
-_SAFETY = re.compile(
-    r"\bnotruf|\bnotfall|\bnotarzt|\brettung|feuer|\bbrenn|\bbrand|\brauch|\bpolizei|\bgift|vergift"
-    r"|gefahr|gefähr|\bachtung\b|\bvorsicht|\bwarnung|\bgas\b|gasgeruch|kohlenmonoxid|\bstromschlag|explo"
-    r"|erstick|atemnot|\bkeine\s+luft\b|bewusstlos|ohnmächtig|herzinfarkt|schlaganfall|allergi|verletz"
-    r"|\bblut|verbrannt|verbrenn|verbrüh|verätz|suizid|selbstmord|\bumbringen\b|überdosis|medikament|tablette"
-    r"|\bdosis\b|\barzt|\bärzt|\bspital|krankenhaus|\b(?:112|117|118|143|144|145)\b",
-    re.IGNORECASE,
-)
-# The morning's offer of an overview of the day closes an answer (see ``pebbo.briefing``).
-_KEEP_ENDING = re.compile(rf"{_SAFETY.pattern}|\büberblick", re.IGNORECASE)
 _WORD = re.compile(r"\w+")
 _CLOSING = "\"'»«“”)]*"
 # A full stop after these does not end a sentence: "3. Januar", "z. B.", "Dr. Meier".
@@ -87,114 +64,76 @@ def split_sentences(text: str) -> list[str]:
     return [*sentences, " ".join(current)] if current else sentences
 
 
-def needs_full_answer(messages: Sequence[dict[str, Any]]) -> bool:
-    """Whether the person's last message asks for more than a short answer, or is about safety."""
-    turns = [
-        m for m in messages if m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)
-    ]
-    if not turns or turns[-1]["role"] != "user":
-        return False
-    said = turns[-1]["content"]
-    if _SAFETY.search(said):
-        return True
-    if _BRIEF.search(said):
-        return False
-    if _DETAIL.search(said):
-        return True
-    offered = turns[-2]["content"] if len(turns) > 1 and turns[-2]["role"] == "assistant" else ""
-    agrees = _AGREES.match(said) and len(_WORD.findall(said)) <= _MAX_AGREEMENT_WORDS
-    last_offer = split_sentences(offered)[-1:] or [""]
-    return bool(agrees and last_offer[0].endswith("?") and _DETAIL.search(last_offer[0]))
-
-
 class ShortAnswer:
-    """Ends one answer, arriving in pieces, after two sentences.
+    """Drops closing pleasantries from one answer that arrives in pieces.
 
-    The first two sentences pass at once, so nothing is spoken later than before. What
-    follows is held back. If it turns out to be about safety, or to offer the morning's
-    overview, all of it is let through.
+    After the second sentence each sentence is held until it is complete, which is also when
+    speech synthesis would start on it. A pleasantry stays held until something else follows.
     ``spoken`` returns what the honesty filter leaves of a sentence: a sentence that is
-    dropped there does not use up one of the two.
+    dropped there does not count as one of the two.
     """
 
     def __init__(self, spoken: Callable[[str], str] = lambda sentence: sentence) -> None:
         self._spoken = spoken
-        self.start(full=False)
+        self.start()
 
-    def start(self, *, full: bool) -> None:
-        """Begin a new answer. A ``full`` answer passes unchanged."""
-        self._full = full
-        self._sentence = ""
+    def start(self) -> None:
+        """Begin a new answer."""
         self._count = 0
-        self._held = ""
+        self._sentence = ""
+        self._pleasantries = ""
 
     def feed(self, text: str) -> str:
         """The part of ``text`` that belongs to the answer, as far as it can be decided yet."""
         out: list[str] = []
         for char in text:
-            if self._full:
+            holding = self._count >= SENTENCES
+            self._sentence += char
+            if not holding:
                 out.append(char)
-            elif self._count >= MAX_SENTENCES:
-                self._held += char
-                if not char.isalnum():
-                    out.append(self._release_if_needed())
-            else:
-                out.append(char)
-                self._sentence += char
-                if char.isspace():
-                    self._end_of_word(newline=char == "\n")
+            if char.isspace() and (char == "\n" or ends_sentence(self._sentence)):
+                sentence, self._sentence = self._sentence, ""
+                if holding:
+                    out.append(self._release(sentence))
+                elif len(_WORD.findall(self._spoken(sentence.strip()))) >= _MIN_SENTENCE_WORDS:
+                    self._count += 1
         return "".join(out)
 
     def flush(self) -> str:
-        """The end of the answer: a held warning or offer passes, everything else held is dropped."""
-        rest = self._release_if_needed()
-        self.start(full=False)
+        """The end of the answer: held pleasantries are dropped, anything else passes."""
+        rest = self._release(self._sentence) if self._count >= SENTENCES else ""
+        self.start()
         return rest
 
-    def _release_if_needed(self) -> str:
-        if not _KEEP_ENDING.search(self._held):
+    def _release(self, sentence: str) -> str:
+        if not sentence.strip() or _PLEASANTRY.fullmatch(sentence.strip()):
+            self._pleasantries += sentence
             return ""
-        held, self._held, self._full = self._held, "", True
-        return held
-
-    def _end_of_word(self, *, newline: bool) -> None:
-        if _SAFETY.search(self._sentence):
-            self._full = True
-        elif newline or ends_sentence(self._sentence):
-            sentence, self._sentence = self._sentence.strip(), ""
-            if len(_WORD.findall(self._spoken(sentence))) >= _MIN_SENTENCE_WORDS:
-                self._count += 1
+        held, self._pleasantries = self._pleasantries, ""
+        return held + sentence
 
 
-def shorten(answer: str, messages: Sequence[dict[str, Any]]) -> str:
-    """A whole answer to the last of ``messages``, as :class:`ShortAnswer` does for a streamed one."""
+def shorten(answer: str) -> str:
+    """A whole answer without closing pleasantries, as :class:`ShortAnswer` does for a streamed one."""
     short = ShortAnswer()
-    short.start(full=needs_full_answer(messages))
     return (short.feed(answer) + short.flush()).strip()
 
 
 class ShortAnswerFilter(FrameProcessor):
-    """Keeps the language model's streamed answer short before it is spoken.
+    """Drops closing pleasantries from the language model's streamed answer before it is spoken.
 
     Sits before speech synthesis. Text the system says itself (``TTSSpeakFrame``), such as
     a tool's read-back or a reminder, passes unchanged.
     """
 
-    def __init__(
-        self,
-        conversation: Callable[[], Sequence[dict[str, Any]]],
-        spoken: Callable[[str], str] = lambda sentence: sentence,
-    ) -> None:
+    def __init__(self, spoken: Callable[[str], str] = lambda sentence: sentence) -> None:
         super().__init__()
-        self._conversation = conversation
         self._short = ShortAnswer(spoken)
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
-        if isinstance(frame, LLMFullResponseStartFrame):
-            self._short.start(full=needs_full_answer(self._conversation()))
-        elif isinstance(frame, InterruptionFrame):
-            self._short.start(full=False)
+        if isinstance(frame, (LLMFullResponseStartFrame, InterruptionFrame)):
+            self._short.start()
         elif isinstance(frame, LLMFullResponseEndFrame):
             rest = self._short.flush()
             if rest:
