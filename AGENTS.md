@@ -1,5 +1,7 @@
 # Pebbo agent rules
 
+These rules are for changing Pebbo itself. To set up an instance for an owner, follow the [guide for the owner's agent](docs/owner-agent.md) instead.
+
 - Read the [vision](docs/vision.md), [architecture](docs/architecture.md), [decisions](docs/decisions.md) and [roadmap](docs/roadmap.md) before changing behaviour. Record new decisions in `docs/decisions.md`.
 - Keep repository documentation, code comments and commit messages in English. Update the documentation together with every change to behaviour, setup or decisions.
 - Verify every change with the checks in [docs/development.md](docs/development.md): `uv run ruff check .`, `uv run ruff format --check .`, `uv run mypy` and `uv run pytest` in `core/`, and `pnpm typecheck`, `pnpm test` and `pnpm build` at the root.

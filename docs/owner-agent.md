@@ -1,0 +1,111 @@
+# Guide for the owner's agent
+
+You are a coding agent and an owner asked you to set up their own Pebbo. Follow this guide from top to bottom. It is separate from [AGENTS.md](../AGENTS.md), which holds the rules for changing Pebbo itself: setting up an instance needs no change to the code.
+
+## Rules
+
+- **Ask before you spend, download or expose anything.** Buying hardware, installing programs, downloading models, listening on the home network and changing a firewall are the owner's decisions. Name the size and the host of each download first.
+- **Never see secrets.** Do not ask for access tokens in the chat, print them, or put them on a command line. The owner saves a token to a file and you pass the file's path.
+- **Change settings through `pebbo setup`**, not by editing code or the database. Then updates stay simple (decision 88).
+- **Delete nothing.** The data directory holds the household's memories and voices. If it seems damaged, stop and tell the owner.
+- **Keep the data directory outside this repository**, and never copy its content into an issue or a chat.
+
+## 1. Choose the hardware
+
+Ask what the owner has before you recommend buying anything. On Windows and Linux, `nvidia-smi` shows the graphics card and its memory.
+
+| The owner has | Recommendation |
+| --- | --- |
+| Windows or Linux PC (x86-64), NVIDIA card with 8 GB or more | Run everything on it. This is the tested setup. |
+| The same with less than 8 GB | Use a smaller language model such as `ministral-3:3b`. Expect simpler answers. |
+| A small PC without an NVIDIA card, and a PC with one | Core on the small PC, language model on the other, see [compute devices](compute.md). |
+| Only a small PC without an NVIDIA card | Possible for trying it out, but slow. Speech recognition uses a small model on the CPU. |
+| A Mac | Not supported yet. |
+
+Allow about 20 GB of free disk space. The models take about 8 GB: Ministral 3 8B 6.0 GB, Whisper large-v3-turbo 1.6 GB and the German voice 0.3 GB. The computer must be on whenever Pebbo should listen. For the desk robot itself, see the [shopping list](../hardware/README.md), and suggest it only after Pebbo works on the PC.
+
+## 2. Install the programs
+
+The owner needs [uv](https://docs.astral.sh/uv/), Node.js 22.13 or newer and [Ollama](https://ollama.com). Then, in the repository root (needs internet: PyPI and the npm registry):
+
+```sh
+corepack enable
+pnpm install
+pnpm --filter @pebbo/web build
+cd core
+uv sync --extra gpu     # without an NVIDIA card: uv sync
+```
+
+Run every following command in `core/`.
+
+## 3. Preview and set up
+
+```sh
+uv run pebbo setup --dry-run
+uv run pebbo setup
+```
+
+This creates the data directory, `settings.json` and an empty database. It contacts no host. Add settings with `--set`, for example:
+
+```sh
+uv run pebbo setup --set instance_name=Home --set timezone=Europe/Zurich
+```
+
+Every setting is listed in [running Pebbo](running.md#settings). Leave the rest at its default, so it can improve with updates. Repeating setup is safe: it changes only what you name and keeps everything else.
+
+Only if phones, a Pebbo body or a second instance should connect, and after asking the owner: `--set host=0.0.0.0`. The operating system may ask whether to allow connections. Allow private networks only.
+
+## 4. Download the models
+
+Ask first. This contacts `ollama.com`, `huggingface.co` and `github.com`.
+
+```sh
+ollama pull ministral-3:8b
+uv run pebbo setup --download-models
+```
+
+For a different language model, pull it and set both names before downloading, for example `--set llm_base_model=ministral-3:3b --set llm_model=pebbo-small`. Set the user environment variable `OLLAMA_NUM_PARALLEL=2` and restart Ollama, so Pebbo can decide and answer at the same time.
+
+## 5. Connect the smart home (optional)
+
+An existing Home Assistant can be connected. Installing one together with Pebbo (`--managed-home`) is not available yet.
+
+1. Guide the owner through steps 1 to 3 of [smart home and music](smart-home.md): enable the MCP server, choose the devices and create a token.
+2. Ask the owner to save the token in a text file outside the repository, without showing it to you.
+3. Connect it:
+
+   ```sh
+   uv run pebbo setup --home-assistant-url http://192.168.1.20:8123 --home-assistant-token-file <file>
+   ```
+
+4. Ask the owner to delete the file. The token is now in Pebbo's local database.
+
+Alternatively, the owner enters the address and token in the control centre.
+
+## 6. Check and start
+
+```sh
+uv run pebbo doctor
+uv run pebbo serve
+```
+
+Repeat `doctor` and follow each **Fix** line until no error is left. Warnings do not stop Pebbo. Then ask the owner to open <http://127.0.0.1:8100>, enter their first name in the control centre and say "Hey Pebbo". Continue with [first use](running.md#first-use-people-and-voices).
+
+## Reading the results
+
+`setup` and `doctor` accept `--json` and print one JSON object to standard output.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Everything worked. There may be warnings. |
+| 1 | A check or step failed. The JSON has `"ok": false` and the failed entries in `items`. |
+| 2 | The arguments or the settings file are not usable, and nothing was changed. The JSON has `errors`. A mistyped option prints a usage message to standard error instead. |
+
+Each entry in `items` has an `id`, a `status`, a `message` and a `fix`. A check is `ok`, `warning`, `error` or `skipped`. A step is `planned`, `created`, `changed`, `unchanged`, `skipped` or `failed`. `next` lists the commands to run next.
+
+Reports hide tokens, credentials in addresses, the location and the home directory. They still contain local addresses and the name of the graphics card, so ask the owner before you share one.
+
+## Several instances and updates
+
+- `--data-dir <directory>` selects another instance for every command. Each instance has its own settings, see [two Pebbos](office.md).
+- To update: stop Pebbo, let the owner back up the data directory, run `git pull`, repeat step 2, then run `pebbo setup` and `pebbo doctor`.

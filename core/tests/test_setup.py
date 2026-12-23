@@ -1,0 +1,454 @@
+"""``pebbo setup`` and the settings file, on fresh synthetic directories."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from pebbo import netguard, settings
+from pebbo.__main__ import main
+from pebbo.setup import home
+from pebbo.setup.home import HomeConnection, SetupError
+from pebbo.setup.install import SetupOptions, run_setup
+from pebbo.setup.report import Item, redact
+from pebbo.store import Store
+
+TOKEN = "synthetic-home-token"  # noqa: S105 (a fake token)
+OTHER_TOKEN = "another-synthetic-token"  # noqa: S105 (a fake token)
+HOME_URL = "http://127.0.0.1:8123"
+ASSIST_URL = f"{HOME_URL}/api/mcp/assist"
+
+Run = Callable[..., tuple[int, dict[str, Any]]]
+
+
+@pytest.fixture(autouse=True)
+def clean_process() -> Iterator[None]:
+    """Commands change the environment and install the guard for their whole process."""
+    before = dict(os.environ)
+    for name in [name for name in os.environ if name.startswith("PEBBO_")]:
+        del os.environ[name]
+    yield
+    os.environ.clear()
+    os.environ.update(before)
+    netguard.uninstall()
+
+
+@pytest.fixture
+def data_dir(tmp_path: Path) -> Path:
+    return tmp_path / "Pebbo Büro"  # Spaces and umlauts are normal in Windows paths.
+
+
+@pytest.fixture
+def setup(data_dir: Path, capsys: pytest.CaptureFixture[str]) -> Run:
+    def run(*arguments: str) -> tuple[int, dict[str, Any]]:
+        code = main(["setup", "--json", "--data-dir", str(data_dir), *arguments])
+        captured = capsys.readouterr()
+        assert TOKEN not in captured.out + captured.err
+        return code, json.loads(captured.out)
+
+    return run
+
+
+@pytest.fixture
+def token_file(tmp_path: Path) -> Path:
+    path = tmp_path / "token.txt"
+    path.write_text(f"{TOKEN}\r\n", encoding="utf-8-sig")  # As Windows PowerShell writes it.
+    return path
+
+
+def statuses(report: dict[str, Any]) -> dict[str, str]:
+    return {item["id"]: item["status"] for item in report["items"]}
+
+
+def snapshot(directory: Path) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+
+
+# Fresh directory and repetition -------------------------------------------
+
+
+def test_fresh_setup_creates_a_local_only_instance(setup: Run, data_dir: Path) -> None:
+    code, report = setup()
+
+    assert code == 0 and report["ok"]
+    assert statuses(report) == {
+        "data_dir": "created",
+        "settings": "created",
+        "database": "created",
+        "models": "skipped",
+    }
+    assert json.loads((data_dir / "settings.json").read_text("utf-8")) == {"version": 1, "settings": {}}
+    assert Store(data_dir / "pebbo.sqlite3").mcp_servers() == []
+    assert "--data-dir" in report["next"][0]
+
+
+def test_preview_changes_nothing(setup: Run, data_dir: Path) -> None:
+    code, report = setup("--dry-run", "--set", "port=8123", "--download-models")
+
+    assert code == 0 and report["dry_run"]
+    assert set(statuses(report).values()) == {"planned"}
+    assert "port=8123" in report["items"][1]["message"]
+    assert not data_dir.exists()
+
+
+def test_second_run_changes_nothing(setup: Run, data_dir: Path, token_file: Path) -> None:
+    arguments = (
+        "--set",
+        "port=8123",
+        "--home-assistant-url",
+        HOME_URL,
+        "--home-assistant-token-file",
+        str(token_file),
+    )
+    setup(*arguments)
+    before = snapshot(data_dir)
+
+    for repeated in ((), arguments):
+        code, report = setup(*repeated)
+        assert code == 0
+        assert set(statuses(report).values()) == {"unchanged", "skipped"}
+        assert snapshot(data_dir) == before
+
+
+def test_owner_customisations_survive(setup: Run, data_dir: Path) -> None:
+    setup()
+    path = data_dir / "settings.json"
+    custom = {
+        "version": 1,
+        "comment": "kept",
+        "settings": {"port": 8200, "tts_voice": "alba", "from_the_future": [1]},
+    }
+    path.write_text(json.dumps(custom), encoding="utf-8")
+    store = Store(data_dir / "pebbo.sqlite3")
+    store.add_person("Sara", "owner")
+    store.close()
+
+    code, report = setup("--set", "instance_name=Büro", "--set", "port=8200", "--unset", "tts_voice")
+
+    assert code == 0 and statuses(report)["settings"] == "changed"
+    changed = json.loads(path.read_text("utf-8"))
+    assert changed == {
+        "version": 1,
+        "comment": "kept",
+        "settings": {"port": 8200, "from_the_future": [1], "instance_name": "Büro"},
+    }
+    assert json.loads((data_dir / "settings.json.bak").read_text("utf-8")) == custom
+    assert [person.name for person in Store(data_dir / "pebbo.sqlite3").people()] == ["Sara"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_new_files_are_private(setup: Run, data_dir: Path) -> None:
+    setup()
+
+    assert data_dir.stat().st_mode & 0o077 == 0
+    for name in ("settings.json", "pebbo.sqlite3"):
+        assert (data_dir / name).stat().st_mode & 0o077 == 0
+
+
+# Rejected input -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "port=99999",
+        "port",
+        "nonsense=1",
+        "data_dir=/elsewhere",
+        "host=8.8.8.8",
+        "timezone=Mars/Base",
+        "quiet_hours=late",
+        "latitude=47.3",
+        "llm_base_url=https://8.8.8.8/v1",
+        "llm_base_url=http://user:hunter2@127.0.0.1:11434/v1",
+        "whisper_model=https://models.example/x",
+        "web_dist=relative/path",
+        "require_wake_phrase=maybe",
+    ],
+)
+def test_unusable_settings_are_refused_before_any_change(setup: Run, data_dir: Path, change: str) -> None:
+    code, report = setup("--set", change)
+
+    assert code == 2 and not report["ok"] and report["errors"]
+    assert not data_dir.exists()
+    # Errors get shared, so they never repeat the rejected value.
+    assert "hunter2" not in json.dumps(report)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{",
+        "[]",
+        '{"settings": []}',
+        '{"version": 2}',
+        '{"settings": {"port": "x"}}',
+        '{"settings": {"port": []}}',
+    ],
+)
+def test_a_damaged_settings_file_is_kept(setup: Run, data_dir: Path, content: str) -> None:
+    data_dir.mkdir()
+    (data_dir / "settings.json").write_text(content, encoding="utf-8")
+
+    code, report = setup("--set", "port=8123")
+
+    assert code == 2 and report["errors"]
+    assert snapshot(data_dir) == {"settings.json": content.encode()}
+
+
+def test_data_directory_that_is_a_file(setup: Run, data_dir: Path) -> None:
+    data_dir.write_text("occupied")
+
+    assert setup()[0] == 2
+    assert data_dir.read_text() == "occupied"
+
+
+def test_text_errors_go_to_standard_error(data_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["setup", "--data-dir", str(data_dir), "--set", "port=x"]) == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "pebbo setup: port must be a whole number from 1 to 65535.\n"
+
+
+# Models -------------------------------------------------------------------
+
+
+def test_models_are_downloaded_only_on_request(data_dir: Path) -> None:
+    downloads: list[Path] = []
+    run_setup(SetupOptions(data_dir), {}, download=downloads.append)
+    assert downloads == []
+
+    report = run_setup(SetupOptions(data_dir, download_models=True), {}, download=downloads.append)
+
+    assert downloads == [data_dir] and report.ok
+
+
+def test_a_failed_download_fails_setup_but_keeps_the_rest(data_dir: Path) -> None:
+    def fail(_data_dir: Path) -> None:
+        raise OSError(f"secret detail {TOKEN}")
+
+    report = run_setup(SetupOptions(data_dir, download_models=True), {}, download=fail)
+
+    assert not report.ok and report.items[-1].status == "failed"
+    assert TOKEN not in report.as_json()
+    assert (data_dir / "settings.json").exists()
+    assert run_setup(SetupOptions(data_dir), {}).ok
+
+
+# Existing Home Assistant --------------------------------------------------
+
+
+def test_existing_home_assistant_is_connected(setup: Run, data_dir: Path, token_file: Path) -> None:
+    code, report = setup("--home-assistant-url", HOME_URL, "--home-assistant-token-file", str(token_file))
+
+    assert code == 0 and statuses(report)["home_assistant"] == "created"
+    [server] = Store(data_dir / "pebbo.sqlite3").mcp_servers()
+    assert (server.name, server.url, server.token) == ("Home Assistant", ASSIST_URL, TOKEN)
+    assert server.permission == "household" and not server.allow_public
+    assert TOKEN not in (data_dir / "settings.json").read_text("utf-8")
+
+
+def test_an_entry_from_the_control_centre_keeps_its_choices(
+    setup: Run, data_dir: Path, token_file: Path
+) -> None:
+    setup()
+    store = Store(data_dir / "pebbo.sqlite3")
+    store.add_mcp_server("Haus", ASSIST_URL, OTHER_TOKEN, "owner", enabled=False)
+    store.close()
+
+    code, report = setup("--home-assistant-url", HOME_URL, "--home-assistant-token-file", str(token_file))
+
+    assert code == 0 and statuses(report)["home_assistant"] == "changed"
+    [server] = Store(data_dir / "pebbo.sqlite3").mcp_servers()
+    assert (server.name, server.permission, server.enabled) == ("Haus", "owner", False)
+    assert server.token == TOKEN
+
+
+def test_a_stored_token_never_goes_to_another_host(setup: Run, data_dir: Path, token_file: Path) -> None:
+    setup("--home-assistant-url", HOME_URL, "--home-assistant-token-file", str(token_file))
+
+    code, _report = setup("--home-assistant-url", "http://127.0.0.2:8123")
+
+    assert code == 2
+    [server] = Store(data_dir / "pebbo.sqlite3").mcp_servers()
+    assert server.url == ASSIST_URL
+
+
+@pytest.mark.parametrize(
+    ("url", "content"),
+    [
+        (HOME_URL, None),
+        (HOME_URL, ""),
+        (HOME_URL, "two tokens"),
+        ("ftp://127.0.0.1", TOKEN),
+        ("http://8.8.8.8:8123", TOKEN),
+        (f"http://user:{TOKEN}@127.0.0.1:8123", TOKEN),
+        (f"{HOME_URL}/api/mcp", TOKEN),
+    ],
+)
+def test_unusable_home_assistant_input_changes_nothing(
+    setup: Run, data_dir: Path, tmp_path: Path, url: str, content: str | None
+) -> None:
+    arguments = ["--home-assistant-url", url]
+    if content is not None:
+        path = tmp_path / "token"
+        path.write_text(content)
+        arguments += ["--home-assistant-token-file", str(path)]
+
+    code, report = setup(*arguments)
+
+    assert code == 2 and report["errors"]
+    assert not data_dir.exists()
+
+
+# Managed home stack -------------------------------------------------------
+
+
+class FakeStack:
+    """Stands in for the managed Home Assistant of a later version."""
+
+    url = HOME_URL
+
+    def __init__(self) -> None:
+        self.installed = False
+        self.broken = False
+
+    def plan(self, data_dir: Path) -> list[str]:
+        return [] if self.installed else ["Start a synthetic Home Assistant."]
+
+    def install(self, data_dir: Path) -> HomeConnection:
+        if self.broken:
+            raise SetupError("The synthetic stack is not ready.")
+        self.installed = True
+        return HomeConnection(self.url, TOKEN)
+
+    def check(self, data_dir: Path) -> list[Item]:
+        return [Item("managed_home", "ok", "Running.")] if self.installed else []
+
+
+def test_managed_home_is_refused_while_there_is_none(setup: Run, data_dir: Path) -> None:
+    code, report = setup("--managed-home")
+
+    assert code == 2 and "--home-assistant-url" in report["errors"][0]
+    assert not data_dir.exists()
+
+
+def test_managed_home_extension_point(data_dir: Path) -> None:
+    stack = FakeStack()
+    options = SetupOptions(data_dir, managed_home=True)
+
+    preview = run_setup(SetupOptions(data_dir, managed_home=True, dry_run=True), {}, stack)
+    assert not stack.installed and "synthetic Home Assistant" in preview.as_text()
+
+    stack.broken = True
+    assert not run_setup(options, {}, stack).ok
+    stack.broken = False
+    assert run_setup(options, {}, stack).ok
+    [server] = home.saved_servers(data_dir / "pebbo.sqlite3")
+    assert (server.url, server.token) == (ASSIST_URL, TOKEN)
+
+    again = run_setup(options, {}, stack)
+    assert {item.status for item in again.items} == {"unchanged", "skipped"}
+
+
+def test_managed_home_does_not_replace_an_existing_one(data_dir: Path) -> None:
+    run_setup(SetupOptions(data_dir), {})
+    store = Store(data_dir / "pebbo.sqlite3")
+    store.add_mcp_server("Home Assistant", "http://192.168.1.20:8123/api/mcp/assist", OTHER_TOKEN)
+    store.close()
+    stack = FakeStack()
+
+    with pytest.raises(SetupError, match="already connected"):
+        run_setup(SetupOptions(data_dir, managed_home=True), {}, stack)
+    assert not stack.installed
+
+
+# Use by serve -------------------------------------------------------------
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Runs ``pebbo serve`` without models: records what it would load and serve."""
+    calls: dict[str, Any] = {}
+    monkeypatch.setattr("pebbo.voice.models.preload", lambda *model: calls.update(speech=model))
+    monkeypatch.setattr("pebbo.voice.ollama_setup.warm_up", lambda *model: calls.update(llm=model))
+    monkeypatch.setattr("uvicorn.run", lambda app, **options: calls.update(app=app, **options))
+    return calls
+
+
+def test_serve_uses_the_setup(setup: Run, data_dir: Path, tmp_path: Path, served: dict[str, Any]) -> None:
+    web = tmp_path / "web"
+    web.mkdir()
+    (web / "index.html").write_text("<title>Synthetic</title>")
+    changes = {
+        "port": "8123",
+        "web_dist": str(web),
+        "llm_base_url": "http://127.0.0.1:9",
+        "llm_model": "synthetic-model",
+        "whisper_device": "cpu",
+        "whisper_cpu_model": "tiny",
+        "timezone": "Europe/Berlin",
+    }
+    setup(*(argument for name, value in changes.items() for argument in ("--set", f"{name}={value}")))
+    os.environ["PEBBO_TIMEZONE"] = "Europe/Vienna"
+
+    assert main(["serve", "--data-dir", str(data_dir)]) == 0
+
+    assert (served["host"], served["port"]) == ("127.0.0.1", 8123)
+    assert served["llm"] == ("http://127.0.0.1:9/v1", "synthetic-model")
+    assert served["speech"] == ("tiny", "cpu", "int8", "german")
+    assert os.environ["PEBBO_TIMEZONE"] == "Europe/Vienna"  # A set variable wins.
+    client = TestClient(served["app"], base_url="http://127.0.0.1:8123", client=("127.0.0.1", 50000))
+    assert "Synthetic" in client.get("/").text
+    assert client.get("/health").json()["status"] == "ok"
+
+
+def test_serve_points_to_the_doctor_when_models_are_missing(
+    setup: Run,
+    data_dir: Path,
+    served: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def missing(*_model: str) -> None:
+        raise OSError(f"no file for {TOKEN}")
+
+    setup("--set", "whisper_device=cpu")
+    monkeypatch.setattr("pebbo.voice.models.preload", missing)
+
+    assert main(["serve", "--data-dir", str(data_dir)]) == 1
+
+    errors = capsys.readouterr().err
+    assert "pebbo doctor" in errors and "Traceback" not in errors and TOKEN not in errors
+    assert "app" not in served
+
+
+def test_serve_refuses_a_damaged_settings_file(data_dir: Path, served: dict[str, Any]) -> None:
+    data_dir.mkdir()
+    (data_dir / "settings.json").write_text("{")
+
+    assert main(["serve", "--data-dir", str(data_dir)]) == 2
+    assert served == {}
+
+
+# Settings and reports -----------------------------------------------------
+
+
+def test_every_documented_setting_is_known() -> None:
+    documented = (Path(__file__).parents[2] / "docs" / "running.md").read_text("utf-8")
+    for setting in settings.SETTINGS.values():
+        assert f"`{setting.variable}`" in documented, setting.variable
+
+
+def test_private_values_and_the_home_directory_are_hidden(data_dir: Path) -> None:
+    options = SetupOptions(data_dir, changes={"latitude": "12.345", "longitude": "54.321"}, dry_run=True)
+    assert "12.345" not in run_setup(options, {}).as_json()
+    assert redact(f"{Path.home() / 'Pebbo'} http://u:p@h/") == f"~{os.sep}Pebbo http://<hidden>@h/"

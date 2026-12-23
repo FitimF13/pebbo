@@ -30,6 +30,7 @@ Pebbo holds natural spoken conversations in German on a PC or in its own body, r
 | [Decisions](docs/decisions.md) | What was decided and why |
 | [Roadmap](docs/roadmap.md) | Phases and acceptance checks |
 | [Research](docs/research.md) | Evaluated components and projects, open checks |
+| [Guide for the owner's agent](docs/owner-agent.md) | Setting up your own Pebbo step by step, with hardware selection |
 | [Running Pebbo](docs/running.md) | Setup, start, settings and measured response times |
 | [Smart home and music](docs/smart-home.md) | Connecting Home Assistant and Music Assistant through MCP |
 | [Development](docs/development.md) | Repository layout, setup, checks, network guard and dependency safety |

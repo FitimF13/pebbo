@@ -68,4 +68,4 @@ def create_model(base_url: str, model: str, base_model: str) -> None:
 
 def warm_up(base_url: str, model: str) -> None:
     """Load the model into memory and keep it there, so the first answer is fast."""
-    _api(base_url, "/api/generate", {"model": model, "keep_alive": -1, "stream": False}, timeout=300)
+    llm_request(base_url, "/api/generate", {"model": model, "keep_alive": -1, "stream": False}, timeout=300)

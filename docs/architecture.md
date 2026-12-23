@@ -60,6 +60,7 @@ During development everything runs on the gaming PC. The services that later mov
 | **Calendar** | Pebbo's own appointments per person or household and read-only ICS subscriptions from hosts the owner allowed (`pebbo.calendars`), feeding the context and the morning briefing (`pebbo.briefing`). |
 | **Integrations** | Home Assistant, Music Assistant, calendars and optional providers, each as a connector that declares its actions, inputs, permissions and outbound hosts. MCP servers (`pebbo.tools.mcp`) are configured in the control centre; their tools are registered in the tool registry with the server's permission, and Home Assistant's device states feed the per-turn context. See [smart home and music](smart-home.md). |
 | **Pairing service** | Short-lived codes for phones, bodies, compute workers and the second instance. Revocation takes effect immediately. |
+| **Setup and diagnostics** | `pebbo setup` prepares an instance and `pebbo doctor` checks it (`pebbo.setup`). Settings live in `settings.json` in the data directory (`pebbo.settings`), credentials only in the database. A managed Home Assistant plugs in through the `HomeStack` protocol in `pebbo.setup.home`. |
 | **Settings and app API** | Serves the phone app (`/api/app/`, see [phone app](phone.md)) and the settings pages. |
 
 ## Voice pipeline

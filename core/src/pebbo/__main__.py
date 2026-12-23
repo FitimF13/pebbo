@@ -1,13 +1,22 @@
-"""Command line entry point: ``pebbo serve`` and ``pebbo download-models``."""
+"""Command line entry point: ``pebbo setup``, ``doctor``, ``serve`` and ``download-models``.
+
+Exit codes: 0 when everything worked, 1 when a check or step failed, 2 when the arguments or the
+settings file are not usable and nothing was done.
+"""
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import json
 import os
 import sys
+from collections.abc import Sequence
+from pathlib import Path
 
 
-def _serve() -> None:
+def _serve() -> int:
     from pebbo.runtime import prepare_environment
 
     prepare_environment(offline=True)
@@ -47,9 +56,15 @@ def _serve() -> None:
     services = VoiceServices(voice_config, store, ReminderScheduler(store), recognizer, router=router)
     logger.info("Data is stored in {}", data_dir)
     logger.info("Loading speech models and the language model")
-    preload(*services.speech, "german")
-    device = router.current()
-    warm_up(device.base_url, device.model)
+    try:
+        preload(*services.speech, "german")
+        device = router.current()
+        warm_up(device.base_url, device.model)
+    except Exception as error:
+        logger.opt(exception=True).debug("Loading the models failed")
+        logger.error("Pebbo cannot load its models ({}). Run 'pebbo doctor'.", type(error).__name__)
+        store.close()
+        return 1
     logger.info("Pebbo is ready on http://{}:{}", server_config.host, server_config.port)
     uvicorn.run(
         create_app(services, server_config.web_dist),
@@ -57,9 +72,10 @@ def _serve() -> None:
         port=server_config.port,
         log_level="warning",
     )
+    return 0
 
 
-def _download_models() -> None:
+def _download_models() -> int:
     from pebbo.runtime import MODEL_HOSTS, prepare_environment
 
     prepare_environment(offline=False)
@@ -97,19 +113,116 @@ def _download_models() -> None:
         netguard.allow(("github.com", ".githubusercontent.com"))
         download(MODEL_URL, target)
     print("Done. Pebbo now loads these models offline.")
+    return 0
 
 
-def main() -> None:
+def _setup(arguments: argparse.Namespace, data_dir: Path) -> int:
+    _local_only()
+    from pebbo.settings import parse_changes
+    from pebbo.setup.home import managed_home_stack
+    from pebbo.setup.install import SetupOptions, run_setup
+
+    options = SetupOptions(
+        data_dir=data_dir,
+        changes=parse_changes(arguments.set),
+        unset=tuple(arguments.unset),
+        home_assistant_url=arguments.home_assistant_url,
+        token_file=arguments.home_assistant_token_file,
+        managed_home=arguments.managed_home,
+        download_models=arguments.download_models,
+        dry_run=arguments.dry_run,
+    )
+    report = run_setup(options, os.environ, managed_home_stack())
+    print(report.as_json() if arguments.json else report.as_text())
+    return 0 if report.ok else 1
+
+
+def _doctor(arguments: argparse.Namespace, data_dir: Path) -> int:
+    _local_only()
+    from pebbo import settings
+    from pebbo.setup.doctor import run_doctor
+    from pebbo.setup.home import managed_home_stack
+
+    invalid = settings.invalid_variables(os.environ)
+    for variable in invalid:  # Reported, and set aside so the other checks can still run.
+        del os.environ[variable]
+    with contextlib.suppress(settings.SettingsError):  # The doctor reports it and uses the defaults.
+        settings.apply(settings.load(data_dir).values, os.environ)
+    report = run_doctor(data_dir, os.environ, list(invalid.values()), managed_home_stack())
+    print(report.as_json() if arguments.json else report.as_text())
+    return 0 if report.ok else 1
+
+
+def _local_only() -> None:
+    """No telemetry, no downloads and no connection outside the home network."""
+    from pebbo.runtime import prepare_environment
+
+    prepare_environment(offline=True)
+
+    from loguru import logger
+
+    from pebbo import netguard
+
+    logger.remove()  # The report says what matters.
+    netguard.install()
+
+
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pebbo", description="Pebbo core service")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("serve", help="Run the core with the voice pipeline")
-    commands.add_parser("download-models", help="Download speech models once (needs internet)")
-    arguments = parser.parse_args()
-    if arguments.command == "serve":
-        _serve()
-    else:
-        _download_models()
+    setup = commands.add_parser("setup", help="Prepare this computer. Safe to repeat, downloads nothing")
+    setup.add_argument("--dry-run", action="store_true", help="Show what would change and stop")
+    setup.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="Store a setting")
+    setup.add_argument("--unset", action="append", default=[], metavar="NAME", help="Remove a setting")
+    setup.add_argument("--home-assistant-url", metavar="URL", help="Connect an existing Home Assistant")
+    setup.add_argument(
+        "--home-assistant-token-file", type=Path, metavar="FILE", help="File with its long-lived access token"
+    )
+    setup.add_argument(
+        "--managed-home", action="store_true", help="Install Home Assistant (not available in this version)"
+    )
+    setup.add_argument(
+        "--download-models", action="store_true", help="Also download the speech models (needs internet)"
+    )
+    doctor = commands.add_parser("doctor", help="Check this computer and explain what is missing")
+    serve = commands.add_parser("serve", help="Run the core with the voice pipeline")
+    download = commands.add_parser("download-models", help="Download speech models once (needs internet)")
+    for command in (setup, doctor):
+        command.add_argument("--json", action="store_true", help="Print the result as JSON")
+    for command in (setup, doctor, serve, download):
+        command.add_argument("--data-dir", type=Path, metavar="DIR", help="Data directory of this instance")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        # A Windows console may not know every character of an instance name.
+        sys.stdout.reconfigure(errors="backslashreplace")
+    arguments = _parser().parse_args(argv)
+    from pebbo import settings
+    from pebbo.setup.home import SetupError
+    from pebbo.setup.report import redact
+    from pebbo.store import default_data_dir
+
+    data_dir = (arguments.data_dir or default_data_dir()).expanduser().resolve()
+    try:
+        if arguments.command == "setup":
+            return _setup(arguments, data_dir)
+        if arguments.command == "doctor":
+            return _doctor(arguments, data_dir)
+        os.environ["PEBBO_DATA_DIR"] = str(data_dir)
+        settings.apply(settings.load(data_dir).values, os.environ)
+        return _serve() if arguments.command == "serve" else _download_models()
+    except (settings.SettingsError, SetupError) as error:
+        problems = error.problems if isinstance(error, settings.SettingsError) else [str(error)]
+        problems = [redact(problem) for problem in problems]
+        if getattr(arguments, "json", False):
+            print(json.dumps({"command": arguments.command, "ok": False, "errors": problems}, indent=2))
+        else:
+            for problem in problems:
+                print(f"pebbo {arguments.command}: {problem}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
