@@ -15,7 +15,7 @@ import pytest
 import uvicorn
 from clients import local_client
 from mcp.server.mcpserver import MCPServer
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pebbo import netguard
@@ -25,16 +25,27 @@ from pebbo.tools.mcp import (
     DONE,
     FAILED,
     LIVE_MAX_CHARS,
+    NO_DEVICES,
     NOT_LOCAL,
     TOKEN_REFUSED,
     UNREACHABLE,
     McpTools,
     check_address,
+    device_preview,
+    live_devices,
     live_summary,
     spoken_result,
     tool_name,
 )
-from pebbo.tools.registry import GUEST_UNKNOWN, OWNER_ONLY, ToolContext, ToolRegistry
+from pebbo.tools.registry import (
+    GUEST_UNKNOWN,
+    NOT_WANTED,
+    OWNER_ONLY,
+    Consent,
+    Preview,
+    ToolContext,
+    ToolRegistry,
+)
 from pebbo.voice.assistant import NO_DEVICES_RULE, context_message
 from pebbo.voice.session import ConversationState
 
@@ -78,7 +89,7 @@ def fake_home_assistant() -> MCPServer:
             {"speech": {"plain": {"speech": "Musik pausiert."}}, "response_type": "action_done"}
         )
 
-    @server.tool(name="Greeting", description="Says hello.")
+    @server.tool(name="Greeting", description="Says hello.", annotations=ToolAnnotations(read_only_hint=True))
     def greeting() -> str:
         return "Hallo aus dem Test."
 
@@ -189,6 +200,39 @@ def test_calls_speak_short_german_results(store: Store, server_url: str) -> None
     assert asyncio.run(call("HassMediaPause", name="Küche")) == ("Musik pausiert.", True)
     assert asyncio.run(call("Greeting")) == ("Hallo aus dem Test.", True)
     assert asyncio.run(call("Broken")) == (FAILED, False)
+
+
+def test_a_tool_runs_in_a_conversation_only_when_the_person_wants_it(store: Store, server_url: str) -> None:
+    registry = ToolRegistry()
+    integrations = McpTools(store, registry)
+    server = store.add_mcp_server("Home Assistant", server_url, TOKEN)
+    asyncio.run(integrations.refresh_server(server.id))
+    member = context(store, "owner")
+    plans: list[str] = []
+    answer: Consent = "question"
+
+    async def consent(plan: str) -> Consent:
+        plans.append(plan)
+        return answer
+
+    async def call(tool: str, **arguments: Any) -> tuple[str, str]:
+        await registry.context(member)  # The device list, as before every decision.
+        result = await registry.call(f"home_assistant_{tool}", arguments, member)
+        return result.say, result.outcome
+
+    member.consent = consent
+    assert asyncio.run(call("HassTurnOn", name="Stehlampe")) == ("", "unwanted")
+    answer = "unclear"
+    assert asyncio.run(call("HassMediaPause", name="Küche")) == (NOT_WANTED, "unwanted")
+    # The person is asked about the call itself, not about the model's description of it.
+    assert plans == [
+        "Stehlampe einschalten",
+        "das Werkzeug «Home Assistant: Pauses a media player.» benutzen, name: Küche",
+    ]
+    answer = "given"
+    assert asyncio.run(call("HassTurnOn", name="Stehlampe"))[0] == DONE
+    # A tool the server marks as read-only changes nothing, so it needs no second look.
+    assert asyncio.run(call("Greeting"))[0] == "Hallo aus dem Test." and len(plans) == 3
 
 
 def test_guests_and_non_owners_are_refused_by_the_registry(store: Store, server_url: str) -> None:
@@ -381,3 +425,99 @@ def test_live_summary_groups_devices_by_room() -> None:
         "- Bereich Küche:",
         "  - Herd: aus",
     ]
+
+
+HOME = (
+    "Live Context:\n"
+    "- names: Stehlampe, Leselampe\n  domain: light\n  state: 'on'\n  areas: Wohnzimmer\n"
+    "- names: Haustür\n  domain: lock\n  state: locked\n  areas: Flur\n"
+    "- names: Flurlicht\n  domain: light\n  state: 'off'\n  areas: Flur\n"
+    "- names: Storen\n  domain: cover\n  state: open\n  areas: Wohnzimmer\n"
+    "  attributes:\n    device_class: shutter\n"
+    "- names: Garagentor\n  domain: cover\n  state: closed\n  areas: Garage\n"
+    "  attributes:\n    device_class: garage\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("intent", "arguments", "expected"),
+    [
+        ("hassturnon", {"name": "Leselampe"}, Preview("Leselampe einschalten")),
+        (
+            "hassturnoff",
+            {"area": "wohnzimmer", "domain": ["light"]},
+            Preview("alle Lichter im Bereich wohnzimmer ausschalten"),
+        ),
+        (
+            "hasslightset",
+            {"name": "Stehlampe", "brightness": 0},
+            Preview("Stehlampe einstellen (brightness: 0)"),
+        ),
+        # Turning a lock "off" opens it. The person hears that, and the owner has to agree.
+        ("hassturnoff", {"name": "Haustür"}, Preview("Haustür aufschliessen", needs_owner=True)),
+        ("hassturnon", {"name": "Garagentor"}, Preview("Garagentor öffnen", needs_owner=True)),
+        ("hassturnoff", {"name": "Storen"}, Preview("Storen schliessen")),
+        # Switching a room off unlocks its door, and the person hears exactly that.
+        (
+            "hassturnoff",
+            {"area": "Flur"},
+            Preview("alles im Bereich Flur ausschalten (auch Haustür aufschliessen)", needs_owner=True),
+        ),
+        (
+            "hassturnon",
+            {"area": "Flur"},
+            Preview("alles im Bereich Flur einschalten (auch Haustür abschliessen)", needs_owner=True),
+        ),
+        # Each protected device has its own effect. The storen are not among them.
+        (
+            "hassturnoff",
+            {"domain": ["lock", "cover"]},
+            Preview(
+                "alle Schlösser und alle Storen und Tore ausschalten "
+                "(auch Haustür aufschliessen und Garagentor schliessen)",
+                needs_owner=True,
+            ),
+        ),
+        (
+            "hassturnoff",
+            {"domain": "lock"},
+            Preview("alle Schlösser aufschliessen (Haustür aufschliessen)", needs_owner=True),
+        ),
+        # Setting the brightness of a room does nothing to its lock.
+        (
+            "hasslightset",
+            {"area": "Flur", "brightness": 10},
+            Preview("alles im Bereich Flur einstellen (brightness: 10)"),
+        ),
+        (
+            "hassturnon",
+            {"name": "Dachlicht"},
+            Preview(problem="Das Gerät «Dachlicht» finde ich im Haus nicht."),
+        ),
+        (
+            "hassturnon",
+            {"name": "Stehlampe", "area": "Küche"},
+            Preview(problem="Das Gerät «Stehlampe» finde ich im Bereich «Küche» nicht."),
+        ),
+        ("hassturnon", {"domain": "fan"}, Preview(problem="Ein passendes Gerät finde ich im Haus nicht.")),
+        ("hassmediapause", {"name": "Küche"}, Preview()),
+    ],
+)
+def test_previews_say_what_a_device_call_does(
+    intent: str, arguments: dict[str, Any], expected: Preview
+) -> None:
+    raw = json.dumps({"success": True, "result": HOME})
+    assert device_preview(intent, arguments, live_devices(raw)) == expected
+
+
+def test_a_name_that_several_devices_share_hides_no_lock() -> None:
+    devices = [{"names": "Eingang", "domain": domain} for domain in ("light", "lock")]
+    assert device_preview("hassturnoff", {"name": "Eingang"}, devices) == Preview(
+        "Eingang ausschalten (auch Eingang aufschliessen)", needs_owner=True
+    )
+
+
+def test_without_a_device_list_nobody_can_say_what_a_call_does() -> None:
+    assert device_preview("hassturnoff", {"name": "Haustür"}, []) == Preview(
+        "Haustür ausschalten", NO_DEVICES, needs_owner=True
+    )

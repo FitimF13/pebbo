@@ -220,6 +220,9 @@ def test_claimed_actions_are_not_spoken_but_system_sentences_are() -> None:
         "Das geb ich gern weiter.",
         "Ich sag’s weiter, wenn’s wichtig ist.",
         "Ich sag's nicht weiter, aber ich merke's mir.",
+        # Only the routine tools know what happened to a routine.
+        "Super, die Routine ist jetzt eingerichtet!",
+        "Deine Routine läuft ab morgen.",
     ]:
         assert claims_action(claim), claim
     for fine in [
@@ -236,6 +239,8 @@ def test_claimed_actions_are_not_spoken_but_system_sentences_are() -> None:
         "Ich sag dir was: Pfefferminztee ist super.",
         "Gib nicht auf, mach weiter!",
         "Die Erinnerung an den Sommer ist schön.",
+        "Soll ich dir zeigen, wie eine Routine läuft?",
+        "Eine Routine macht jeden Tag dasselbe.",
     ]:
         assert not claims_action(fine), fine
 

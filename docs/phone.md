@@ -26,7 +26,7 @@ How it works:
 
 ## Using the app
 
-- **Chat:** write to Pebbo. Pebbo answers with the same personality and the same knowledge as when you talk to it, and its face at the top shows its feeling. It acts the same way: "Merk dir, ich trinke Kaffee ohne Zucker" stores a fact, "Erinnere mich morgen um acht ans Paket" plans a reminder, "Vergiss das" removes the last fact. What Pebbo did appears as small confirmations under its answer.
+- **Chat:** write to Pebbo. Pebbo answers with the same personality and the same knowledge as when you talk to it, and its face at the top shows its feeling. It acts the same way: "Merk dir, ich trinke Kaffee ohne Zucker" stores a fact, "Erinnere mich morgen um acht ans Paket" plans a reminder, "Vergiss das" removes the last fact. What Pebbo did appears as small confirmations under its answer. Routines are taught, confirmed, tried, paused and deleted here as well, see [routines](routines.md#teaching-a-routine). When the owner's yes also approves a routine, for example for a door lock, Pebbo says so in the question ([safety rules](routines.md#safety-rules)).
 - **Erinnerungen:** your open reminders. Swipe down to refresh, tap the bin to cancel one.
 - **Gedächtnis:** what Pebbo knows about you and where it comes from. Summaries Pebbo no longer uses are marked. Deleting a fact also stops the use of earlier summaries. Tap the bin to delete an entry.
 - **Einstellungen:** who this phone belongs to, the Pebbo it talks to and whether it answers, the language, and **Entkoppeln**. If Pebbo cannot be reached while unpairing, the phone still forgets its access, and the app says to remove the phone in the control centre too.
@@ -69,6 +69,8 @@ Pebbo writes its answer while the action agent decides, as in a voice conversati
 The chat thinks on the same compute device as a new voice conversation (see [compute](compute.md)). It keeps the last ten messages per phone in the core's memory, so "das" in "vergiss das" refers to the right thing. They are not stored in the database and are gone when the core restarts. Text chats are not summarised yet.
 
 Pebbo is asked to keep everyday answers to one or two short sentences, as when it speaks. Only closing phrases such as "Wie kann ich dir helfen?" are removed from longer answers, nothing else is cut (decision 101).
+
+A question Pebbo asked, such as "Soll ich die Routine so speichern?", also belongs to one phone and its person and waits ten minutes ([when a yes counts](routines.md#when-a-yes-counts)). Removing a phone ends its conversation at once, also while Pebbo is still thinking about a message. When Pebbo could not decide whether to do something, or only did part of it, the reply says what was not done. If only the written answer fails after a tool ran, the reply still tells what the tool did.
 
 ## App API
 
@@ -173,11 +175,12 @@ These parts of phase 4 need external accounts or services and are not built yet:
 - **App Store release** and signed builds through Codemagic (decision 29), with a demo mode for the review (phase 8).
 - **Presence-based delivery:** deciding between speaking and pushing by where the person is.
 
-Also not in this first version: talking to Pebbo by voice in the app, approvals, routines, switching between home and office, widgets and quick actions, and summaries of text chats.
+Also not in this first version: talking to Pebbo by voice in the app, approvals, routines, switching between home and office, widgets and quick actions, and summaries of text chats. The chat can teach and manage routines, but the app has no list of them yet.
 
 ## Tests
 
 - Core (`core/tests/test_phones.py`, offline with the network guard): pairing, single-use and expiring codes, wrong-code limit, hashed storage, token checks, immediate revocation, the access policy (app API from the home network yes, from public addresses no, control centre from the home network no), chat with a fake model including tools, history and model errors, scoping of one person's data, and due reminders.
+- Routines in the chat (`core/tests/test_routine_chat.py`, against a scripted model on 127.0.0.1 and a simulated home): teaching to deletion, questions and unclear answers, several phones and people, stale questions, approvals, and failures of every model request.
 - Control centre (`apps/web/src/control/Phones.test.tsx`): creating a pairing with code and local QR code, the warning when the core only listens locally, closing the code once used, and removing a phone.
 - App (`apps/mobile/src`, offline with the network guard and synthetic data):
   - The whole app on react-native-web with a synthetic Pebbo (`App.test.tsx`): pairing, switching the language, chat, reminders, memories, settings and signing out, with their empty, error and offline states and what a screen reader is told.

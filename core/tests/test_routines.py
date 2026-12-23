@@ -17,7 +17,16 @@ from pebbo.routines.storage import Routine, routine_book
 from pebbo.routines.sun import sun_times
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
-from pebbo.tools.registry import OWNER_ONLY, Tool, ToolContext, ToolRegistry, ToolResult
+from pebbo.tools.registry import (
+    OWNER_ONLY,
+    Consent,
+    Preview,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+)
+from pebbo.voice.session import ConversationState
 
 # A Monday.
 MONDAY = datetime(2026, 11, 23, tzinfo=clock.timezone())
@@ -74,10 +83,27 @@ def registry_with_lights(lights: Lights) -> ToolRegistry:
     return registry
 
 
+# One conversation per person and test, as if each person used their own phone.
+_conversations: dict[tuple[Store, int | None], ConversationState] = {}
+
+
+def conversation(store: Store, person: Person | None) -> ConversationState:
+    key = (store, person.id if person else None)
+    return _conversations.setdefault(
+        key, ConversationState(store, recognizer=None, person=person, by_phone=True)
+    )
+
+
+async def agrees(_action: str) -> Consent:
+    return "given"
+
+
 def call(
     registry: ToolRegistry, store: Store, person: Person | None, tool: str, **arguments: Any
 ) -> ToolResult:
-    return asyncio.run(registry.call(tool, arguments, ToolContext(store, person, None)))
+    """Call a tool as the action agent does, for a person who clearly wants it."""
+    context = ToolContext(store, person, conversation(store, person), agrees)
+    return asyncio.run(registry.call(tool, arguments, context))
 
 
 def at(day: datetime, hour: int, minute: int = 0, second: int = 0) -> datetime:
@@ -174,7 +200,14 @@ def test_routines_watching_others_or_using_owner_tools_need_the_owner(store: Sto
     lights = Lights()
     registry = registry_with_lights(lights)
     registry.register(
-        Tool("disarm_alarm", "Schaltet den Alarm aus.", {"type": "object"}, lights, permission="owner")
+        Tool(
+            "disarm_alarm",
+            "Schaltet den Alarm aus.",
+            {"type": "object"},
+            lights,
+            permission="owner",
+            preview=lambda _arguments: Preview("den Alarm ausschalten"),
+        )
     )
     alex = store.add_person("Alex", "owner")
     mia = store.add_person("Mia", "child")
@@ -431,7 +464,8 @@ def test_trying_a_routine_only_shows_what_it_would_do(store: Store) -> None:
 
     assert (
         tried.say
-        == "Wenn «Feierabend» jetzt liefe, würde ich «Feierabend!» sagen und dich an «Sport» erinnern."
+        == "Wenn «Feierabend» jetzt liefe, würde ich «Feierabend!» sagen und dich an «Sport» erinnern. "
+        "Noch ist sie nicht gespeichert. Soll ich die Routine so speichern?"
     )
     assert speaker.said == [] and store.reminders() == []
     run = routine_book(store).runs()[0]
@@ -450,7 +484,10 @@ def test_list_pause_resume_and_discard_by_voice(store: Store) -> None:
     assert call(registry, store, alex, "pause_routine", name="Lichter").outcome == "paused"
     assert "(pausiert)" in call(registry, store, alex, "list_routines").say
     assert call(registry, store, alex, "pause_routine", name="Lichter", resume=True).outcome == "active"
-    assert call(registry, store, alex, "discard_routine", name="Guten Morgen").outcome == "deleted"
+    asked = call(registry, store, alex, "discard_routine", name="Guten Morgen")
+    assert asked.outcome == "asked" and asked.say.endswith("Soll ich «Guten Morgen» wirklich löschen?")
+    assert len(routine_book(store).routines()) == 2, "deleting cannot be undone, so Pebbo asks first"
+    assert call(registry, store, alex, "confirm_routine").outcome == "deleted"
     assert [r.name for r in routine_book(store).routines()] == ["Lichter aus beim Gehen"]
 
 
@@ -542,7 +579,10 @@ def test_control_api_lists_tests_and_deletes_routines(store: Store) -> None:
     client = local_client(create_app(store=store))
 
     listed = client.get("/api/control/routines").json()
-    assert listed[0]["description"] == "Jeden Tag um 07:00 sage ich «Guten Morgen»."
+    assert listed[0]["description"] == (
+        "Jeden Tag um 07:00 sage ich «Guten Morgen». Sie darf sofort wieder laufen. "
+        "Sie läuft höchstens 5-mal am Tag."
+    )
     paused = client.post(f"/api/control/routines/{routine.id}/status", json={"status": "paused"}).json()
     assert paused["status"] == "paused"
     tested = client.post(f"/api/control/routines/{routine.id}/test").json()
@@ -609,7 +649,7 @@ def test_tool_actions_are_read_back_in_words_without_empty_arguments(store: Stor
     lights = Lights()
     registry = registry_with_lights(lights)
     alex = store.add_person("Alex", "owner")
-    assert call(registry, store, alex, "discard_routine").outcome == "missing"
+    assert call(registry, store, alex, "discard_routine").outcome == "ambiguous"
 
     draft = call(
         registry,
@@ -669,7 +709,11 @@ def test_device_routines_get_the_device_list_fitting_arguments_and_proper_german
     alex = store.add_person("Alex", "owner")
 
     draft = call(registry, store, alex, "teach_routine", text="Jeden Morgen um halb acht Küchenlicht an")
-    assert "werde ich Licht in der Küche anschalten." in draft.say
+    # The model's own words, with the tool and what they leave out of the real call.
+    assert (
+        "werde ich Licht in der Küche anschalten («turn_on», name: Küchenlicht, floor: Geschoss, "
+        "domain: light)." in draft.say
+    )
     assert requests[0].devices == ["Geräte im Haus:\n- Bereich Küche:\n  - Küchenlicht: aus"]
     assert "  - Küchenlicht: aus" in prompt(requests[0])
     routine = routine_book(store).routines()[0]
@@ -680,4 +724,4 @@ def test_device_routines_get_the_device_list_fitting_arguments_and_proper_german
     }
     assert routine.name == "Küche morgens"
     tested = call(registry, store, alex, "test_routine", name="Küche morgens")
-    assert "würde ich Licht in der Küche anschalten." in tested.say
+    assert "würde ich Licht in der Küche anschalten («turn_on», name: Küchenlicht" in tested.say
