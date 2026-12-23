@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 import uvicorn
-from fastapi.testclient import TestClient
+from clients import local_client
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -353,7 +353,7 @@ def test_disabling_and_removing_a_server_removes_its_tools(store: Store, server_
 
 
 def test_control_api_never_returns_the_token(store: Store, server_url: str) -> None:
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
 
     created = client.post(
         "/api/control/integrations",

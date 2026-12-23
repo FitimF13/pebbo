@@ -6,7 +6,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from fastapi import BackgroundTasks, FastAPI
+from fastapi import BackgroundTasks, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from pebbo import __version__
@@ -85,6 +87,13 @@ def create_app(
     from pebbo.access import LocalAccess
 
     app.add_middleware(LocalAccess)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_request: Request, error: RequestValidationError) -> JSONResponse:
+        # Say what is wrong and where, but do not repeat the submitted value: it can be a
+        # code, a token or something a person wrote.
+        details = [{"type": item["type"], "loc": item["loc"], "msg": item["msg"]} for item in error.errors()]
+        return JSONResponse({"detail": details}, status_code=422)
 
     @app.get("/health")
     def health() -> dict[str, str]:

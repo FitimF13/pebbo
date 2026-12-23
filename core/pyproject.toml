@@ -34,7 +34,6 @@ packages = ["src/pebbo"]
 [tool.ruff]
 line-length = 110
 target-version = "py312"
-src = ["src", "tests", "tools"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]

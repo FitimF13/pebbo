@@ -14,9 +14,10 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
-
+from clients import local_client
 from fake_ollama import Call, FakeOllama, Kind, fake_ollama, tool_calls, verdict, words
+from routine_probe import TURN_OFF, TURN_ON, SimulatedHome
+
 from pebbo import app, clock, phones
 from pebbo.app import create_app
 from pebbo.chat import (
@@ -50,7 +51,6 @@ from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.mcp import NO_DEVICES
 from pebbo.tools.registry import NOT_CHECKED, NOT_WANTED, Tool, ToolContext, ToolResult
-from routine_probe import TURN_OFF, TURN_ON, SimulatedHome
 
 TEACH: Call = ("teach_routine", {"text": "Jeden Morgen um halb sieben das Küchenlicht an"})
 YES: Call = ("confirm_routine", {})
@@ -91,7 +91,9 @@ class Home:
         self.devices = SimulatedHome()
         self.devices.register(self.registry)
         monkeypatch.setattr("pebbo.app._registry", lambda: self.registry)
-        self.client = TestClient(create_app(store=store, chat=TextChat(store, lambda: model, self.registry)))
+        self.client = local_client(
+            create_app(store=store, chat=TextChat(store, lambda: model, self.registry))
+        )
         self.spoken: list[str] = []
         self.scheduler = RoutineScheduler(store, self.registry, self._speak)
         self.book: RoutineBook = routine_book(store)
@@ -868,7 +870,7 @@ def test_a_core_without_voice_teaches_routines_too(
 ) -> None:
     monkeypatch.setattr("pebbo.app._registry", REGISTRY)
     monkeypatch.setenv("PEBBO_LLM_BASE_URL", f"{home.ollama.url}/v1")
-    home.client = TestClient(create_app(store=home.store))
+    home.client = local_client(create_app(store=home.store))
     says = {
         "name": "Gruss",
         "trigger": {"type": "time", "at": "08:00"},

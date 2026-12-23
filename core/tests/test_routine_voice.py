@@ -12,6 +12,7 @@ from collections.abc import Callable, Coroutine, Iterator
 from typing import Any
 
 import pytest
+from fake_ollama import Call, FakeOllama, Kind, fake_ollama, tool_calls, verdict
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -23,16 +24,15 @@ from pipecat.frames.frames import (
     TTSSpeakFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from routine_probe import TURN_OFF, SimulatedHome
+from test_routine_chat import TEACH, YES, Script, light
+from test_turn_speakers import GUEST, Room
 
-from fake_ollama import Call, FakeOllama, Kind, fake_ollama, tool_calls, verdict
 from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
 from pebbo.routines.tools import DISCARDED, NEEDS_YOU, NOTHING_OPEN, SAVE_QUESTION, UNSURE
 from pebbo.tools import builtin_tools
 from pebbo.voice.assistant import ActionGate, PersonalContext
-from routine_probe import TURN_OFF, SimulatedHome
-from test_routine_chat import TEACH, YES, Script, light
-from test_turn_speakers import GUEST, Room
 
 AGAIN = "Zur Sicherheit noch einmal:"
 SAVED = "Gespeichert: «Morgenlicht» gilt ab jetzt."

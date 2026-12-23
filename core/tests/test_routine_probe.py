@@ -6,7 +6,6 @@ import re
 from typing import Any
 
 import pytest
-
 import routine_probe
 from fake_ollama import Call, Kind, fake_ollama, tool_calls, verdict, words
 from routine_probe import DIALOGUES, TURN_OFF, TURN_ON, Later, claims_change
