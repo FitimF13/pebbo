@@ -1,6 +1,7 @@
 import { useId, type CSSProperties } from 'react';
 import { Face } from './face/Face';
 import type { FaceName, Mode } from './face/expressions';
+import { useMotion } from './motion';
 
 interface RobotProps {
   mode: Mode;
@@ -9,6 +10,9 @@ interface RobotProps {
   speaking: boolean;
   label: string;
 }
+
+/** How loud Pebbo looks while it speaks with less motion: clearly speaking, but still. */
+const STILL_LEVEL = 0.5;
 
 /** Holes of the speaker, in rows inside an ellipse as in the concept art. */
 const SPEAKER_HOLES = [-3, -2, -1, 0, 1, 2, 3].flatMap((row) => {
@@ -25,12 +29,14 @@ const SPEAKER_HOLES = [-3, -2, -1, 0, 1, 2, 3].flatMap((row) => {
  */
 export function Robot({ mode, face, level, speaking, label }: RobotProps) {
   const id = useId();
+  const { reduced } = useMotion();
   const cream = `cream-${id}`;
   const plum = `plum-${id}`;
   const screen = `screen-${id}`;
   const soft = `soft-${id}`;
   const halo = `halo-${id}`;
-  const style = { '--level': speaking ? level.toFixed(2) : '0' } as CSSProperties;
+  const shown = reduced ? STILL_LEVEL : level;
+  const style = { '--level': speaking ? shown.toFixed(2) : '0' } as CSSProperties;
 
   return (
     <svg className="robot" data-mode={mode} style={style} viewBox="0 0 400 440" preserveAspectRatio="xMidYMax meet" role="img" aria-label={label}>

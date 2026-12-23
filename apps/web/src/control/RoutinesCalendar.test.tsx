@@ -1,6 +1,6 @@
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
-import { button, clickAndConfirm, mockCore, renderPanel } from '../test/core';
+import { button, clickAndConfirm, mockCore, press, renderPanel } from '../test/core';
 import type { Person } from './api';
 import { Calendar } from './Calendar';
 import { Routines } from './Routines';
@@ -91,6 +91,48 @@ test('lists routines, approves, pauses, tries and shows the run log', async () =
 
   clickAndConfirm('Löschen: Guten Morgen');
   await core.received('DELETE', '/routines/1');
+});
+
+test('pausing, resuming and approving keep the keyboard focus', async () => {
+  const routines = (responses['/routines'] as { id: number; status: string; waiting_for_owner: boolean }[]).map((item) => ({ ...item }));
+  const set = (index: number, status: string) => () => {
+    Object.assign(routines[index]!, { status, waiting_for_owner: false });
+    return routines[index];
+  };
+  const core = mockCore({ ...responses, '/routines': () => routines, 'POST /routines/1/status': set(0, 'paused'), 'POST /routines/2/status': set(1, 'active') });
+  renderPanel(<Routines people={people} />);
+  await screen.findByText('Wartet auf Freigabe');
+
+  press('Pausieren: Guten Morgen');
+  const resume = await screen.findByRole('button', { name: 'Fortsetzen: Guten Morgen' });
+  expect(document.activeElement).toBe(resume);
+  // The second click of a double click was meant for "pause".
+  fireEvent.click(resume, { detail: 2 });
+  expect(core.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+  core.answers['POST /routines/1/status'] = set(0, 'active');
+  fireEvent.click(resume);
+  await waitFor(() => expect(document.activeElement).toBe(button('Pausieren: Guten Morgen')));
+
+  // Approving is over for good, so the focus stays with the routine.
+  press('Freigeben: Alex kommt');
+  await waitFor(() => expect(screen.queryByText('Wartet auf Freigabe')).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByText(/^Alex kommt/).closest('li')));
+});
+
+test('explains in English why a calendar could not be read', async () => {
+  const source = (responses['/calendar/sources'] as object[])[0]!;
+  mockCore({
+    ...responses,
+    '/calendar/sources': [
+      { ...source, id: 1, last_error: 'HTTP Error 404: Not Found' },
+      { ...source, id: 2, last_error: '<urlopen error [Errno 111] Connection refused>' },
+      { ...source, id: 3, last_error: 'Etwas ganz Neues.' },
+    ],
+  });
+  renderPanel(<Calendar people={people} />, 'en');
+  expect((await screen.findByText(/The server answers with error 404\./)).textContent).toBe('Error: The server answers with error 404.');
+  expect(screen.getByText(/The server cannot be reached\./)).toBeDefined();
+  expect(screen.getByText('Etwas ganz Neues.').lang).toBe('de');
 });
 
 test('marks what Pebbo wrote in German when the interface is English', async () => {

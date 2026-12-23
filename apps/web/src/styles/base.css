@@ -73,6 +73,11 @@ button {
 [tabindex='-1']:focus-visible {
   outline: none;
 }
+/* Got the focus because the control that had it is gone. Inside, because lists clip their edges. */
+:is(.entry, .request, .card)[tabindex='-1']:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
 
 .icon {
   width: 1.35em;
@@ -115,6 +120,11 @@ button {
   background: transparent;
   border-color: var(--line);
   color: var(--text-muted);
+  cursor: default;
+}
+/* Busy for a moment. It keeps the focus, unlike a disabled button. */
+.button[aria-disabled='true'] {
+  opacity: 0.65;
   cursor: default;
 }
 .button-primary {

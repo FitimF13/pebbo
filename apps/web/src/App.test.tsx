@@ -1,9 +1,10 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 import { App } from './App';
 import { setLanguage } from './i18n';
 import { sectionOf } from './route';
-import { mockCore } from './test/core';
+import { button, mockCore, press } from './test/core';
+import { FakePeer, mockVoice } from './test/voice';
 
 async function open(hash: string) {
   await act(async () => {
@@ -103,4 +104,74 @@ test('less motion is a switch, and the wish of the system wins', async () => {
   await screen.findByText('Alex');
   expect(document.documentElement.dataset.motion).toBe('reduced');
   expect((screen.getByRole('switch', { name: 'Less motion' }) as HTMLInputElement).disabled).toBe(true);
+});
+
+test('a whole conversation: wake, talk, mute, break off, wake again and sleep', async () => {
+  setLanguage('de');
+  const first = mockVoice();
+  const core = mockCore({ '/people': [{ id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 }] });
+  const { container } = render(<App />);
+  const hears = (type: string, data?: object) => act(() => FakePeer.last.message(type, data));
+  const wakes = (state: 'awake' | 'asleep') => hears('server-message', { type: 'wake', state });
+  const mode = () => container.querySelector('.stage')?.getAttribute('data-mode');
+  const title = () => container.querySelector('.status-title')?.textContent;
+  /** What a screen reader says by itself. */
+  const said = () => container.querySelector(':scope > .visually-hidden')?.textContent;
+  const talking = 'Verbunden. Das Mikrofon ist an.';
+
+  press('Pebbo aufwecken');
+  expect(mode()).toBe('waking');
+  expect(said()).toBe('Einen Moment. Erlaube das Mikrofon, falls dein Browser fragt.');
+  await waitFor(() => expect(mode()).toBe('dozing'));
+  expect(title()).toBe('Sag «Hey Pebbo»');
+  expect(said()).toBe(talking);
+
+  wakes('awake');
+  expect(mode()).toBe('idle');
+  hears('user-started-speaking');
+  expect(mode()).toBe('listening');
+  hears('user-stopped-speaking');
+  hears('user-transcription', { text: 'Wie trinke ich meinen Kaffee?', final: true });
+  hears('bot-llm-started');
+  expect(mode()).toBe('thinking');
+  hears('bot-started-speaking');
+  hears('bot-tts-text', { text: 'Ohne Zucker!' });
+  expect(mode()).toBe('speaking');
+  expect(screen.getByRole('region', { name: 'Untertitel' }).textContent).toBe('Du: Wie trinke ich meinen Kaffee?Pebbo: Ohne Zucker!');
+  hears('bot-stopped-speaking');
+  expect(mode()).toBe('idle');
+  // Something that was not meant for Pebbo
+  hears('bot-llm-started');
+  hears('server-message', { type: 'emotion', emotion: 'ignore' });
+  expect(mode()).toBe('idle');
+  // All of that could be seen and heard, so none of it was read out.
+  expect(said()).toBe(talking);
+
+  // The conversation goes on in the control centre, where it can be muted too.
+  await open('#/control/people');
+  await screen.findByText('Stimme bekannt · 3 Proben');
+  press('Stummschalten');
+  expect(first.enabled).toBe(false);
+  expect(button('Stummschalten').getAttribute('aria-pressed')).toBe('true');
+  expect(said()).toBe('Das Mikrofon ist aus.');
+  act(() => FakePeer.last.breakOff());
+  expect(first.stopped).toBe(true);
+  expect(said()).toMatch(/^Die Verbindung ist weg/);
+  expect(screen.queryByRole('button', { name: 'Stummschalten' })).toBeNull();
+  // The button is gone, so the focus is on the way back to Pebbo.
+  expect(document.activeElement).toBe(screen.getByRole('link', { name: /Zurück zu Pebbo/ }));
+
+  await open('#/');
+  expect(mode()).toBe('failed');
+  // Muted before, so still muted: nobody expects to be heard again.
+  press('Nochmal versuchen');
+  await waitFor(() => expect(mode()).toBe('muted'));
+  expect(FakePeer.last.sending).toEqual([false]);
+  press('Stummschalten');
+  expect(mode()).toBe('dozing');
+
+  press('Schlafen legen');
+  expect(mode()).toBe('asleep');
+  expect(document.activeElement).toBe(button('Pebbo aufwecken'));
+  expect(core.calls.every((call) => call.method === 'GET')).toBe(true);
 });

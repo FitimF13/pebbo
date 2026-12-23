@@ -27,10 +27,6 @@ export function Stage({ pebbo, hidden, onOpenControl, controlButton }: StageProp
   const face = faceOf(pebbo);
   const status = statusOf(pebbo, t);
   const connected = pebbo.status === 'connected';
-  // Turns change every few seconds and can be heard. Reading them out would talk over Pebbo,
-  // so only what lasts is announced: asleep, waking, ready, muted and failures.
-  const inTurn = mode === 'listening' || mode === 'thinking' || mode === 'speaking';
-  const announced = inTurn ? t.face.modes.idle : status;
 
   return (
     <main className="stage" data-mode={mode} hidden={hidden}>
@@ -62,9 +58,6 @@ export function Stage({ pebbo, hidden, onOpenControl, controlButton }: StageProp
           <p className="status-title">{status.title}</p>
           <p className="status-hint">{status.hint}</p>
         </div>
-        <p className="visually-hidden" role={mode === 'failed' ? 'alert' : 'status'} key={mode === 'failed' ? 'alert' : 'status'}>
-          {announced.title}. {announced.hint}
-        </p>
 
         {connected && (pebbo.heard || pebbo.says) && (
           // Pebbo hears and speaks German for now, whatever the interface speaks.
@@ -97,7 +90,7 @@ export function Stage({ pebbo, hidden, onOpenControl, controlButton }: StageProp
             <Icon name={!connected ? 'sun' : pebbo.muted ? 'mic-off' : 'mic'} />
             {connected ? t.face.mute : mode === 'waking' ? t.face.waking : mode === 'failed' ? t.face.retry : t.face.wake}
           </button>
-          {connected && (
+          {(connected || mode === 'waking') && (
             <button
               type="button"
               className="button"
@@ -106,8 +99,8 @@ export function Stage({ pebbo, hidden, onOpenControl, controlButton }: StageProp
                 mainButton.current?.focus();
               }}
             >
-              <Icon name="moon" />
-              {t.face.sleep}
+              <Icon name={connected ? 'moon' : 'close'} />
+              {connected ? t.face.sleep : t.common.cancel}
             </button>
           )}
         </div>

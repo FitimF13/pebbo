@@ -1,14 +1,12 @@
 import { useState } from 'react';
-import { translateFromCore, useI18n } from '../i18n';
+import { useI18n } from '../i18n';
 import type { Person } from './api';
 import { calendarApi, type CalendarOccurrence, type CalendarSource } from './calendarApi';
 import { OwnerField, ownerName } from './owner';
-import { ActionButton, Badge, Entry, FaceNote, Field, FormCard, Panel, RemoveButton, Switch } from './ui';
-import { useResource, type Resource } from './useResource';
+import { ActionButton, Badge, CoreMessage, Entry, FaceNote, Field, FormCard, Panel, RemoveButton, Switch } from './ui';
+import { useResource, type Run } from './useResource';
 
 const REFRESH_MS = 4000;
-
-type Run = Resource<unknown>['run'];
 
 const readCalendar = async () => {
   const [events, sources] = await Promise.all([calendarApi.events(), calendarApi.sources()]);
@@ -132,7 +130,7 @@ function EventForm({ people, run }: { people: Person[]; run: Run }) {
 }
 
 function SourceEntry({ source, owner, run }: { source: CalendarSource; owner: string; run: Run }) {
-  const { language, t, format } = useI18n();
+  const { t, format } = useI18n();
   const [read, setRead] = useState<number>();
   const name = source.name || source.host;
   const details = [
@@ -177,7 +175,7 @@ function SourceEntry({ source, owner, run }: { source: CalendarSource; owner: st
       <p className="entry-meta">{details.join(' · ')}</p>
       {source.last_error && (
         <p className="entry-problem">
-          {t.calendar.syncError} {translateFromCore(language, source.last_error) ?? source.last_error}
+          {t.calendar.syncError} <CoreMessage text={source.last_error} />
         </p>
       )}
       <p className="entry-meta" role="status">

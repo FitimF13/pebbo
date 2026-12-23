@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useShell } from './shell';
 
+export type Run = <R>(action: () => Promise<R>, done?: string | ((result: R) => string)) => Promise<boolean>;
+
 export interface Resource<T> {
   /** Missing until the first successful read. Kept when a later read fails. */
   data: T | undefined;
@@ -10,14 +12,14 @@ export interface Resource<T> {
   actionError: unknown;
   busy: boolean;
   reload(): Promise<void>;
-  /** Carry out a change and read again. Returns whether it worked. */
-  run(action: () => Promise<unknown>, done?: string): Promise<boolean>;
+  /** Carry out a change, say what came of it and read again. Returns whether it worked. */
+  run: Run;
   dismiss(): void;
 }
 
 /** Reads something from the core, keeps it fresh and reports what went wrong. `read` must be stable. */
 export function useResource<T>(read: () => Promise<T>, refreshMs?: number): Resource<T> {
-  const { announce } = useShell();
+  const { announce, holdFocus } = useShell();
   const [data, setData] = useState<T>();
   const [loadError, setLoadError] = useState<unknown>();
   const [actionError, setActionError] = useState<unknown>();
@@ -48,23 +50,25 @@ export function useResource<T>(read: () => Promise<T>, refreshMs?: number): Reso
     return () => window.clearInterval(interval);
   }, [reload, refreshMs]);
 
-  const run = useCallback(
-    async (action: () => Promise<unknown>, done?: string) => {
+  const run: Run = useCallback(
+    async (action, done) => {
       let worked = true;
+      const settleFocus = holdFocus();
       setPending((count) => count + 1);
       try {
-        await action();
+        const result = await action();
         setActionError(undefined);
-        if (done) announce(done);
+        if (done) announce(typeof done === 'string' ? done : done(result));
       } catch (cause) {
         worked = false;
         setActionError(cause ?? new Error('Unknown error'));
       }
       await reload();
       setPending((count) => count - 1);
+      settleFocus();
       return worked;
     },
-    [announce, reload],
+    [announce, holdFocus, reload],
   );
 
   const dismiss = useCallback(() => setActionError(undefined), []);

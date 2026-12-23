@@ -1,7 +1,10 @@
-import { fireEvent, screen } from '@testing-library/react';
-import { expect, test } from 'vitest';
-import { button, clickAndConfirm, mockCore, renderPanel } from '../test/core';
+import { act, fireEvent, screen } from '@testing-library/react';
+import { expect, test, vi } from 'vitest';
+import { setLanguage } from '../i18n';
+import { button, clickAndConfirm, mockCore, press, renderPanel } from '../test/core';
+import { SETTLE_MS } from './decisions';
 import { Instances } from './Instances';
+import { INVITE_MS } from './instancesApi';
 
 const overview = {
   name: 'Büro',
@@ -14,7 +17,7 @@ const overview = {
 };
 
 test('shows a pending handoff and approves it', async () => {
-  const core = mockCore({ '/instances': overview, 'POST /instances/handoffs/4': {} });
+  const core = mockCore({ '/instances': overview, 'POST /instances/handoffs/4': { ...overview.handoffs[0], status: 'sent' } });
   renderPanel(<Instances />);
 
   expect(await screen.findAllByText('Offerte nachfassen')).toHaveLength(2);
@@ -22,13 +25,103 @@ test('shows a pending handoff and approves it', async () => {
   expect(screen.getByText('Empfangen')).toBeDefined();
   fireEvent.click(button('Freigeben und senden'));
   await core.received('POST', '/instances/handoffs/4', { approve: true });
-  expect(await screen.findByText('Übergabe freigegeben.')).toBeDefined();
+  expect(await screen.findByText('Übergabe an Zuhause zugestellt.')).toBeDefined();
+});
+
+test.each([
+  ['de', 'Freigeben und senden', /^Zuhause hat den Empfang nicht bestätigt\. .*nicht nochmal senden/, 'Empfang nicht bestätigt'],
+  ['en', 'Approve and send', /^Zuhause did not confirm the handoff\. It cannot be sent again/, 'Not confirmed'],
+] as const)('says in %s that an approved handoff did not get through', async (language, approve, message, status) => {
+  let handoff = overview.handoffs[0]!;
+  mockCore({
+    '/instances': () => ({ ...overview, handoffs: [handoff] }),
+    'POST /instances/handoffs/4': () => (handoff = { ...handoff, status: 'failed' }),
+  });
+  renderPanel(<Instances />, language);
+  await screen.findByText('Alex');
+  fireEvent.click(button(approve));
+  expect((await screen.findByRole('alert')).textContent).toMatch(message);
+  expect(await screen.findByText(status)).toBeDefined();
+  // No notice claims the opposite.
+  expect(screen.getAllByRole('status').map((element) => element.textContent).join()).not.toMatch(/zugestellt|delivered/);
+});
+
+test('a double click approves only the handoff that was read', async () => {
+  vi.useFakeTimers();
+  let handoffs = [
+    overview.handoffs[0]!,
+    { ...overview.handoffs[0]!, id: 5, person: 'Sara', content: 'Gehaltsliste mitbringen' },
+  ];
+  const decide = (id: number) => () => {
+    handoffs = handoffs.map((handoff) => (handoff.id === id ? { ...handoff, status: 'sent' } : handoff));
+    return handoffs.find((handoff) => handoff.id === id);
+  };
+  const core = mockCore({
+    '/instances': () => ({ ...overview, handoffs }),
+    'POST /instances/handoffs/4': decide(4),
+    'POST /instances/handoffs/5': decide(5),
+  });
+  renderPanel(<Instances />);
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  const approve = () => screen.getAllByRole('button', { name: 'Freigeben und senden' });
+  const sent = () => core.calls.filter((call) => call.method === 'POST').map((call) => call.url);
+
+  approve()[0]!.focus();
+  fireEvent.click(approve()[0]!);
+  // While it is on its way, neither of the two can be decided.
+  expect(approve().map((element) => element.getAttribute('aria-disabled'))).toEqual(['true', 'true']);
+  fireEvent.click(approve()[1]!);
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  // The second one moved up, right under the pointer.
+  expect(approve()).toHaveLength(1);
+  fireEvent.click(approve()[0]!);
+  fireEvent.click(button('Ablehnen'));
+  await act(() => vi.advanceTimersByTimeAsync(SETTLE_MS - 100));
+  fireEvent.click(approve()[0]!);
+  expect(sent()).toEqual(['/instances/handoffs/4']);
+  expect(document.activeElement?.textContent).toContain('Gehaltsliste mitbringen');
+
+  await act(() => vi.advanceTimersByTimeAsync(200));
+  expect(approve()[0]!.getAttribute('aria-disabled')).toBe('false');
+  fireEvent.click(approve()[0]!);
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  expect(sent()).toEqual(['/instances/handoffs/4', '/instances/handoffs/5']);
+});
+
+test('an invitation disappears once it was used or is over', async () => {
+  vi.useFakeTimers();
+  const state = { ...overview, handoffs: [] };
+  mockCore({ '/instances': () => state, 'POST /instances/invite': { code: '123456' } });
+  renderPanel(<Instances />);
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  const code = () => screen.queryByRole('group', { name: 'Code für die andere Instanz' })?.textContent;
+
+  press('Code erzeugen');
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  expect(code()).toBe('123456');
+  expect(screen.getByText('Gültig zehn Minuten, für eine Instanz.')).toBeDefined();
+  await act(() => vi.advanceTimersByTimeAsync(INVITE_MS - 5000));
+  // Another language does not make the code last longer.
+  act(() => setLanguage('en'));
+  act(() => setLanguage('de'));
+  expect(code()).toBe('123456');
+  await act(() => vi.advanceTimersByTimeAsync(5000));
+  expect(code()).toBeUndefined();
+  expect(screen.getByText('Der letzte Code ist abgelaufen.')).toBeDefined();
+
+  press('Code erzeugen');
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  expect(code()).toBe('123456');
+  state.peers = [...state.peers, { id: 2, name: 'Atelier', address: 'http://192.168.1.11:8100', created_at: 0 }];
+  await act(() => vi.advanceTimersByTimeAsync(4100));
+  expect(code()).toBeUndefined();
+  expect(screen.getByText('Die andere Instanz ist verbunden.')).toBeDefined();
 });
 
 test('rejects, invites and disconnects in English', async () => {
   const core = mockCore({
     '/instances': overview,
-    'POST /instances/handoffs/4': {},
+    'POST /instances/handoffs/4': { ...overview.handoffs[0], status: 'rejected' },
     'POST /instances/invite': { code: '123456' },
   });
   renderPanel(<Instances />, 'en');

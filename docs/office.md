@@ -22,7 +22,7 @@ The instances reach each other on the same network or over a private VPN such as
 
 ## Pair them
 
-1. In the home control centre, section **Büro & Zuhause**, click **Code erzeugen**. The code is valid for ten minutes. After five wrong codes in a row, every open code is withdrawn, so nobody on the network can guess it; just create a new one.
+1. In the home control centre, section **Büro & Zuhause**, click **Code erzeugen**. The code is valid for ten minutes and disappears once the other instance is connected. After five wrong codes in a row, every open code is withdrawn, so nobody on the network can guess it; just create a new one.
 2. In the office control centre, same section, enter the home address (for example `http://192.168.1.10:8100`) and the code, then **Verbinden**.
 
 Each instance now holds its own token for the other. **Trennen** on either side revokes it at once.
@@ -30,6 +30,6 @@ Each instance now holds its own token for the other. **Trennen** on either side 
 ## Handoffs
 
 - At the office, say for example "Pebbo, mach mir eine Übergabe für zuhause: Offerte für Müller morgen nachfassen." Pebbo prepares the handoff and says that it waits for approval.
-- The office control centre shows the exact content and destination. **Freigeben und senden** sends it, **Ablehnen** discards it. Nothing is sent without this approval.
+- The office control centre shows the exact content and destination. **Freigeben und senden** sends it, **Ablehnen** discards it. Nothing is sent without this approval. If the other instance does not confirm it, the control centre says so and lists it as "Empfang nicht bestätigt". Pebbo does not send it again, so ask whether it arrived before you prepare a new one.
 - At home the handoff becomes a reminder that is due at once for the person with the same name, so Pebbo says it the next time it can speak. Without a matching person it is kept as a household note.
 - Both control centres list every handoff with its direction and status as an audit log.

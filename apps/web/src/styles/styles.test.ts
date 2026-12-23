@@ -72,3 +72,10 @@ test('no style sheet loads anything from elsewhere', () => {
 test('reduced motion stops every animation and transition', () => {
   expect(read('base.css')).toMatch(/\[data-motion='reduced'\][^{]*\{[^}]*animation:[^;]*none[^}]*transition:[^;]*none/);
 });
+
+test('an error of an action stays in view, wherever its button is', () => {
+  const css = read('control.css');
+  expect(css).toMatch(/\.panel > \.message-danger \{[^}]*position: sticky/);
+  // Inside a grid, a sticky item cannot leave its row.
+  expect(css).toMatch(/\n\.panel \{[^}]*display: flex/);
+});

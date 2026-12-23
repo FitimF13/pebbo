@@ -1,10 +1,10 @@
 import { describe, expect, test } from 'vitest';
-import { CoreError } from '../control/api';
+import { CoreError, NotDelivered } from '../control/api';
 import { errorMessage } from './core';
 import { de } from './de';
 import { en } from './en';
 import { createFormat, localeFor } from './format';
-import { detectLanguage } from './index';
+import { detectLanguage, type Messages } from './index';
 
 /** A moment in local time, in seconds as the core sends it. */
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime() / 1000;
@@ -41,6 +41,57 @@ test('both languages have every text with the same values', () => {
   expect(german.filter(([, text]) => text.includes('ß'))).toEqual([]);
 });
 
+/**
+ * What screen readers say on their own while the microphone may be on: notices, questions, errors
+ * and the state. The core wakes up on its name among the first words, see core/src/pebbo/voice/wake.py.
+ */
+function readOut({ face, common, errors, claims, people, memories, reminders, ...rest }: Messages): [string, string][] {
+  const { routines, calendar, devices, phones, integrations, compute, instances } = rest;
+  return texts({
+    announce: face.announce,
+    common: { ...common, actionOn: '' },
+    errors,
+    claims: { ...claims },
+    people: { ...people, list: '', hint: '' },
+    memories: { stored: memories.stored, deleted: memories.deleted, question: memories.deleteQuestion, also: memories.withdrawsSummaries },
+    reminders: { question: reminders.deleteQuestion },
+    routines: {
+      approved: routines.approved,
+      paused: routines.paused,
+      resumed: routines.resumed,
+      tested: routines.tested,
+      question: routines.deleteQuestion,
+    },
+    calendar: { ...calendar, hint: '' },
+    devices: { renamed: devices.renamed, paired: devices.paired, waiting: devices.waiting, question: devices.removeQuestion },
+    phones: { unpaired: phones.unpaired, over: phones.codeOver, question: phones.unpairQuestion, code: phones.codeFor },
+    integrations: {
+      added: integrations.added,
+      addedOnly: integrations.addedOnly,
+      nowConnected: integrations.nowConnected,
+      stillNotConnected: integrations.stillNotConnected,
+      question: integrations.removeQuestion,
+    },
+    compute: { added: compute.added, movedUp: compute.movedUp, question: compute.removeQuestion },
+    instances: { ...instances, empty: '', list: '' },
+  });
+}
+
+test.each([
+  ['de', de],
+  ['en', en],
+])('what is read out by itself in %s does not wake Pebbo', (_, messages) => {
+  const spoken = readOut(messages);
+  expect(spoken.length).toBeGreaterThan(100);
+  const firstWords = (text: string) => text.toLowerCase().match(/[a-zäöü]+/g)?.slice(0, 4) ?? [];
+  // The name, what speech recognition makes of it, and English words that sound like it.
+  const names = /^(p|b)(e|a)(b|p)+(o|u|le|les|el)s?$|^people$/;
+  for (const [name, text] of spoken) {
+    expect(text, name).not.toMatch(/pebbo/i);
+    expect(firstWords(text).filter((word) => names.test(word)), name).toEqual([]);
+  }
+});
+
 describe('dates and times', () => {
   const german = createFormat('de', 'de-CH');
   const english = createFormat('en', 'en-GB');
@@ -74,6 +125,13 @@ describe('errors of the core', () => {
     expect(errorMessage('en', en, error).text).toBe('There is already someone called Sara.');
     expect(errorMessage('de', de, error).text).toBe('Es gibt schon jemanden namens Sara.');
     expect(errorMessage('de', de, new CoreError(422, 'A person needs a name.')).text).toBe('Gib einen Namen ein.');
+  });
+
+  test('say who did not confirm a handoff', () => {
+    expect(errorMessage('en', en, new NotDelivered('Office'))).toEqual({
+      kind: 'generic',
+      text: 'Office did not confirm the handoff. It cannot be sent again. Ask whether it arrived before you prepare a new one.',
+    });
   });
 
   test('are quoted when they are not', () => {

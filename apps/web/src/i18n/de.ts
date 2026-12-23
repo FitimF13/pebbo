@@ -1,4 +1,9 @@
-/** German texts (Swiss spelling, without ß). This object also defines the shape of every other language. */
+/**
+ * German texts (Swiss spelling, without ß). This object also defines the shape of every other language.
+ *
+ * Notices, questions, errors and `announce` are read out by screen readers while the microphone may
+ * be on. They never name Pebbo, because the name with a few words after it is a wake phrase.
+ */
 export const de = {
   language: {
     label: 'Sprache',
@@ -23,6 +28,12 @@ export const de = {
     youSaid: 'Du',
     pebboSaid: 'Pebbo',
     image: (face: string) => `Pebbos Gesicht: ${face}`,
+    /** For screen readers while the microphone may be on: short and without a wake phrase. */
+    announce: {
+      waking: 'Einen Moment. Erlaube das Mikrofon, falls dein Browser fragt.',
+      connected: 'Verbunden. Das Mikrofon ist an.',
+      muted: 'Das Mikrofon ist aus.',
+    },
     modes: {
       asleep: { title: 'Pebbo schläft', hint: 'Weck ihn auf und erlaube das Mikrofon, dann könnt ihr reden.' },
       waking: { title: 'Pebbo wacht auf …', hint: 'Falls dein Browser fragt: Erlaube das Mikrofon.' },
@@ -123,22 +134,24 @@ export const de = {
     working: 'Einen Moment …',
     /** Accessible name of an action on one entry: the visible word first, then the entry. */
     actionOn: (action: string, item: string) => `${action}: ${item}`,
-    stale: 'Pebbos Kern antwortet gerade nicht. Du siehst den letzten bekannten Stand.',
+    silent: 'Der Kern antwortet gerade nicht.',
+    notRefreshed: 'Das liess sich gerade nicht aktualisieren.',
+    lastKnown: 'Du siehst den letzten bekannten Stand.',
   },
 
   errors: {
     generic: 'Das hat nicht geklappt.',
-    unreachable: 'Der Pebbo-Kern antwortet nicht. Läuft er noch?',
-    forbidden: 'Das Kontrollzentrum öffnet nur auf dem Computer, auf dem Pebbo läuft.',
-    missing: 'Das gibt es auf diesem Pebbo nicht oder nicht mehr.',
-    invalid: 'Pebbo versteht diese Eingabe nicht. Prüfe sie bitte.',
-    server: 'Im Pebbo-Kern ist etwas schiefgegangen. Versuch es nochmal.',
+    unreachable: 'Der Kern antwortet nicht. Läuft er noch?',
+    forbidden: 'Das Kontrollzentrum öffnet nur auf dem Computer, auf dem der Kern läuft.',
+    missing: 'Das gibt es hier nicht oder nicht mehr.',
+    invalid: 'Diese Eingabe stimmt noch nicht. Prüfe sie bitte.',
+    server: 'Im Kern ist etwas schiefgegangen. Versuch es nochmal.',
     /** Before an untranslated message of the core. */
-    coreSays: 'Pebbos Kern meldet:',
+    coreSays: 'Der Kern meldet:',
     titles: {
-      unreachable: 'Pebbo ist gerade nicht erreichbar',
+      unreachable: 'Gerade nicht erreichbar',
       forbidden: 'Hier hast du keinen Zugriff',
-      missing: 'Auf diesem Pebbo nicht eingerichtet',
+      missing: 'Hier nicht eingerichtet',
       generic: 'Das liess sich nicht laden',
     },
   },
@@ -156,9 +169,11 @@ export const de = {
     notInvited: 'Diese Person ist noch nicht eingeladen.',
     confirm: (name: string) => `Ja, das ist ${name}`,
     choose: 'Person auswählen',
+    onlyIfSure: 'Ordne die Stimme nur zu, wenn du weisst, wer gesprochen hat, und die Person einverstanden ist.',
+    voiceOff: (name: string) => `Für ${name} ist die Stimmerkennung aus. Schalte sie zuerst unter «Personen» ein.`,
     assign: 'Zuordnen',
     reject: 'Ablehnen',
-    confirmed: (name: string) => `Pebbo kennt jetzt die Stimme von ${name}.`,
+    confirmed: (name: string) => `Die Stimme von ${name} ist jetzt bekannt.`,
     rejected: 'Anfrage abgelehnt.',
   },
 
@@ -169,12 +184,16 @@ export const de = {
     voiceUnknown: 'Stimme noch unbekannt',
     voiceKnown: (samples: number) => `Stimme bekannt · ${samples} ${samples === 1 ? 'Probe' : 'Proben'}`,
     recognise: 'An der Stimme erkennen',
-    recogniseOn: (name: string) => `Pebbo erkennt ${name} wieder an der Stimme.`,
-    recogniseOff: (name: string) => `Pebbo erkennt ${name} nicht mehr an der Stimme.`,
+    recogniseOn: (name: string) => `Stimmerkennung für ${name} ist an. ${name} muss sich dafür neu vorstellen.`,
+    recogniseOff: (name: string) => `Stimmerkennung für ${name} ist aus.`,
+    turnOff: 'Ausschalten',
+    recogniseOffQuestion: (name: string) =>
+      `Stimmerkennung für ${name} ausschalten? Die gespeicherte Stimme wird dabei gelöscht und muss später neu gelernt werden.`,
     forgetVoice: 'Stimme vergessen',
-    forgetQuestion: (name: string) => `Die Stimme von ${name} vergessen? Pebbo muss sie danach neu kennenlernen.`,
+    forgetQuestion: (name: string) => `Die Stimme von ${name} vergessen? Sie muss danach neu gelernt werden.`,
     forgotten: (name: string) => `Die Stimme von ${name} ist vergessen.`,
-    removeQuestion: (name: string) => `${name} entfernen? Stimme, Gedächtnis, Erinnerungen und gekoppelte Handys werden mitgelöscht.`,
+    removeQuestion: (name: string) => 
+      `${name} entfernen? Stimme, Gedächtnis, Erinnerungen, Routinen, Termine, abonnierte Kalender und gekoppelte Handys werden mitgelöscht.`,
     removed: (name: string) => `${name} ist entfernt.`,
     addTitle: 'Neue Person',
     firstName: 'Vorname',
@@ -194,8 +213,9 @@ export const de = {
     entry: 'Neuer Eintrag',
     example: 'z. B. Mag Kaffee ohne Zucker',
     submit: 'Merken',
-    stored: 'Pebbo merkt sich das.',
-    deleteQuestion: 'Soll Pebbo das vergessen?',
+    stored: 'Gemerkt.',
+    deleteQuestion: (text: string) => `Diesen Eintrag löschen? «${text}»`,
+    withdrawsSummaries: 'Bisherige Gesprächszusammenfassungen dieser Person werden danach nicht mehr benutzt.',
     deleted: 'Vergessen.',
   },
 
@@ -203,7 +223,7 @@ export const de = {
     list: 'Erinnerungen',
     emptyTitle: 'Nichts offen',
     empty: 'Sag zum Beispiel «Erinnere mich in zehn Minuten an den Tee».',
-    deleteQuestion: 'Diese Erinnerung löschen?',
+    deleteQuestion: (text: string) => `Diese Erinnerung löschen? «${text}»`,
   },
 
   routines: {
@@ -275,8 +295,8 @@ export const de = {
     synced: (when: string) => `abgeglichen ${when}`,
     syncError: 'Fehler:',
     allowHost: 'Externen Host erlauben',
-    hostAllowed: (host: string) => `Pebbo darf ${host} abrufen.`,
-    hostBlocked: (host: string) => `Pebbo ruft ${host} nicht mehr ab.`,
+    hostAllowed: (host: string) => `${host} ist erlaubt.`,
+    hostBlocked: (host: string) => `${host} wird nicht mehr abgerufen.`,
     sync: 'Abgleichen',
     syncedCount: (count: number) => `${count} ${count === 1 ? 'Termin' : 'Termine'} gelesen.`,
     removeQuestion: (name: string) => `Den Kalender «${name}» und seine Termine entfernen?`,
@@ -322,6 +342,8 @@ export const de = {
     unpaired: (name: string) => `${name} ist entkoppelt.`,
     pairFor: 'Handy koppeln für',
     createCode: 'Code erstellen',
+    codeFor: (name: string) => `Code für ${name}`,
+    codeOver: 'Der Kopplungscode wurde benutzt oder ist abgelaufen.',
     qr: (name: string) => `QR-Code zum Koppeln für ${name}`,
     noAddress: 'Keine Adresse im Heimnetz gefunden.',
     instructions: 'Handy von {name}: Scanne den QR-Code mit der Kamera des Handys oder gib in der Pebbo-App Adresse und Code ein.',
@@ -349,11 +371,13 @@ export const de = {
     permissions: { everyone: 'Alle, auch Gäste', household: 'Haushalt', owner: 'Nur Besitzer' },
     whoMayUse: (name: string) => `Wer darf ${name} benutzen`,
     reconnect: 'Neu verbinden',
+    nowConnected: (name: string) => `${name} ist verbunden.`,
+    stillNotConnected: (name: string) => `${name} ist nicht verbunden. Der Grund steht beim Eintrag.`,
     turnOff: 'Ausschalten',
     turnOn: 'Einschalten',
     changeToken: 'Token ändern',
     newToken: (name: string) => `Neuer Token für ${name}`,
-    removeQuestion: (name: string) => `${name} entfernen? Pebbo verliert die Werkzeuge und den gespeicherten Token.`,
+    removeQuestion: (name: string) => `${name} entfernen? Die Werkzeuge und der gespeicherte Token gehen dabei verloren.`,
     addTitle: 'Integration hinzufügen',
     address: 'Adresse des MCP-Servers',
     token: 'Zugangstoken',
@@ -361,7 +385,8 @@ export const de = {
     permission: 'Wer darf es benutzen',
     allowPublic: 'Öffentliche Adresse erlauben',
     allowPublicHint: 'Nur nötig, wenn der Server nicht im Heimnetz läuft. Pebbo lässt dann genau diese Adresse durch seine Netzwerksperre.',
-    added: (name: string) => `${name} ist hinzugefügt.`,
+    added: (name: string) => `${name} ist hinzugefügt und verbunden.`,
+    addedOnly: (name: string) => `${name} ist hinzugefügt, aber nicht verbunden. Der Grund steht beim Eintrag.`,
     hint: 'Pebbo benutzt die Werkzeuge eines MCP-Servers wie seine eigenen und entscheidet selbst, wann sie passen. Für Home Assistant aktivierst du dort die Integration «Model Context Protocol Server», gibst die gewünschten Geräte für Assist frei und erstellst einen langlebigen Zugangstoken. Die Adresse ist dann zum Beispiel http://homeassistant.local:8123/api/mcp/assist. Musik aus Music Assistant läuft über die Mediaplayer von Home Assistant. Die ganze Anleitung steht in docs/smart-home.md.',
   },
 
@@ -376,7 +401,7 @@ export const de = {
     unreachable: 'Nicht erreichbar',
     moveUp: 'Nach oben',
     movedUp: (name: string) => `${name} ist eine Stelle weiter oben.`,
-    removeQuestion: (name: string) => `${name} entfernen? Pebbo denkt dann nicht mehr auf diesem Rechner.`,
+    removeQuestion: (name: string) => `${name} entfernen? Dieser Rechner wird dann nicht mehr zum Denken benutzt.`,
     addTitle: 'Rechner hinzufügen',
     nameExample: 'Gaming-PC',
     address: 'Adresse mit Ollama',
@@ -390,7 +415,9 @@ export const de = {
     wantsToSend: '{person} möchte eine Übergabe an {peer} senden:',
     approve: 'Freigeben und senden',
     reject: 'Ablehnen',
-    approved: 'Übergabe freigegeben.',
+    delivered: (peer: string) => `Übergabe an ${peer} zugestellt.`,
+    notDelivered: (peer: string) =>
+      `${peer} hat den Empfang nicht bestätigt. Die Übergabe lässt sich nicht nochmal senden. Frag nach, ob sie da ist, bevor du eine neue vorbereitest.`,
     rejected: 'Übergabe abgelehnt. Nichts wurde gesendet.',
     about: 'Diese Instanz heisst {name} und ist unter {address} erreichbar. Eine zweite Instanz (zum Beispiel im Büro) hat ihre eigenen Daten. Sie kann nur Übergaben schicken, die hier freigegeben wurden.',
     list: 'Verbundene Instanzen',
@@ -403,6 +430,9 @@ export const de = {
     inviteText: 'Erzeugt einen Code für die andere Instanz.',
     inviteCode: 'Code für die andere Instanz',
     createCode: 'Code erzeugen',
+    inviteValid: 'Gültig zehn Minuten, für eine Instanz.',
+    inviteExpired: 'Der letzte Code ist abgelaufen.',
+    inviteUsed: 'Die andere Instanz ist verbunden.',
     connectTitle: 'Mit einer anderen Instanz verbinden',
     address: 'Adresse der anderen Instanz',
     peerCode: 'Ihr Code',
@@ -415,7 +445,7 @@ export const de = {
       pending: 'Wartet auf Freigabe',
       sent: 'Gesendet',
       rejected: 'Abgelehnt',
-      failed: 'Nicht zugestellt',
+      failed: 'Empfang nicht bestätigt',
       received: 'Empfangen',
     },
   },

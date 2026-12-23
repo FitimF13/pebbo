@@ -2,9 +2,10 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { MESSAGES, setLanguage } from '../i18n';
 import { addressOf, SECTION_GROUPS, type Section } from '../route';
-import { button, clickAndConfirm, mockCore, refuse, unreachable } from '../test/core';
+import { button, clickAndConfirm, confirm, mockCore, press, refuse, unreachable } from '../test/core';
 import { pebboWith } from '../test/voice';
 import { ControlCenter } from './ControlCenter';
+import { SETTLE_MS } from './decisions';
 
 const household = {
   '/people': [
@@ -42,15 +43,65 @@ test('shows people with voice status and a pending voice claim', async () => {
   expect(screen.getByText('Stimme noch unbekannt')).toBeDefined();
   fireEvent.click(button('Ja, das ist Sara'));
   await core.received('POST', '/voice-claims/7/confirm', { person_id: 2 });
-  expect(await screen.findByText('Pebbo kennt jetzt die Stimme von Sara.')).toBeDefined();
+  expect(await screen.findByText('Die Stimme von Sara ist jetzt bekannt.')).toBeDefined();
 });
 
-test('assigns the voice of someone who is not invited', async () => {
-  const core = mockCore({ ...household, '/voice-claims': [{ id: 8, claimed_name: 'Noah', person_id: null, created_at: 0 }] });
+test('suggests nobody for a voice it does not know and assigns it only after a choice', async () => {
+  const silent = { id: 3, name: 'Noah', role: 'adult', voice_enabled: false, voice_samples: 0 };
+  const core = mockCore({
+    '/people': [...household['/people'], silent],
+    '/voice-claims': [{ id: 8, claimed_name: 'Mia', person_id: null, created_at: 0 }],
+  });
   open();
-  fireEvent.change(await screen.findByLabelText('Person auswählen'), { target: { value: '2' } });
+  const choice = (await screen.findByLabelText('Person auswählen')) as HTMLSelectElement;
+  expect(choice.value).toBe('');
+  // Who turned voice recognition off is not offered.
+  expect([...choice.options].map((option) => option.text)).toEqual(['Person auswählen', 'Alex', 'Sara']);
+  expect(button('Zuordnen').disabled).toBe(true);
+  expect(screen.getByText(/wenn du weisst, wer gesprochen hat, und die Person einverstanden ist/)).toBeDefined();
+
+  fireEvent.change(choice, { target: { value: '2' } });
   fireEvent.click(button('Zuordnen'));
   await core.received('POST', '/voice-claims/8/confirm', { person_id: 2 });
+});
+
+test('cannot confirm a voice for someone who turned voice recognition off', async () => {
+  mockCore({ ...household, '/people': household['/people'].map((person) => ({ ...person, voice_enabled: false })) });
+  open();
+  expect(await screen.findByText(/Für Sara ist die Stimmerkennung aus/)).toBeDefined();
+  expect(screen.queryByRole('button', { name: 'Ja, das ist Sara' })).toBeNull();
+  expect(button('Ablehnen')).toBeDefined();
+});
+
+test('a double click does not decide about the next voice', async () => {
+  vi.useFakeTimers();
+  const claims = [
+    { id: 7, claimed_name: 'Sara', person_id: 2, created_at: 0 },
+    { id: 8, claimed_name: 'Alex', person_id: 1, created_at: 0 },
+  ];
+  const core = mockCore({
+    ...household,
+    '/voice-claims': () => claims,
+    'POST /voice-claims/7/confirm': () => void claims.shift(),
+  });
+  open();
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  press('Ja, das ist Sara');
+  fireEvent.click(button('Ja, das ist Alex'));
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  // The next request took its place, and the second click lands on it.
+  fireEvent.click(button('Ja, das ist Alex'));
+  fireEvent.click(button('Ablehnen'));
+  await act(() => vi.advanceTimersByTimeAsync(SETTLE_MS - 100));
+  const decided = () => core.calls.filter((call) => call.method !== 'GET').map((call) => call.url);
+  expect(decided()).toEqual(['/voice-claims/7/confirm']);
+  // The keyboard focus moved to it, so it is read out before it can be decided.
+  expect(document.activeElement?.textContent).toContain('Eine neue Stimme');
+
+  await act(() => vi.advanceTimersByTimeAsync(200));
+  fireEvent.click(button('Ja, das ist Alex'));
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  expect(decided()).toEqual(['/voice-claims/7/confirm', '/voice-claims/8/confirm']);
 });
 
 test('asks before a person and everything about them is gone', async () => {
@@ -58,7 +109,11 @@ test('asks before a person and everything about them is gone', async () => {
   open();
 
   fireEvent.click(await screen.findByRole('button', { name: 'Entfernen: Sara' }));
-  const dialog = screen.getByRole('alertdialog', { name: /Sara entfernen\? Stimme, Gedächtnis, Erinnerungen/ });
+  const dialog = screen.getByRole('alertdialog', { name: /^Sara entfernen\?/ });
+  // The core deletes all of this together with the person.
+  for (const gone of ['Stimme', 'Gedächtnis', 'Erinnerungen', 'Routinen', 'Termine', 'abonnierte Kalender', 'gekoppelte Handys']) {
+    expect(dialog.textContent).toContain(gone);
+  }
   // The safe answer has the focus.
   expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Abbrechen' }));
   fireEvent.click(within(dialog).getByRole('button', { name: 'Abbrechen' }));
@@ -72,12 +127,50 @@ test('asks before a person and everything about them is gone', async () => {
   expect(screen.queryByRole('button', { name: 'Entfernen: Alex' })).toBeNull();
 });
 
-test('turns voice recognition off and invites people', async () => {
+test('asks before turning voice recognition off, because the stored voice is deleted', async () => {
+  const people = household['/people'].map((person) => ({ ...person }));
+  const core = mockCore({
+    ...household,
+    '/people': () => people,
+    'PATCH /people/1': () => {
+      // As the core does it: off deletes the voice, on does not bring it back.
+      people[0] = { ...people[0]!, voice_enabled: !people[0]!.voice_enabled, voice_samples: 0 };
+      return people[0];
+    },
+  });
+  open();
+  const recognise = (await screen.findByRole('switch', { name: 'An der Stimme erkennen: Alex' })) as HTMLInputElement;
+
+  fireEvent.click(recognise);
+  expect(screen.getByRole('alertdialog').textContent).toContain('Die gespeicherte Stimme wird dabei gelöscht');
+  confirm('Abbrechen');
+  await act(async () => undefined);
+  expect(core.calls.every((call) => call.method === 'GET')).toBe(true);
+  expect(recognise.checked).toBe(true);
+
+  fireEvent.click(recognise);
+  confirm('Ausschalten');
+  await core.received('PATCH', '/people/1', { voice_enabled: false });
+  expect(await screen.findByText('Stimmerkennung für Alex ist aus.')).toBeDefined();
+  await waitFor(() => expect(recognise.checked).toBe(false));
+
+  fireEvent.click(recognise);
+  await core.received('PATCH', '/people/1', { voice_enabled: true });
+  // Nothing is recognised again yet.
+  expect(await screen.findByText('Stimmerkennung für Alex ist an. Alex muss sich dafür neu vorstellen.')).toBeDefined();
+});
+
+test('turning recognition off without a stored voice needs no question', async () => {
   const core = mockCore(household);
   open();
-  fireEvent.click(await screen.findByRole('switch', { name: 'An der Stimme erkennen: Alex' }));
-  await core.received('PATCH', '/people/1', { voice_enabled: false });
+  fireEvent.click(await screen.findByRole('switch', { name: 'An der Stimme erkennen: Sara' }));
+  await core.received('PATCH', '/people/2', { voice_enabled: false });
+});
 
+test('invites people', async () => {
+  const core = mockCore(household);
+  open();
+  await screen.findByText('Stimme bekannt · 3 Proben');
   fireEvent.change(screen.getByLabelText('Vorname'), { target: { value: ' Mia ' } });
   fireEvent.change(screen.getByLabelText('Rolle'), { target: { value: 'child' } });
   fireEvent.click(button('Einladen'));
@@ -91,8 +184,25 @@ test('lists memories and forgets one', async () => {
   expect(await screen.findByText('Mag Kaffee ohne Zucker')).toBeDefined();
   expect(screen.getByText('Nebenbei gelernt')).toBeDefined();
   expect(within(screen.getByRole('region', { name: 'Gedächtnis: Sara' })).getByText('Noch nichts gespeichert.')).toBeDefined();
-  clickAndConfirm('Löschen: Bruder heisst Leon');
+  fireEvent.click(button('Löschen: Bruder heisst Leon'));
+  expect(screen.getByRole('alertdialog').textContent).toContain('«Bruder heisst Leon»');
+  // Summaries could still quote it, so the core stops using them.
+  expect(screen.getByRole('alertdialog').textContent).toContain('Bisherige Gesprächszusammenfassungen');
+  confirm('Löschen');
   await core.received('DELETE', '/memories/6');
+
+  fireEvent.click(button('Löschen: Alex mag Zucker.'));
+  expect(screen.getByRole('alertdialog').textContent).not.toContain('Bisherige Gesprächszusammenfassungen');
+});
+
+test('names the reminder it is about to delete', async () => {
+  const core = mockCore(household);
+  open('reminders');
+  await screen.findByText('Paket mitnehmen');
+  fireEvent.click(button('Löschen: Paket mitnehmen'));
+  expect(screen.getByRole('alertdialog').textContent).toContain('«Paket mitnehmen»');
+  confirm('Löschen');
+  await core.received('DELETE', '/reminders/9');
 });
 
 test.each([
@@ -206,7 +316,7 @@ describe('when something goes wrong', () => {
     const core = mockCore({ ...household, '/people': unreachable });
     open();
     expect(screen.getByText('Lädt …')).toBeDefined();
-    expect((await screen.findByRole('alert')).textContent).toContain('Der Pebbo-Kern antwortet nicht. Läuft er noch?');
+    expect((await screen.findByRole('alert')).textContent).toContain('Der Kern antwortet nicht. Läuft er noch?');
     expect(screen.getAllByText('Kern nicht erreichbar').length).toBeGreaterThan(0);
 
     core.answers['/people'] = household['/people'];
@@ -238,6 +348,22 @@ describe('when something goes wrong', () => {
     expect(screen.queryByText(/Du siehst den letzten bekannten Stand/)).toBeNull();
   });
 
+  test('says once that everything is outdated, and why', async () => {
+    vi.useFakeTimers();
+    const core = mockCore(household);
+    open('devices');
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    for (const url of ['/people', '/devices', '/phones']) core.answers[url] = refuse(500, 'Internal Server Error');
+    await act(() => vi.advanceTimersByTimeAsync(4100));
+    // The core answers, so it is not silent.
+    expect(screen.getAllByText(/Du siehst den letzten bekannten Stand/).map((element) => element.textContent)).toEqual([
+      'Das liess sich gerade nicht aktualisieren. Du siehst den letzten bekannten Stand.',
+    ]);
+    core.answers['/people'] = unreachable;
+    await act(() => vi.advanceTimersByTimeAsync(4100));
+    expect(screen.getByText(/^Der Kern antwortet gerade nicht\./)).toBeDefined();
+  });
+
   test('an error of an action stays until it is read, and what was typed is not lost', async () => {
     vi.useFakeTimers();
     mockCore({ ...household, 'POST /people': refuse(409, 'Es gibt schon jemanden namens Sara.') });
@@ -264,6 +390,39 @@ describe('when something goes wrong', () => {
     fireEvent.click(button('Invite'));
     const alert = await screen.findByRole('alert');
     expect(within(alert).getByText('Etwas ganz Neues.').lang).toBe('de');
+  });
+
+  test('keeps the keyboard focus close by when what had it is gone', async () => {
+    const people = [...household['/people'], { id: 3, name: 'Noah', role: 'adult', voice_enabled: true, voice_samples: 0 }];
+    mockCore({
+      ...household,
+      '/voice-claims': [],
+      '/people': () => people,
+      'DELETE /people/2': () => void people.splice(1, 1),
+      'DELETE /people/3': () => void people.splice(1, 1),
+    });
+    open();
+    await screen.findByText('Noah');
+    const focused = () => document.activeElement?.querySelector('.entry-title')?.textContent;
+    clickAndConfirm('Entfernen: Sara');
+    await waitFor(() => expect(screen.queryByText('Sara')).toBeNull());
+    await waitFor(() => expect(focused()).toContain('Noah'));
+    // The last of the list: back to the one before.
+    clickAndConfirm('Entfernen: Noah');
+    await waitFor(() => expect(screen.queryByText('Noah')).toBeNull());
+    await waitFor(() => expect(focused()).toContain('Alex'));
+  });
+
+  test('gives the focus back when a question is answered with no or an action fails', async () => {
+    mockCore({ ...household, 'DELETE /people/2': refuse(500) });
+    open();
+    await screen.findByText('Stimme bekannt · 3 Proben');
+    press('Entfernen: Sara');
+    confirm('Abbrechen');
+    expect(document.activeElement).toBe(button('Entfernen: Sara'));
+    clickAndConfirm('Entfernen: Sara');
+    expect((await screen.findByRole('alert')).textContent).toBe('Im Kern ist etwas schiefgegangen. Versuch es nochmal.');
+    expect(document.activeElement).toBe(button('Entfernen: Sara'));
   });
 
   test('a second click does not send a form twice', async () => {

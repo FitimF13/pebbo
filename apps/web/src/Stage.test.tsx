@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createRef } from 'react';
 import { describe, expect, test, vi } from 'vitest';
+import { Announcer } from './Announcer';
 import type { Mode } from './face/expressions';
 import { MESSAGES, setLanguage } from './i18n';
 import { setReducedMotion } from './motion';
@@ -9,7 +10,12 @@ import { pebboWith } from './test/voice';
 import type { VoiceProblem } from './voice/problems';
 import type { Pebbo } from './voice/usePebbo';
 
-const view = (pebbo: Pebbo) => <Stage pebbo={pebbo} hidden={false} onOpenControl={() => undefined} controlButton={createRef()} />;
+const view = (pebbo: Pebbo) => (
+  <>
+    <Stage pebbo={pebbo} hidden={false} onOpenControl={() => undefined} controlButton={createRef()} />
+    <Announcer pebbo={pebbo} />
+  </>
+);
 
 const PEBBOS: Record<Exclude<Mode, 'failed'>, Pebbo> = {
   asleep: pebboWith(),
@@ -44,16 +50,28 @@ describe.each(['de', 'en'] as const)('in %s', (language) => {
   });
 });
 
-test('turns are shown but not read out, because Pebbo is talking', () => {
+test('nothing is read out while people and Pebbo talk, because the microphone hears it', () => {
   setLanguage('en');
-  const { rerender } = render(view(PEBBOS.idle));
-  const announced = screen.getByRole('status').textContent;
-  for (const mode of ['listening', 'thinking', 'speaking'] as const) {
+  const { rerender } = render(view(PEBBOS.dozing));
+  const announced = () => screen.getByRole('status').textContent;
+  expect(announced()).toBe('Connected. The microphone is on.');
+  for (const mode of ['idle', 'listening', 'thinking', 'speaking', 'dozing'] as const) {
     rerender(view(PEBBOS[mode]));
-    expect(screen.getByRole('status').textContent).toBe(announced);
+    expect(announced(), mode).toBe('Connected. The microphone is on.');
+    expect(screen.getByRole('alert').textContent).toBe('');
   }
   rerender(view(PEBBOS.muted));
-  expect(screen.getByRole('status').textContent).toContain('Microphone is off');
+  expect(announced()).toBe('The microphone is off.');
+});
+
+test('waking up can be cancelled', () => {
+  setLanguage('en');
+  render(view(PEBBOS.waking));
+  const cancel = screen.getByRole('button', { name: 'Cancel' });
+  cancel.focus();
+  fireEvent.click(cancel);
+  expect(PEBBOS.waking.stop).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Waking up …' }));
 });
 
 test('waking and muting keep the keyboard focus', () => {
@@ -104,4 +122,23 @@ test('the face blinks and looks around, but stands still with less motion', () =
   expect(vi.getTimerCount()).toBe(0);
   vi.advanceTimersByTime(60_000);
   expect(container.querySelector('.face')!.innerHTML).toBe(before);
+});
+
+test('with less motion, Pebbo stands still while it speaks, however loud it is', () => {
+  setLanguage('en');
+  const speaking = (level: number) => view(pebboWith({ status: 'connected', level, state: { awake: true, botSpeaking: true } }));
+  const robot = () => container.querySelector('.robot')!.outerHTML;
+  const { container, rerender } = render(speaking(0.1));
+  const quiet = robot();
+  rerender(speaking(0.9));
+  expect(robot()).not.toBe(quiet);
+
+  act(() => setReducedMotion(true));
+  const still = robot();
+  // It still looks different from a Pebbo that says nothing.
+  expect(container.querySelector<SVGElement>('.robot')!.style.getPropertyValue('--level')).toBe('0.50');
+  for (const level of [0, 0.3, 1]) {
+    rerender(speaking(level));
+    expect(robot(), String(level)).toBe(still);
+  }
 });

@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useI18n, type Format, type Messages } from '../i18n';
 import { controlApi, type Device } from './api';
 import { ActionButton, Badge, Entry, Field, FormCard, Panel, RemoveButton } from './ui';
-import { useResource, type Resource } from './useResource';
+import { useResource, type Run } from './useResource';
 
 const REFRESH_MS = 4000;
 /** Shorter than this, "just now" says more than a number. */
@@ -78,7 +78,7 @@ export function CodeInput({ value, onChange }: { value: string; onChange(value: 
   );
 }
 
-function DeviceEntry({ device, run }: { device: Device; run: Resource<unknown>['run'] }) {
+function DeviceEntry({ device, run }: { device: Device; run: Run }) {
   const { t, format } = useI18n();
   const [name, setName] = useState<string>();
   const state = device.online ? t.devices.connected : seenText(device.last_seen_at, t.devices, t, format);

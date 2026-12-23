@@ -22,14 +22,17 @@ export const unreachable = () => {
 
 /**
  * A core made of answers, by "METHOD /path" below /api/control or by path for reading.
- * Unknown lists are empty and unknown changes succeed. Everything but the core is blocked.
+ * Unknown lists are empty and unknown changes succeed. Everything but the core is blocked. A voice
+ * from `mockVoice` keeps working when it was there before.
  */
 export function mockCore(given: Record<string, Answer> = {}) {
   const answers = { ...given };
   const calls: Call[] = [];
+  const voice = vi.isMockFunction(globalThis.fetch) ? globalThis.fetch : undefined;
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/offer' && voice) return voice(url, init);
       if (!url.startsWith('/api/control/')) throw new NetworkBlockedError(url);
       const call: Call = { url: url.slice('/api/control'.length), method: init?.method ?? 'GET' };
       if (init?.body) call.body = JSON.parse(String(init.body));
@@ -60,9 +63,19 @@ export function renderPanel(panel: ReactNode, language: Language = 'de') {
 
 export const button = (name: string | RegExp) => screen.getByRole('button', { name }) as HTMLButtonElement;
 
-/** Clicks a button and answers the question that follows with the same word. */
+/** Answers the open question with the word on its button. */
+export const confirm = (action: string) =>
+  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: action }));
+
+/** Clicks a button, as a keyboard does with the focus on it, and confirms the question that follows. */
 export function clickAndConfirm(name: string) {
-  fireEvent.click(button(name));
-  const dialog = screen.getByRole('alertdialog');
-  fireEvent.click(within(dialog).getByRole('button', { name: name.split(':')[0]! }));
+  press(name);
+  confirm(name.split(':')[0]!);
+}
+
+/** Uses a button the way a keyboard does: the focus is on it. */
+export function press(name: string | RegExp) {
+  const target = button(name);
+  target.focus();
+  fireEvent.click(target);
 }

@@ -34,15 +34,15 @@ PEBBO_WEB_DIST=../apps/web/dist uv run pebbo serve
 
 On Windows PowerShell: `$env:PEBBO_WEB_DIST = "..\apps\web\dist"; uv run pebbo serve`.
 
-Open <http://127.0.0.1:8100>, click **Pebbo aufwecken** (Wake Pebbo up) and allow the microphone. Then say "Hey Pebbo" and talk.
+Open <http://127.0.0.1:8100>, click **Pebbo aufwecken** (Wake Pebbo up) and allow the microphone. Then say "Hey Pebbo" and talk. **Abbrechen** stops waking up.
 
 The page and the control centre speak German and English. They start in the language of your browser, and the switch **Deutsch / English** at the top changes it. This guide names the German buttons. Pebbo itself speaks German for now, so captions and what it writes itself, such as the description of a routine, stay German.
 
 ## First use: people and voices
 
 1. Open the control centre with the button **Kontrollzentrum** (Control centre) in the top right corner (or <http://127.0.0.1:8100/#/control>) and enter your first name. You become the owner. Invite other household members there.
-2. Wake Pebbo and introduce yourself, in any words: "Hey Pebbo, ich bin Sara." Pebbo asks you to confirm your voice. A request appears at the top of the control centre. Confirm it. If Pebbo has heard too little of your voice, it asks for one more sentence first. A misheard name ("sarah", "Zara") is matched to the closest household member.
-3. From then on Pebbo recognises your voice and gets better with every sentence. Unknown voices are treated as guests: they can chat, but Pebbo does not store or reveal anything personal for them. If a guest asks Pebbo to remember or plan something, Pebbo says that it needs a name or a confirmed voice first. When a guest joins your conversation, Pebbo sets aside what you said before, so the guest does not hear it.
+2. Wake Pebbo and introduce yourself, in any words: "Hey Pebbo, ich bin Sara." Pebbo asks you to confirm your voice. A request appears at the top of the control centre. Confirm it. If nobody with that name was invited, choose the person yourself, only if you know who spoke and they agree. If Pebbo has heard too little of your voice, it asks for one more sentence first. A misheard name ("sarah", "Zara") is matched to the closest household member.
+3. From then on Pebbo recognises your voice and gets better with every sentence. The switch **An der Stimme erkennen** turns this off for a person. That deletes their stored voice, so they have to introduce themselves again later. Unknown voices are treated as guests: they can chat, but Pebbo does not store or reveal anything personal for them. If a guest asks Pebbo to remember or plan something, Pebbo says that it needs a name or a confirmed voice first. When a guest joins your conversation, Pebbo sets aside what you said before, so the guest does not hear it.
 
 ## Memory and reminders
 
@@ -87,11 +87,12 @@ Start the core with `PEBBO_HOST=0.0.0.0`, open the control centre, go to **Gerä
 ## What to expect
 
 - Pebbo sleeps until it hears "Hey Pebbo". After that, the conversation stays open for 20 seconds after the last activity, so follow-up questions need no wake phrase.
-- "Stopp", "Halt" or "Ruhe" end the conversation at once. "Tschüss" or "Gute Nacht" end it after a short goodbye. **Schlafen legen** in the app disconnects Pebbo and turns the microphone off, **Stummschalten** mutes it. A muted Pebbo glows red and shows a crossed-out microphone. It stays muted if the connection breaks off and you wake it again.
+- "Stopp", "Halt" or "Ruhe" end the conversation at once. "Tschüss" or "Gute Nacht" end it after a short goodbye. **Schlafen legen** in the app disconnects Pebbo and turns the microphone off, **Stummschalten** mutes it, on Pebbo's page and in the control centre. A muted Pebbo glows red and shows a crossed-out microphone. It stays muted if the connection breaks off and you wake it again.
 - When people talk to each other near Pebbo, it stays silent if the sentence is clearly not meant for it.
 - "Mhm", "ja" or "genau" while Pebbo talks or thinks do not interrupt it. A real sentence does, and Pebbo answers it; if you cut Pebbo off, it remembers what it had begun to say. "Warte mal" or "Moment" on its own stops Pebbo without an answer, so you can go on.
 - Pebbo's light, body, face and the text below it show what it is doing: asleep, waking up, waiting for "Hey Pebbo", ready, listening, thinking, speaking, muted or not connected. The face shows the emotion of each answer, and the mouth follows the voice.
 - If Pebbo cannot talk, the text says why and what to do, for example when the browser blocks the microphone, no microphone is connected, another program uses it, or the core is not running.
+- **With a screen reader, use headphones.** Pebbo hears what comes out of the loudspeakers. What the page reads out by itself cannot wake Pebbo, but in an open conversation Pebbo can still take the screen reader for a person.
 - **Weniger Bewegung** (Less motion) in the control centre stops all animations. If your system already asks for reduced motion, Pebbo follows it.
 - Nothing leaves the PC: models load offline, telemetry of all libraries is switched off and the network guard blocks any connection to a public address. MCP servers such as Home Assistant are reached only on the home network, unless the owner allowed a public address for a server, and a calendar subscription reaches an external host only after you allowed it in the control centre.
 

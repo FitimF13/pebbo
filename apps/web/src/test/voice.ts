@@ -37,11 +37,14 @@ class FakeTrack extends EventTarget {
 /** A peer connection that never touches a network. */
 export class FakePeer {
   static last: FakePeer;
+  /** Whether the connection comes about once the core has answered. */
+  static connects = true;
   readonly configuration: RTCConfiguration;
   readonly channel = { onopen: () => undefined, onmessage: (_: { data: string }) => undefined, send: vi.fn() };
   /** Whether each track was allowed to send when it was added. */
   readonly sending: boolean[] = [];
   connectionState = 'new';
+  closed = false;
   iceGatheringState = 'complete';
   localDescription = { sdp: 'offer' };
   onconnectionstatechange: () => void = () => undefined;
@@ -60,22 +63,34 @@ export class FakePeer {
     return {};
   }
   async setLocalDescription() {}
-  async setRemoteDescription() {}
-  close() {}
+  async setRemoteDescription() {
+    if (FakePeer.connects) this.change('connected');
+  }
+  close() {
+    this.closed = true;
+  }
 
   /** The core sends a message. */
   message(type: string, data: object = {}) {
     this.channel.onmessage({ data: JSON.stringify({ label: 'rtvi-ai', type, data }) });
   }
   breakOff() {
-    this.connectionState = 'failed';
+    this.change('failed');
+  }
+  change(state: string) {
+    this.connectionState = state;
     this.onconnectionstatechange();
   }
 }
 
 /** A browser with a microphone and a core that accepts the call, unless told otherwise. */
-export function mockVoice({ microphone, offer }: { microphone?: () => unknown; offer?: () => Response | Promise<Response> } = {}) {
+export function mockVoice({
+  microphone,
+  offer,
+  connects = true,
+}: { microphone?: () => unknown; offer?: () => Response | Promise<Response>; connects?: boolean } = {}) {
   const track = new FakeTrack();
+  FakePeer.connects = connects;
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
   vi.stubGlobal('RTCPeerConnection', FakePeer);
   vi.stubGlobal(
@@ -87,7 +102,7 @@ export function mockVoice({ microphone, offer }: { microphone?: () => unknown; o
   );
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
-    value: { getUserMedia: async () => microphone?.() ?? stream },
+    value: { getUserMedia: async () => (await microphone?.()) ?? stream },
   });
   return track;
 }

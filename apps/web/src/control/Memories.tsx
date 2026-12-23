@@ -47,6 +47,15 @@ export function Memories({ people }: { people: Person[] }) {
 
 function MemoryGroup({ name, items, onForget }: { name: string; items: Memory[]; onForget(memory: Memory): Promise<boolean> }) {
   const { t } = useI18n();
+  const quoted = items.some((memory) => memory.kind === 'summary' && memory.source === 'quoted');
+
+  function questionFor(memory: Memory): string {
+    const question = t.memories.deleteQuestion(memory.text);
+    // The core also stops using summaries that could still quote a deleted fact, see decision 101.
+    const withdraws = quoted && memory.person_id !== null && memory.kind !== 'summary';
+    return withdraws ? `${question} ${t.memories.withdrawsSummaries}` : question;
+  }
+
   return (
     <section className="group" aria-label={t.memories.group(name)}>
       <h2>{name}</h2>
@@ -70,7 +79,7 @@ function MemoryGroup({ name, items, onForget }: { name: string; items: Memory[];
                 <RemoveButton
                   label={t.common.delete}
                   item={memory.text}
-                  question={t.memories.deleteQuestion}
+                  question={questionFor(memory)}
                   onRemove={() => onForget(memory)}
                 />
               }

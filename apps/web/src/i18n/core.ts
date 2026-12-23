@@ -2,7 +2,7 @@
  * The core answers with German messages. The control centre translates the ones it knows and
  * quotes any other message as it is, so nothing gets lost when the core learns a new one.
  */
-import { CoreError } from '../control/api';
+import { CoreError, NotDelivered } from '../control/api';
 import type { Language, Messages } from './index';
 
 interface Translation {
@@ -70,6 +70,7 @@ const KNOWN = new Map<string, Translation>([
     'Not reachable. Is the server running and is the address correct?',
   ),
   same('Ausgeschaltet.', 'Turned off.'),
+  same('Noch nicht verbunden.', 'Not connected yet.'),
   // Compute devices
   same('Die Adresse muss mit http:// beginnen.', 'The address must start with http://.'),
   same('Rechner müssen im Heimnetz oder im privaten VPN sein.', 'Computers must be on the home network or in the private VPN.'),
@@ -93,13 +94,25 @@ const KNOWN = new Map<string, Translation>([
   same('Das hat nicht geklappt.', 'That did not work.'),
 ]);
 
-/** Messages that contain a name, with the name as the first group. */
-const PATTERNS: [RegExp, (name: string) => string][] = [
-  [/^Es gibt schon jemanden namens (.+)\.$/, (name) => `There is already someone called ${name}.`],
+/** Messages that contain a name or a number, with it as the first group. */
+const PATTERNS: [RegExp, Record<Language, (name: string) => string>][] = [
+  [
+    /^Es gibt schon jemanden namens (.+)\.$/,
+    { de: (name) => `Es gibt schon jemanden namens ${name}.`, en: (name) => `There is already someone called ${name}.` },
+  ],
   [
     /^Der Host (.+) liegt ausserhalb des Heimnetzes und ist nicht freigegeben\.$/,
-    (host) => `The host ${host} is outside the home network and is not allowed.`,
+    {
+      de: (host) => `Der Host ${host} liegt ausserhalb des Heimnetzes und ist nicht freigegeben.`,
+      en: (host) => `The host ${host} is outside the home network and is not allowed.`,
+    },
   ],
+  // Python's own words when a calendar cannot be downloaded
+  [
+    /^HTTP Error (\d{3})\b/,
+    { de: (status) => `Der Server antwortet mit Fehler ${status}.`, en: (status) => `The server answers with error ${status}.` },
+  ],
+  [/^<urlopen error (.*)>$/, { de: () => 'Der Server ist nicht erreichbar.', en: () => 'The server cannot be reached.' }],
 ];
 
 /** A message of the core in the chosen language, or nothing if it is not known. */
@@ -108,7 +121,7 @@ export function translateFromCore(language: Language, message: string): string |
   if (known) return known[language];
   for (const [pattern, translate] of PATTERNS) {
     const name = pattern.exec(message.trim())?.[1];
-    if (name !== undefined) return language === 'de' ? message : translate(name);
+    if (name !== undefined) return translate[language](name);
   }
   return undefined;
 }
@@ -127,6 +140,7 @@ export interface ErrorMessage {
 
 /** What went wrong, in the chosen language. */
 export function errorMessage(language: Language, t: Messages, error: unknown): ErrorMessage {
+  if (error instanceof NotDelivered) return { kind: 'generic', text: t.instances.notDelivered(error.peer) };
   if (!(error instanceof CoreError)) return { kind: 'unreachable', text: t.errors.unreachable };
   const kind: ErrorKind = error.status === 403 ? 'forbidden' : error.status === 404 ? 'missing' : 'generic';
   if (error.detail && !FRAMEWORK_WORDS.has(error.detail)) {

@@ -37,8 +37,8 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - Pebbo on the PC is one figure: its light, posture, face and a text all show whether it sleeps, wakes up, waits, listens, thinks, speaks, is muted or has a problem. Every problem says what to do about it.
 - The face and the control centre are in German and English, with a switch, dates in the format of your region and light and dark colours. Pebbo itself and the texts it writes, such as routine descriptions, are German for now.
-- Made for the keyboard and screen readers, in narrow and wide windows, and without animations if you prefer less motion.
-- The control centre has an address for each section, says when something is loading, empty, not allowed or out of date, and asks before it deletes or disconnects anything.
+- Made for the keyboard and screen readers, in narrow and wide windows, and without animations if you prefer less motion. Pebbo can be muted from the control centre too, and waking up can be cancelled.
+- The control centre has an address for each section, says when something is loading, empty, not allowed or out of date, and asks before it deletes or disconnects anything. Nobody is suggested for an unknown voice, and a handoff counts as delivered only when the other instance confirmed it.
 
 ### More than one computer
 
@@ -53,5 +53,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 ### Known limits
 
 - The body firmware and case are not yet verified on a printed and assembled unit.
+- The PC app was tested in jsdom and in a browser with a synthetic core and microphone, not yet with a real screen reader. A screen reader on loudspeakers can be taken for a person in an open conversation, so use headphones.
+- A handoff that was not delivered cannot be sent again. An invitation code for another instance is no longer shown after leaving the section.
 - The iOS app store submission follows later. The phone app works only on the home network and has no push notifications yet.
 - Home Assistant, the routines and ICS subscriptions are tested against local fakes only, not yet against a real Home Assistant or a real calendar feed. Device-state triggers for routines are not yet connected to Home Assistant.

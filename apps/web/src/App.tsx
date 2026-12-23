@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { Announcer } from './Announcer';
 import { ControlCenter } from './control/ControlCenter';
 import { useDocumentLanguage, useI18n } from './i18n';
 import { useMotionAttribute } from './motion';
@@ -34,6 +35,7 @@ export function App() {
           window.location.hash = addressOf('people');
         }}
       />
+      <Announcer pebbo={pebbo} />
     </>
   );
 }

@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { expect, test } from 'vitest';
-import { button, clickAndConfirm, mockCore, renderPanel } from '../test/core';
+import { button, clickAndConfirm, mockCore, press, renderPanel } from '../test/core';
 import type { Person } from './api';
 import { Phones } from './Phones';
 
@@ -48,6 +48,21 @@ test('creates a pairing for a person and shows the code with a local QR code', a
   expect(await screen.findByRole('button', { name: 'Code erstellen' })).toBeDefined();
 });
 
+test('the keyboard focus follows from the form to the code and back', async () => {
+  mockPhones();
+  renderPanel(<Phones people={people} />);
+  await screen.findByText('Alex iPhone');
+  fireEvent.change(screen.getByLabelText('Für'), { target: { value: '2' } });
+  press('Code erstellen');
+  // Named after the person and described by the code, so a screen reader says both.
+  const card = await screen.findByRole('group', { name: 'Code für Sara' });
+  await waitFor(() => expect(document.activeElement).toBe(card));
+  expect(document.getElementById(card.getAttribute('aria-describedby')!)?.textContent).toBe('042 817');
+
+  press('Abbrechen');
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Für')));
+});
+
 test('warns when phones cannot reach the core', async () => {
   mockPhones({ reachable: false });
   renderPanel(<Phones people={people} />);
@@ -64,6 +79,7 @@ test('hides the code once the phone used it', async () => {
   await core.received('POST', '/phones/pairings', { person_id: 1 });
   await waitFor(() => expect(button('Code erstellen')).toBeDefined());
   expect(screen.queryByRole('group', { name: 'Kopplungscode' })).toBeNull();
+  expect(await screen.findByText('Der Kopplungscode wurde benutzt oder ist abgelaufen.')).toBeDefined();
 });
 
 test('removes a paired phone after asking', async () => {

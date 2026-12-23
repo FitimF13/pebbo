@@ -1,27 +1,27 @@
-import { useState, type FormEvent } from 'react';
-import { translateFromCore, useI18n, type Messages } from '../i18n';
-import type { Language } from '../i18n';
+import { useState, type FormEvent, type ReactNode } from 'react';
+import { useI18n, type Messages } from '../i18n';
 import { integrationsApi, type Integration, type IntegrationPermission } from './integrationsApi';
-import { ActionButton, Badge, Entry, FaceNote, Field, FormCard, Panel, RemoveButton, Switch, type Tone } from './ui';
-import { useResource, type Resource } from './useResource';
+import { ActionButton, Badge, CoreMessage, Entry, FaceNote, Field, FormCard, Panel, RemoveButton, Switch, type Tone } from './ui';
+import { useResource, type Run } from './useResource';
 
-type Run = Resource<unknown>['run'];
+/** The core checks integrations on its own. This only reads what it found. */
+const REFRESH_MS = 5000;
 
 const TONES: Record<Integration['status']['state'], Tone> = { connected: 'good', error: 'bad', disabled: 'plain' };
 
-function statusText({ status }: Integration, language: Language, t: Messages): string {
+function statusText({ status }: Integration, t: Messages): ReactNode {
   if (status.state === 'disabled') return t.integrations.disabled;
-  if (status.state === 'error') {
-    return status.message ? (translateFromCore(language, status.message) ?? status.message) : t.integrations.notConnected;
-  }
+  if (status.state === 'error') return status.message ? <CoreMessage text={status.message} /> : t.integrations.notConnected;
   const tools = t.integrations.tools(status.tools.length);
   return status.live_context ? `${tools} · ${t.integrations.liveContext}` : tools;
 }
 
+const isConnected = ({ status }: Integration) => status.state === 'connected';
+
 /** MCP servers such as Home Assistant, whose tools Pebbo uses like its own. */
 export function Integrations() {
   const { t } = useI18n();
-  const resource = useResource(integrationsApi.list);
+  const resource = useResource(integrationsApi.list, REFRESH_MS);
   return (
     <Panel resource={resource}>
       {(integrations) => (
@@ -58,7 +58,7 @@ function PermissionSelect({ value, label, onChange }: { value: IntegrationPermis
 }
 
 function IntegrationEntry({ integration, run }: { integration: Integration; run: Run }) {
-  const { language, t } = useI18n();
+  const { t } = useI18n();
   const [token, setToken] = useState<string>();
   const { id, name, status } = integration;
 
@@ -80,7 +80,16 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
             value={integration.permission}
             onChange={(permission) => void run(() => integrationsApi.update(id, { permission }), t.common.saved)}
           />
-          <ActionButton label={t.integrations.reconnect} item={name} onClick={() => void run(() => integrationsApi.refresh(id), t.common.done)} />
+          <ActionButton
+            label={t.integrations.reconnect}
+            item={name}
+            onClick={() =>
+              void run(
+                () => integrationsApi.refresh(id),
+                (now) => (isConnected(now) ? t.integrations.nowConnected(name) : t.integrations.stillNotConnected(name)),
+              )
+            }
+          />
           <ActionButton
             label={integration.enabled ? t.integrations.turnOff : t.integrations.turnOn}
             item={name}
@@ -101,7 +110,7 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
         </>
       }
     >
-      <p className={status.state === 'error' ? 'entry-problem' : 'entry-meta'}>{statusText(integration, language, t)}</p>
+      <p className={status.state === 'error' ? 'entry-problem' : 'entry-meta'}>{statusText(integration, t)}</p>
       <p className="entry-meta">
         {integration.url} · {integration.has_token ? t.integrations.hasToken : t.integrations.noToken}
       </p>
@@ -141,7 +150,7 @@ function AddIntegration({ run }: { run: Run }) {
       onSubmit={() =>
         run(
           () => integrationsApi.add({ name: name.trim(), url: url.trim(), token: token.trim(), permission, allow_public: allowPublic }),
-          t.integrations.added(name.trim()),
+          (added) => (isConnected(added) ? t.integrations.added(added.name) : t.integrations.addedOnly(added.name)),
         )
       }
       onDone={() => {

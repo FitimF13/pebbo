@@ -75,6 +75,7 @@ An MCP server outside the home network is refused unless **Öffentliche Adresse 
 
 | Shown in the control centre | Meaning |
 | --- | --- |
+| Noch nicht verbunden. | Pebbo has just started and has not reached the server yet. The page updates by itself. |
 | Nicht erreichbar | Pebbo could not connect. Check the address, the port and that Home Assistant is running. |
 | Der Server hat den Zugangstoken abgelehnt. | The token is wrong, revoked, or its user is not an administrator while the server requires one. |
 | Diese Adresse liegt nicht im Heimnetz. | The address resolves to a public IP. Use the local address of Home Assistant. |

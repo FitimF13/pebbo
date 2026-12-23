@@ -26,7 +26,7 @@ export function Reminders({ people }: { people: Person[] }) {
                   <RemoveButton
                     label={t.common.delete}
                     item={reminder.text}
-                    question={t.reminders.deleteQuestion}
+                    question={t.reminders.deleteQuestion(reminder.text)}
                     onRemove={() => reminders.run(() => controlApi.cancelReminder(reminder.id), t.common.deleted)}
                   />
                 }

@@ -58,12 +58,13 @@ The core deliberately does not use `fastapi[standard]`, because that extra pulls
 ## Texts, styles and states of the PC app
 
 - **Texts** live in `apps/web/src/i18n/de.ts` and `en.ts`. `de.ts` defines the shape, so a text missing in English does not compile. Never write visible text or accessible names into a component. Swiss spelling, without ß.
-- **Messages of the core** are German. Add the English version of a new one to `apps/web/src/i18n/core.ts`; until then the interface quotes it, marked as German. Wrap other texts the core wrote itself in `CoreText`.
+- **Texts that are read out by themselves** (notices, questions, errors and `face.announce`) must not contain Pebbo's name or words that sound like it, because the microphone hears a screen reader. `i18n.test.ts` checks them; add new ones to `readOut` there.
+- **Messages of the core** are German. Add the English version of a new one to `apps/web/src/i18n/core.ts`; until then the interface quotes it, marked as German. Show status messages of the core with `CoreMessage` and wrap other texts it wrote itself in `CoreText`.
 - **Dates and times** go through `format` from `useI18n()`.
 - **States** come from `modeOf` and `faceOf` in `apps/web/src/face/expressions.ts`. A new state needs a face, a light and a posture in `styles/robot.css` and a text, and a sign in `face/Face.tsx` if its face could be mistaken for another one.
-- **Data in the control centre** goes through `useResource` and `Panel`, which handle loading, errors and outdated data. Use `RemoveButton` for everything that cannot be undone.
+- **Data in the control centre** goes through `useResource` and `Panel`, which handle loading, errors and outdated data. Use `RemoveButton` for everything that cannot be undone, or `confirm` from `useShell()` if it is not a button. `run` puts the keyboard focus close by when the control that had it is gone. Lists of requests that move up need `useDecisions`, so a double click cannot decide about the next one.
 - **Colours** are tokens in `apps/web/src/styles/tokens.css`. `styles.test.ts` checks their contrast in both schemes. Style sheets load nothing from elsewhere.
-- **Motion:** `data-motion="reduced"` on the page stops all CSS animations. Timers in components must check `useMotion()` themselves.
+- **Motion:** `data-motion="reduced"` on the page stops all CSS animations. Timers and values that follow the sound must check `useMotion()` themselves.
 - **Tests** use the synthetic core in `apps/web/src/test/core.tsx` and the synthetic microphone and connection in `test/voice.ts`. jsdom has no layout, so look at new screens in a browser, narrow and wide, light and dark, in both languages.
 
 ## Network guard

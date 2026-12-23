@@ -56,6 +56,14 @@ export class CoreError extends Error {
   }
 }
 
+/** The core tried to send an approved handoff, but the other instance did not confirm it. */
+export class NotDelivered extends Error {
+  constructor(readonly peer: string) {
+    super(`${peer} did not confirm the handoff.`);
+    this.name = 'NotDelivered';
+  }
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const options: RequestInit = { ...init };
   if (init?.body) options.headers = { 'Content-Type': 'application/json' };

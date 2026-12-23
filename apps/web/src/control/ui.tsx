@@ -1,23 +1,22 @@
-import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { createContext, useContext, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { FaceName } from '../face/expressions';
 import { Face } from '../face/Face';
-import { errorMessage, useI18n, type ErrorMessage } from '../i18n';
+import { errorMessage, translateFromCore, useI18n, type ErrorMessage } from '../i18n';
 import type { ErrorKind } from '../i18n/core';
 import { Icon } from '../icons';
-import { useShell } from './shell';
+import { isRepeat, useShell } from './shell';
 import type { Resource } from './useResource';
-
-export const SECTION_TITLE_ID = 'section-title';
-
-/** Puts the focus on the title of the section, where reading starts. */
-export function focusSectionTitle(): void {
-  document.getElementById(SECTION_TITLE_ID)?.focus();
-}
 
 /** Text the core wrote itself. It is German, so other languages mark it for screen readers. */
 export function CoreText({ children }: { children: ReactNode }) {
   const { language } = useI18n();
   return language === 'de' ? children : <span lang="de">{children}</span>;
+}
+
+/** A status message of the core: translated if it is known, otherwise quoted as it is. */
+export function CoreMessage({ text }: { text: string }) {
+  const { language } = useI18n();
+  return translateFromCore(language, text) ?? <CoreText>{text}</CoreText>;
 }
 
 /** Replaces `{name}` in a text with an element, wherever the language puts it. */
@@ -103,17 +102,24 @@ export function Failure({ error, onRetry }: { error: unknown; onRetry(): Promise
   );
 }
 
+/** Set below an area that already says its data is outdated, so nobody reads the same twice. */
+const StaleContext = createContext(false);
+
 /** One area of the control centre with its loading, error and outdated states. */
 export function Panel<T>({ resource, children }: { resource: Resource<T>; children(data: T): ReactNode }) {
   const { language, t } = useI18n();
+  const saidAbove = useContext(StaleContext);
   const { data, loadError, actionError, busy, reload, dismiss } = resource;
   if (data === undefined) return loadError === undefined ? <Loading /> : <Failure error={loadError} onRetry={reload} />;
+  const stale = loadError !== undefined;
   return (
     <div className="panel" aria-busy={busy}>
-      {loadError !== undefined && (
+      {stale && !saidAbove && (
         <p className="message message-notice" role="status">
           <Icon name="alert" />
-          <span>{t.common.stale}</span>
+          <span>
+            {errorMessage(language, t, loadError).kind === 'unreachable' ? t.common.silent : t.common.notRefreshed} {t.common.lastKnown}
+          </span>
         </p>
       )}
       {actionError !== undefined && (
@@ -127,7 +133,7 @@ export function Panel<T>({ resource, children }: { resource: Resource<T>; childr
           </button>
         </div>
       )}
-      {children(data)}
+      <StaleContext value={stale || saidAbove}>{children(data)}</StaleContext>
     </div>
   );
 }
@@ -190,7 +196,8 @@ export function ActionButton({ label, item, kind = 'plain', disabled = false, ex
       aria-label={t.common.actionOn(label, item)}
       aria-expanded={expanded}
       disabled={disabled}
-      onClick={onClick}
+      // One element can stand for opposite actions, such as pausing and resuming.
+      onClick={(event) => !isRepeat(event) && onClick()}
     >
       {label}
     </button>
@@ -204,13 +211,12 @@ interface RemoveProps {
   onRemove(): Promise<boolean>;
 }
 
-/** Removes something after a confirmation. The focus then moves to the title, because the row is gone. */
+/** Removes something after a confirmation that names it. */
 export function RemoveButton({ label, item, question, onRemove }: RemoveProps) {
   const { t } = useI18n();
   const { confirm } = useShell();
   async function remove() {
-    if (!(await confirm({ text: question, action: label }))) return;
-    if ((await onRemove()) && (document.activeElement === document.body || !document.activeElement)) focusSectionTitle();
+    if (await confirm({ text: question, action: label })) await onRemove();
   }
   return (
     <button type="button" className="button button-danger" aria-label={t.common.actionOn(label, item)} onClick={() => void remove()}>

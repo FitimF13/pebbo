@@ -1,13 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
+import { useDecisions } from './decisions';
 import { CodeInput } from './Devices';
-import { instancesApi, type Handoff, type InstancesOverview } from './instancesApi';
+import { INVITE_MS, instancesApi, type Handoff, type InstancesOverview, type Peer } from './instancesApi';
 import { Badge, Entry, FaceNote, Field, Fill, FormCard, Panel, RemoveButton, type Tone } from './ui';
-import { useResource, type Resource } from './useResource';
+import { useResource, type Run } from './useResource';
 
 const REFRESH_MS = 4000;
-
-type Run = Resource<unknown>['run'];
 
 const TONES: Record<Handoff['status'], Tone> = {
   pending: 'notice',
@@ -27,7 +26,7 @@ export function Instances() {
         <>
           <Approvals handoffs={overview.handoffs} run={resource.run} />
           <Peers overview={overview} run={resource.run} />
-          <Invite run={resource.run} />
+          <Invite peers={overview.peers} run={resource.run} />
           <Connect run={resource.run} />
           {overview.handoffs.length > 0 && (
             <section className="group" aria-label={t.instances.handoffs}>
@@ -48,6 +47,7 @@ export function Instances() {
 function Approvals({ handoffs, run }: { handoffs: Handoff[]; run: Run }) {
   const { t } = useI18n();
   const pending = handoffs.filter((handoff) => handoff.status === 'pending' && handoff.direction === 'out');
+  const { locked, decide } = useDecisions(pending.map((handoff) => handoff.id));
   if (pending.length === 0) return null;
   return (
     <section className="requests" aria-label={t.instances.approvals}>
@@ -64,11 +64,17 @@ function Approvals({ handoffs, run }: { handoffs: Handoff[]; run: Run }) {
             <button
               type="button"
               className="button button-primary"
-              onClick={() => void run(() => instancesApi.decide(handoff.id, true), t.instances.approved)}
+              aria-disabled={locked}
+              onClick={() => decide(() => run(() => instancesApi.approve(handoff.id), t.instances.delivered(handoff.peer)))}
             >
               {t.instances.approve}
             </button>
-            <button type="button" className="button" onClick={() => void run(() => instancesApi.decide(handoff.id, false), t.instances.rejected)}>
+            <button
+              type="button"
+              className="button"
+              aria-disabled={locked}
+              onClick={() => decide(() => run(() => instancesApi.reject(handoff.id), t.instances.rejected))}
+            >
               {t.instances.reject}
             </button>
           </div>
@@ -116,23 +122,52 @@ function Peers({ overview, run }: { overview: InstancesOverview; run: Run }) {
   );
 }
 
-function Invite({ run }: { run: Run }) {
+/** A code for another instance. It disappears once it was used or can no longer be used. */
+function Invite({ peers, run }: { peers: Peer[]; run: Run }) {
   const { t } = useI18n();
   const [code, setCode] = useState<string>();
+  const [over, setOver] = useState<'inviteExpired' | 'inviteUsed'>();
+  const knownPeers = useRef(new Set<number>());
+  const used = code !== undefined && peers.some((peer) => !knownPeers.current.has(peer.id));
+
+  useEffect(() => {
+    if (code === undefined) return;
+    const timeout = window.setTimeout(() => {
+      setCode(undefined);
+      setOver('inviteExpired');
+    }, INVITE_MS);
+    return () => window.clearTimeout(timeout);
+  }, [code]);
+
+  useEffect(() => {
+    if (!used) return;
+    setCode(undefined);
+    setOver('inviteUsed');
+  }, [used]);
+
   return (
     <FormCard
       title={t.instances.inviteTitle}
       submit={t.instances.createCode}
       ready
-      onSubmit={() => run(async () => setCode((await instancesApi.invite()).code))}
+      onSubmit={() =>
+        run(async () => {
+          const invitation = await instancesApi.invite();
+          knownPeers.current = new Set(peers.map((peer) => peer.id));
+          setCode(invitation.code);
+        })
+      }
     >
       <div className="field field-grow" role="status">
         {code ? (
-          <p className="code" role="group" aria-label={t.instances.inviteCode}>
-            {code}
-          </p>
+          <>
+            <p className="code" role="group" aria-label={t.instances.inviteCode}>
+              {code}
+            </p>
+            <p className="field-hint">{t.instances.inviteValid}</p>
+          </>
         ) : (
-          <p>{t.instances.inviteText}</p>
+          <p>{t.instances[over ?? 'inviteText']}</p>
         )}
       </div>
     </FormCard>

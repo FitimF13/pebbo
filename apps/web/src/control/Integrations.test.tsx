@@ -1,5 +1,5 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { expect, test } from 'vitest';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { expect, test, vi } from 'vitest';
 import { button, clickAndConfirm, mockCore, refuse, renderPanel } from '../test/core';
 import { Integrations } from './Integrations';
 import type { Integration } from './integrationsApi';
@@ -52,8 +52,38 @@ test('translates what the core says about an integration', async () => {
   expect(await screen.findByText('The server rejected the access token.')).toBeDefined();
 });
 
+test('follows the connection by itself and marks words it cannot translate', async () => {
+  vi.useFakeTimers();
+  const status = (message: string) => [{ ...broken, status: { ...broken.status, message } }];
+  const core = mockCore({ '/integrations': status('Noch nicht verbunden.') });
+  renderPanel(<Integrations />, 'en');
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  expect(screen.getByText('Not connected yet.')).toBeDefined();
+  core.answers['/integrations'] = status('Etwas ganz Neues.');
+  await act(() => vi.advanceTimersByTimeAsync(5100));
+  expect(screen.getByText('Etwas ganz Neues.').lang).toBe('de');
+  core.answers['/integrations'] = [homeAssistant];
+  await act(() => vi.advanceTimersByTimeAsync(5100));
+  expect(screen.getByText('2 tools · knows the state of the devices')).toBeDefined();
+});
+
+test('says whether reconnecting and adding really led to a connection', async () => {
+  const core = mockCore({ '/integrations': [broken], 'POST /integrations/2/refresh': broken, 'POST /integrations': broken });
+  renderPanel(<Integrations />);
+  await screen.findByText('Werkstatt');
+  fireEvent.click(button('Neu verbinden: Werkstatt'));
+  expect(await screen.findByText('Werkstatt ist nicht verbunden. Der Grund steht beim Eintrag.')).toBeDefined();
+  core.answers['POST /integrations/2/refresh'] = { ...broken, status: homeAssistant.status };
+  fireEvent.click(button('Neu verbinden: Werkstatt'));
+  expect(await screen.findByText('Werkstatt ist verbunden.')).toBeDefined();
+
+  fireEvent.change(screen.getByLabelText('Adresse des MCP-Servers'), { target: { value: 'https://203.0.113.9/mcp' } });
+  fireEvent.click(button('Hinzufügen'));
+  expect(await screen.findByText('Werkstatt ist hinzugefügt, aber nicht verbunden. Der Grund steht beim Eintrag.')).toBeDefined();
+});
+
 test('adds Home Assistant with a token, permission and the public switch off', async () => {
-  const core = mockCore();
+  const core = mockCore({ 'POST /integrations': homeAssistant });
   renderPanel(<Integrations />);
 
   expect(await screen.findByText('Noch keine Integration')).toBeDefined();
@@ -90,7 +120,7 @@ test('explains how to allow a public address and keeps the form', async () => {
 });
 
 test('changes permission, reconnects, switches off and removes', async () => {
-  const core = mockCore({ '/integrations': [homeAssistant] });
+  const core = mockCore({ '/integrations': [homeAssistant], 'POST /integrations/1/refresh': homeAssistant });
   renderPanel(<Integrations />);
 
   fireEvent.change(await screen.findByLabelText('Wer darf Home Assistant benutzen'), { target: { value: 'owner' } });

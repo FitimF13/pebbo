@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { pairingLink, type NewPhonePairing } from '@pebbo/contracts';
 import { useI18n } from '../i18n';
 import type { Person } from './api';
 import { seenText } from './Devices';
+import { focusIfLost } from './focus';
 import { ownerName } from './owner';
 import { phonesApi } from './phonesApi';
 import { QrCode } from './QrCode';
+import { useShell } from './shell';
 import { Badge, Entry, Field, Fill, FormCard, Panel, RemoveButton } from './ui';
 import { useResource } from './useResource';
 
@@ -17,6 +19,15 @@ export function Phones({ people }: { people: Person[] }) {
   const phones = useResource(phonesApi.list, REFRESH_MS);
   const [pairing, setPairing] = useState<NewPhonePairing>();
   const [personId, setPersonId] = useState(people[0]?.id ?? 0);
+  const { announce } = useShell();
+  const personSelect = useRef<HTMLSelectElement>(null);
+  const wasPairing = useRef(false);
+
+  // The form is back in place of the code. The keyboard focus was on what is gone now.
+  useEffect(() => {
+    if (wasPairing.current && !pairing) focusIfLost(personSelect.current);
+    wasPairing.current = pairing !== undefined;
+  }, [pairing]);
 
   async function createCode() {
     let created: NewPhonePairing | undefined;
@@ -64,7 +75,10 @@ export function Phones({ people }: { people: Person[] }) {
                 person={ownerName(people, pairing.person_id, t)}
                 // Without news from the core, the code counts as still open until it expires.
                 open={phones.loadError !== undefined || data.pairings.some((item) => item.id === pairing.id)}
-                onOver={() => setPairing(undefined)}
+                onOver={() => {
+                  setPairing(undefined);
+                  announce(t.phones.codeOver);
+                }}
                 onCancel={() => {
                   setPairing(undefined);
                   void phones.run(() => phonesApi.cancelPairing(pairing.id));
@@ -79,7 +93,7 @@ export function Phones({ people }: { people: Person[] }) {
                 note={<p className="hint">{t.phones.hint}</p>}
               >
                 <Field label={t.common.owner} grow>
-                  <select value={personId} onChange={(event) => setPersonId(Number(event.target.value))}>
+                  <select ref={personSelect} value={personId} onChange={(event) => setPersonId(Number(event.target.value))}>
                     {people.map((person) => (
                       <option key={person.id} value={person.id}>
                         {person.name}
@@ -109,6 +123,12 @@ function OpenPairing({ pairing, person, open, onOver, onCancel }: OpenPairingPro
   const { t } = useI18n();
   const [address, setAddress] = useState(pairing.addresses[0] ?? '');
   const [now, setNow] = useState(() => Date.now());
+  const card = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const codeId = useId();
+
+  // Took the place of the form, whose button had the focus.
+  useEffect(() => focusIfLost(card.current), []);
 
   useEffect(() => {
     const interval = window.setInterval(() => setNow(Date.now()), 1000);
@@ -124,17 +144,18 @@ function OpenPairing({ pairing, person, open, onOver, onCancel }: OpenPairingPro
   const minutes = Math.max(1, Math.ceil((pairing.expires_at * 1000 - now) / 60_000));
 
   return (
-    <div className="card pairing">
+    <div ref={card} className="card pairing" role="group" aria-labelledby={titleId} aria-describedby={codeId} tabIndex={-1}>
       {address ? (
         <QrCode value={pairingLink({ address, code: pairing.code })} label={t.phones.qr(person)} />
       ) : (
         <p className="group-empty">{t.phones.noAddress}</p>
       )}
       <div className="pairing-info">
+        <h2 id={titleId}>{t.phones.codeFor(person)}</h2>
         <p>
           <Fill text={t.phones.instructions} values={{ name: <strong>{person}</strong> }} />
         </p>
-        <p className="code" role="group" aria-label={t.phones.code}>
+        <p id={codeId} className="code" role="group" aria-label={t.phones.code}>
           {pairing.code.slice(0, 3)} {pairing.code.slice(3)}
         </p>
         {pairing.addresses.length > 1 ? (

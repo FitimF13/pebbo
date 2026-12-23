@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { FakePeer, mockVoice } from '../test/voice';
+import { CONNECT_TIMEOUT_MS } from './connection';
 import { cleanCaption, usePebbo } from './usePebbo';
 
 const denied = (name: string) => () => {
@@ -10,6 +11,13 @@ const denied = (name: string) => () => {
 async function wake() {
   const { result } = renderHook(() => usePebbo());
   await act(() => result.current.start());
+  return result;
+}
+
+/** Starts to wake Pebbo without waiting for the end. */
+async function begin() {
+  const { result } = renderHook(() => usePebbo());
+  await act(async () => void result.current.start());
   return result;
 }
 
@@ -46,6 +54,71 @@ describe('says why it cannot talk', () => {
     mockVoice();
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined });
     expect((await wake()).current).toMatchObject({ status: 'error', problem: 'insecure' });
+  });
+});
+
+describe('waking up', () => {
+  test('is over only once the connection is really there', async () => {
+    mockVoice({ connects: false });
+    const pebbo = await begin();
+    expect(pebbo.current.status).toBe('connecting');
+    act(() => FakePeer.last.change('connected'));
+    await waitFor(() => expect(pebbo.current.status).toBe('connected'));
+  });
+
+  test.each([
+    ['the core does not answer', { offer: () => new Promise<Response>(() => undefined) }],
+    ['the connection does not come about', { connects: false }],
+  ])('gives up when %s', async (_, browser) => {
+    vi.useFakeTimers();
+    const track = mockVoice(browser);
+    const pebbo = await begin();
+    await act(() => vi.advanceTimersByTimeAsync(CONNECT_TIMEOUT_MS - 1000));
+    expect(pebbo.current.status).toBe('connecting');
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(pebbo.current).toMatchObject({ status: 'error', problem: 'unreachable' });
+    expect(track.stopped).toBe(true);
+    expect(FakePeer.last.closed).toBe(true);
+  });
+
+  test('says that Pebbo is unreachable, not lost, when the connection fails at the start', async () => {
+    mockVoice({ connects: false });
+    const pebbo = await begin();
+    act(() => FakePeer.last.breakOff());
+    await waitFor(() => expect(pebbo.current).toMatchObject({ status: 'error', problem: 'unreachable' }));
+  });
+
+  test('waits for the browser to ask about the microphone, and lets go of it when cancelled meanwhile', async () => {
+    vi.useFakeTimers();
+    let allow = () => undefined as void;
+    const track = mockVoice({ microphone: () => new Promise<void>((resolve) => (allow = resolve)) });
+    const pebbo = await begin();
+    // Reading the question of the browser may take a while.
+    await act(() => vi.advanceTimersByTimeAsync(CONNECT_TIMEOUT_MS * 4));
+    expect(pebbo.current.status).toBe('connecting');
+    act(() => pebbo.current.stop());
+    expect(pebbo.current).toMatchObject({ status: 'idle', problem: undefined });
+
+    await act(async () => allow());
+    expect(track.stopped).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(pebbo.current).toMatchObject({ status: 'idle', problem: undefined });
+  });
+
+  test('can be cancelled while the core is asked, and started again', async () => {
+    let answer = (_: Response) => undefined as void;
+    const first = mockVoice({ offer: () => new Promise<Response>((resolve) => (answer = resolve)) });
+    const pebbo = await begin();
+    const old = FakePeer.last;
+    act(() => pebbo.current.stop());
+    expect(first.stopped).toBe(true);
+    expect(old.closed).toBe(true);
+
+    mockVoice();
+    await act(() => pebbo.current.start());
+    // The late answer to the first attempt changes nothing.
+    await act(async () => answer(new Response(null, { status: 502 })));
+    expect(pebbo.current).toMatchObject({ status: 'connected', problem: undefined });
   });
 });
 

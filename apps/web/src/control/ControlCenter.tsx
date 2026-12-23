@@ -12,6 +12,7 @@ import { controlApi, type Person } from './api';
 import { Calendar } from './Calendar';
 import { Compute } from './Compute';
 import { Devices } from './Devices';
+import { focusIfLost, focusSectionTitle, SECTION_TITLE_ID } from './focus';
 import { Instances } from './Instances';
 import { Integrations } from './Integrations';
 import { Memories } from './Memories';
@@ -20,8 +21,8 @@ import { Phones } from './Phones';
 import { Reminders } from './Reminders';
 import { Routines } from './Routines';
 import { Shell } from './shell';
-import { focusSectionTitle, Panel, SECTION_TITLE_ID, Switch } from './ui';
-import { useResource } from './useResource';
+import { Panel, Switch } from './ui';
+import { useResource, type Run } from './useResource';
 
 const REFRESH_MS = 4000;
 
@@ -87,7 +88,7 @@ function Frame({ section, pebbo }: ControlCenterProps) {
   );
 }
 
-function SectionContent({ section, people, run }: { section: Section; people: Person[]; run: (action: () => Promise<unknown>, done?: string) => Promise<boolean> }) {
+function SectionContent({ section, people, run }: { section: Section; people: Person[]; run: Run }) {
   switch (section) {
     case 'people':
       return <People people={people} run={run} />;
@@ -120,9 +121,18 @@ function Rail({ section, pebbo, reachable, locked }: { section: Section; pebbo: 
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
+  const home = useRef<HTMLAnchorElement>(null);
+  const connected = pebbo.status === 'connected';
+  const wasConnected = useRef(connected);
   const close = useCallback(() => setOpen(false), []);
 
   useEffect(close, [section, close]);
+
+  // The button to mute is gone when the conversation ends. The way to wake Pebbo again is next to it.
+  useEffect(() => {
+    if (wasConnected.current && !connected) focusIfLost(home.current);
+    wasConnected.current = connected;
+  }, [connected]);
 
   return (
     <div
@@ -134,7 +144,7 @@ function Rail({ section, pebbo, reachable, locked }: { section: Section; pebbo: 
         menuButton.current?.focus();
       }}
     >
-      <a className="rail-pebbo" href={HOME}>
+      <a ref={home} className="rail-pebbo" href={HOME}>
         <Face face={reachable ? faceOf(pebbo) : 'offline'} level={pebbo.level} speaking={pebbo.state.botSpeaking} />
         <span>
           <span className="rail-back">
@@ -144,6 +154,14 @@ function Rail({ section, pebbo, reachable, locked }: { section: Section; pebbo: 
           <span className="rail-status">{reachable ? statusOf(pebbo, t).title : t.control.corePresence.offline}</span>
         </span>
       </a>
+
+      {/* Pebbo keeps listening while the control centre is open, so muting must be possible here too. */}
+      {connected && (
+        <button type="button" className="rail-mute" aria-pressed={pebbo.muted} onClick={pebbo.toggleMute}>
+          <Icon name={pebbo.muted ? 'mic-off' : 'mic'} />
+          <span>{t.face.mute}</span>
+        </button>
+      )}
 
       {!locked && (
         <button

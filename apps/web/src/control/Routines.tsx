@@ -5,7 +5,7 @@ import type { Person } from './api';
 import { ownerName } from './owner';
 import { routinesApi, type Routine, type RoutineRun, type RoutineStep } from './routinesApi';
 import { ActionButton, Badge, CoreText, Entry, FaceNote, Panel, RemoveButton, type Tone } from './ui';
-import { useResource, type Resource } from './useResource';
+import { useResource, type Run } from './useResource';
 
 const REFRESH_MS = 4000;
 const SHOWN_RUNS = 10;
@@ -56,11 +56,12 @@ export function Routines({ people }: { people: Person[] }) {
   );
 }
 
-function RoutineEntry({ routine, owner, runs, run }: { routine: Routine; owner: string; runs: RoutineRun[]; run: Resource<unknown>['run'] }) {
+function RoutineEntry({ routine, owner, runs, run }: { routine: Routine; owner: string; runs: RoutineRun[]; run: Run }) {
   const { t, format } = useI18n();
   const [open, setOpen] = useState(false);
   const [answer, setAnswer] = useState<string>();
   const status = statusOf(routine, t);
+  const active = routine.status === 'active';
   const details = [
     owner,
     ...(routine.needs_owner ? [t.routines.needsOwner] : []),
@@ -81,18 +82,17 @@ function RoutineEntry({ routine, owner, runs, run }: { routine: Routine; owner: 
               onClick={() => void run(() => routinesApi.setStatus(routine.id, 'active'), t.routines.approved(routine.name))}
             />
           )}
-          {routine.status === 'active' && (
+          {/* One button for both, so the keyboard focus survives the change. */}
+          {(active || routine.status === 'paused') && (
             <ActionButton
-              label={t.routines.pause}
+              label={active ? t.routines.pause : t.routines.resume}
               item={routine.name}
-              onClick={() => void run(() => routinesApi.setStatus(routine.id, 'paused'), t.routines.paused(routine.name))}
-            />
-          )}
-          {routine.status === 'paused' && (
-            <ActionButton
-              label={t.routines.resume}
-              item={routine.name}
-              onClick={() => void run(() => routinesApi.setStatus(routine.id, 'active'), t.routines.resumed(routine.name))}
+              onClick={() =>
+                void run(
+                  () => routinesApi.setStatus(routine.id, active ? 'paused' : 'active'),
+                  active ? t.routines.paused(routine.name) : t.routines.resumed(routine.name),
+                )
+              }
             />
           )}
           <ActionButton
