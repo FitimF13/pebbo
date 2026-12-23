@@ -236,11 +236,15 @@ async def _echo_upper() -> tuple[asyncio.Server, int]:
 
 async def _through(port: int, data: bytes) -> bytes:
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
-    writer.write(data)
-    writer.write_eof()
-    answer = await asyncio.wait_for(reader.read(), 10)
-    writer.close()
-    return answer
+    try:
+        writer.write(data)
+        writer.write_eof()
+        return await asyncio.wait_for(reader.read(), 10)
+    except ConnectionError:
+        # Closed before it read what was sent, which the other end reports as a reset.
+        return b""
+    finally:
+        writer.close()
 
 
 def test_the_forwarder_relays_both_directions_and_the_end_of_the_stream() -> None:

@@ -219,6 +219,7 @@ def _handler(home: HomeAssistant) -> type[BaseHTTPRequestHandler]:
             hello = self._receive()
             if hello is None or hello.get("access_token") not in home.sessions:
                 self._send({"type": "auth_invalid", "message": "Invalid access token"})
+                self._receive()  # until the client hangs up, so its last answer is not cut off
                 return
             self._send({"type": "auth_ok", "ha_version": home.version})
             while (command := self._receive()) is not None:
