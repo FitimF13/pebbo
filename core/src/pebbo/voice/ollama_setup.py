@@ -29,7 +29,7 @@ def _api(base_url: str, path: str, body: dict[str, Any], timeout: float) -> byte
 def llm_request(base_url: str, path: str, body: dict[str, Any], timeout: float) -> bytes:
     """A request to the Ollama server of a compute device, on this computer or the home network.
 
-    Unlike model preparation, conversations, decisions and summaries also run on other
+    Unlike model preparation, conversations, decisions and routine drafts also run on other
     computers the owner listed (see ``pebbo.models_router``). Public addresses are refused
     here, and the runtime network guard blocks them as well.
     """

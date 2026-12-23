@@ -297,6 +297,8 @@ def normalise_action(raw: Any, preview: PreviewTool) -> dict[str, Any]:
             raise RoutineError(plan.problem)
         action: dict[str, Any] = {"type": "tool", "tool": name, "arguments": given}
         spoken = _infinitive(_text(raw.get("spoken"))[:80])
+        if plan.needs_owner:
+            action["guarded"] = True
         if plan.text:
             action["spoken"] = plan.text
         elif spoken:

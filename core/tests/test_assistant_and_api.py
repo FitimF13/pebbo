@@ -9,7 +9,6 @@ from pebbo.app import create_app
 from pebbo.store import Store
 from pebbo.voice.assistant import CONTEXT_MARKER, context_message, conversation_messages, refresh
 from pebbo.voice.session import ConversationState
-from pebbo.voice.summary import transcript, user_turns
 
 
 @pytest.fixture
@@ -53,17 +52,6 @@ def test_context_message_is_replaced_not_stacked() -> None:
     messages = context.get_messages()
     assert len(messages) == 2 and "zwei" in str(messages[0])
     assert conversation_messages(context) == [{"role": "user", "content": "Hallo"}]
-
-
-def test_transcript_for_summaries() -> None:
-    messages = [
-        {"role": "system", "content": "x"},
-        {"role": "user", "content": "Ich gehe morgen wandern"},
-        {"role": "assistant", "content": "Viel Spass!"},
-    ]
-
-    assert user_turns(messages) == 1
-    assert transcript(messages, "Alex") == "Alex: Ich gehe morgen wandern\nPebbo: Viel Spass!"
 
 
 def test_control_api_manages_people_memories_reminders_and_claims(store: Store) -> None:

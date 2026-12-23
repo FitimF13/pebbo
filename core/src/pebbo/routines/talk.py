@@ -3,7 +3,8 @@
 A yes is only worth something as the answer to a question. Pebbo keeps the question it asked in
 the conversation it asked it in, one voice conversation or the chat of one phone, and in memory
 only. So a "ja" on another phone, by another person, after a restart, ten minutes later or after
-talking about something else saves nothing. In the last case Pebbo reads the routine again.
+talking about something else saves nothing. In the last case Pebbo reads the routine again, and
+also when it was cut off, because then nobody knows what was heard.
 """
 
 from __future__ import annotations
@@ -38,6 +39,8 @@ class RoutineTalk:
     question: OpenQuestion | None = None
     # The routine talked about last, for "probier sie jetzt" and "pausier sie".
     last_id: int | None = None
+    # Grows whenever Pebbo is cut off, so a yes still being thought about is no longer taken.
+    cuts: int = 0
 
     def open(self, person_id: int | None) -> OpenQuestion | None:
         """The question this person still may answer, if any. A stale one is dropped."""
@@ -53,6 +56,12 @@ class RoutineTalk:
         """A turn ended. The question asked before it is no longer what a bare yes answers."""
         if before is not None and self.question is before:
             before.direct = False
+
+    def cut_off(self) -> None:
+        """Someone spoke, or the conversation ended, before Pebbo had finished thinking and speaking."""
+        self.cuts += 1
+        if self.question is not None:
+            self.question.direct = False
 
     def decision_block(self, name: str, person_id: int | None) -> str:
         """What the action agent needs to know while Pebbo waits for an answer."""

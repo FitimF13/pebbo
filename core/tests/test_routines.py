@@ -81,7 +81,9 @@ _conversations: dict[tuple[Store, int | None], ConversationState] = {}
 
 def conversation(store: Store, person: Person | None) -> ConversationState:
     key = (store, person.id if person else None)
-    return _conversations.setdefault(key, ConversationState(store, recognizer=None))
+    return _conversations.setdefault(
+        key, ConversationState(store, recognizer=None, person=person, by_phone=True)
+    )
 
 
 async def agrees(_action: str) -> Consent:

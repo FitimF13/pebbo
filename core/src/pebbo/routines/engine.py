@@ -36,6 +36,7 @@ CATCH_UP = timedelta(minutes=10)
 # A draft nobody said yes to is removed after this long. Its question is stale much earlier.
 DRAFT_SECONDS = 60 * 60
 NOT_APPROVED = "der Besitzer die Routine freigegeben hat"
+CHANGED = "die Geräte dieselben sind wie beim Beibringen"
 
 
 @dataclass(frozen=True)
@@ -190,9 +191,11 @@ class RoutineEngine:
             ok = await self.check(condition, moment)
             outcome.conditions.append({"text": describe_condition(condition, names), "ok": ok})
             met = met and ok
-        if not approved(self.store, routine) and not dry_run:
-            # For example because the person who approved it is no longer the owner.
-            outcome.conditions.append({"text": NOT_APPROVED, "ok": False})
+        # A draft has no permission yet, so its dry run shows what it would do with one.
+        saved = not dry_run or routine.status != "draft"
+        missing = await self._missing_permission(routine) if met and saved else ""
+        if missing:
+            outcome.conditions.append({"text": missing, "ok": False})
             met = False
         result: RunResult
         if dry_run:
@@ -219,6 +222,21 @@ class RoutineEngine:
         if not dry_run:
             logger.info("Routine {} ran: {}", routine.id, result)
         return run
+
+    async def _missing_permission(self, routine: Routine) -> str:
+        """What a routine lacks to act now, or "". Both can change after it was saved."""
+        calls = [action for action in routine.actions if action["type"] == "tool"]
+        if calls:
+            # Brings the device lists of the integrations up to date.
+            await self.registry.context(ToolContext(self.store, self.runner(routine)))
+        for call in calls:
+            plan = self.registry.preview(call["tool"], call.get("arguments", {}))
+            # A lamp's name may now belong to a lock, or a lock may have moved into the room. Nobody
+            # agreed to that, also not the owner who approved the routine as it was.
+            if plan.needs_owner and not (call.get("guarded") and call.get("spoken") == plan.text):
+                return CHANGED
+        # The person who approved it may no longer be the owner.
+        return "" if approved(self.store, routine) else NOT_APPROVED
 
     async def _act(self, routine: Routine, moment: datetime, outcome: _Outcome) -> None:
         person = self.runner(routine)

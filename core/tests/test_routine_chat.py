@@ -27,7 +27,7 @@ from pebbo.chat import (
     ChatUnavailable,
     TextChat,
 )
-from pebbo.routines.engine import DRAFT_SECONDS, NOT_APPROVED, Firing, RoutineScheduler
+from pebbo.routines.engine import CHANGED, DRAFT_SECONDS, NOT_APPROVED, Firing, RoutineScheduler
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
 from pebbo.routines.structure import NOT_REACHED, SEVERAL, llm_structurer
 from pebbo.routines.talk import OPEN_SECONDS, RoutineTalk
@@ -454,6 +454,124 @@ def test_a_routine_for_a_lock_needs_the_owner_also_when_it_runs(
     assert said == "«Haustür auf» muss zuerst der Besitzer im Kontrollzentrum freigeben."
 
 
+def test_talking_never_renews_an_approval_that_lapsed(
+    home: Home, store: Store, sara: Person, mia: Person
+) -> None:
+    phones_of = {person.name: home.phone(person) for person in (sara, mia)}
+    unlock = light("16:00", name="Haustür auf")
+    unlock["actions"][0] |= {"tool": TURN_OFF, "arguments": {"name": "Haustür"}}
+    for name in ("Sara", "Mia"):
+        phones_of[name].says("Schliess um vier die Haustür auf", TEACH, routine=unlock)
+        phones_of[name].says("Ja", YES)
+    for routine in home.book.routines():
+        home.book.activate(routine.id, approved_by=sara.id)
+        home.book.set_status(routine.id, "paused")
+    resume: Call = ("pause_routine", {"name": "Haustür auf", "resume": True})
+    demote(store, sara)
+    said = phones_of["Sara"].says("Lass sie wieder laufen", resume, consent="bitte")
+    assert said == "«Haustür auf» muss zuerst der Besitzer im Kontrollzentrum freigeben."
+    store.remove_person(sara.id)  # The approval goes with the owner who gave it.
+    alex = store.add_person("Alex", "owner")
+    phones_of["Alex"] = home.phone(alex)
+    assert [(r.person_id, r.approved_by) for r in home.book.routines()] == [(mia.id, None)]
+
+    for name, whose in (("Alex", " von Mia"), ("Mia", "")):
+        said = phones_of[name].says("Lass sie wieder laufen", resume, consent="bitte")
+        assert said == f"«Haustür auf»{whose} muss zuerst der Besitzer im Kontrollzentrum freigeben."
+    assert home.statuses() == ["paused"]
+    home.book.set_status(home.only().id, "active")
+    said = phones_of["Mia"].says("Probier sie aus", ("test_routine", {"name": "Haustür auf"}))
+    assert said.startswith(
+        f"Gerade würde «Haustür auf» nichts tun, weil nicht erfüllt ist, dass {NOT_APPROVED}."
+    )
+    home.at("16:00")
+    assert not home.switched and home.book.runs(limit=1)[0].result == "skipped"
+
+    approve = f"/api/control/routines/{home.only().id}/status"
+    assert home.client.post(approve, json={"status": "active"}).status_code == 200
+    assert home.only().approved_by == alex.id
+    home.at("16:00", day=2)
+    assert home.switched == [("Haustür", "unlocked")]
+
+
+def test_without_an_owner_nobody_can_approve(home: Home, store: Store, sara: Person, mia: Person) -> None:
+    phone = home.phone(mia)
+    unlock = light("16:00", name="Haustür auf")
+    unlock["actions"][0] |= {"tool": TURN_OFF, "arguments": {"name": "Haustür"}}
+    phone.says("Schliess um vier die Haustür auf", TEACH, routine=unlock)
+    phone.says("Ja", YES)
+    demote(store, sara)
+    reply = home.client.post(f"/api/control/routines/{home.only().id}/status", json={"status": "active"})
+    assert reply.status_code == 409 and home.statuses() == ["draft"]
+
+
+def test_a_role_lost_after_the_question_counts(home: Home, store: Store, sara: Person, mia: Person) -> None:
+    phone, mias = home.phone(sara), home.phone(mia)
+    mias.says("Mach morgens Licht", TEACH, routine=light())
+    mias.says("Ja", YES)
+    said = phone.says("Lösch das Morgenlicht", ("discard_routine", {"name": "Morgenlicht"}))
+    assert said.endswith("Soll ich «Morgenlicht» von Mia wirklich löschen?")
+
+    # Not even while Pebbo reads the yes a second time.
+    think = home.ollama.brain
+
+    def demoted_meanwhile(kind: Kind, body: dict[str, Any]) -> dict[str, Any]:
+        if kind == "consent":
+            demote(store, sara)
+        return think(kind, body)
+
+    home.ollama.brain = demoted_meanwhile
+    assert phone.says("Ja", YES) == NOTHING_OPEN
+    assert home.statuses() == ["active"]
+
+
+def test_a_no_the_agent_took_for_a_yes_discards_the_draft(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    phone.says("Mach morgens Licht", TEACH, routine=light())
+    assert phone.says("Nein, lass es", YES, consent="ablehnung") == "Okay, die Routine speichere ich nicht."
+    assert home.statuses() == [] and phone.says("Ja", YES) == NOTHING_OPEN
+
+
+@pytest.mark.parametrize("later", ["lamp became a lock", "lock moved into the room", "no device list"])
+def test_a_target_that_became_risky_is_not_harmless(home: Home, sara: Person, later: str) -> None:
+    phone = home.phone(sara)
+    routine = light("16:00", name="Küche an")
+    routine["actions"][0]["arguments"] = {"area": "Küche"}
+    phone.says("Mach um vier in der Küche alles an", TEACH, routine=routine)
+    phone.says("Ja", YES)
+    home.at("16:00")
+    assert home.switched == [("Küchenlicht", "on")] and not home.only().needs_owner
+
+    if later == "lamp became a lock":
+        home.devices.devices["Küchenlicht"] |= {"domain": "lock"}
+    elif later == "lock moved into the room":
+        home.devices.devices["Haustür"] |= {"areas": "Küche"}
+    else:
+        home.devices.devices.clear()
+    # Also not when the owner had approved the routine for another reason.
+    for approver in (None, sara.id):
+        home.book.activate(home.only().id, approved_by=approver)
+        home.at("16:00", day=2 if approver is None else 3)
+        run = home.book.runs(home.only().id)[0]
+        assert run.result == "skipped" and run.conditions == [{"text": CHANGED, "ok": False}]
+    assert len(home.switched) == 1
+
+
+def test_an_approval_covers_what_was_read_out_and_nothing_more(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    routine = light("22:30", name="Flur zu")
+    routine["actions"][0]["arguments"] = {"area": "Flur"}
+    said = phone.says("Mach abends den Flur zu", TEACH, routine=routine)
+    assert "alles im Bereich Flur einschalten (auch Haustür)" in said
+    phone.says("Ja", YES)
+    home.at("22:30")
+    assert ("Haustür", "locked") in home.switched
+    switched = len(home.switched)
+    home.devices.devices["Kellertür"] = {"domain": "lock", "areas": "Flur", "state": "unlocked"}
+    home.at("22:30", day=2)
+    assert len(home.switched) == switched and home.book.runs(home.only().id)[0].result == "skipped"
+
+
 def test_the_current_role_counts_not_the_one_from_the_question(
     home: Home, store: Store, sara: Person
 ) -> None:
@@ -485,6 +603,8 @@ def test_when_the_model_fails_pebbo_says_that_nothing_was_done(home: Home, sara:
     )
     assert said == f"{TRY_AGAIN} Die Routine «Morgenlicht» ist noch nicht gespeichert."
     assert home.statuses() == ["draft"] and not home.switched
+    # The next yes may answer something else, so the routine is read again.
+    assert phone.says("Ja", YES).startswith("Zur Sicherheit noch einmal:") and home.statuses() == ["draft"]
 
 
 def test_when_the_routine_cannot_be_structured_nothing_is_saved(home: Home, sara: Person) -> None:
