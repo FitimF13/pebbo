@@ -176,6 +176,7 @@ class TextChat:
         session = self._sessions.pop(phone_id, None)
         if session is not None:
             session.state.ended = True
+            session.state.routines.end()
 
     def history(self, phone_id: int) -> list[dict[str, Any]]:
         session = self._sessions.get(phone_id)

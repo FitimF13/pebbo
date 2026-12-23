@@ -33,6 +33,8 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from pebbo import clock
 from pebbo.briefing import personal_lines
+from pebbo.routines.model import ROUTINE_TOOLS
+from pebbo.routines.talk import RoutineTalk
 from pebbo.routines.tools import one_step
 from pebbo.store import QUOTED_SUMMARY, Person
 from pebbo.tools import builtin_tools
@@ -70,6 +72,7 @@ _CONSENT_TIMEOUT_SECONDS = 5.0
 # Outcomes of a turn in which the action agent did not get to act. They are not tools' results.
 UNDECIDED = ToolResult(ok=False, outcome="undecided")
 LEFT_OUT = ToolResult(ok=False, outcome="left_out")
+CUT_OFF = ToolResult(ok=False, outcome="cut off")
 # Pebbo answers without the tool sources' context (such as device states) rather than wait longer.
 _SOURCE_CONTEXT_TIMEOUT_SECONDS = 1.5
 
@@ -334,7 +337,7 @@ class ActionAgent:
     async def _decide_and_act(
         self, person: Person | None, messages: list[dict[str, Any]], context: ToolContext
     ) -> list[tuple[str, ToolResult]]:
-        talk = self._state.routines
+        talk: RoutineTalk = context.talk
         # Whoever speaks and whatever fails: after this turn, a yes no longer answers what was asked
         # before it.
         asked = talk.question
@@ -346,7 +349,8 @@ class ActionAgent:
     async def _decided(
         self, person: Person | None, messages: list[dict[str, Any]], context: ToolContext
     ) -> list[tuple[str, ToolResult]]:
-        calls = await self._decide(person, messages)
+        talk: RoutineTalk = context.talk
+        calls = await self._decide(person, messages, talk)
         if calls is None:
             return [("decision", UNDECIDED)]
         if person is not None:
@@ -362,7 +366,11 @@ class ActionAgent:
 
         context.consent = consent
         for name, arguments in chosen:
-            results.append((name, await self._registry.call(name, arguments, context)))
+            result = CUT_OFF
+            if not (talk.ended and name in ROUTINE_TOOLS):
+                result = await self._registry.call(name, arguments, context)
+            # Whoever speaks next must not hear what a conversation that ended meanwhile was about.
+            results.append((name, CUT_OFF if talk.ended and name in ROUTINE_TOOLS else result))
         return results
 
     async def _consent(self, person: Person | None, messages: list[dict[str, Any]], action: str) -> Consent:
@@ -376,13 +384,13 @@ class ActionAgent:
             )
         except Exception as error:
             logger.warning("Could not check whether the person wants it: {}", type(error).__name__)
-            return "unclear"
+            return "failed"
         logger.info("Second look: {}", consent)
         # Checked last, because the phone may have been removed while the model was asked.
         return "unclear" if self._state.ended else consent
 
     async def _decide(
-        self, person: Person | None, messages: list[dict[str, Any]]
+        self, person: Person | None, messages: list[dict[str, Any]], talk: RoutineTalk
     ) -> list[tuple[str, dict[str, Any]]] | None:
         """The tools to use, or ``None`` if the model failed."""
         store = self._state.store
@@ -390,7 +398,7 @@ class ActionAgent:
         reminders = [r.text for r in store.reminders(person.id)] if person else []
         # The device names and rooms, so the agent switches the right device. Never for guests.
         devices = await self.source_context() if person else []
-        question = self._state.routines.decision_block(person.name, person.id) if person else ""
+        question = talk.decision_block(person.name, person.id) if person else ""
         started = time.monotonic()
         try:
             actions = await asyncio.wait_for(

@@ -14,7 +14,8 @@ ask again. Deleting a saved routine asks first as well, because it cannot be und
 
 A voice only suggests who is speaking. So a spoken yes counts only if this very sentence was
 recognised as the person's, and even the owner's voice does not approve what needs the owner:
-that takes their paired phone or the control centre.
+that takes their paired phone or the control centre. On the phone, the question says so when a yes
+is also the approval, and Pebbo itself has to know what every device call does.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from pebbo.routines.talk import OpenQuestion, RoutineTalk
 from pebbo.store import Person, Store
 from pebbo.tools.memory import similarity
 from pebbo.tools.registry import (
+    NOT_CHECKED,
     Consent,
     Tool,
     ToolContext,
@@ -59,7 +61,7 @@ from pebbo.tools.registry import (
 )
 
 NEEDS_OWNER = "Weil sie andere betrifft, muss sie danach der Besitzer im Kontrollzentrum freigeben."
-NEEDS_YOU = "Deine Stimme allein reicht dafür nicht, gib sie danach bitte im Kontrollzentrum frei."
+NEEDS_YOU = "Damit sie gilt, musst du sie danach im Kontrollzentrum freigeben."
 UNSURE = "Ich bin nicht sicher, wer das gesagt hat, deshalb habe ich nichts geändert."
 NOT_FOUND = "Diese Routine habe ich nicht gefunden."
 NOT_UNDERSTOOD = (
@@ -70,7 +72,12 @@ NOTHING_OPEN = "Ich habe gerade keine Routine, die auf ein Ja wartet. Sag sie mi
 DISCARDED = "Okay, die Routine speichere ich nicht."
 NOT_SAVED = "Das hat nicht geklappt, die Routine ist nicht gespeichert."
 NOT_CHANGED = "An deinen Routinen habe ich nichts geändert, weil ich nicht sicher war, ob du das möchtest."
+NOT_CLEAR = "Das war für mich kein klares Ja."
+ANSWER_NOT_CHECKED = "Deine Antwort konnte ich gerade nicht prüfen, geändert ist nichts."
 SAVE_QUESTION = "Soll ich die Routine so speichern?"
+APPROVE_QUESTION = (
+    "Dein Ja ist zugleich deine Freigabe als Besitzer. Soll ich die Routine so speichern und freigeben?"
+)
 NO_STATES = (
     "Auf den Zustand von Geräten kann ich in Routinen noch nicht reagieren, weil ihn mir nichts meldet. "
     "Zu einer Uhrzeit oder wenn jemand kommt oder geht, klappt es."
@@ -231,8 +238,7 @@ def _parts(routine: Routine) -> dict[str, Any]:
 
 def _talk(context: ToolContext) -> RoutineTalk:
     """What this conversation is saying about routines. Without a conversation nothing is kept."""
-    talk = getattr(context.state, "routines", None)
-    return talk if isinstance(talk, RoutineTalk) else RoutineTalk()
+    return context.talk if isinstance(context.talk, RoutineTalk) else RoutineTalk()
 
 
 async def _agreed(context: ToolContext, action: str) -> Consent | Literal["unsure", "cut off"]:
@@ -247,10 +253,12 @@ async def _agreed(context: ToolContext, action: str) -> Consent | Literal["unsur
     talk, person_id = _talk(context), speaker(context).id
     cuts = talk.cuts
     consent = await context.consent(action)
+    if talk.cuts != cuts:
+        return "cut off"
     if consent != "given":
         return consent
     person = context.store.person(person_id)
-    if talk.cuts != cuts or person is None:
+    if person is None:
         return "cut off"
     if context.state is None or not context.state.surely(person_id):
         return "unsure"
@@ -259,7 +267,7 @@ async def _agreed(context: ToolContext, action: str) -> Consent | Literal["unsur
 
 
 def _may_approve(context: ToolContext, person: Person) -> bool:
-    """Whether the person's yes is also the owner's approval: only on their own paired phone."""
+    """Whether the person can approve in this conversation: only the owner on their own paired phone."""
     return person.role == "owner" and getattr(context.state, "by_phone", False) is True
 
 
@@ -279,16 +287,37 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         waiting = routine is not None and routine.status == "draft" and routine.confirmed_at is None
         return routine if waiting else None
 
-    def ask_to_save(context: ToolContext, person: Person, routine: Routine) -> None:
+    def ask_to_save(context: ToolContext, person: Person, routine: Routine) -> str:
+        """Open the question whether to save a routine that is being read out. Returns the question.
+
+        It says what else the routine needs, or that the yes is also the owner's approval. That is
+        only possible if Pebbo worked out itself what each tool does, not from the model's words.
+        """
+        spelled_out = all(
+            registry.preview(action["tool"], action.get("arguments", {})).text
+            for action in routine.actions
+            if action["type"] == "tool"
+        )
+        approves = routine.needs_owner and spelled_out and _may_approve(context, person)
         text = routine_text(routine, context.store, person)
-        _talk(context).ask(OpenQuestion("save", routine.id, person.id, routine.name, text))
+        _talk(context).ask(OpenQuestion("save", routine.id, person.id, routine.name, text, approves=approves))
+        if approves:
+            return APPROVE_QUESTION
+        if not routine.needs_owner:
+            return SAVE_QUESTION
+        return f"{NEEDS_YOU if person.role == 'owner' else NEEDS_OWNER} {SAVE_QUESTION}"
 
     def ask_again(context: ToolContext, question: OpenQuestion, why: str) -> ToolResult:
         """Read the open question out once more, so the next yes has something to answer."""
-        _talk(context).ask(replace(question, asked_at=time.time(), direct=True))
-        save = question.kind == "save"
-        ask = SAVE_QUESTION if save else f"Soll ich «{question.name}» wirklich löschen?"
-        return ToolResult(f"{why} {question.text} {ask}", ok=False, outcome="asked")
+        if question.kind == "delete":
+            _talk(context).ask(replace(question, asked_at=time.time(), direct=True))
+            ask = f"{question.text} Soll ich «{question.name}» wirklich löschen?"
+        else:
+            person, routine = speaker(context), routine_book(context.store).routine(question.routine_id)
+            if routine is None:
+                return ToolResult(NOTHING_OPEN, ok=False, outcome="missing")
+            ask = f"{routine_text(routine, context.store, person)} {ask_to_save(context, person, routine)}"
+        return ToolResult(f"{why} {ask}", ok=False, outcome="asked")
 
     def which(context: ToolContext, person: Person, name: str) -> Routine | ToolResult:
         """The saved routine a person means, or what to say when that is not clear.
@@ -369,6 +398,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             await check_devices(context, [trigger, *conditions])
         except RoutineError as error:
             return ToolResult(f"{error}", ok=False, outcome="incomplete")
+        if talk.ended:
+            return ToolResult(ok=False, outcome="cut off")
         book = routine_book(store)
         cooldown, daily = limits(arguments.get("cooldown_minutes"), arguments.get("daily_limit"))
         needs_owner = _needs_owner(
@@ -398,10 +429,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if clashes:
             names = ", ".join(f"«{r.name}»" for r in clashes)
             parts.append(f"Achtung, {names} startet auch dann. Sag mir, ob beide gelten sollen.")
-        if needs_owner and not _may_approve(context, person):
-            parts.append(NEEDS_YOU if person.role == "owner" else NEEDS_OWNER)
-        parts.append(SAVE_QUESTION)
-        ask_to_save(context, person, routine)
+        parts.append(ask_to_save(context, person, routine))
         return ToolResult(" ".join(parts), outcome="draft", data={"routine_id": routine.id})
 
     async def confirm(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
@@ -429,7 +457,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if not question.direct:
             return ask_again(context, question, "Zur Sicherheit noch einmal:")
         if question.kind == "save":
-            consent = await _agreed(context, f"die Routine genau so speichern: {question.text}")
+            doing = "speichern und als Besitzer freigeben" if question.approves else "speichern"
+            consent = await _agreed(context, f"die Routine genau so {doing}: {question.text}")
         else:
             consent = await _agreed(context, f"die Routine «{question.name}» für immer löschen")
         if consent == "cut off" or talk.question is not question:
@@ -451,8 +480,13 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             )
         if consent == "change" and question.kind == "save":
             return await teach(context, {"text": str(getattr(context.state, "last_utterance", ""))})
-        if consent != "given":
-            return ask_again(context, question, "Das war für mich kein klares Ja.")
+        if consent == "failed":
+            return ask_again(context, question, ANSWER_NOT_CHECKED)
+        # An approval takes a yes without any doubt, so one that also asks something is none, whatever
+        # the second look made of it. This only ever withholds an approval.
+        doubtful = question.approves and "?" in str(getattr(context.state, "last_utterance", ""))
+        if consent != "given" or doubtful:
+            return ask_again(context, question, NOT_CLEAR)
         # Look again: the routine or the person's role may have changed while the model thought.
         person, routine = speaker(context), routine_meant()
         talk.question = None
@@ -461,10 +495,11 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if question.kind == "delete":
             book.delete(routine.id)
             return ToolResult(f"Routine gelöscht: «{routine.name}».", outcome="deleted")
-        if routine.needs_owner and not _may_approve(context, person):
+        approving = routine.needs_owner and question.approves and _may_approve(context, person)
+        if routine.needs_owner and not approving:
             book.confirm(routine.id)
         else:
-            book.activate(routine.id, approved_by=person.id if routine.needs_owner else None)
+            book.activate(routine.id, approved_by=person.id if approving else None)
         saved = book.routine(routine.id)
         if saved is None or not (saved.status == "active" or saved.waiting_for_owner):
             return ToolResult(NOT_SAVED, ok=False, outcome="failed")
@@ -473,7 +508,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             if person.role != "owner":
                 who = "der Besitzer sie im Kontrollzentrum freigibt"
             return ToolResult(f"Danke! «{routine.name}» gilt, sobald {who}.", outcome="waiting")
-        return ToolResult(f"Gespeichert: «{routine.name}» gilt ab jetzt.", outcome="active")
+        done = "Gespeichert und freigegeben" if approving else "Gespeichert"
+        return ToolResult(f"{done}: «{routine.name}» gilt ab jetzt.", outcome="active")
 
     async def discard(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
@@ -534,7 +570,9 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             context, f"die Routine {name} {'wieder laufen lassen' if resume else 'pausieren'}"
         )
         if consent != "given":
-            say = {"question": "", "cut off": "", "unsure": UNSURE}.get(consent, NOT_CHANGED)
+            say = {"question": "", "cut off": "", "unsure": UNSURE, "failed": NOT_CHECKED}.get(
+                consent, NOT_CHANGED
+            )
             return ToolResult(say, ok=False, outcome="unwanted")
         # Look again: the routine or the person's role may have changed while the model thought.
         current = next((r for r in saved_routines(book, speaker(context)) if r.id == routine.id), None)
@@ -544,6 +582,14 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             # Only the control centre approves again, whoever asks here.
             return ToolResult(
                 f"{name} muss zuerst der Besitzer im Kontrollzentrum freigeben.", ok=False, outcome="waiting"
+            )
+        if resume and current.needs_owner and not _may_approve(context, speaker(context)):
+            # The owner may have paused it on purpose.
+            return ToolResult(
+                f"{name} darf nur der Besitzer wieder laufen lassen, im Chat auf dem eigenen Handy oder im "
+                "Kontrollzentrum.",
+                ok=False,
+                outcome="waiting",
             )
         _talk(context).last_id = routine.id
         book.set_status(routine.id, "active" if resume else "paused")
@@ -561,8 +607,10 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             others = matching(saved_routines(routine_book(store), person), name) if name else []
             if not others or matching([draft], name):
                 say = await dry_run(engine, draft)
-                ask_to_save(context, person, draft)
-                return ToolResult(f"{say} Noch ist sie nicht gespeichert. {SAVE_QUESTION}", outcome="tested")
+                # The dry run leaves out when it starts, which belongs to what the owner approves.
+                whole = f" {routine_text(draft, store, person)}" if draft.needs_owner else ""
+                ask = ask_to_save(context, person, draft)
+                return ToolResult(f"{say} Noch ist sie nicht gespeichert.{whole} {ask}", outcome="tested")
         routine = which(context, person, name)
         if isinstance(routine, ToolResult):
             return routine

@@ -233,7 +233,8 @@ class RoutineEngine:
             plan = self.registry.preview(call["tool"], call.get("arguments", {}))
             # A lamp's name may now belong to a lock, or a lock may have moved into the room. Nobody
             # agreed to that, also not the owner who approved the routine as it was.
-            if plan.needs_owner and not (call.get("guarded") and call.get("spoken") == plan.text):
+            same = not plan.problem and call.get("guarded") and call.get("spoken") == plan.text
+            if plan.needs_owner and not same:
                 return CHANGED
         # The person who approved it may no longer be the owner.
         return "" if approved(self.store, routine) else NOT_APPROVED

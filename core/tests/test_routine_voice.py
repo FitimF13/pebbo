@@ -251,6 +251,52 @@ def test_a_yes_cut_off_during_the_second_look_saves_nothing(play: Callable[[Scen
     play(scene)
 
 
+async def _end(room: VoiceRoom) -> None:
+    room.end()
+
+
+async def _nothing_left(room: VoiceRoom) -> None:
+    """The next conversation knows of no question, and nobody hears one."""
+    assert await room.reply() == ""
+    talk = room.state.routines
+    assert talk.question is None and talk.last_id is None and not talk.ended
+    assert await room.says(room.sara.id, "Ja, bitte", YES) == NOTHING_OPEN
+
+
+@pytest.mark.parametrize("step", ["decide", "structure"])
+def test_a_conversation_that_ends_while_pebbo_learns_leaves_no_question(
+    play: Callable[[Scene], None], step: Kind
+) -> None:
+    async def scene(room: VoiceRoom) -> None:
+        done = room.meanwhile[step] = threading.Event()
+        await room.hear(room.sara.id, "Mach jeden Morgen Licht", TEACH, routine=light())
+        await room.while_thinking(step, lambda: _end(room))
+        done.set()
+        await _nothing_left(room)
+        assert room.statuses() == [], "there is nobody left to say yes to a draft"
+
+    play(scene)
+
+
+@pytest.mark.parametrize("consent", ["anderes", "aenderung", "ablehnung", "zustimmung", "", "broken"])
+def test_a_conversation_that_ends_during_the_second_look_leaves_no_question(
+    play: Callable[[Scene], None], consent: str
+) -> None:
+    async def scene(room: VoiceRoom) -> None:
+        await room.teach()
+        done = room.meanwhile["consent"] = threading.Event()
+        # An empty meaning is no usable answer, "broken" is none at all.
+        await room.hear(room.sara.id, "Ja, also", YES, consent=consent, routine=light("08:00"))
+        if consent == "broken":
+            room.script.consent = RuntimeError("synthetic failure")
+        await room.while_thinking("consent", lambda: _end(room))
+        done.set()
+        await _nothing_left(room)
+        assert room.statuses() == ["draft"]
+
+    play(scene)
+
+
 def test_a_spoken_no_discards_the_draft(play: Callable[[Scene], None]) -> None:
     async def scene(room: VoiceRoom) -> None:
         await room.teach()
@@ -277,6 +323,13 @@ def test_the_owners_voice_alone_never_approves(play: Callable[[Scene], None]) ->
         resume: Call = ("pause_routine", {"name": "Haustür auf", "resume": True})
         said = await room.says(room.sara.id, "Lass die Routine wieder laufen", resume, consent="bitte")
         assert said == "«Haustür auf» muss zuerst der Besitzer im Kontrollzentrum freigeben."
+        assert room.statuses() == ["paused"]
+
+        # A valid approval does not make the voice enough either.
+        book.activate(routine.id, approved_by=room.sara.id)
+        book.set_status(routine.id, "paused")
+        said = await room.says(room.sara.id, "Lass die Routine wieder laufen", resume, consent="bitte")
+        assert said.startswith("«Haustür auf» darf nur der Besitzer wieder laufen lassen")
         assert room.statuses() == ["paused"]
 
     play(scene)

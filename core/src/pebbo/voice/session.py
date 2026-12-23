@@ -221,7 +221,7 @@ class ConversationState:
         self.last_utterance = ""
         self.history_owner = None
         self.history_guest = False
-        self.routines.cut_off()
+        self.routines.end()
         self.routines = RoutineTalk()
         self.turns.clear()
         self._voices = []

@@ -17,7 +17,15 @@ from pebbo.routines.storage import Routine, routine_book
 from pebbo.routines.sun import sun_times
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
-from pebbo.tools.registry import OWNER_ONLY, Consent, Tool, ToolContext, ToolRegistry, ToolResult
+from pebbo.tools.registry import (
+    OWNER_ONLY,
+    Consent,
+    Preview,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+)
 from pebbo.voice.session import ConversationState
 
 # A Monday.
@@ -192,7 +200,14 @@ def test_routines_watching_others_or_using_owner_tools_need_the_owner(store: Sto
     lights = Lights()
     registry = registry_with_lights(lights)
     registry.register(
-        Tool("disarm_alarm", "Schaltet den Alarm aus.", {"type": "object"}, lights, permission="owner")
+        Tool(
+            "disarm_alarm",
+            "Schaltet den Alarm aus.",
+            {"type": "object"},
+            lights,
+            permission="owner",
+            preview=lambda _arguments: Preview("den Alarm ausschalten"),
+        )
     )
     alex = store.add_person("Alex", "owner")
     mia = store.add_person("Mia", "child")

@@ -28,6 +28,8 @@ class OpenQuestion:
     # The routine as it was read back.
     text: str
     asked_at: float = field(default_factory=time.time)
+    # Whether Pebbo said that a yes is also the owner's approval. Only then it is one.
+    approves: bool = False
     # Whether it was the last thing Pebbo asked. Only then a yes counts without reading it again.
     direct: bool = True
 
@@ -41,6 +43,8 @@ class RoutineTalk:
     last_id: int | None = None
     # Grows whenever Pebbo is cut off, so a yes still being thought about is no longer taken.
     cuts: int = 0
+    # The conversation is over. What is still being thought about is neither done nor said.
+    ended: bool = False
 
     def open(self, person_id: int | None) -> OpenQuestion | None:
         """The question this person still may answer, if any. A stale one is dropped."""
@@ -62,6 +66,11 @@ class RoutineTalk:
         self.cuts += 1
         if self.question is not None:
             self.question.direct = False
+
+    def end(self) -> None:
+        """The conversation is over, and with it everything Pebbo asked in it."""
+        self.cut_off()
+        self.question, self.ended = None, True
 
     def decision_block(self, name: str, person_id: int | None) -> str:
         """What the action agent needs to know while Pebbo waits for an answer."""

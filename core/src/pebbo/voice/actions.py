@@ -235,7 +235,8 @@ def check_consent(
 ) -> Consent:
     """Read the person's last sentence again: do they want ``action`` now?
 
-    Both answers of the model have to agree before something counts as wanted.
+    Both answers of the model have to agree before something counts as wanted. Raises an error if
+    the model does not answer in the format.
     """
     body = {
         "model": model,
@@ -250,9 +251,9 @@ def check_consent(
     }
     reply = json.loads(llm_request(base_url, "/v1/chat/completions", body, timeout=10))
     answer = json.loads(str(_message(reply).get("content") or ""))
-    if not isinstance(answer, dict):
-        return "unclear"
-    meaning = _MEANINGS.get(str(answer.get("meaning")), "unclear")
+    if not isinstance(answer, dict) or str(answer.get("meaning")) not in _MEANINGS:
+        raise ValueError("The second look has no usable answer")
+    meaning = _MEANINGS[str(answer["meaning"])]
     if meaning == "given" and answer.get("wanted") is not True:
         return "unclear"
     return meaning

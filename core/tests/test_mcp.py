@@ -25,6 +25,7 @@ from pebbo.tools.mcp import (
     DONE,
     FAILED,
     LIVE_MAX_CHARS,
+    NO_DEVICES,
     NOT_LOCAL,
     TOKEN_REFUSED,
     UNREACHABLE,
@@ -456,11 +457,37 @@ HOME = (
         ("hassturnoff", {"name": "Haustür"}, Preview("Haustür aufschliessen", needs_owner=True)),
         ("hassturnon", {"name": "Garagentor"}, Preview("Garagentor öffnen", needs_owner=True)),
         ("hassturnoff", {"name": "Storen"}, Preview("Storen schliessen")),
-        # A lock that is only in the room counts too.
+        # Switching a room off unlocks its door, and the person hears exactly that.
         (
             "hassturnoff",
             {"area": "Flur"},
-            Preview("alles im Bereich Flur ausschalten (auch Haustür)", needs_owner=True),
+            Preview("alles im Bereich Flur ausschalten (auch Haustür aufschliessen)", needs_owner=True),
+        ),
+        (
+            "hassturnon",
+            {"area": "Flur"},
+            Preview("alles im Bereich Flur einschalten (auch Haustür abschliessen)", needs_owner=True),
+        ),
+        # Each protected device has its own effect. The storen are not among them.
+        (
+            "hassturnoff",
+            {"domain": ["lock", "cover"]},
+            Preview(
+                "alle Schlösser und alle Storen und Tore ausschalten "
+                "(auch Haustür aufschliessen und Garagentor schliessen)",
+                needs_owner=True,
+            ),
+        ),
+        (
+            "hassturnoff",
+            {"domain": "lock"},
+            Preview("alle Schlösser aufschliessen (Haustür aufschliessen)", needs_owner=True),
+        ),
+        # Setting the brightness of a room does nothing to its lock.
+        (
+            "hasslightset",
+            {"area": "Flur", "brightness": 10},
+            Preview("alles im Bereich Flur einstellen (brightness: 10)"),
         ),
         (
             "hassturnon",
@@ -483,7 +510,14 @@ def test_previews_say_what_a_device_call_does(
     assert device_preview(intent, arguments, live_devices(raw)) == expected
 
 
-def test_without_a_device_list_a_device_routine_needs_the_owner() -> None:
+def test_a_name_that_several_devices_share_hides_no_lock() -> None:
+    devices = [{"names": "Eingang", "domain": domain} for domain in ("light", "lock")]
+    assert device_preview("hassturnoff", {"name": "Eingang"}, devices) == Preview(
+        "Eingang ausschalten (auch Eingang aufschliessen)", needs_owner=True
+    )
+
+
+def test_without_a_device_list_nobody_can_say_what_a_call_does() -> None:
     assert device_preview("hassturnoff", {"name": "Haustür"}, []) == Preview(
-        "Haustür ausschalten", needs_owner=True
+        "Haustür ausschalten", NO_DEVICES, needs_owner=True
     )

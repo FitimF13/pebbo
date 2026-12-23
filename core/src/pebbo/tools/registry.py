@@ -36,11 +36,16 @@ GUEST_UNCONFIRMED = (
 )
 OWNER_ONLY = "Das darf bei mir nur der Besitzer."
 NOT_WANTED = "Getan habe ich nichts, weil ich nicht sicher war, ob du das jetzt möchtest."
+NOT_CHECKED = (
+    "Getan habe ich nichts, weil ich gerade nicht prüfen konnte, ob du das möchtest. Versuch es bitte noch "
+    "einmal."
+)
 
 # What a person's sentence means for something Pebbo is about to do. Only "given" lets it happen.
 # question: they want to know something. change: they want it differently. refused: they do not
-# want it. unclear: anything else, also when the model could not be asked.
-Consent = Literal["given", "question", "change", "refused", "unclear"]
+# want it. unclear: anything else. failed: the model gave no usable answer, which says nothing about
+# the person.
+Consent = Literal["given", "question", "change", "refused", "unclear", "failed"]
 # Reads the person's last sentence again for an action, described in German. Never raises.
 ConsentCheck = Callable[[str], Awaitable[Consent]]
 
@@ -55,6 +60,12 @@ class ToolContext:
     state: Any = None
     # Set in a conversation. A routine runs without it: the person agreed when they saved it.
     consent: ConsentCheck | None = None
+    # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
+    # turn: it may end while a tool still runs, and its question must not reach the next conversation.
+    talk: Any = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.talk = getattr(self.state, "routines", None)
 
 
 @dataclass
@@ -200,6 +211,8 @@ class ToolRegistry:
         consent = await context.consent(plan)
         if consent == "given":
             return None
+        if consent == "failed":
+            return ToolResult(NOT_CHECKED, ok=False, outcome="unchecked")
         # A question gets its answer from the conversation model, so there is nothing to add.
         return ToolResult("" if consent == "question" else NOT_WANTED, ok=False, outcome="unwanted")
 

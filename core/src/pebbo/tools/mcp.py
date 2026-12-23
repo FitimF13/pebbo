@@ -252,6 +252,10 @@ def live_devices(raw: str) -> list[dict[str, str]]:
     return _devices(_live_text(raw))
 
 
+NO_DEVICES = (
+    "Welche Geräte es im Haus gibt, sehe ich gerade nicht. Darum kann ich nicht sagen, was die Routine "
+    "schalten würde. Versuch es bitte später noch einmal."
+)
 # Home Assistant's intents that can reach any device, with what they do to a usual device, to a
 # lock and to something that opens. Turning a lock "off" unlocks it.
 _DEVICE_INTENTS = {
@@ -269,6 +273,8 @@ _GROUPS = {
     "lock": "alle Schlösser",
 }
 _OPENING = frozenset({"cover", "valve"})
+# Intents that leave every other kind of device in a room alone.
+_ONLY = {"hasssetposition": _OPENING, "hasslightset": frozenset({"light"})}
 # Covers that only shade a room. Garage doors, gates and covers of an unknown kind are not among them.
 _HARMLESS_COVERS = frozenset({"awning", "blind", "curtain", "damper", "shade", "shutter"})
 
@@ -277,6 +283,13 @@ def _parts(value: Any) -> list[str]:
     """The text values of an argument or attribute, which may be a list or separated by commas."""
     items = value if isinstance(value, list) else str("" if value is None else value).split(",")
     return [str(item).strip() for item in items if str(item).strip()]
+
+
+def _verb(verbs: tuple[str, str, str], domains: set[str]) -> str:
+    """What an intent does to devices of these domains."""
+    if domains == {"lock"}:
+        return verbs[1]
+    return verbs[2] if domains and domains <= _OPENING else verbs[0]
 
 
 def _guards_the_home(device: dict[str, str]) -> bool:
@@ -291,7 +304,8 @@ def device_preview(intent: str, arguments: dict[str, Any], devices: list[dict[st
 
     Unknown devices and rooms are a problem, because Home Assistant would refuse them each time
     the routine runs. Locks, alarms and doors need the owner, also when they are only in the room.
-    Without a device list Pebbo cannot rule that out, so the owner is needed as well.
+    Then each of them is named with what happens to it, because switching a room off unlocks its
+    door. Without a device list Pebbo cannot tell, which is a problem as well.
     """
     verbs = _DEVICE_INTENTS.get(intent)
     if verbs is None:
@@ -308,13 +322,13 @@ def device_preview(intent: str, arguments: dict[str, Any], devices: list[dict[st
         if listed(name, device, "names")
         and listed(area, device, "areas")
         and (not domains or device.get("domain") in domains)
+        and (intent not in _ONLY or device.get("domain") in _ONLY[intent])
     ]
     if devices and not targets:
         what = f"Das Gerät «{name}»" if name else "Ein passendes Gerät"
         return Preview(problem=f"{what} finde ich {f'im Bereich «{area}»' if area else 'im Haus'} nicht.")
     guarded = [device for device in targets if _guards_the_home(device)]
-    kinds = {device.get("domain", "") for device in targets}
-    verb = verbs[1] if kinds == {"lock"} else verbs[2] if kinds and kinds <= _OPENING else verbs[0]
+    verb = _verb(verbs, {device.get("domain", "") for device in targets})
     if name:
         what = f"{name} ({area})" if area else name
     else:
@@ -322,10 +336,15 @@ def device_preview(intent: str, arguments: dict[str, Any], devices: list[dict[st
         what = (what or "alles") + (f" im Bereich {area}" if area else "")
     rest = {key: value for key, value in arguments.items() if key not in ("name", "area", "domain")}
     details = [f"{key}: {', '.join(_parts(value))}" for key, value in rest.items()]
-    if not name and guarded:
-        details.append(f"auch {', '.join(device['names'] for device in guarded)}")
+    if guarded and not (name and len(targets) == 1):
+        effects = [
+            f"{(_parts(device.get('names')) or ['ein Gerät'])[0]} {_verb(verbs, {device.get('domain', '')})}"
+            for device in guarded
+        ]
+        also = "auch " if len(guarded) < len(targets) else ""
+        details.append(also + " und ".join(effects))
     text = f"{what} {verb}" + (f" ({'; '.join(details)})" if details else "")
-    return Preview(text, needs_owner=bool(guarded) or not devices)
+    return Preview(text, "" if devices else NO_DEVICES, needs_owner=bool(guarded) or not devices)
 
 
 def live_summary(server_name: str, raw: str) -> str:
