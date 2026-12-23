@@ -1,5 +1,6 @@
 /** The chat on the phone: messages as shown, built from the core's replies. */
 import { isEmotion, type ChatResponse, type Emotion } from '@pebbo/contracts';
+import type { ErrorCode } from './errors';
 
 export interface ChatMessage {
   id: string;
@@ -7,8 +8,8 @@ export interface ChatMessage {
   text: string;
   /** What Pebbo did, shown as small confirmations under its answer. */
   actions: string[];
-  /** A message of the person that did not reach Pebbo. */
-  failed?: boolean;
+  /** Why Pebbo did not answer this message. */
+  failed?: ErrorCode;
 }
 
 /** Only the last messages stay on screen. The core keeps its own short history per phone. */
@@ -21,18 +22,23 @@ export function myMessage(text: string): ChatMessage {
   return { id: nextId(), from: 'me', text: text.trim(), actions: [] };
 }
 
-export function pebboMessage(reply: ChatResponse): ChatMessage {
-  return { id: nextId(), from: 'pebbo', text: reply.answer, actions: reply.actions };
-}
-
-export function emotionOf(reply: ChatResponse): Emotion {
-  return isEmotion(reply.emotion) ? reply.emotion : 'neutral';
+/** Pebbo's answer as a message, and the feeling its face shows with it. */
+export function pebboMessage(reply: ChatResponse): { message: ChatMessage; emotion: Emotion } {
+  return {
+    message: { id: nextId(), from: 'pebbo', text: reply.answer, actions: reply.actions },
+    emotion: isEmotion(reply.emotion) ? reply.emotion : 'neutral',
+  };
 }
 
 export function appendMessages(messages: ChatMessage[], ...added: ChatMessage[]): ChatMessage[] {
   return [...messages, ...added].slice(-VISIBLE_MESSAGES);
 }
 
-export function markFailed(messages: ChatMessage[], id: string): ChatMessage[] {
-  return messages.map((message) => (message.id === id ? { ...message, failed: true } : message));
+export function markFailed(messages: ChatMessage[], id: string, code: ErrorCode): ChatMessage[] {
+  return messages.map((message) => (message.id === id ? { ...message, failed: code } : message));
+}
+
+/** Take a failed message out before it is sent again. */
+export function withoutMessage(messages: ChatMessage[], id: string): ChatMessage[] {
+  return messages.filter((message) => message.id !== id);
 }
