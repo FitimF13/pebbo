@@ -53,7 +53,13 @@ cd core && uv run uvicorn pebbo.app:create_app --factory --host 127.0.0.1 --port
 pnpm --filter @pebbo/web dev     # PC app on http://localhost:5173, proxies /api to the core
 ```
 
+The proxy of the development server passes on the Host of its page (`changeOrigin: false` in `apps/web/vite.config.ts`). The core accepts a request to the control centre only when its Origin is that Host, so a proxy that replaces the Host gets 403 for everything a page sends with an Origin, such as saving a setting or starting a voice connection.
+
 The core deliberately does not use `fastapi[standard]`, because that extra pulls in a cloud deployment CLI.
+
+Keep the development server on this computer and do not start it with `--host`. Its proxy passes requests on to the core from this computer without forwarding headers, so a client on the home network could then reach the control centre through it.
+
+The direct uvicorn start above is for the health endpoint only. It skips the server options and the log setup of `pebbo serve` (`SERVER_OPTIONS` in `core/src/pebbo/access.py` and `core/src/pebbo/logs.py`), so it writes an access log and full tracebacks. The access rules still apply, including the refusal of forwarding headers.
 
 ## Network guard
 
@@ -64,7 +70,9 @@ Tests may only reach loopback addresses. Any other connection fails immediately:
 
 Each guard has its own test that proves an external connection is rejected.
 
-The running core has its own guard as well (`core/src/pebbo/netguard.py`): it blocks TCP connections and UDP datagrams to public addresses unless a host is explicitly allowed, including those asyncio makes through the Windows IOCP proactor, and `pebbo.runtime` switches off the telemetry of ONNX Runtime and Hugging Face before those libraries load. Never weaken or bypass the guard. If a feature needs an external service, test it against a local fake.
+The access rules (`core/src/pebbo/access.py`) have no exception for clients inside the process. Tests of the control centre therefore use `local_client` from `core/tests/clients.py`, which connects from `127.0.0.1` under the host name `127.0.0.1:8100`, and tests of bodies and phones pass the address they come from to `TestClient`. The address is only a label on the in-process request; no socket is opened.
+
+The running core has its own guard as well (`core/src/pebbo/netguard.py`): it blocks TCP connections and UDP datagrams to public addresses unless a host is explicitly allowed, including those asyncio makes through the Windows IOCP proactor, and `pebbo.runtime` switches off the telemetry of ONNX Runtime and Hugging Face before those libraries load. When it is installed, it calls the connection functions that are in place at that moment, so the stricter test guard stays in force while a test runs a `pebbo` command. `pebbo.local_http` also refuses proxies, redirects, public addresses and credentials in the address. Setup, doctor, the warm-up, the model router, creating the Ollama model and `llm_request` (actions and routines) use it. The app chat (`chat.py`), the streamed voice answers (`voice/pipeline.py`) and requests to another instance (`instances/peers.py`) have HTTP clients of their own, so only the guard limits those. For a host name, `local_http` looks up the address once more before each request, which can take a moment with `.local` names. Never weaken or bypass the guard. If a feature needs an external service, test it against a local fake.
 
 Known gap: on Windows, asyncio's default Proactor event loop opens TCP connections through `ConnectEx` and sends datagrams through the proactor, which bypasses `socket.socket.connect` and `sendto`. Neither `pytest-socket` nor the runtime guard sees those connections. Code that connects with asyncio must check addresses itself (as `pebbo.tools.mcp` does), and tests must never point asyncio clients at public addresses, not even with the guards active.
 

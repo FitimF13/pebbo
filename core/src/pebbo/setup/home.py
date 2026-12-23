@@ -1,0 +1,193 @@
+"""Connecting Home Assistant during setup: one that exists, or one that Pebbo manages.
+
+Managed services are not part of this version. A later module implements :class:`HomeStack` and
+returns it from :func:`managed_home_stack`; ``pebbo setup --managed-home`` and ``pebbo doctor``
+then use it without further changes. Both ways end in :func:`connect`, so an instance knows its
+Home Assistant only as an MCP server in its database.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+from urllib.parse import urlsplit
+
+from pebbo.settings import local_url
+from pebbo.setup.report import Item
+from pebbo.store import McpServer, Store
+
+NAME = "Home Assistant"
+MCP_PATH = "/api/mcp/assist"
+
+
+class SetupError(Exception):
+    """Setup cannot continue. The message is safe to show and to share."""
+
+
+@dataclass(frozen=True)
+class HomeConnection:
+    """How the core reaches a Home Assistant."""
+
+    url: str
+    token: str = field(repr=False)
+
+
+class HomeStack(Protocol):
+    """A Home Assistant with Music Assistant that Pebbo installs and runs.
+
+    ``url`` is the MCP address the stack will answer on, known before it is installed. It must be
+    on this computer or the home network.
+    """
+
+    url: str
+
+    def plan(self, data_dir: Path) -> list[str]:
+        """What :meth:`install` would do, one sentence per step, including every download and
+        its host. Changes nothing and contacts nothing. Empty when nothing is left to do."""
+
+    def install(self, data_dir: Path) -> HomeConnection:
+        """Install, or complete an earlier installation. Running it again keeps data and
+        customisations and returns the same connection. Raises :class:`SetupError`."""
+
+    def check(self, data_dir: Path) -> list[Item]:
+        """Checks for ``pebbo doctor``. Read-only. Empty when the stack is not installed."""
+
+
+def managed_home_stack() -> HomeStack | None:
+    """The stack ``pebbo setup --managed-home`` installs, or ``None`` while there is none."""
+    return None
+
+
+def assist_url(url: str) -> str:
+    """The MCP address for the devices exposed to Assist, from an address the owner knows."""
+    try:
+        url = local_url(url)
+    except ValueError as error:
+        raise SetupError(f"The Home Assistant address {error}.") from None
+    path = urlsplit(url).path
+    if not path:
+        return url + MCP_PATH
+    if path == "/api/mcp":
+        raise SetupError(f"/api/mcp reaches every entity. Use {MCP_PATH}, the devices exposed to Assist.")
+    return url
+
+
+def read_token(path: Path) -> str:
+    """An access token from a file, so it never appears on a command line."""
+    try:
+        text = path.read_text(encoding="utf-8-sig").strip()
+    except UnicodeDecodeError:
+        raise SetupError("The token file is not plain UTF-8 text.") from None
+    except OSError as error:
+        raise SetupError(f"The token file cannot be read ({type(error).__name__}).") from None
+    if not text or len(text) > 2000 or not text.isascii() or not text.isprintable() or " " in text:
+        raise SetupError("The token file must contain exactly one access token.")
+    return text
+
+
+def read_only(database: Path) -> sqlite3.Connection:
+    """Open the instance database without being able to change it."""
+    connection = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def has_table(connection: sqlite3.Connection, name: str) -> bool:
+    query = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
+    return connection.execute(query, (name,)).fetchone() is not None
+
+
+def saved_servers(database: Path) -> list[McpServer]:
+    """The MCP servers the owner added so far. Does not create the database."""
+    if not database.exists():
+        return []
+    with closing(read_only(database)) as connection:
+        if not has_table(connection, "mcp_servers"):
+            return []
+        rows = connection.execute("SELECT * FROM mcp_servers ORDER BY id").fetchall()
+    return [Store._mcp_server(row) for row in rows]
+
+
+def _origin(url: str) -> tuple[str, str]:
+    parts = urlsplit(url)
+    return parts.scheme, parts.netloc.lower()
+
+
+def existing_entry(servers: list[McpServer], url: str) -> McpServer | None:
+    """The entry for this address, whatever its name, or else the one named Home Assistant."""
+    from pebbo.tools.mcp import slug
+
+    same = next((server for server in servers if server.url.rstrip("/") == url), None)
+    return same or next((server for server in servers if slug(server.name) == slug(NAME)), None)
+
+
+def is_ip_address(url: str) -> bool:
+    try:
+        ipaddress.ip_address(urlsplit(url).hostname or "")
+    except ValueError:
+        return False
+    return True
+
+
+def check_local(url: str) -> None:
+    """Refuse a host name that leads outside the home network. Only looks the name up."""
+    if is_ip_address(url):
+        return  # local_url() has checked it.
+    from pebbo.tools.mcp import NOT_FOUND, HostNotAllowed, check_address
+
+    candidate = McpServer(0, NAME, url, "", "household", True, False, 0.0)
+    try:
+        asyncio.run(check_address(candidate))
+    except HostNotAllowed as error:
+        if str(error) == NOT_FOUND:
+            raise SetupError(
+                "The Home Assistant host name cannot be found. Use its IP address instead."
+            ) from None
+        raise SetupError(
+            "The Home Assistant address is not on the home network. A public address can only be "
+            "allowed by the owner in the control centre."
+        ) from None
+
+
+def connect(
+    servers: list[McpServer], url: str, token: str | None
+) -> tuple[str, str, Callable[[Store], None] | None]:
+    """Decide how to store a connection.
+
+    Returns the resulting status, a message and the change to make, if any. Name, permission and
+    the on/off switch of an existing entry are the owner's and stay as they are.
+    """
+    entry = existing_entry(servers, url)
+    if entry is None:
+        if token is None:
+            raise SetupError("A new Home Assistant needs an access token. Use --home-assistant-token-file.")
+        new_token = token
+        return (
+            "created",
+            f"Connect {NAME} at {url} for recognised household members.",
+            lambda store: _add(store, url, new_token),
+        )
+    moved = entry.url.rstrip("/") != url
+    if moved and token is None and _origin(entry.url) != _origin(url):
+        # Never send a stored token to a different host.
+        raise SetupError("A different Home Assistant address needs its own --home-assistant-token-file.")
+    if not moved and token in (None, entry.token):
+        return "unchanged", f"{NAME} at {url} is already connected.", None
+    what = f"Use {url} for the existing entry" if moved else f"Replace the access token for {url}"
+    return (
+        "changed",
+        f"{what}. Its name, permission and on/off switch stay.",
+        lambda store: store.update_mcp_server(
+            entry.id, url=url if moved else None, token=token, allow_public=False if moved else None
+        ),
+    )
+
+
+def _add(store: Store, url: str, token: str) -> None:
+    store.add_mcp_server(NAME, url, token)

@@ -9,6 +9,14 @@ from pathlib import Path
 
 # Hosts that serve model weights. They are allowed only while models are downloaded.
 MODEL_HOSTS = ("huggingface.co", ".huggingface.co", ".hf.co")
+SPEAKER_MODEL_HOSTS = ("github.com", ".githubusercontent.com")
+
+
+def describe_hosts() -> str:
+    """Every host the model download may contact, with ``*.`` for all subdomains."""
+    hosts = (*MODEL_HOSTS, *SPEAKER_MODEL_HOSTS)
+    return ", ".join(f"*{host}" if host.startswith(".") else host for host in hosts)
+
 
 _PRIVACY_ENVIRONMENT = {
     # ONNX Runtime's official builds send telemetry to Microsoft unless this is set.
@@ -16,9 +24,13 @@ _PRIVACY_ENVIRONMENT = {
     # Hugging Face libraries report usage unless told not to.
     "HF_HUB_DISABLE_TELEMETRY": "1",
     "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1",
+    # The native Xet downloader opens its own connections, which the network guard cannot see.
+    "HF_HUB_DISABLE_XET": "1",
     "DO_NOT_TRACK": "1",
     # Ollama clients and others honour this convention.
     "DISABLE_TELEMETRY": "1",
+    # Loguru's default handler prints the values of variables next to a traceback.
+    "LOGURU_DIAGNOSE": "0",
 }
 
 

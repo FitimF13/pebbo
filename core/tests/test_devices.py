@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
+from clients import local_client
 
 from pebbo.app import create_app
 from pebbo.devices.opus import OpusDecoder, OpusEncoder
@@ -18,7 +18,7 @@ def store() -> Store:
 
 
 def test_a_body_pairs_with_the_code_on_its_screen(store: Store) -> None:
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
 
     first = client.post("/xiaozhi/ota/", json=BOOT, headers=BODY).json()
     code = first["activation"]["code"]
@@ -39,13 +39,13 @@ def test_a_body_pairs_with_the_code_on_its_screen(store: Store) -> None:
 
     reply = client.post("/xiaozhi/ota/", json=BOOT, headers=BODY).json()
     assert "activation" not in reply and "mqtt" not in reply
-    assert reply["websocket"]["url"] == "ws://testserver:80/xiaozhi/v1/"
+    assert reply["websocket"]["url"] == "ws://127.0.0.1:8100/xiaozhi/v1/"
     assert reply["websocket"]["token"] == store.devices()[0].token
     assert reply["server_time"]["timestamp"] > 0
 
 
 def test_a_removed_body_must_pair_again(store: Store) -> None:
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     code = client.post("/xiaozhi/ota/", json=BOOT, headers=BODY).json()["activation"]["code"]
     device = client.post("/api/control/devices/pair", json={"code": code}).json()
 
@@ -58,7 +58,7 @@ def test_a_removed_body_must_pair_again(store: Store) -> None:
 
 
 def test_requests_without_identity_are_refused(store: Store) -> None:
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     assert client.post("/xiaozhi/ota/", json=BOOT).status_code == 400
 
 
@@ -88,10 +88,12 @@ def test_only_bodies_may_connect_from_the_home_network() -> None:
     from pebbo.access import allowed
 
     def scope(host: str, path: str) -> dict[str, object]:
-        return {"type": "http", "client": (host, 50000), "path": path}
+        headers = [(b"host", b"127.0.0.1:8100")]
+        return {"type": "http", "client": (host, 50000), "path": path, "headers": headers}
 
     assert allowed(scope("127.0.0.1", "/api/control/people"))
     assert allowed(scope("::1", "/"))
+    assert allowed(scope("::ffff:127.0.0.1", "/"))
     assert allowed(scope("192.168.1.40", "/xiaozhi/ota/"))
     assert allowed(scope("10.0.0.7", "/xiaozhi/v1/"))
     assert not allowed(scope("192.168.1.40", "/api/control/people"))

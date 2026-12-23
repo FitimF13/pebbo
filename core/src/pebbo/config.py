@@ -1,13 +1,27 @@
-"""Configuration from environment variables with local defaults."""
+"""Configuration from environment variables with local defaults.
+
+The ``pebbo`` commands first turn the instance's settings file into these variables, see
+:mod:`pebbo.settings`.
+"""
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 def _env(name: str, default: str) -> str:
     return os.environ.get(f"PEBBO_{name}", default)
+
+
+def _web_dist() -> str | None:
+    """The PC app to serve: the configured one, else the one built in this checkout, if any."""
+    configured = os.environ.get("PEBBO_WEB_DIST")
+    if configured is not None:
+        return configured or None  # An empty value switches the PC app off.
+    built = Path(__file__).resolve().parents[3] / "apps" / "web" / "dist"
+    return str(built) if (built / "index.html").is_file() else None
 
 
 @dataclass(frozen=True)
@@ -39,7 +53,7 @@ class ServerConfig:
 
     host: str = field(default_factory=lambda: _env("HOST", "127.0.0.1"))
     port: int = field(default_factory=lambda: int(_env("PORT", "8100")))
-    web_dist: str | None = field(default_factory=lambda: os.environ.get("PEBBO_WEB_DIST"))
+    web_dist: str | None = field(default_factory=_web_dist)
     # This instance's name, for example "Zuhause" or "Büro", shown to the other instance.
     instance_name: str = field(default_factory=lambda: _env("INSTANCE_NAME", "Zuhause"))
     # The address other instances use to reach this one. Empty: http://<host>:<port>.

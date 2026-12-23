@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from clients import local_client
 
 from pebbo import clock
 from pebbo.app import create_app
@@ -194,7 +194,7 @@ def test_routines_watching_others_or_using_owner_tools_need_the_owner(store: Sto
     routine = routine_book(store).routines()[0]
     assert routine.status == "draft" and routine.waiting_for_owner
 
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     approved = client.post(f"/api/control/routines/{routine.id}/status", json={"status": "active"}).json()
     assert approved["status"] == "active"
     assert routine_book(store).routine(routine.id).approved_by == alex.id  # type: ignore[union-attr]
@@ -539,7 +539,7 @@ def test_sun_triggers_need_a_location(store: Store, monkeypatch: pytest.MonkeyPa
 def test_control_api_lists_tests_and_deletes_routines(store: Store) -> None:
     alex = store.add_person("Alex", "owner")
     routine = active_routine(store, alex, name="Guten Morgen")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
 
     listed = client.get("/api/control/routines").json()
     assert listed[0]["description"] == "Jeden Tag um 07:00 sage ich «Guten Morgen»."

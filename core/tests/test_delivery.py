@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
+from clients import local_client
 from fastapi.testclient import TestClient
 from pipecat.frames.frames import (
     Frame,
@@ -305,7 +306,7 @@ def test_a_removed_person_leaves_no_signals_for_the_next_one(tmp_path: Path) -> 
     alex = store.add_person("Alex", "adult")
     delivery = delivery_for(store)
     assert delivery_for(store) is delivery
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     delivery.whereabouts.voice_recognised(delivery.whereabouts.voice_started(object()), alex.id)
     assert delivery.assess(alex.id).place == "near"
 
@@ -760,7 +761,7 @@ class Phones:
     def __init__(self, home: Home) -> None:
         self.home = home
         self.app = create_app(store=home.store)
-        self.control = TestClient(self.app)
+        self.control = local_client(self.app)
         self.wifi = TestClient(self.app, client=("192.168.1.40", 50000))
 
     def pair(self, person: Person, name: str = "Testhandy") -> tuple[int, dict[str, str]]:

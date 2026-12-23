@@ -4,6 +4,7 @@ import asyncio
 from typing import Any
 
 import pytest
+from clients import local_client
 from fastapi.testclient import TestClient
 
 from pebbo.app import create_app
@@ -32,7 +33,7 @@ class Network:
 def instance(network: Network, name: str, address: str) -> tuple[Store, Peers, TestClient]:
     store = Store(":memory:")
     peers = Peers(store, name, address, transport=network.send)
-    client = TestClient(create_app(store=store, peers=peers))
+    client = local_client(create_app(store=store, peers=peers))
     network.clients[address] = client
     return store, peers, client
 
