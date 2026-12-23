@@ -15,6 +15,9 @@ const household = {
   '/memories': [
     { id: 5, person_id: 1, kind: 'fact', text: 'Mag Kaffee ohne Zucker', source: 'said', created_at: 0 },
     { id: 6, person_id: 1, kind: 'fact', text: 'Bruder heisst Leon', source: 'learned', created_at: 0 },
+    { id: 7, person_id: 1, kind: 'summary', text: 'Alex mag Zucker.', source: 'summary', created_at: 0 },
+    { id: 8, person_id: 1, kind: 'summary', text: 'Alex sagte: «Ich gehe ins Kino.»', source: 'quoted', created_at: 0 },
+    { id: 10, person_id: 1, kind: 'summary', text: 'Alex sagte: «Ich mag Tee.»', source: 'withdrawn', created_at: 0 },
   ],
   '/reminders': [
     { id: 9, person_id: 1, text: 'Paket mitnehmen', due_at: new Date(2030, 0, 2, 7, 30).getTime() / 1000, due_text: 'morgen um 07:30' },
@@ -90,6 +93,19 @@ test('lists memories and forgets one', async () => {
   expect(within(screen.getByRole('region', { name: 'Gedächtnis: Sara' })).getByText('Noch nichts gespeichert.')).toBeDefined();
   clickAndConfirm('Löschen: Bruder heisst Leon');
   await core.received('DELETE', '/memories/6');
+});
+
+test.each([
+  ['de', 'Gesprächszusammenfassung', 'Frühere Zusammenfassung, Pebbo nutzt sie nicht mehr'],
+  ['en', 'Conversation summary', 'Earlier summary, no longer used by Pebbo'],
+] as const)('tells summaries that Pebbo no longer uses apart in %s', async (language, used, unused) => {
+  mockCore(household);
+  setLanguage(language);
+  open('memories');
+  const entry = async (text: string) => (await screen.findByText(text)).closest('li')?.textContent;
+  expect(await entry('Alex sagte: «Ich gehe ins Kino.»')).toContain(used);
+  expect(await entry('Alex mag Zucker.')).toContain(unused);
+  expect(await entry('Alex sagte: «Ich mag Tee.»')).toContain(unused);
 });
 
 test('words the time of a reminder like Pebbo in German and formats it in English', async () => {

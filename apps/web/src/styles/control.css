@@ -300,7 +300,7 @@
   display: inline-block;
   margin-left: 0.3rem;
   padding: 0.12rem 0.6rem;
-  border-radius: 99px;
+  border-radius: 0.8rem;
   background: var(--accent-soft);
   color: var(--text);
   font-size: 0.82rem;

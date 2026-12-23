@@ -188,6 +188,7 @@ export const de = {
     group: (name: string) => `Gedächtnis: ${name}`,
     empty: 'Noch nichts gespeichert.',
     summary: 'Gesprächszusammenfassung',
+    unusedSummary: 'Frühere Zusammenfassung, Pebbo nutzt sie nicht mehr',
     learned: 'Nebenbei gelernt',
     addTitle: 'Etwas merken',
     entry: 'Neuer Eintrag',

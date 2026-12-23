@@ -25,7 +25,7 @@ Pebbo keeps listening while it speaks and distinguishes:
 ## Memory
 
 - **Facts and preferences:** "Der Ersatzschlüssel liegt in der Schublade" (the spare key is in the drawer). Pebbo may suggest saving something it heard, and saves it for the person it belongs to.
-- **Conversation summaries:** short summaries of past conversations so Pebbo knows what was discussed yesterday. Raw audio is never stored.
+- **Conversation summaries:** one or two things the person said in a past conversation, in their own words, so Pebbo knows what was discussed yesterday. Pebbo's answers are never part of them, so its mistakes do not come back, and only turns in which the person's voice was clearly recognised count. After "Vergiss das" or a deleted fact, earlier summaries stay visible but are no longer used, like the older ones written by the language model (decision 101). Raw audio is never stored.
 - **Plans and lists:** training and meal plans, shopping lists, tasks and appointments.
 - **Control:** every memory shows its origin and can be viewed, edited and deleted in the app. "Vergiss das" (forget that) removes the last memory.
 
@@ -102,7 +102,7 @@ Pebbo learns voices gradually in everyday use. Only the owner adds people.
 
 **Guest mode** applies to unknown or uncertain voices: general questions, timers, music and jokes work. Personal memories, reminders, calendars and devices that need approval do not.
 
-**Several voices in one conversation:** a short, unclear sentence keeps the person Pebbo recognised before, but a voice that clearly sounds different is treated as a guest at once. When someone else starts speaking, what the person before said is summarised for them and removed from the conversation, so the guest never hears it, not even from the language model's memory of the last minutes (decision 98). Only a self-introduction ("Ich bin Sara", "Sara hier") claims a voice; a guest who talks about Sara does not.
+**Several voices in one conversation:** a short, unclear sentence keeps the person Pebbo recognised before, but a voice that clearly sounds different is treated as a guest at once. When someone else starts speaking, what the person before said is kept as a short summary for them and removed from the conversation, so the guest never hears it, not even from the language model's memory of the last minutes (decision 98). Only a self-introduction ("Ich bin Sara", "Sara hier") claims a voice; a guest who talks about Sara does not.
 
 **Privacy:** Pebbo stores a voice fingerprint (a numeric embedding) per person, never recordings. Each person can pause recognition or delete their profile. Voice recognition identifies, it does not authenticate: sensitive actions always need a confirmation in the app.
 
@@ -179,7 +179,7 @@ The full control centre runs in the browser and is served by the core. It manage
 
 - **Languages:** German and English with a switch that the browser remembers. Dates follow the region of the browser. Texts that Pebbo wrote itself, such as routine descriptions, stay German for now (decision 105).
 - **Every section** has its own address, for example `#/control/calendar`, and says when it is loading, empty, not allowed or shows the last known state because the core does not answer.
-- **Safe to use:** deleting, removing and disconnecting ask first and say what is lost with it. An error stays until it is read, and what was typed is kept.
+- **Safe to use:** deleting, removing and disconnecting ask first. An error stays until it is read, and what was typed is kept.
 - **Accessible:** everything works with the keyboard, has a name for screen readers and keeps a contrast of at least 4.5:1 for text, in light and dark colours. On narrow windows the navigation folds into a menu.
 
 ## Settings: compute devices and providers

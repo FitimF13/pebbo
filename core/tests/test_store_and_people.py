@@ -11,7 +11,7 @@ import pytest
 from pebbo import clock
 from pebbo.people.speaker import MATCH_THRESHOLD, Identification, best_match, merged, normalise
 from pebbo.reminders import ReminderScheduler, reminder_text
-from pebbo.store import Store
+from pebbo.store import LEGACY_SUMMARY, QUOTED_SUMMARY, Store
 from pebbo.voice.session import ConversationState
 
 ZURICH = ZoneInfo("Europe/Zurich")
@@ -51,11 +51,16 @@ def test_memories_are_separated_per_person_and_cascade(store: Store) -> None:
 def test_old_summaries_are_pruned(store: Store) -> None:
     alex = store.add_person("Alex", "owner")
     for index in range(25):
-        store.add_memory(alex.id, "summary", f"Gespräch {index}")
+        store.add_memory(alex.id, "summary", f"Alt {index}", source=LEGACY_SUMMARY)
+    for index in range(25):
+        store.add_memory(alex.id, "summary", f"Gespräch {index}", source=QUOTED_SUMMARY)
 
     store.prune_summaries(alex.id, keep=20)
 
-    assert len(store.memories(alex.id, kind="summary")) == 20
+    quoted = store.memories(alex.id, kind="summary", source=QUOTED_SUMMARY)
+    assert [m.text for m in quoted] == [f"Gespräch {index}" for index in range(24, 4, -1)]
+    # Summaries the model wrote before decision 101 are history and stay until someone deletes them.
+    assert len(store.memories(alex.id, kind="summary", source=LEGACY_SUMMARY)) == 25
 
 
 def test_reminders_become_due_and_can_be_cancelled(store: Store) -> None:

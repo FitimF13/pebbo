@@ -187,6 +187,7 @@ export const en: Messages = {
     group: (name) => `Memory: ${name}`,
     empty: 'Nothing stored yet.',
     summary: 'Conversation summary',
+    unusedSummary: 'Earlier summary, no longer used by Pebbo',
     learned: 'Learned in passing',
     addTitle: 'Remember something',
     entry: 'New entry',

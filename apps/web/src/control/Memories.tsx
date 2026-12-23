@@ -60,7 +60,8 @@ function MemoryGroup({ name, items, onForget }: { name: string; items: Memory[];
               title={memory.text}
               badge={
                 memory.kind === 'summary' ? (
-                  <Badge>{t.memories.summary}</Badge>
+                  // Only summaries that quote the person are still used, see decision 101.
+                  <Badge>{memory.source === 'quoted' ? t.memories.summary : t.memories.unusedSummary}</Badge>
                 ) : memory.source === 'learned' ? (
                   <Badge>{t.memories.learned}</Badge>
                 ) : undefined
