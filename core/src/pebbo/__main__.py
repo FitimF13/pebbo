@@ -19,8 +19,10 @@ def _serve() -> None:
     import uvicorn
     from loguru import logger
 
+    from pebbo.access import SERVER_OPTIONS
     from pebbo.app import create_app
     from pebbo.config import ServerConfig, VoiceConfig
+    from pebbo.logs import configure_logging
     from pebbo.models_router import ComputeDevice, ModelRouter
     from pebbo.people.speaker import MODEL_FILE, SpeakerRecognizer
     from pebbo.reminders import ReminderScheduler
@@ -31,8 +33,7 @@ def _serve() -> None:
     from pebbo.voice.pipeline import VoiceServices
 
     disable_onnxruntime_telemetry()
-    logger.remove()
-    logger.add(sys.stderr, level=os.environ.get("PEBBO_LOG_LEVEL", "INFO"))
+    configure_logging(os.environ.get("PEBBO_LOG_LEVEL", "INFO"), sys.stderr)
 
     voice_config, server_config = VoiceConfig(), ServerConfig()
     data_dir = default_data_dir()
@@ -55,7 +56,7 @@ def _serve() -> None:
         create_app(services, server_config.web_dist),
         host=server_config.host,
         port=server_config.port,
-        log_level="warning",
+        **SERVER_OPTIONS,
     )
 
 

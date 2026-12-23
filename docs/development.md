@@ -64,6 +64,8 @@ Tests may only reach loopback addresses. Any other connection fails immediately:
 
 Each guard has its own test that proves an external connection is rejected.
 
+The access rules (`core/src/pebbo/access.py`) have no exception for clients inside the process. Tests of the control centre therefore use `local_client` from `core/tests/clients.py`, which connects from `127.0.0.1` under the host name `127.0.0.1:8100`, and tests of bodies and phones pass the address they come from to `TestClient`. The address is only a label on the in-process request; no socket is opened.
+
 The running core has its own guard as well (`core/src/pebbo/netguard.py`): it blocks TCP connections and UDP datagrams to public addresses unless a host is explicitly allowed, including those asyncio makes through the Windows IOCP proactor, and `pebbo.runtime` switches off the telemetry of ONNX Runtime and Hugging Face before those libraries load. Never weaken or bypass the guard. If a feature needs an external service, test it against a local fake.
 
 Known gap: on Windows, asyncio's default Proactor event loop opens TCP connections through `ConnectEx` and sends datagrams through the proactor, which bypasses `socket.socket.connect` and `sendto`. Neither `pytest-socket` nor the runtime guard sees those connections. Code that connects with asyncio must check addresses itself (as `pebbo.tools.mcp` does), and tests must never point asyncio clients at public addresses, not even with the guards active.

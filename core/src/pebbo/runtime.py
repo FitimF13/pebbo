@@ -19,6 +19,8 @@ _PRIVACY_ENVIRONMENT = {
     "DO_NOT_TRACK": "1",
     # Ollama clients and others honour this convention.
     "DISABLE_TELEMETRY": "1",
+    # Loguru's default handler prints the values of variables next to a traceback.
+    "LOGURU_DIAGNOSE": "0",
 }
 
 

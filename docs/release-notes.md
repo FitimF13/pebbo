@@ -39,7 +39,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 ### Security and privacy
 
 - A network guard blocks every outbound connection in tests. Third-party software is audited for telemetry, see [third-party software](third-party.md).
-- The control centre answers only on this computer and refuses requests from foreign web pages. Bodies, phones and instances pair with single-use codes; guessing a code withdraws it. On Windows the network guard also covers asyncio connections.
+- The control centre answers only on this computer and refuses requests from foreign web pages and from proxies. Errors in answers and logs do not repeat what was submitted or said. Bodies, phones and instances pair with single-use codes; guessing a code withdraws it. On Windows the network guard also covers asyncio connections.
 
 ### Known limits
 

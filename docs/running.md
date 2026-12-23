@@ -97,7 +97,7 @@ Environment variables, all optional:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PEBBO_PORT` | `8100` | HTTP port |
-| `PEBBO_HOST` | `127.0.0.1` | Interface to listen on. `0.0.0.0` lets Pebbo bodies and paired phones on the home network connect; the control centre still answers only on this computer. See [Pebbo bodies](devices.md) and [phone app](phone.md). |
+| `PEBBO_HOST` | `127.0.0.1` | Interface to listen on. `0.0.0.0` lets Pebbo bodies and paired phones on the home network connect; the control centre still answers only on this computer. Do not put a reverse proxy in front of the core: it refuses requests that a proxy passed on, because their real origin is unknown. See [Pebbo bodies](devices.md) and [phone app](phone.md). |
 | `PEBBO_APP_ADDRESS` | detected | Address of this core that the pairing QR code gives to phones, for example `http://pebbo.local:8100` |
 | `PEBBO_WEB_DIST` | none | Built PC app to serve at `/` |
 | `PEBBO_LLM_MODEL` | `pebbo-ministral` | Ollama model for answers |
@@ -119,7 +119,7 @@ Environment variables, all optional:
 | `PEBBO_PRESENCE_AWAY_MINUTES` | `60` | Minutes without hearing a person after which they count as away, for "when I leave" routines |
 | `PEBBO_LATITUDE`, `PEBBO_LONGITUDE` | none | Location for sunrise and sunset routines, computed locally |
 | `PEBBO_LOG_TRANSCRIPTS` | off | Set to `1` to log what was said at `INFO`, for troubleshooting only |
-| `PEBBO_LOG_LEVEL` | `INFO` | `INFO` logs who was recognised (as a person number and similarity), new voice requests and chosen actions, never what was said. `DEBUG` also logs transcripts and timings for troubleshooting. Do not share such logs, they contain what was said. |
+| `PEBBO_LOG_LEVEL` | `INFO` | `INFO` logs who was recognised (as a person number and similarity), new voice requests and chosen actions, never what was said. Errors are logged with their type and code location only. `DEBUG` also logs transcripts, timings and the messages of errors for troubleshooting. Do not share such logs, they contain what was said. |
 
 ## Testing without a microphone
 
