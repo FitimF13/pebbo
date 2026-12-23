@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { useI18n } from '../i18n';
-import { rememberFocus } from './focus';
+import { rememberFocus } from '../focus';
 
 const NOTICE_MS = 5000;
 
@@ -17,9 +17,10 @@ interface ShellValue {
   confirm(question: Question): Promise<boolean>;
   /**
    * Call before something may disappear, and call the result after the change. If the keyboard
-   * focus got lost with it, it moves to the closest thing that is still there.
+   * focus got lost with it, it moves to the closest thing that is still there: close to `from`, or
+   * to where the focus was.
    */
-  holdFocus(): () => void;
+  holdFocus(from?: Element): () => void;
 }
 
 const ShellContext = createContext<ShellValue | undefined>(undefined);
@@ -51,10 +52,13 @@ export function Shell({ children }: { children: ReactNode }) {
 
   useEffect(() => lostFocus?.restore(), [lostFocus]);
 
-  const holdFocus = useCallback(() => {
-    const restore = rememberFocus();
-    return () => setLostFocus({ restore });
-  }, []);
+  const holdFocus = useCallback(
+    (from?: Element) => {
+      const restore = rememberFocus(t.common.listGoesOn, from);
+      return () => setLostFocus({ restore });
+    },
+    [t],
+  );
 
   const confirm = useCallback(
     (next: Question) =>

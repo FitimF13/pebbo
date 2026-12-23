@@ -12,7 +12,7 @@ import { controlApi, type Person } from './api';
 import { Calendar } from './Calendar';
 import { Compute } from './Compute';
 import { Devices } from './Devices';
-import { focusIfLost, focusSectionTitle, SECTION_TITLE_ID } from './focus';
+import { focusIfLost, focusSectionTitle, SECTION_TITLE_ID } from '../focus';
 import { Instances } from './Instances';
 import { Integrations } from './Integrations';
 import { Memories } from './Memories';

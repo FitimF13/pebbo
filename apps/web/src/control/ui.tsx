@@ -76,13 +76,17 @@ function ErrorText({ message }: { message: ErrorMessage }) {
 /** Nothing could be loaded at all: says why and offers another try. */
 export function Failure({ error, onRetry }: { error: unknown; onRetry(): Promise<void> }) {
   const { language, t } = useI18n();
+  const { holdFocus } = useShell();
   const [trying, setTrying] = useState(false);
   const message = errorMessage(language, t, error);
 
   async function retry() {
+    const settleFocus = holdFocus();
     setTrying(true);
     await onRetry();
     setTrying(false);
+    // When it worked, the button made way for the content.
+    settleFocus();
   }
 
   return (

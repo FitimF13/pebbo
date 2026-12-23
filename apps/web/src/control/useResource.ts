@@ -26,6 +26,8 @@ export function useResource<T>(read: () => Promise<T>, refreshMs?: number): Reso
   const [pending, setPending] = useState(0);
   const started = useRef(0);
   const shown = useRef(0);
+  /** Where the failed action was started. */
+  const failedAt = useRef<Element | null>(null);
 
   const reload = useCallback(async () => {
     const ticket = ++started.current;
@@ -53,6 +55,7 @@ export function useResource<T>(read: () => Promise<T>, refreshMs?: number): Reso
   const run: Run = useCallback(
     async (action, done) => {
       let worked = true;
+      const startedAt = document.activeElement;
       const settleFocus = holdFocus();
       setPending((count) => count + 1);
       try {
@@ -61,6 +64,9 @@ export function useResource<T>(read: () => Promise<T>, refreshMs?: number): Reso
         if (done) announce(typeof done === 'string' ? done : done(result));
       } catch (cause) {
         worked = false;
+        failedAt.current = startedAt;
+        // What worked before must neither cover the reason nor seem to belong to this action.
+        announce('');
         setActionError(cause ?? new Error('Unknown error'));
       }
       await reload();
@@ -71,7 +77,13 @@ export function useResource<T>(read: () => Promise<T>, refreshMs?: number): Reso
     [announce, holdFocus, reload],
   );
 
-  const dismiss = useCallback(() => setActionError(undefined), []);
+  // The button to close the message goes with it. Work goes on where the action failed.
+  const dismiss = useCallback(() => {
+    const origin = failedAt.current;
+    const settleFocus = holdFocus(origin?.isConnected && origin !== document.body ? origin : undefined);
+    setActionError(undefined);
+    settleFocus();
+  }, [holdFocus]);
 
   return { data, loadError, actionError, busy: pending > 0, reload, run, dismiss };
 }

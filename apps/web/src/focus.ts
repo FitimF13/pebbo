@@ -1,0 +1,47 @@
+/** Keeps the keyboard focus close to where someone was working when what they used disappears. */
+
+export const SECTION_TITLE_ID = 'section-title';
+
+/** Puts the focus on the title of the section, where reading starts. */
+export function focusSectionTitle(): void {
+  document.getElementById(SECTION_TITLE_ID)?.focus();
+}
+
+/** Focuses something that took the place of what had the focus before. Never steals it. */
+export function focusIfLost(element: HTMLElement | null): void {
+  if (isLost()) element?.focus();
+}
+
+const isLost = () => !document.activeElement || document.activeElement === document.body;
+
+/** Puts the focus on an entry or an area, which are not controls and only take it this way. */
+function focusPlace(place: HTMLElement, nameOf: (item: string) => string): void {
+  if (!place.hasAttribute('tabindex')) place.tabIndex = -1;
+  const title = place.matches('.entry') && place.querySelector('.entry-title')?.textContent?.trim();
+  if (title) {
+    // Otherwise a screen reader reads the whole entry with all its buttons, and its name first.
+    place.setAttribute('aria-label', nameOf(title));
+    place.addEventListener('blur', () => place.removeAttribute('aria-label'), { once: true });
+  }
+  place.focus();
+}
+
+/**
+ * Remembers where someone is working before a change: at `from`, or where the focus is. The returned
+ * function gives the focus back after the page has changed, if it got lost: to the same control, its
+ * entry, a neighbour, the surrounding area or the title. It never takes the focus away from
+ * something else. `nameOf` words an entry for screen readers.
+ */
+export function rememberFocus(nameOf: (item: string) => string, from: Element | null = document.activeElement): () => void {
+  if (!(from instanceof HTMLElement) || from === document.body) return () => undefined;
+  const entry = from.closest('.entry, .request');
+  const places = [entry, entry?.nextElementSibling, entry?.previousElementSibling, from.closest('form'), from.closest('section')];
+  return () => {
+    if (isLost() && from.isConnected) from.focus();
+    for (const place of places) {
+      if (!isLost()) return;
+      if (place instanceof HTMLElement && place.isConnected) focusPlace(place, nameOf);
+    }
+    if (isLost()) focusSectionTitle();
+  };
+}

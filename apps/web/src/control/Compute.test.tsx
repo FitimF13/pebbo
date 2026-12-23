@@ -17,12 +17,12 @@ test('shows the order, moves a computer up, adds and removes one', async () => {
   expect(screen.queryByRole('button', { name: 'Move up: Gaming-PC' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Remove: Dieser Computer' })).toBeNull();
   fireEvent.click(button('Move up: Dieser Computer'));
-  expect(await screen.findByText('Dieser Computer moved up one place.')).toBeDefined();
+  expect(await screen.findByText('Moved up one place: Dieser Computer.')).toBeDefined();
 
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Laptop' } });
   fireEvent.change(screen.getByLabelText('Address with Ollama'), { target: { value: 'http://192.168.1.40' } });
   fireEvent.click(button('Add'));
-  expect(await screen.findByText('Laptop is added.')).toBeDefined();
+  expect(await screen.findByText('Added: Laptop.')).toBeDefined();
   expect(core.calls.find((call) => call.method === 'POST' && call.body)?.body).toMatchObject({
     name: 'Laptop',
     base_url: 'http://192.168.1.40:11434/v1',

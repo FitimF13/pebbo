@@ -1,4 +1,5 @@
-import { useRef, type Ref } from 'react';
+import { useEffect, useRef, type Ref } from 'react';
+import { focusIfLost } from './focus';
 import { faceOf, modeOf } from './face/expressions';
 import { useI18n, type Messages } from './i18n';
 import { Icon, Wordmark } from './icons';
@@ -27,6 +28,14 @@ export function Stage({ pebbo, hidden, onOpenControl, controlButton }: StageProp
   const face = faceOf(pebbo);
   const status = statusOf(pebbo, t);
   const connected = pebbo.status === 'connected';
+  const canStop = connected || mode === 'waking';
+  const couldStop = useRef(canStop);
+
+  // The button to stop is gone, also when the conversation broke off. The other one starts it again.
+  useEffect(() => {
+    if (couldStop.current && !canStop && !hidden) focusIfLost(mainButton.current);
+    couldStop.current = canStop;
+  }, [canStop, hidden]);
 
   return (
     <main className="stage" data-mode={mode} hidden={hidden}>
@@ -90,15 +99,8 @@ export function Stage({ pebbo, hidden, onOpenControl, controlButton }: StageProp
             <Icon name={!connected ? 'sun' : pebbo.muted ? 'mic-off' : 'mic'} />
             {connected ? t.face.mute : mode === 'waking' ? t.face.waking : mode === 'failed' ? t.face.retry : t.face.wake}
           </button>
-          {(connected || mode === 'waking') && (
-            <button
-              type="button"
-              className="button"
-              onClick={() => {
-                pebbo.stop();
-                mainButton.current?.focus();
-              }}
-            >
+          {canStop && (
+            <button type="button" className="button" onClick={pebbo.stop}>
               <Icon name={connected ? 'moon' : 'close'} />
               {connected ? t.face.sleep : t.common.cancel}
             </button>

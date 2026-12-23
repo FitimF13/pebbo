@@ -4,18 +4,19 @@ import { errorMessage } from './core';
 import { de } from './de';
 import { en } from './en';
 import { createFormat, localeFor } from './format';
+import { wakesPebbo } from '../test/wake';
 import { detectLanguage, type Messages } from './index';
 
 /** A moment in local time, in seconds as the core sends it. */
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime() / 1000;
 
 /** Every text with its path. Texts with values are filled with a marker. */
-function texts(messages: object, path = ''): [string, string][] {
+function texts(messages: object, marker: string | number = 7, path = ''): [string, string][] {
   return Object.entries(messages).flatMap(([key, value]: [string, unknown]) => {
     const name = `${path}${key}`;
     if (typeof value === 'string') return [[name, value]];
-    if (typeof value === 'function') return [[name, String((value as (...values: unknown[]) => string)(7, 7))]];
-    return texts(value as object, `${name}.`);
+    if (typeof value === 'function') return [[name, String((value as (...values: unknown[]) => string)(marker, marker))]];
+    return texts(value as object, marker, `${name}.`);
   });
 }
 
@@ -41,55 +42,97 @@ test('both languages have every text with the same values', () => {
   expect(german.filter(([, text]) => text.includes('ß'))).toEqual([]);
 });
 
+/** What screen readers add to a title, to an area and to a button. */
+const SPOKEN = {
+  de: { title: 'Überschrift Ebene 1', area: 'Region', button: 'Schaltfläche' },
+  en: { title: 'heading level 1', area: 'region', button: 'button' },
+};
+
 /**
- * What screen readers say on their own while the microphone may be on: notices, questions, errors
- * and the state. The core wakes up on its name among the first words, see core/src/pebbo/voice/wake.py.
+ * What screen readers say on their own while the microphone may be on: notices, questions, errors,
+ * the state and whatever the page puts the focus on. Every name in it is `name`.
  */
-function readOut({ face, common, errors, claims, people, memories, reminders, ...rest }: Messages): [string, string][] {
-  const { routines, calendar, devices, phones, integrations, compute, instances } = rest;
-  return texts({
-    announce: face.announce,
-    common: { ...common, actionOn: '' },
-    errors,
-    claims: { ...claims },
-    people: { ...people, list: '', hint: '' },
-    memories: { stored: memories.stored, deleted: memories.deleted, question: memories.deleteQuestion, also: memories.withdrawsSummaries },
-    reminders: { question: reminders.deleteQuestion },
-    routines: {
-      approved: routines.approved,
-      paused: routines.paused,
-      resumed: routines.resumed,
-      tested: routines.tested,
-      question: routines.deleteQuestion,
-    },
-    calendar: { ...calendar, hint: '' },
-    devices: { renamed: devices.renamed, paired: devices.paired, waiting: devices.waiting, question: devices.removeQuestion },
-    phones: { unpaired: phones.unpaired, over: phones.codeOver, question: phones.unpairQuestion, code: phones.codeFor },
-    integrations: {
-      added: integrations.added,
-      addedOnly: integrations.addedOnly,
-      nowConnected: integrations.nowConnected,
-      stillNotConnected: integrations.stillNotConnected,
-      question: integrations.removeQuestion,
-    },
-    compute: { added: compute.added, movedUp: compute.movedUp, question: compute.removeQuestion },
-    instances: { ...instances, empty: '', list: '' },
-  });
+function readOut(t: Messages, spoken: { title: string; area: string; button: string }, name: string): [string, string][] {
+  const { claims, people, memories, reminders, routines, calendar, devices, phones, integrations, compute, instances } = t;
+  const { actionOn, ...common } = t.common;
+  const { syncedCount, hint: _, ...calendarTexts } = calendar;
+  const { list: __, hint: ___, voiceKnown: ____, ...peopleTexts } = people;
+  const areas = {
+    claims: claims.label,
+    bodies: devices.title,
+    phones: phones.title,
+    sources: calendar.sources,
+    approvals: instances.approvals,
+    handoffs: instances.handoffs,
+  };
+  return [
+    ...Object.entries(t.control.sections).map(([id, { label }]): [string, string] => [`title.${id}`, `${label}, ${spoken.title}`]),
+    ...Object.entries(areas).map(([id, label]): [string, string] => [`area.${id}`, `${label}, ${spoken.area}`]),
+    ['calendar.synced', syncedCount(7)],
+    // The focus goes back to such a button after "no".
+    ...[common.remove, common.delete, phones.unpair, instances.disconnect].map((action): [string, string] => [
+      `button.${action}`,
+      `${actionOn(action, name)}, ${spoken.button}`,
+    ]),
+    ...texts(
+      {
+        announce: t.face.announce,
+        common,
+        errors: t.errors,
+        claims,
+        people: peopleTexts,
+        memories: { stored: memories.stored, deleted: memories.deleted, question: memories.deleteQuestion, also: memories.withdrawsSummaries },
+        reminders: { question: reminders.deleteQuestion },
+        routines: {
+          approved: routines.approved,
+          paused: routines.paused,
+          resumed: routines.resumed,
+          tested: routines.tested,
+          question: routines.deleteQuestion,
+        },
+        calendar: calendarTexts,
+        devices: { renamed: devices.renamed, paired: devices.paired, waiting: devices.waiting, question: devices.removeQuestion },
+        phones: { unpaired: phones.unpaired, over: phones.codeOver, question: phones.unpairQuestion, code: phones.codeFor },
+        integrations: {
+          added: integrations.added,
+          addedOnly: integrations.addedOnly,
+          nowConnected: integrations.nowConnected,
+          stillNotConnected: integrations.stillNotConnected,
+          question: integrations.removeQuestion,
+        },
+        compute: { added: compute.added, movedUp: compute.movedUp, question: compute.removeQuestion },
+        instances: { ...instances, empty: '', list: '' },
+      },
+      name,
+    ),
+  ];
 }
 
-test.each([
-  ['de', de],
-  ['en', en],
-])('what is read out by itself in %s does not wake Pebbo', (_, messages) => {
-  const spoken = readOut(messages);
-  expect(spoken.length).toBeGreaterThan(100);
-  const firstWords = (text: string) => text.toLowerCase().match(/[a-zäöü]+/g)?.slice(0, 4) ?? [];
-  // The name, what speech recognition makes of it, and English words that sound like it.
-  const names = /^(p|b)(e|a)(b|p)+(o|u|le|les|el)s?$|^people$/;
-  for (const [name, text] of spoken) {
-    expect(text, name).not.toMatch(/pebbo/i);
-    expect(firstWords(text).filter((word) => names.test(word)), name).toEqual([]);
-  }
+describe('what is read out by itself does not wake Pebbo', () => {
+  test('judged like the core does it', () => {
+    for (const text of ['Hey Pebbo', 'Pebbo, wie spät ist es?', 'Eipepo wie geht es', 'Pei Bo, hör mal zu', 'People, heading level 1']) {
+      expect(wakesPebbo(text), text).toBe(true);
+    }
+    for (const text of ['Pebbo', 'Entfernt: Pebbo.', 'Das hat nichts mit Pebbo zu tun', 'Guten Morgen zusammen', '']) {
+      expect(wakesPebbo(text), text).toBe(false);
+    }
+  });
+
+  test.each([
+    ['de', de],
+    ['en', en],
+  ] as const)('in %s', (language, messages) => {
+    const said = readOut(messages, SPOKEN[language], 'X');
+    expect(said.length).toBeGreaterThan(100);
+    expect(said.filter(([, text]) => /pebbo/i.test(text) || wakesPebbo(text))).toEqual([]);
+  });
+
+  test.each([
+    ['de', de],
+    ['en', en],
+  ] as const)('in %s, even about something called "Pebbo", as a new body is', (language, messages) => {
+    expect(readOut(messages, SPOKEN[language], 'Pebbo').filter(([, text]) => wakesPebbo(text))).toEqual([]);
+  });
 });
 
 describe('dates and times', () => {
@@ -130,7 +173,7 @@ describe('errors of the core', () => {
   test('say who did not confirm a handoff', () => {
     expect(errorMessage('en', en, new NotDelivered('Office'))).toEqual({
       kind: 'generic',
-      text: 'Office did not confirm the handoff. It cannot be sent again. Ask whether it arrived before you prepare a new one.',
+      text: 'The handoff may not have arrived: Office did not confirm it. It cannot be sent again. Ask before you prepare a new one.',
     });
   });
 

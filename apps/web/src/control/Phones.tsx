@@ -3,7 +3,7 @@ import { pairingLink, type NewPhonePairing } from '@pebbo/contracts';
 import { useI18n } from '../i18n';
 import type { Person } from './api';
 import { seenText } from './Devices';
-import { focusIfLost } from './focus';
+import { focusIfLost } from '../focus';
 import { ownerName } from './owner';
 import { phonesApi } from './phonesApi';
 import { QrCode } from './QrCode';

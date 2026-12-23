@@ -4,6 +4,7 @@ import { MESSAGES, setLanguage } from '../i18n';
 import { addressOf, SECTION_GROUPS, type Section } from '../route';
 import { button, clickAndConfirm, confirm, mockCore, press, refuse, unreachable } from '../test/core';
 import { pebboWith } from '../test/voice';
+import { wakesPebbo } from '../test/wake';
 import { ControlCenter } from './ControlCenter';
 import { SETTLE_MS } from './decisions';
 
@@ -43,7 +44,7 @@ test('shows people with voice status and a pending voice claim', async () => {
   expect(screen.getByText('Stimme noch unbekannt')).toBeDefined();
   fireEvent.click(button('Ja, das ist Sara'));
   await core.received('POST', '/voice-claims/7/confirm', { person_id: 2 });
-  expect(await screen.findByText('Die Stimme von Sara ist jetzt bekannt.')).toBeDefined();
+  expect(await screen.findByText('Stimme zugeordnet: Sara.')).toBeDefined();
 });
 
 test('suggests nobody for a voice it does not know and assigns it only after a choice', async () => {
@@ -68,7 +69,7 @@ test('suggests nobody for a voice it does not know and assigns it only after a c
 test('cannot confirm a voice for someone who turned voice recognition off', async () => {
   mockCore({ ...household, '/people': household['/people'].map((person) => ({ ...person, voice_enabled: false })) });
   open();
-  expect(await screen.findByText(/Für Sara ist die Stimmerkennung aus/)).toBeDefined();
+  expect(await screen.findByText(/Die Stimmerkennung ist aus für Sara/)).toBeDefined();
   expect(screen.queryByRole('button', { name: 'Ja, das ist Sara' })).toBeNull();
   expect(button('Ablehnen')).toBeDefined();
 });
@@ -109,7 +110,7 @@ test('asks before a person and everything about them is gone', async () => {
   open();
 
   fireEvent.click(await screen.findByRole('button', { name: 'Entfernen: Sara' }));
-  const dialog = screen.getByRole('alertdialog', { name: /^Sara entfernen\?/ });
+  const dialog = screen.getByRole('alertdialog', { name: /^Diese Person wirklich entfernen: Sara\?/ });
   // The core deletes all of this together with the person.
   for (const gone of ['Stimme', 'Gedächtnis', 'Erinnerungen', 'Routinen', 'Termine', 'abonnierte Kalender', 'gekoppelte Handys']) {
     expect(dialog.textContent).toContain(gone);
@@ -122,7 +123,7 @@ test('asks before a person and everything about them is gone', async () => {
 
   clickAndConfirm('Entfernen: Sara');
   await core.received('DELETE', '/people/2');
-  expect(await screen.findByText('Sara ist entfernt.')).toBeDefined();
+  expect(await screen.findByText('Entfernt: Sara.')).toBeDefined();
   // The owner cannot be removed at all.
   expect(screen.queryByRole('button', { name: 'Entfernen: Alex' })).toBeNull();
 });
@@ -151,13 +152,13 @@ test('asks before turning voice recognition off, because the stored voice is del
   fireEvent.click(recognise);
   confirm('Ausschalten');
   await core.received('PATCH', '/people/1', { voice_enabled: false });
-  expect(await screen.findByText('Stimmerkennung für Alex ist aus.')).toBeDefined();
+  expect(await screen.findByText('Die Stimmerkennung ist jetzt aus für Alex.')).toBeDefined();
   await waitFor(() => expect(recognise.checked).toBe(false));
 
   fireEvent.click(recognise);
   await core.received('PATCH', '/people/1', { voice_enabled: true });
   // Nothing is recognised again yet.
-  expect(await screen.findByText('Stimmerkennung für Alex ist an. Alex muss sich dafür neu vorstellen.')).toBeDefined();
+  expect(await screen.findByText('Die Stimmerkennung ist jetzt an für Alex. Die Stimme muss neu gelernt werden.')).toBeDefined();
 });
 
 test('turning recognition off without a stored voice needs no question', async () => {
@@ -320,10 +321,21 @@ describe('when something goes wrong', () => {
     expect(screen.getAllByText('Kern nicht erreichbar').length).toBeGreaterThan(0);
 
     core.answers['/people'] = household['/people'];
-    fireEvent.click(button('Nochmal versuchen'));
+    press('Nochmal versuchen');
     expect(await screen.findByText('Stimme bekannt · 3 Proben')).toBeDefined();
     expect(screen.queryByRole('alert')).toBeNull();
+    // The button is gone, so reading starts at the title.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Personen' })));
     expect(screen.getByText('Kern verbunden')).toBeDefined();
+  });
+
+  test('trying again without success leaves the keyboard focus on the button', async () => {
+    mockCore({ '/people': unreachable });
+    open();
+    await screen.findByRole('alert');
+    press('Nochmal versuchen');
+    await waitFor(() => expect(button('Nochmal versuchen').getAttribute('aria-disabled')).toBe('false'));
+    expect(document.activeElement).toBe(button('Nochmal versuchen'));
   });
 
   test('explains missing access without calling the core unreachable', async () => {
@@ -371,15 +383,54 @@ describe('when something goes wrong', () => {
     open();
     await act(() => vi.advanceTimersByTimeAsync(10));
     fireEvent.change(screen.getByLabelText('First name'), { target: { value: 'Sara' } });
-    fireEvent.click(button('Invite'));
+    press('Invite');
     await act(() => vi.advanceTimersByTimeAsync(10));
     expect(screen.getByRole('alert').textContent).toBe('There is already someone called Sara.');
     // The list is read again every few seconds. That must not wipe the error.
     await act(() => vi.advanceTimersByTimeAsync(9000));
     expect(screen.getByRole('alert')).toBeDefined();
     expect((screen.getByLabelText('First name') as HTMLInputElement).value).toBe('Sara');
-    fireEvent.click(button('Close message'));
+    press('Close message');
     expect(screen.queryByRole('alert')).toBeNull();
+    // Back to where it can be corrected.
+    expect(document.activeElement).toBe(button('Invite'));
+  });
+
+  test('closing an error goes back to the entry it was about, or to the title if that is gone', async () => {
+    vi.useFakeTimers();
+    const people = [...household['/people']];
+    mockCore({ ...household, '/voice-claims': [], '/people': () => people, 'DELETE /people/2': refuse(500) });
+    open();
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    await wait(10);
+    clickAndConfirm('Entfernen: Sara');
+    await wait(10);
+    press('Meldung schliessen');
+    expect(document.activeElement).toBe(button('Entfernen: Sara'));
+
+    clickAndConfirm('Entfernen: Sara');
+    await wait(10);
+    button('Meldung schliessen').focus();
+    people.pop();
+    await wait(4100);
+    expect(screen.queryByText('Sara')).toBeNull();
+    press('Meldung schliessen');
+    expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Personen' }));
+  });
+
+  test('an error takes away the notice of the action before it', async () => {
+    const core = mockCore(household);
+    open();
+    fireEvent.change(await screen.findByLabelText('Vorname'), { target: { value: 'Mia' } });
+    fireEvent.click(button('Einladen'));
+    const notice = await screen.findByText('Eingeladen: Mia.');
+    core.answers['POST /people'] = refuse(409, 'Es gibt schon jemanden namens Mia.');
+    await waitFor(() => expect((screen.getByLabelText('Vorname') as HTMLInputElement).value).toBe(''));
+    fireEvent.change(screen.getByLabelText('Vorname'), { target: { value: 'Mia' } });
+    fireEvent.click(button('Einladen'));
+    await screen.findByRole('alert');
+    expect(notice.textContent).toBe('');
+    expect(notice.getAttribute('data-visible')).toBe('false');
   });
 
   test('quotes a message of the core it cannot translate', async () => {
@@ -413,6 +464,29 @@ describe('when something goes wrong', () => {
     await waitFor(() => expect(focused()).toContain('Alex'));
   });
 
+  test('names the entry that gets the focus without waking Pebbo, even if it is called like that', async () => {
+    // A new body is called "Pebbo" until someone renames it.
+    const body = { id: 4, name: 'Pebbo', board: 'esp-box-3', status: 'paired', online: true, last_seen_at: 0 };
+    const devices = [household['/devices'][0]!, body];
+    mockCore({ ...household, '/devices': () => devices, 'DELETE /devices/3': () => void devices.shift(), 'DELETE /devices/4': () => void devices.shift() });
+    open('devices');
+    await screen.findByText('Wohnzimmer');
+    clickAndConfirm('Entfernen: Wohnzimmer');
+    await waitFor(() => expect(document.activeElement?.className).toBe('entry'));
+    const entry = document.activeElement!;
+    expect(entry.getAttribute('aria-label')).toBe('Weiter in der Liste mit: Pebbo Online');
+    expect(wakesPebbo(entry.getAttribute('aria-label')!)).toBe(false);
+    // Only for that moment, so it is read as usual afterwards.
+    press('Umbenennen: Pebbo');
+    expect(entry.hasAttribute('aria-label')).toBe(false);
+
+    // The last one is gone: on to the area it was in.
+    fireEvent.click(button('Entfernen: Pebbo'));
+    expect(wakesPebbo(screen.getByRole('alertdialog').textContent!)).toBe(false);
+    confirm('Entfernen');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Roboterkörper' })));
+  });
+
   test('gives the focus back when a question is answered with no or an action fails', async () => {
     mockCore({ ...household, 'DELETE /people/2': refuse(500) });
     open();
@@ -431,7 +505,7 @@ describe('when something goes wrong', () => {
     fireEvent.change(await screen.findByLabelText('Vorname'), { target: { value: 'Mia' } });
     fireEvent.click(button('Einladen'));
     fireEvent.click(screen.getByRole('button', { name: /Einladen|Einen Moment/ }));
-    await screen.findByText('Mia ist eingeladen.');
+    await screen.findByText('Eingeladen: Mia.');
     expect(core.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
   });
 });

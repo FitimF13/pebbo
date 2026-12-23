@@ -25,12 +25,12 @@ test('shows a pending handoff and approves it', async () => {
   expect(screen.getByText('Empfangen')).toBeDefined();
   fireEvent.click(button('Freigeben und senden'));
   await core.received('POST', '/instances/handoffs/4', { approve: true });
-  expect(await screen.findByText('Übergabe an Zuhause zugestellt.')).toBeDefined();
+  expect(await screen.findByText('Übergabe zugestellt an Zuhause.')).toBeDefined();
 });
 
 test.each([
-  ['de', 'Freigeben und senden', /^Zuhause hat den Empfang nicht bestätigt\. .*nicht nochmal senden/, 'Empfang nicht bestätigt'],
-  ['en', 'Approve and send', /^Zuhause did not confirm the handoff\. It cannot be sent again/, 'Not confirmed'],
+  ['de', 'Freigeben und senden', /Zuhause hat den Empfang nicht bestätigt\. .*nicht nochmal senden/, 'Empfang nicht bestätigt'],
+  ['en', 'Approve and send', /Zuhause did not confirm it\. It cannot be sent again/, 'Not confirmed'],
 ] as const)('says in %s that an approved handoff did not get through', async (language, approve, message, status) => {
   let handoff = overview.handoffs[0]!;
   mockCore({
@@ -132,5 +132,5 @@ test('rejects, invites and disconnects in English', async () => {
   fireEvent.click(button('Create code'));
   expect((await screen.findByRole('group', { name: 'Code for the other instance' })).textContent).toBe('123456');
   clickAndConfirm('Disconnect: Zuhause');
-  expect(await screen.findByText('Zuhause is disconnected.')).toBeDefined();
+  expect(await screen.findByText('Disconnected: Zuhause.')).toBeDefined();
 });

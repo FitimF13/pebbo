@@ -72,14 +72,14 @@ test('says whether reconnecting and adding really led to a connection', async ()
   renderPanel(<Integrations />);
   await screen.findByText('Werkstatt');
   fireEvent.click(button('Neu verbinden: Werkstatt'));
-  expect(await screen.findByText('Werkstatt ist nicht verbunden. Der Grund steht beim Eintrag.')).toBeDefined();
+  expect(await screen.findByText('Die Verbindung hat nicht geklappt: Werkstatt. Der Grund steht beim Eintrag.')).toBeDefined();
   core.answers['POST /integrations/2/refresh'] = { ...broken, status: homeAssistant.status };
   fireEvent.click(button('Neu verbinden: Werkstatt'));
-  expect(await screen.findByText('Werkstatt ist verbunden.')).toBeDefined();
+  expect(await screen.findByText('Verbunden: Werkstatt.')).toBeDefined();
 
   fireEvent.change(screen.getByLabelText('Adresse des MCP-Servers'), { target: { value: 'https://203.0.113.9/mcp' } });
   fireEvent.click(button('Hinzufügen'));
-  expect(await screen.findByText('Werkstatt ist hinzugefügt, aber nicht verbunden. Der Grund steht beim Eintrag.')).toBeDefined();
+  expect(await screen.findByText('Hinzugefügt, aber noch nicht verbunden: Werkstatt. Der Grund steht beim Eintrag.')).toBeDefined();
 });
 
 test('adds Home Assistant with a token, permission and the public switch off', async () => {

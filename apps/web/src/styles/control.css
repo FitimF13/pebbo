@@ -779,6 +779,11 @@
     right: 1rem;
     bottom: 1rem;
   }
+  /* The bottom belongs to an error. A notice then appears below the bar. */
+  .control:has(.panel > .message-danger) ~ .notice {
+    top: 8.5rem;
+    bottom: auto;
+  }
 }
 
 @media (forced-colors: active) {

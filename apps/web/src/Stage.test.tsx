@@ -66,12 +66,13 @@ test('nothing is read out while people and Pebbo talk, because the microphone he
 
 test('waking up can be cancelled', () => {
   setLanguage('en');
-  render(view(PEBBOS.waking));
+  const { rerender } = render(view(PEBBOS.waking));
   const cancel = screen.getByRole('button', { name: 'Cancel' });
   cancel.focus();
   fireEvent.click(cancel);
   expect(PEBBOS.waking.stop).toHaveBeenCalledOnce();
-  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Waking up …' }));
+  rerender(view(PEBBOS.asleep));
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Wake Pebbo up' }));
 });
 
 test('waking and muting keep the keyboard focus', () => {
@@ -95,9 +96,27 @@ test('waking and muting keep the keyboard focus', () => {
 
   rerender(view(PEBBOS.muted));
   expect(screen.getByRole('button', { name: 'Mute', pressed: true })).toBe(mute);
-  fireEvent.click(screen.getByRole('button', { name: 'Put to sleep' }));
+  const sleep = screen.getByRole('button', { name: 'Put to sleep' });
+  sleep.focus();
+  fireEvent.click(sleep);
   expect(PEBBOS.muted.stop).toHaveBeenCalledOnce();
+  rerender(view(PEBBOS.asleep));
   expect(document.activeElement).toBe(mute);
+});
+
+test('when the conversation breaks off, the keyboard focus moves to the button that starts it again', () => {
+  setLanguage('en');
+  const { rerender } = render(view(PEBBOS.idle));
+  screen.getByRole('button', { name: 'Put to sleep' }).focus();
+  rerender(view(pebboWith({ status: 'error', problem: 'lost' })));
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Try again' }));
+
+  // It never takes the focus away from something else.
+  rerender(view(PEBBOS.idle));
+  const language = screen.getByRole('radio', { name: 'Deutsch' });
+  language.focus();
+  rerender(view(pebboWith({ status: 'error', problem: 'lost' })));
+  expect(document.activeElement).toBe(language);
 });
 
 test('captions are marked as German for screen readers', () => {
