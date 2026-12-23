@@ -1,4 +1,4 @@
-"""Logged errors show their type and place in the code, never the content they carried."""
+"""Errors attached to log lines show their type and place in the code, not what they carried."""
 
 import logging
 import sys

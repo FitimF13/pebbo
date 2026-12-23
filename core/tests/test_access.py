@@ -84,7 +84,11 @@ def test_the_host_must_name_this_computer() -> None:
 def test_an_origin_must_be_the_page_itself() -> None:
     assert allowed(scope(origin=PAGE))
     assert allowed(scope(origin=f"https://{HOST}"))
+    # The development server passes on the Host of its own page (apps/web/vite.config.ts).
     assert allowed(scope(host="localhost:5173", origin="http://localhost:5173"))
+    assert allowed({**scope(host="localhost:5173", origin="http://localhost:5173"), "method": "POST"})
+    # A proxy that replaces the Host with the core's leaves an Origin that no longer matches.
+    assert not allowed(scope(host=HOST, origin="http://localhost:5173"))
     for origin in (
         "https://pebbo.example",
         "http://127.0.0.1:5173",  # another program's page on this computer

@@ -53,6 +53,8 @@ cd core && uv run uvicorn pebbo.app:create_app --factory --host 127.0.0.1 --port
 pnpm --filter @pebbo/web dev     # PC app on http://localhost:5173, proxies /api to the core
 ```
 
+The proxy of the development server passes on the Host of its page (`changeOrigin: false` in `apps/web/vite.config.ts`). The core accepts a request to the control centre only when its Origin is that Host, so a proxy that replaces the Host gets 403 for everything a page sends with an Origin, such as saving a setting or starting a voice connection.
+
 The core deliberately does not use `fastapi[standard]`, because that extra pulls in a cloud deployment CLI.
 
 Keep the development server on this computer and do not start it with `--host`. Its proxy passes requests on to the core from this computer without forwarding headers, so a client on the home network could then reach the control centre through it.

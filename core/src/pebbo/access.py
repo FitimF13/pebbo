@@ -7,8 +7,10 @@ deliver handoffs from the home network or a private VPN. This lets the core list
 local network (``PEBBO_HOST=0.0.0.0``) without opening the control centre to it.
 
 Where a request comes from is the address of its network connection and nothing else. The
-core therefore runs without proxy header support (see ``pebbo.__main__``), and a request that
-a proxy relayed, or that has no network address at all, is refused (decision 106).
+core therefore runs without proxy header support (``SERVER_OPTIONS``), and a request that
+carries the forwarding headers of a proxy, or that has no network address at all, is refused.
+A proxy that adds no such headers cannot be recognised: behind it every request looks local,
+so the core must not run behind a reverse proxy (decision 106).
 """
 
 from __future__ import annotations
@@ -114,8 +116,9 @@ def allowed(scope: Scope) -> bool:
     """Whether a request may reach this path from where it comes from."""
     address = _address(scope)
     if address is None or any(_headers(scope, name) for name in RELAY_HEADERS):
-        # Without the address of a network connection, or behind a proxy, nobody knows where
-        # a request comes from. There is no exception for clients inside the process.
+        # Without the address of a network connection, or with the forwarding headers of a
+        # proxy, nobody knows where a request comes from. There is no exception for clients
+        # inside the process.
         return False
     path = str(scope.get("path", ""))
     if path.startswith(TOKEN_PATHS) and (_headers(scope, b"origin") or not _clean(path)):

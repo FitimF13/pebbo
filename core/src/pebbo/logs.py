@@ -1,9 +1,14 @@
-"""Runtime logs that do not repeat what Pebbo handles.
+"""Runtime logs whose attached errors do not repeat what Pebbo handles.
 
 The message of an error often repeats the value that caused it: a name, a sentence, a code or
-a token. A logged error therefore shows only its type and where in the code it happened.
-Variable values are never logged. For troubleshooting, ``PEBBO_LOG_LEVEL=DEBUG`` adds the
-messages of errors, like it adds transcripts (decision 106).
+a token. An error attached to a log line (``logger.exception``, or ``exc_info`` in the standard
+logging of uvicorn and other libraries) therefore shows only its type and where in the code it
+happened, and the values of variables are never added to a traceback. For troubleshooting,
+``PEBBO_LOG_LEVEL=DEBUG`` adds the messages of such errors, like it adds transcripts
+(decision 106).
+
+The text of a log line is not changed. An error that a library or a module writes into its
+message still appears in full, for example when the application fails to start.
 """
 
 from __future__ import annotations
@@ -68,10 +73,14 @@ class _ToLoguru(logging.Handler):
 
 
 def configure_logging(level: str | int = "INFO", sink: Any = None) -> None:
-    """Send every log of this process through one sink that keeps errors free of content.
+    """Send every log of this process through one sink that reduces attached errors.
+
+    An attached error is reduced to its type and place in the code. The text of the lines is
+    passed on unchanged.
 
     Args:
-        level: The lowest level to log. ``DEBUG`` and ``TRACE`` also show the messages of errors.
+        level: The lowest level to log. ``DEBUG`` and ``TRACE`` also show the messages of
+            attached errors.
         sink: Where the lines go. By default the standard error stream.
     """
     from loguru import logger
