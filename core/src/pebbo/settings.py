@@ -39,6 +39,8 @@ class SettingsError(ValueError):
 
 def local_url(value: str) -> str:
     """An http(s) address without credentials that is not a public IP address."""
+    if "@" in value or "?" in value or "#" in value:  # Also when a password breaks the address.
+        raise ValueError("must not contain a user name, password, query or fragment")
     try:
         parts = urlsplit(value)
         host, _port = parts.hostname or "", parts.port
@@ -46,8 +48,6 @@ def local_url(value: str) -> str:
         raise ValueError("must be a valid http:// or https:// address") from None
     if parts.scheme not in ("http", "https") or not host or re.search(r"\s", value):
         raise ValueError("must be a valid http:// or https:// address")
-    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
-        raise ValueError("must not contain a user name, password, query or fragment")
     try:
         ipaddress.ip_address(host)
     except ValueError:
@@ -175,7 +175,7 @@ SETTINGS = {
         Setting("tts_pitch", _number(0.5, 2)),
         Setting("conversation_timeout", _number(1, 600)),
         Setting("require_wake_phrase", _switch),
-        Setting("log_level", _one_of("DEBUG", "INFO", "WARNING", "ERROR")),
+        Setting("log_level", _one_of("TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL")),
     )
 }
 

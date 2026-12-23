@@ -106,7 +106,9 @@ Repeat `doctor` and follow each **Fix** line until no error is left. Warnings do
 | 1 | A check or step failed. The JSON has `"ok": false` and the failed entries in `items`, or `errors` after an unexpected problem. |
 | 2 | The arguments or the settings are not usable, and nothing was changed. `doctor` reports unusable settings as a failed check with code 1 instead. The JSON has `errors`. A mistyped option prints a usage message to standard error instead. |
 
-Each entry in `items` has an `id`, a `status`, a `message` and a `fix`. A check is `ok`, `warning`, `error` or `skipped`. A step is `planned`, `created`, `changed`, `unchanged`, `skipped` or `failed`. `next` lists the commands to run next.
+Each entry in `items` has an `id`, a `status`, a `message` and a `fix`. A check is `ok`, `warning`, `error` or `skipped`. A step is `planned`, `created`, `changed`, `unchanged`, `done`, `skipped` or `failed`. `done` is used for the model download, which fetches only what is missing and does not say whether anything was. `next` lists the commands to run next.
+
+Options must be written in full, abbreviations are refused.
 
 Reports hide tokens, credentials in addresses, the location and the home directory. They still contain local addresses and the name of the graphics card, so ask the owner before you share one.
 

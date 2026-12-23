@@ -5,16 +5,16 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlsplit
 
-from pebbo.local_http import fetch
+from pebbo.local_http import fetch, server_url
 
 CONTEXT_LENGTH = 4096
 
 
 def _api(base_url: str, path: str, body: dict[str, Any], timeout: float) -> bytes:
-    parts = urlsplit(base_url)
-    if parts.hostname not in {"127.0.0.1", "localhost", "::1"}:
+    server = server_url(base_url)
+    if urlsplit(server).hostname not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("Pebbo only prepares models on a local Ollama server.")
-    return fetch(f"{parts.scheme}://{parts.netloc}{path}", body, timeout=timeout)
+    return fetch(f"{server}{path}", body, timeout=timeout)
 
 
 def llm_request(base_url: str, path: str, body: dict[str, Any], timeout: float) -> bytes:
@@ -24,8 +24,7 @@ def llm_request(base_url: str, path: str, body: dict[str, Any], timeout: float) 
     computers the owner listed (see ``pebbo.models_router``). Public addresses, proxies and
     redirects are refused (see ``pebbo.local_http``).
     """
-    parts = urlsplit(base_url)
-    return fetch(f"{parts.scheme}://{parts.netloc}{path}", body, timeout=timeout)
+    return fetch(f"{server_url(base_url)}{path}", body, timeout=timeout)
 
 
 def create_model(base_url: str, model: str, base_model: str) -> None:

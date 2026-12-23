@@ -20,8 +20,16 @@ LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def address(url: str) -> str:
-    parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc}"
+    """Scheme, host and port of an address, for messages. Never shows credentials."""
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        host, port = None, None
+    if not host or "@" in url:  # An unescaped password can look like a host, a port or a path.
+        return "the configured address"
+    shown = f"[{host}]" if ":" in host else host
+    return f"{parts.scheme}://{shown}" + (f":{port}" if port is not None else "")
 
 
 def on_this_computer(base_url: str) -> bool:

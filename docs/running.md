@@ -116,7 +116,7 @@ They are kept in `settings.json` in the data directory, with the previous versio
 | `PEBBO_WEB_DIST` | `apps/web/dist` of this checkout, if built | Built PC app to serve at `/`. `pebbo setup` stores only an absolute path. An empty variable switches it off. |
 | `PEBBO_LLM_MODEL` | `pebbo-ministral` | Ollama model for answers |
 | `PEBBO_LLM_BASE_MODEL` | `ministral-3:8b` | Model that `download-models` derives `pebbo-ministral` from |
-| `PEBBO_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | Local Ollama endpoint |
+| `PEBBO_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | Local Ollama endpoint, without a user name or password |
 | `PEBBO_WHISPER_MODEL` | `large-v3-turbo` | Whisper model |
 | `PEBBO_WHISPER_CPU_MODEL` | `small` | Whisper model used on computers without an NVIDIA GPU, see [compute devices](compute.md) |
 | `PEBBO_WHISPER_DEVICE` | `auto` | `cuda` or `cpu` to choose where speech recognition runs |

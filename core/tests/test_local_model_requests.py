@@ -20,11 +20,22 @@ from pebbo.local_http import NotLocalError
 from pebbo.models_router import ComputeDevice, ModelRouter, listed_models, model_available
 from pebbo.setup.doctor import _model_state
 from pebbo.setup.home import SetupError
-from pebbo.setup.models import prepare_language_model
+from pebbo.setup.models import address, prepare_language_model
 from pebbo.store import Store
 from pebbo.voice.ollama_setup import create_model, llm_request, warm_up
 
 BASE, MODEL = "synthetic-base", "synthetic-model"
+SECRET = "synthetic-marker"  # noqa: S105 (a fake password)
+# With characters that should be escaped, a password can look like a host, a port or a path.
+WITH_CREDENTIALS = [
+    f"user:{SECRET}@",
+    f"{SECRET}@",
+    f"user:12/{SECRET}@",
+    f"user:{SECRET}/x@",
+    f"user:a@{SECRET}@",
+    f"user:12?{SECRET}@",
+    f"user:12#{SECRET}@",
+]
 
 
 class Service:
@@ -284,3 +295,69 @@ def test_a_failed_download_has_no_traceback(
     assert code == 1 and "OSError" in output
     assert "Traceback" not in output and "private detail" not in output
     assert ollama.requests == []
+
+
+# Credentials in the address -----------------------------------------------
+
+
+@pytest.mark.parametrize("credentials", WITH_CREDENTIALS)
+@pytest.mark.parametrize("host", ["127.0.0.1", "worker.test"])
+def test_download_models_never_shows_credentials_in_the_address(
+    download: Callable[[str], tuple[int, str]], ollama: Service, credentials: str, host: str
+) -> None:
+    code, output = download(f"http://{credentials}{host}:{ollama.port}/v1")
+
+    assert code == 2 and "PEBBO_LLM_BASE_URL" in output
+    assert SECRET not in output and "Traceback" not in output
+    assert ollama.requests == []
+
+
+@pytest.mark.parametrize("result", ["created", "kept", "elsewhere", "no_ollama", "no_base", "failed"])
+def test_no_result_of_download_models_shows_credentials(
+    download: Callable[[str], tuple[int, str]],
+    ollama: Service,
+    monkeypatch: pytest.MonkeyPatch,
+    result: str,
+) -> None:
+    """Every message on its own, as if the check at the start had let the address through."""
+    monkeypatch.setattr("pebbo.__main__._check_configuration", lambda: None)
+    host, port = "127.0.0.1", ollama.port
+    if result == "kept":
+        ollama.models.append(MODEL)
+    elif result == "elsewhere":
+        host = "worker.test"
+    elif result == "no_ollama":
+        port = closed_port()
+    elif result == "no_base":
+        ollama.models = []
+    elif result == "failed":
+        ollama.create_status = 500
+    code, output = download(f"http://{host}:{port}/v1")
+    assert code == (1 if result in ("no_ollama", "no_base", "failed") else 0)
+
+    for credentials in WITH_CREDENTIALS:
+        _code, output = download(f"http://{credentials}{host}:{port}/v1")
+        assert SECRET not in output and "Traceback" not in output
+        assert "the configured address" in output
+
+
+@pytest.mark.parametrize("credentials", WITH_CREDENTIALS)
+def test_requests_refuse_credentials_without_repeating_them(ollama: Service, credentials: str) -> None:
+    base_url = f"http://{credentials}127.0.0.1:{ollama.port}/v1"
+
+    attempts = requests(base_url)
+    attempts.append(lambda: create_model(base_url, MODEL, BASE))
+    for request in attempts:
+        with pytest.raises(ValueError, match="must not contain") as refused:
+            request()
+        assert SECRET not in str(refused.value)
+    assert _model_state(base_url, BASE)[0] == "unreachable"
+    assert ollama.requests == []
+
+
+def test_addresses_in_messages() -> None:
+    assert address("http://127.0.0.1:11434/v1?key=x") == "http://127.0.0.1:11434"
+    assert address("https://[fd00::1]:8443/v1") == "https://[fd00::1]:8443"
+    assert address("http://worker.test/v1") == "http://worker.test"
+    for unusable in ("", "http://worker.test:port", "http://[bad", *WITH_CREDENTIALS):
+        assert address(unusable) == "the configured address"

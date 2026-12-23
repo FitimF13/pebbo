@@ -24,7 +24,7 @@ class Item:
     """One check or step.
 
     Checks are ``ok``, ``warning``, ``error`` or ``skipped``. Steps are ``planned``,
-    ``created``, ``changed``, ``unchanged``, ``skipped`` or ``failed``.
+    ``created``, ``changed``, ``unchanged``, ``done``, ``skipped`` or ``failed``.
     """
 
     id: str
@@ -88,7 +88,8 @@ def redact(text: str, secrets: Iterable[str] = ()) -> str:
     for secret in secrets:
         if secret:
             text = text.replace(secret, "<hidden>")
-    text = re.sub(r"://[^/\s@]+@", "://<hidden>@", text)
+    # Up to the last @, because an unescaped password may contain / or @ itself.
+    text = re.sub(r"://\S*@", "://<hidden>@", text)
     home = Path.home()
     if home != Path(home.anchor):
         for spelling in {str(home), home.as_posix()}:

@@ -273,6 +273,49 @@ def test_models_are_downloaded_only_on_request(data_dir: Path) -> None:
 
     assert downloads == [data_dir] and report.ok
 
+    assert report.items[-1].status == "done"  # Not "changed": perhaps nothing was missing.
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["setup", "--download"],
+        ["setup", "--down"],
+        ["setup", "--managed"],
+        ["setup", "--dry"],
+        ["setup", "--home-assistant-token", TOKEN],
+        ["setup", f"--home-assistant-token={TOKEN}"],
+        ["setup", TOKEN],
+        ["setup", f"--json={TOKEN}"],
+        ["doctor", "--js"],
+        ["serve", "--data", TOKEN],
+        ["download-models", "--data", TOKEN],
+        [TOKEN],
+    ],
+)
+def test_only_complete_options_are_accepted(
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+) -> None:
+    def never(*_arguments: Any) -> None:
+        raise AssertionError("nothing may run")
+
+    for command in ("_setup", "_doctor", "_serve", "_download_models"):
+        monkeypatch.setattr(f"pebbo.__main__.{command}", never)
+    os.environ["PEBBO_DATA_DIR"] = str(data_dir)
+
+    with pytest.raises(SystemExit) as stopped:
+        main(arguments)
+
+    captured = capsys.readouterr()
+    assert stopped.value.code == 2 and "usage: pebbo" in captured.err
+    assert TOKEN not in captured.out + captured.err
+    if arguments[-1].startswith("--") and "=" not in arguments[-1]:
+        assert f"unrecognized arguments {arguments[-1]}" in captured.err
+    assert not data_dir.exists()
+
 
 def test_a_failed_download_fails_setup_but_keeps_the_rest(data_dir: Path) -> None:
     def fail(_data_dir: Path) -> None:
@@ -529,6 +572,26 @@ def test_serve_points_to_the_doctor_when_models_are_missing(
     assert "app" not in served
 
 
+def test_the_debug_log_of_a_failed_start_shows_no_credentials(
+    data_dir: Path,
+    served: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fail(*_model: str) -> None:
+        address = f"http://user:1/{TOKEN}@127.0.0.1:9/v1"
+        raise OSError(f"no answer from {address}")
+
+    monkeypatch.setattr("pebbo.voice.ollama_setup.warm_up", fail)
+    os.environ["PEBBO_LOG_LEVEL"] = "debug"  # Any case works, as the doctor says.
+
+    assert main(["serve", "--data-dir", str(data_dir)]) == 1
+
+    errors = capsys.readouterr().err
+    assert "Traceback" in errors and "no answer from http://<hidden>@127.0.0.1:9/v1" in errors
+    assert TOKEN not in errors
+
+
 def test_serve_refuses_a_damaged_settings_file(data_dir: Path, served: dict[str, Any]) -> None:
     data_dir.mkdir()
     (data_dir / "settings.json").write_text("{")
@@ -539,7 +602,15 @@ def test_serve_refuses_a_damaged_settings_file(data_dir: Path, served: dict[str,
 
 @pytest.mark.parametrize(
     ("name", "value"),
-    [("PORT", "hunter2"), ("PORT", ""), ("TTS_PITCH", ""), ("WEB_DIST", "/hunter2/none")],
+    [
+        ("PORT", "hunter2"),
+        ("PORT", ""),
+        ("TTS_PITCH", ""),
+        ("WEB_DIST", "/hunter2/none"),
+        ("LOG_LEVEL", "hunter2"),
+        ("LLM_BASE_URL", "http://user:hunter2@127.0.0.1:9/v1"),
+        ("LLM_BASE_URL", "http://user:1/hunter2@127.0.0.1:9/v1"),
+    ],
 )
 def test_serve_refuses_unusable_variables(
     data_dir: Path, served: dict[str, Any], capsys: pytest.CaptureFixture[str], name: str, value: str
@@ -577,6 +648,7 @@ def test_private_values_and_the_home_directory_are_hidden(data_dir: Path) -> Non
     options = SetupOptions(data_dir, changes={"latitude": "12.345", "longitude": "54.321"}, dry_run=True)
     assert "12.345" not in run_setup(options, {}).as_json()
     assert redact(f"{Path.home() / 'Pebbo'} http://u:p@h/") == f"~{os.sep}Pebbo http://<hidden>@h/"
+    assert redact("http://u:p/a@b@h/ and http://h/") == "http://<hidden>@h/ and http://h/"
 
 
 def test_paths_in_commands_work_after_redaction(monkeypatch: pytest.MonkeyPatch) -> None:

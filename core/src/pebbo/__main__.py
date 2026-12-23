@@ -11,11 +11,13 @@ import contextlib
 import io
 import json
 import os
+import re
 import sqlite3
 import sys
+import traceback
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, NoReturn
 
 if TYPE_CHECKING:
     from pebbo.config import VoiceConfig
@@ -39,6 +41,7 @@ def _serve() -> int:
     from pebbo.people.speaker import MODEL_FILE, SpeakerRecognizer
     from pebbo.reminders import ReminderScheduler
     from pebbo.runtime import disable_onnxruntime_telemetry
+    from pebbo.setup.report import redact
     from pebbo.store import Store, default_data_dir
     from pebbo.voice.models import preload
     from pebbo.voice.ollama_setup import warm_up
@@ -46,7 +49,8 @@ def _serve() -> int:
 
     disable_onnxruntime_telemetry()
     logger.remove()
-    logger.add(sys.stderr, level=os.environ.get("PEBBO_LOG_LEVEL", "INFO"))
+    # diagnose would add the values of variables to tracebacks, such as addresses and tokens.
+    logger.add(sys.stderr, level=os.environ.get("PEBBO_LOG_LEVEL", "INFO"), diagnose=False)
 
     voice_config, server_config = VoiceConfig(), ServerConfig()
     data_dir = default_data_dir()
@@ -70,7 +74,7 @@ def _serve() -> int:
         device = router.current()
         warm_up(device.base_url, device.model)
     except Exception as error:
-        logger.opt(exception=True).debug("Loading the models failed")
+        logger.debug("Loading the models failed\n{}", redact(traceback.format_exc()))
         logger.error("Pebbo cannot load its models ({}). Run 'pebbo doctor'.", type(error).__name__)
         store.close()
         return 1
@@ -97,6 +101,7 @@ def _download_models() -> int:
     from pebbo.people.speaker import MODEL_FILE, MODEL_URL
     from pebbo.setup.home import SetupError
     from pebbo.setup.models import prepare_language_model
+    from pebbo.setup.report import redact
     from pebbo.store import default_data_dir
 
     config, data_dir = VoiceConfig(), default_data_dir()
@@ -115,21 +120,23 @@ def _download_models() -> int:
         print("free disk space and the model names, then repeat this command.")
         return 1
     try:
-        print(prepare_language_model(config, data_dir / "pebbo.sqlite3"))
+        print(redact(prepare_language_model(config, data_dir / "pebbo.sqlite3")))
     except SetupError as error:
-        print(error)
+        print(redact(str(error)))
         return 1
     print("Done. Pebbo now loads these models offline.")
     return 0
 
 
 def _download_speech_models(config: VoiceConfig) -> None:
+    from pebbo.setup.report import redact
     from pebbo.voice.models import preload, speech_model
 
     speech = speech_model(
         config.whisper_model, config.whisper_device, config.whisper_compute_type, config.whisper_cpu_model
     )
-    print(f"Downloading Whisper '{speech[0]}' and the German Pocket TTS model from Hugging Face ...")
+    whisper = redact(speech[0])
+    print(f"Downloading Whisper '{whisper}' and the German Pocket TTS model from Hugging Face ...")
     preload(*speech, "german")
 
     from pocket_tts import TTSModel
@@ -175,16 +182,25 @@ def _doctor(arguments: argparse.Namespace, data_dir: Path) -> int:
 
 
 def _check_configuration() -> None:
-    """Refuse values that would only show up as a traceback while Pebbo starts."""
+    """Refuse values that would only show up as a traceback while Pebbo starts.
+
+    That includes a language model address with credentials, which could end up in messages.
+    """
     from pebbo import settings
     from pebbo.config import ServerConfig, VoiceConfig
 
+    invalid = settings.invalid_variables(os.environ)
+    refused = [invalid[name] for name in ("PEBBO_LLM_BASE_URL", "PEBBO_LOG_LEVEL") if name in invalid]
+    if refused:
+        raise settings.SettingsError(refused)
+    if "PEBBO_LOG_LEVEL" in os.environ:  # Any case is accepted, the logging library wants upper case.
+        os.environ["PEBBO_LOG_LEVEL"] = os.environ["PEBBO_LOG_LEVEL"].upper()
     try:
         VoiceConfig()
         server = ServerConfig()
     except ValueError:
-        problems = settings.invalid_variables(os.environ).values()
-        raise settings.SettingsError(problems or ["A PEBBO_ variable has an unusable value."]) from None
+        problems = list(invalid.values()) or ["A PEBBO_ variable has an unusable value."]
+        raise settings.SettingsError(problems) from None
     if server.web_dist and not Path(server.web_dist).is_dir():
         raise settings.SettingsError(["web_dist is not a directory. Correct or remove it."])
 
@@ -203,8 +219,26 @@ def _local_only() -> None:
     netguard.install()
 
 
+class _Parser(argparse.ArgumentParser):
+    """Accepts only options written in full and never repeats what was typed.
+
+    An abbreviation such as ``--download`` must not start a download, and a token given to an
+    option that does not exist must not end up in a log. Subcommands use this class as well.
+    """
+
+    def __init__(self, **options: Any) -> None:
+        super().__init__(**{"allow_abbrev": False, **options})
+
+    def error(self, message: str) -> NoReturn:
+        kind = re.match(r".*?(unrecognized arguments|ignored explicit argument|invalid [\w ]+)", message)
+        if kind:
+            names = re.findall(r"(?<!\S)--[a-z][a-z-]*", message[kind.end() :])
+            message = " ".join([kind[0], *names])
+        super().error(message)
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="pebbo", description="Pebbo core service")
+    parser = _Parser(prog="pebbo", description="Pebbo core service")
     commands = parser.add_subparsers(dest="command", required=True)
     setup = commands.add_parser("setup", help="Prepare this computer. Safe to repeat, downloads nothing")
     setup.add_argument("--dry-run", action="store_true", help="Show what would change and stop")

@@ -240,7 +240,7 @@ def _models_step(options: SetupOptions, download: Callable[[Path], None]) -> _St
         return _Step("models", "skipped", "Nothing is downloaded without --download-models.")
     return _Step(
         "models",
-        "changed",
+        "done",  # Only what is missing is fetched, and the download does not say whether that was anything.
         f"Download missing speech and speaker models. Hosts: {describe_hosts()}. Then create Pebbo's "
         "model in the Ollama on this computer, unless it exists or another computer runs it.",
         lambda: download(options.data_dir),

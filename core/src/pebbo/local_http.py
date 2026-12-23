@@ -26,14 +26,29 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
         return None  # urllib then raises HTTPError with the redirect's status.
 
 
+def _refuse_credentials(url: str) -> None:
+    # Before the address is taken apart: an unescaped password can look like a host or a port,
+    # and libraries quote those in their errors.
+    if "@" in url:
+        raise ValueError("The address must not contain a user name or password.")
+
+
+def server_url(base_url: str) -> str:
+    """The address without its path. Raises ``ValueError`` if it contains credentials."""
+    _refuse_credentials(base_url)
+    parts = urlsplit(base_url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
 def check_local(url: str) -> None:
     """Refuse an address unless everything it resolves to is local.
 
     Raises:
         NotLocalError: The host is, or resolves to, a public address.
-        ValueError: The address is not a valid http(s) address.
+        ValueError: The address is not a valid http(s) address or contains credentials.
         OSError: The host name cannot be resolved.
     """
+    _refuse_credentials(url)
     parts = urlsplit(url)
     host = parts.hostname
     if parts.scheme not in ("http", "https") or not host:

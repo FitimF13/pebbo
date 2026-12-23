@@ -297,7 +297,14 @@ def test_invalid_variables_and_overrides(ready: Run) -> None:
     os.environ["PEBBO_PORT"] = ""
     assert ready()[0] == 1
 
+    os.environ["PEBBO_LLM_BASE_URL"] = "http://user:hunter2@127.0.0.1:9/v1"
+    code, items = ready()
+    assert code == 1 and "PEBBO_LLM_BASE_URL" in items["environment"]["message"]
+    assert "hunter2" not in json.dumps(items)
+    del os.environ["PEBBO_LLM_BASE_URL"]
+
     os.environ["PEBBO_LLM_MODEL"] = MODEL
+    os.environ["PEBBO_LOG_LEVEL"] = "debug"
     os.environ["PEBBO_PORT"] = str(free_port())
     code, items = ready()
     assert code == 0 and items["environment"]["message"].endswith("PEBBO_PORT.")
