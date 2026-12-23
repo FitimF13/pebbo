@@ -106,6 +106,8 @@ def create_app(
 
     # Integrations with device states (StateSource) attach to app.state.routines.
     app.state.routines = routines
+    # Tool sources that know their own tools and devices attach to app.state.approvals.
+    app.state.approvals = approvals
     if (
         store is not None
         and integrations is not None
@@ -155,10 +157,14 @@ def create_app(
 
 
 def _registry() -> "ToolRegistry":
-    """The tools of a core without voice services. Everything shares them, as with voice."""
+    """The tools of a core without voice services. Everything shares them, as with voice: the chat
+    teaches routines against the same tools the scheduler later runs them with."""
+    from pebbo.chat import current_model
+    from pebbo.routines.structure import llm_structurer
     from pebbo.tools import builtin_tools
 
-    return builtin_tools()
+    model = current_model(None)
+    return builtin_tools(llm_structurer(lambda: (model().base_url, model().model)))
 
 
 def _planning(

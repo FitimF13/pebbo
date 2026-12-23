@@ -12,6 +12,10 @@ the approver says yes, all of that is worked out again from the current state. I
 differs, the approval is invalid and nothing runs. Otherwise the approval is used up in one
 step and the stored call runs once, at that moment.
 
+A routine the owner approved carries that approval for exactly the actions Pebbo spelled out
+to the owner, as long as they still do what was read out then. Anything else a routine calls
+is held like any other call, so approving a routine never hands out the owner's rights.
+
 The log keeps who asked, who decided and what happened, with the tool and the names of the
 devices. It never holds arguments, and an approval's own arguments are removed when it closes.
 """
@@ -29,8 +33,8 @@ from loguru import logger
 
 from pebbo.approvals.policy import (
     DEVICE_INTENTS,
-    Overview,
     ToolInfo,
+    ToolSource,
     Verdict,
     as_target,
     classify,
@@ -40,6 +44,7 @@ from pebbo.approvals.policy import (
     tool_default,
 )
 from pebbo.approvals.storage import Approval, ApprovalBook, AuditEntry, Policy, Rule, Status, approval_book
+from pebbo.routines.storage import routine_book
 from pebbo.store import Person, Store
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, passive
 
@@ -87,7 +92,7 @@ class Approvals:
         self,
         store: Store,
         registry: ToolRegistry,
-        overview: Overview | None = None,
+        source: ToolSource | None = None,
         *,
         now: Callable[[], float] = time.time,
         lifetime: float = APPROVAL_SECONDS,
@@ -95,13 +100,17 @@ class Approvals:
         self.store = store
         self.registry = registry
         self.book: ApprovalBook = approval_book(store)
-        self._overview = overview
+        self._sources: list[ToolSource] = [source] if source is not None else []
         self._now = now
         self._lifetime = lifetime
         for approval in self.book.interrupted():
             # The core stopped while this call ran. Whether it took effect is unknown, so it is
             # never repeated.
             self._log("failed", approval, detail="interrupted")
+
+    def add_source(self, source: ToolSource) -> None:
+        """Use another source of tools that knows its tools and devices."""
+        self._sources.append(source)
 
     # The guard ------------------------------------------------------------
 
@@ -116,6 +125,8 @@ class Approvals:
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
         verdict = self._verdict(tool, arguments, devices)
         if verdict.policy == "allow":
+            return None
+        if verdict.policy != "refuse" and self._routine_covers(tool, arguments, verdict, context.origin):
             return None
         if passive(arguments):
             # Something the agent chose on its own is not worth a request or a refusal.
@@ -162,6 +173,48 @@ class Approvals:
         else:
             say = ASK_OWNER_YOURSELF if requester.role == "owner" else ASK_YOURSELF
         return ToolResult(say, ok=False, outcome="held", data={"approval_id": approval.id})
+
+    def _routine_covers(self, tool: Tool, arguments: dict[str, Any], verdict: Verdict, origin: str) -> bool:
+        """Whether the owner already approved exactly this call as an action of a routine.
+
+        The routine must still be active and approved by someone who is the owner now. The call
+        must be one of its stored actions, one that Pebbo itself spelled out when the owner
+        approved, and it must still do the same to the same devices of a current overview. A
+        script, a tool Pebbo cannot look into and a call without an overview are never covered.
+        """
+        kind, _, number = origin.partition(":")
+        if kind != "routine" or not number.isdigit() or not verdict.targets:
+            return False
+        routine = routine_book(self.store).routine(int(number))
+        if routine is None or routine.status != "active" or not routine.needs_owner:
+            return False
+        approver = self.store.person(routine.approved_by) if routine.approved_by is not None else None
+        if approver is None or approver.role != "owner":
+            return False
+        plan = self.registry.preview(tool.name, arguments)
+        covered = (
+            bool(plan.text)
+            and not plan.problem
+            and any(
+                action.get("type") == "tool"
+                and action.get("tool") == tool.name
+                and action.get("arguments", {}) == arguments
+                and action.get("guarded") is True
+                and action.get("spoken") == plan.text
+                for action in routine.actions
+            )
+        )
+        if covered:
+            self.book.log(
+                "covered",
+                tool=tool.name,
+                targets=_names(verdict.targets),
+                person_id=approver.id,
+                via=origin,
+                detail=verdict.reason,
+                now=self._now(),
+            )
+        return covered
 
     # Decisions ------------------------------------------------------------
 
@@ -329,12 +382,11 @@ class Approvals:
     async def devices(self) -> list[dict[str, str]]:
         """Every device in the current overviews, each with its source and what it needs by default."""
         found: list[dict[str, str]] = []
-        if self._overview is None:
-            return found
         for source in sorted({tool.source for tool in self.registry.tools()}):
-            for device in await self._overview.devices(source) or []:
-                target = as_target(device)
-                found.append({**target, "source": source, "default": device_default(target)[0]})
+            for known in self._sources:
+                for device in await known.overview(source) or []:
+                    target = as_target(device)
+                    found.append({**target, "source": source, "default": device_default(target)[0]})
         return found
 
     def tools(self) -> list[tuple[Tool, Policy, str, str]]:
@@ -350,14 +402,23 @@ class Approvals:
 
     # Working out what a call is bound to -----------------------------------
 
+    def _known(self, tool: Tool) -> tuple[ToolSource, ToolInfo] | None:
+        """The source that knows this tool, with what it knows about it."""
+        for source in self._sources:
+            info = source.describe(tool.name)
+            if info is not None:
+                return source, info
+        return None
+
     def _info(self, tool: Tool) -> ToolInfo | None:
-        return self._overview.describe(tool.name) if self._overview is not None else None
+        known = self._known(tool)
+        return known[1] if known is not None else None
 
     async def _devices(self, tool: Tool, *, fresh: bool = False) -> list[dict[str, str]] | None:
-        info = self._info(tool)
-        if self._overview is None or info is None or not info.overview:
+        known = self._known(tool)
+        if known is None or not known[1].overview:
             return None
-        return await self._overview.devices(tool.source, fresh=fresh)
+        return await known[0].overview(tool.source, fresh=fresh)
 
     def _verdict(
         self, tool: Tool, arguments: dict[str, Any], devices: list[dict[str, str]] | None

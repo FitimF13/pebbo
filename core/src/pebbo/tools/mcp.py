@@ -15,8 +15,10 @@ Rules:
 - A server that is down or misbehaves never breaks the conversation: listing and calling
   report a status or a short German sentence instead of raising.
 - Tokens and tool arguments are never logged at ``INFO``.
+- In a conversation a tool runs only after the person's sentence was read a second time and
+  asks for it (``Tool.consent``), unless the server marks the tool as read-only.
 - What a call may do without an approval is decided by ``pebbo.approvals``, from the device
-  overview of the server (:meth:`McpTools.devices`) and never from what the server says about
+  overview of the server (:meth:`McpTools.overview`) and never from what the server says about
   its own tools.
 
 Pebbo opens a fresh MCP session for each call. On the home network this costs a few
@@ -44,9 +46,9 @@ from mcp.types import CallToolResult, Implementation, TextContent
 from mcp.types import Tool as McpTool
 
 from pebbo import __version__, netguard
-from pebbo.approvals.policy import ToolInfo
+from pebbo.approvals.policy import SHADING, ToolInfo
 from pebbo.store import McpServer, Store
-from pebbo.tools.registry import ContextSource, Tool, ToolContext, ToolRegistry, ToolResult
+from pebbo.tools.registry import ContextSource, Preview, Tool, ToolContext, ToolRegistry, ToolResult
 
 DONE = "Erledigt."
 FAILED = "Das hat nicht geklappt."
@@ -107,8 +109,9 @@ class ServerStatus:
 class _Live:
     tool: str
     text: str = ""
-    # The devices of the last reading, or ``None`` if it failed. An old list is never kept: what
-    # may run without an approval is decided from it.
+    devices: list[dict[str, str]] = field(default_factory=list)
+    # The devices of the last reading that worked, or ``None`` if the last one failed. Unlike
+    # ``devices`` an old list is never kept here: what may run without an approval is decided from it.
     overview: list[dict[str, str]] | None = None
     fetched_at: float = -LIVE_SECONDS
     task: asyncio.Task[None] | None = None
@@ -252,8 +255,103 @@ def _live_text(raw: str) -> str:
 
 
 def live_devices(raw: str) -> list[dict[str, str]]:
-    """The devices in a live context result, each with its names, domain, state, areas and attributes."""
+    """The devices in a live context result, each with its names, domain, state and areas."""
     return _devices(_live_text(raw))
+
+
+NO_DEVICES = (
+    "Welche Geräte es im Haus gibt, sehe ich gerade nicht. Darum kann ich nicht sagen, was die Routine "
+    "schalten würde. Versuch es bitte später noch einmal."
+)
+# Home Assistant's intents that can reach any device, with what they do to a usual device, to a
+# lock and to something that opens. Turning a lock "off" unlocks it.
+_DEVICE_INTENTS = {
+    "hassturnon": ("einschalten", "abschliessen", "öffnen"),
+    "hassturnoff": ("ausschalten", "aufschliessen", "schliessen"),
+    "hasssetposition": ("einstellen", "einstellen", "verstellen"),
+    "hasslightset": ("einstellen", "einstellen", "einstellen"),
+}
+_GROUPS = {
+    "light": "alle Lichter",
+    "switch": "alle Schalter",
+    "fan": "alle Ventilatoren",
+    "media_player": "alle Lautsprecher",
+    "cover": "alle Storen und Tore",
+    "lock": "alle Schlösser",
+}
+_OPENING = frozenset({"cover", "valve"})
+# Intents that leave every other kind of device in a room alone.
+_ONLY = {"hasssetposition": _OPENING, "hasslightset": frozenset({"light"})}
+# Covers that only shade a room. Garage doors, gates and covers of an unknown kind are not among them.
+_HARMLESS_COVERS = SHADING
+
+
+def _parts(value: Any) -> list[str]:
+    """The text values of an argument or attribute, which may be a list or separated by commas."""
+    items = value if isinstance(value, list) else str("" if value is None else value).split(",")
+    return [str(item).strip() for item in items if str(item).strip()]
+
+
+def _verb(verbs: tuple[str, str, str], domains: set[str]) -> str:
+    """What an intent does to devices of these domains."""
+    if domains == {"lock"}:
+        return verbs[1]
+    return verbs[2] if domains and domains <= _OPENING else verbs[0]
+
+
+def _guards_the_home(device: dict[str, str]) -> bool:
+    domain = device.get("domain", "")
+    if domain in ("lock", "alarm_control_panel"):
+        return True
+    return domain in _OPENING and device.get("device_class", "") not in _HARMLESS_COVERS
+
+
+def device_preview(intent: str, arguments: dict[str, Any], devices: list[dict[str, str]]) -> Preview:
+    """What a Home Assistant intent would do, from its arguments and the devices of the home.
+
+    Unknown devices and rooms are a problem, because Home Assistant would refuse them each time
+    the routine runs. Locks, alarms and doors need the owner, also when they are only in the room.
+    Then each of them is named with what happens to it, because switching a room off unlocks its
+    door. Without a device list Pebbo cannot tell, which is a problem as well.
+    """
+    verbs = _DEVICE_INTENTS.get(intent)
+    if verbs is None:
+        return Preview()
+    name, area = " ".join(_parts(arguments.get("name"))), " ".join(_parts(arguments.get("area")))
+    domains = _parts(arguments.get("domain"))
+
+    def listed(value: str, device: dict[str, str], key: str) -> bool:
+        return not value or value.casefold() in [part.casefold() for part in _parts(device.get(key))]
+
+    targets = [
+        device
+        for device in devices
+        if listed(name, device, "names")
+        and listed(area, device, "areas")
+        and (not domains or device.get("domain") in domains)
+        and (intent not in _ONLY or device.get("domain") in _ONLY[intent])
+    ]
+    if devices and not targets:
+        what = f"Das Gerät «{name}»" if name else "Ein passendes Gerät"
+        return Preview(problem=f"{what} finde ich {f'im Bereich «{area}»' if area else 'im Haus'} nicht.")
+    guarded = [device for device in targets if _guards_the_home(device)]
+    verb = _verb(verbs, {device.get("domain", "") for device in targets})
+    if name:
+        what = f"{name} ({area})" if area else name
+    else:
+        what = " und ".join(_GROUPS.get(domain, f"alle Geräte vom Typ {domain}") for domain in domains)
+        what = (what or "alles") + (f" im Bereich {area}" if area else "")
+    rest = {key: value for key, value in arguments.items() if key not in ("name", "area", "domain")}
+    details = [f"{key}: {', '.join(_parts(value))}" for key, value in rest.items()]
+    if guarded and not (name and len(targets) == 1):
+        effects = [
+            f"{(_parts(device.get('names')) or ['ein Gerät'])[0]} {_verb(verbs, {device.get('domain', '')})}"
+            for device in guarded
+        ]
+        also = "auch " if len(guarded) < len(targets) else ""
+        details.append(also + " und ".join(effects))
+    text = f"{what} {verb}" + (f" ({'; '.join(details)})" if details else "")
+    return Preview(text, "" if devices else NO_DEVICES, needs_owner=bool(guarded) or not devices)
 
 
 def live_summary(server_name: str, raw: str) -> str:
@@ -458,6 +556,7 @@ class McpTools:
                 continue
             name = tool_name(server.name, tool.name)
             description = " ".join((tool.description or tool.title or tool.name).split())[:MAX_DESCRIPTION]
+            only_reads = tool.annotations is not None and tool.annotations.read_only_hint is True
             self._registry.register(
                 Tool(
                     name=name,
@@ -466,6 +565,8 @@ class McpTools:
                     run=self._runner(server.id, tool.name),
                     permission=server.permission,
                     source=source,
+                    consent=not only_reads,
+                    preview=self._previewer(server.id, key),
                 )
             )
             names.append(name)
@@ -525,6 +626,14 @@ class McpTools:
 
         return run
 
+    def _previewer(self, server_id: int, intent: str) -> Callable[[dict[str, Any]], Preview]:
+        def preview(arguments: dict[str, Any]) -> Preview:
+            live = self._live.get(server_id)
+            # Only a server with device states speaks Home Assistant's intents.
+            return device_preview(intent, arguments, live.devices) if live is not None else Preview()
+
+        return preview
+
     def _context_runner(self, server_id: int) -> Callable[[ToolContext], Awaitable[str]]:
         async def run(_context: ToolContext) -> str:
             return await self.live_context(server_id)
@@ -545,15 +654,18 @@ class McpTools:
 
     async def _fetch_live(self, server_id: int, live: _Live) -> None:
         server = self._store.mcp_server(server_id)
-        text, overview = "", None
+        text, devices, overview = "", live.devices, None
         try:
             if server is not None:
                 result = await self.call(server_id, live.tool, {})
-                if not result.is_error:
-                    text, overview = live_summary(server.name, _text(result)), live_devices(_text(result))
+                raw = "" if result.is_error else _text(result)
+                text = live_summary(server.name, raw) if raw else ""
+                devices = live_devices(raw) or devices
+                # Only a reading that worked counts as an overview, also when it lists no device.
+                overview = None if result.is_error else live_devices(raw)
         except Exception as error:
             logger.warning("Device states of MCP server {} unavailable: {}", server_id, type(error).__name__)
-        live.text, live.overview, live.fetched_at = text, overview, time.monotonic()
+        live.text, live.devices, live.overview, live.fetched_at = text, devices, overview, time.monotonic()
 
     def describe(self, tool: str) -> ToolInfo | None:
         """What Pebbo knows about one of the registered tools, for ``pebbo.approvals``."""
@@ -565,7 +677,7 @@ class McpTools:
         config = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
         return ToolInfo(intent=known[1], config=config, overview=server.id in self._live)
 
-    async def devices(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
+    async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         """The devices of a tool source, or ``None`` without a current overview. Never raises.
 
         A reading is good for ``LIVE_SECONDS`` and is dropped after every device action. With

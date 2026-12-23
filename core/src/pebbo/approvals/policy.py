@@ -91,13 +91,13 @@ class ToolInfo:
     overview: bool
 
 
-class Overview(Protocol):
+class ToolSource(Protocol):
     """A source of tools that knows its tools and devices, for example the MCP integrations."""
 
     def describe(self, tool: str) -> ToolInfo | None:
         """What the source knows about a tool in the registry, or ``None`` if it is not its tool."""
 
-    async def devices(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
+    async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         """The devices of a tool source, or ``None`` when it has no current overview.
 
         With ``fresh`` the overview is read again now instead of taken from a recent reading.

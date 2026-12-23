@@ -347,7 +347,9 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
         if chat is None:
             raise HTTPException(503, "Der Chat ist auf diesem Pebbo nicht eingerichtet.")
         try:
-            reply = await chat.reply(current.phone.id, current.person, body.text.strip())
+            reply = await chat.reply(
+                current.phone.id, current.person, body.text.strip(), paired_at=current.phone.created_at
+            )
         except ChatUnavailable as error:
             raise HTTPException(503, "Pebbo kann gerade nicht nachdenken. Läuft Ollama?") from error
         return ChatOut(answer=reply.answer, emotion=reply.emotion, actions=reply.actions)
