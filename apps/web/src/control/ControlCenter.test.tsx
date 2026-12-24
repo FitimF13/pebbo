@@ -294,6 +294,20 @@ describe('navigation', () => {
     expect(document.activeElement).toBe(menu);
   });
 
+  test('the menu closes when the keyboard moves on, so it covers nothing', async () => {
+    mockCore(household);
+    open();
+    const menu = await screen.findByRole('button', { name: 'Bereiche' });
+    menu.focus();
+    fireEvent.click(menu);
+    act(() => screen.getByRole('link', { name: 'Kalender' }).focus());
+    expect(menu.getAttribute('aria-expanded')).toBe('true');
+    const field = screen.getByLabelText('Vorname');
+    act(() => field.focus());
+    expect(menu.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(field);
+  });
+
   test('every control has a name', async () => {
     mockCore(household);
     const { container, rerender } = open();
@@ -321,7 +335,7 @@ describe('when something goes wrong', () => {
     expect(screen.getAllByText('Kern nicht erreichbar').length).toBeGreaterThan(0);
 
     core.answers['/people'] = household['/people'];
-    press('Nochmal versuchen');
+    press('Nochmal versuchen: Personen');
     expect(await screen.findByText('Stimme bekannt · 3 Proben')).toBeDefined();
     expect(screen.queryByRole('alert')).toBeNull();
     // The button is gone, so reading starts at the title.
@@ -333,9 +347,9 @@ describe('when something goes wrong', () => {
     mockCore({ '/people': unreachable });
     open();
     await screen.findByRole('alert');
-    press('Nochmal versuchen');
-    await waitFor(() => expect(button('Nochmal versuchen').getAttribute('aria-disabled')).toBe('false'));
-    expect(document.activeElement).toBe(button('Nochmal versuchen'));
+    press('Nochmal versuchen: Personen');
+    await waitFor(() => expect(button('Nochmal versuchen: Personen').getAttribute('aria-disabled')).toBe('false'));
+    expect(document.activeElement).toBe(button('Nochmal versuchen: Personen'));
   });
 
   test('when the core comes back by itself, the focus moves on from the button that is gone', async () => {
@@ -344,15 +358,15 @@ describe('when something goes wrong', () => {
     open('devices');
     const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
     await wait(10);
-    press('Nochmal versuchen');
+    press('Nochmal versuchen: Roboterkörper');
     await wait(10);
     // It failed again, and so does the next refresh.
     await wait(4100);
-    expect(document.activeElement).toBe(button('Nochmal versuchen'));
+    expect(document.activeElement).toBe(button('Nochmal versuchen: Roboterkörper'));
 
     core.answers['/devices'] = household['/devices'];
     await wait(4100);
-    expect(screen.queryByRole('button', { name: 'Nochmal versuchen' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Nochmal versuchen: Roboterkörper' })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Roboterkörper' }));
   });
 
@@ -362,7 +376,7 @@ describe('when something goes wrong', () => {
     open('devices');
     const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
     await wait(10);
-    press('Nochmal versuchen');
+    press('Nochmal versuchen: Handys');
     await wait(10);
     const field = screen.getByLabelText('Kopplungscode vom Bildschirm des Geräts') as HTMLInputElement;
     field.focus();
@@ -418,14 +432,47 @@ describe('when something goes wrong', () => {
     clickAndConfirm('Entkoppeln: Testhandy');
     await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
     const [first, second] = screen.getAllByRole('alert');
+    // Each says where it comes from.
+    expect(first!.textContent).toBe('Roboterkörper: Im Kern ist etwas schiefgegangen. Versuch es nochmal.');
+    expect(second!.textContent).toBe('Handys: Das gibt es hier nicht oder nicht mehr.');
     // One list, so the layout puts one below the other.
     expect(first!.parentElement).toBe(second!.parentElement);
-    fireEvent.click(within(second!).getByRole('button', { name: 'Meldung schliessen' }));
+    fireEvent.click(within(second!).getByRole('button', { name: 'Meldung schliessen: Handys' }));
     expect(screen.getAllByRole('alert')).toEqual([first]);
-    first!.querySelector('button')!.focus();
-    fireEvent.click(first!.querySelector('button')!);
+    press('Meldung schliessen: Roboterkörper');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(document.activeElement).toBe(button('Entfernen: Gerät mit dem Namen Wohnzimmer'));
+  });
+
+  test.each([
+    ['de', 'Nochmal versuchen', ['Roboterkörper', 'Handys']],
+    ['en', 'Try again', ['Robot bodies', 'Phones']],
+  ] as const)('areas that cannot be loaded are told apart in %s', async (language, retry, areas) => {
+    mockCore({ ...household, '/devices': unreachable, '/phones': unreachable });
+    setLanguage(language);
+    open('devices');
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
+    for (const [index, area] of areas.entries()) {
+      const alert = screen.getAllByRole('alert')[index]!;
+      expect(alert.textContent).toMatch(new RegExp(`^${area}: `));
+      expect(within(alert).getByRole('button', { name: `${retry}: ${area}` })).toBeDefined();
+    }
+  });
+
+  test('an error ends with its section, and one about people stays in every section', async () => {
+    mockCore({ ...household, 'POST /people': refuse(500), 'DELETE /devices/3': refuse(500) });
+    const { rerender } = open();
+    fireEvent.change(await screen.findByLabelText('Vorname'), { target: { value: 'Mia' } });
+    press('Einladen');
+    await screen.findByRole('alert');
+    rerender(<ControlCenter section="devices" pebbo={pebboWith()} />);
+    await screen.findByText('Wohnzimmer');
+    clickAndConfirm('Entfernen: Gerät mit dem Namen Wohnzimmer');
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
+    rerender(<ControlCenter section="reminders" pebbo={pebboWith()} />);
+    expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
+      'Personen: Im Kern ist etwas schiefgegangen. Versuch es nochmal.',
+    ]);
   });
 
   test('explains missing access without calling the core unreachable', async () => {
@@ -475,12 +522,12 @@ describe('when something goes wrong', () => {
     fireEvent.change(screen.getByLabelText('First name'), { target: { value: 'Sara' } });
     press('Invite');
     await act(() => vi.advanceTimersByTimeAsync(10));
-    expect(screen.getByRole('alert').textContent).toBe('There is already someone called Sara.');
+    expect(screen.getByRole('alert').textContent).toBe('Profiles: There is already someone called Sara.');
     // The list is read again every few seconds. That must not wipe the error.
     await act(() => vi.advanceTimersByTimeAsync(9000));
     expect(screen.getByRole('alert')).toBeDefined();
     expect((screen.getByLabelText('First name') as HTMLInputElement).value).toBe('Sara');
-    press('Close message');
+    press('Close message: Profiles');
     expect(screen.queryByRole('alert')).toBeNull();
     // Back to where it can be corrected.
     expect(document.activeElement).toBe(button('Invite'));
@@ -495,16 +542,16 @@ describe('when something goes wrong', () => {
     await wait(10);
     clickAndConfirm('Entfernen: Sara');
     await wait(10);
-    press('Meldung schliessen');
+    press('Meldung schliessen: Personen');
     expect(document.activeElement).toBe(button('Entfernen: Sara'));
 
     clickAndConfirm('Entfernen: Sara');
     await wait(10);
-    button('Meldung schliessen').focus();
+    button('Meldung schliessen: Personen').focus();
     people.pop();
     await wait(4100);
     expect(screen.queryByText('Sara')).toBeNull();
-    press('Meldung schliessen');
+    press('Meldung schliessen: Personen');
     expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Personen' }));
   });
 
@@ -585,8 +632,76 @@ describe('when something goes wrong', () => {
     confirm('Abbrechen');
     expect(document.activeElement).toBe(button('Entfernen: Sara'));
     clickAndConfirm('Entfernen: Sara');
-    expect((await screen.findByRole('alert')).textContent).toBe('Im Kern ist etwas schiefgegangen. Versuch es nochmal.');
+    expect((await screen.findByRole('alert')).textContent).toBe('Personen: Im Kern ist etwas schiefgegangen. Versuch es nochmal.');
     expect(document.activeElement).toBe(button('Entfernen: Sara'));
+  });
+
+  describe('when the entry behind an open question disappears', () => {
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const device = (id: number, name: string) => ({ ...household['/devices'][0]!, id, name });
+    const focusedEntry = () => document.activeElement?.closest('.entry')?.querySelector('.entry-title')?.textContent;
+
+    /** Asks whether to remove the second of four bodies, which `gone` then removes behind the question. */
+    async function ask(gone: number[]) {
+      vi.useFakeTimers();
+      let devices = [device(1, 'Eins'), device(2, 'Zwei'), device(3, 'Drei'), device(4, 'Vier')];
+      const core = mockCore({ ...household, '/devices': () => devices, 'DELETE /devices/2': refuse(404, 'Dieses Gerät gibt es nicht.') });
+      open('devices');
+      await wait(10);
+      press('Entfernen: Gerät mit dem Namen Zwei');
+      devices = devices.filter(({ id }) => !gone.includes(id));
+      await wait(4100);
+      expect(screen.queryByText('Zwei')).toBeNull();
+      // The question stays open and keeps the focus until it is answered.
+      expect(document.activeElement).toBe(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Abbrechen' }));
+      return core;
+    }
+
+    test.each([
+      ['the next one', [2], 'Drei'],
+      ['the closest one that is left', [2, 3], 'Vier'],
+      ['the one before', [2, 3, 4], 'Eins'],
+    ])('the focus goes to %s', async (_, gone, expected) => {
+      await ask(gone);
+      confirm('Abbrechen');
+      await wait(10);
+      expect(focusedEntry()).toContain(expected);
+      expect(document.activeElement?.getAttribute('aria-label')).toMatch(/^Weiter in der Liste mit: /);
+    });
+
+    test('the focus goes to the area if nothing is left, also with Escape', async () => {
+      await ask([1, 2, 3, 4]);
+      // The browser closes the dialog by itself.
+      act(() => (screen.getByRole('alertdialog') as HTMLDialogElement).close());
+      await wait(10);
+      expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Roboterkörper' }));
+    });
+
+    test('a later choice of focus stays, also through refreshes', async () => {
+      await ask([2]);
+      const dialog = screen.getByRole('alertdialog') as HTMLDialogElement;
+      const field = screen.getByLabelText('Kopplungscode vom Bildschirm des Geräts');
+      act(() => {
+        dialog.close();
+        // Before the page hears that the dialog is closed.
+        field.focus();
+      });
+      await wait(10);
+      expect(document.activeElement).toBe(field);
+      await wait(4100);
+      expect(document.activeElement).toBe(field);
+    });
+
+    test('a yes says that it is gone, and closing that error leads back to the list', async () => {
+      const core = await ask([2]);
+      confirm('Entfernen');
+      await wait(10);
+      expect(core.calls).toContainEqual({ url: '/devices/2', method: 'DELETE' });
+      expect(screen.getByRole('alert').textContent).toBe('Roboterkörper: Dieses Gerät gibt es nicht.');
+      expect(focusedEntry()).toContain('Drei');
+      press('Meldung schliessen: Roboterkörper');
+      expect(focusedEntry()).toContain('Drei');
+    });
   });
 
   test('a second click does not send a form twice', async () => {

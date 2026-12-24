@@ -10,7 +10,7 @@ export function Reminders({ people }: { people: Person[] }) {
   const { language, t, format } = useI18n();
   const reminders = useResource(controlApi.reminders, REFRESH_MS);
   return (
-    <Panel resource={reminders}>
+    <Panel area={t.control.sections.reminders.label} resource={reminders}>
       {(items) =>
         items.length === 0 ? (
           <FaceNote face="happy" title={t.reminders.emptyTitle}>

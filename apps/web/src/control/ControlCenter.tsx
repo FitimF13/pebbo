@@ -71,7 +71,7 @@ function Frame({ section, pebbo }: ControlCenterProps) {
           </h1>
           <p>{intro}</p>
         </header>
-        <Panel resource={household}>
+        <Panel area={t.control.sections.people.label} resource={household}>
           {({ people, claims }) =>
             people.length === 0 ? (
               <OwnerSetup run={household.run} />
@@ -142,6 +142,10 @@ function Rail({ section, pebbo, reachable, locked }: { section: Section; pebbo: 
         if (event.key !== 'Escape' || !open) return;
         setOpen(false);
         menuButton.current?.focus();
+      }}
+      // The open menu would cover what the keyboard moves on to.
+      onBlur={({ currentTarget, relatedTarget }) => {
+        if (relatedTarget && !currentTarget.contains(relatedTarget)) setOpen(false);
       }}
     >
       <a ref={home} className="rail-pebbo" href={HOME}>

@@ -73,7 +73,7 @@ Details and more examples are in [routines, calendar and the morning briefing](r
 - Routines run in the core even when no language model is available. Spoken routines need a connected PC app or body and stay silent during quiet hours.
 - "Trag mir morgen um neun den Zahnarzt ein" adds an appointment, "Was habe ich morgen?" reads a day. Today's appointments are part of Pebbo's context for the recognised person.
 - The first time Pebbo recognises you on a day (from 05:00), it offers a short overview of the day if something is planned.
-- The control centre has the sections **Routinen** (pause, resume, approve, test, delete, run log) and **Kalender** (appointments and read-only ICS subscriptions). A subscription outside the home network is contacted only after you switch on "Externen Host erlauben" for it.
+- The control centre has the sections **Routinen** (pause, resume, approve, test, delete, run log; the owner can also approve in the chat of their paired phone when Pebbo asks for it, and renews an approval that no longer holds by pausing and resuming the routine here) and **Kalender** (appointments and read-only ICS subscriptions). A subscription outside the home network is contacted only after you switch on "Externen Host erlauben" for it.
 
 ## Smart home and music
 

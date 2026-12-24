@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
-import { button, clickAndConfirm, mockCore, press, renderPanel } from '../test/core';
+import { MESSAGES } from '../i18n';
+import { button, clickAndConfirm, mockCore, press, refuse, renderPanel } from '../test/core';
 import type { Person } from './api';
 import { Calendar } from './Calendar';
 import { Routines } from './Routines';
@@ -72,7 +73,7 @@ test('lists routines, approves, pauses, tries and shows the run log', async () =
 
   expect(await screen.findByText('Jeden Tag um 07:00 sage ich «Guten Morgen».')).toBeDefined();
   expect(screen.getByText('Wartet auf Freigabe')).toBeDefined();
-  expect(screen.getByText(/Mia · braucht die Freigabe des Besitzers/)).toBeDefined();
+  expect(screen.getByText(/Mia · nur mit Freigabe des Besitzers/)).toBeDefined();
 
   fireEvent.click(button('Freigeben: Alex kommt'));
   await core.received('POST', '/routines/2/status', { status: 'active' });
@@ -117,6 +118,36 @@ test('pausing, resuming and approving keep the keyboard focus', async () => {
   press('Freigeben: Alex kommt');
   await waitFor(() => expect(screen.queryByText('Wartet auf Freigabe')).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(screen.getByText(/^Alex kommt/).closest('li')));
+});
+
+test.each([
+  ['de', 'Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.', 'nicht ausgeführt, braucht eine Freigabe', /gekoppelten Handy/],
+  ['en', 'Only an owner can approve this routine, and there is none.', 'not carried out, needs an approval', /paired phone/],
+] as const)('says in %s what a missing approval means and where to give it', async (language, noOwner, held, phone) => {
+  const { common, control, routines: texts } = MESSAGES[language];
+  const run = (responses['/routine-runs'] as object[])[0]!;
+  mockCore({
+    ...responses,
+    '/routine-runs': [
+      { ...run, result: 'failed', actions: [{ text: 'schliesse ich die Haustür auf', ok: false, outcome: 'held' }] },
+      { ...run, id: 6, result: 'skipped', conditions: [{ text: 'der Besitzer die Routine freigegeben hat', ok: false }], actions: [] },
+    ],
+    'POST /routines/2/status': refuse(409, 'Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.'),
+  });
+  renderPanel(<Routines people={people} />, language);
+  await screen.findByText(texts.status.waiting);
+  // Both ways to approve, and how to renew an approval that no longer holds.
+  const hint = screen.getByText(texts.hint);
+  expect(hint.textContent).toMatch(phone);
+  for (const action of [texts.approve, texts.pause, texts.resume]) expect(hint.textContent).toMatch(new RegExp(`[«“]${action}[»”]`));
+
+  fireEvent.click(button(common.actionOn(texts.log, 'Guten Morgen')));
+  const log = screen.getByRole('list', { name: texts.log }).textContent;
+  expect(log).toContain(`(${held})`);
+  expect(log).toContain(`${texts.notOk}, ${texts.condition}: der Besitzer die Routine freigegeben hat`);
+
+  press(common.actionOn(texts.approve, 'Alex kommt'));
+  expect((await screen.findByRole('alert')).textContent).toBe(`${control.sections.routines.label}: ${noOwner}`);
 });
 
 test('explains in English why a calendar could not be read', async () => {

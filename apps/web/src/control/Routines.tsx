@@ -28,7 +28,7 @@ export function Routines({ people }: { people: Person[] }) {
   const { t } = useI18n();
   const resource = useResource(readRoutines, REFRESH_MS);
   return (
-    <Panel resource={resource}>
+    <Panel area={t.control.sections.routines.label} resource={resource}>
       {({ routines, runs }) => (
         <>
           {t.routines.germanNote && routines.length > 0 && <p className="hint">{t.routines.germanNote}</p>}
