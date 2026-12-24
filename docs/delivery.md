@@ -32,7 +32,7 @@ Pebbo tells four places apart:
 
 The signals:
 
-- **Voice:** each stretch of speech is checked on its own, from its first sound to its end. From the moment someone starts speaking until Pebbo knows who it was, nothing personal is said on any body. Only a whole stretch that clearly matches one person counts as that person being near. Every other stretch blocks personal speech for everyone, on every body, for the whole near window: a voice that matches nobody, another person of the household, a stretch too short or too uncertain to tell, one that was longer than Pebbo keeps or ended with the connection, and one whose check failed or did not finish within 30 seconds. A clean sentence of the person afterwards does not lift the block, because the other voice may still be in the room.
+- **Voice:** each stretch of speech is checked on its own, from its first sound to its end. From the moment Pebbo notices that someone is speaking until it knows who it was, no reminder is started on any body, and one that is playing is stopped (see [from the decision to the loudspeaker](#from-the-decision-to-the-loudspeaker)). Only a whole stretch that clearly matches one person counts as that person being near, from the moment the speech ended, not from the moment the check finished. Every other stretch blocks personal speech for everyone, on every body, for the whole near window: a voice that matches nobody, another person of the household, a stretch too short or too uncertain to tell, one that was longer than Pebbo keeps, during which Pebbo handled a turn, whose audio did not arrive or that ended with the connection, and one whose check failed or did not finish within 30 seconds. A check that finishes later than that counts as unclear, whether or not anything asked in between. A clean sentence of the person afterwards does not lift the block, because the other voice may still be in the room. The same check of the stretch decides what Pebbo does for a person in a conversation (decision 151), so a stretch is compared at most twice: together with the stretches just before it, and on its own.
 - **Phone app:** every authenticated request of a paired phone counts. From a private address of the home network it means "at home". Requests from the computer itself say nothing. "Away from home" is reported by the relay (decision 38), see [the relay's part](#the-relays-part). A phone that is asleep sends nothing, so a silent phone never means "away".
 - **Away switch:** the person sets it in the app, optionally with a time after which it turns itself off. It beats every other signal.
 
@@ -54,19 +54,42 @@ The waiting time is 3 minutes by default and can be set per person between 30 se
 
 ### From the decision to the loudspeaker
 
-Between the decision to say a reminder and its first word, an answer may still be playing and someone may start to speak. So the conversation holds a reminder while Pebbo is speaking and asks the rule again right before the first word. If it no longer allows speech, not a word is said and the reminder goes to the phone.
+Between the decision to say a reminder and its first sound, an answer may still be playing, speech synthesis takes time and someone may start to speak. So a conversation handles one reminder at a time, in three steps:
 
-A reminder counts as said only when the conversation confirms that all of its audio was handed to the PC app or the body without an interruption. The core never guesses that from the length of the text.
+1. Before speech synthesis it asks the rule. If the rule says no, nothing is synthesised.
+2. The finished audio is held back in front of the audio output until everything Pebbo was saying before has left the output. Then the rule is asked again, and only if it still allows speech the audio is released.
+3. After the audio output the conversation counts what the PC app or the body took.
+
+The next reminder starts at step 1 only when the one before it is settled, so a reminder that waits is never audio that is already on its way.
+
+While a reminder is being synthesised, waits or plays, it is stopped when
+
+- someone starts to speak, at any body or PC app, also while Pebbo sleeps and also if it turns out to be the person themself,
+- the body reports that it stopped playing,
+- the conversation is interrupted or ends, or
+- the router stops waiting, 60 seconds after it asked for the reminder.
+
+A reminder that is stopped before its first sound goes to the phone and may be said once later. A reminder that is stopped after its first sound goes to the phone and is not said again.
+
+A reminder counts as played only when the conversation counted all of its audio at the output: every piece was taken by the PC app or the body, and nothing stopped it. A piece that was refused, an output that hangs, audio that was dropped by an interruption and synthesis that gave no audio or failed all count as not played. The core never guesses it from the length of the text.
 
 | What happened | What Pebbo does |
 | --- | --- |
 | Played to the end | The reminder follows into the outbox after the waiting time |
-| Held back before the first word | Phone at once. It may still be said once later. |
-| Interrupted, speech synthesis failed, the conversation ended, or no confirmation within 60 seconds | Phone at once. It is not said again. |
+| Held back before the first sound | Phone at once. It may still be said once later. |
+| Stopped after the first sound, speech synthesis failed, the conversation ended, or no confirmation within 60 seconds | Phone at once. It is not said again. |
 
-"Played" means the core handed over the whole audio. Whether the loudspeaker was on, or anyone listened, the core does not know, which is why the phone still gets the reminder.
+"Played" means the core handed over the whole audio. Whether the loudspeaker was on, whether the body played what it took, or whether anyone listened, the core does not know, which is why the phone still gets the reminder.
 
 A body that does not answer never delays the reminders of other people or bodies.
+
+### Where the text of a reminder goes
+
+A reminder is said to one person, and whoever speaks next may be someone else. So its text leaves the core as audio only:
+
+- It is not added to the language model's context, so no later turn can quote or summarise it. The same holds when it was stopped or failed.
+- It is not shown as a caption in the PC app and not kept as something Pebbo said in the conversation.
+- It is not written to the log. Speech synthesis names the text it works on in its own log lines, also in warnings when it produces no audio. For 15 minutes from the start of an announcement, the core replaces the text, in every form it takes on the way to the voice, with `[private]` in every log line, whoever writes the line.
 
 ### Restarts and failures
 
@@ -74,7 +97,7 @@ The core records each step before it acts on it. A reminder is marked as begun b
 
 ### Reminders from before the outbox
 
-Earlier versions showed a phone every due reminder since its last acknowledgement. When the outbox is created, the due reminders a paired phone had not acknowledged by then are moved into the person's outbox, so none is lost with the update. Pebbo does not say them again.
+Earlier versions showed a phone every due reminder since its last acknowledgement. At the first start with the outbox, the due reminders a paired phone had not acknowledged by then are moved into the person's outbox, so none is lost with the update. Pebbo does not say them again. The move and the note that it is done are written in one database step: if the core stops in between, the next start does all of it again, and once it is done it never runs again, so an entry that was acknowledged since does not come back.
 
 ## Urgent reminders
 
@@ -102,7 +125,7 @@ All routes are below `/api/app` and need the phone's token (see [phone app](phon
 | Route | Purpose |
 | --- | --- |
 | `GET /notifications` | The person's outbox: `[{id, kind, text, due_at, due_text, urgent, spoken, queued_at}]`. `spoken` is true only if the reminder was played to the end. |
-| `POST /notifications/ack` `{ids}` | Acknowledge these entries, at most 500 at once. Entries this phone was not given are ignored. |
+| `POST /notifications/ack` `{ids}` | Acknowledge these entries, at most 500 in one request (`ACKNOWLEDGE_LIMIT` in the contracts). The app sends a longer list in parts, one after the other, and stops at the first part that fails, so what was not sent stays open. Entries this phone was not given are ignored. |
 | `GET /delivery` | `{settings, presence, urgent_reminders}`: the settings, the place with the kind and age of its signals in minutes, and the open reminders marked urgent |
 | `PUT /delivery/settings` `{speak?, quiet?, escalate_seconds?}` | Change the given settings. `quiet` is `{mode: "household" \| "own" \| "off", start?, end?}` with times as `HH:MM`. |
 | `PUT /delivery/away` `{away, minutes?}` | Turn the away switch on or off. With `minutes` (up to 14 days) it turns itself off. |
@@ -124,12 +147,16 @@ Push notifications are not built yet. The router reports every change of an outb
 - No relay exists yet, so nothing reports "away from home" except the away switch.
 - Urgency cannot be set by voice yet, and Pebbo's spoken confirmation of a new reminder does not say how it will be delivered.
 - A reminder cannot be acknowledged by voice. Every spoken reminder therefore also appears on the phone after the waiting time.
-- Caution costs spoken reminders. The person's own short "ok" or "ja", a cough, or a sentence Pebbo is not sure about silence personal speech for the near window just like a guest does, and so do a television, a radio or Pebbo's own voice from a loudspeaker. In a lively room most reminders arrive on the phone.
-- Pebbo notices speech only when its voice detection does, a fraction of a second after the first sound. A reminder that is already being synthesised when someone starts to speak is stopped only by the interruption that follows, and then goes to the phone.
+- Caution costs spoken reminders. The person's own short "ok" or "ja", a cough, or a sentence Pebbo is not sure about silence personal speech for the near window just like a guest does, and so do a television, a radio or Pebbo's own voice from a loudspeaker. Any speech Pebbo notices while a reminder plays stops it, also the person's own and, where the microphone hears the loudspeaker, Pebbo's own voice. In a lively room most reminders arrive on the phone.
+- Pebbo notices speech only when its voice detection does, a fraction of a second after the first sound. Until then a reminder goes on.
+- A stop cannot take back audio that already left the core. The piece that is being handed over at that moment, 40 milliseconds on the PC app, and whatever the body has buffered can still be heard. The core asks the body to stop, but does not learn whether it did.
+- The core knows what it handed over, not what was heard. A body that takes the audio and plays nothing looks the same as one that plays it.
+- The log protection covers the text of private reminders. What a person says and what Pebbo answers can still appear in debug lines of the speech components, as before. If turning a reminder's text into speech fails outright, the error sent to the connected PC app may name the text.
+- A reminder has no caption in the PC app, also for the person it is for.
 - A person without a paired phone gets a reminder that could not be said only when Pebbo next recognises them alone. Outbox entries do not expire, and the control centre does not show them.
-- Checking each stretch of speech on its own costs one more voice comparison in the background when the stretch is not exactly the audio Pebbo collected for the sentence. Its effect on a slow computer is not measured yet.
+- Checking a stretch of speech on its own costs one more voice comparison in the background whenever it follows other stretches. Its effect on a slow computer is not measured yet.
 - None of this was checked with real voices, bodies or phones yet.
 
 ## Tests
 
-`core/tests/test_delivery.py` runs offline with the network guard, a fake clock and synthetic people. Voices enter through the pipeline's real speaker check and its callbacks, with a stand-in only for the voice model, and announcements pass the real gate and playback confirmation, partly inside a running pipeline with a stand-in for speech synthesis. Covered are: the four places; speech that is still going on, a guest, another person, a short, uncertain, overlong or dropped stretch and a failed, slow or hanging check, each on every body and in both orders with the person's clean sentence; the away switch; contradicting signals; quiet hours per household and per person across both daylight saving changes; urgency and the waiting time; a reminder held back before its first word, interrupted, without audio, on a body that hangs or disconnects; speech that is no acknowledgement; acknowledgement by numbers from two phones at once, a sleeping phone and a phone that was removed or replaced during its request; removed people and reset voices with a check still under way; concurrent runs; a crash between marking and speaking; a core that was off; reminders from before the outbox; the settings API and its scoping; and a stand-in relay that reports "away from home".
+`core/tests/test_delivery.py` runs offline with the network guard, a fake clock and synthetic people. Voices enter through the pipeline's real speaker check and its callbacks, with a stand-in only for the voice model. Announcements pass the real three steps, in part with stand-ins around them and in part inside a running pipeline with a real speech service class and a real audio output class that make and take synthetic tones. Covered are: the four places; speech that is still going on, a guest, another person, a short, uncertain, overlong or dropped stretch and a failed, slow, hanging or late check, each on every body and in both orders with the person's clean sentence; the away switch; contradicting signals; quiet hours per household and per person across both daylight saving changes; urgency and the waiting time; two due reminders with a guest who speaks during the first; a guest who speaks during synthesis or playback while Pebbo sleeps, at the same or another body; a reminder behind an answer; a reminder that is interrupted, without audio, with failing synthesis, on a body that hangs, refuses audio, reports a stop or disconnects, and one that is too slow for the router; the model's context, the captions and the log after each of these; speech that is no acknowledgement; acknowledgement by numbers from two phones at once, a sleeping phone and a phone that was removed or replaced during its request; removed people and reset voices with a check still under way; concurrent runs; a crash between marking and speaking; a core that was off; reminders from before the outbox, also when the step stops half way; the settings API and its scoping; and a stand-in relay that reports "away from home". The app's tests (`apps/mobile/src/api/client.test.ts`) cover acknowledging more than 500 entries in parts.
