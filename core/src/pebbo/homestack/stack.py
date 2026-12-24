@@ -24,6 +24,7 @@ from typing import Any
 
 from pebbo.homestack import docker as engine
 from pebbo.homestack import images, layout
+from pebbo.homestack.browser import problems as browser_problems
 from pebbo.homestack.container import snapshot as snapshots
 from pebbo.homestack.homeassistant import Client, HomeAssistantError, responds
 from pebbo.homestack.layout import (
@@ -278,6 +279,7 @@ class HomeStack:
         self.url = layout.home_assistant_url(self.settings) + MCP_PATH
         self.home_assistant_url = layout.home_assistant_url(self.settings)
         self.music_assistant_url = layout.music_assistant_url()
+        self.page_url = layout.page_url(self.settings)
         self._runner = runner
         self._endpoint = endpoint
         self._has_docker = has_docker
@@ -325,7 +327,8 @@ class HomeStack:
         if managed or not answering:
             steps.append(
                 "Start Home Assistant and Music Assistant for this computer only, on "
-                f"{self.home_assistant_url} and {self.music_assistant_url}, without a way to the internet."
+                f"{self.home_assistant_url} and {self.music_assistant_url}, without a way to the internet, "
+                f"and the local page to look after them in a browser on {self.page_url}."
             )
         token = _read_text(directory / SECRETS / TOKEN_FILE)
         started = (directory / HOME_ASSISTANT / ".HA_VERSION").exists()
@@ -355,7 +358,7 @@ class HomeStack:
         published = any(service.name == GATEWAY and not service.ended for service in self._services(docker))
         self._require_room_to_write(docker)
         if not published:
-            for port in (self.settings.port, MUSIC_ASSISTANT_PORT):
+            for port in (self.settings.port, MUSIC_ASSISTANT_PORT, self.settings.page_port):
                 if not self._port_free(port):
                     raise self._failure(
                         docker,
@@ -459,7 +462,12 @@ class HomeStack:
             return [*items, Check("home_stack_services", "error", message, fix), *seal]
         items.append(Check("home_stack_services", "ok", "Home Assistant and Music Assistant are running."))
         items += seal
-        return [*items, self._home_assistant_check(directory), self._music_assistant_check()]
+        return [
+            *items,
+            self._browser_check(),
+            self._home_assistant_check(directory),
+            self._music_assistant_check(),
+        ]
 
     # --- running the stack ---
 
@@ -983,7 +991,7 @@ class HomeStack:
         _write_secret(
             directory / SECRETS / LOGIN_FILE,
             "Home Assistant, installed by Pebbo\n"
-            f"Address:  {self.home_assistant_url}\n"
+            f"Address:  {self.page_url}\n"
             f"Username: {OWNER_USERNAME}\n"
             f"Password: {password}\n\n"
             "Sign in, change the password under your profile > Security, then delete this file.\n"
@@ -1063,6 +1071,15 @@ class HomeStack:
             message = f"Other accounts on this computer can enter these folders of the home stack: {listed}."
             return Check(name, "warning", message, fix)
         return Check(name, "ok", "The home stack's folder is closed to the other accounts on this computer.")
+
+    def _browser_check(self) -> Check:
+        """Whether the gateway limits what a browser requests, asked the way a browser would."""
+        name = "home_stack_browser"
+        if found := browser_problems(self.settings):
+            fix = f"Do not open the two services in a browser. {_REPEAT}"
+            return Check(name, "error", " ".join(found), fix)
+        message = f"The local page {self.page_url} keeps the pages of both services on this computer."
+        return Check(name, "ok", message)
 
     def _home_assistant_check(self, directory: Path) -> Check:
         name = "home_stack_home_assistant"

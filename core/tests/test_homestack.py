@@ -470,6 +470,7 @@ class Docker:
         published = {
             "8123/tcp": [{"HostIp": self.host_ip, "HostPort": "8123"}],
             "8095/tcp": [{"HostIp": self.host_ip, "HostPort": "8095"}],
+            "8124/tcp": [{"HostIp": self.host_ip, "HostPort": "8124"}],
         }
         joined = name in (HOME_ASSISTANT, MUSIC_ASSISTANT)
         networks = {SANDBOX: [SEALED], GATEWAY: [f"{PROJECT}_edge", SEALED]}.get(name, [])
@@ -575,6 +576,8 @@ def music(monkeypatch: pytest.MonkeyPatch, docker: Docker) -> dict[str, bool]:
         return running and (answers["up"] or name == HOME_ASSISTANT)
 
     monkeypatch.setattr(stack_module, "responds", fake)
+    # The gateway itself is tested in test_homestack_gateway.py.
+    monkeypatch.setattr(stack_module, "browser_problems", lambda settings: [])
     return answers
 
 
@@ -637,7 +640,8 @@ def test_plan_names_every_step_and_download_and_changes_nothing(
         f"Download Music Assistant {images.MUSIC_ASSISTANT.version} (about 758 MB) from {hosts}, "
         "unless Docker has it already.",
         "Start Home Assistant and Music Assistant for this computer only, on "
-        f"http://127.0.0.1:{home.port} and http://127.0.0.1:8095, without a way to the internet.",
+        f"http://127.0.0.1:{home.port} and http://127.0.0.1:8095, without a way to the internet, "
+        "and the local page to look after them in a browser on http://127.0.0.1:8124.",
         'Create the Home Assistant account "owner", keep its first password in '
         f"{tmp_path / 'home-stack' / 'secrets' / 'home-assistant-first-login.txt'}, switch on its MCP "
         "server and give Pebbo its own access token.",
@@ -665,7 +669,8 @@ def test_plan_runs_no_docker_command_and_names_every_possible_download(
         f"Download Home Assistant {images.HOME_ASSISTANT.version}",
         f"Download Music Assistant {images.MUSIC_ASSISTANT.version}",
         "Start Home Assistant and Music Assistant for this computer only, on "
-        f"http://127.0.0.1:{home.port} and http://127.0.0.1:8095, without a way to the internet.",
+        f"http://127.0.0.1:{home.port} and http://127.0.0.1:8095, without a way to the internet, "
+        "and the local page to look after them in a browser on http://127.0.0.1:8124.",
     ]
     assert all(step.endswith("unless Docker has it already.") for step in steps[:2])
 
@@ -680,7 +685,8 @@ def test_plan_runs_no_docker_command_and_names_every_possible_download(
         f"Write the home stack's files to {directory}.",
         f"Download Home Assistant {images.HOME_ASSISTANT.version}",
         "Start Home Assistant and Music Assistant for this computer only, on "
-        f"http://127.0.0.1:{home.port} and http://127.0.0.1:8095, without a way to the internet.",
+        f"http://127.0.0.1:{home.port} and http://127.0.0.1:8095, without a way to the internet, "
+        "and the local page to look after them in a browser on http://127.0.0.1:8124.",
     ]
 
     assert len(docker.calls) == asked
@@ -820,7 +826,7 @@ def test_install_starts_a_sealed_stack_and_prepares_home_assistant(
     assert home.account["name"] == "Owner" and home.account["language"] == "de"
     assert len(home.account["password"]) >= 20
     assert "Username: owner\n" in login and f"Password: {home.account['password']}\n" in login
-    assert f"http://127.0.0.1:{home.port}" in login
+    assert "Address:  http://127.0.0.1:8124\n" in login
 
     assert home.onboarded
     assert home.region == {"time_zone": "Europe/Zurich", "language": "de"}
@@ -1303,7 +1309,7 @@ def test_an_action_that_is_refused_early_still_stops_an_open_stack(
         def full(path: Path, text: str, mode: int) -> Path:
             raise OSError(errno.ENOSPC, "No space left on device")
 
-        (directory / "tools" / "forward.py").write_text("# changed\n", encoding="utf-8")
+        (directory / "tools" / "gateway.py").write_text("# changed\n", encoding="utf-8")
         monkeypatch.setattr(layout, "_prepare", full)
         expected = "files cannot be written"
     elif failing == "restore":
@@ -2112,6 +2118,7 @@ def test_check_is_empty_without_a_stack_and_all_ok_with_one(
         ("home_stack_services", "ok"),
         ("home_stack_network", "ok"),
         ("home_stack_access", "ok"),
+        ("home_stack_browser", "ok"),
         ("home_stack_home_assistant", "ok"),
         ("home_stack_music_assistant", "ok"),
     ]
@@ -2121,7 +2128,11 @@ def test_check_is_empty_without_a_stack_and_all_ok_with_one(
 
 
 def test_check_names_what_is_wrong_and_how_to_correct_it(
-    tmp_path: Path, docker: Docker, home: HomeAssistant, music: dict[str, bool]
+    tmp_path: Path,
+    docker: Docker,
+    home: HomeAssistant,
+    music: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stack = make(docker, home)
     stack.install(tmp_path)
@@ -2131,6 +2142,12 @@ def test_check_names_what_is_wrong_and_how_to_correct_it(
         (check,) = [check for check in stack.check(tmp_path) if check.id == identifier]
         return check.status, check.message, check.fix
 
+    monkeypatch.setattr(stack_module, "browser_problems", lambda settings: ["Synthetic finding."])
+    assert found("home_stack_browser") == (
+        "error",
+        "Synthetic finding.",
+        "Do not open the two services in a browser. Run setup with the managed home stack again.",
+    )
     music["up"] = False
     assert found("home_stack_music_assistant")[0] == "error"
     home.version = "2099.1.0"
@@ -2150,7 +2167,8 @@ def test_check_names_what_is_wrong_and_how_to_correct_it(
     docker.host_ip = "0.0.0.0"  # noqa: S104
     assert found("home_stack_access")[:2] == (
         "error",
-        "Port 8123/tcp is reachable from other computers. Port 8095/tcp is reachable from other computers.",
+        "Port 8123/tcp is reachable from other computers. Port 8095/tcp is reachable from other computers. "
+        "Port 8124/tcp is reachable from other computers.",
     )
     docker.report = {"sealed": False, "problems": [ROUTE]}
     open_network = f"{BOTH} are not stopped although the network is not shown to be sealed. {ROUTE}"
@@ -2160,10 +2178,10 @@ def test_check_names_what_is_wrong_and_how_to_correct_it(
         file.write("default_config:\nmy:\n")
     status, message, _ = found("home_stack_configuration")
     assert status == "warning" and "default_config, my" in message
-    (directory / "tools" / "forward.py").write_text("# changed\n", encoding="utf-8")
+    (directory / "tools" / "gateway.py").write_text("# changed\n", encoding="utf-8")
     assert found("home_stack_files")[:2] == (
         "warning",
-        "These files differ from this version of Pebbo: tools/forward.py.",
+        "These files differ from this version of Pebbo: tools/gateway.py.",
     )
 
     docker.containers[HOME_ASSISTANT]["Health"] = "unhealthy"

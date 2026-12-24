@@ -87,9 +87,13 @@ services:
     entrypoint:
       - "python3"
       - "-P"
-      - "/opt/pebbo/forward.py"
+      - "/opt/pebbo/gateway.py"
     command:
-      - "8123=sandbox:8123"
+      - "--local-page"
+      - "8124:8124"
+      - "--home-assistant"
+      - "8123:8123=sandbox:8123"
+      - "--music-assistant"
       - "8095=sandbox:8095"
     networks:
       - "edge"
@@ -97,8 +101,10 @@ services:
     ports:
       - "127.0.0.1:8123:8123"
       - "127.0.0.1:8095:8095"
+      - "127.0.0.1:8124:8124"
     volumes:
-      - "./tools/forward.py:/opt/pebbo/forward.py:ro"
+      - "./tools/gateway.py:/opt/pebbo/gateway.py:ro"
+      - "./tools/browser:/opt/pebbo/browser:ro"
     depends_on:
       sandbox:
         condition: "service_healthy"
@@ -107,8 +113,9 @@ services:
         - "CMD"
         - "python3"
         - "-P"
-        - "/opt/pebbo/forward.py"
+        - "/opt/pebbo/gateway.py"
         - "--probe"
+        - "127.0.0.1:8124"
         - "127.0.0.1:8123"
         - "127.0.0.1:8095"
       interval: "30s"

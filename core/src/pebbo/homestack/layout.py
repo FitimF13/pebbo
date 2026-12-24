@@ -27,6 +27,8 @@ STACK_DIRECTORY = "home-stack"
 COMPOSE_FILE = "compose.yaml"
 LOOPBACK = "127.0.0.1"
 HOME_ASSISTANT_PORT = 8123
+# Pebbo's local page, which shows the two services in a browser.
+PAGE_PORT = 8124
 # Fixed, because Home Assistant and the owner's browser must reach Music Assistant at the
 # same address when the two are linked.
 MUSIC_ASSISTANT_PORT = 8095
@@ -42,6 +44,8 @@ SEALED_NETWORK, EDGE_NETWORK = "sealed", "edge"
 SECRETS = "secrets"
 BACKUPS = "backups"
 REPLACED = "replaced"
+# What the gateway serves to a browser itself.
+BROWSER_FILES = ("guard.js", "page.css", "page.html", "page.js")
 # Created empty, so that neither Docker nor a container creates them as root.
 DIRECTORIES = (HOME_ASSISTANT, MUSIC_ASSISTANT, "tools")
 # Hold sign-ins or copies of Home Assistant's accounts: for the owner's account only.
@@ -73,6 +77,8 @@ class Settings:
 
     # Home Assistant's port on this computer's loopback address.
     port: int = HOME_ASSISTANT_PORT
+    # The local page's port on the same address.
+    page_port: int = PAGE_PORT
     timezone: str = "Europe/Zurich"
     # The compose project. A second instance on the same computer needs its own.
     project: str = "pebbo-home"
@@ -80,6 +86,10 @@ class Settings:
     def __post_init__(self) -> None:
         if not 1024 <= self.port <= 65535 or self.port == MUSIC_ASSISTANT_PORT:
             raise ValueError("The Home Assistant port must be between 1024 and 65535 and not 8095.")
+        if not 1024 <= self.page_port <= 65535 or self.page_port in (self.port, MUSIC_ASSISTANT_PORT):
+            raise ValueError(
+                "The local page's port must be between 1024 and 65535, not 8095 and not Home Assistant's."
+            )
         if not re.fullmatch(r"[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*", self.timezone):
             raise ValueError("The time zone must be a name such as Europe/Zurich.")
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", self.project):
@@ -96,6 +106,10 @@ def home_assistant_url(settings: Settings) -> str:
 
 def music_assistant_url() -> str:
     return f"http://{LOOPBACK}:{MUSIC_ASSISTANT_PORT}"
+
+
+def page_url(settings: Settings) -> str:
+    return f"http://{LOOPBACK}:{settings.page_port}"
 
 
 def _python_check(interpreter: str, url: str) -> list[str]:
@@ -151,28 +165,38 @@ def compose(settings: Settings) -> dict[str, Any]:
                     "retries": 3,
                 },
             },
-            # The only container with a published port, on this computer's loopback only.
+            # The only container with published ports, on this computer's loopback only. It limits
+            # what a browser may request while it shows the two services.
             GATEWAY: {
                 **helper,
-                "entrypoint": ["python3", "-P", "/opt/pebbo/forward.py"],
+                "entrypoint": ["python3", "-P", "/opt/pebbo/gateway.py"],
                 "command": [
-                    f"{HOME_ASSISTANT_PORT}={SANDBOX}:{HOME_ASSISTANT_PORT}",
+                    "--local-page",
+                    f"{PAGE_PORT}:{settings.page_port}",
+                    "--home-assistant",
+                    f"{HOME_ASSISTANT_PORT}:{settings.port}={SANDBOX}:{HOME_ASSISTANT_PORT}",
+                    "--music-assistant",
                     f"{MUSIC_ASSISTANT_PORT}={SANDBOX}:{MUSIC_ASSISTANT_PORT}",
                 ],
                 "networks": [EDGE_NETWORK, SEALED_NETWORK],
                 "ports": [
                     f"{LOOPBACK}:{settings.port}:{HOME_ASSISTANT_PORT}",
                     f"{LOOPBACK}:{MUSIC_ASSISTANT_PORT}:{MUSIC_ASSISTANT_PORT}",
+                    f"{LOOPBACK}:{settings.page_port}:{PAGE_PORT}",
                 ],
-                "volumes": ["./tools/forward.py:/opt/pebbo/forward.py:ro"],
+                "volumes": [
+                    "./tools/gateway.py:/opt/pebbo/gateway.py:ro",
+                    "./tools/browser:/opt/pebbo/browser:ro",
+                ],
                 "depends_on": sealed,
                 "healthcheck": {
                     "test": [
                         "CMD",
                         "python3",
                         "-P",
-                        "/opt/pebbo/forward.py",
+                        "/opt/pebbo/gateway.py",
                         "--probe",
+                        f"{LOOPBACK}:{PAGE_PORT}",
                         f"{LOOPBACK}:{HOME_ASSISTANT_PORT}",
                         f"{LOOPBACK}:{MUSIC_ASSISTANT_PORT}",
                     ],
@@ -286,7 +310,8 @@ def managed_files(settings: Settings) -> dict[str, str]:
     """Files that are Pebbo's, by their path in the stack directory."""
     return {
         COMPOSE_FILE: _HEADER + to_yaml(compose(settings)),
-        "tools/forward.py": _script("forward.py"),
+        **{f"tools/browser/{name}": _script(f"browser/{name}") for name in BROWSER_FILES},
+        "tools/gateway.py": _script("gateway.py"),
         "tools/netcheck.py": _script("netcheck.py"),
         "tools/snapshot.py": _script("snapshot.py"),
     }
