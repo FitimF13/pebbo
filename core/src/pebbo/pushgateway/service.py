@@ -15,6 +15,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Literal
 
 from pebbo.pushgateway import fields
 from pebbo.pushgateway.grants import Grant, GrantStore
@@ -87,7 +88,8 @@ class SendResult:
     attempts: int = 0
 
 
-BodyReader = Callable[[], Awaitable[PushRequest | SendResult]]
+BodyError = Literal[Outcome.INVALID, Outcome.TOO_LARGE, Outcome.TIMEOUT]
+BodyReader = Callable[[], Awaitable[PushRequest | BodyError]]
 
 
 class PushGateway:
@@ -185,13 +187,9 @@ class PushGateway:
                 return refused
             acquired = True
             if not isinstance(request, PushRequest):
-                stopped = self._stopped(grant, now + ttl)
-                if stopped is not None:
-                    return self._refuse(stopped)
-                body = await request()
-                if isinstance(body, SendResult):
-                    stopped = self._stopped(grant, now + ttl)
-                    return self._refuse(stopped) if stopped is not None else body
+                body = await self._read_body(grant, request, now + ttl)
+                if isinstance(body, Outcome):
+                    return self._refuse(body)
                 request = body
             if not self._well_formed(request):
                 return self._refuse(Outcome.INVALID)
@@ -200,6 +198,31 @@ class PushGateway:
             if acquired:
                 self._slots.release()
             grant.usage.in_flight -= 1
+
+    async def _read_body(self, grant: Grant, read: BodyReader, deadline: float) -> PushRequest | Outcome:
+        """Only the service can issue a send result. Readers supply a request or a read error."""
+        stopped = self._stopped(grant, deadline)
+        if stopped is not None:
+            return stopped
+        read_by = self._clock() + self.limits.body_timeout
+        end = min(grant.expires_at, deadline, read_by)
+        timer = asyncio.timeout(end - self._clock())
+        try:
+            async with timer:
+                body = await read()
+        except TimeoutError:
+            body = Outcome.TIMEOUT
+        stopped = self._stopped(grant, deadline)
+        if stopped is not None:
+            return stopped
+        # The event loop's timer can fire before the injected clock advances.
+        if timer.expired() or self._clock() >= end:
+            if end == grant.expires_at:
+                return Outcome.UNAUTHORIZED
+            return Outcome.EXPIRED if end == deadline else Outcome.TIMEOUT
+        if isinstance(body, PushRequest) or body is Outcome.TOO_LARGE or body is Outcome.TIMEOUT:
+            return body
+        return Outcome.INVALID
 
     def _count(self, grant: Grant, now: float) -> int | None:
         """Count a request of a grant. Returns the seconds to wait when its window is full."""

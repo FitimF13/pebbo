@@ -5,7 +5,6 @@ nothing starts one. A request is authenticated from its header before its body i
 body is cut off at the limit while it arrives, and no answer repeats anything a client sent.
 """
 
-import asyncio
 import base64
 import binascii
 import json
@@ -20,7 +19,7 @@ from starlette.routing import Route
 from pebbo.pushgateway import fields
 from pebbo.pushgateway.limits import GatewayLimits
 from pebbo.pushgateway.providers import PROVIDERS
-from pebbo.pushgateway.service import Outcome, PushGateway, PushRequest, SendResult
+from pebbo.pushgateway.service import BodyError, Outcome, PushGateway, PushRequest, SendResult
 
 _log = logging.getLogger("pebbo.pushgateway")
 
@@ -88,17 +87,14 @@ async def _send(gateway: PushGateway, request: Request) -> SendResult:
     if credential is None:
         return SendResult(Outcome.UNAUTHORIZED)
 
-    async def read() -> PushRequest | SendResult:
+    async def read() -> PushRequest | BodyError:
         refused = _refused_before_reading(request, limits)
         if refused is not None:
-            return SendResult(refused)
+            return refused
         body = await _read(request, limits)
         if isinstance(body, Outcome):
-            return SendResult(body)
-        push = _parse(body, limits)
-        if push is None:
-            return SendResult(Outcome.INVALID)
-        return push
+            return body
+        return _parse(body, limits) or Outcome.INVALID
 
     return await gateway.submit(credential, read)
 
@@ -113,7 +109,7 @@ def _bearer(request: Request, limits: GatewayLimits) -> str | None:
     return credential
 
 
-def _refused_before_reading(request: Request, limits: GatewayLimits) -> Outcome | None:
+def _refused_before_reading(request: Request, limits: GatewayLimits) -> BodyError | None:
     """What the headers alone rule out, so that such a body is never read."""
     media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     if media_type != "application/json":
@@ -130,17 +126,14 @@ def _refused_before_reading(request: Request, limits: GatewayLimits) -> Outcome 
     return None
 
 
-async def _read(request: Request, limits: GatewayLimits) -> bytes | Outcome:
+async def _read(request: Request, limits: GatewayLimits) -> bytes | BodyError:
     """Read the body piece by piece and stop at the first one that exceeds the limit."""
     body = bytearray()
     try:
-        async with asyncio.timeout(limits.body_timeout):
-            async for chunk in request.stream():
-                if len(body) + len(chunk) > limits.max_body_bytes:
-                    return Outcome.TOO_LARGE
-                body += chunk
-    except TimeoutError:
-        return Outcome.TIMEOUT
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > limits.max_body_bytes:
+                return Outcome.TOO_LARGE
+            body += chunk
     except ClientDisconnect:
         return Outcome.INVALID
     return bytes(body)

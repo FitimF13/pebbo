@@ -24,7 +24,7 @@ The gateway is a service of its own that happens to live in the core's source tr
 - It opens no database, file or socket. Everything it knows is in the memory of its process and is gone after a restart.
 - It adds no dependency. Hashing and random values come from the standard library (`hmac`, `hashlib`, `secrets`); the package contains no cryptography of its own and never decrypts anything.
 
-Tests enforce the first three points (`core/tests/test_pushgateway.py`).
+The import test in `core/tests/test_pushgateway.py` starts a separate Python interpreter without site startup hooks. Before importing the gateway it installs and checks its own audit hook to block Python socket creation and name resolution, including loopback. The child does not rely on inheriting the test runner's network guard.
 
 ## What the gateway sees
 
@@ -39,7 +39,7 @@ A request is one JSON object. Unknown keys, repeated keys and anything but whole
 | `id` | Random id of this notification | Like `instance` |
 | `ciphertext` | The notification, encrypted for the phone, as base64 | 1 to 3072 bytes after decoding |
 | `ttl` | Seconds the notification is worth delivering, counted from its arrival | 1 to 3600 |
-| `collapse` | Optional. Notifications with the same key replace each other on the device | 1 to 64 characters of `A-Z a-z 0-9 _ -` |
+| `collapse` | Optional. Omission and `null` both mean no replacement key | `null` or 1 to 64 characters of `A-Z a-z 0-9 _ -` |
 
 The gateway never looks into the ciphertext and passes it on unchanged. It takes no address of a provider from a request: a delivery path is one of two fixed names, and neither `target` nor any other value can be a URL.
 
@@ -47,7 +47,7 @@ The gateway keeps, in memory and only for a limited time:
 
 - per grant: the instance id, the provider, when the grant ends, and keyed hashes of the credential and of the device's address,
 - per grant: the rate window and count of active and waiting requests. The counters disappear with the grant once its last request finishes,
-- per open or accepted notification: a keyed hash of its grant and id. Open attempts keep their place until they finish. Expired acceptances are discarded on the next lookup,
+- per open or accepted notification: a keyed hash of its grant and id. Open attempts keep their place until they finish. Accepted ids occupy capacity until their original TTL ends, even if the grant is revoked. Expired acceptances are discarded on the next lookup,
 - per provider: the kind of its last answer.
 
 The gateway retains no credential, device address or ciphertext after processing. The test providers record synthetic calls in memory for assertions. The key of the hashes exists only in the running process.
@@ -73,13 +73,15 @@ These grants are for a local test instance. How a real instance proves that it m
 | Limit | Default |
 | --- | --- |
 | Request body | 8192 bytes. A larger `Content-Length` is refused without reading. A body without a length, or with a wrong one, is cut off at the first piece that exceeds the limit |
-| Time for a client to send its body | 5 seconds |
+| Time to read a body | Up to 5 seconds, capped by the remaining grant lifetime and the time left under the maximum notification TTL |
 | Requests per grant | 30 in 60 seconds, whatever their outcome |
 | Concurrent requests | 8 active across both providers, including body reads and retry pauses. Up to 16 more wait for at most 2 seconds without reading. Each grant has at most 2 active and waiting requests combined |
 | Calls to a provider per request | 3, with pauses of 0.5 and 1 second. Each call has at most 10 seconds or the remaining notification lifetime, whichever is shorter |
 | Remembered notification ids | 4096 open and accepted ids combined |
 
 The HTTP and in-process paths share the same capacity. A full queue gets `busy` before a body is read. Cancellation, timeout and failure release the place. A future host must bound connections, headers, buffering and unauthenticated traffic per address before the application.
+
+`submit` enforces the read deadline for both paths. The body timeout starts when a place becomes available. The maximum notification lifetime already includes time in the queue. The first deadline reached determines the result, with `timeout` for the body, `unauthorized` for the grant and `expired` for the notification. The gateway checks the actual TTL once the body arrives. Readers must cooperate with asyncio cancellation. A reader can supply a request or report `invalid_request`, `too_large` or `timeout`. Only the gateway can report a provider outcome.
 
 ## Answers
 

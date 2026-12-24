@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import starlette
 from starlette.types import ASGIApp, Message
 
 from pebbo.pushgateway import (
@@ -29,6 +30,7 @@ from pebbo.pushgateway import (
     ProviderStatus,
     PushGateway,
     PushRequest,
+    SendResult,
     gateway_app,
 )
 from pebbo.pushgateway.fakes import FakeProvider, local_test_gateway
@@ -270,15 +272,40 @@ def test_the_package_imports_only_itself_and_a_few_libraries() -> None:
 
 
 def test_importing_the_gateway_loads_nothing_of_the_core() -> None:
-    code = (
-        "import sys, pebbo.pushgateway, pebbo.pushgateway.fakes\n"
-        "core = sorted(n for n in sys.modules if n.startswith('pebbo.') "
-        "and not n.startswith('pebbo.pushgateway'))\n"
-        "others = ('sqlite3', 'loguru', 'httpx', 'uvicorn', 'fastapi')\n"
-        "other = sorted(n for n in others if n in sys.modules)\n"
-        "print(core + other)\n"
+    # Start without site startup hooks. Deny socket creation itself, including for
+    # Windows proactor operations, before loading any project or third-party module.
+    code = """
+import sys
+
+blocked = set()
+def offline(event, args):
+    if event.startswith("socket.") or event in ("subprocess.Popen", "os.system"):
+        blocked.add(event)
+        raise PermissionError("Network or process access during import")
+
+sys.addaudithook(offline)
+for event in ("socket.__new__", "socket.getaddrinfo", "socket.connect", "socket.sendto"):
+    try:
+        sys.audit(event)
+    except PermissionError:
+        continue
+    raise AssertionError("No network guard before import")
+blocked.clear()
+
+sys.path.extend(sys.argv[1:])
+import pebbo.pushgateway, pebbo.pushgateway.fakes
+if blocked:
+    raise AssertionError("Import attempted a forbidden operation")
+core = sorted(n for n in sys.modules if n.startswith("pebbo.") and not n.startswith("pebbo.pushgateway"))
+others = ("sqlite3", "loguru", "httpx", "uvicorn", "fastapi")
+print(core + sorted(n for n in others if n in sys.modules))
+"""
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-I", "-S", "-c", code, PACKAGE.parents[1], Path(starlette.__file__).parents[1]],
+        capture_output=True,
+        text=True,
+        timeout=120,
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)  # noqa: S603
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
 
@@ -510,6 +537,82 @@ def test_a_body_that_does_not_arrive_is_given_up() -> None:
     assert (reply.status, reply.json) == (408, {"outcome": "timeout"})
     # The place of the request is free again.
     assert run(call(bench.app, credential=bench.a.credential)).status == 200
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [SendResult(Outcome.ACCEPTED, attempts=1), SendResult(Outcome.DUPLICATE), Outcome.ACCEPTED, Outcome.GONE],
+)
+def test_a_reader_cannot_supply_a_provider_answer(answer: object) -> None:
+    bench = Bench()
+
+    async def read() -> Any:
+        return answer
+
+    assert run(bench.gateway.submit(bench.a.credential, read)) == SendResult(Outcome.INVALID)
+    assert bench.calls == 0
+    assert run(bench.gateway.submit(bench.a.credential, push())).outcome is Outcome.ACCEPTED
+
+
+def test_a_reader_finishing_after_its_budget_cannot_send() -> None:
+    bench = Bench(body_timeout=1, max_in_flight=1, max_in_flight_per_grant=1)
+
+    async def late() -> PushRequest:
+        bench.clock.now += 2
+        return push()
+
+    async def ready() -> PushRequest:
+        return push()
+
+    assert run(bench.gateway.submit(bench.a.credential, late)) == SendResult(Outcome.TIMEOUT)
+    assert bench.calls == 0
+    assert run(bench.gateway.submit(bench.a.credential, ready)) == SendResult(Outcome.ACCEPTED, attempts=1)
+
+
+@pytest.mark.parametrize("short_grant", [False, True])
+def test_the_service_bounds_a_reader_and_releases_its_place(short_grant: bool) -> None:
+    bench = Bench(body_timeout=5 if short_grant else 0.05, max_in_flight=1, max_in_flight_per_grant=1)
+    grant = bench.grant(HOME_A, "apns", PHONE_A, ttl=0.05) if short_grant else bench.a
+
+    async def read() -> PushRequest:
+        await asyncio.Event().wait()
+        return push()
+
+    async def scene() -> None:
+        async with asyncio.timeout(1):
+            result = await bench.gateway.submit(grant.credential, read)
+            assert result.outcome is (Outcome.UNAUTHORIZED if short_grant else Outcome.TIMEOUT)
+            assert bench.calls == 0
+            assert (await bench.gateway.submit(bench.a.credential, push())).outcome is Outcome.ACCEPTED
+
+    run(scene())
+
+
+def test_a_stream_has_only_the_maximum_lifetime_left_after_queueing() -> None:
+    bench = Bench(max_in_flight=1, max_ttl=1, body_timeout=5)
+
+    async def scene() -> None:
+        held = bench.fakes["apns"].hold = asyncio.Event()
+        first = asyncio.create_task(bench.gateway.submit(bench.a.credential, push(ttl=1)))
+        await asyncio.sleep(0)
+        second = asyncio.create_task(call(bench.app, credential=bench.b.credential, chunks=[None]))
+        await asyncio.sleep(0)
+        bench.clock.now += 0.95
+        held.set()
+        await first
+        async with asyncio.timeout(0.75):
+            reply = await second
+        assert (reply.status, reply.json) == (410, {"outcome": "expired"})
+        other = push(HOME_B, "android", PHONE_B, ttl=1)
+        assert (await bench.gateway.submit(bench.b.credential, other)).outcome is Outcome.ACCEPTED
+
+    run(scene())
+
+
+def test_null_collapse_is_the_same_as_an_omitted_key() -> None:
+    bench = Bench()
+    assert run(call(bench.app, wire(collapse=None), credential=bench.a.credential)).status == 200
+    assert bench.fakes["apns"].received[0].collapse is None
 
 
 def test_every_early_exit_returns_the_only_place() -> None:
