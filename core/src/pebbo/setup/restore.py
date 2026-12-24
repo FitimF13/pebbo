@@ -226,7 +226,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     """Remove what must not have an effect any more. What people told Pebbo stays."""
     from pebbo.approvals.storage import void_in
     from pebbo.delivery.book import adopt_earlier_in
-    from pebbo.routines.storage import stop_all_in
+    from pebbo.routines.storage import forget_starts_in, stop_all_in
     from pebbo.store import forget_voices_in
 
     def ended(statement: str) -> int:
@@ -248,6 +248,11 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     homes = _forget_moved_homes(db)
     requests = void_in(db, now)
     routines = stop_all_in(db, now)
+    if restored.found_in(db) is not None:
+        # A copy of a copy. The mark below keeps only the time of this backup, and the first copy
+        # could not tell what the instance before it had started (decision 141). What it did
+        # start stays taken.
+        forget_starts_in(db, now)
     restored.mark_in(db, backup_at, now)
     return [
         Item(
@@ -321,20 +326,30 @@ def _forget_moved_homes(db: sqlite3.Connection) -> int:
     """Remove the owner's word for a home from every server that is not at the address it was said for.
 
     Such a word has no effect as it is. It would count again without anyone saying so once the entry
-    gets its earlier address back.
+    gets its earlier address back. A word for the address that reaches every entity never counted:
+    Pebbo does not ask such an entry, also after the word was taken back. What is left of it in
+    that case (:func:`pebbo.tools.mcp.refusal_of`) stays, and a word of this kind is replaced by
+    it, so the entry is not asked for every entity either when that address comes back. Returns
+    the number of words that were removed.
     """
     from pebbo.store import mcp_server
-    from pebbo.tools.mcp import home_anchor
+    from pebbo.tools.mcp import WITHDRAWN, home_anchor, refusal_of
 
-    servers = [mcp_server(row, "", False) for row in db.execute("SELECT * FROM mcp_servers")]
-    named = {server.id: home_anchor(server) for server in servers}
-    moved = [
-        (row["server_id"],)
-        for row in db.execute("SELECT * FROM approval_homes").fetchall()
-        if named.get(row["server_id"]) != row["anchor"]
-    ]
-    db.executemany("DELETE FROM approval_homes WHERE server_id = ?", moved)
-    return len(moved)
+    servers = {row["id"]: mcp_server(row, "", False) for row in db.execute("SELECT * FROM mcp_servers")}
+    removed = 0
+    for row in db.execute("SELECT * FROM approval_homes").fetchall():
+        server, word = servers.get(row["server_id"]), str(row["anchor"])
+        if server is not None and word == home_anchor(server):
+            continue
+        left = refusal_of(word, server) if server is not None else ""
+        if left == word:
+            continue
+        removed += not word.startswith(WITHDRAWN)
+        if left:
+            db.execute("UPDATE approval_homes SET anchor = ? WHERE server_id = ?", (left, row["server_id"]))
+        else:
+            db.execute("DELETE FROM approval_homes WHERE server_id = ?", (row["server_id"],))
+    return removed
 
 
 # Writing it ---------------------------------------------------------------------
@@ -756,11 +771,23 @@ def _rules(db: sqlite3.Connection) -> list[_Entry]:
     return entries
 
 
+_NOT_ASKED = (
+    "Pebbo does not connect to it: it is or was named as the home's Home Assistant with the address that "
+    "reaches every entity. Correct its address in the control centre after the release."
+)
+
+
+_UNCLEAR = (
+    "Pebbo does not connect to it: its address can be read as more than one server. Correct its "
+    "address in the control centre after the release."
+)
+
+
 def _integrations(db: sqlite3.Connection) -> list[_Entry]:
     from pebbo.store import mcp_server
-    from pebbo.tools.mcp import home_anchor
+    from pebbo.tools.mcp import clear_address, every_entity, home_anchor, refused_word
 
-    homes = {row["server_id"]: row["anchor"] for row in db.execute("SELECT * FROM approval_homes")}
+    homes = {row["server_id"]: str(row["anchor"]) for row in db.execute("SELECT * FROM approval_homes")}
     servers = [mcp_server(row, "", False) for row in db.execute("SELECT * FROM mcp_servers ORDER BY id")]
     used_by = {"everyone": "everyone, also guests", "household": "the household", "owner": "the owner"}
     entries, named = [], []
@@ -773,11 +800,17 @@ def _integrations(db: sqlite3.Connection) -> list[_Entry]:
             message += " It may be outside the home network."
         if here:
             message += f" {_LOOPBACK}"
+        if refused_word(homes.get(server.id, ""), server):
+            message += f" {_NOT_ASKED}"
+        elif not clear_address(server.url):
+            message += f" {_UNCLEAR}"
         forget = ("DELETE FROM approval_homes WHERE server_id = ?", (server.id,))
         remove = ("DELETE FROM mcp_servers WHERE id = ?", (server.id,))
         status = "warning" if server.enabled and (here or server.allow_public) else "ok"
         entries.append(_Entry(Item(f"integration-{number}", status, message), (forget, remove)))
-        if homes.get(server.id) == home_anchor(server):
+        # With the address for every entity the word does not count, and leaving it out must not
+        # turn the entry into a server that is asked for every entity. The whole entry can go.
+        if homes.get(server.id) == home_anchor(server) and not every_entity(server.url):
             message = (
                 f'"{_shown(server.name)}" at {where} counts as the home\'s Home Assistant: its lights, '
                 "switches and other harmless devices are used without an approval."

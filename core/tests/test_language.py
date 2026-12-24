@@ -84,18 +84,27 @@ def cache(clean_process: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.fixture(autouse=True)
-def no_network_path(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+def no_network_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     """No test here reaches another computer through a path, whatever the code under test does.
 
     An attempt to look at a path that starts like a network path ends here, is answered as if
     nothing were there, and fails the test. The rule is written out again and does not use the
     code under test: a mistake there must not open the way.
+
+    Only the long form of this test's own folder is let through. Hugging Face's library writes a
+    path that way on Windows once it has 256 characters, which a deep temporary folder reaches.
     """
     seen: list[str] = []
+    own_folder = f"\\\\?\\{tmp_path}{os.sep}"
+
+    def elsewhere(path: str) -> bool:
+        if path.startswith(own_folder) and ".." not in path:
+            return False
+        return re.match(r"\s*[\\/]([\\/]|\?\?[\\/])", path) is not None
 
     def guard(original: Callable[..., Any], *, missing: Any) -> Callable[..., Any]:
         def look(path: Any = "", *arguments: Any, **options: Any) -> Any:
-            if isinstance(path, str | os.PathLike) and re.match(r"\s*[\\/]([\\/]|\?\?[\\/])", str(path)):
+            if isinstance(path, str | os.PathLike) and elsewhere(str(path)):
                 seen.append(str(path))
                 if isinstance(missing, Exception):
                     raise missing

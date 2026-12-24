@@ -51,6 +51,10 @@ def sun_times(
         return None, None
     hour_angle = math.degrees(math.acos(cos_hour_angle))
     midnight = datetime(day.year, day.month, day.day, tzinfo=UTC)
+    noon = midnight + timedelta(minutes=720 - 4 * longitude - equation_of_time)
+    # East of the date line the calendar runs a day ahead of the sun's day in UTC, for example
+    # at UTC+13 and UTC+14. Take the sun's day whose noon falls on the local day that was asked.
+    midnight += day - noon.astimezone(zone).date()
 
     def at(minutes: float) -> datetime:
         return (midnight + timedelta(minutes=minutes)).astimezone(zone)
