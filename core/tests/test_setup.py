@@ -16,6 +16,7 @@ from loguru import logger
 
 from pebbo import netguard, settings
 from pebbo.__main__ import main
+from pebbo.languages import LANGUAGES
 from pebbo.setup import home
 from pebbo.setup.home import HomeConnection, SetupError
 from pebbo.setup.install import SetupOptions, run_setup
@@ -596,7 +597,7 @@ def test_serve_uses_the_setup(setup: Run, data_dir: Path, tmp_path: Path, served
 
     assert (served["host"], served["port"]) == ("127.0.0.1", 8123)
     assert served["llm"] == ("http://127.0.0.1:9/v1", "synthetic-model")
-    assert served["speech"] == ("tiny", "cpu", "int8", "german")
+    assert served["speech"] == (("tiny", "cpu", "int8"), LANGUAGES["de"], "vera")
     assert os.environ["PEBBO_TIMEZONE"] == "Europe/Vienna"  # A set variable wins.
     client = TestClient(served["app"], base_url="http://127.0.0.1:8123", client=("127.0.0.1", 50000))
     assert "Synthetic" in client.get("/").text
@@ -610,7 +611,7 @@ def test_serve_points_to_the_doctor_when_models_are_missing(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    def missing(*_model: str) -> None:
+    def missing(*_model: Any) -> None:
         raise OSError(f"no file for {TOKEN}")
 
     setup("--set", "whisper_device=cpu")
@@ -659,6 +660,9 @@ def test_serve_refuses_a_damaged_settings_file(data_dir: Path, served: dict[str,
         ("TTS_PITCH", ""),
         ("WEB_DIST", "/hunter2/none"),
         ("LOG_LEVEL", "hunter2"),
+        ("LANGUAGE", "hunter2"),
+        ("LANGUAGE", "en-US"),
+        ("LANGUAGE", ""),
         ("LLM_BASE_URL", "http://user:hunter2@127.0.0.1:9/v1"),
         ("LLM_BASE_URL", "http://user:1/hunter2@127.0.0.1:9/v1"),
     ],

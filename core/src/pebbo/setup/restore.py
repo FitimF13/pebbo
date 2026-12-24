@@ -34,8 +34,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from pebbo import __version__, archive, restored, settings, vault
-from pebbo.setup import backup, credentials, models
+from pebbo import __version__, archive, restored, settings, speech_sources, vault
+from pebbo.setup import backup, credentials, models, speech
 from pebbo.setup.home import MCP_PATH, SetupError
 from pebbo.setup.install import DATABASE
 from pebbo.setup.report import Item, Report, command, shell_path
@@ -242,9 +242,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
             "DELETE FROM peer_invites",
         )
     )
-    handoffs = db.execute(
-        "UPDATE handoffs SET status = 'failed', decided_at = ? WHERE status = 'pending'", (now,)
-    ).rowcount
+    handoffs = _close_handoffs(db, now)
     voices, questions = forget_voices_in(db)
     homes = _forget_moved_homes(db)
     requests = void_in(db, now)
@@ -260,7 +258,11 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
         Item(
             "decisions",
             "ok",
-            f"Closed without an effect: {requests} request(s) or call(s) and {handoffs} handoff(s).",
+            f"Closed without an effect: {requests} request(s) or call(s).",
+        ),
+        # Never "without an effect": the owner can have approved one after the backup was made.
+        Item(
+            "handoffs", "ok", _HANDOFFS.format(handoffs) if handoffs else "No handoff was waiting for a yes."
         ),
         Item(
             "voices",
@@ -279,6 +281,35 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     ]
 
 
+def _close_handoffs(db: sqlite3.Connection, now: float) -> int:
+    """Close every handoff that waited for a yes, without its text and recipient, and count them.
+
+    A backup can be older than a rejection, a receipt or the end of a pairing. Said here in full and
+    checked, rather than left to a foreign key or to the rules a running core has on its connection.
+    Handoffs that were closed before stay as they are, with their delivery identifiers.
+    """
+    db.execute("DELETE FROM handoff_people")
+    closed = db.execute(
+        "UPDATE handoffs SET status = 'failed', decided_at = ?, content = '', person_name = '' "
+        "WHERE status = 'pending' RETURNING id",
+        (now,),
+    ).fetchall()
+    left = db.execute(
+        "SELECT 1 FROM handoffs WHERE status = 'pending' UNION ALL SELECT 1 FROM handoff_people "
+        "UNION ALL SELECT 1 FROM peers UNION ALL SELECT 1 FROM peer_invites"
+    ).fetchone()
+    kept = (
+        "SELECT 1 FROM handoffs WHERE id = ? AND (status <> 'failed' OR content <> '' OR person_name <> '')"
+    )
+    if left or any(db.execute(kept, (row[0],)).fetchone() for row in closed):
+        raise archive.ArchiveError("The handoffs and pairings in this backup could not be closed completely.")
+    return len(closed)
+
+
+_HANDOFFS = (
+    "Closed as not confirmed: {} handoff(s) that waited for a yes. They may have been delivered after this "
+    "backup was made, so check at the other end before preparing one again."
+)
 _MOVED = (
     "Removed: the word that {} server(s) are the home's Home Assistant. It was said for another address or "
     "for a server that is gone, and must not count again if that address comes back."
@@ -819,11 +850,20 @@ def _can_be_a_path(value: str) -> bool:
     )
 
 
+def _named_voices() -> frozenset[str] | None:
+    """The voices Pocket TTS brings itself. Every other voice is a file. ``None`` if nobody can tell."""
+    try:
+        return speech.catalogue()
+    except (OSError, ImportError):
+        return None
+
+
 def _settings(path: Path, content: bytes | None, data_dir: Path) -> list[_Entry]:
     if content is None:
         return [_Entry(Item("settings", "ok", "There is no settings file, so the defaults apply."))]
     stored = settings.parse(path, content)
     entries, others = [], []
+    voices = _named_voices()
     for name, value in stored.values.items():
         if name in _OF_THE_COMPUTER:
             shown = (
@@ -832,10 +872,28 @@ def _settings(path: Path, content: bytes | None, data_dir: Path) -> list[_Entry]
             message = f"{name}={shown} comes from the earlier computer. It {_OF_THE_COMPUTER[name]}."
             fix = f"If it is not right here: {command(f'setup --unset {name}', data_dir)}, then review again."
             entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix)))
-        elif name in _MODELS and _can_be_a_path(str(value)):
+        elif name == "tts_voice" and voices is not None and value not in voices:
+            # A name such as "vera" comes with Pocket TTS in every language, so it is never a file.
+            message = (
+                f"{name}={_shown(value)} is not a voice that Pocket TTS brings itself. So it is a file of "
+                "the earlier computer. Pebbo has not looked for it."
+            )
+            unset = command(f"setup --unset {name}", data_dir)
+            fix = f"To use the default voice instead: {unset}, then review again."
+            entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix), is_path=True))
+        elif name != "tts_voice" and name in _MODELS and speech_sources.repository(str(value)):
+            # The only notation that makes the download ask a server for a model of the owner's choice.
+            message = (
+                f"{name}={_shown(value)} names a repository on huggingface.co. Downloading the models "
+                "asks that server for it."
+            )
+            unset = command(f"setup --unset {name}", data_dir)
+            fix = f"To use the default instead: {unset}, then review again."
+            entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix)))
+        elif name in _MODELS and (name != "tts_voice" or voices is None) and _can_be_a_path(str(value)):
             message = (
                 f"{name}={_shown(value)} is not a plain name. It can be a file or directory of the earlier "
-                "computer. Pebbo has not looked for it."
+                "computer. Pebbo has not looked for it and never downloads it under this name."
             )
             unset = command(f"setup --unset {name}", data_dir)
             fix = f"To use the default instead: {unset}, then review again."

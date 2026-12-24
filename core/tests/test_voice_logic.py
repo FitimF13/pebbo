@@ -16,7 +16,14 @@ from pebbo.voice.backchannel import SpokenTextMemory, Utterance, classify
 from pebbo.voice.emotion import split_emotion
 from pebbo.voice.pitch import StreamingSpeedup
 from pebbo.voice.speech_text import StageNoteFilter, StageNotes, clean_for_speech
-from pebbo.voice.wake import addresses_pebbo, is_farewell, is_fragment, is_name, is_sleep_command
+from pebbo.voice.wake import (
+    addresses_pebbo,
+    is_farewell,
+    is_fragment,
+    is_name,
+    is_sleep_command,
+    only_a_call,
+)
 
 
 @pytest.mark.parametrize(
@@ -214,3 +221,16 @@ def test_stage_note_filter_cleans_the_streamed_answer_but_not_system_sentences()
 
     texts = [frame.text for frame in down if isinstance(frame, (LLMTextFrame, TTSSpeakFrame))]
     assert texts == ["Mach ich! ", "Ich erinnere dich um 14:02: Tee."]
+
+
+@pytest.mark.parametrize("text", ["Hey Pebbo.", "Pebbo!", "Hallo Pebbo …", "Hey, Pei Bo?", "Eipepo"])
+def test_a_call_and_nothing_else(text: str) -> None:
+    assert only_a_call(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "Okay", "Pebbo, ja", "Pebbo 2", "Pebbo ²", "Pebbo, да", "Pebbo はい", "Pebbo, نعم", "Hey Pebbo, œ"],
+)
+def test_a_call_with_anything_else_is_no_call(text: str) -> None:
+    assert not only_a_call(text)
