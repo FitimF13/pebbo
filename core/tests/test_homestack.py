@@ -12,20 +12,22 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import struct
 import tarfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs
 
 import pytest
 from folders import move_folder
 
-from pebbo import netguard
+from pebbo import netguard, restored
 from pebbo.homestack import HomeStack, HomeStackError, Settings, helper, images, layout, lock
 from pebbo.homestack import __main__ as cli
 from pebbo.homestack import docker as engine
@@ -33,6 +35,10 @@ from pebbo.homestack import stack as stack_module
 from pebbo.homestack.container import snapshot
 from pebbo.homestack.docker import Completed, NotLocal, Service
 from pebbo.homestack.homeassistant import Client, HomeAssistantError, responds
+from pebbo.setup import doctor
+from pebbo.setup.home import HomeStack as SetupStack
+from pebbo.setup.home import SetupError
+from pebbo.setup.install import DATABASE, SetupOptions, run_setup
 
 PROJECT = "pebbo-home"
 SANDBOX, GATEWAY, HOME_ASSISTANT, MUSIC_ASSISTANT = layout.SERVICES
@@ -2936,6 +2942,49 @@ def test_a_restore_that_may_have_left_half_the_data_starts_nothing(
     assert "move every folder whose name starts with .restore- out of the home stack's folder" in shown
     assert (len(docker.compose("start")), len(docker.compose("up"))) == (starts, ups)
     assert [docker.containers[name]["State"] for name in (HOME_ASSISTANT, MUSIC_ASSISTANT)] == ["exited"] * 2
+
+
+@pytest.mark.parametrize("standing", ["held", "unreadable"])
+def test_an_instance_held_back_after_a_backup_restore_keeps_setup_and_doctor_from_the_stack(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, standing: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    managed = cast(SetupStack, stack)
+    database = tmp_path / DATABASE
+
+    # A free instance: setup would ask the stack for its plan. Nothing is changed by a preview.
+    before = tree(tmp_path)
+    preview = run_setup(SetupOptions(tmp_path, managed_home=True, dry_run=True), {}, managed)
+    assert "managed_home" in [item.id for item in preview.items] and tree(tmp_path) == before
+
+    if standing == "held":
+        # What a restored backup carries until its owner has reviewed and released it.
+        with closing(sqlite3.connect(database)) as db, db:
+            db.executescript(restored.SCHEMA)
+            restored.mark_in(db, 0.0, 0.0)
+            restored.set_state(db, "review")
+    else:
+        database.write_bytes(b"synthetic: not a database")
+    assert restored.standing(database) == standing
+    before, asked, running = tree(tmp_path), len(docker.calls), states(docker)
+
+    report = doctor.run_doctor(tmp_path, {}, stack=managed)
+    found = [item.id for item in report.items]
+    assert not report.ok and report.items[0].id == "restore"
+    assert "managed_home" not in found and not [name for name in found if name.startswith("home_stack")]
+    for dry_run in (True, False):
+        with pytest.raises(SetupError, match="setup only changes its settings"):
+            run_setup(SetupOptions(tmp_path, managed_home=True, dry_run=dry_run), {}, managed)
+    assert len(docker.calls) == asked and tree(tmp_path) == before and states(docker) == running
+
+    # The stack's own commands never open the database, so a restart of the services after a
+    # snapshot, with an engine that is asked for its ID again, leaves the instance as it is held.
+    kept = database.read_bytes()
+    docker.unreadable_after = {"start": 1}
+    stack.snapshot(tmp_path)
+    assert database.read_bytes() == kept and restored.standing(database) == standing
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["home-stack", "home-stack.lock", DATABASE]
 
 
 def test_nothing_starts_while_a_restore_is_unfinished(
