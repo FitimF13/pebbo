@@ -309,7 +309,7 @@ async def _nothing_left(room: VoiceRoom) -> None:
     """The next conversation knows of no question, and nobody hears one."""
     assert await room.reply() == ""
     talk = room.state.routines
-    assert talk.question is None and talk.last_id is None and not talk.ended
+    assert talk.question is None and talk.last is None and not talk.ended
     assert await room.says(room.sara.id, "Ja, bitte", YES) == NOTHING_OPEN
 
 
@@ -369,15 +369,16 @@ def test_the_owners_voice_alone_never_approves(play: Callable[[Scene], None]) ->
         assert routine.waiting_for_owner and routine.approved_by is None
 
         # Nor does it renew an approval that is missing.
-        book.set_status(routine.id, "paused")
+        assert book.set_status(routine, "paused")
         resume: Call = ("pause_routine", {"name": "Haustür auf", "resume": True})
         said = await room.says(room.sara.id, "Lass die Routine wieder laufen", resume, consent="bitte")
         assert said == "«Haustür auf» muss zuerst der Besitzer im Kontrollzentrum freigeben."
         assert room.statuses() == ["paused"]
 
         # A valid approval does not make the voice enough either.
-        book.activate(routine.id, approved_by=room.sara.id)
-        book.set_status(routine.id, "paused")
+        [routine] = book.routines()
+        active = book.activate(routine, approved_by=room.sara.id)
+        assert active is not None and book.set_status(active, "paused")
         said = await room.says(room.sara.id, "Lass die Routine wieder laufen", resume, consent="bitte")
         assert said.startswith("«Haustür auf» darf nur der Besitzer wieder laufen lassen")
         assert room.statuses() == ["paused"]

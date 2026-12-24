@@ -16,12 +16,14 @@ import pytest
 from fake_ollama import fake_ollama
 from routine_probe import TURN_OFF
 from test_routine_chat import TEACH, YES, light
+from test_routine_versions import drop, put, stored
 from voice_stage import LIGHT, Stage
 
 from pebbo.approvals.service import ASK_OWNER_YOURSELF
 from pebbo.approvals.storage import approval_book
+from pebbo.routines.storage import routine_book
 from pebbo.routines.talk import OpenQuestion, RoutineTalk
-from pebbo.routines.tools import SAVE_QUESTION
+from pebbo.routines.tools import NOTHING_OPEN, SAVE_QUESTION
 from pebbo.store import Store
 from pebbo.tools.mcp import DONE
 from pebbo.tools.registry import LISTEN_FIRST, NOT_HEARD, ToolContext
@@ -628,6 +630,61 @@ def test_a_yes_before_the_question_was_asked_is_no_answer_to_it(play: Play, read
     play(scene)
 
 
+@pytest.mark.parametrize("whose", ["her own", "someone else's"])
+@pytest.mark.parametrize(
+    "when", ["before the yes", "late transcript", "second look", "while she is heard out", "cut off"]
+)
+def test_a_yes_does_nothing_to_the_routine_that_took_the_place_of_the_one_asked_about(
+    play: Play, when: str, whose: str
+) -> None:
+    async def scene(stage: Stage) -> None:
+        def replaced() -> None:
+            """In the control centre, for example. The new draft gets the number of the old one."""
+            [asked] = routine_book(stage.store).routines()
+            drop(stage.store, asked.id)
+            person = stage.sara if whose == "her own" else stage.alex
+            assert put(stage.store, person, "draft", "Neu").id == asked.id
+
+        release = await teach(stage)
+        release()
+        await stage.silence()
+        assert question(stage)
+        stage.does(YES)
+        if when == "before the yes":
+            replaced()
+            await stage.say(stage.sara.id, "Ja")
+        elif when == "late transcript":
+            await stage.start_speaking()
+            await stage.stop_speaking(stage.sara.id)
+            replaced()
+            await stage.transcript("Ja")
+        else:
+            agreed = stage.hold("consent")
+            await stage.say(stage.sara.id, "Ja")
+            await stage.while_thinking("consent")
+            if when == "second look":
+                replaced()
+                agreed.set()
+            elif when == "while she is heard out":
+                await stage.start_speaking()
+                agreed.set()
+                await asyncio.sleep(0.2)
+                replaced()
+                await stage.stop_speaking(stage.sara.id)
+                await stage.transcript("Mhm")
+            else:
+                await stage.say(stage.sara.id, "Stopp")
+                replaced()
+                agreed.set()
+                await asyncio.sleep(0.2)
+        await stage.silence()
+        assert stored(stage.store) == [("Neu", "draft", None)]
+        assert not any("Neu" in text or "Gespeichert" in text for text in stage.played)
+        assert any(NOTHING_OPEN in text for text in stage.played) is (when != "cut off")
+
+    play(scene)
+
+
 @pytest.mark.parametrize("said", ["Ja", ""], ids=["yes", "never understood"])
 def test_a_yes_begun_before_the_end_of_the_question_does_not_answer_it(
     play: Play, monkeypatch: pytest.MonkeyPatch, said: str
@@ -858,7 +915,10 @@ def test_someone_who_keeps_speaking_is_not_waited_for_forever(monkeypatch: pytes
 
 def test_a_spoken_question_can_be_answered_only_once_it_was_heard() -> None:
     def asked(*, aloud: bool) -> tuple[RoutineTalk, OpenQuestion]:
-        talk, new = RoutineTalk(aloud=aloud), OpenQuestion("save", 1, 1, "Morgenlicht", "Morgens Licht")
+        talk, new = (
+            RoutineTalk(aloud=aloud),
+            OpenQuestion("save", 1, 1, "Morgenlicht", "Morgens Licht", "v", "u"),
+        )
         talk.ask(new)
         return talk, new
 

@@ -28,6 +28,10 @@ class OpenQuestion:
     name: str
     # The routine as it was read back.
     text: str
+    # Which version of the routine that was. A yes or no is for this one only.
+    version: str
+    # Which routine it is, whatever changes about it, see RoutineTalk.last.
+    uid: str
     asked_at: float = field(default_factory=time.time)
     # Whether Pebbo said that a yes is also the owner's approval. Only then it is one.
     approves: bool = False
@@ -41,8 +45,9 @@ class RoutineTalk:
     """Kept in the conversation state (``pebbo.voice.session.ConversationState``)."""
 
     question: OpenQuestion | None = None
-    # The routine talked about last, for "probier sie jetzt" and "pausier sie".
-    last_id: int | None = None
+    # The routine talked about last, for "probier sie jetzt" and "pausier sie", by its ``uid``. Its number
+    # can be another routine's by now, and its version changes when it is approved elsewhere.
+    last: str | None = None
     # Grows whenever Pebbo is cut off, so a yes still being thought about is no longer taken.
     cuts: int = 0
     # A voice conversation: a question can be answered only after :meth:`heard`.
@@ -60,7 +65,7 @@ class RoutineTalk:
         return question if question is not None and question.person_id == person_id else None
 
     def ask(self, question: OpenQuestion) -> None:
-        self.question, self.last_id = question, question.routine_id
+        self.question, self.last = question, question.uid
         if self.aloud:
             question.direct, self.unspoken = False, question
 
