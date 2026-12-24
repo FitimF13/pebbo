@@ -78,11 +78,12 @@ Run = Callable[..., tuple[int, dict[str, Any]]]
 
 
 @pytest.fixture(autouse=True)
-def clean_process(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def clean_process(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     """Commands change the environment and install the guard for their whole process."""
     before = dict(os.environ)
     for name in [name for name in os.environ if name.startswith("PEBBO_")]:
         del os.environ[name]
+    os.environ["PEBBO_DATA_DIR"] = str(tmp_path / "unused")
     # The real cost of a password guess is tested once, in the test of the file format.
     monkeypatch.setattr(archive, "MEMORY_KIB", 64)
     yield
@@ -212,7 +213,7 @@ def linked_instance(database: Path, services: Services) -> None:
 
 
 def rebuilt(contents: archive.Contents, directory: Path) -> Path:
-    """What a restore does with the checked content, in a new directory. Nothing is started."""
+    """The files of a backup exactly as they are, in a new directory. See also test_restore.py."""
     directory.mkdir(mode=0o700)
     if contents.keyring is not None:
         vault.install_keyring(directory / "keys", contents.keyring)
@@ -292,7 +293,7 @@ def test_a_routine_comes_back_as_itself_but_with_a_version_nobody_was_shown(
         assert (routine.uid, routine.changed_at, routine.status) == (shown.uid, shown.changed_at, "active")
         # What someone saw before the restore decides nothing any more.
         assert routine.version != shown.version and book.set_status(shown, "paused") is None
-        # The approval comes along. Removing it is up to the restore, see docs/approvals.md.
+        # The approval comes along in the file. Restoring removes it, see test_restore.py.
         assert approvals.granted(routine.id, alex.id) == {"synthetic-digest"}
     finally:
         restored.close()
@@ -1074,7 +1075,7 @@ def test_what_goes_wrong_after_the_disk_confirmed_the_backup_never_takes_it_away
         if moment == "confirmed":
             broken.setattr(Path, "unlink", fail_once)
         else:
-            broken.setattr(backup, "_describe", fail)
+            broken.setattr(backup, "describe", fail)
         code, report = run("create")
 
     assert code == 0 and items(report) == {"backup": "created", "after_backup": "warning"}
@@ -1249,7 +1250,7 @@ def test_the_password_is_typed_twice_or_read_from_a_file_and_never_an_argument(
     monkeypatch.setattr(sys, "stdin", io.StringIO(PASSWORD))
     assert main(command) == 2 and "--password-file" in capsys.readouterr().err
 
-    monkeypatch.setattr(backup, "_at_terminal", lambda: True)
+    monkeypatch.setattr(backup, "at_terminal", lambda stream: True)
     for answers in (["short"], [PASSWORD, PASSWORD + "x"]):
         typed[:] = answers
         assert main(command) == 2 and not target.exists()
@@ -1287,7 +1288,7 @@ def test_a_password_with_a_character_nobody_can_see_is_explained(
     character: str,
 ) -> None:
     protected_instance(database)
-    monkeypatch.setattr(backup, "_at_terminal", lambda: True)
+    monkeypatch.setattr(backup, "at_terminal", lambda stream: True)
     monkeypatch.setattr(getpass, "getpass", lambda _prompt: PASSWORD + character)
 
     assert main(["backup", "create", str(target), "--data-dir", str(data_dir)]) == 2
