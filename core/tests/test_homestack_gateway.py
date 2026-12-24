@@ -37,7 +37,11 @@ def _pages(request: BaseHTTPRequestHandler) -> Answer | None:
             {
                 "Content-Type": "application/json",
                 "Link": "<https://outside.invalid>; rel=preconnect",
-                "Content-Security-Policy": "sandbox",
+                "Content-Security-Policy": (
+                    "report-uri https://outside.invalid/a; sandbox; Report-To outside, "
+                    "img-src 'self';report-uri /b https://outside.invalid/c"
+                ),
+                "Content-Security-Policy-Report-Only": "img-src 'none'; report-uri https://outside.invalid/",
                 "Permissions-Policy": "geolocation=*",
             },
             b"{}",
@@ -170,15 +174,19 @@ def test_programs_get_the_answer_as_the_service_sent_it(home: StandIn, origins: 
     assert ask(origins.home_assistant, "/page", method="HEAD")[2] == b""
     _, headers, _ = ask(origins.home_assistant, "/data")
     # A policy of the service stays and applies as well. What would contact a host does not.
-    assert (headers.get_all("Content-Security-Policy") or [])[0] == "sandbox"
+    assert (headers.get_all("Content-Security-Policy") or [])[0] == "; sandbox;, img-src 'self';"
+    assert headers["Content-Security-Policy-Report-Only"] is None
+    assert "outside" not in str(headers)
     assert len(headers.get_all("Content-Security-Policy") or []) == 2
     assert headers["Link"] is None
     assert "geolocation=()" in (headers["Permissions-Policy"] or "")
 
 
 def test_a_websocket_is_passed_through(home: StandIn, origins: Origins) -> None:
+    host = urlsplit(origins.home_assistant).netloc
     head = (
-        "GET /api/websocket HTTP/1.1\r\nHost: x\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n"
+        f"GET /api/websocket HTTP/1.1\r\nHost: {host}\r\n"
+        "Connection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n"
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\nx"
     )
     answer = raw(origins.home_assistant, head.encode())
@@ -215,6 +223,35 @@ def test_only_redirects_within_the_gateway_are_passed_on(
     if "\t" not in location:
         status, headers, _ = ask(origins.home_assistant, f"/redirect?{location}")
         assert (status, headers["Location"]) == ((403, None) if outside else (302, location))
+
+
+def test_localhost_is_led_to_the_one_address_the_policies_name(home: StandIn, origins: Origins) -> None:
+    by_name = {"Host": origins.page.removeprefix("http://").replace("127.0.0.1", "LocalHost")}
+    for method in ("GET", "HEAD"):
+        status, headers, _ = ask(origins.page, "/?x=1", by_name, method)
+        assert (status, headers["Location"]) == (303, f"{origins.page}/?x=1")
+        assert policy(headers)["frame-ancestors"] == "'none'"
+    assert ask(origins.page, "/", by_name, "POST")[0] == 405
+    # A service opened by that name leads to the same page. A program may use the name.
+    by_name = {"Host": origins.home_assistant.removeprefix("http://").replace("127.0.0.1", "localhost")}
+    status, headers, _ = ask(origins.home_assistant, "/page", {**by_name, "Sec-Fetch-Dest": "document"})
+    assert (status, headers["Location"]) == (303, f"{origins.page}/#home-assistant/page")
+    assert home.seen == []
+    assert ask(origins.home_assistant, "/data", by_name)[0] == 200
+
+
+@pytest.mark.parametrize(
+    "host", ["outside.invalid:{port}", "localhost.outside.invalid:{port}", "127.0.0.1", "127.0.0.1:1", ""]
+)
+def test_no_other_name_is_answered(home: StandIn, origins: Origins, host: str) -> None:
+    for address in (origins.page, *origins.services.values()):
+        named = {"Host": host.format(port=urlsplit(address).port)}
+        for place in ("document", "iframe", "empty"):
+            status, headers, body = ask(address, "/page", {**named, "Sec-Fetch-Dest": place})
+            assert (status, headers["Location"]) == (421, None)
+            assert body == f"Pebbo answers here only as {address}.".encode()
+    assert raw(origins.home_assistant, b"GET /page HTTP/1.1\r\n\r\n").startswith(b"HTTP/1.1 421 ")
+    assert home.seen == []
 
 
 def test_no_service_worker_takes_over_a_page(home: StandIn, origins: Origins) -> None:
@@ -315,6 +352,20 @@ def test_the_check_finds_the_policy_of_a_running_gateway(
     assert browser.problems(settings) == []
 
 
+def test_the_check_notices_a_policy_of_another_version(
+    monkeypatch: pytest.MonkeyPatch, origins: Origins
+) -> None:
+    settings = _settings(monkeypatch, origins.page, origins.home_assistant, origins.music_assistant)
+    current = script.service_headers
+    monkeypatch.setattr(
+        browser, "service_headers", lambda *known: {**current(*known), "Permissions-Policy": "geolocation=()"}
+    )
+    assert browser.problems(settings) == [
+        "Home Assistant's pages do not carry this version's Permissions-Policy.",
+        "Music Assistant's pages do not carry this version's Permissions-Policy.",
+    ]
+
+
 def test_the_check_notices_services_without_the_gateway(
     monkeypatch: pytest.MonkeyPatch, home: StandIn
 ) -> None:
@@ -324,6 +375,7 @@ def test_the_check_notices_services_without_the_gateway(
         found = browser.problems(settings)
     # The two others name another address for Home Assistant than the one that was asked.
     assert "Home Assistant opens in a browser outside the local page." in found
-    assert "Home Assistant's pages do not carry the policy of this version of Pebbo." in found
+    lacking = "this version's Content-Security-Policy and Permissions-Policy."
+    assert f"Home Assistant's pages do not carry {lacking}" in found
     (gone,) = browser.problems(settings)
     assert gone.startswith("The local page or a service does not answer a browser (")

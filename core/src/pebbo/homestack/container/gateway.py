@@ -9,6 +9,8 @@ request has to be limited in the page itself. The gateway therefore
 
 * adds a policy to every answer of the two services that lets a page load and contact only
   this gateway's own addresses,
+* answers under its own address only. ``localhost`` is led to that address, because the
+  policies name no other, and a request under any other name is refused,
 * gives a page of the two services to a frame of the local page only. Opened by itself, a
   browser is sent to the local page, whose own policy keeps the frames on the two services,
 * puts a small script in front of each page, which takes away direct connections (WebRTC) and
@@ -64,7 +66,17 @@ _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _CONNECTION_HEADERS = {"connection", "keep-alive", "proxy-connection", "proxy-authorization", "te", "upgrade"}
 # Answer headers that make a browser contact a host without asking the policy, and the older
 # frame rule that the policy replaces.
-_REFUSED_HEADERS = {"link", "report-to", "reporting-endpoints", "nel", "alt-svc", "x-frame-options"}
+_REFUSED_HEADERS = {
+    "link",
+    "report-to",
+    "reporting-endpoints",
+    "nel",
+    "alt-svc",
+    "x-frame-options",
+    "content-security-policy-report-only",  # Stops nothing, only reports.
+}
+# Where a policy of a service would have a browser send reports. No policy limits that.
+_REPORTING = re.compile(r"(^|[;,])\s*report-(?:uri|to)(?=[\s;,]|$)[^;,]*", re.IGNORECASE)
 # Describe the page as the service sent it, not with Pebbo's script in it.
 _BODY_HEADERS = {
     "content-length",
@@ -181,6 +193,14 @@ def leads_outside(location: str, origins: Origins) -> bool:
         origins.page,
         *origins.services.values(),
     )
+
+
+def without_reports(headers: Headers) -> Headers:
+    """A service's own policies stay in force, but have nobody to report to."""
+    return [
+        (name, _REPORTING.sub(r"\1", value) if name.lower() == "content-security-policy" else value)
+        for name, value in headers
+    ]
 
 
 def with_guard(document: bytes) -> bytes:
@@ -348,8 +368,19 @@ class Gateway:
                     # Only paths. An address as the target would make this a proxy.
                     if version not in ("HTTP/1.1", "HTTP/1.0") or not re.fullmatch(r"/[\x21-\xff]*", target):
                         raise Malformed("a request for something else than a path")
-                    if name:
+                    own = self.origins.services[name] if name else self.origins.page
+                    address = own.removeprefix("http://")
+                    by_name = address.replace(LOOPBACK, "localhost")
+                    host = head.get("host").lower()
+                    if host not in (address, by_name):
+                        # A website whose name leads here would otherwise be let in as this address.
+                        message = f"Pebbo answers here only as {own}.".encode()
+                        self._answer(writer, "421 Misdirected Request", fixed, message)
+                    elif name:
                         await self._service(self.services[name], head, reader, writer)
+                    elif host == by_name and method in ("GET", "HEAD"):
+                        # The policies name one address, so the frames would stay empty here.
+                        self._answer(writer, "303 See Other", {**fixed, "Location": own + target})
                     else:
                         self._page(method, target, writer)
             except Malformed as error:
@@ -485,6 +516,7 @@ class Gateway:
             self._answer(writer, "403 Forbidden", fixed, message)
             return
         # The service's own policy stays: a browser applies both.
+        answer = Head(answer.first, without_reports(answer.headers))
         replaced = _REFUSED_HEADERS | {name.lower() for name in fixed if name != "Content-Security-Policy"}
         added = [*fixed.items(), ("Connection", "close")]
         html = answer.get("content-type").partition(";")[0].strip().lower() in (

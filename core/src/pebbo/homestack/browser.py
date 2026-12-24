@@ -1,8 +1,8 @@
 """Checks from outside that the running gateway limits what a browser requests.
 
-Asks the three loopback ports the way a browser would and compares the policy in the answers
-with the one this version of Pebbo sends. It shows that the policy arrives, not that a
-browser follows it: that is what ``core/tests/test_homestack_browser.py`` is for.
+Asks the three loopback ports the way a browser would and compares the policies in the answers
+with those this version of Pebbo sends. It shows that the policies arrive, not that a browser
+follows them: that is what ``core/tests/test_homestack_browser.py`` is for.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from pebbo.homestack.container.gateway import (
 )
 from pebbo.homestack.layout import LOOPBACK, MUSIC_ASSISTANT_PORT, Settings
 
-POLICY = "Content-Security-Policy"
+POLICIES = ("Content-Security-Policy", "Permissions-Policy")
 _LABELS = {HOME_ASSISTANT: "Home Assistant", MUSIC_ASSISTANT: "Music Assistant"}
 
 
@@ -33,6 +33,13 @@ def _ask(port: int, path: str, place: str) -> tuple[int, http.client.HTTPMessage
         connection.close()
 
 
+def _lacking(headers: http.client.HTTPMessage, expected: dict[str, str]) -> str:
+    """The policies an answer does not carry as expected. A service may add some of its own."""
+    return " and ".join(
+        name for name in POLICIES if name in expected and expected[name] not in (headers.get_all(name) or [])
+    )
+
+
 def problems(settings: Settings) -> list[str]:
     """What speaks against the protection of the browser. Empty if it is in place."""
     ports = {HOME_ASSISTANT: settings.port, MUSIC_ASSISTANT: MUSIC_ASSISTANT_PORT}
@@ -40,15 +47,17 @@ def problems(settings: Settings) -> list[str]:
     found = []
     try:
         status, headers = _ask(settings.page_port, "/", "document")
-        if status != 200 or headers.get_all(POLICY) != [page_headers(origins)[POLICY]]:
-            found.append("The local page does not carry the policy of this version of Pebbo.")
+        if status != 200:
+            found.append(f"The local page answers with status {status}.")
+        if lacking := _lacking(headers, page_headers(origins)):
+            found.append(f"The local page does not carry this version's {lacking}.")
         for name, port in ports.items():
             status, headers = _ask(port, "/", "document")
             if status != 303 or not (headers["Location"] or "").startswith(f"{origins.page}/#{name}/"):
                 found.append(f"{_LABELS[name]} opens in a browser outside the local page.")
             _, headers = _ask(port, "/", "iframe")
-            if service_headers(origins, name)[POLICY] not in (headers.get_all(POLICY) or []):
-                found.append(f"{_LABELS[name]}'s pages do not carry the policy of this version of Pebbo.")
+            if lacking := _lacking(headers, service_headers(origins, name)):
+                found.append(f"{_LABELS[name]}'s pages do not carry this version's {lacking}.")
     except (OSError, http.client.HTTPException) as error:
         found.append(f"The local page or a service does not answer a browser ({type(error).__name__}).")
     return found

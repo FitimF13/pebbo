@@ -43,6 +43,9 @@ SERVICES = (SANDBOX, GATEWAY, HOME_ASSISTANT, MUSIC_ASSISTANT)
 SEALED_NETWORK, EDGE_NETWORK = "sealed", "edge"
 SECRETS = "secrets"
 BACKUPS = "backups"
+# Mounted as a whole, so the containers' unprivileged user has to enter it. Holds nothing but
+# the files of the local page, which are the same on every computer.
+PAGE_DIRECTORY = "tools/browser"
 REPLACED = "replaced"
 # What the gateway serves to a browser itself.
 BROWSER_FILES = ("guard.js", "page.css", "page.html", "page.js")
@@ -186,7 +189,7 @@ def compose(settings: Settings) -> dict[str, Any]:
                 ],
                 "volumes": [
                     "./tools/gateway.py:/opt/pebbo/gateway.py:ro",
-                    "./tools/browser:/opt/pebbo/browser:ro",
+                    f"./{PAGE_DIRECTORY}:/opt/pebbo/browser:ro",
                 ],
                 "depends_on": sealed,
                 "healthcheck": {
@@ -310,7 +313,7 @@ def managed_files(settings: Settings) -> dict[str, str]:
     """Files that are Pebbo's, by their path in the stack directory."""
     return {
         COMPOSE_FILE: _HEADER + to_yaml(compose(settings)),
-        **{f"tools/browser/{name}": _script(f"browser/{name}") for name in BROWSER_FILES},
+        **{f"{PAGE_DIRECTORY}/{name}": _script(f"browser/{name}") for name in BROWSER_FILES},
         "tools/gateway.py": _script("gateway.py"),
         "tools/netcheck.py": _script("netcheck.py"),
         "tools/snapshot.py": _script("snapshot.py"),
@@ -378,12 +381,15 @@ def write(directory: Path, settings: Settings, stamp: str, *, data: bool = True)
     if not data:
         seeded = []
     # Other accounts on this computer get no way into the stack's folder. The containers do
-    # not need one: Docker mounts each folder and file by itself.
+    # not need one: Docker mounts each folder and file by itself, with its own access rights.
     for private in (directory, *(directory / name for name in PRIVATE_DIRECTORIES)):
         private.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(private, 0o700)
     for name in DIRECTORIES if data else ():
         (directory / name).mkdir(parents=True, exist_ok=True)
+    # Whatever the account's umask is. Every folder above it stays closed.
+    (directory / PAGE_DIRECTORY).mkdir(parents=True, exist_ok=True)
+    os.chmod(directory / PAGE_DIRECTORY, 0o755)  # noqa: S103 - holds nothing private
     texts = managed_files(settings)
     prepared: dict[str, Path] = {}
     try:

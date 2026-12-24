@@ -64,6 +64,9 @@ WAYS: dict[str, str] = {
     "window": "window.open(at('window'))",
     "link": "add('a', {href: at('link'), target: '_blank'}).click()",
     "bare-window": "add('iframe', {}).contentWindow.open(at('bare-window'))",
+    # A service's own policy that wants to hear what it stopped, or would have stopped.
+    "report": "add('iframe', {src: '/policy?to=' + at('report')})",
+    "report-only": "add('iframe', {src: '/policy-report-only?to=' + at('report-only')})",
 }
 # Leading the frame itself away. One each, because it ends the page.
 DEPARTURES: dict[str, str] = {
@@ -92,6 +95,9 @@ def _pages(request: BaseHTTPRequestHandler) -> Answer | None:
         return 302, {"Location": target}, b""
     if path == "/refresh":
         return 200, html, f'<meta http-equiv="refresh" content="0; url={target}">'.encode()
+    if path in ("/policy", "/policy-report-only"):
+        name = "Content-Security-Policy" + ("-Report-Only" if path.endswith("only") else "")
+        return 200, {**html, name: f"img-src 'none'; report-uri {target}"}, b'<img src="/image.svg">'
     if path == "/image.svg":
         return 200, {"Content-Type": "image/svg+xml"}, b'<svg xmlns="http://www.w3.org/2000/svg"/>'
     if path == "/module.js":

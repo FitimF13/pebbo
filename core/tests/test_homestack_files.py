@@ -264,6 +264,31 @@ def test_write_keeps_the_stack_to_its_owner_and_closes_it_again(tmp_path: Path) 
     assert layout.open_to_others(tmp_path / "missing") == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="needs POSIX access rights")
+@pytest.mark.parametrize("umask", [0o077, 0o027])
+def test_a_strict_umask_closes_nothing_the_gateway_has_to_read(tmp_path: Path, umask: int) -> None:
+    directory = tmp_path / "home-stack"
+    previous = os.umask(umask)
+    try:
+        layout.write(directory, Settings(), "20270101T000000Z")
+        page = directory / layout.PAGE_DIRECTORY
+        page.chmod(0o700)
+        layout.write(directory, Settings(), "20270101T000001Z")  # Also when no file changes.
+    finally:
+        os.umask(previous)
+
+    def mode(path: Path) -> int:
+        return path.stat().st_mode & 0o777
+
+    assert mode(page) == 0o755
+    assert {path.name: mode(path) for path in page.iterdir()} == dict.fromkeys(layout.BROWSER_FILES, 0o644)
+    # Nothing else is opened for it.
+    for private in (directory, *(directory / name for name in layout.PRIVATE_DIRECTORIES)):
+        assert mode(private) == 0o700, private
+    for name in layout.DIRECTORIES:
+        assert mode(directory / name) == 0o777 & ~umask, name
+
+
 def test_write_keeps_what_the_owner_changed_and_what_it_replaces(tmp_path: Path) -> None:
     directory = tmp_path / "home-stack"
     layout.write(directory, Settings(), "20270101T000000Z")

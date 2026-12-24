@@ -340,6 +340,8 @@ class Docker:
         # The folder the containers belong to, which Compose notes on each of them.
         self.folder = ""
         self.sandbox_ports: dict[str, Any] = {}
+        # The gateway's ports on this computer, and which one inside each leads to.
+        self.published: dict[str, str] = {}
         # What Docker itself added to the environment of a container.
         self.environment: dict[str, list[str]] = {}
         # Instead of running the snapshot tool: what it printed before it ended with an error.
@@ -468,9 +470,8 @@ class Docker:
 
     def _container(self, name: str) -> dict[str, Any]:
         published = {
-            "8123/tcp": [{"HostIp": self.host_ip, "HostPort": "8123"}],
-            "8095/tcp": [{"HostIp": self.host_ip, "HostPort": "8095"}],
-            "8124/tcp": [{"HostIp": self.host_ip, "HostPort": "8124"}],
+            f"{inside}/tcp": [{"HostIp": self.host_ip, "HostPort": outside}]
+            for outside, inside in self.published.items()
         }
         joined = name in (HOME_ASSISTANT, MUSIC_ASSISTANT)
         networks = {SANDBOX: [SEALED], GATEWAY: [f"{PROJECT}_edge", SEALED]}.get(name, [])
@@ -500,7 +501,11 @@ class Docker:
                 "PortBindings": {GATEWAY: published, SANDBOX: self.sandbox_ports}.get(name, {}),
                 "Dns": [] if joined else ["127.0.0.1"],
             },
-            "NetworkSettings": {"Networks": {network: {} for network in networks}},
+            # Unlike the configuration above, only what is open right now.
+            "NetworkSettings": {
+                "Networks": {network: {} for network in networks},
+                "Ports": published if name == GATEWAY and container["State"] == "running" else {},
+            },
         }
         described["Config"]["Env"] += self.environment.get(name, [])
         return described
@@ -510,6 +515,8 @@ class Docker:
         if command == "up":
             assert names[names.index("--pull") + 1] == "never"
             self.folder = str(cwd)
+            composed = (cwd / "compose.yaml").read_text(encoding="utf-8")
+            self.published = dict(re.findall(r'- "127\.0\.0\.1:(\d+):(\d+)"', composed))
             self.silent = self.silent_after.pop("up", self.silent)
             # Pebbo's own containers run in the image of Home Assistant.
             if images.HOME_ASSISTANT.reference not in self.images:
@@ -590,18 +597,19 @@ def make(
     docker: Docker,
     home: HomeAssistant,
     *,
-    free: bool = True,
+    free: bool | Callable[[int], bool] = True,
+    page_port: int = layout.PAGE_PORT,
     language: str = "de",
     endpoint: Callable[[], str] = lambda: ENDPOINT,
     posix: bool | None = None,
 ) -> HomeStack:
     return HomeStack(
-        Settings(port=home.port),
+        Settings(port=home.port, page_port=page_port),
         language=language,
         runner=docker,
         endpoint=endpoint,
         has_docker=lambda: docker.compose_version is not None,
-        port_free=lambda port: free,
+        port_free=free if callable(free) else lambda port: free,
         stamp=stamps(),
         sleep=lambda seconds: None,
         posix=posix,
@@ -880,6 +888,42 @@ def test_install_writes_nothing_when_it_cannot_start(
     assert list(tmp_path.iterdir()) == []
     assert docker.changes() == []
     assert home.account == {}
+
+
+@pytest.mark.parametrize("change", ["earlier version", "another port"])
+def test_an_update_asks_for_the_ports_its_gateway_does_not_hold_yet(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, change: str
+) -> None:
+    make(docker, home).install(tmp_path)
+    wanted = layout.PAGE_PORT
+    if change == "earlier version":  # Its gateway had no local page.
+        del docker.published[str(layout.PAGE_PORT)]
+    else:
+        wanted = 18124
+    asked: list[int] = []
+
+    def taken(port: int) -> bool:
+        asked.append(port)
+        return False
+
+    before, running, changes = tree(tmp_path), dict(docker.containers), len(docker.changes())
+    with pytest.raises(HomeStackError, match=rf"^Port {wanted} on this computer is in use\. Pebbo needs it"):
+        make(docker, home, free=taken, page_port=wanted).install(tmp_path)
+    # Found before anything changed, so what ran still runs. Its own ports are not asked for.
+    assert asked == [wanted]
+    assert (tree(tmp_path), docker.containers, len(docker.changes())) == (before, running, changes)
+
+    make(docker, home, page_port=wanted).install(tmp_path)
+    assert str(wanted) in docker.published
+
+
+def test_a_gateway_that_does_not_run_holds_no_port(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    make(docker, home).install(tmp_path)
+    docker.containers[GATEWAY]["State"] = "restarting"
+    with pytest.raises(HomeStackError, match=f"^Port {home.port} on this computer is in use"):
+        make(docker, home, free=False).install(tmp_path)
 
 
 def test_install_stops_when_an_image_cannot_be_downloaded(
@@ -2142,6 +2186,10 @@ def test_check_names_what_is_wrong_and_how_to_correct_it(
         (check,) = [check for check in stack.check(tmp_path) if check.id == identifier]
         return check.status, check.message, check.fix
 
+    # It says what was compared, not what a browser makes of it.
+    assert found("home_stack_browser")[1] == (
+        "The local page http://127.0.0.1:8124 and both services send this version's browser policies."
+    )
     monkeypatch.setattr(stack_module, "browser_problems", lambda settings: ["Synthetic finding."])
     assert found("home_stack_browser") == (
         "error",

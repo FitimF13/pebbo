@@ -255,6 +255,21 @@ def _active(found: list[engine.Service]) -> list[engine.Service]:
     ]
 
 
+def _held_ports(found: list[engine.Service]) -> set[int]:
+    """The ports of this computer that Docker holds open for the stack's own gateway right now.
+
+    An earlier version's gateway, or one with other settings, holds other ports than the new
+    one needs. What answers on a port says nothing about whose it is, so only Docker is asked.
+    """
+    return {
+        int(target["HostPort"])
+        for service in found
+        if service.name == GATEWAY and not service.ended
+        for targets in (_dig(service.details, "NetworkSettings", "Ports") or {}).values()
+        for target in targets or []
+    }
+
+
 class HomeStack:
     """A Home Assistant with Music Assistant that Pebbo installs and runs.
 
@@ -355,16 +370,23 @@ class HomeStack:
         directory = layout.stack_directory(data_dir)
         docker = self._docker(data_dir)
         self._require_docker(docker)
-        published = any(service.name == GATEWAY and not service.ended for service in self._services(docker))
+        held = _held_ports(self._services(docker))
         self._require_room_to_write(docker)
-        if not published:
-            for port in (self.settings.port, MUSIC_ASSISTANT_PORT, self.settings.page_port):
-                if not self._port_free(port):
-                    raise self._failure(
-                        docker,
-                        f"Port {port} on this computer is in use. If a Home Assistant or Music Assistant "
-                        "runs here already, connect that one instead of installing a managed one.",
-                    )
+        reuse = (
+            "If a Home Assistant or Music Assistant runs here already, connect that one instead of "
+            "installing a managed one."
+        )
+        wanted = {
+            self.settings.port: reuse,
+            MUSIC_ASSISTANT_PORT: reuse,
+            self.settings.page_port: (
+                "Pebbo needs it for the home stack's local page. End the program that uses it, or choose "
+                "another port for the local page."
+            ),
+        }
+        for port, advice in wanted.items():
+            if port not in held and not self._port_free(port):
+                raise self._failure(docker, f"Port {port} on this computer is in use. {advice}")
         for image in images.IMAGES:
             if not docker.has_image(image.reference) and not docker.pull(image.reference).ok:
                 raise self._failure(
@@ -1073,12 +1095,12 @@ class HomeStack:
         return Check(name, "ok", "The home stack's folder is closed to the other accounts on this computer.")
 
     def _browser_check(self) -> Check:
-        """Whether the gateway limits what a browser requests, asked the way a browser would."""
+        """Whether the running gateway sends this version's policies, asked the way a browser would."""
         name = "home_stack_browser"
         if found := browser_problems(self.settings):
             fix = f"Do not open the two services in a browser. {_REPEAT}"
             return Check(name, "error", " ".join(found), fix)
-        message = f"The local page {self.page_url} keeps the pages of both services on this computer."
+        message = f"The local page {self.page_url} and both services send this version's browser policies."
         return Check(name, "ok", message)
 
     def _home_assistant_check(self, directory: Path) -> Check:
