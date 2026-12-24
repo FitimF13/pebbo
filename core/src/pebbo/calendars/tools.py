@@ -150,7 +150,11 @@ def register_calendar_tools(registry: ToolRegistry) -> None:
                     "title": {"type": "string", "description": "Worum es geht, z. B. 'Zahnarzt'"},
                     "start": {
                         "type": "string",
-                        "description": "Beginn lokal als JJJJ-MM-TTTHH:MM, für ganztägig nur JJJJ-MM-TT",
+                        "description": (
+                            "Beginn lokal als JJJJ-MM-TTTHH:MM, für ganztägig nur JJJJ-MM-TT. Mit "
+                            "UTC-Versatz wie +01:00 nur, wenn es die Uhrzeit bei der Zeitumstellung "
+                            "zweimal gibt"
+                        ),
                     },
                     "end": {"type": "string", "description": "Ende als JJJJ-MM-TTTHH:MM, sonst weglassen"},
                     "household": {

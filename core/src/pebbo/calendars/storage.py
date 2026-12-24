@@ -364,6 +364,4 @@ def spoken_occurrence(occurrence: Occurrence) -> str:
     """An appointment as Pebbo says it, for example "um 09:00 Zahnarzt" or "ganztägig Ferien"."""
     if occurrence.all_day:
         return f"ganztägig {occurrence.title}"
-    if occurrence.event.source_id is not None:
-        return f"um {occurrence.start.strftime('%H:%M')} {occurrence.title}"
     return f"um {spoken_time(occurrence.start)} {occurrence.title}"

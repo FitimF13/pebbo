@@ -10,7 +10,6 @@ export interface CalendarOccurrence {
   end: number | null;
   all_day: boolean;
   recurring: boolean;
-  time_zone: string | null;
   /** Only when the start occurs twice in the household's time zone. */
   start_offset: string | null;
 }
@@ -29,6 +28,8 @@ export interface CalendarSource {
 }
 
 export const calendarApi = {
+  /** The household's time zone. The browser can be in another one. */
+  zone: () => request<{ time_zone: string }>('/calendar/zone'),
   events: (days = 14) => request<CalendarOccurrence[]>(`/calendar/events?days=${days}`),
   addEvent: (personId: number | null, title: string, start: string, end?: string) =>
     request<CalendarOccurrence>('/calendar/events', send('POST', { person_id: personId, title, start, end })),

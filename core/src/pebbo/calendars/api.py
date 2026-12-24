@@ -24,8 +24,12 @@ class OccurrenceOut(BaseModel):
     end: float | None
     all_day: bool
     recurring: bool
-    time_zone: str | None
+    # Only when the start occurs twice in the household's time zone.
     start_offset: str | None
+
+
+class ZoneOut(BaseModel):
+    time_zone: str
 
 
 class EventIn(BaseModel):
@@ -63,9 +67,8 @@ class SyncOut(BaseModel):
 
 
 def _occurrence(occurrence: Occurrence) -> OccurrenceOut:
-    local = occurrence.event.source_id is None
     offset = None
-    if local and not occurrence.all_day and clock.is_repeated_time(occurrence.start):
+    if not occurrence.all_day and clock.is_repeated_time(occurrence.start):
         compact = occurrence.start.strftime("%z")
         offset = f"{compact[:3]}:{compact[3:]}"
     return OccurrenceOut(
@@ -77,7 +80,6 @@ def _occurrence(occurrence: Occurrence) -> OccurrenceOut:
         end=occurrence.end.timestamp() if occurrence.end else None,
         all_day=occurrence.all_day,
         recurring=bool(occurrence.event.rrule),
-        time_zone=clock.timezone().key if local else None,
         start_offset=offset,
     )
 
@@ -108,6 +110,11 @@ def calendar_router(store: Store, sync: CalendarSync) -> APIRouter:
         if source is None:
             raise HTTPException(404, "Diesen Kalender gibt es nicht mehr.")
         return source
+
+    @router.get("/zone")
+    def zone() -> ZoneOut:
+        """The household's time zone, in which every appointment is entered and shown."""
+        return ZoneOut(time_zone=clock.timezone().key)
 
     @router.get("/events")
     def events(days: int = 14) -> list[OccurrenceOut]:

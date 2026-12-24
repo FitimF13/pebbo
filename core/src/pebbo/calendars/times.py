@@ -14,7 +14,12 @@ def spoken_time(start: datetime) -> str:
 
 
 def appointment_times(start: str, end: str | None, zone: tzinfo) -> tuple[datetime, datetime, bool]:
-    """Return the local start, exclusive end and whether this is a whole day."""
+    """Return the local start, exclusive end and whether this is a whole day.
+
+    An empty end counts as omitted.
+    """
+    if end is not None and not end.strip():
+        end = None
     try:
         if len(start.strip()) == 10:
             try:

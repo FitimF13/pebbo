@@ -11,6 +11,7 @@ from clients import local_client
 
 from pebbo import clock
 from pebbo.app import create_app
+from pebbo.calendars.ics import IcsEvent
 from pebbo.calendars.storage import calendar_book
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
@@ -18,6 +19,7 @@ from pebbo.tools.registry import ToolContext, ToolResult
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 EVENTS = "/api/control/calendar/events"
+ZONE = "/api/control/calendar/zone"
 ZURICH = "Europe/Zurich"
 HOWE = "Australia/Lord_Howe"
 
@@ -48,7 +50,6 @@ def call(store: Store, person: Person | None, tool: str, **arguments: Any) -> To
         (ZURICH, "2027-11-03T14:10", "2027-11-03T13:10Z", "Ende"),
         (ZURICH, "2027-10-31T02:15+01:00", "2027-10-31T02:45+02:00", "Ende"),
         (ZURICH, "2027-11-03T14:10", "2027-11-04", "Uhrzeit"),
-        (ZURICH, "2027-11-03T14:10", "", "Uhrzeit"),
         (ZURICH, "2027-11-03", "2027-11-05", "Ende"),
         (ZURICH, "2027-11-03T14:10+00:60", None, "Uhrzeit"),
     ],
@@ -89,6 +90,9 @@ def test_invalid_times_leave_no_appointment(
     ("zone", "day", "start", "end", "local_start", "local_end"),
     [
         (ZURICH, "2027-11-03", "14:10", None, "14:10+01:00", "15:10+01:00"),
+        # Small models send an empty text for what they should leave out.
+        (ZURICH, "2027-11-03", "14:10", "", "14:10+01:00", "15:10+01:00"),
+        (ZURICH, "2027-11-03", "", " ", "00:00+01:00", "00:00+01:00"),
         (ZURICH, "2027-03-28", "01:45", None, "01:45+01:00", "03:45+02:00"),
         (ZURICH, "2027-03-28", "02:15+01", None, "03:15+02:00", "04:15+02:00"),
         (ZURICH, "2027-10-31", "02:30+02:00", None, "02:30+02:00", "02:30+01:00"),
@@ -115,8 +119,8 @@ def test_control_and_tool_preserve_both_instants_after_reopening(
     freeze(monkeypatch, zone, day)
     path = tmp_path / "calendar.sqlite"
     args = {"title": "Testkurs", "start": f"{day}T{start}" if start else day}
-    if end:
-        args["end"] = f"{day}T{end}"
+    if end is not None:
+        args["end"] = f"{day}T{end}" if end.strip() else end
     expected_start = datetime.fromisoformat(f"{day}T{local_start}").timestamp()
     end_day = day if start else clock.now().date() + timedelta(days=1)
     expected_end = datetime.fromisoformat(f"{end_day}T{local_end}").timestamp()
@@ -140,7 +144,7 @@ def test_control_and_tool_preserve_both_instants_after_reopening(
         assert (item["start"], item["end"]) == (expected_start, expected_end)
         assert item["all_day"] == (not start)
         assert item["event_id"] == event.id
-        assert item["time_zone"] == zone
+        assert client.get(ZONE).json() == {"time_zone": zone}
         if channel == "tool":
             assert ("ganztägig" if not start else local_start[:5]) in call(
                 reopened, person, "list_events", day="heute"
@@ -198,7 +202,6 @@ def test_repeated_hour_is_distinct_in_duplicates_lists_and_briefing(
         client = local_client(create_app(store=reopened))
         events = client.get(EVENTS).json()
         assert [item["start_offset"] for item in events] == [None, first[5:], second[5:]]
-        assert all(item["time_zone"] == zone for item in events)
         for tool in ("list_events", "daily_briefing"):
             spoken = call(reopened, person, tool).say
             assert "ganztägig Ausflug" in spoken
@@ -208,6 +211,26 @@ def test_repeated_hour_is_distinct_in_duplicates_lists_and_briefing(
             shared = call(reopened, other, tool).say
             assert "Ausflug" in shared and "Testkurs" not in shared
             assert call(reopened, None, tool).outcome == "denied"
+
+
+def test_subscribed_appointments_tell_a_repeated_hour_apart_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    freeze(monkeypatch, ZURICH, "2027-10-31")
+    with closing(Store(":memory:")) as store:
+        person = store.add_person("Alex", "owner")
+        book = calendar_book(store)
+        source = book.add_source(None, "Schule", "http://127.0.0.1/feed.ics", "127.0.0.1", external=False)
+        starts = [datetime.fromisoformat(f"2027-10-31T0{hour}:30Z") for hour in (0, 1, 2)]
+        book.replace_source_events(
+            source.id,
+            None,
+            [IcsEvent(str(start), "Testkurs", start, None, all_day=False) for start in starts],
+        )
+        events = local_client(create_app(store=store)).get(EVENTS).json()
+        assert [item["start_offset"] for item in events] == ["+02:00", "+01:00", None]
+        assert [item["start"] for item in events] == [start.timestamp() for start in starts]
+        spoken = call(store, person, "list_events", day="heute").say
+        assert "um 02:30 vor der Zeitumstellung Testkurs, um 02:30 nach der Zeitumstellung Testkurs" in spoken
+        assert "um 03:30 Testkurs" in spoken
 
 
 def test_offset_is_confirmed_on_the_household_day(monkeypatch: pytest.MonkeyPatch) -> None:
