@@ -23,7 +23,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from pebbo.netguard import is_local_address
+from pebbo.netguard import is_home_address, is_local_address
 
 FILE_NAME = "settings.json"
 VERSION = 1
@@ -38,7 +38,7 @@ class SettingsError(ValueError):
 
 
 def local_url(value: str) -> str:
-    """An http(s) address without credentials that is not a public IP address."""
+    """An http(s) address without credentials. As an IP address it must be one at home."""
     if "@" in value or "?" in value or "#" in value:  # Also when a password breaks the address.
         raise ValueError("must not contain a user name, password, query or fragment")
     try:
@@ -51,9 +51,9 @@ def local_url(value: str) -> str:
     try:
         ipaddress.ip_address(host)
     except ValueError:
-        pass  # A host name. The network guard checks the address it resolves to.
+        pass  # A host name. Whoever sends a request there checks what it resolves to.
     else:
-        if not is_local_address(host):
+        if not is_home_address(host):
             raise ValueError("must be an address on this computer or the home network")
     return value.rstrip("/")
 
