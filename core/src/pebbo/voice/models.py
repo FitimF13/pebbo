@@ -26,6 +26,7 @@ from pipecat.utils.time import time_now_iso8601
 from pocket_tts import TTSModel
 
 from pebbo.hardware import speech_model as speech_model  # Re-exported for the pipeline.
+from pebbo.voice.speech_order import SpeechOrder
 from pebbo.voice.wake import addresses_pebbo
 
 
@@ -85,7 +86,7 @@ def wake_gpu(model: WhisperModel) -> None:
     model.encode(np.zeros((model.model.n_mels, _ENCODER_FRAMES), dtype=np.float32))
 
 
-class SharedWhisperSTTService(WhisperSTTService):
+class SharedWhisperSTTService(SpeechOrder, WhisperSTTService):
     """Whisper speech recognition that reuses an already loaded model.
 
     The name "Pebbo" is passed to Whisper as a hotword, which helps in most sentences. When

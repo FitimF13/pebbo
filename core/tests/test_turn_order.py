@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import pytest
 from pipecat.audio.turn.base_turn_analyzer import BaseTurnAnalyzer, BaseTurnParams, EndOfTurnState
+from pipecat.audio.vad.vad_analyzer import VADAnalyzer
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -35,7 +36,6 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.settings import STTSettings
-from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.turns.user_turn_strategies import StrategyMode, UserTurnStrategies, UserTurnStrategiesParams
 from pipecat.workers.runner import WorkerRunner
 from test_turn_speakers import DENTIST, GUEST, OTHER_GUEST, SEASIDE, TENNIS, Decisions, Room, decisions
@@ -47,6 +47,7 @@ from pebbo.voice.assistant import PersonalContext
 from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, SpokenTextMemory
 from pebbo.voice.floor import Floor
 from pebbo.voice.speaker_tap import SpeakerTap
+from pebbo.voice.speech_order import SpeechOrder, check_order
 from pebbo.voice.turn_end import TranscriptTurnStopStrategy
 from pebbo.voice.wake import PebboWakeStrategy
 
@@ -105,7 +106,7 @@ class Model(FrameProcessor):
             await self.broadcast_frame(BotStoppedSpeakingFrame)
 
 
-class Recognition(SegmentedSTTService):
+class Recognition(SpeechOrder):
     """Pipecat's speech recognition with its real order of work. Only the model is a stand-in."""
 
     def __init__(self) -> None:
@@ -125,7 +126,9 @@ class Recognition(SegmentedSTTService):
 class LiveRoom(Room):
     """The same people, voices and tools as in :class:`Room`, in a running pipeline."""
 
-    def __init__(self, decisions: Decisions, stt: Recognition | None = None) -> None:
+    def __init__(
+        self, decisions: Decisions, stt: Recognition | None = None, ears: VADAnalyzer | None = None
+    ) -> None:
         super().__init__(decisions)
         self.stt = stt
         self.turns = Finished()
@@ -149,6 +152,7 @@ class LiveRoom(Room):
         user, assistant = LLMContextAggregatorPair(
             self.context,
             user_params=LLMUserAggregatorParams(
+                vad_analyzer=ears,
                 user_turn_strategies=UserTurnStrategies(
                     start=[
                         self.wake,
@@ -164,6 +168,7 @@ class LiveRoom(Room):
                 user_turn_strategies_params=UserTurnStrategiesParams(start_mode=StrategyMode.ALL),
             ),
         )
+        check_order(user, self.state)
         self.live_tap = SpeakerTap(self.state, clock=lambda: time.monotonic() + self.silence)
         self.worker = PipelineWorker(
             Pipeline([self.live_tap, *([stt] if stt else []), user, self.personal, self.model, assistant]),

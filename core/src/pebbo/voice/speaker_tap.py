@@ -86,6 +86,8 @@ class SpeakerTap(FrameProcessor):
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            self._state.newest_speech = frame.id
         if isinstance(frame, BotStartedSpeakingFrame):
             if self._collecting:
                 # Dropping what was said so far would leave only the end of this stretch of

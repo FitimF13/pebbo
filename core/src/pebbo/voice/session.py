@@ -253,6 +253,9 @@ class ConversationState:
     _applied: int = 0
     _pending: asyncio.Task[None] | None = None
     _identifying: set[asyncio.Task[None]] = field(default_factory=set)
+    # The frame with which the newest speech began. A transcript says which speech it is of
+    # (``pebbo.voice.speech_order``).
+    newest_speech: int | None = None
     # Whether someone is speaking right now, as far as the speaker tap knows.
     _speaking: bool = False
     # Whether someone has spoken since the newest words that were transcribed, and whose words
