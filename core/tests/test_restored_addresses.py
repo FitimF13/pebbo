@@ -702,6 +702,19 @@ def test_a_refused_preview_is_followed_by_a_preview(
     assert code == 2 and "--dry-run" not in shown
 
 
+@pytest.mark.parametrize("version", ["2", 1.5, None, [2]])
+def test_only_a_higher_whole_number_means_a_newer_pebbo(
+    tmp_path: Path, capsys: Output, version: object
+) -> None:
+    """No Pebbo writes anything else there, so an update would not help and the file is corrected."""
+    (tmp_path / "settings.json").write_text(json.dumps({"version": version, "settings": {}}), "utf-8")
+
+    code, shown = command(capsys, "setup", "--data-dir", tmp_path)
+
+    assert code == 2 and "must be a whole number" in shown and "Correct " in shown
+    assert "newer Pebbo" not in shown and "Update Pebbo" not in shown
+
+
 def test_a_file_that_is_not_wrong_is_not_to_be_corrected(
     tmp_path: Path, capsys: Output, monkeypatch: pytest.MonkeyPatch
 ) -> None:
