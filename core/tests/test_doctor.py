@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import socket
 import subprocess
 import sys
@@ -12,7 +11,6 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib import util
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +18,7 @@ import pytest
 from loguru import logger
 from mcp.server.mcpserver import MCPServer
 from mcp_server import mcp_url
+from model_cache import fake_model_cache, isolate_models
 from ports import silent_port
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -28,7 +27,7 @@ from pebbo.__main__ import main
 from pebbo.config import ServerConfig
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import MODEL_FILE
-from pebbo.setup import doctor
+from pebbo.setup import doctor, speech
 from pebbo.setup.doctor import run_doctor
 from pebbo.setup.report import Item
 from pebbo.store import Store
@@ -131,8 +130,9 @@ def ready(
     capsys: pytest.CaptureFixture[str],
 ) -> Run:
     """An instance without problems. Returns the doctor's exit code and its items by id."""
-    monkeypatch.setattr(doctor, "whisper_downloaded", lambda _name: True)
-    monkeypatch.setattr(doctor, "voice_downloaded", lambda _name: True)
+    monkeypatch.setattr(speech, "missing_whisper_files", lambda _name: [])
+    monkeypatch.setattr(speech, "tts_model_downloaded", lambda _language, _voice: True)
+    monkeypatch.setattr(speech, "voice_downloaded", lambda _language, _voice: True)
     web = tmp_path / "web"
     web.mkdir()
     (web / "index.html").write_text("synthetic")
@@ -190,8 +190,13 @@ def use_stand_ins_without_settings(core_port: int) -> None:
 
 
 def test_a_directory_without_setup(
-    data_dir: Path, capsys: pytest.CaptureFixture[str], core_port: int
+    data_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    core_port: int,
 ) -> None:
+    isolate_models(monkeypatch, tmp_path)
     use_stand_ins_without_settings(core_port)
 
     assert main(["doctor", "--data-dir", str(data_dir)]) == 1
@@ -279,7 +284,7 @@ def test_port_in_use(ready: Run) -> None:
 
 
 def test_missing_models_and_web_app(ready: Run, data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor, "whisper_downloaded", lambda _name: False)
+    monkeypatch.setattr(speech, "missing_whisper_files", lambda _name: [speech.WHOLE_MODEL])
     (data_dir / "models" / MODEL_FILE).unlink()
     os.environ["PEBBO_WEB_DIST"] = ""
 
@@ -425,27 +430,6 @@ def test_graphics_card(monkeypatch: pytest.MonkeyPatch) -> None:
     assert check(("Synthetic RTX", 8188), cuda=True) == "ok"
 
 
-def fake_model_cache(cache: Path) -> None:
-    """Empty stand-ins for the files Pebbo downloads, in Hugging Face's cache layout."""
-
-    def add(repository: str, revision: str, *files: str) -> None:
-        root = cache / f"models--{repository.replace('/', '--')}"
-        (root / "refs").mkdir(parents=True, exist_ok=True)
-        (root / "refs" / "main").write_text(revision)
-        for file in files:
-            path = root / "snapshots" / revision / file
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"synthetic")
-
-    add("Systran/faster-whisper-small", "a" * 40, "model.bin", "config.json")
-    package = util.find_spec("pocket_tts")
-    assert package is not None and package.origin is not None
-    config = (Path(package.origin).parent / "config" / "german.yaml").read_text("utf-8")
-    for repository, file, revision in re.findall(r"hf://([^/\s]+/[^/\s]+)/(\S+)@(\w+)", config):
-        add(repository, revision, file)
-    add("kyutai/pocket-tts-without-voice-cloning", "b" * 40, "languages/german/embeddings/vera.safetensors")
-
-
 def test_setup_and_doctor_as_real_programs(tmp_path: Path, ollama: str, core_port: int) -> None:
     """A fresh computer in separate processes: missing models first, then a complete instance.
 
@@ -479,7 +463,7 @@ def test_setup_and_doctor_as_real_programs(tmp_path: Path, ollama: str, core_por
     assert code == 1
     assert [item["id"] for item in report["items"] if item["status"] == "error"] == ["speech_models"]
 
-    fake_model_cache(cache)
+    fake_model_cache(cache, "german")
 
     code, report = pebbo("doctor")
     assert code == 0, report

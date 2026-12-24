@@ -456,7 +456,8 @@ class RoutineScheduler:
             if wanted and (event.new or "").lower() != str(wanted).lower():
                 return None
             return Firing(f"{event.entity}: {event.old} → {event.new}")
-        if trigger["type"] != event.kind:
+        # Whoever has the number of a removed person now neither came nor went.
+        if trigger["type"] != event.kind or not self.engine.presence.stands(event):
             return None
         who = trigger["who"]
         near = self.engine.presence.near_people()

@@ -74,8 +74,9 @@ class Delivery:
     def assess(self, person_id: int, now: float | None = None) -> Assessment:
         """Where a person is. People, phones and settings are read fresh on every call.
 
-        A person who was removed or switched voice recognition off, and a phone that was
-        unpaired, stop counting at once.
+        A person who was removed, whose voice was deleted or who switched voice recognition
+        off, and a phone that was unpaired, stop counting at once, also before
+        :meth:`forget_person` or :meth:`forget_voice` was called.
         """
         now = self.now() if now is None else now
         person = self.store.person(person_id)
@@ -84,6 +85,7 @@ class Delivery:
         return self.whereabouts.assess(
             person_id,
             voice=person.voice_enabled,
+            epoch=person.voice_epoch,
             phones=self._pairings(person_id),
             away=self.book.settings(person_id).away_at(now),
             now=now,
@@ -96,7 +98,11 @@ class Delivery:
         if person is None:
             return []
         found = self.whereabouts.signals(
-            person_id, voice=person.voice_enabled, phones=self._pairings(person_id), now=now
+            person_id,
+            voice=person.voice_enabled,
+            epoch=person.voice_epoch,
+            phones=self._pairings(person_id),
+            now=now,
         )
         if self.book.settings(person_id).away_at(now):
             found.insert(0, Signal("away_switch", 0.0))

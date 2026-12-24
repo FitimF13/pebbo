@@ -102,8 +102,9 @@ def test_the_other_instance_cannot_read_and_unpairing_revokes_at_once(pair: Any)
     home, office = pair
     home[0].add_memory(home[0].people()[0].id, "fact", "Privat zuhause")
     peer_paths = {getattr(route, "path", "") for route in peer_router(home[1]).routes}
-    assert peer_paths == {"/api/peer/pair", "/api/peer/handoff"}
-    assert home[2].post("/api/peer/handoff", json={"person": "Alex", "content": "x"}).status_code == 401
+    assert peer_paths == {"/api/peer/v2/pair", "/api/peer/v2/handoff"}
+    message = {"person": "Alex", "content": "x", "delivery": "1" * 32, "destination": "Zuhause"}
+    assert home[2].post("/api/peer/v2/handoff", json=message).status_code == 401
 
     home_peer = home[1].peers()[0]
     assert home[2].delete(f"/api/control/instances/{home_peer.id}").status_code == 204
@@ -117,9 +118,9 @@ def test_peers_may_call_only_from_private_networks() -> None:
     def scope(host: str, path: str) -> dict[str, object]:
         return {"type": "http", "client": (host, 50000), "path": path}
 
-    assert allowed(scope("192.168.1.20", "/api/peer/handoff"))
-    assert allowed(scope("100.64.3.4", "/api/peer/handoff"))  # Headscale / Tailscale
-    assert not allowed(scope("8.8.8.8", "/api/peer/handoff"))
+    assert allowed(scope("192.168.1.20", "/api/peer/v2/handoff"))
+    assert allowed(scope("100.64.3.4", "/api/peer/v2/handoff"))  # Headscale / Tailscale
+    assert not allowed(scope("8.8.8.8", "/api/peer/v2/handoff"))
     assert not allowed(scope("100.64.3.4", "/api/control/instances"))
 
 

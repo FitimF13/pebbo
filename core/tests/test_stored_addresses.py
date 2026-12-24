@@ -35,7 +35,7 @@ from pebbo.app import create_app
 from pebbo.compute_api import compute_router
 from pebbo.config import VoiceConfig
 from pebbo.models_router import ComputeDevice, ModelRouter
-from pebbo.setup import doctor
+from pebbo.setup import doctor, speech
 from pebbo.setup.home import SetupError
 from pebbo.setup.models import prepare_language_model
 from pebbo.setup.report import command, redact
@@ -352,13 +352,21 @@ def probes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
 
         return probe
 
+    def named(value: str) -> speech.WhisperSource:
+        return speech.WhisperSource("name", value)
+
     monkeypatch.setattr(doctor, "listed_models", record("models", {MODEL}))
     monkeypatch.setattr(doctor, "_bind_problem", record("bind", None, take=2))
     monkeypatch.setattr(doctor, "request", record("request", (200, b"{}")))
     monkeypatch.setattr(doctor, "_nvidia_card", record("graphics_card", ("", 0), take=0))
     monkeypatch.setattr("pebbo.hardware.has_cuda", record("graphics_card", False, take=0))
-    monkeypatch.setattr(doctor, "whisper_downloaded", record("speech_model", True))
-    monkeypatch.setattr(doctor, "voice_downloaded", record("voice", True))
+    # Where a speech model or a voice is, is a look at a path or at the model cache.
+    monkeypatch.setattr(speech, "whisper_source", lambda value: record("speech_model", named(value))(value))
+    monkeypatch.setattr(speech, "missing_whisper_files", record("speech_model", []))
+    monkeypatch.setattr(speech, "mismatch", record("speech_model", None, take=0))
+    monkeypatch.setattr(speech, "tts_model_downloaded", record("voice", True, take=0))
+    monkeypatch.setattr(speech, "voice_downloaded", record("voice", True, take=0))
+    monkeypatch.setattr(doctor, "_speaker_model", record("speaker_model", [], take=0))
     monkeypatch.setattr(doctor, "_servers", record("servers", [], take=0))
     monkeypatch.setattr(doctor, "_web_app", lambda server: record("web_app", [])(server.web_dist))
     monkeypatch.setattr("pebbo.setup.home.managed_home_stack", lambda: None)

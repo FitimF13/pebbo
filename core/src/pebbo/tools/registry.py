@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from itertools import count
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from loguru import logger
@@ -33,6 +34,8 @@ from pebbo.store import Person, Store
 
 if TYPE_CHECKING:
     from pebbo.routines.storage import Routine
+    from pebbo.store import Memory
+    from pebbo.voice.session import SpokenTurn
 
 # everyone: also guests. household: recognised household members. owner: only the owner.
 Permission = Literal["everyone", "household", "owner"]
@@ -59,6 +62,9 @@ NOT_HEARD = "Getan habe ich nichts, weil ich dich gerade nicht verstanden habe. 
 CUT_OFF = "cut off"
 # How often a call may start over because someone began to speak while it was being checked.
 _ATTEMPTS = 3
+# Numbers the moments at which a sentence was taken up or a fact was changed, in the order they
+# happened.
+_MOMENTS = count(1)
 
 # What a person's sentence means for something Pebbo is about to do. Only "given" lets it happen.
 # question: they want to know something. change: they want it differently. refused: they do not
@@ -84,6 +90,25 @@ class Listening(Protocol):
         Returns at once when there is nothing."""
 
 
+@dataclass(frozen=True)
+class MemoryChange:
+    """What a memory tool stored or removed in a conversation, and for which sentence.
+
+    The decisions on two sentences run side by side. A fact from the first may only be stored
+    after the decision on the second was begun, which then finds facts it was not shown. This
+    record tells the conversation's own changes from everything else that can happen meanwhile.
+    """
+
+    # When it happened, and when the sentence that asked for it was taken up (see ``_MOMENTS``).
+    at: int
+    asked: int
+    # The voice it was done for. The number alone may be another person's by now.
+    person_id: int
+    epoch: int
+    stored: Memory | None = None
+    removed: Memory | None = None
+
+
 @dataclass
 class ToolContext:
     """Who a tool runs for, and the conversation it runs in."""
@@ -97,8 +122,9 @@ class ToolContext:
     # Pebbo assumes a known person is speaking, but did not surely hear their voice in this
     # turn. ``person`` is then ``None``: nothing is done for them or read about them.
     unsure: bool = False
-    # Asked right before a tool runs. ``False`` once whoever asked lost the right to, for
-    # example a phone that was unpaired while the model decided. Then nothing runs.
+    # Asked right before a tool runs, see :meth:`stands`. ``False`` once whoever asked lost the
+    # right to, for example a phone that was unpaired, or a person who was removed or whose
+    # voice was deleted, while the model decided. Then nothing runs.
     allowed: Callable[[], bool] | None = None
     # Whether someone is speaking right now, in a voice conversation.
     floor: Listening | None = None
@@ -132,13 +158,148 @@ class ToolContext:
     cuts: int | None = None
     # How often speech had never been understood when the turn began (``floor.lost``), likewise.
     lost: int | None = None
+    # The fingerprint of the unknown voice that spoke this turn, if it was surely a single one. Kept
+    # from the start of the turn, because someone else may speak while a tool is decided on.
+    voice: Any = field(init=False)
+    people_revision: int | None = field(init=False)
+    voice_epoch: int | None = field(init=False)
+    # What a correction or "forget the last one" referred to before the model started thinking.
+    # Read in the same moment the context is made, with nothing waited for in between.
+    facts_at_decision: list[Memory] | None = field(init=False, default=None, repr=False)
+    last_created: Memory | None = field(init=False, default=None, repr=False)
+    spoken_turn: SpokenTurn | None = field(init=False, default=None, repr=False)
+    utterance: str = field(init=False, repr=False)
+    _conversation: int = field(init=False)
+    _turn: int = field(init=False)
+    # When the sentence was taken up (see ``_MOMENTS``).
+    _taken_up: int = field(init=False)
 
     def __post_init__(self) -> None:
+        self._taken_up = next(_MOMENTS)
         if self.lost is None and self.floor is not None:
             self.lost = self.floor.lost
         self.talk = getattr(self.state, "routines", None)
+        self.voice, self.people_revision = (
+            self.state.introduction() if self.state is not None else (None, None)
+        )
+        # Refreshing the role must never refresh the voice that authorised a request.
+        self.voice_epoch = self.person.voice_epoch if self.origin == "voice" and self.person else None
+        self._conversation = getattr(self.state, "conversation", 0)
+        self._turn = getattr(self.state, "turn_count", 0)
+        self.utterance = getattr(self.state, "last_utterance", "")
+        if self.state is not None and self.person is not None:
+            if self.state.turns:
+                self.spoken_turn = self.state.turns[-1]
+            last = next(
+                (m for m in reversed(self.state.created_memories) if m.person_id == self.person.id), None
+            )
+            if last is not None:
+                current = self.store.memory_by_id(last.id)
+                if current is not None and last.same_entry(current):
+                    self.last_created = current
         if self.cuts is None:
             self.cuts = self._cuts_now()
+
+    def same_conversation(self) -> bool:
+        """Whether the conversation the tool was asked for in still goes on. What the state
+        holds belongs to the next one otherwise."""
+        return self.state is not None and getattr(self.state, "conversation", 0) == self._conversation
+
+    def same_turn(self) -> bool:
+        """Whether nobody has said anything new since the tool was asked for."""
+        return (
+            self.same_conversation()
+            and getattr(self.state, "turn_count", 0) == self._turn
+            and self.state.newest_speech == self.state.turn_speech
+        )
+
+    def note_change(self, *, stored: Memory | None = None, removed: Memory | None = None) -> None:
+        """A memory tool just changed the speaker's facts for this sentence."""
+        if self.person is None or not self.same_conversation():
+            return
+        created = self.state.created_memories
+        if removed is not None:
+            created[:] = [m for m in created if not m.same_entry(removed)]
+        if stored is not None:
+            created.append(stored)
+        change = MemoryChange(
+            next(_MOMENTS), self._taken_up, self.person.id, self.person.voice_epoch, stored, removed
+        )
+        self.state.memory_changes.append(change)
+
+    def _own_changes(self) -> list[MemoryChange]:
+        """What the memory tools did since this sentence was taken up that it may build on.
+
+        Only what was done for the same voice in the same conversation, for this sentence or for
+        one taken up before it. A fact stored for a later sentence, by anyone else or in the
+        control centre is not what this sentence was about.
+        """
+        if self.person is None or not self.same_conversation():
+            return []
+        voice = (self.person.id, self.person.voice_epoch)
+        return [
+            change
+            for change in self.state.memory_changes
+            if self._taken_up < change.at
+            and change.asked <= self._taken_up
+            and (change.person_id, change.epoch) == voice
+        ]
+
+    def facts_in_view(self) -> tuple[list[Memory], list[Memory]] | None:
+        """The facts this decision may take for known, newest first, and those the conversation
+        itself removed since. ``None`` without a decision, such as in a routine.
+
+        The first are what the model was shown, followed up by :meth:`_own_changes`. Whatever
+        else differs from what is stored now was changed by someone else.
+        """
+        if self.facts_at_decision is None:
+            return None
+        known, gone = list(self.facts_at_decision), []
+        for change in self._own_changes():
+            if change.removed is not None:
+                known = [memory for memory in known if memory != change.removed]
+                gone.append(change.removed)
+            if change.stored is not None:
+                known.insert(0, change.stored)
+        return known, gone
+
+    def successor(self, removed: Memory) -> Memory | None:
+        """What the conversation put in the place of a fact it replaced, through every further
+        correction. ``None`` if it forgot the fact, or what took its place, without storing
+        another one for it."""
+        current = removed
+        for change in self._own_changes():
+            if change.removed == current:
+                if change.stored is None:
+                    return None
+                current = change.stored
+        return None if current == removed else current
+
+    def last_stored(self) -> Memory | None:
+        """The fact "the last one" means: the last one stored for the speaker in this conversation
+        when they asked, or since then for a sentence before theirs."""
+        last = self.last_created
+        for change in self._own_changes():
+            if change.stored is not None:
+                last = change.stored
+            elif last is not None and change.removed is not None and change.removed.same_entry(last):
+                last = None
+        return last
+
+    def stands(self) -> bool:
+        """Whether whoever asked still may. Ask again after every wait, right before acting."""
+        return self.allowed is None or self.allowed()
+
+    def refresh_person(self) -> bool:
+        """Read the current role before checking the right to act.
+
+        Reading afterwards could pick up someone else who just got the same number.
+        """
+        person = self.store.person(self.person.id) if self.person is not None else None
+        if not self.stands():
+            return False
+        self.person = person
+        return True
 
     def _cuts_now(self) -> int:
         return int(getattr(self.talk, "cuts", 0))
@@ -157,7 +318,7 @@ class ToolContext:
         """
         if self.cut_off():
             return ToolResult(ok=False, outcome=CUT_OFF)
-        if self.allowed is not None and not self.allowed():
+        if not self.stands():
             return ToolResult(ok=False, outcome="revoked")
         if self.floor is not None and (self.floor.open or self.floor.lost != self.lost):
             return LISTEN_FIRST
@@ -387,10 +548,8 @@ class ToolRegistry:
         """
         if self._tools.get(tool.name) is not tool:
             return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
-        if context.allowed is not None and not context.allowed():
+        if not context.refresh_person():
             return ToolResult(ok=False, outcome="revoked")
-        if context.person is not None:
-            context.person = context.store.person(context.person.id)
         denied = self.denial(tool, context)
         if denied is not None:
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
@@ -406,12 +565,8 @@ class ToolRegistry:
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(ok=False, outcome="unknown")
-        if context.allowed is not None and not context.allowed():
+        if not context.refresh_person():
             return ToolResult(ok=False, outcome="revoked")
-        if context.person is not None:
-            # The model took its time to decide. The person may have been removed or have another
-            # role by now, so the permission is checked for who they are at this moment.
-            context.person = context.store.person(context.person.id)
         denied = self.denial(tool, context)
         if denied is not None:
             # Something the agent chose on its own is not worth a refusal.

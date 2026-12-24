@@ -35,7 +35,7 @@ The doctor is stricter here than `pebbo serve`. Before they start, `serve` and `
 
 If the data directory is missing, `doctor` stops without probing services or models. `download-models` and `serve` create a missing directory before starting work. It can remain even if a download fails. This keeps a [concurrent restore](backup.md#restore-a-backup) from becoming the instance of a command that already started.
 
-`pebbo setup --download-models` (or `pebbo download-models`) downloads Whisper and the German Pocket TTS model from Hugging Face, the CAM++ speaker recognition model from the sherpa-onnx releases on GitHub, and then creates the Ollama model `pebbo-ministral` with a small context window. During this step the network guard allows only `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `github.com` and `*.githubusercontent.com`. A model that exists in Ollama is kept, so choose a new `PEBBO_LLM_MODEL` name after changing `PEBBO_LLM_BASE_MODEL`. If the language model runs on another computer, nothing is created here. If Ollama or the base model is missing, the command says so and ends with exit code 1, and the speech models stay downloaded. `ollama pull` is Ollama's own download and not covered by Pebbo's guard.
+`pebbo setup --download-models` (or `pebbo download-models`) downloads Whisper and the Pocket TTS model and voice for the [speech language](#speech-language), German by default, from Hugging Face, the CAM++ speaker recognition model from the sherpa-onnx releases on GitHub, and then creates the Ollama model `pebbo-ministral` with a small context window. During this step the network guard allows only `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `github.com` and `*.githubusercontent.com`. A model that exists in Ollama is kept, so choose a new `PEBBO_LLM_MODEL` name after changing `PEBBO_LLM_BASE_MODEL`. If the language model runs on another computer, nothing is created here. If Ollama or the base model is missing, the command says so and ends with exit code 1, and the speech models stay downloaded. `ollama pull` is Ollama's own download and not covered by Pebbo's guard.
 
 On Windows, `uv sync --extra gpu` is all the graphics card's libraries need besides the NVIDIA driver. Every command puts the `nvidia\*\bin` directories of the Python environment it runs in at the front of its own `PATH`, once each, and leaves all other entries as they are. This lasts only for the command and the programs it starts; the settings of Windows and your user variables are not changed. Libraries in other Python environments or on `PYTHONPATH` are not added. If the path of the environment contains a semicolon, its libraries cannot be added to `PATH`, so keep Pebbo in a directory without one. Without the extra, nothing is added and speech recognition runs on the CPU with `PEBBO_WHISPER_DEVICE=cpu`, or with `auto` when there is no NVIDIA graphics card.
 
@@ -52,13 +52,14 @@ Pebbo serves the PC app built in `apps/web/dist` by itself. If something is miss
 
 Open <http://127.0.0.1:8100>, click **Pebbo aufwecken** (Wake Pebbo up) and allow the microphone. Then say "Hey Pebbo" and talk. **Abbrechen** stops waking up.
 
-The page and the control centre speak German and English. They start in the language of your browser, and the switch **Deutsch / English** at the top changes it. This guide names the German buttons. Pebbo itself speaks German for now, so captions and what it writes itself, such as the description of a routine, stay German.
+The page and the control centre speak German and English. They start in the language of your browser, and the switch **Deutsch / English** at the top changes it. This guide names the German buttons. The switch changes only what this browser shows, never the [language Pebbo listens and speaks in](#speech-language). Pebbo itself answers in German for now, so captions and what it writes itself, such as the description of a routine, stay German.
 
 ## First use: people and voices
 
 1. Open the control centre with the button **Kontrollzentrum** (Control centre) in the top right corner (or <http://127.0.0.1:8100/#/control>) and enter your first name. You become the owner. Invite other household members there.
-2. Wake Pebbo and introduce yourself, in any words: "Hey Pebbo, ich bin Sara." Pebbo asks you to confirm your voice. A request appears at the top of the control centre. Confirm it. If nobody with that name was invited, choose the person yourself, only if you know who spoke and they agree. If Pebbo has heard too little of your voice, it asks for one more sentence first. A misheard name ("sarah", "Zara") is matched to the closest household member.
-3. From then on Pebbo recognises your voice and gets better with every sentence. The switch **An der Stimme erkennen** turns this off for a person. That deletes their stored voice, so they have to introduce themselves again later. Unknown voices are treated as guests: they can chat, but Pebbo does not store or reveal anything personal for them. If a guest asks Pebbo to remember or plan something, Pebbo says that it needs a name or a confirmed voice first. When a guest joins your conversation, Pebbo sets aside what you said before, so the guest does not hear it.
+2. Wake Pebbo and introduce yourself, in any words: "Hey Pebbo, ich bin Sara." Pebbo asks you to confirm your voice. A request appears at the top of the control centre. Confirm it. If nobody with that name was invited, choose the person yourself, only if you know who spoke and they agree. If Pebbo has heard too little of your voice, or two voices in the same sentence, it asks you to say your name again in a whole sentence. A misheard name ("sarah", "Zara") is matched to the closest household member.
+3. From then on Pebbo recognises your voice and gets better with every sentence. The switch **An der Stimme erkennen** turns this off for a person. That deletes their stored voice, so they have to introduce themselves again later. Deleting the voice or the person also drops what they said in a conversation that is still going on. Unknown voices are treated as guests: they can chat, but Pebbo does not store or reveal anything personal for them. If a guest asks Pebbo to remember or plan something, Pebbo says that it needs a name or a confirmed voice first. When a guest joins your conversation, Pebbo sets aside what you said before, so the guest does not hear it.
+4. Say personal requests in one go, and let others finish first. If you pause, Pebbo has to recognise each part by itself, and a word from someone else in between makes it ask again. A short "Hey Pebbo" before the pause is fine, "Pebbo, ja" is not. Two people who talk without a pause between them sound like one voice to Pebbo.
 
 ## Memory and reminders
 
@@ -210,11 +211,12 @@ Pebbo deletes nothing here. `settings.json.bak` is always the file as it was bef
 | `PEBBO_LLM_MODEL` | `pebbo-ministral` | Ollama model for answers |
 | `PEBBO_LLM_BASE_MODEL` | `ministral-3:8b` | Model that `download-models` derives `pebbo-ministral` from |
 | `PEBBO_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | Local Ollama endpoint, without a user name or password |
-| `PEBBO_WHISPER_MODEL` | `large-v3-turbo` | Whisper model |
-| `PEBBO_WHISPER_CPU_MODEL` | `small` | Whisper model used on computers without an NVIDIA GPU, see [compute devices](compute.md) |
+| `PEBBO_LANGUAGE` | `de` | Language of speech recognition and speech synthesis, `de` or `en`. Conversations in English are not finished, see [speech language](#speech-language). |
+| `PEBBO_WHISPER_MODEL` | `large-v3-turbo` | Whisper model: a name of faster-whisper, a folder on this computer, or a repository as `https://huggingface.co/<owner>/<name>`, see [speech language](#speech-language) |
+| `PEBBO_WHISPER_CPU_MODEL` | `small` | Whisper model used on computers without an NVIDIA GPU, written like `PEBBO_WHISPER_MODEL`, see [compute devices](compute.md) |
 | `PEBBO_WHISPER_DEVICE` | `auto` | `cuda` or `cpu` to choose where speech recognition runs |
 | `PEBBO_WHISPER_COMPUTE_TYPE` | `int8_float16` | Whisper precision on the GPU |
-| `PEBBO_TTS_VOICE` | `vera` | Pocket TTS voice, see [third-party models](third-party.md) |
+| `PEBBO_TTS_VOICE` | `vera` | Pocket TTS voice, by its name or as a file on this computer, see [speech language](#speech-language) and [third-party models](third-party.md) |
 | `PEBBO_TTS_PITCH` | `1.0` | Raises pitch and tempo of the voice, for example `1.1` for a cuter sound |
 | `PEBBO_CONVERSATION_TIMEOUT` | `20` | Seconds a conversation stays open after the last activity |
 | `PEBBO_REQUIRE_WAKE_PHRASE` | `1` | Set to `0` to talk without "Hey Pebbo" |
@@ -223,7 +225,7 @@ Pebbo deletes nothing here. `settings.json.bak` is always the file as it was bef
 | `PEBBO_DATA_DIR` | see above | Where the database and downloaded speaker model live |
 | `PEBBO_INSTANCE_NAME` | `Zuhause` | Name of this instance, see [two Pebbos](office.md) |
 | `PEBBO_PUBLIC_URL` | `http://<host>:<port>`, with `PEBBO_HOST=0.0.0.0` the detected home network address | Address another instance uses to reach this one |
-| `PEBBO_TIMEZONE` | `Europe/Zurich` | Time zone for reminders |
+| `PEBBO_TIMEZONE` | `Europe/Zurich` | Time zone of the household, for reminders, routines and the calendar |
 | `PEBBO_DECISION_MODEL` | same as `PEBBO_LLM_MODEL` | Ollama model of the action agent that picks tools after every sentence |
 | `PEBBO_QUIET_HOURS` | `22:00-07:00` | Quiet hours: routines do not speak in this window, and reminders go to the phone unless they are urgent or the person set other hours |
 | `PEBBO_PRESENCE_AWAY_MINUTES` | `60` | Minutes without hearing a person after which they count as away, for "when I leave" routines, and no longer as at home for reminders |
@@ -231,6 +233,45 @@ Pebbo deletes nothing here. `settings.json.bak` is always the file as it was bef
 | `PEBBO_LATITUDE`, `PEBBO_LONGITUDE` | none | Location for sunrise and sunset routines, computed locally |
 | `PEBBO_LOG_TRANSCRIPTS` | off | Set to `1` to log what was said at `INFO`, for troubleshooting only |
 | `PEBBO_LOG_LEVEL` | `INFO` | `INFO` logs who was recognised (as a person number and similarity), new voice requests and chosen actions, never what was said. An error attached to a log line shows its type and code location only; lines that a library or a module writes itself can still contain the text of an error. `DEBUG` also logs transcripts, timings and the messages of attached errors for troubleshooting. Do not share such logs, they contain what was said. |
+
+### Speech language
+
+Each core listens and speaks in one language, German unless you choose English. What a browser or a phone displays is a separate choice and does not change it.
+
+**English is not ready for conversations yet.** The setting covers the speech models only: which ones are downloaded, checked, loaded and used. Pebbo's prompts, answers, wake-up and closing phrases, tools and confirmations are still German, so with `en` an English voice reads German answers. These parts and measurements with real English speech follow in issues [43](https://github.com/FitimF13/pebbo/issues/43) and [44](https://github.com/FitimF13/pebbo/issues/44). `pebbo doctor` and the log of `pebbo serve` say so as well. English was tested with stand-ins only, not with the real models.
+
+To prepare English, and to go back:
+
+```sh
+uv run pebbo setup --set language=en
+uv run pebbo setup --download-models   # needs internet
+uv run pebbo doctor
+
+uv run pebbo setup --set language=de
+```
+
+Restart Pebbo after a change. In `settings.json` the choice looks like this:
+
+```json
+{
+  "version": 1,
+  "settings": {
+    "language": "en",
+    "tts_voice": "vera"
+  }
+}
+```
+
+- Only `de` and `en` are accepted, in upper or lower case. Regional forms such as `en-US` or `de-CH` are refused.
+- **Whisper** is the same model for both languages. A model whose name ends in `.en` understands only English and is refused for German. For a folder of your own this shows only when the model is loaded; `pebbo serve` and the download then say so. The download takes the current version from the publisher, so it can also fetch a newer Whisper than the one you have.
+- **Pocket TTS** has one model per language, and one file per language for each voice it knows by name. A voice you chose stays when you change the language, but its file for the new language has to be downloaded once. The models and voices of the other language stay on the computer, so going back downloads nothing.
+- **A voice file of your own** ending in `.safetensors` was made with the model of one language. Pebbo cannot see which one, so make a new one after a change.
+- **Voice cloning is never requested.** Pocket TTS also has a variant that can copy a voice from a recording, which its publisher gives out only after you accept its terms. The library would ask for that one first. Pebbo refuses this before a request is made and uses the open variant, also when the other one is in the model cache. The only exception is a `tts_voice` that is itself a recording, such as a `.wav` file: it needs the cloning variant, and Pebbo uses it only if it is already on this computer.
+- **Where a Whisper model comes from** is never guessed. A setting is one of three things: a name of faster-whisper such as `small` or `large-v3-turbo`, a folder on this computer, or a repository on Hugging Face written with its full address, `https://huggingface.co/<owner>/<name>`. Only a name and such an address are downloaded, and only by `--download-models`. A folder that is there is used as a folder, however it is written.
+- **`owner/name` without the address** can be a folder or a repository, so Pebbo asks nobody for it. If there is no such folder, the download refuses it and tells you both ways to write it: the full address for a repository, the full path for a folder. A copy that an earlier download left complete in the model cache keeps working without the internet, and `pebbo doctor` says that it stays as it is. When another model is missing then, the doctor first tells you how to write the Whisper model so that the download accepts it, and only then to download. A folder that is missing, also one written with `./` or `../`, is refused as well, so the folder of an earlier computer never becomes a request to the internet.
+- **Network paths and other addresses are refused** for the Whisper models and the voice, in `setup`, as `PEBBO_` variables, in a restored `settings.json` and when Pebbo starts: a value that starts with two slashes or backslashes, such as `\\server\share\model` or `//server/share/model`, the long forms of Windows that start with `\\?\` or `\??\`, and every address except the one above. Pebbo decides this by the text, before it looks for the file, because looking alone would contact the other computer. A drive letter that stands for a network share, or a mounted share, looks like any other folder and cannot be told apart. Keep speech models on a local disk.
+- **After a [restore](backup.md)** the language and the voice come back with the settings, the models do not. Until the release nothing is checked or downloaded. Afterwards `pebbo doctor` names what is missing for that language.
+- If a file of a model is missing, `pebbo doctor` names it, and `pebbo serve` stops before anyone can talk to Pebbo. Neither downloads anything. `--download-models` refuses a model or voice that does not fit the language before it downloads anything.
 
 ## Testing without a microphone
 

@@ -276,6 +276,8 @@ export const en: Messages = {
     emptyTitle: 'All clear',
     empty: 'No appointments in the next two weeks.',
     allDay: 'All day',
+    offset: (offset) => `UTC${offset}`,
+    zone: (zone) => `Days and times are in the household’s time zone: ${zone}.`,
     recurring: 'repeats',
     subscribed: 'subscribed',
     deleteQuestion: (title) => `Really delete this appointment: “${title}”?`,
@@ -451,6 +453,8 @@ export const en: Messages = {
     connect: 'Connect',
     connected: 'Instance connected.',
     handoffs: 'Handoffs',
+    noText: 'Text not stored',
+    unconfirmed: '“Not confirmed” does not mean that nothing arrived. A draft that an update or a restore closed may also already have been delivered. Check at the other end before you prepare it again.',
     to: (peer) => `To ${peer}`,
     from: (peer) => `From ${peer}`,
     status: {
