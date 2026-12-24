@@ -61,7 +61,7 @@ Pebbo has no command words. After every sentence it decides from the conversatio
 - When a conversation ends, Pebbo keeps one or two things you said ("Sara sagte: «Mein Bruder Leon spielt Fussball.»"), so it knows what you talked about. It quotes only sentences in which it clearly recognised your voice, so very short ones are left out. Greetings, Pebbo's answers and what a guest said are not part of it. After "Vergiss das", "Behalte das für dich" or when you delete a fact, Pebbo stops using everything it quoted from you until then. Such entries, and summaries from older versions, are marked "Frühere Zusammenfassung, Pebbo nutzt sie nicht mehr" and stay until you delete them.
 - Pebbo is asked to answer in one or two short sentences, and longer when you want to know more ("Erklär mir das genauer"), ask for an overview or something is dangerous. The language model decides, so an answer can still turn out longer. Pebbo cuts nothing but closing phrases such as "Wie kann ich dir helfen?".
 - The control centre shows everything per person and lets you delete or add entries and cancel reminders.
-- All of this is stored in one local database (`%LOCALAPPDATA%\Pebbo\pebbo.sqlite3` on Windows, `~/.local/share/pebbo/` on Linux, or `PEBBO_DATA_DIR`). Voices are stored as numeric fingerprints, never as recordings.
+- All of this is stored in one local database (`%LOCALAPPDATA%\Pebbo\pebbo.sqlite3` on Windows, `~/.local/share/pebbo/` on Linux, or `PEBBO_DATA_DIR`). Voices are stored as numeric fingerprints, never as recordings. Access tokens and private calendar addresses are encrypted in it, see [stored credentials](#stored-credentials-and-their-key).
 
 ## Routines, calendar and the morning briefing
 
@@ -84,6 +84,77 @@ The physical Pebbo (an ESP32-S3-BOX-3 in a printed case) connects to the running
 ## The phone app
 
 Start the core with `PEBBO_HOST=0.0.0.0`, open the control centre, go to **Geräte** and create a code for a person under **Handys**. Scan the QR code with the phone's camera to open the Pebbo app, or type the address and the code in the app. The phone then chats with Pebbo as that person and shows their reminders and memories. Building and installing the app is described in [phone app](phone.md#building-the-app).
+
+## Stored credentials and their key
+
+Pebbo encrypts the credentials it has to use again: access tokens of integrations, the addresses of calendar subscriptions (a private calendar link contains a secret) and the token for a second instance. Tokens that Pebbo only checks, such as a phone's, are stored as hashes. One credential is not covered yet: the token of a Pebbo body stays in the database as it was issued, because the core hands it back to the body. Protecting it is part of the privacy review in [issue 41](https://github.com/FitimF13/pebbo/issues/41). The key is created with the first credential and lives outside the database, in the `keys` directory of the data directory:
+
+| | Windows | Linux |
+| --- | --- | --- |
+| Key file | `%LOCALAPPDATA%\Pebbo\keys\keyring.json` | `~/.local/share/pebbo/keys/keyring.json` |
+| Who can read it | Your user, the system and administrators. The `keys` directory takes over no access rights from the directory above. | Only your user: the directory has mode 700, the file mode 600. |
+
+With `--data-dir` or `PEBBO_DATA_DIR` the `keys` directory is inside that directory. `pebbo doctor` checks the stored credentials and warns when the access rights of the key let other users of the computer read it. On Linux it looks at the rights for the group and for everyone, not at extended access lists. On Windows it recognises access for groups that stand for many accounts, such as Everyone or Users, but not access that was given to one other named account. A `keys` directory you copy or restore yourself keeps the access rights you give it. On Linux the data directory must be on a file system with hard links, otherwise no key can be created and Pebbo refuses to store credentials.
+
+- **Back up the `keys` directory together with the database.** The database alone does not reveal the encrypted credentials, and without the key nobody can read them, including you. Keep a copy of the key as safe as a password.
+- **The key is protected by the access rights of its file only,** not by a passphrase. Whoever can read your data directory as your user can read both the key and the database.
+- **If the key is missing, damaged or from another instance,** Pebbo still starts and talks. The integrations, calendars and handoffs that need a stored credential are off, new credentials are refused, and nothing is overwritten. `pebbo doctor` says what is wrong. Restore the `keys` directory from your backup. If the key is lost for good, remove the affected integrations, calendar subscriptions and the other instance in the control centre and add them again. Pebbo makes a new key only when no stored credential needs the old one.
+
+### After updating from an earlier version
+
+Earlier versions stored these credentials as they were entered. Pebbo keeps working with them and never converts them on its own. Until you convert them, credentials you add are stored the same way. `pebbo doctor`, `pebbo setup` and the log of `pebbo serve` point them out. Convert them once:
+
+```sh
+uv run pebbo secrets migrate --dry-run   # shows what would happen
+uv run pebbo secrets migrate
+```
+
+The command works in this order:
+
+1. It takes the database for itself. A running Pebbo keeps working and reading. If it wants to store a credential in that moment, it waits for the command and then stores it encrypted. If Pebbo or a second command holds the database for longer than ten seconds, the command stops without changing anything.
+2. It copies the database to `backups` in the data directory and checks the copy as it is on the disk. Until then the name of the copy ends in `.unfinished`.
+3. It encrypts all credentials in one step. In the same step it clears the last error message of each calendar subscription, because earlier versions stored messages that can quote the address. The next sync reports a problem again, without the address. If anything fails, or the command is stopped, none is changed and the command can be repeated.
+4. It rewrites the database file. SQLite keeps what a row held before in places of the file that are no longer in use, so until this step the file can still contain credentials as they were entered. If the step fails, for example because the disk is full, the command and `pebbo doctor` say so, and running `pebbo secrets migrate` again does it.
+
+With a small database all of this takes a moment. With a large one, a running Pebbo waits a few seconds in steps 2 and 4, and something you do in that moment can fail and has to be repeated. Stop Pebbo first to avoid that.
+
+The copy in `backups` still contains the credentials, and earlier calendar error messages, unencrypted. Delete it once Pebbo works. `pebbo doctor` reminds you of such copies as long as they exist.
+
+#### If the command was interrupted
+
+If the process was killed or the power failed, run the same command again. It first undoes what was not finished and then starts over. Starting Pebbo undoes it as well. Until then:
+
+- **Keep `pebbo.sqlite3` and `pebbo.sqlite3-journal` together.** The second file is the journal of the unfinished change, and SQLite needs it to restore the state from before. Do not delete it, and do not copy, move or replace only one of the two.
+- `pebbo doctor` and `--dry-run` only read, so they cannot undo the change. They say that it was interrupted and change nothing.
+- An interrupted copy keeps the ending `.unfinished`. It is no backup, and it can contain credentials unencrypted. `pebbo doctor` names it, and no command deletes it, because another one could still be writing it. Delete it yourself when no `pebbo` command is running.
+- Every further attempt to encrypt makes another copy in `backups`.
+
+#### Going back
+
+1. Stop Pebbo.
+2. Move `pebbo.sqlite3` and every file next to it whose name starts with `pebbo.sqlite3-` (`-journal`, `-wal`, `-shm`) into another directory, all together. A journal that is left behind belongs to the old file, and SQLite would write its contents into the copy and damage it.
+3. Copy the copy from `backups` to `pebbo.sqlite3`, on Linux with `cp -p` so it stays readable for your user only. Copy it instead of moving it, so you still have it if something goes wrong. Never use a file that ends in `.unfinished`.
+4. Leave the `keys` directory as it is.
+
+What you changed in Pebbo after the copy was made is not in it.
+
+What the command cannot clean up:
+
+- **Other copies:** the copy in `backups`, and every backup, synced folder or snapshot that holds the database from before.
+- **The disk itself:** while SQLite changes the database it writes the earlier contents into a journal file next to it, or into a write-ahead log if someone switched that on, and deletes that file afterwards without overwriting it. The places the database file used before are released the same way. A solid-state drive, a file system that copies on write and a virtual disk keep earlier contents for an unknown time. Pebbo cannot erase any of that.
+- **Credentials removed before the migration:** a credential you change or remove is overwritten in its row, but an earlier copy of it can remain elsewhere in the file until the migration rewrites it. Versions before this one did not overwrite it at all. If you removed all of them before you ran the command, it finds nothing to encrypt, says that the database file was not rewritten, and leaves such remains in it. Neither it nor `pebbo doctor` can recognise them.
+
+If someone else may have had access to the computer, the disk or such a copy, replace the credentials where they were issued, for example in Home Assistant.
+
+### A new key
+
+```sh
+uv run pebbo secrets rotate
+```
+
+This adds a new key and encrypts every stored credential with it, again all or none and with the database taken for itself as above. Two such commands at the same time run one after the other, and each keeps the keys of the other. Earlier keys stay in `keyring.json`, so a backup of the database from before the change can still be read. If the command is interrupted, no credential is lost and running it again finishes the change, see [if the command was interrupted](#if-the-command-was-interrupted). Back up the `keys` directory afterwards. If someone may have copied the key and the database, also replace the tokens where they were issued, for example in Home Assistant.
+
+Both commands accept `--json` and `--data-dir`, contact nothing and never print a credential or a key. A new key and a new copy are written to the disk before anything depends on them. On Linux this includes the directory entry. Windows offers no such step for a directory, so there a power failure in that moment is covered by the file system's own journal only.
 
 ## For smooth conversations
 
