@@ -24,6 +24,7 @@ from pebbo.setup.report import Item
 from pebbo.store import McpServer, Store, mcp_server
 
 NAME = "Home Assistant"
+# The same path as ``pebbo.tools.mcp.ASSIST_PATH``.
 MCP_PATH = "/api/mcp/assist"
 
 
@@ -66,7 +67,13 @@ def managed_home_stack() -> HomeStack | None:
 
 
 def assist_url(url: str) -> str:
-    """The MCP address for the devices exposed to Assist, from an address the owner knows."""
+    """The MCP address for the devices exposed to Assist, from an address the owner knows.
+
+    Whoever runs setup names the address as the home's Home Assistant, so the address that
+    reaches every entity is refused here by the same rule as in the control centre.
+    """
+    from pebbo.tools.mcp import every_entity
+
     try:
         url = local_url(url)
     except ValueError as error:
@@ -74,7 +81,7 @@ def assist_url(url: str) -> str:
     path = urlsplit(url).path
     if not path:
         return url + MCP_PATH
-    if path == "/api/mcp":
+    if every_entity(url):
         raise SetupError(f"/api/mcp reaches every entity. Use {MCP_PATH}, the devices exposed to Assist.")
     return url
 

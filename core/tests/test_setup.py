@@ -21,7 +21,7 @@ from pebbo.setup.home import HomeConnection, SetupError
 from pebbo.setup.install import SetupOptions, run_setup
 from pebbo.setup.report import Item, redact, shell_path
 from pebbo.store import Store
-from pebbo.tools.mcp import is_home
+from pebbo.tools.mcp import is_home, set_home
 
 TOKEN = "synthetic-home-token"  # noqa: S105 (a fake token)
 OTHER_TOKEN = "another-synthetic-token"  # noqa: S105 (a fake token)
@@ -438,6 +438,30 @@ def test_setup_names_an_entry_the_owner_had_not_named(setup: Run, data_dir: Path
     assert is_home(store, server)
     store.close()
     assert statuses(setup(*arguments)[1])["home_assistant"] == "unchanged"
+
+
+def test_setup_corrects_an_entry_stored_with_the_address_for_every_entity(setup: Run, data_dir: Path) -> None:
+    """An earlier version accepted /api/mcp for the home's Home Assistant in the control centre."""
+    setup()
+    store = Store(data_dir / "pebbo.sqlite3")
+    server = store.add_mcp_server("Home Assistant", f"{HOME_URL}/api/mcp", TOKEN, "owner")
+    set_home(store, server, True)
+    store.close()
+
+    code, _report = setup("--home-assistant-url", f"{HOME_URL}/api/mcp/")
+    assert code == 2
+    store = Store(data_dir / "pebbo.sqlite3")
+    assert store.mcp_servers() == [server] and is_home(store, server)
+    store.close()
+
+    # The same Home Assistant, so its token stays, and whoever runs setup names the new address.
+    code, report = setup("--home-assistant-url", HOME_URL)
+    assert code == 0 and statuses(report)["home_assistant"] == "changed"
+    store = Store(data_dir / "pebbo.sqlite3")
+    [moved] = store.mcp_servers()
+    assert (moved.url, moved.token, moved.permission) == (ASSIST_URL, TOKEN, "owner")
+    assert is_home(store, moved)
+    store.close()
 
 
 def test_a_stored_token_never_goes_to_another_host(setup: Run, data_dir: Path, token_file: Path) -> None:

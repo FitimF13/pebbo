@@ -384,6 +384,8 @@ export const de = {
     stillNotConnected: (name: string) => `Die Verbindung hat nicht geklappt: ${name}. Der Grund steht beim Eintrag.`,
     turnOff: 'Ausschalten',
     turnOn: 'Einschalten',
+    changeAddress: 'Adresse ändern',
+    newAddress: (name: string) => `Neue Adresse für ${name}`,
     changeToken: 'Token ändern',
     newToken: (name: string) => `Neuer Token für ${name}`,
     removeQuestion: (name: string) =>

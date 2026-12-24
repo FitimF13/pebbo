@@ -375,6 +375,8 @@ export const en: Messages = {
     stillNotConnected: (name) => `The connection did not work: ${name}. The entry says why.`,
     turnOff: 'Turn off',
     turnOn: 'Turn on',
+    changeAddress: 'Change address',
+    newAddress: (name) => `New address for ${name}`,
     changeToken: 'Change token',
     newToken: (name) => `New token for ${name}`,
     removeQuestion: (name) => `Really remove this integration: ${name}? Its tools and the stored token are lost.`,

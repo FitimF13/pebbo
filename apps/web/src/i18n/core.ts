@@ -73,6 +73,10 @@ const KNOWN = new Map<string, Translation>([
     'This address is not on the home network. Allow the public address explicitly if you trust it.',
   ),
   same('Die Adresse muss mit http:// oder https:// beginnen.', 'The address must start with http:// or https://.'),
+  same(
+    'Diese Adresse erreicht in Home Assistant alle Entitäten. Verwende die Adresse, die auf /api/mcp/assist endet: Sie enthält nur die Geräte, die für Assist freigegeben sind.',
+    'In Home Assistant this address reaches every entity. Use the address that ends in /api/mcp/assist: it holds only the devices exposed to Assist.',
+  ),
   same('Diese Adresse finde ich nicht.', 'This address cannot be found.'),
   same(
     'Nicht erreichbar. Läuft der Server und stimmt die Adresse?',

@@ -12,6 +12,9 @@ Rules:
 - A server must be on the home network (a private or loopback address) unless the owner
   explicitly allowed a public host for it. Only then is the host added to the runtime network
   guard (``pebbo.netguard``), and removed again when it is no longer needed.
+- The server the owner named as the home's Home Assistant is used only with the devices exposed
+  to Assist. With the address that reaches every entity (:func:`every_entity`) Pebbo does not
+  connect to it, lists no tools and lets no host through the network guard for it.
 - A server that is down or misbehaves never breaks the conversation: listing and calling
   report a status or a short German sentence instead of raising.
 - Tokens and tool arguments are never logged at ``INFO``.
@@ -36,7 +39,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx2
 from loguru import logger
@@ -63,6 +66,14 @@ UNREACHABLE = "Nicht erreichbar. Läuft der Server und stimmt die Adresse?"
 TOKEN_REFUSED = "Der Server hat den Zugangstoken abgelehnt."  # noqa: S105 (a message)
 TOKEN_LOCKED = "Der gespeicherte Zugangstoken ist nicht lesbar. «pebbo doctor» sagt, was fehlt."  # noqa: S105
 DISABLED = "Ausgeschaltet."
+# Home Assistant's MCP server offers the devices exposed to Assist at ``ASSIST_PATH``. One level
+# up it offers a set for administrators that reaches every entity.
+ASSIST_PATH = "/api/mcp/assist"
+EVERY_ENTITY_PATH = "/api/mcp"
+EVERY_ENTITY = (
+    f"Diese Adresse erreicht in Home Assistant alle Entitäten. Verwende die Adresse, die auf {ASSIST_PATH} "
+    "endet: Sie enthält nur die Geräte, die für Assist freigegeben sind."
+)
 
 # Seconds to connect and list a server's tools.
 LIST_TIMEOUT = 8.0
@@ -141,6 +152,26 @@ def source_of(server: McpServer) -> str:
     return f"mcp:{server.name}"
 
 
+def every_entity(url: str) -> bool:
+    """Whether an address is Home Assistant's set that reaches every entity, however it is written.
+
+    Only the path counts, read as a server or a proxy in front of it may read it: without query
+    and fragment, with percent-encoded characters decoded, empty and dot segments resolved and
+    upper and lower case alike. Every other path is the owner's own and is left alone.
+    """
+    try:
+        path = unquote(urlsplit(url.strip()).path)
+    except ValueError:
+        return False
+    segments: list[str] = []
+    for segment in path.split("/"):
+        if segment == "..":
+            del segments[-1:]
+        elif segment not in ("", "."):
+            segments.append(segment.casefold())
+    return segments == EVERY_ENTITY_PATH.strip("/").split("/")
+
+
 def home_anchor(server: McpServer) -> str:
     """What the owner's word "this is my Home Assistant" is tied to: this entry at this address.
 
@@ -156,6 +187,16 @@ def is_home(store: Store, server: McpServer) -> bool:
 
 def set_home(store: Store, server: McpServer, home: bool) -> None:
     approval_book(store).set_home(server.id, home_anchor(server) if home else "")
+
+
+def beyond_assist(store: Store, server: McpServer) -> bool:
+    """Whether the home's Home Assistant is entered with the address that reaches every entity.
+
+    Pebbo judges the calls of the home's Home Assistant by the devices exposed to Assist, so it
+    does not connect to such an entry. A server the owner did not name is left alone, whatever
+    its path: each of its calls waits for an approval.
+    """
+    return every_entity(server.url) and is_home(store, server)
 
 
 def parameters(schema: dict[str, Any] | None) -> dict[str, Any]:
@@ -552,9 +593,15 @@ class McpTools:
         self._status[server_id] = status
         return status
 
+    def _open(self, server: McpServer) -> Any:
+        """A session with the server, unless its address is one Pebbo does not connect to."""
+        if beyond_assist(self._store, server):
+            raise HostNotAllowed(EVERY_ENTITY)
+        return self._session(server)
+
     async def _list(self, server: McpServer) -> list[McpTool]:
         tools: list[McpTool] = []
-        async with self._session(server) as client:
+        async with self._open(server) as client:
             cursor: str | None = None
             for _page in range(20):
                 page = await client.list_tools(cursor=cursor)
@@ -610,7 +657,11 @@ class McpTools:
 
     def _sync_public_hosts(self) -> None:
         """Let exactly the public hosts the owner allowed through the network guard."""
-        wanted = {host for server in self._store.mcp_servers() if (host := public_host(server))}
+        wanted = {
+            host
+            for server in self._store.mcp_servers()
+            if (host := public_host(server)) and not beyond_assist(self._store, server)
+        }
         added, removed = wanted - self._public_hosts, self._public_hosts - wanted
         if added:
             netguard.allow(added)
@@ -637,7 +688,7 @@ class McpTools:
         server = self._store.mcp_server(server_id)
         if server is None or not server.enabled:
             raise LookupError("The integration is no longer enabled.")
-        async with asyncio.timeout(CALL_TIMEOUT), self._session(server) as client:
+        async with asyncio.timeout(CALL_TIMEOUT), self._open(server) as client:
             if withdrawn is not None and (stopped := withdrawn()) is not None:
                 return stopped
             result: CallToolResult = await client.call_tool(name, arguments)
@@ -732,6 +783,8 @@ class McpTools:
         server = self._store.mcp_server(server_id) if server_id is not None else None
         if server_id is None or live is None or server is None or not is_home(self._store, server):
             return None
+        if every_entity(server.url):
+            return None  # No reading of an earlier address counts for a call.
         if fresh and live.task is not None and not live.task.done():
             await asyncio.wait({live.task}, timeout=CALL_TIMEOUT + 1)
         if fresh or time.monotonic() - live.fetched_at >= LIVE_SECONDS:

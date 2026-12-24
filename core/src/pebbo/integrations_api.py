@@ -8,12 +8,25 @@ it but never returns it, only whether one is stored.
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from pebbo.approvals.storage import approval_book
 from pebbo.store import IntegrationPermission, McpServer, Store
-from pebbo.tools.mcp import McpTools, ServerStatus, is_home, public_host, set_home, slug
+from pebbo.tools.mcp import (
+    EVERY_ENTITY,
+    McpTools,
+    ServerStatus,
+    beyond_assist,
+    every_entity,
+    home_anchor,
+    is_home,
+    public_host,
+    set_home,
+    slug,
+)
 from pebbo.vault import NOT_STORED, VaultError
 
 _URL = r"^https?://\S+$"
@@ -87,7 +100,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             allow_public=server.allow_public,
             home_assistant=is_home(store, server),
             has_token=bool(server.token) or server.locked,
-            public_host=public_host(server),
+            public_host=None if beyond_assist(store, server) else public_host(server),
             status=_status(integrations.status(server.id)),
         )
 
@@ -102,12 +115,38 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
         if taken:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.")
 
+    def named_after(server: McpServer, body: IntegrationPatch) -> McpServer | None:
+        """The entry as a change would leave it, if it would then be the home's Home Assistant."""
+        after = replace(server, url=body.url.strip()) if body.url is not None else server
+        if body.home_assistant is None:
+            # The owner's word stays with an entry only at the address it was given for.
+            named = approval_book(store).home(server.id) == home_anchor(after)
+        else:
+            named = body.home_assistant
+        return after if named else None
+
+    def check_address(body: IntegrationPatch, server: McpServer) -> None:
+        """Refuse the address that reaches every entity for the home's Home Assistant.
+
+        Checked before anything is stored and before the server is contacted, so no token is
+        saved for such an address. An entry stored like this by an earlier version stays, and
+        the owner can still correct its address, withdraw the word, switch it off, change who
+        may use it and remove it. Whatever would use it is refused: an address, the word, a new
+        token and switching it on.
+        """
+        after = named_after(server, body)
+        uses = body.url is not None or body.home_assistant or body.enabled or (body.token or "").strip()
+        if after is not None and uses and every_entity(after.url):
+            raise HTTPException(400, EVERY_ENTITY)
+
     @router.get("")
     def list_integrations() -> list[IntegrationOut]:
         return [out(server) for server in store.mcp_servers()]
 
     @router.post("", status_code=201)
     async def add_integration(body: IntegrationIn) -> IntegrationOut:
+        if body.home_assistant and every_entity(body.url):
+            raise HTTPException(400, EVERY_ENTITY)
         check_name(body.name)
         try:
             server = store.add_mcp_server(
@@ -128,7 +167,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
 
     @router.patch("/{server_id}")
     async def update_integration(server_id: int, body: IntegrationPatch) -> IntegrationOut:
-        require(server_id)
+        check_address(body, require(server_id))
         if body.name is not None:
             check_name(body.name, server_id)
         try:

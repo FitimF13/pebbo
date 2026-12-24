@@ -12,7 +12,7 @@ The steps below connect a Home Assistant you already run. Without one, Pebbo can
 
 1. In Home Assistant open **Settings > Devices & services** (Einstellungen > Geräte & Dienste) and choose **Add integration** (Integration hinzufügen).
 2. Search for **Model Context Protocol Server** and add it.
-3. The server is reachable at `http://<home-assistant>:8123/api/mcp`. Pebbo should use the device control set at `http://<home-assistant>:8123/api/mcp/assist`: it contains only the devices exposed to Assist. The full **Home Assistant** set is meant for administrators and can reach every entity, so do not give it to Pebbo.
+3. The server is reachable at `http://<home-assistant>:8123/api/mcp`. Pebbo should use the device control set at `http://<home-assistant>:8123/api/mcp/assist`: it contains only the devices exposed to Assist. The full **Home Assistant** set is meant for administrators and can reach every entity, so do not give it to Pebbo. For the home's Home Assistant Pebbo refuses it, see [the address of the home's Home Assistant](#the-address-of-the-homes-home-assistant).
 
 ## 2. Choose which devices Pebbo may use
 
@@ -48,7 +48,18 @@ The MCP server's option **Require an administrator account** is on by default. I
 
 From the command line, `pebbo setup --home-assistant-url <address> --home-assistant-token-file <file>` does the same for the household and names the entry as the home's Home Assistant. The token comes from a file, so it never appears in the shell history. An existing entry keeps its name, permission and on/off switch, and a different address needs its own token.
 
-The token is stored only in Pebbo's local database, encrypted with the instance's key (see [stored credentials](running.md#stored-credentials-and-their-key)). The control centre can replace it with **Token ändern** but never shows it again. **Neu verbinden** lists the tools again, for example after exposing more devices in Home Assistant. Pebbo also reconnects to all servers when it starts.
+The token is stored only in Pebbo's local database, encrypted with the instance's key (see [stored credentials](running.md#stored-credentials-and-their-key)). The control centre can replace it with **Token ändern** but never shows it again. **Adresse ändern** changes the address and keeps the token. A new address is a server you have not named yet, so choose **Als Home Assistant führen** again afterwards. **Neu verbinden** lists the tools again, for example after exposing more devices in Home Assistant. Pebbo also reconnects to all servers when it starts.
+
+### The address of the home's Home Assistant
+
+The integration named as the home's Home Assistant (step 4) is used only with the devices exposed to Assist. Its address may not be `/api/mcp`, Home Assistant's set that reaches every entity. The same rule holds in the control centre, in its API, in `pebbo setup`, in `pebbo doctor` and where Pebbo connects:
+
+- Adding such an entry, naming an entry with this address, and moving a named entry to it are refused before anything is stored and before the server is contacted. No token is saved, and the answer says to use the address that ends in `/api/mcp/assist`, in German and English, without the token.
+- The path is read the way a server or a proxy in front of it may read it: `/api/mcp/`, `//api/mcp`, `/api/./mcp`, `/api/%6Dcp`, `/API/MCP` and the same with a query are all this address.
+- An entry that an earlier version stored like this stays as it is: Pebbo changes neither its address nor its token nor that it is named. Pebbo does not connect to it, lists no tools, reads no devices, runs no action and lets no public host through the network guard for it, also after a restart. It shows the reason. You can change its address, withdraw **Als Home Assistant führen**, switch it off, rename it, change who may use it, or remove it. A new token, naming it again and switching it on are refused until then. For an entry called "Home Assistant", `pebbo setup --home-assistant-url <address>` also moves it to `/api/mcp/assist`, keeps its token as long as the host stays the same, and names it.
+- After the address was corrected, name it as the home's Home Assistant again. Until then every action waits for the owner.
+
+What this rule does not cover: Pebbo only knows this one address of Home Assistant. Other paths are yours, for example behind a reverse proxy, and are used as entered. Pebbo cannot see which set of devices answers there. A server you did not name as the home's Home Assistant is not checked either, whatever its path: every one of its actions waits for the owner's approval, but Pebbo reads the device list it offers. So do not add Home Assistant's `/api/mcp` as an ordinary server.
 
 ## How Pebbo uses it
 
@@ -91,5 +102,6 @@ An MCP server outside the home network is refused unless **Öffentliche Adresse 
 | Der Server hat den Zugangstoken abgelehnt. | The token is wrong, revoked, or its user is not an administrator while the server requires one. |
 | Diese Adresse liegt nicht im Heimnetz. | The address resolves to a public IP. Use the local address of Home Assistant. |
 | Diese Adresse finde ich nicht. | The host name cannot be resolved. Use the IP address instead, for example `192.168.1.20`. |
+| Diese Adresse erreicht in Home Assistant alle Entitäten. | The home's Home Assistant has the address `/api/mcp`. Change it to end in `/api/mcp/assist` with **Adresse ändern**, then choose **Als Home Assistant führen** again. |
 
 Pebbo logs tool calls with their arguments only at `DEBUG` and never logs tokens.

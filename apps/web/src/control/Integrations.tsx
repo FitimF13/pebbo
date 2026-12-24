@@ -18,6 +18,8 @@ function statusText({ status }: Integration, t: Messages): ReactNode {
 
 const isConnected = ({ status }: Integration) => status.state === 'connected';
 
+const isAddress = (text: string) => /^https?:\/\/\S+$/.test(text);
+
 /** MCP servers such as Home Assistant, whose tools Pebbo uses like its own. */
 export function Integrations() {
   const { t } = useI18n();
@@ -60,7 +62,16 @@ function PermissionSelect({ value, label, onChange }: { value: IntegrationPermis
 function IntegrationEntry({ integration, run }: { integration: Integration; run: Run }) {
   const { t } = useI18n();
   const [token, setToken] = useState<string>();
+  const [address, setAddress] = useState<string>();
   const { id, name, status } = integration;
+
+  /** A new address is a server the owner has not named yet, so the core drops that word with it. */
+  async function saveAddress(event: FormEvent) {
+    event.preventDefault();
+    const next = address?.trim();
+    if (!next || !isAddress(next)) return;
+    if (await run(() => integrationsApi.update(id, { url: next }), t.common.saved)) setAddress(undefined);
+  }
 
   async function saveToken(event: FormEvent) {
     event.preventDefault();
@@ -101,6 +112,12 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
             onClick={() => void run(() => integrationsApi.update(id, { home_assistant: !integration.home_assistant }), t.common.saved)}
           />
           <ActionButton
+            label={address === undefined ? t.integrations.changeAddress : t.common.cancel}
+            item={name}
+            expanded={address !== undefined}
+            onClick={() => setAddress(address === undefined ? integration.url : undefined)}
+          />
+          <ActionButton
             label={token === undefined ? t.integrations.changeToken : t.common.cancel}
             item={name}
             expanded={token !== undefined}
@@ -121,6 +138,26 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
       </p>
       {integration.public_host && <p className="entry-meta">{t.integrations.publicHost(integration.public_host)}</p>}
       <p className="entry-meta">{integration.home_assistant ? t.integrations.isHome : t.integrations.isNotHome}</p>
+      {address !== undefined && (
+        <form className="inline-form" onSubmit={(event) => void saveAddress(event)}>
+          <input
+            aria-label={t.integrations.newAddress(name)}
+            value={address}
+            onChange={(event) => setAddress(event.target.value)}
+            maxLength={300}
+            inputMode="url"
+            autoComplete="off"
+            autoFocus
+          />
+          <button
+            type="submit"
+            className="button button-primary"
+            disabled={!isAddress(address.trim()) || address.trim() === integration.url}
+          >
+            {t.common.save}
+          </button>
+        </form>
+      )}
       {token !== undefined && (
         <form className="inline-form" onSubmit={(event) => void saveToken(event)}>
           <input
@@ -153,7 +190,7 @@ function AddIntegration({ run }: { run: Run }) {
     <FormCard
       title={t.integrations.addTitle}
       submit={t.common.add}
-      ready={name.trim() !== '' && /^https?:\/\/\S+$/.test(url.trim())}
+      ready={name.trim() !== '' && isAddress(url.trim())}
       onSubmit={() =>
         run(
           () => integrationsApi.add({ name: name.trim(), url: url.trim(), token: token.trim(), permission, allow_public: allowPublic, home_assistant: home }),

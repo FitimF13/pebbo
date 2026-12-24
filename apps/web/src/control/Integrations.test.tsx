@@ -7,7 +7,7 @@ import type { Integration } from './integrationsApi';
 const homeAssistant: Integration = {
   id: 1,
   name: 'Home Assistant',
-  url: 'http://192.168.1.20:8123/api/mcp',
+  url: 'http://192.168.1.20:8123/api/mcp/assist',
   permission: 'household',
   enabled: true,
   allow_public: false,
@@ -43,7 +43,7 @@ test('shows status, permission and allowed public hosts, never a token', async (
   expect(await screen.findByText('2 Werkzeuge · kennt den Zustand der Geräte')).toBeDefined();
   expect(screen.getByText('Der Server hat den Zugangstoken abgelehnt.')).toBeDefined();
   expect(screen.getByText('Öffentliche Adresse erlaubt: 203.0.113.9')).toBeDefined();
-  expect(screen.getByText('http://192.168.1.20:8123/api/mcp · Token gespeichert')).toBeDefined();
+  expect(screen.getByText('http://192.168.1.20:8123/api/mcp/assist · Token gespeichert')).toBeDefined();
   expect(screen.getByText('https://203.0.113.9/mcp · Kein Token')).toBeDefined();
   expect((screen.getByLabelText('Wer darf Werkstatt benutzen') as HTMLSelectElement).value).toBe('owner');
   expect(screen.getByText('Gilt als Home Assistant dieses Haushalts')).toBeDefined();
@@ -102,7 +102,7 @@ test('adds Home Assistant with a token, permission and the public switch off', a
 
   expect(await screen.findByText('Noch keine Integration')).toBeDefined();
   expect(button('Hinzufügen').disabled).toBe(true);
-  fireEvent.change(screen.getByLabelText('Adresse des MCP-Servers'), { target: { value: 'http://192.168.1.20:8123/api/mcp' } });
+  fireEvent.change(screen.getByLabelText('Adresse des MCP-Servers'), { target: { value: 'http://192.168.1.20:8123/api/mcp/assist' } });
   const token = screen.getByLabelText('Zugangstoken') as HTMLInputElement;
   fireEvent.change(token, { target: { value: 'secret' } });
   expect(token.type).toBe('password');
@@ -111,7 +111,7 @@ test('adds Home Assistant with a token, permission and the public switch off', a
 
   await core.received('POST', '/integrations', {
     name: 'Home Assistant',
-    url: 'http://192.168.1.20:8123/api/mcp',
+    url: 'http://192.168.1.20:8123/api/mcp/assist',
     token: 'secret',
     permission: 'household',
     allow_public: false,
@@ -133,6 +133,49 @@ test('explains how to allow a public address and keeps the form', async () => {
   fireEvent.click(button('Add'));
   expect((await screen.findByRole('alert')).textContent).toContain('This address is not on the home network.');
   expect(address.value).toBe('https://203.0.113.9/mcp');
+});
+
+const EVERY_ENTITY =
+  'Diese Adresse erreicht in Home Assistant alle Entitäten. Verwende die Adresse, die auf /api/mcp/assist endet: Sie enthält nur die Geräte, die für Assist freigegeben sind.';
+
+/** As an earlier version stored it: named as the home's Home Assistant, with the address for every entity. */
+const savedEarlier: Integration = {
+  ...homeAssistant,
+  url: 'http://192.168.1.20:8123/api/mcp',
+  status: { state: 'error', message: EVERY_ENTITY, tools: [], live_context: false, checked_at: 0 },
+};
+
+test('says in both languages which address a named Home Assistant needs, and keeps the form', async () => {
+  mockCore({ 'POST /integrations': refuse(400, EVERY_ENTITY) });
+  const { unmount } = renderPanel(<Integrations />, 'en');
+  const address = (await screen.findByLabelText('Address of the MCP server')) as HTMLInputElement;
+  fireEvent.change(address, { target: { value: 'http://192.168.1.20:8123/api/mcp' } });
+  fireEvent.change(screen.getByLabelText('Access token'), { target: { value: 'secret' } });
+  fireEvent.click(button('Add'));
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('Use the address that ends in /api/mcp/assist');
+  expect(alert.textContent).not.toContain('secret');
+  expect(address.value).toBe('http://192.168.1.20:8123/api/mcp');
+  unmount();
+
+  mockCore({ '/integrations': [savedEarlier] });
+  renderPanel(<Integrations />);
+  expect(await screen.findByText(EVERY_ENTITY)).toBeDefined();
+});
+
+test('corrects the address of an entry that an earlier version stored', async () => {
+  const core = mockCore({ '/integrations': [savedEarlier] });
+  renderPanel(<Integrations />, 'en');
+  expect(await screen.findByText(/In Home Assistant this address reaches every entity\./)).toBeDefined();
+
+  fireEvent.click(button('Change address: Home Assistant'));
+  const address = screen.getByLabelText('New address for Home Assistant') as HTMLInputElement;
+  expect(address.value).toBe('http://192.168.1.20:8123/api/mcp');
+  expect(button('Save').disabled).toBe(true);
+  fireEvent.change(address, { target: { value: ' http://192.168.1.20:8123/api/mcp/assist ' } });
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/1', { url: 'http://192.168.1.20:8123/api/mcp/assist' });
+  await waitFor(() => expect(screen.queryByLabelText('New address for Home Assistant')).toBeNull());
 });
 
 test('changes permission, reconnects, switches off and removes', async () => {
