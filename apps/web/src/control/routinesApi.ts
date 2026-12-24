@@ -5,6 +5,11 @@ export type RoutineStatus = 'draft' | 'active' | 'paused';
 
 export interface Routine {
   id: number;
+  /**
+   * Names the routine as it is shown here. Every decision sends it back, and the core refuses one
+   * that was made for another version (409). A number alone can belong to another routine by now.
+   */
+  version: string;
   person_id: number;
   name: string;
   text: string;
@@ -38,10 +43,11 @@ export interface RoutineRun {
 
 export const routinesApi = {
   routines: () => request<Routine[]>('/routines'),
-  setStatus: (id: number, status: 'active' | 'paused') =>
-    request<Routine>(`/routines/${id}/status`, send('POST', { status })),
+  setStatus: ({ id, version }: Routine, status: 'active' | 'paused') =>
+    request<Routine>(`/routines/${id}/status`, send('POST', { status, version })),
   test: (id: number) => request<{ say: string; run: RoutineRun }>(`/routines/${id}/test`, send('POST')),
-  remove: (id: number) => request<void>(`/routines/${id}`, send('DELETE')),
+  remove: ({ id, version }: Routine) =>
+    request<void>(`/routines/${id}?version=${encodeURIComponent(version)}`, send('DELETE')),
   runs: (routineId?: number) =>
     request<RoutineRun[]>(routineId === undefined ? '/routine-runs' : `/routine-runs?routine_id=${routineId}`),
 };

@@ -25,7 +25,7 @@ from test_turn_speakers import (
 
 from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import RoutineRequest
-from pebbo.routines.talk import OpenQuestion
+from pebbo.routines.tools import question_about, routine_text
 from pebbo.store import WITHDRAWN_SUMMARY
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import NOTHING_FORGOTTEN, ONE_AT_A_TIME
@@ -510,7 +510,9 @@ def test_an_approval_goes_by_the_sentence_with_the_yes(said: str, then: str, sav
         cooldown_minutes=0,
         daily_limit=5,
     )
-    state.routines.ask(OpenQuestion("save", routine.id, room.sara.id, routine.name, "Morgen", approves=True))
+    # Pebbo read out this version of the routine, and the yes is for it.
+    text = routine_text(routine, room.store, room.sara)
+    state.routines.ask(question_about("save", routine, room.sara, text, approves=True))
     state.last_utterance = said
 
     async def agrees(_action: str) -> Consent:
