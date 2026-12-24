@@ -43,6 +43,7 @@ from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult
 from pebbo.voice.actions import GUEST, check_consent, choose_actions
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.persona import SYSTEM_PROMPT
+from pebbo.voice.sentences import begin
 from pebbo.voice.session import ConversationState, SpokenTurn, confirmed
 from pebbo.voice.summary import withdraw_if_asked
 
@@ -370,6 +371,14 @@ class ActionAgent:
         last = messages[-1] if messages else {}
         if last.get("role") == "user" and isinstance(last.get("content"), str):
             self._state.last_utterance = last["content"]
+        sentence = spoken.sentence if spoken is not None else None
+        if sentence is None:
+            sentence = begin(
+                self._state.sentences,
+                self._state.last_utterance,
+                person.id if person is not None else None,
+                unsure=unsure,
+            )
         tool_context = ToolContext(
             self._state.store,
             person,
@@ -378,13 +387,19 @@ class ActionAgent:
             allowed=self._allowed,
             utterance=self._state.last_utterance,
             turn=spoken,
+            sentence=sentence,
         )
         results: list[tuple[str, ToolResult]] = []
-        pending = self._claim_pending_name(tool_context)
-        if pending is not None:
-            results.append(("introduce", pending))
-        if all(self._decider):
-            results += await self._decide_and_act(person, messages, tool_context)
+        try:
+            pending = self._claim_pending_name(tool_context)
+            if pending is not None:
+                results.append(("introduce", pending))
+            if all(self._decider):
+                results += await self._decide_and_act(person, messages, tool_context)
+            else:
+                sentence.settle()
+        finally:
+            sentence.settle(failed=True)  # Unless it is settled already.
         if results:
             logger.info("Actions: {}", ", ".join(f"{name} ({result.outcome})" for name, result in results))
         return results
@@ -420,10 +435,21 @@ class ActionAgent:
             return await self._consent(person, messages, action)
 
         context.consent = consent
-        for name, arguments in chosen:
+        kept = not left_out
+
+        def settle(open_calls: Sequence[tuple[str, dict[str, Any]]]) -> None:
+            """What this sentence stores is clear once no such call is left."""
+            if not any(name in ("remember", "forget") for name, _arguments in open_calls):
+                context.sentence.settle(failed=not kept)
+
+        settle(chosen)
+        for index, (name, arguments) in enumerate(chosen):
             result = CUT_OFF
             if not (talk.ended and name in ROUTINE_TOOLS):
                 result = await self._registry.call(name, arguments, context)
+            if name == "remember":
+                kept = kept and result.outcome in ("stored", "known")
+            settle(chosen[index + 1 :])
             # Whoever speaks next must not hear what a conversation that ended meanwhile was about.
             results.append((name, CUT_OFF if talk.ended and name in ROUTINE_TOOLS else result))
         return results
@@ -619,6 +645,14 @@ class PersonalContext(FrameProcessor):
             turn = self._gate.hold() if self._gate is not None else 0
             if self._speech is not None:
                 self._speech.allow_claims(False)
+            if spoken is not None and self._turn is not None:
+                # In the order of the turns, whenever the decisions are in.
+                spoken.sentence = begin(
+                    self._state.sentences,
+                    str(self._turn["content"]),
+                    self._speaker.id if self._speaker is not None else None,
+                    unsure=self._unsure,
+                )
             said = [dict(m) for m in self._view(context) if isinstance(m, dict)]
             task = asyncio.create_task(
                 self._act_and_release(turn, self._speaker, said, unsure=self._unsure, spoken=spoken)
@@ -706,7 +740,10 @@ class PersonalContext(FrameProcessor):
     async def wait_for_decisions(self) -> None:
         """Wait until the decisions still running in the background are done."""
         while self._background:
-            await asyncio.gather(*self._background, return_exceptions=True)
+            tasks = list(self._background)
+            await asyncio.gather(*tasks, return_exceptions=True)
+            # Finished tasks are gathered without a pause, so they would never get to remove themselves.
+            self._background.difference_update(tasks)
 
     def end_conversation(self, context: LLMContext) -> None:
         """Hand the finished conversation over for its summary and start the next one fresh.

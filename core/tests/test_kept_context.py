@@ -206,6 +206,12 @@ ENGLISH_COFFEE = "Drinks coffee with sugar"
         ("Lösch den Termin beim Zahnarzt und vergiss meine Kaffeevorliebe.", DENTIST),
         ("Vergiss alles ausser das mit dem Zahnarzt.", DENTIST),
         ("Vergiss alles über meinen Kaffee, nur nicht die Angst vor dem Zahnarzt.", DENTIST),
+        # A reason is not what is to be forgotten.
+        ("Lösch die Erinnerung, ich war schon beim Zahnarzt, und vergiss das mit dem Kaffee.", DENTIST),
+        ("Ich war schon beim Zahnarzt, lösch die Erinnerung und vergiss das mit dem Kaffee.", DENTIST),
+        ("Lösch die Erinnerung, ich war schon beim Zahnarzt, und vergiss das.", DENTIST),
+        ("Vergiss das mit dem Kaffee, ich war heute beim Zahnarzt.", DENTIST),
+        ("Delete the reminder, I was at the dentist already, and forget the coffee.", ENGLISH_DENTIST),
         # A word of the fact that the sentence does not have.
         ("Vergiss das mit dem Kaffee, aber nicht das mit dem Zahnarzt.", "Angst"),
         ("Lösch die Erinnerung an den Zahnarzt und vergiss das mit dem Kaffee.", "die Angst"),
@@ -243,6 +249,13 @@ def test_the_fact_itself_must_be_what_the_sentence_asks_to_forget(chat: Chat, te
             COFFEE_FACT,
         ),
         ("Mach das Licht aus und vergiss meine Kaffeevorliebe.", COFFEE_FACT, COFFEE_FACT),
+        (
+            "Lösch die Erinnerung, ich war schon beim Zahnarzt, und vergiss das mit dem Kaffee.",
+            COFFEE_FACT,
+            COFFEE_FACT,
+        ),
+        ("Ich habe Angst vor dem Zahnarzt. Vergiss das bitte wieder.", DENTIST, DENTIST),
+        ("Vergiss, dass ich krank bin und Angst vor dem Zahnarzt habe.", DENTIST, DENTIST),
         ("Forget the coffee, but not the dentist.", ENGLISH_COFFEE, ENGLISH_COFFEE),
         ("Turn off the light and forget that I drink coffee with sugar.", ENGLISH_COFFEE, ENGLISH_COFFEE),
         ("Turn off the light and forget what I said.", COFFEE_FACT, COFFEE_FACT),

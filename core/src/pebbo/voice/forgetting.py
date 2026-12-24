@@ -708,6 +708,8 @@ def read_request(text: str) -> Request:
     )
     spared: set[str] = set()
     told: set[str] = set()
+    reasons: set[str] = set()
+    asking = False
     asked, only, more, excludes = False, True, False, False
     previous: bool | None = None
     for clause in _requests(joined):
@@ -717,13 +719,21 @@ def read_request(text: str) -> Request:
         kept = kept or _is_left_out(clause) or (_is_exception(clause) and (forgets or bool(previous)))
         is_spared = kept or _is_spared(clause, previous, forgets)
         excludes = excludes or kept or None in _verbs(clause)
-        (spared if is_spared else told).update(content_words(text) - _NOISE)
+        asking = True in _verbs(clause) or (asking and _goes_on(clause))
+        # "Lösch die Erinnerung, ich war schon beim Zahnarzt, und vergiss das mit dem Kaffee."
+        reason = not (is_spared or asking or _verbs(clause)) and _explains(clause)
+        (spared if is_spared else reasons if reason else told).update(content_words(text) - _NOISE)
         asked = asked or (is_spared and not kept)
         only = only and is_spared
         more = more or not (is_spared or _explains(clause))
         previous = is_spared
     everyday = asked and only and not (forgets or keeps)
     mixed = asked or excludes
+    if mixed:
+        # The reason may belong to the other request, so it does not say what is to be forgotten.
+        spared |= reasons
+    elif not told:
+        told = reasons
     return Request(forgets, keeps, everyday, frozenset(spared - told), frozenset(told), mixed, excludes, more)
 
 

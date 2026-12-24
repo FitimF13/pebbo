@@ -95,6 +95,7 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     quiet = passive(arguments)
     if known is not None:
         # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
+        context.sentence.note(known)
         return ToolResult(outcome="known")
     replaced = _replaced(store, person.id, text_argument(arguments, "replaces"), fact)
     if replaced is not None:
@@ -104,8 +105,7 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
         if context.turn is not None:
             context.turn.corrected.append((replaced.text, fact))
     memory = store.add_memory(person.id, "fact", fact, source="learned" if quiet else "said")
-    if context.state is not None:
-        context.state.created_memories.append(memory.id)
+    context.sentence.note(memory)
     if replaced is not None:
         return ToolResult(f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact})
     return ToolResult(
@@ -134,9 +134,9 @@ def _replaced(store: Store, person_id: int, old: str, new: str) -> Memory | None
     return max(variants, key=lambda m: similarity(m.text, new), default=None)
 
 
-def _to_delete(request: Request, what: str, facts: list[Memory], last: int | None = None) -> Memory | None:
-    """The stored fact that ``what`` means, or the one with the id ``last``, if the sentence allows
-    deleting exactly that one.
+def _to_delete(request: Request, what: str, facts: list[Memory], last: Memory | None = None) -> Memory | None:
+    """The stored fact that ``what`` means, or ``last`` if it is still stored as it was, if the
+    sentence allows deleting exactly that one.
 
     The agent sees all facts and may name the wrong one, or more than was asked for. So the fact
     itself is held against the sentence: if the sentence says what is to be forgotten, the fact must
@@ -147,7 +147,7 @@ def _to_delete(request: Request, what: str, facts: list[Memory], last: int | Non
     # words can tell. Not next to another request: then the fact may belong to that one.
     candidates = about if request.topic and (about or request.mixed) else facts
     if last is not None:
-        best = next((m for m in candidates if m.id == last), None)
+        best = last if last in candidates else None
     else:
         named = content_words(what)
         candidates = [
@@ -185,15 +185,17 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             outcome="missing",
         )
     facts = store.facts(person.id)
-    last = context.created[-1] if what.lower() in _LAST and context.created else None
-    target = _to_delete(request, what, facts, last)
-    if target is None:
-        if any(m.id == last or content_words(m.text) & content_words(what) for m in facts):
+    last, certain = None, True
+    if what.lower() in _LAST:
+        last, certain = context.sentence.last_memory(person.id)
+    target = _to_delete(request, what, facts, last) if certain else None
+    if target is not None and last is None:
+        certain = not context.sentence.may_mean_newer(person.id, target, request)
+    if target is None or not certain:
+        if last or not certain or any(content_words(m.text) & content_words(what) for m in facts):
             return ToolResult(f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}", ok=False, outcome="missing")
         return ToolResult("Dazu hatte ich nichts gespeichert.", ok=False, outcome="missing")
     store.delete_memory(target.id)
-    if context.state is not None and target.id in context.state.created_memories:
-        context.state.created_memories.remove(target.id)
     return ToolResult(f"Okay, vergessen: {target.text}.", outcome="deleted", data={"text": target.text})
 
 

@@ -23,6 +23,7 @@ from typing import Any, Literal
 from loguru import logger
 
 from pebbo.store import Person, Store
+from pebbo.voice.sentences import Sentence
 
 # everyone: also guests. household: recognised household members. owner: only the owner.
 Permission = Literal["everyone", "household", "owner"]
@@ -75,19 +76,25 @@ class ToolContext:
     # sentence from ``state``.
     utterance: str | None = None
     turn: Any = None
-    # The memories stored in this conversation before the turn, oldest first.
-    created: tuple[int, ...] = field(init=False)
+    # Its place among the sentences of the conversation, with what was stored because of each
+    # (pebbo.voice.sentences.Sentence).
+    sentence: Sentence = field(default=None)  # type: ignore[assignment]
     # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
     # turn: it may end while a tool still runs, and its question must not reach the next conversation.
     talk: Any = field(init=False)
 
     def __post_init__(self) -> None:
         self.talk = getattr(self.state, "routines", None)
-        self.created = tuple(getattr(self.state, "created_memories", ()))
         if self.utterance is None:
             self.utterance = str(getattr(self.state, "last_utterance", "") or "")
         if self.turn is None:
             self.turn = next(reversed(getattr(self.state, "turns", None) or []), None)
+        if self.sentence is None:
+            # Called without a turn of a conversation, so there is nothing to decide any more.
+            log = getattr(self.state, "sentences", None)
+            person_id = self.person.id if self.person is not None else None
+            self.sentence = Sentence(self.utterance, person_id, self.unsure, [] if log is None else log)
+            self.sentence.settle()
 
 
 @dataclass

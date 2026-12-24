@@ -54,7 +54,7 @@ The page and the control centre speak German and English. They start in the lang
 
 Pebbo has no command words. After every sentence it decides from the conversation whether to use one of its tools, and confirms in its own words what it did.
 
-- "Merk dir, dass ich Kaffee ohne Zucker trinke" stores a fact for the person speaking. "Vergiss das" removes the last one. "Ich trinke ihn jetzt ohne Zucker" updates the old fact.
+- "Merk dir, dass ich Kaffee ohne Zucker trinke" stores a fact for the person speaking. "Vergiss das" removes the last one you gave before it. If Pebbo is still storing that one, could not store it, or someone else spoke in between, it deletes nothing and asks what you mean. "Ich trinke ihn jetzt ohne Zucker" updates the old fact.
 - Lasting things mentioned in passing ("Mein Bruder Leon spielt Fussball") are stored quietly. The control centre marks them as learned in passing.
 - "Erinnere mich in zehn Minuten an den Tee" or "Erinnere mich morgen früh ans Training" plans a reminder. "Morgen früh" means 07:30, "heute Abend" 19:00. Pebbo says the reminder out loud when it is due. If no PC app is connected at that moment, it says it as soon as one connects.
 - Saying the same thing twice does not store it twice. A fact that is almost the same as a stored one, or a reminder for the same task within ten minutes of an open one, is recognised and not stored again.

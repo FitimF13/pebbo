@@ -23,6 +23,7 @@ from pebbo.people.speaker import (
 from pebbo.presence import presence_for
 from pebbo.routines.talk import RoutineTalk
 from pebbo.store import Person, Store
+from pebbo.voice.sentences import Sentence, carried_over
 
 # An uncertain short turn does not turn a recognised person into a guest.
 _SECONDS_TO_LOSE_IDENTITY = 3.0
@@ -91,6 +92,8 @@ class SpokenTurn:
     settled: bool = False
     acts_for: int | None = None
     surely_from: int | None = None
+    # Its place in the order of what was said, from the moment it is handled.
+    sentence: Sentence | None = None
 
     def spoken_by(self, person_id: int) -> bool:
         """Whether the person's own voice, and no other, was recognised in this turn.
@@ -163,7 +166,7 @@ def confirmed(person: Person | None, turn: SpokenTurn | None) -> Person | None:
 
 @dataclass
 class ConversationState:
-    """Tracks the current speaker and the memories created during the conversation."""
+    """Tracks the current speaker and what was said and stored during the conversation."""
 
     store: Store
     recognizer: SpeakerRecognizer | None
@@ -172,7 +175,8 @@ class ConversationState:
     # Running mean of the unknown voice, kept so that "Ich bin Sara" can be confirmed later.
     unknown_embedding: np.ndarray | None = None
     unknown_samples: int = 0
-    created_memories: list[int] = field(default_factory=list)
+    # What was said, in this order, with the memories stored because of it.
+    sentences: list[Sentence] = field(default_factory=list)
     people_in_conversation: set[int] = field(default_factory=set)
     claimed_names: set[str] = field(default_factory=set)
     # A name heard before the voice was long enough to fingerprint, claimed on the next turn.
@@ -356,7 +360,7 @@ class ConversationState:
         """Start a fresh conversation. Who is speaking is decided again from the next utterance."""
         self.person, self.score = None, 0.0
         self.unknown_embedding, self.unknown_samples = None, 0
-        self.created_memories.clear()
+        self.sentences = carried_over(self.sentences)
         self.people_in_conversation.clear()
         self.claimed_names.clear()
         self.pending_name = None

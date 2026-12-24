@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from test_turn_speakers import (
     COFFEE,
+    DENTIST,
     GUEST,
     SEASIDE,
     TEA,
@@ -27,7 +28,10 @@ from pebbo.routines.structure import RoutineRequest
 from pebbo.routines.talk import OpenQuestion
 from pebbo.store import WITHDRAWN_SUMMARY
 from pebbo.tools import builtin_tools
+from pebbo.tools.memory import NOTHING_FORGOTTEN, ONE_AT_A_TIME
 from pebbo.tools.registry import Consent, ToolContext
+from pebbo.voice import sentences
+from pebbo.voice.assistant import ActionAgent
 from pebbo.voice.session import ConversationState
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
@@ -35,6 +39,12 @@ pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 AFRAID = "Hat Angst vor dem Zahnarzt"
 FORGET: Actions = [("forget", {"what": AFRAID})]
 UNCLEAR = 8
+# Decisions that fail.
+BROKEN: Actions = [("broken", {})]
+KEEP_TEA = "Merk dir, dass ich Tee mag."
+TEA_FACT: Actions = [("remember", {"text": "Mag Tee", "explicit": True})]
+FORGET_IT = "Vergiss das bitte wieder."
+OLD = "Mag Kaffee"
 
 
 class Slow(Decisions):
@@ -44,12 +54,24 @@ class Slow(Decisions):
         super().__init__(monkeypatch)
         self.scripts: dict[str, tuple[Actions, threading.Event | None]] = {}
         self.asked: list[str] = []
+        self.done = 0
+        act = ActionAgent.act
+
+        async def counted(agent: ActionAgent, *args: Any, **options: Any) -> Any:
+            try:
+                return await act(agent, *args, **options)
+            finally:
+                self.done += 1
+
+        monkeypatch.setattr(ActionAgent, "act", counted)
 
     def _choose(self, _url: str, _model: str, _tools: Any, messages: Any, *_known: Any) -> Actions:
         actions, event = self.scripts.get(str(messages[-1]["content"]), ([], None))
         self.asked.append(str(messages[-1]["content"]))
         if event is not None:
             assert event.wait(10)
+        if actions is BROKEN:
+            raise OSError("The model does not answer")
         return actions
 
 
@@ -211,6 +233,171 @@ def test_the_last_memory_is_the_last_one_before_the_sentence(slow: Slow) -> None
 
     room = scene(play, slow)
     assert "Mag Tee" in room.facts(room.sara) and "Mag Kaffee" not in room.facts(room.sara)
+
+
+def forget(what: str) -> Actions:
+    return [("forget", {"what": what})]
+
+
+async def remember(room: Room, slow: Slow, who: int, fact: str) -> None:
+    text = f"Merk dir bitte: {fact}."
+    slow.scripts[text] = ([("remember", {"text": fact, "explicit": True})], None)
+    await say(room, who, text)
+    await room.personal.wait_for_decisions()
+
+
+async def decided(slow: Slow, event: threading.Event) -> None:
+    """Let one decision come in, and what follows from it happen, while others still wait."""
+    done = slow.done
+    event.set()
+    async with asyncio.timeout(10):
+        while slow.done == done:
+            await asyncio.sleep(0.001)
+
+
+@pytest.mark.parametrize("older", [True, False])
+@pytest.mark.parametrize("first", ["remember", "forget"])
+@pytest.mark.parametrize("what", ["zuletzt", "das", OLD])
+def test_what_is_still_being_remembered_never_costs_an_older_memory(
+    slow: Slow, what: str, first: str, older: bool
+) -> None:
+    said: list[str] = []
+
+    async def play(room: Room) -> None:
+        if older:
+            await remember(room, slow, room.sara.id, OLD)
+        tea = await begin(room, slow, room.sara.id, KEEP_TEA, TEA_FACT)
+        last = await begin(room, slow, room.sara.id, FORGET_IT, forget(what))
+        for event in (tea, last) if first == "remember" else (last, tea):
+            await decided(slow, event)
+        said.extend(await room.acted())
+
+    room = scene(play, slow)
+    # Named by the agent, the older fact is all it could see. The sentence only says "das".
+    clear = first == "remember" and what != OLD
+    assert set(room.facts(room.sara)) == {DENTIST, *([OLD] if older else []), *([] if clear else ["Mag Tee"])}
+    if clear:
+        assert said == ["Okay, vergessen: Mag Tee."]
+    elif older or what != OLD:
+        assert said == [f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}"]
+
+
+@pytest.mark.parametrize("what", ["zuletzt", OLD])
+@pytest.mark.parametrize("fails", ["the decision", "storing"])
+def test_what_could_not_be_remembered_is_not_replaced_by_an_older_memory(
+    slow: Slow, what: str, fails: str
+) -> None:
+    async def play(room: Room) -> None:
+        await remember(room, slow, room.sara.id, OLD)
+        empty: Actions = [("remember", {"text": "", "explicit": True})]
+        slow.scripts[KEEP_TEA] = (BROKEN if fails == "the decision" else empty, None)
+        await say(room, room.sara.id, KEEP_TEA)
+        await room.personal.wait_for_decisions()
+        slow.scripts[FORGET_IT] = (forget(what), None)
+        await say(room, room.sara.id, FORGET_IT)
+        await room.personal.wait_for_decisions()
+        assert OLD in room.facts(room.sara)
+        # Said with its name, it is clear again.
+        text = "Vergiss, dass ich Kaffee mag."
+        slow.scripts[text] = (forget(OLD), None)
+        await say(room, room.sara.id, text)
+        await room.personal.wait_for_decisions()
+
+    assert OLD not in (room := scene(play, slow)).facts(room.sara)
+
+
+def test_a_named_fact_is_forgotten_while_something_else_is_remembered(slow: Slow) -> None:
+    async def play(room: Room) -> None:
+        await remember(room, slow, room.sara.id, OLD)
+        tea = await begin(room, slow, room.sara.id, KEEP_TEA, TEA_FACT)
+        text = "Vergiss das mit dem Kaffee."
+        await decided(slow, await begin(room, slow, room.sara.id, text, forget(OLD)))
+        assert OLD not in room.facts(room.sara)
+        await decided(slow, tea)
+        # The same words also fit what is being remembered: then it is not clear.
+        milk = "Merk dir, dass ich Tee mit Milch trinke."
+        stored: Actions = [("remember", {"text": "Trinkt Tee mit Milch", "explicit": True})]
+        milky = await begin(room, slow, room.sara.id, milk, stored)
+        text = "Vergiss das mit dem Tee."
+        await decided(slow, await begin(room, slow, room.sara.id, text, forget("Mag Tee")))
+        await decided(slow, milky)
+
+    room = scene(play, slow)
+    assert set(room.facts(room.sara)) == {DENTIST, "Mag Tee", "Trinkt Tee mit Milch"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_two_quick_requests_to_forget_delete_one_memory(slow: Slow, reverse: bool) -> None:
+    async def play(room: Room) -> None:
+        await remember(room, slow, room.sara.id, OLD)
+        await remember(room, slow, room.sara.id, "Mag Tee")
+        again = "Ja, vergiss das bitte."
+        events = [
+            await begin(room, slow, room.sara.id, FORGET_IT, forget("zuletzt")),
+            await begin(room, slow, room.sara.id, again, forget("das")),
+        ]
+        for event in reversed(events) if reverse else events:
+            await decided(slow, event)
+
+    room = scene(play, slow)
+    assert OLD in room.facts(room.sara) and "Mag Tee" not in room.facts(room.sara)
+
+
+@pytest.mark.parametrize("what", ["zuletzt", OLD])
+@pytest.mark.parametrize("between", ["alex", "alex while open", "guest", "next conversation", "alex next"])
+def test_another_person_or_conversation_does_not_move_what_is_meant(
+    slow: Slow, between: str, what: str
+) -> None:
+    async def play(room: Room) -> None:
+        for person in (room.sara, room.alex):
+            await remember(room, slow, person.id, OLD)
+        tea = await begin(room, slow, room.sara.id, KEEP_TEA, TEA_FACT)
+        if between == "guest":
+            await say(room, GUEST, "Hallo zusammen, wie geht es euch?")
+        elif between.startswith("alex") and between != "alex next":
+            if between == "alex":
+                await decided(slow, tea)
+            await say(room, room.alex.id, "Ich gehe heute noch in die Berge.")
+        else:
+            room.end()
+        who = room.alex.id if between == "alex next" else room.sara.id
+        last = await begin(room, slow, who, FORGET_IT, forget(what))
+        await decided(slow, last)
+        tea.set()
+        await room.personal.wait_for_decisions()
+
+    room = scene(play, slow)
+    assert "Mag Tee" in room.facts(room.sara)
+    # Once nothing is open, the agent has seen every fact and may name an older one. The same goes for
+    # Alex in the next conversation.
+    assert (OLD in room.facts(room.sara)) == ((between, what) != ("alex", OLD))
+    assert (OLD in room.facts(room.alex)) == ((between, what) != ("alex next", OLD))
+
+
+def test_a_reused_number_is_not_the_same_memory(slow: Slow) -> None:
+    async def play(room: Room) -> None:
+        await remember(room, slow, room.sara.id, OLD)
+        old = room.store.facts(room.sara.id)[0]
+        last = await begin(room, slow, room.sara.id, FORGET_IT, forget("zuletzt"))
+        # Deleted in the control centre, and the number goes to something else.
+        room.store.delete_memory(old.id)
+        new = room.store.add_memory(room.sara.id, "fact", "Mag Wandern")
+        assert new.id == old.id
+        await decided(slow, last)
+
+    assert "Mag Wandern" in (room := scene(play, slow)).facts(room.sara)
+
+
+def test_the_log_stays_short_and_forgets_what_never_finished() -> None:
+    state = Room().state
+    stuck = sentences.begin(state.sentences, "Merk dir das.", 1)
+    state.reset()
+    assert state.sentences == [stuck]
+    state.reset()
+    assert state.sentences == []
+    for _ in range(200):
+        last = sentences.begin(state.sentences, "Hallo", 1)
+    assert len(state.sentences) == 50 and state.sentences[-1] is last
 
 
 @pytest.mark.parametrize(
