@@ -96,6 +96,19 @@ def key_material(data_dir: Path) -> list[str]:
         return []
 
 
+def copy_keys(source: Path, target: Path) -> None:
+    """Copy a private key directory to a new place where it is private as well.
+
+    On Windows a plain copy takes over the access rights of the folder it is put in. If that folder
+    lets other users read it, the copied key is exposed and is reported as such.
+    """
+    assert not target.exists()  # The access rights of an existing directory would stay as they are.
+    assert not [path.name for path in (source, *source.iterdir()) if vault.others_have_access(path)]
+    vault.private_directory(target)
+    shutil.copytree(source, target, dirs_exist_ok=True)
+    assert not [path.name for path in (target, *target.iterdir()) if vault.others_have_access(path)]
+
+
 def unreachable(_url: str, _body: dict[str, Any], _token: str) -> dict[str, Any]:
     raise OSError("unreachable")
 
@@ -724,7 +737,7 @@ def test_the_key_of_another_instance_opens_nothing_and_is_not_used(tmp_path: Pat
     protected_instance(office_db)
     own_keys = tmp_path / "office keys"
     move_folder(office_db.parent / "keys", own_keys)
-    shutil.copytree(home_db.parent / "keys", office_db.parent / "keys")
+    copy_keys(home_db.parent / "keys", office_db.parent / "keys")
     before, foreign = stored(office_db), (office_db.parent / "keys" / "keyring.json").read_bytes()
 
     store = Store(office_db)
@@ -845,7 +858,7 @@ def test_rotation_moves_everything_to_a_new_key_and_keeps_old_backups_readable(
     assert not set(stored(database)) & set(before)
     assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
     assert vault.inspect(database) == vault.Protection("ready", current=3)
-    shutil.copytree(data_dir / "keys", earlier.parent / "keys")
+    copy_keys(data_dir / "keys", earlier.parent / "keys")
     assert usable(earlier) == (TOKEN, FEED, PEER_TOKEN)  # A backup from before the change.
 
     code, _report = run("secrets", "rotate")
@@ -971,6 +984,25 @@ def test_a_readable_key_is_a_warning_with_a_working_fix(database: Path, data_dir
     assert status == "warning"
     subprocess.run(["/bin/sh", "-c", fix], check=True)  # noqa: S603
     assert "key_access" not in check(database) and usable(database) == (TOKEN, FEED, PEER_TOKEN)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows access lists")
+@pytest.mark.parametrize("exposed", ["keys", "keyring.json"])
+def test_a_key_that_a_group_can_read_is_a_warning_on_windows(
+    database: Path, monkeypatch: pytest.MonkeyPatch, exposed: str
+) -> None:
+    protected_instance(database)
+    assert not vault.inspect(database).exposed and "key_access" not in check(database)
+
+    def access_list(path: Path) -> str:
+        """As Windows describes it. The real access rights stay as they are."""
+        return "D:(A;ID;FA;;;OW)" + ("(A;ID;0x1200a9;;;BU)" if path.name == exposed else "")
+
+    monkeypatch.setattr(vault, "_access_list", access_list)
+
+    assert vault.inspect(database) == vault.Protection("ready", current=3, exposed=True)
+    status, fix = check(database)["key_access"]
+    assert status == "warning" and "Security" in fix
 
 
 # What stays in the database file ------------------------------------------------
