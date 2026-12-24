@@ -35,8 +35,10 @@ class Outcome(StrEnum):
 
     # The provider took the notification. It may still never arrive, and nobody has read it.
     ACCEPTED = "accepted"
-    # This entry was already accepted or is being sent. The provider was not called again.
+    # The provider accepted this entry under this grant within its original lifetime.
     DUPLICATE = "duplicate"
+    # A call for this entry is still open. Its outcome is unknown.
+    PENDING = "pending"
     # The provider was unreachable or throttled, also after the gateway's own repeats.
     RETRY = "retry"
     # The device is no longer registered. Its grant is revoked.
@@ -85,18 +87,7 @@ class SendResult:
     attempts: int = 0
 
 
-class Admission:
-    """The place of one request of a grant. It must be released when the request is answered."""
-
-    def __init__(self, grant: Grant, received_at: float, release: Callable[[Grant], None]) -> None:
-        self.grant = grant
-        self.received_at = received_at
-        self._release: Callable[[Grant], None] | None = release
-
-    def release(self) -> None:
-        release, self._release = self._release, None
-        if release is not None:
-            release(self.grant)
+BodyReader = Callable[[], Awaitable[PushRequest | SendResult]]
 
 
 class PushGateway:
@@ -118,13 +109,11 @@ class PushGateway:
         self._sleep = sleep
         self.grants = GrantStore(self.limits, clock)
         self._paused = False
-        # Per grant: when its current window began and how many requests it has seen.
-        self._windows: dict[str, tuple[float, int]] = {}
-        self._in_flight_by_grant: dict[str, int] = {}
         self._slots = asyncio.Semaphore(self.limits.max_in_flight)
         self._waiting = 0
-        # Hashed entry ids that are being sent or were accepted, with the end of their lifetime.
-        self._entries: dict[bytes, float] = {}
+        # Only completed attempts can be forgotten by time alone.
+        self._pending: set[bytes] = set()
+        self._accepted: dict[bytes, float] = {}
         self._last_answer: dict[str, ProviderStatus] = {}
 
     def __repr__(self) -> str:
@@ -169,83 +158,85 @@ class PushGateway:
 
     # Requests
 
-    async def submit(self, credential: str, request: PushRequest) -> SendResult:
-        """Check and send one notification, for callers inside the process."""
-        admission = self.admit(credential)
-        if isinstance(admission, SendResult):
-            return admission
-        try:
-            return await self.deliver(admission, request)
-        finally:
-            admission.release()
-
-    def admit(self, credential: str) -> Admission | SendResult:
-        """Check the credential and the grant's limits, before anything of the request is read."""
+    async def submit(self, credential: str, request: PushRequest | BodyReader) -> SendResult:
+        """Reserve one place for the entire request, including reading a streamed body."""
         if len(credential) > self.limits.max_credential_chars:
             return self._refuse(Outcome.UNAUTHORIZED)
         grant = self.grants.lookup(credential)
         if grant is None:
             return self._refuse(Outcome.UNAUTHORIZED)
         now = self._clock()
-        wait = self._count(grant.grant_id, now)
+        wait = self._count(grant, now)
         if wait is not None:
             return self._refuse(Outcome.RATE_LIMITED, wait)
-        if self._paused:
+        if self._paused or grant.provider not in self._providers:
             return self._refuse(Outcome.DISABLED)
-        in_flight = self._in_flight_by_grant.get(grant.grant_id, 0)
-        if in_flight >= self.limits.max_in_flight_per_grant:
+        if grant.usage.in_flight >= self.limits.max_in_flight_per_grant:
             return self._refuse(Outcome.BUSY, 1)
-        self._in_flight_by_grant[grant.grant_id] = in_flight + 1
-        return Admission(grant, now, self._released)
+        # The actual TTL of a streamed request is known only after the body arrives.
+        ttl = request.ttl if isinstance(request, PushRequest) else self.limits.max_ttl
+        if not fields.is_count(ttl, self.limits.max_ttl):
+            return self._refuse(Outcome.INVALID)
+        acquired = False
+        grant.usage.in_flight += 1
+        try:
+            refused = await self._acquire(grant, now + ttl)
+            if refused is not None:
+                return refused
+            acquired = True
+            if not isinstance(request, PushRequest):
+                stopped = self._stopped(grant, now + ttl)
+                if stopped is not None:
+                    return self._refuse(stopped)
+                body = await request()
+                if isinstance(body, SendResult):
+                    stopped = self._stopped(grant, now + ttl)
+                    return self._refuse(stopped) if stopped is not None else body
+                request = body
+            if not self._well_formed(request):
+                return self._refuse(Outcome.INVALID)
+            return await self._deliver(grant, request, now + request.ttl)
+        finally:
+            if acquired:
+                self._slots.release()
+            grant.usage.in_flight -= 1
 
-    def _released(self, grant: Grant) -> None:
-        left = self._in_flight_by_grant.get(grant.grant_id, 0) - 1
-        if left > 0:
-            self._in_flight_by_grant[grant.grant_id] = left
-        else:
-            self._in_flight_by_grant.pop(grant.grant_id, None)
-
-    def _count(self, grant_id: str, now: float) -> int | None:
+    def _count(self, grant: Grant, now: float) -> int | None:
         """Count a request of a grant. Returns the seconds to wait when its window is full."""
-        window = self.limits.rate_window
-        if len(self._windows) > self.limits.max_grants:
-            self._windows = {key: seen for key, seen in self._windows.items() if now < seen[0] + window}
-        start, seen = self._windows.get(grant_id, (now, 0))
-        if now >= start + window:
-            start, seen = now, 0
-        if seen >= self.limits.rate_limit:
-            return self._hint(start + window - now)
-        self._windows[grant_id] = (start, seen + 1)
+        usage = grant.usage
+        if now >= usage.window_end:
+            usage.window_end = now + self.limits.rate_window
+            usage.requests = 0
+        if usage.requests >= self.limits.rate_limit:
+            return self._hint(usage.window_end - now)
+        usage.requests += 1
         return None
 
-    async def deliver(self, admission: Admission, request: PushRequest) -> SendResult:
-        """Send an admitted request. The lifetime of the notification counts from its admission."""
-        grant = admission.grant
-        if not self._well_formed(request):
-            return self._refuse(Outcome.INVALID)
+    async def _deliver(self, grant: Grant, request: PushRequest, deadline: float) -> SendResult:
+        """Check again after reading, before disclosing even a previous acceptance."""
+        stopped = self._stopped(grant, deadline)
+        if stopped is not None:
+            return self._refuse(stopped)
         if not self.grants.allows(
             grant, instance=request.instance, provider=request.provider, target=request.target
         ):
             return self._refuse(Outcome.FORBIDDEN)
-        if self._paused or request.provider not in self._providers:
-            return self._refuse(Outcome.DISABLED)
-        deadline = admission.received_at + request.ttl
         now = self._clock()
-        self._entries = {key: until for key, until in self._entries.items() if now < until}
+        self._accepted = {key: until for key, until in self._accepted.items() if now < until}
         entry = self.grants.fingerprint("entry", grant.grant_id, request.entry)
-        if entry in self._entries:
+        if entry in self._pending:
+            return self._refuse(Outcome.PENDING, 1)
+        if entry in self._accepted:
             return self._refuse(Outcome.DUPLICATE)
-        if len(self._entries) >= self.limits.max_remembered_entries:
+        if len(self._pending) + len(self._accepted) >= self.limits.max_remembered_entries:
             return self._refuse(Outcome.BUSY, 1)
-        self._entries[entry] = deadline
-        accepted = False
+        self._pending.add(entry)
         try:
-            result = await self._in_turn(grant, request, deadline)
-            accepted = result.outcome is Outcome.ACCEPTED
+            result = await self._attempts(grant, request, deadline)
         finally:
-            # Only an accepted entry stays known. Anything else may be sent again.
-            if not accepted:
-                self._entries.pop(entry, None)
+            self._pending.remove(entry)
+        if result.outcome is Outcome.ACCEPTED and self._clock() < deadline:
+            self._accepted[entry] = deadline
         _log.info(
             "push outcome=%s provider=%s attempts=%d", result.outcome.value, request.provider, result.attempts
         )
@@ -263,33 +254,32 @@ class PushGateway:
             and (request.collapse is None or fields.is_collapse(request.collapse))
         )
 
-    async def _in_turn(self, grant: Grant, request: PushRequest, deadline: float) -> SendResult:
+    async def _acquire(self, grant: Grant, deadline: float) -> SendResult | None:
         """Wait for one of the places in work, for a bounded time and in a bounded queue."""
         if self._slots.locked():
             if self._waiting >= self.limits.max_waiting:
                 return SendResult(Outcome.BUSY, 1)
-            wait = min(self.limits.max_wait, deadline - self._clock())
-            if wait <= 0:
-                return SendResult(Outcome.EXPIRED)
+            wait = min(self.limits.max_wait, min(deadline, grant.expires_at) - self._clock())
             self._waiting += 1
             try:
-                await asyncio.wait_for(self._slots.acquire(), wait)
+                async with asyncio.timeout(wait):
+                    await self._slots.acquire()
             except TimeoutError:
+                stopped = self._stopped(grant, deadline)
+                if stopped is not None:
+                    return self._refuse(stopped)
                 return SendResult(Outcome.BUSY, 1)
             finally:
                 self._waiting -= 1
         else:
             await self._slots.acquire()
-        try:
-            return await self._attempts(grant, request, deadline)
-        finally:
-            self._slots.release()
+        return None
 
-    def _stopped(self, grant: Grant, request: PushRequest, deadline: float) -> Outcome | None:
+    def _stopped(self, grant: Grant, deadline: float) -> Outcome | None:
         """Why a request must not be sent now, asked again after every wait."""
         if not self.grants.valid(grant):
             return Outcome.UNAUTHORIZED
-        if self._paused or request.provider not in self._providers:
+        if self._paused or grant.provider not in self._providers:
             return Outcome.DISABLED
         if self._clock() >= deadline:
             return Outcome.EXPIRED
@@ -299,12 +289,18 @@ class PushGateway:
         attempts = 0
         delay = self.limits.retry_delay
         while True:
-            stopped = self._stopped(grant, request, deadline)
+            stopped = self._stopped(grant, deadline)
             if stopped is not None:
                 return SendResult(stopped, attempts=attempts)
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                return SendResult(Outcome.EXPIRED, attempts=attempts)
             attempts += 1
-            answer = await self._call(request, deadline)
+            answer = await self._call(request, remaining)
             self._last_answer[request.provider] = answer.status
+            # A call already made cannot be recalled, but its result is grant-scoped.
+            if not self.grants.valid(grant):
+                return SendResult(Outcome.UNAUTHORIZED, attempts=attempts)
             if answer.status is ProviderStatus.ACCEPTED:
                 return SendResult(Outcome.ACCEPTED, attempts=attempts)
             if answer.status is ProviderStatus.REJECTED:
@@ -314,28 +310,30 @@ class PushGateway:
             if answer.status is ProviderStatus.GONE:
                 self.grants.revoke(grant.grant_id)
                 return SendResult(Outcome.GONE, attempts=attempts)
+            if self._paused or request.provider not in self._providers:
+                return SendResult(Outcome.DISABLED, attempts=attempts)
             # Unreachable or throttled: repeat a few times, but never past the notification's
             # lifetime and never for longer than the gateway is willing to hold a request.
             wait = max(delay, _seconds(answer.retry_after))
             if (
                 attempts >= self.limits.max_attempts
                 or wait > self.limits.max_retry_delay
-                or self._clock() + wait >= deadline
+                or self._clock() + wait >= min(deadline, grant.expires_at)
             ):
                 return SendResult(Outcome.RETRY, self._hint(wait), attempts)
             await self._sleep(wait)
             delay = min(delay * 2, self.limits.max_retry_delay)
 
-    async def _call(self, request: PushRequest, deadline: float) -> ProviderResult:
+    async def _call(self, request: PushRequest, remaining: float) -> ProviderResult:
         """One attempt. Whatever goes wrong inside the provider counts as unavailable."""
         push = ProviderPush(
             target=request.target,
             ciphertext=request.ciphertext,
-            ttl=max(1, math.floor(deadline - self._clock())),
+            ttl=max(1, math.floor(remaining)),
             collapse=request.collapse,
         )
         try:
-            async with asyncio.timeout(self.limits.provider_timeout):
+            async with asyncio.timeout(min(remaining, self.limits.provider_timeout)):
                 answer = await self._providers[request.provider].send(push)
         except Exception as error:
             # The error's text may contain the address or the content, so only its type is kept.
@@ -357,6 +355,7 @@ def _seconds(value: float | None) -> float:
     """A provider's wish to wait, as a finite time that is not negative."""
     if value is None or isinstance(value, bool) or not isinstance(value, int | float):
         return 0.0
-    if not math.isfinite(value) or value < 0:
+    # Python integers are finite but need not fit in a float. Compare them directly.
+    if value < 0 or (isinstance(value, float) and not math.isfinite(value)):
         return 0.0
-    return float(value)
+    return value

@@ -27,6 +27,7 @@ _log = logging.getLogger("pebbo.pushgateway")
 _STATUS: dict[Outcome, int] = {
     Outcome.ACCEPTED: 200,
     Outcome.DUPLICATE: 200,
+    Outcome.PENDING: 503,
     Outcome.RETRY: 503,
     Outcome.GONE: 410,
     Outcome.REJECTED: 422,
@@ -86,10 +87,8 @@ async def _send(gateway: PushGateway, request: Request) -> SendResult:
     credential = _bearer(request, limits)
     if credential is None:
         return SendResult(Outcome.UNAUTHORIZED)
-    admission = gateway.admit(credential)
-    if isinstance(admission, SendResult):
-        return admission
-    try:
+
+    async def read() -> PushRequest | SendResult:
         refused = _refused_before_reading(request, limits)
         if refused is not None:
             return SendResult(refused)
@@ -99,9 +98,9 @@ async def _send(gateway: PushGateway, request: Request) -> SendResult:
         push = _parse(body, limits)
         if push is None:
             return SendResult(Outcome.INVALID)
-        return await gateway.deliver(admission, push)
-    finally:
-        admission.release()
+        return push
+
+    return await gateway.submit(credential, read)
 
 
 def _bearer(request: Request, limits: GatewayLimits) -> str | None:

@@ -46,42 +46,40 @@ The gateway never looks into the ciphertext and passes it on unchanged. It takes
 The gateway keeps, in memory and only for a limited time:
 
 - per grant: the instance id, the provider, when the grant ends, and keyed hashes of the credential and of the device's address,
-- per grant: how many requests arrived in the current window and how many are in work,
-- per accepted notification, until its lifetime ends: a keyed hash of its id,
+- per grant: the rate window and count of active and waiting requests. The counters disappear with the grant once its last request finishes,
+- per open or accepted notification: a keyed hash of its grant and id. Open attempts keep their place until they finish. Expired acceptances are discarded on the next lookup,
 - per provider: the kind of its last answer.
 
-It keeps no credential, no device address, no ciphertext and no list of people or households. The key of the hashes exists only in the running process.
+The gateway retains no credential, device address or ciphertext after processing. The test providers record synthetic calls in memory for assertions. The key of the hashes exists only in the running process.
 
 ## Grants
 
 A grant allows one instance to send to one device through one provider. It is issued by code in the gateway's process (`gateway.grants.issue`), which returns a random credential once. A request carries it as `Authorization: Bearer …`.
 
-- A grant lives for at most one hour, and at most 64 exist at a time.
+- A grant lives for at most one hour. By default at most 64 exist at a time.
 - `gateway.grants.revoke` withdraws one grant, `revoke_instance` all grants of an instance.
 - A request whose instance, provider or device differs from its grant is refused with `forbidden`, and the provider is not called.
 - A missing, unknown, expired or revoked credential gets the same answer, `unauthorized`.
 - When a provider reports that a device is no longer registered, the gateway revokes that grant itself.
 
-The grant, the pause switch, the provider and the notification's lifetime are checked when a request arrives and again after every wait: when a place in work became free and before every repeat. A request that waited is not sent when any of them changed in between.
+The gateway checks the grant and active delivery path before reading a body, after queueing, before looking up a duplicate and before each attempt. The lifetime starts at admission, so queueing and reading count even though the exact TTL arrives in the body. Revocation and expiry prevent new attempts. If a grant lapses during a provider call the caller gets `unauthorized`. The gateway cannot recall a call already made.
 
 These grants are for a local test instance. How a real instance proves that it may send to a device is decided with the provider adapters and the integration into the core.
 
 ## Limits
 
-All limits are fields of `GatewayLimits`, and all of them are finite.
+`GatewayLimits` requires positive finite values and whole numbers for counts, sizes and notification TTL. The two lifetimes are capped at one hour, the body at 8192 bytes and the ciphertext at 3072 bytes. A smaller body budget must fit the configured maximum ciphertext in base64 with compact required fields and the shortest ids. Longer metadata can still exceed that budget. The bearer limit must accommodate the 43-character credential and cannot exceed 128 characters.
 
 | Limit | Default |
 | --- | --- |
 | Request body | 8192 bytes. A larger `Content-Length` is refused without reading. A body without a length, or with a wrong one, is cut off at the first piece that exceeds the limit |
 | Time for a client to send its body | 5 seconds |
 | Requests per grant | 30 in 60 seconds, whatever their outcome |
-| Requests in work | 2 per grant and 8 in total. Up to 16 more wait for at most 2 seconds |
-| Calls to a provider per request | 3, with pauses of 0.5 and 1 second, and 10 seconds for each call |
-| Remembered notification ids | 4096 |
+| Concurrent requests | 8 active across both providers, including body reads and retry pauses. Up to 16 more wait for at most 2 seconds without reading. Each grant has at most 2 active and waiting requests combined |
+| Calls to a provider per request | 3, with pauses of 0.5 and 1 second. Each call has at most 10 seconds or the remaining notification lifetime, whichever is shorter |
+| Remembered notification ids | 4096 open and accepted ids combined |
 
-The credential is checked before the body is read, so a request without a valid grant has no body as far as the gateway is concerned. The size of the headers is limited by the server in front of the application, not by the gateway.
-
-Requests without a valid grant are not rate limited by the gateway itself. A deployment has to limit them per address in front of it.
+The HTTP and in-process paths share the same capacity. A full queue gets `busy` before a body is read. Cancellation, timeout and failure release the place. A future host must bound connections, headers, buffering and unauthenticated traffic per address before the application.
 
 ## Answers
 
@@ -90,7 +88,8 @@ Every answer is `{"outcome": "<name>"}`, with `retry_after` in seconds where it 
 | Outcome | Status | Meaning |
 | --- | --- | --- |
 | `accepted` | 200 | The provider took the notification |
-| `duplicate` | 200 | This id was already accepted or is being sent. The provider was not called again |
+| `duplicate` | 200 | The provider previously accepted this id under the same grant and its original lifetime has not ended |
+| `pending` | 503 | This id under the same grant is still in progress. No acceptance is known. Try again after the indicated delay if still relevant |
 | `retry` | 503 | The provider was unreachable or throttled, also after the gateway's own repeats. The same id may be sent again |
 | `gone` | 410 | The device is no longer registered with the provider. Its grant is revoked |
 | `rejected` | 422 | The provider will never take this notification |
@@ -110,14 +109,16 @@ Every answer is `{"outcome": "<name>"}`, with `retry_after` in seconds where it 
 
 ### Repeats
 
-The gateway repeats a call only when the provider was unreachable, failed, did not answer in time or asked to slow down. It never repeats a final answer. A repeat does not happen when the pause would be longer than 4 seconds or would end after the notification's lifetime; the client then gets `retry` with a hint of at most 300 seconds. A provider's own wish to wait is used when it is a finite time, and ignored otherwise.
+The gateway repeats a call only when the provider was unreachable, failed, timed out or asked to slow down. It never repeats a final answer. By default a pause over 4 seconds or one that would reach the end of the grant or notification lifetime yields `retry` with a hint of at most 300 seconds. A very large positive integer delay gets the maximum hint. Negative or non-finite delays are ignored. Each attempt carries the remaining whole seconds, with a minimum of one for the final fraction of a second. The local timeout still uses the remaining fraction. Timeouts rely on the adapter cooperating with cancellation.
 
-Repeats by the client are separate: an id that was not accepted may be sent again and counts against the grant's rate limit like any other request. An accepted id is recognised until its lifetime ends.
+Each client repeat counts against the rate limit. Neither `pending` nor `duplicate` starts another call. An open id stays reserved across pauses and even past its TTL until the attempt finishes or cancellation completes. A late acceptance can be reported to the original caller but cannot extend the id's lifetime. A failed or cancelled attempt releases its id.
+
+The scope is one grant and one id in one process. Two devices may use the same id independently. A new grant, even for the same device, starts a new scope and a fresh rate window. Rotation, restarts and uncertain provider outcomes can therefore lead to repeated delivery. End-to-end duplicate handling belongs to [issue 72](https://github.com/FitimF13/pebbo/issues/72). Neither the gateway nor a provider can promise exactly-once delivery.
 
 ## Off by default, control and health
 
 - A gateway built without providers sends nothing and answers `disabled`. Each delivery path is switched on by handing the gateway an object for it. Only the stand-ins in `pebbo.pushgateway.fakes` exist.
-- `gateway.pause()` stops all sending, also for requests that are waiting. `gateway.resume()` continues. `gateway.disable("apns")` switches one path off.
+- `gateway.pause()` prevents new attempts while paused, including repeats. `gateway.resume()` continues. `gateway.disable("apns")` switches one path off.
 - `GET /v1/health` needs no credential and returns `{"status": …, "providers": {"apns": …, "android": …}}`. The status is `ok`, `degraded`, `paused` or `disabled`; a provider is `ready`, `throttled`, `failing` or `disabled`, judged by its last answer. Asking for it calls no provider, and it contains no counts, ids or addresses.
 
 These controls are calls inside the process. There is no path over HTTP to issue or revoke a grant or to pause the gateway.

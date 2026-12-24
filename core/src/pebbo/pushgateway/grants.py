@@ -21,6 +21,15 @@ class GrantRefused(ValueError):
     """A grant was not issued. The message names the reason and never a value."""
 
 
+@dataclass
+class GrantUsage:
+    """These counters live only as long as the grant and any requests still using it."""
+
+    window_end: float = 0.0
+    requests: int = 0
+    in_flight: int = 0
+
+
 @dataclass(frozen=True)
 class Grant:
     """What the gateway keeps about a permission. It contains no secret, and its text form no instance."""
@@ -30,6 +39,7 @@ class Grant:
     expires_at: float
     instance: str = field(repr=False)
     target_hash: bytes = field(repr=False)
+    usage: GrantUsage = field(default_factory=GrantUsage, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
