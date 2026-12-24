@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
+import { MESSAGES } from '../i18n';
 import { button, clickAndConfirm, confirm, mockCore, press, refuse, renderPanel } from '../test/core';
 import type { Person } from './api';
 import { Calendar } from './Calendar';
@@ -73,7 +74,7 @@ test('lists routines, approves, pauses, tries and shows the run log', async () =
 
   expect(await screen.findByText('Jeden Tag um 07:00 sage ich «Guten Morgen».')).toBeDefined();
   expect(screen.getByText('Wartet auf Freigabe')).toBeDefined();
-  expect(screen.getByText(/Mia · braucht die Freigabe des Besitzers/)).toBeDefined();
+  expect(screen.getByText(/Mia · nur mit Freigabe des Besitzers/)).toBeDefined();
 
   fireEvent.click(button('Freigeben: Alex kommt'));
   await core.received('POST', '/routines/2/status', { status: 'active', version: 'arrival-1' });
@@ -118,6 +119,80 @@ test('pausing, resuming and approving keep the keyboard focus', async () => {
   press('Freigeben: Alex kommt');
   await waitFor(() => expect(screen.queryByText('Wartet auf Freigabe')).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(screen.getByText(/^Alex kommt/).closest('li')));
+});
+
+test.each([
+  ['de', 'Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.', /gekoppelten Handy/],
+  ['en', 'Only an owner can approve this routine, and there is none.', /paired phone/],
+] as const)('says in %s what a missing approval means and where to give it', async (language, noOwner, phone) => {
+  const { common, control, routines: texts } = MESSAGES[language];
+  const run = (responses['/routine-runs'] as object[])[0]!;
+  mockCore({
+    ...responses,
+    '/routine-runs': [
+      { ...run, result: 'skipped', conditions: [{ text: 'der Besitzer die Routine freigegeben hat', ok: false }], actions: [] },
+    ],
+    'POST /routines/2/status': refuse(409, 'Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.'),
+  });
+  renderPanel(<Routines people={people} />, language);
+  await screen.findByText(texts.status.waiting);
+  // Both ways to approve, and how to renew an approval that no longer holds.
+  const hint = screen.getByText(texts.hint);
+  expect(hint.textContent).toMatch(phone);
+  for (const action of [texts.approve, texts.pause, texts.resume]) expect(hint.textContent).toMatch(new RegExp(`[«“]${action}[»”]`));
+
+  fireEvent.click(button(common.actionOn(texts.log, 'Guten Morgen')));
+  const log = screen.getByRole('list', { name: texts.log }).textContent;
+  expect(log).toContain(texts.results.skipped);
+  expect(log).toContain(`${texts.notOk}, ${texts.condition}: der Besitzer die Routine freigegeben hat`);
+
+  press(common.actionOn(texts.approve, 'Alex kommt'));
+  expect((await screen.findByRole('alert')).textContent).toBe(`${control.sections.routines.label}: ${noOwner}`);
+});
+
+test.each([
+  [
+    'de',
+    [
+      'schliesse ich die Haustür auf (nicht ausgeführt, braucht eine Freigabe)',
+      'schalte ich das Licht im Flur ein (erledigt)',
+      'spiele ich Radio (nicht ausgeführt, das Werkzeug hat sich gerade geändert)',
+      'schalte ich die Kaffeemaschine ein (nicht ausgeführt, das Werkzeug gibt es gerade nicht)',
+    ],
+    /überspringt Pebbo die ganze Routine, bis du sie hier mit «Pausieren» und dann «Fortsetzen» neu freigibst\./,
+    /nur ab, wenn allein Uhrzeit, Sonnenaufgang oder Sonnenuntergang die Routine startet\. Spielt Anwesenheit oder ein Gerät mit, braucht dieser Schritt jedes Mal eine eigene Freigabe, auch nach dem Fortsetzen\. Die anderen Schritte laufen trotzdem\./,
+  ],
+  [
+    'en',
+    [
+      'schliesse ich die Haustür auf (not carried out, needs an approval)',
+      'schalte ich das Licht im Flur ein (done)',
+      'spiele ich Radio (not carried out, the tool has just changed)',
+      'schalte ich die Kaffeemaschine ein (not carried out, the tool is not there at the moment)',
+    ],
+    /Pebbo skips the whole routine until you approve it again here with “Pause” and then “Resume”\./,
+    /only if nothing but the time, sunrise or sunset starts the routine\. If presence or a device plays a part, that step needs an approval of its own every time, also after resuming\. The other steps run anyway\./,
+  ],
+] as const)('tells in %s a skipped routine from a single step that was held', async (language, steps, skipped, held) => {
+  const { common, routines: texts } = MESSAGES[language];
+  const run = (responses['/routine-runs'] as object[])[0]!;
+  const actions = [
+    { text: 'schliesse ich die Haustür auf', ok: false, outcome: 'held' },
+    { text: 'schalte ich das Licht im Flur ein', ok: true, outcome: 'done' },
+    { text: 'spiele ich Radio', ok: false, outcome: 'changed' },
+    { text: 'schalte ich die Kaffeemaschine ein', ok: false, outcome: 'unknown' },
+  ];
+  mockCore({ ...responses, '/routine-runs': [{ ...run, trigger: 'wenn Alex kommt', conditions: [], result: 'partial', actions }] });
+  renderPanel(<Routines people={people} />, language);
+  const hint = (await screen.findByText(texts.hint)).textContent;
+  expect(hint).toMatch(skipped);
+  expect(hint).toMatch(held);
+
+  fireEvent.click(button(common.actionOn(texts.log, 'Guten Morgen')));
+  const log = screen.getByRole('list', { name: texts.log }).textContent;
+  expect(log).toContain(texts.results.partial);
+  expect(log).not.toContain(texts.results.skipped);
+  for (const step of steps) expect(log).toContain(step);
 });
 
 test('decides about the version that was shown and says when it is out of date', async () => {

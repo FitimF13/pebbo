@@ -44,7 +44,7 @@ test.each(languages)('removing a body in %s: no, an error, yes', async (language
   press(remove);
   confirm(common.remove);
   await wait();
-  press(common.dismiss);
+  press(common.actionOn(common.dismiss, texts.title));
   await wait();
   expectQuiet(said, errors.server, remove);
 
