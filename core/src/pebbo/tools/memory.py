@@ -65,6 +65,15 @@ def memory_text(text: str) -> str:
     return fact[:1].upper() + fact[1:] if fact else text.strip()
 
 
+def same_fact(first: str, second: str) -> bool:
+    """Whether two facts are the same text, both written the way Pebbo stores a fact.
+
+    The control centre stores a text as it was typed, with a subject or full stops that the tool
+    leaves out. Comparing both the same way lets the words of a stored fact name that fact.
+    """
+    return same_text(memory_text(first), memory_text(second))
+
+
 def known_facts(store: Store, person_id: int) -> list[str]:
     return [m.text for m in store.facts(person_id)]
 
@@ -108,7 +117,7 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     removed = [
         m
         for m in facts
-        if replaced is not None and (same_text(m.text, replaced.text) or same_text(m.text, fact))
+        if replaced is not None and (same_fact(m.text, replaced.text) or same_fact(m.text, fact))
     ]
     source = "learned" if quiet else "said"
     try:
@@ -126,12 +135,17 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
         created = context.state.created_memories
         created[:] = [number for number in created if number not in gone]
         created.append(memory.id)
+    # What the answer says is what happened. The confirmation of a turn does not word it anew.
     if replaced is not None:
-        return ToolResult(f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact})
+        return ToolResult(
+            f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact, "replaced": True}
+        )
     if settled.unclear:
         # Said also for a fact heard in passing: the person may take the old fact for corrected.
         return ToolResult(
-            f"Hab ich mir gemerkt: {memory.text}. {UNCLEAR_OLD_FACT}", outcome="stored", data={"text": fact}
+            f"Hab ich mir gemerkt: {memory.text}. {UNCLEAR_OLD_FACT}",
+            outcome="stored",
+            data={"text": fact, "unclear": True},
         )
     return ToolResult(
         "" if quiet else f"Hab ich mir gemerkt: {memory.text}.", outcome="stored", data={"text": fact}
@@ -156,27 +170,30 @@ def settle(facts: list[Memory], new: str, old: str = "") -> Settled:
     is clear which one. In doubt the new fact is kept beside the others, and a changed value is
     never dropped as known.
     """
-    stored = any(same_text(m.text, new) for m in facts)
+    stored = any(same_fact(m.text, new) for m in facts)
     if old:
         # The call says which fact no longer holds. Only that very fact goes, and no rule below
         # picks another in its place: the one that was meant may have been edited or deleted since.
-        named = next((m for m in facts if same_text(m.text, old)), None)
-        if named is not None and not same_text(old, new) and overlap(named.text, new) > 0:
+        named = next((m for m in facts if same_fact(m.text, old)), None)
+        if named is not None and not same_fact(old, new) and overlap(named.text, new) > 0:
             return Settled(replaced=named)
         # A stored fact that shares nothing with the new one still holds. Nothing is unclear then.
         return Settled(known=stored, unclear=named is None and not stored)
     if stored:
         return Settled(known=True)
     near = [m for m in facts if similarity(m.text, new) >= SAME_FACT]
-    moved = [m for m in facts if only_numbers_differ(m.text, new)]
-    if any(not same_text(m.text, moved[0].text) for m in moved):
-        # Several facts have these words with other numbers. Whose number changed is open.
-        return Settled(unclear=True)
-    if moved and moved[0] in near:
-        return Settled(replaced=moved[0])
-    if near:
+    moved = [m for m in facts if only_numbers_differ(memory_text(m.text), new)]
+    if moved:
+        # A stored fact has these words with other numbers, so a number changed. That is never a
+        # repetition, whatever numbers a fact with other words has.
+        if all(same_fact(m.text, moved[0].text) for m in moved) and moved[0] in near:
+            return Settled(replaced=moved[0])
+        if len(moved) > 1 or near:
+            # Several facts have these words, or one that is less alike than a neighbour.
+            return Settled(unclear=True)
+    elif near:
         # As alike as a repetition (decision 49). With other numbers it is a fact of its own.
-        return Settled(known=any(same_numbers(m.text, new) for m in near))
+        return Settled(known=any(same_numbers(memory_text(m.text), new) for m in near))
     return Settled(replaced=_variant(facts, new))
 
 

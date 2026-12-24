@@ -638,6 +638,61 @@ def test_a_fact_the_control_centre_stored_in_another_spelling_is_known(store: St
     assert store.facts(alex.id) == [kept]
 
 
+@pytest.mark.parametrize(
+    ("anna", "anne", "new"),
+    [
+        (
+            "Anna hat am 12.05.2015 Geburtstag",
+            "Anne hat am 03.11.2018 Geburtstag",
+            "Anna hat am 03.11.2018 Geburtstag",
+        ),
+        (
+            "Tochter Anna hat am 12.05.2015 Geburtstag",
+            "Tochter Anne hat am 03.11.2018 Geburtstag",
+            "Tochter Anna hat am 03.11.2018 Geburtstag",
+        ),
+    ],
+)
+def test_a_neighbour_with_the_same_numbers_does_not_make_a_changed_number_known(
+    store: Store, anna: str, anne: str, new: str
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    before = [store.add_memory(alex.id, "fact", anna), store.add_memory(alex.id, "fact", anne)]
+    # The fact with these words is less alike than the neighbour with these numbers.
+    assert not as_good_as_identical(anna, new) and as_good_as_identical(anne, new)
+
+    result = runner.remember(new)
+
+    assert (result.outcome, result.say) == ("stored", beside(new))
+    assert [m for m in store.facts(alex.id) if m.text != new] == before[::-1]
+
+
+@pytest.mark.parametrize(
+    ("kept", "new"),
+    [
+        ("Die Person trinkt Kaffee mit Zucker", "Trinkt Kaffee ohne Zucker"),
+        ("Der Nutzer trinkt Kaffee mit Zucker.", "Trinkt Kaffee ohne Zucker"),
+        ("Trinkt Kaffee mit Zucker...", "Trinkt Kaffee ohne Zucker"),
+        ("Wohnt an der Hauptstraße 5 in Bern", "Wohnt an der Hauptstrasse 7 in Bern"),
+    ],
+)
+def test_a_fact_stored_as_the_control_centre_got_it_is_named_by_its_own_words(
+    store: Store, kept: str, new: str
+) -> None:
+    # The control centre stores a text as it is typed. The tool writes both the same way.
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", kept, source="control centre")
+    store.add_memory(alex.id, "fact", UNRELATED)
+
+    assert runner.remember(memory_text(kept)).outcome == "known"
+    result = runner.remember(new, replaces=kept)
+
+    assert (result.outcome, result.say) == ("stored", changed(new))
+    assert texts(store, alex.id) == sorted([new, UNRELATED])
+
+
 CHAINS = [
     # (stored, its correction, a neighbour stored beside it, the neighbour's correction)
     (
@@ -1092,6 +1147,35 @@ def paired(client: TestClient, person_id: int) -> dict[str, str]:
     reply = client.post("/api/app/pair", json={"code": pairing["code"], "name": "Testhandy"})
     assert reply.status_code == 200, reply.text
     return {"Authorization": f"Bearer {reply.json()['token']}"}
+
+
+def test_the_app_chat_names_each_effect_as_it_happened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PEBBO_HOST", "0.0.0.0")  # noqa: S104 - only read, nothing binds
+    monkeypatch.delenv("PEBBO_APP_ADDRESS", raising=False)
+    monkeypatch.setattr(phones, "local_addresses", lambda: ["192.168.1.20"])
+    model = FakeModel(monkeypatch)
+    store = Store(tmp_path / "pebbo.sqlite3")
+    alex = store.add_person("Alex", "owner")
+    old, new = "Trinkt Kaffee mit Zucker", "Trinkt Kaffee ohne Zucker"
+    store.add_memory(alex.id, "fact", old)
+    store.add_memory(alex.id, "fact", UNRELATED)
+    client = local_client(create_app(store=store))
+    phone = paired(client, alex.id)
+
+    # Only a part of the old fact is given, and another fact is forgotten in the same turn.
+    model.actions.append(
+        [
+            ("remember", {"text": new, "explicit": True, "replaces": "Kaffee mit Zucker"}),
+            ("forget", {"what": UNRELATED}),
+        ]
+    )
+    reply = client.post("/api/app/chat", json={"text": "Ohne Zucker, und keine Gitarre mehr"}, headers=phone)
+
+    assert reply.status_code == 200
+    assert reply.json()["actions"] == [beside(new), f"Okay, vergessen: {UNRELATED}."]
+    assert texts(store, alex.id) == sorted([old, new])
 
 
 @pytest.mark.parametrize(

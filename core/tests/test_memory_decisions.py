@@ -24,6 +24,7 @@ from pipecat.processors.frame_processor import FrameDirection
 
 from pebbo import clock
 from pebbo.store import Store
+from pebbo.tools.memory import UNCLEAR_OLD_FACT
 from pebbo.tools.registry import GUEST_UNKNOWN, ContextSource, Tool, ToolContext, ToolResult
 from pebbo.voice import assistant
 from pebbo.voice.actions import decision_message, known_block, parse_tool_calls, recent_lines
@@ -174,6 +175,35 @@ def test_the_confirmation_follows_the_answer(store: Store, monkeypatch: pytest.M
     assert kinds.index("TTSSpeakFrame") > kinds.index("LLMFullResponseEndFrame")
     assert conversation.seen[0]["facts"] == ["Trinkt Kaffee mit Zucker"]
     assert any(isinstance(frame, LLMContextFrame) for frame in conversation.pushed)
+
+
+def test_the_confirmation_names_each_effect_as_it_happened(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation = Conversation(store, monkeypatch)
+    alex = conversation.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", "Trinkt Kaffee mit Zucker")
+    store.add_memory(alex.id, "fact", "Spielt Gitarre")
+
+    spoken = conversation.say(
+        "Ich trinke meinen Kaffee jetzt ohne Zucker, und Gitarre spiele ich nicht mehr",
+        [
+            (
+                "remember",
+                {"text": "Trinkt Kaffee ohne Zucker", "explicit": True, "replaces": "Kaffee mit Zucker"},
+            ),
+            ("forget", {"what": "Spielt Gitarre"}),
+        ],
+    )
+
+    # Only a part of the old fact was given, so no entry was changed. The guitar was forgotten.
+    assert sorted(m.text for m in store.memories(alex.id)) == [
+        "Trinkt Kaffee mit Zucker",
+        "Trinkt Kaffee ohne Zucker",
+    ]
+    assert spoken == [
+        f"Hab ich mir gemerkt: Trinkt Kaffee ohne Zucker. {UNCLEAR_OLD_FACT} Okay, vergessen: Spielt Gitarre."
+    ]
 
 
 def test_another_voice_does_not_see_what_the_person_before_said(
@@ -541,6 +571,24 @@ def test_a_correction_is_confirmed_as_one_change() -> None:
     assert confirmation([("forget", deleted)]) == "Okay, vergessen: Mag Tee."
     quiet = ToolResult("", outcome="stored")
     assert confirmation([("remember", quiet), ("remember", stored), ("remember", stored)]) == stored.say
+
+    # Only a fact that was simply stored, and shares a word with the forgotten one, took its place.
+    other = ToolResult("Okay, vergessen: Spielt Gitarre.", outcome="deleted", data={"text": "Spielt Gitarre"})
+    assert confirmation([("forget", other), ("remember", stored)]) == f"{other.say} {stored.say}"
+    assert confirmation([("forget", deleted), ("forget", other), ("remember", stored)]) == (
+        f"{other.say} Alles klar, geändert: Mag Kaffee."
+    )
+    # A remember that replaced a fact itself, or that could not tell which, says so in its own words.
+    replaced = ToolResult(
+        "Alles klar, geändert: Mag Kaffee.", outcome="stored", data={"text": "Mag Kaffee", "replaced": True}
+    )
+    assert confirmation([("forget", deleted), ("remember", replaced)]) == f"{deleted.say} {replaced.say}"
+    unclear = ToolResult(
+        f"Hab ich mir gemerkt: Mag Kaffee. {UNCLEAR_OLD_FACT}",
+        outcome="stored",
+        data={"text": "Mag Kaffee", "unclear": True},
+    )
+    assert confirmation([("forget", deleted), ("remember", unclear)]) == f"{deleted.say} {unclear.say}"
 
 
 def test_a_failing_decision_still_lets_the_answer_through(
