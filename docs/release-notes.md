@@ -23,6 +23,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 ### Act
 
 - Smart home and music through Home Assistant's MCP server (and Music Assistant inside it): Pebbo uses its tools like its own and knows the state of the devices. Any MCP server can be added in the control centre. See [smart home and music](smart-home.md).
+- In preparation: a Home Assistant and Music Assistant of Pebbo's own, in containers that only the instance's computer reaches and that have no way to the internet. See [home stack](home-stack.md).
 - Routines taught in plain language ("Wenn ich gehe und niemand mehr da ist, schalte alle Lichter aus"), read back and saved only after a yes, by voice or in the phone app's chat. They run in the core, even without a language model.
 - A second look before devices are switched or routines change, so a question about a lamp does not switch it.
 - Sensitive actions are held instead of carried out: locks, alarms, doors, gates, valves, scripts and anything Pebbo cannot judge wait for a one-time approval, which a voice can never give. The owner can set per device and per tool what needs one. Pebbo judges devices one by one only for the integration the owner named as the home's Home Assistant: an integration added before has to be named once in the control centre, and until then all its actions wait. A routine that reaches such a device is covered by the owner's approval of exactly those steps and devices, so a routine approved before has to be approved again. Only routines that a time, sunrise or sunset starts are covered. One that starts when someone arrives or leaves, or when a device changes, asks for an approval each time it reaches such a device. See [approvals](approvals.md).
@@ -31,7 +32,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 ### Body
 
-- A Pebbo body built from an ESP32-S3-BOX-3 with open xiaozhi-esp32 firmware and Pebbo's board code, a printable case with glowing wings, and a shopping list. See [hardware](../hardware/README.md) and [Pebbo bodies](devices.md).
+- A Pebbo body built from an ESP32-S3-BOX-3 with open xiaozhi-esp32 firmware and Pebbo's board code, a printable case with glowing wings, and a shopping list. The firmware is built from pinned sources and connects only to the core that was named when it was built. It has not been tested on a real body yet. See [hardware](../hardware/README.md) and [Pebbo bodies](devices.md).
 
 ### Phone
 

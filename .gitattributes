@@ -3,3 +3,4 @@
 *.jpg binary
 *.stl binary
 *.3mf binary
+*.patch -whitespace
