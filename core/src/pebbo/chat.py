@@ -7,8 +7,8 @@ tools' sentences are returned after the answer. Each phone keeps a short history
 own, so "vergiss das" still knows what "das" is.
 
 A conversation belongs to one pairing, named by the hash of the phone's token (decision 151).
-The database is asked whether that pairing still stands before a message is thought about,
-before each tool runs and before the answer goes out.
+The chat checks the pairing again after gathering context, when the answer worker starts,
+before each tool runs and before keeping the exchange.
 
 What the routine tools say is the whole answer, because the model wrote its own before they ran.
 When the action agent fails or leaves something out, the reply says that nothing was done, and
@@ -181,13 +181,11 @@ class TextChat:
 
     def _paired(self, phone_id: int, person: Person, pairing: str) -> bool:
         """Whether the token still belongs to this phone and this person, as the database has it now."""
+        if self._store.person(person.id) is None:
+            return False
+        # Check the token last. A removed person's number can already belong to someone else.
         phone = self._store.phone_by_token_hash(pairing)
-        return (
-            phone is not None
-            and phone.id == phone_id
-            and phone.person_id == person.id
-            and self._store.person(person.id) is not None
-        )
+        return phone is not None and phone.id == phone_id and phone.person_id == person.id
 
     def drop_unpaired(self) -> None:
         """Forget the conversations of phones that are gone, for example with their person."""
@@ -212,13 +210,19 @@ class TextChat:
             self._sessions[phone_id] = session
 
         def paired() -> bool:
-            return self._paired(phone_id, person, pairing)
+            return not session.state.ended and self._paired(phone_id, person, pairing)
+
+        def require_pairing() -> None:
+            if not paired():
+                # The same phone number may already have a new conversation.
+                if self._sessions.get(phone_id) is session:
+                    self.forget(phone_id)
+                raise NotPaired
 
         async with session.lock:
             state = session.state
             # An earlier message of this phone may have held the lock for a while.
-            if state.ended or not paired():
-                raise NotPaired
+            require_pairing()
             state.person = person
             state.people_in_conversation.add(person.id)
             logger.log(TRANSCRIPT_LEVEL, "App message: {}", text)
@@ -237,18 +241,23 @@ class TextChat:
             initial: list[Any] = [dict(message) for message in messages]
             context = LLMContext(messages=initial)
             extra = await agent.source_context(person)
+            require_pairing()
             refresh(context, context_message(state, extra=extra, channel="app"))
             prompt = [dict(message) for message in context.get_messages() if isinstance(message, dict)]
+
+            def write_answer() -> str:
+                # The pairing can end while this job waits for a worker.
+                if not paired():
+                    raise NotPaired
+                return complete(model.base_url, model.model, prompt)
+
             # Deciding and answering run at the same time, as in the voice conversation.
             results, answer = await asyncio.gather(
                 agent.act(person, messages),
-                asyncio.to_thread(complete, model.base_url, model.model, prompt),
+                asyncio.to_thread(write_answer),
                 return_exceptions=True,
             )
-            if state.ended or not paired():
-                if self._sessions.get(phone_id) is session:
-                    self.forget(phone_id)
-                raise NotPaired
+            require_pairing()
             if isinstance(results, BaseException):
                 logger.warning("The action agent failed for the app: {}", type(results).__name__)
                 results = [("decision", UNDECIDED)]
@@ -278,7 +287,8 @@ class TextChat:
             actions += [note for note in notes if note not in actions]
             if not answer_text and not actions:
                 answer_text = EMPTY_ANSWER
-            session.history.append({"role": "user", "content": text})
             said = " ".join([answer_text, *actions]).strip()
+            require_pairing()
+            session.history.append({"role": "user", "content": text})
             session.history.append({"role": "assistant", "content": said})
             return ChatReply(answer_text, emotion if emotion in EMOTIONS else "neutral", actions)

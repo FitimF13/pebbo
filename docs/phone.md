@@ -70,6 +70,8 @@ Pebbo writes its answer while the action agent decides, as in a voice conversati
 
 The chat thinks on the same compute device as a new voice conversation (see [compute](compute.md)). It keeps the last ten messages per pairing in the core's memory, so "das" in "vergiss das" refers to the right thing. They are not stored in the database and are gone when the core restarts. Text chats are not summarised yet.
 
+After waiting for device states, the core checks that the original token still belongs to the same phone and person before starting the answer and the action decision. The answer checks again when a worker becomes available. A request already sent to a model cannot be recalled. If the pairing ends while the model is working, the core discards the result, starts no further action and returns `401`. Even if the next pairing gets the same phone number, its chat stays separate.
+
 Pebbo is asked to keep everyday answers to one or two short sentences, as when it speaks. Only closing phrases such as "Wie kann ich dir helfen?" are removed from longer answers, nothing else is cut (decision 101).
 
 A question Pebbo asked, such as "Soll ich die Routine so speichern?", also belongs to one phone and its person and waits ten minutes ([when a yes counts](routines.md#when-a-yes-counts)). Removing a phone ends its conversation at once, also while Pebbo is still thinking about a message. When Pebbo could not decide whether to do something, or only did part of it, the reply says what was not done. If only the written answer fails after a tool ran, the reply still tells what the tool did.
