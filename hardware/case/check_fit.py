@@ -5,7 +5,9 @@ overlaps a printed part. It ends with 0 only if every body is a valid solid, eve
 and shares (close to) nothing. Anything else is printed and ends with 1.
 It builds all parts anew with the CAD library. check_print.py checks the supplied STL files without it.
 
-    uv run --with build123d python check_fit.py
+In the CAD environment from ../README.md (build123d 0.13.0), which works offline once it is installed:
+
+    python check_fit.py
 """
 
 from __future__ import annotations
@@ -15,9 +17,8 @@ import sys
 from itertools import combinations, product
 from typing import Any
 
-from build123d import Align, Box, Cylinder, Pos
-
 import pebbo_case as case
+from build123d import Align, Box, Cylinder, Pos
 
 STAND_INS = {
     "BOX-3 main unit": Pos(0, case.box_y(), case.BOX_Z) * Box(case.BOX_W, case.BOX_D, case.BOX_H),

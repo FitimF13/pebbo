@@ -60,9 +60,9 @@ To change a size, edit the constants at the top of [case/pebbo_case.py](case/peb
 
 ```sh
 cd hardware/case
-uv run --with build123d python pebbo_case.py      # writes print/*.stl and *.step
-uv run --with build123d python check_fit.py       # no part may overlap another or the BOX-3
-uv run --with vtk --with pillow --with build123d python render.py   # preview images
+uv run --with build123d==0.13.0 python pebbo_case.py      # writes print/*.stl and *.step
+uv run --with build123d==0.13.0 python check_fit.py       # no part may overlap another or the BOX-3
+uv run --with vtk==9.7.2 --with pillow==13.0.0 --with build123d==0.13.0 python render.py   # preview images
 ```
 
 `check_fit.py` builds the parts anew, places the BOX-3, its bracket and the LED ring and ends with 1 if anything collides. It also ends with 1, with the line `NOT CHECKED`, if a body is empty or not valid, or if the library cannot work out an intersection or gives an impossible volume. It does not notice loose pieces, parts that cannot be put in, or a damaged export. Run `check_print.py` after every export for that. The BOX-3 position is computed: as far forward as the head allows, so its screen sits close to the visor. Seen from 30 degrees above, nothing of the screen is hidden. From 38 degrees (a seated person at a desk), about 2 mm are.
