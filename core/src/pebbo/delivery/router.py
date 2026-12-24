@@ -22,6 +22,10 @@ said is said once, the first time the rules above allow it.
 Each step is written to the database before it happens. After a restart nothing is said a
 second time, and whatever was not finished continues from where it was. Saying a reminder
 never holds up the others: the router starts it and looks at the outcome on a later round.
+
+What is being said belongs to one reminder, not to its number, which the database gives to
+a later reminder once a person was removed. If its reminder is gone, it is stopped, and
+nothing it still reports counts for another one.
 """
 
 from __future__ import annotations
@@ -98,6 +102,7 @@ Assess = Callable[[int, float], Assessment]
 class _Saying:
     """A reminder on its way to a loudspeaker."""
 
+    delivery: OpenDelivery = field(repr=False)
     source: object
     since: float
     # Set when the router stops waiting, so that nothing is said after that.
@@ -151,19 +156,43 @@ class DeliveryRouter:
         Until it gets there nothing new is said either: the acknowledged entry is gone from
         the database, which is asked right before the first word.
         """
-        loop = self._event_loop
-        if loop is not None and loop.is_running() and not _in_loop(loop):
-            loop.call_soon_threadsafe(self._closed, deliveries)
-        else:
-            self._closed(deliveries)
+        self._hand_over(lambda: self._closed(deliveries))
 
     def _closed(self, deliveries: list[OpenDelivery]) -> None:
         for delivery in deliveries:
-            saying = self._saying.pop(delivery.reminder_id, None)
-            if saying is not None:
-                self._give_up(saying)
+            saying = self._saying.get(delivery.reminder_id)
+            if saying is not None and saying.delivery.same_reminder(delivery):
+                self._discard(saying)
             if delivery.queued_at is not None:
                 self._emit(OutboxEvent("closed", delivery.reminder_id, delivery.person_id, delivery.urgent))
+
+    def person_removed(self) -> None:
+        """Someone was removed with their reminders. May be called from any thread.
+
+        What is being said of them stops now and not only on the next round.
+        """
+        self._hand_over(lambda: self._discard_gone(self._book.open()))
+
+    def _discard_gone(self, deliveries: list[OpenDelivery]) -> None:
+        """Stop every announcement whose reminder is not among the open deliveries any more."""
+        still_open = {delivery.reminder_id: delivery for delivery in deliveries}
+        for saying in list(self._saying.values()):
+            delivery = still_open.get(saying.delivery.reminder_id)
+            if delivery is None or not saying.delivery.same_reminder(delivery):
+                self._discard(saying)
+
+    def _discard(self, saying: _Saying) -> None:
+        """Stop an announcement and forget it, so that nothing it still reports counts."""
+        self._give_up(saying)
+        del self._saying[saying.delivery.reminder_id]
+
+    def _hand_over(self, work: Callable[[], None]) -> None:
+        """Do something in the event loop of the announcements, from whatever thread."""
+        loop = self._event_loop
+        if loop is not None and loop.is_running() and not _in_loop(loop):
+            loop.call_soon_threadsafe(work)
+        else:
+            work()
 
     def _emit(self, event: OutboxEvent) -> None:
         for listener in list(self._listeners):
@@ -206,7 +235,11 @@ class DeliveryRouter:
             now = self._now() if now is None else now
             self._book.take_due(now)
             steps: list[Step] = []
-            for delivery in self._book.open():
+            deliveries = self._book.open()
+            # Only a round opens deliveries, and rounds never overlap. So from here on a
+            # number stands for the same reminder until the round ends, or for none.
+            self._discard_gone(deliveries)
+            for delivery in deliveries:
                 steps += self._advance(delivery, now)
             return steps
 
@@ -244,10 +277,10 @@ class DeliveryRouter:
         if announce is None or not self._book.mark_spoken(delivery.reminder_id, now):
             return
         text = reminder_text(_as_reminder(delivery), self._store.person(delivery.person_id), now)
-        saying = _Saying(source, now)
+        saying = _Saying(delivery, source, now)
 
         def allowed() -> bool:
-            return self._still_allowed(delivery.reminder_id, saying)
+            return self._still_allowed(saying)
 
         saying.task = asyncio.create_task(self._announce(announce, text, allowed, delivery.reminder_id))
         self._saying[delivery.reminder_id] = saying
@@ -260,12 +293,13 @@ class DeliveryRouter:
             logger.warning("Reminder {} could not be said: {}", reminder_id, type(error).__name__)
             return "lost"
 
-    def _still_allowed(self, reminder_id: int, saying: _Saying) -> bool:
+    def _still_allowed(self, saying: _Saying) -> bool:
         """Asked by the conversation right before the first word."""
+        reminder_id = saying.delivery.reminder_id
         if saying.given_up or self._saying.get(reminder_id) is not saying:
             return False
         delivery = self._book.find(reminder_id)
-        if delivery is None:
+        if delivery is None or not saying.delivery.same_reminder(delivery):
             return False
         now = self._now()
         source, _ = self.verdict(delivery, self._book.settings(delivery.person_id), now)

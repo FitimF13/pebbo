@@ -115,6 +115,7 @@ class Delivery:
     def forget_person(self, person_id: int) -> None:
         """A person was removed. Whoever gets their number next inherits nothing."""
         self.whereabouts.forget_person(person_id)
+        self.router.person_removed()
 
     def forget_voice(self, person_id: int) -> None:
         """A person's voice was reset or switched off: what Pebbo heard no longer counts."""

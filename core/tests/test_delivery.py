@@ -2507,3 +2507,128 @@ def test_acknowledging_a_reminder_on_the_phone_while_it_is_said_stops_it_in_its_
 
     scene(play)
     assert home.outbox(home.sara) == []
+
+
+def replace_alex(home: Home, api: Phones | None) -> Person:
+    """Alex is removed, and the next person gets the number the database has free again.
+
+    With ``api`` through the control centre, otherwise only in the database, as if the
+    router had not been told yet.
+    """
+    if api is not None:
+        assert api.control.delete(f"/api/control/people/{home.alex.id}").status_code == 204
+    else:
+        home.store.remove_person(home.alex.id)
+        home.delivery.whereabouts.forget_person(home.alex.id)
+    kim = home.store.add_person("Kim", "adult")
+    assert kim.id == home.alex.id
+    return kim
+
+
+@pytest.mark.parametrize("told", [True, False], ids=["told", "found-out"])
+def test_a_reminder_that_gets_the_number_of_a_removed_one_inherits_nothing(told: bool) -> None:
+    home = Home()
+    api = Phones(home)
+    desk = home.desk()
+    home.hear(desk, home.alex)
+    old = home.remind(home.alex, "Privates von Alex")
+
+    async def play() -> None:
+        # Alex's reminder waits at the loudspeaker, behind an answer.
+        await desk.pebbo_speaks(True)
+        assert await home.round() == []
+        kim = replace_alex(home, api if told else None)
+        new = home.remind(kim, "Neues für Kim")
+        assert new.id == old.id
+        # Kim is recognised at the same desk, so a check by number alone would allow both.
+        await desk.say(kim)
+        assert await home.round() == []
+        await desk.pebbo_speaks(False)
+        assert await home.round() == [("spoken", None)]
+        assert [text for _, text in home.said if "Alex" in text] == []
+        assert len(home.said) == 1 and "Neues für Kim" in home.said[0][1]
+        (delivery,) = home.delivery.book.open()
+        assert delivery.text == "Neues für Kim" and delivery.played_at is not None
+
+    scene(play)
+
+
+@pytest.mark.parametrize("outcome", ["played", "withheld", "lost"])
+def test_a_late_report_about_a_removed_reminder_changes_nothing_for_the_next_one(outcome: Said) -> None:
+    home = Home()
+    desk = home.desk()
+    home.hear(desk, home.alex)
+    home.remind(home.alex, "Privates von Alex")
+    reports: list[asyncio.Future[Said]] = []
+
+    async def announce(_text: str, _allowed: Callable[[], bool]) -> Said:
+        reports.append(asyncio.get_running_loop().create_future())
+        return await reports[-1]
+
+    async def play() -> None:
+        home.delivery.router.connect(announce, desk.source)
+        assert await home.round() == []
+        # The report is in, but the router looks at it only after the number changed hands.
+        reports[0].set_result(outcome)
+        await asyncio.sleep(0)
+        kim = replace_alex(home, None)
+        home.remind(kim, "Neues für Kim")
+        await desk.say(kim)
+        assert await home.round() == []
+        (delivery,) = home.delivery.book.open()
+        assert delivery.text == "Neues für Kim"
+        # Kim's reminder is on its way itself, with nothing noted that happened to the old one.
+        assert len(reports) == 2
+        assert delivery.spoken_at is not None
+        assert delivery.played_at is None and delivery.queued_at is None
+        reports[1].set_result("played")
+        assert await home.round() == [("spoken", None)]
+
+    scene(play)
+
+
+def test_a_late_acknowledgement_of_a_removed_reminder_does_not_stop_the_next_one() -> None:
+    home = Home()
+    desk = home.desk()
+    home.remind(home.alex, "Privates von Alex")
+    assert home.run() == [("queued", "unknown")]
+    # A phone acknowledged it, and the hand-over to the router is still under way.
+    (acknowledged,) = home.delivery.book.open()
+    assert home.delivery.book.acknowledge(acknowledged.reminder_id)
+
+    async def play() -> None:
+        kim = replace_alex(home, None)
+        new = home.remind(kim, "Neues für Kim")
+        assert new.id == acknowledged.reminder_id
+        await desk.say(kim)
+        await desk.pebbo_speaks(True)
+        assert await home.round() == []
+        home.delivery.router.closed([acknowledged])
+        await desk.pebbo_speaks(False)
+        assert await home.round() == [("spoken", None)]
+
+    scene(play)
+    assert len(home.said) == 1 and "Neues für Kim" in home.said[0][1]
+
+
+def test_removing_a_person_stops_their_reminder_while_it_is_said() -> None:
+    home = Home()
+    api = Phones(home)
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.alex)
+            home.remind(home.alex)
+            assert await home.delivery.router.run() == []
+            await until(lambda: stage.loudspeaker.heard(1) > 0)
+            path = f"/api/control/people/{home.alex.id}"
+            assert (await asyncio.to_thread(api.control.delete, path)).status_code == 204
+            # No round of the router is needed to stop it.
+            await until(lambda: not stage.announcements._waiting)
+            heard = stage.loudspeaker.heard(1)
+            assert home.delivery.router._saying == {}
+            await asyncio.sleep(0.3)
+            assert stage.loudspeaker.heard(1) <= heard + 2 * CHUNK_SECONDS < REMINDER_SECONDS
+            assert await home.round() == []
+
+    scene(play)

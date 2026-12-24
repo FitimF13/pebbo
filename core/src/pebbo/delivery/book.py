@@ -127,10 +127,24 @@ class OpenDelivery:
     queued_at: float | None
     # Whether it is in the outbox because nobody answered when Pebbo said it.
     escalated: bool
+    # When the reminder was set.
+    created_at: float
+
+    def same_reminder(self, other: OpenDelivery) -> bool:
+        """Whether both are about one and the same reminder, whatever happened to it since.
+
+        The number alone does not tell: once a person is removed with their reminders, the
+        database gives the numbers of both to the next ones.
+        """
+        return self._reminder() == other._reminder()
+
+    def _reminder(self) -> tuple[object, ...]:
+        # Nothing of this changes after a reminder was set.
+        return (self.reminder_id, self.person_id, self.created_at, self.due_at, self.text)
 
 
 _SELECT = (
-    "SELECT d.*, r.text AS text, r.due_at AS due_at FROM open_deliveries d "
+    "SELECT d.*, r.text AS text, r.due_at AS due_at, r.created_at AS created_at FROM open_deliveries d "
     "JOIN reminders r ON r.id = d.reminder_id"
 )
 
@@ -146,6 +160,7 @@ def _open(row: sqlite3.Row) -> OpenDelivery:
         row["played_at"],
         row["queued_at"],
         bool(row["escalated"]),
+        row["created_at"],
     )
 
 
