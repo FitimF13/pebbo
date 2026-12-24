@@ -25,6 +25,7 @@ const QR = 'pebbo://pair?address=http://192.168.1.20:8100&code=042817';
 const WRONG_QR = 'pebbo://pair?address=http://192.168.1.20:8100&code=111111';
 const REMOVED = 'Dieses Handy wurde im Kontrollzentrum entkoppelt. Kopple es neu, um weiter mit Pebbo zu chatten.';
 const READ = 'Der QR-Code ist gelesen. Prüf den Namen und tipp auf «Koppeln».';
+const UNREACHABLE = 'Pebbo ist gerade nicht erreichbar. Bist du im gleichen WLAN wie Pebbo?';
 const PAIRED = 'Gekoppelt. Hoi Sara!';
 
 const reminder = (id: number, text: string) => ({ id, person_id: 2, text, due_at: 4_000_000_000, due_text: 'später' });
@@ -52,6 +53,13 @@ function answerAtOnce(pebbo: FakePebbo) {
 
 /** Let everything that has arrived take effect, before checking that nothing happened. */
 const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+
+/** Leave the app and come back, which asks for due reminders at once. */
+async function comeBack() {
+  setInBackground(true);
+  setInBackground(false);
+  await settle();
+}
 
 async function unpairNow() {
   openTab('Einstellungen');
@@ -189,6 +197,27 @@ describe('the language changes while an answer is on its way', () => {
     expect(await screen.findByText('That did not work. You are seeing the last known state.')).toBeDefined();
     expect(screen.getByText('Paket abholen')).toBeDefined();
     expect(announced).toEqual(['That did not work.']);
+  });
+
+  test.each([
+    ['German to English', 'de-CH', 'en-GB', 'Reminder', 'Erinnerung'],
+    ['English to German', 'en-GB', 'de-CH', 'Erinnerung', 'Reminder'],
+  ])('a due reminder, %s', async (_, before, after, title, former) => {
+    const { pebbo } = await startApp();
+    setPhoneLanguage(before);
+    const answer = hold(pebbo);
+    await comeBack();
+    setPhoneLanguage(after);
+    pebbo.notifications = [due(4, 'Tee trinken')];
+    await answer.arrive();
+    await settle();
+    // The person's own words stay as they are.
+    expect(screen.getAllByText('Tee trinken').length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('heading', { name: title }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('heading', { name: former })).toBeNull();
+    await comeBack();
+    expect(announced).toEqual([`${title}: Tee trinken`]);
+    expect(vibrations).toEqual(['warning']);
   });
 
   test.each([
@@ -335,13 +364,6 @@ describe('answers to a session that has ended', () => {
       return { pebbo, reply, cleared };
     }
 
-    /** Ask for due reminders again. */
-    async function comeBack() {
-      setInBackground(true);
-      setInBackground(false);
-      await settle();
-    }
-
     test('a due reminder is said by the next question, once, if Pebbo did not hear of the unpairing', async () => {
       const { pebbo, cleared } = await startUnpairing(true);
       pebbo.notifications = [due(4, 'Tee trinken')];
@@ -354,6 +376,26 @@ describe('answers to a session that has ended', () => {
       await comeBack();
       expect(announced).toEqual([FAILED, 'Erinnerung: Tee trinken']);
       expect(vibrations).toEqual(['warning']);
+    });
+
+    test.each([
+      ['is shown and said by the next question if it lasts', true],
+      ['leaves no trace if it is over by then', false],
+    ])('a lost connection while asking for due reminders %s', async (_, lasts) => {
+      const { pebbo, reply, cleared } = await startUnpairing(true);
+      // Until then the chat shows that Pebbo is thinking, not whether it can be reached.
+      await reply.arrive({ answer: 'Hoi zurück!', emotion: 'happy', actions: [] });
+      pebbo.offline = true;
+      await comeBack();
+      await cleared.arrive();
+      expect((await screen.findByRole('alert')).textContent).toBe(FAILED);
+      expect(screen.queryByText('Nicht erreichbar')).toBeNull();
+      expect(announced).toEqual([FAILED]);
+      pebbo.offline = lasts;
+      await comeBack();
+      await comeBack();
+      expect(screen.queryAllByText('Nicht erreichbar')).toHaveLength(lasts ? 1 : 0);
+      expect(announced).toEqual(lasts ? [FAILED, UNREACHABLE] : [FAILED]);
     });
 
     test('an answer in the chat is shown, but not said later either', async () => {

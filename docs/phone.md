@@ -72,8 +72,8 @@ The app cannot close a dialog of the phone that is already open. It keeps its la
 
 From the confirmation on, the app says nothing from the pairing that is about to end. If the phone's secure storage then refuses to delete the access, the app says that it did not work and stays on the settings. What arrived in between is treated like this:
 
-- An answer in the chat, the result of a removal or of a connection check, and errors are on the screen, but they are not read out, also not later.
-- Due reminders are left for the next question, at most 15 seconds later, and are then shown and said once.
+- An answer in the chat, the result of a removal or of a connection check, and their errors are on the screen, but they are not read out, also not later.
+- The result of the automatic question for due reminders is dropped, whether it is a list or an error. The next question shows and says due reminders once, and a lost connection only if it still lasts. While the app is in the foreground, it asks every 15 seconds, and also at once when someone comes back to it. The answer can take longer.
 - If Pebbo had already heard of the unpairing, it refuses the phone from then on. The next question to it leads back to pairing, with the message that the phone was removed, and no reminder arrives any more.
 
 ### Accessibility
