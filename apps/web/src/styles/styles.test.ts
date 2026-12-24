@@ -73,6 +73,15 @@ test('reduced motion stops every animation and transition', () => {
   expect(read('base.css')).toMatch(/\[data-motion='reduced'\][^{]*\{[^}]*animation:[^;]*none[^}]*transition:[^;]*none/);
 });
 
+test('nothing in the control centre asks for more width than a narrow window with large text has', () => {
+  const css = read('control.css');
+  // Inherited by everything in it. The layout itself is measured by tools/layout-check.mjs.
+  expect(css).toMatch(/\n\.control,\n\.tray,\n\.dialog \{[^}]*overflow-wrap: anywhere/);
+  // Text at 200 % leaves less than 10rem of 320 px.
+  const demands = [...css.matchAll(/(?:minmax\(|min-width: )([\d.]+)rem/g)].filter(([, size]) => Number(size) > 9);
+  expect(demands.map(([demand]) => demand)).toEqual([]);
+});
+
 test('an error of an action stays in view, wherever its button is', () => {
   const css = read('control.css');
   expect(css).toMatch(/\n\.tray \{[^}]*position: fixed/);

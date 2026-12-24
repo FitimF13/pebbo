@@ -12,7 +12,11 @@ export function focusIfLost(element: HTMLElement | null): void {
   if (isLost()) element?.focus();
 }
 
-const isLost = () => !document.activeElement || document.activeElement === document.body;
+/** Also lost: a button of a dialog that has just closed keeps the focus for a moment. */
+function isLost(): boolean {
+  const active = document.activeElement;
+  return !active || active === document.body || active.closest('dialog:not([open])') !== null;
+}
 
 /** Puts the focus on an entry or an area, which are not controls and only take it this way. */
 function focusPlace(place: HTMLElement, nameOf: (item: string) => string): void {
@@ -24,6 +28,13 @@ function focusPlace(place: HTMLElement, nameOf: (item: string) => string): void 
     place.addEventListener('blur', () => place.removeAttribute('aria-label'), { once: true });
   }
   place.focus();
+}
+
+/** Everything beside an entry, the closest first: what follows it, then what comes before it. */
+function neighbours(entry: Element | null): Element[] {
+  const all = [...(entry?.parentElement?.children ?? [])];
+  const index = entry ? all.indexOf(entry) : 0;
+  return [...all.slice(index + 1), ...all.slice(0, index).reverse()];
 }
 
 /**
@@ -39,10 +50,10 @@ export function rememberFocus(
 ): () => void {
   if (!(from instanceof HTMLElement) || from === document.body) return () => undefined;
   const entry = from.closest('.entry, .request');
-  const places = [entry, entry?.nextElementSibling, entry?.previousElementSibling, from.closest('form'), from.closest('section')];
+  const places = [entry, ...neighbours(entry), from.closest('form'), from.closest('section')];
   return () => {
     if (onlyIfGone && from.isConnected) return;
-    if (isLost() && from.isConnected) from.focus();
+    if (isLost() && from.isConnected && from !== entry) from.focus();
     for (const place of places) {
       if (!isLost()) return;
       if (place instanceof HTMLElement && place.isConnected) focusPlace(place, nameOf);

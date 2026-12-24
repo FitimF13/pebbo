@@ -73,8 +73,8 @@ function ErrorText({ message }: { message: ErrorMessage }) {
   );
 }
 
-/** Nothing could be loaded at all: says why and offers another try. */
-export function Failure({ error, onRetry }: { error: unknown; onRetry(): Promise<void> }) {
+/** Nothing could be loaded at all: says why and offers another try. Several areas can fail together. */
+export function Failure({ area, error, onRetry }: { area: string; error: unknown; onRetry(): Promise<void> }) {
   const { language, t } = useI18n();
   const [trying, setTrying] = useState(false);
   const message = errorMessage(language, t, error);
@@ -87,11 +87,18 @@ export function Failure({ error, onRetry }: { error: unknown; onRetry(): Promise
 
   return (
     <div role="alert">
+      <span className="visually-hidden">{area}: </span>
       <FaceNote
         face={ERROR_FACES[message.kind]}
         title={t.errors.titles[message.kind]}
         action={
-          <button type="button" className="button" aria-disabled={trying} onClick={() => void retry()}>
+          <button
+            type="button"
+            className="button"
+            aria-label={t.common.actionOn(trying ? t.common.working : t.common.retry, area)}
+            aria-disabled={trying}
+            onClick={() => void retry()}
+          >
             {trying ? t.common.working : t.common.retry}
           </button>
         }
@@ -105,12 +112,19 @@ export function Failure({ error, onRetry }: { error: unknown; onRetry(): Promise
 /** Set below an area that already says its data is outdated, so nobody reads the same twice. */
 const StaleContext = createContext(false);
 
+interface PanelProps<T> {
+  /** Its name, which tells its errors apart from those of other areas. */
+  area: string;
+  resource: Resource<T>;
+  children(data: T): ReactNode;
+}
+
 /** One area of the control centre with its loading, error and outdated states. */
-export function Panel<T>({ resource, children }: { resource: Resource<T>; children(data: T): ReactNode }) {
+export function Panel<T>({ area, resource, children }: PanelProps<T>) {
   const { language, t } = useI18n();
   const saidAbove = useContext(StaleContext);
   const { data, loadError, actionError, busy, reload, dismiss } = resource;
-  if (data === undefined) return loadError === undefined ? <Loading /> : <Failure error={loadError} onRetry={reload} />;
+  if (data === undefined) return loadError === undefined ? <Loading /> : <Failure area={area} error={loadError} onRetry={reload} />;
   const stale = loadError !== undefined;
   return (
     <div className="panel" aria-busy={busy}>
@@ -127,9 +141,9 @@ export function Panel<T>({ resource, children }: { resource: Resource<T>; childr
           <div className="message message-danger" role="alert">
             <Icon name="alert" />
             <p>
-              <ErrorText message={errorMessage(language, t, actionError)} />
+              <strong>{area}:</strong> <ErrorText message={errorMessage(language, t, actionError)} />
             </p>
-            <button type="button" className="icon-button" aria-label={t.common.dismiss} onClick={dismiss}>
+            <button type="button" className="icon-button" aria-label={t.common.actionOn(t.common.dismiss, area)} onClick={dismiss}>
               <Icon name="close" />
             </button>
           </div>
