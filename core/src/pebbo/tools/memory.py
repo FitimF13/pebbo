@@ -111,9 +111,10 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
                 # Someone else stored, edited or deleted it during the wait, or its number was reused.
                 return ToolResult(ok=False, outcome="changed")
             closest = _variant([*seen, *gone], fact)
-            if named is None and closest in gone and context.successor(closest) != meant:
-                # The new fact is closest to one that is gone. Unless what replaced that one is a
-                # variant itself, it is a fact of its own: "Kaffee ohne Zucker, aber Tee mit Zucker".
+            if named is None and closest in gone and context.successor(closest) is None:
+                # The new fact is about one the conversation forgot ("Vergiss den Honig, ich trinke
+                # Kaffee mit Milch"). No similar fact is replaced in its place. A fact it replaced
+                # is out of the question instead, and decision 51 holds for what stands.
                 replaced = None
     if (old or replaced is not None) and context.state is not None and not context.same_conversation():
         return ToolResult(ok=False, outcome="changed")
