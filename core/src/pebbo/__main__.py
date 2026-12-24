@@ -179,7 +179,7 @@ def _check_speech_choice(config: VoiceConfig) -> None:
     from pebbo.setup.home import SetupError
     from pebbo.setup.speech import mismatch
 
-    if problem := mismatch(config.speech_language, _speech(config), config.tts_voice):
+    if problem := mismatch(config.speech_language, _speech(config), config.tts_voice, download=True):
         message, setting = problem
         raise SetupError(f"{message} Nothing was downloaded. Choose another one, for example {setting}.")
 

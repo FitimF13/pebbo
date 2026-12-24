@@ -6,15 +6,19 @@ computer is refused.
 
 from __future__ import annotations
 
+import builtins
+import io
 import json
 import os
+import re
 from collections.abc import Callable, Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
+from faster_whisper import utils as utils_of_whisper
 from faster_whisper.feature_extractor import FeatureExtractor
 from huggingface_hub.errors import LocalEntryNotFoundError
 from loguru import logger
@@ -36,7 +40,7 @@ from pocket_tts.models import tts_model
 from pocket_tts.utils import utils
 from pocket_tts.utils.utils import _ORIGINS_OF_PREDEFINED_VOICES, download_if_necessary, get_predefined_voice
 
-from pebbo import archive, netguard
+from pebbo import archive, netguard, speech_sources
 from pebbo.__main__ import main
 from pebbo.config import VoiceConfig
 from pebbo.languages import DEFAULT_VOICE, LANGUAGES, SpeechLanguage
@@ -77,6 +81,38 @@ def cache(clean_process: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(doctor, "listed_models", nobody)
     return isolate_doctor(monkeypatch, tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def no_network_path(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """No test here reaches another computer through a path, whatever the code under test does.
+
+    An attempt to look at a path that starts like a network path ends here, is answered as if
+    nothing were there, and fails the test. The rule is written out again and does not use the
+    code under test: a mistake there must not open the way.
+    """
+    seen: list[str] = []
+
+    def guard(original: Callable[..., Any], *, missing: Any) -> Callable[..., Any]:
+        def look(path: Any = "", *arguments: Any, **options: Any) -> Any:
+            if isinstance(path, str | os.PathLike) and re.match(r"\s*[\\/]{2}", str(path)):
+                seen.append(str(path))
+                if isinstance(missing, Exception):
+                    raise missing
+                return missing
+            return original(path, *arguments, **options)
+
+        return look
+
+    gone = FileNotFoundError("No test looks at another computer.")
+    for module, name in ((os, "stat"), (os, "lstat"), (os, "open"), (os, "listdir"), (os, "scandir")):
+        monkeypatch.setattr(module, name, guard(getattr(module, name), missing=gone))
+    for module, name in ((io, "open"), (builtins, "open")):
+        monkeypatch.setattr(module, name, guard(getattr(module, name), missing=gone))
+    for name in ("isdir", "isfile", "exists"):
+        monkeypatch.setattr(os.path, name, guard(getattr(os.path, name), missing=False))
+    yield seen
+    assert seen == [], "The code looked for a file on another computer."
 
 
 @pytest.fixture
@@ -287,7 +323,10 @@ def test_a_whisper_folder_of_the_owner(cache: Path, tmp_path: Path) -> None:
 
 
 def test_an_english_only_whisper_model_fits_english_only() -> None:
-    for whisper in (("small.en", "cpu", "int8"), ("Systran/faster-whisper-small.en", "cuda", "int8_float16")):
+    for whisper in (
+        ("small.en", "cpu", "int8"),
+        ("https://huggingface.co/Systran/faster-whisper-small.en", "cuda", "int8_float16"),
+    ):
         problem = speech.mismatch(GERMAN, whisper, "vera")
         assert problem is not None and "only understands English" in problem[0]
         assert problem[1].startswith("whisper_cpu_model=" if whisper[1] == "cpu" else "whisper_model=")
@@ -798,8 +837,8 @@ def test_a_whisper_folder_of_the_earlier_computer_is_not_asked_of_the_internet(
         assert gone not in item.message
         assert main(["download-models", "--data-dir", str(data_dir)]) == 2
         assert "Nothing was downloaded" in capsys.readouterr().err and loaded == []
-    # What the library can fetch stays possible: its own names and a repository.
-    for known in ("small", "large-v3-turbo", "Systran/faster-whisper-small"):
+    # What the library can fetch stays possible: its own names, and a repository by its address.
+    for known in ("small", "large-v3-turbo", "https://huggingface.co/Systran/faster-whisper-small"):
         assert speech.mismatch(GERMAN, (known, "cpu", "int8"), "vera") is None
 
 
@@ -814,3 +853,411 @@ def test_the_start_stops_when_only_the_voice_is_missing(
 
     assert "pebbo doctor" in capsys.readouterr().err
     assert fake.calls == [("model", "english")] and served == []
+
+
+# Where a model comes from ---------------------------------------------------
+
+HUB, FORM = speech_sources.HUB, speech_sources.REPOSITORY_FORM
+# Paths to another computer, as Windows and others write them. No test looks at one.
+NETWORK = [
+    "//synthetic.invalid/share/whisper",
+    r"\\synthetic.invalid\share\whisper",
+    r"\/synthetic.invalid/share/whisper",
+    r"\\?\UNC\synthetic.invalid\share\whisper",
+    r"\\?\C:\synthetic\whisper",
+    "//synthetic.invalid",
+    "  //synthetic.invalid/share",
+]
+ADDRESSES = ["https://synthetic.invalid/a/b", "file://synthetic.invalid/a/b", "hf://synthetic/model"]
+
+
+@pytest.fixture
+def followed(no_network_path: list[str]) -> list[str]:
+    """Every network path that anything tried to look at."""
+    return no_network_path
+
+
+def test_the_text_alone_tells_a_network_path_and_a_repository() -> None:
+    for value in NETWORK:
+        assert speech_sources.network_path(value), value
+        assert speech_sources.unusable_whisper(value) and speech_sources.unusable_voice(value)
+    for value in ADDRESSES:
+        assert speech_sources.unusable_whisper(value) and speech_sources.unusable_voice(value)
+    on_this_computer = [
+        "small",
+        "/home/synthetic/whisper",
+        r"C:\Synthetic\whisper",
+        "C:/synthetic/whisper",
+        "./whisper",
+        "../whisper",
+        "models/whisper",
+        r"models\whisper",
+        "~/whisper",
+    ]
+    for value in on_this_computer:
+        assert not speech_sources.unusable_whisper(value) and not speech_sources.unusable_voice(value), value
+
+    assert speech_sources.repository(f"{HUB}Systran/faster-whisper-small") == "Systran/faster-whisper-small"
+    assert not speech_sources.unusable_whisper(f"{HUB}Systran/faster-whisper-small")
+    assert speech_sources.unusable_voice(f"{HUB}Systran/faster-whisper-small")
+    no_repository = [
+        "Systran/faster-whisper-small",
+        f"{HUB}synthetic",
+        f"{HUB}synthetic/voice..small",
+        f"{HUB}synthetic/a--b",
+        f"{HUB}synthetic/model.git",
+        f"{HUB}synthetic/model/tree/main",
+        f"{HUB}synthetic/model/",
+        f"{HUB}../model",
+        f"{HUB}./model",
+        f"{HUB}-synthetic/model",
+        f"{HUB}synthetic/model?x=1",
+        f"{HUB}synthetic/{'x' * 96}",
+        "http://huggingface.co/synthetic/model",
+        "https://HuggingFace.co/synthetic/model",
+        "https://huggingface.co.synthetic.invalid/a/b",
+        "https://huggingface.co@synthetic.invalid/a/b",
+    ]
+    for value in no_repository:
+        assert speech_sources.repository(value) is None, value
+        assert speech_sources.unusable_whisper(value) == ("://" in value)
+
+    for value in ("models/whisper", "Systran/faster-whisper-small", "a_b/c.d-e"):
+        assert speech_sources.could_be_repository(value)
+    not_even_alike = [
+        "./whisper",
+        "../whisper",
+        "synthetic/voice..small",
+        "synthetic/.model",
+        "a/b/c",
+        "small",
+        "/a/b",
+        "~/whisper",
+        r"models\whisper",
+        "C:/whisper",
+        "modèles/whisper",
+    ]
+    for value in not_even_alike:
+        assert not speech_sources.could_be_repository(value), value
+
+
+@pytest.fixture(params=[PureWindowsPath, PurePosixPath], ids=["windows", "posix"])
+def disk(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A disk that exists only here, with one folder and one voice file. Returns what was looked at."""
+    looked: list[str] = []
+
+    def is_dir(path: Any) -> bool:
+        looked.append(str(path))
+        return bool(path.name == "on-disk")
+
+    def is_file(path: Any) -> bool:
+        looked.append(str(path))
+        return bool(path.name == "known.safetensors")
+
+    simulated = type("Simulated", (request.param,), {"is_dir": is_dir, "is_file": is_file})
+    monkeypatch.setattr(speech, "Path", simulated)
+    monkeypatch.setattr(speech, "catalogue", lambda: frozenset({"vera", "alba"}))
+    return looked
+
+
+SOURCES = [
+    ("small", "name"),
+    ("large-v3-turbo", "name"),
+    (f"{HUB}synthetic/whisper-small", "repository"),
+    ("C:/synthetic/on-disk", "folder"),
+    ("/home/synthetic/on-disk", "folder"),
+    ("./on-disk", "folder"),
+    ("../on-disk", "folder"),
+    ("models/on-disk", "folder"),
+    ("on-disk", "folder"),
+    ("models/whisper", "unclear"),
+    ("Systran/faster-whisper-small", "unclear"),
+    ("./missing", "unusable"),
+    ("../missing", "unusable"),
+    ("models/../missing", "unusable"),
+    ("synthetic/voice..small", "unusable"),
+    ("C:/synthetic/missing", "unusable"),
+    ("/home/synthetic/missing", "unusable"),
+    ("whisper-gone", "unusable"),
+    ("a/b/c", "unusable"),
+    *[(value, "unusable") for value in NETWORK + ADDRESSES],
+]
+
+
+def test_a_folder_a_name_and_a_repository_are_told_apart(disk: list[str]) -> None:
+    for value, kind in SOURCES:
+        disk.clear()
+        source = speech.whisper_source(value)
+        assert source.kind == kind, value
+        assert (source.problem == "") == (kind in ("name", "repository", "folder")), value
+        if "://" in value or value in NETWORK:
+            assert disk == [], value  # The text decided. Nothing was looked up.
+    assert speech.whisper_source(f"{HUB}synthetic/whisper-small").model == "synthetic/whisper-small"
+
+
+def test_only_a_clear_source_passes_the_check_before_a_download(disk: list[str]) -> None:
+    for value, kind in SOURCES:
+        disk.clear()
+        for download in (False, True):
+            problem = speech.mismatch(ENGLISH, (value, "cpu", "int8"), "vera", download=download)
+            assert (problem is None) == (kind in ("name", "repository", "folder")), value
+            if problem is not None:
+                assert value.strip() not in problem[0] and problem[1] == "whisper_cpu_model=small"
+                assert (FORM in problem[0] and "full path" in problem[0]) == (kind == "unclear"), value
+        assert not [path for path in disk if speech_sources.network_path(path)], value
+
+
+def test_a_voice_on_another_computer_is_refused_before_it_is_looked_for(disk: list[str]) -> None:
+    assert speech.mismatch(GERMAN, CPU, "C:/synthetic/known.safetensors") is None
+    assert speech.voice_downloaded(GERMAN, "C:/synthetic/known.safetensors")
+    disk.clear()
+    for voice in [f"{place}/known.safetensors" for place in NETWORK[:3]] + NETWORK + ADDRESSES:
+        problem = speech.mismatch(GERMAN, CPU, voice)
+        assert problem is not None and "network path or an address" in problem[0], voice
+        assert voice.strip() not in problem[0] and problem[1] == "tts_voice=vera"
+        assert not speech.voice_downloaded(GERMAN, voice)
+    assert disk == ["small"] * len(disk)  # Only the Whisper model, by its name.
+
+
+def test_setup_stores_no_source_on_another_computer(
+    pebbo: Pebbo, data_dir: Path, followed: list[str]
+) -> None:
+    refused = {
+        "whisper_model": [*NETWORK, *ADDRESSES, f"{HUB}synthetic/model/tree/main"],
+        "whisper_cpu_model": [NETWORK[0], ADDRESSES[0], f"{HUB}synthetic/voice..small"],
+        "tts_voice": [*NETWORK, *ADDRESSES, f"{HUB}synthetic/model", f"{NETWORK[0]}/known.safetensors"],
+    }
+    for name, values in refused.items():
+        for value in values:
+            code, report = pebbo("setup", "--set", f"{name}={value}")
+            assert code == 2 and report["errors"][0].startswith(f"{name} must be"), value
+            assert "synthetic" not in json.dumps(report["errors"])
+    assert not data_dir.exists() and followed == []
+
+    kept = {"whisper_model": f"{HUB}synthetic/whisper-small", "whisper_cpu_model": "models/whisper"}
+    assert pebbo("setup", *[part for pair in kept.items() for part in ("--set", "=".join(pair))])[0] == 0
+    assert json.loads((data_dir / "settings.json").read_text("utf-8"))["settings"] == kept
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("WHISPER_CPU_MODEL", NETWORK[0]),
+        ("WHISPER_MODEL", NETWORK[1]),
+        ("WHISPER_CPU_MODEL", ADDRESSES[0]),
+        ("TTS_VOICE", f"{NETWORK[0]}/known.safetensors"),
+        ("TTS_VOICE", NETWORK[4]),
+        ("TTS_VOICE", "https://synthetic.invalid/voice.wav"),
+    ],
+)
+def test_a_variable_with_a_source_elsewhere_stops_before_anything_is_loaded(
+    pebbo: Pebbo, loaded: list[Any], followed: list[str], variable: str, value: str
+) -> None:
+    assert pebbo("setup")[0] == 0
+    os.environ[f"PEBBO_{variable}"] = value
+
+    for command in ("download-models", "serve"):
+        code, printed = pebbo(command)
+        assert code == 2 and f"PEBBO_{variable} must be" in printed and "synthetic" not in printed
+    code, report = pebbo("doctor")
+    assert code == 1 and f"PEBBO_{variable} must be" in json.dumps(report)
+    assert "synthetic.invalid" not in json.dumps(report)
+    assert loaded == [] and followed == []
+    # Whoever builds the configuration without the commands is stopped as well.
+    with pytest.raises(ValueError, match=f"PEBBO_{variable}"):
+        VoiceConfig()
+
+
+def test_the_download_refuses_owner_and_name_and_takes_the_address(
+    pebbo: Pebbo, cache: Path, loaded: list[Any], followed: list[str]
+) -> None:
+    assert pebbo("setup", "--set", "whisper_cpu_model=models/whisper")[0] == 0
+    for _copy in ("missing", "complete"):
+        code, printed = pebbo("download-models")
+        assert code == 2 and "Nothing was downloaded" in printed and FORM in printed
+        assert "models/whisper" not in printed and "whisper_cpu_model=small" in printed
+        # Not with a complete copy either: the download would ask for a newer one.
+        add_whisper(cache, *WHISPER_FILES, repository="models/whisper")
+    assert loaded == []
+
+    assert pebbo("setup", "--set", f"whisper_cpu_model={HUB}models/whisper")[0] == 0
+    code, printed = pebbo("download-models")
+    assert code == 0 and loaded == [("load", (f"{HUB}models/whisper", "cpu", "int8"), GERMAN, "vera")]
+    assert followed == []
+
+
+@pytest.fixture
+def library(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
+    """What faster-whisper is asked to fetch and to load. It does neither."""
+    asked: list[Any] = []
+
+    def download_model(model: str, **options: Any) -> str:
+        asked.append(("fetch", model, options))
+        return f"copy of {model}"
+
+    monkeypatch.setattr(models, "download_model", download_model)
+    monkeypatch.setattr(models, "FastWhisperModel", lambda place, **_options: asked.append(("load", place)))
+    models.whisper_model.cache_clear()
+    yield asked
+    models.whisper_model.cache_clear()
+
+
+def test_loading_never_guesses_where_a_model_comes_from(
+    library: list[Any], followed: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "models" / "on-disk").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+
+    def asked(name: str) -> list[Any]:
+        library.clear()
+        models.whisper_model(name, "cpu", "int8")
+        return list(library)
+
+    assert asked("small") == [("load", "small")]
+    assert asked("models/on-disk") == [("load", "models/on-disk")]
+    assert asked("./models/on-disk") == [("load", "./models/on-disk")]
+    # Only the address may ask the server, and only while downloads are on.
+    repository = "synthetic/whisper-small"
+    assert asked(f"{HUB}{repository}") == [("fetch", repository, {}), ("load", f"copy of {repository}")]
+    # Without it the copy on this computer is used, whatever is switched on.
+    local = {"local_files_only": True}
+    assert asked("models/whisper") == [("fetch", "models/whisper", local), ("load", "copy of models/whisper")]
+
+    gone = ["./missing", "../missing", "synthetic/voice..small", str(tmp_path / "gone"), "whisper-gone"]
+    for name in [*gone, *NETWORK, *ADDRESSES]:
+        library.clear()
+        with pytest.raises(models.UnusableSpeechModelError, match="pebbo doctor") as refused:
+            models.whisper_model(name, "cpu", "int8")
+        assert library == [] and name.strip() not in str(refused.value)
+    assert followed == []
+
+
+def test_owner_and_name_stays_on_this_computer_while_downloads_are_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked: list[tuple[str, bool]] = []
+
+    def snapshot_download(repository: str, **options: Any) -> str:
+        asked.append((repository, options["local_files_only"]))
+        return str(tmp_path)
+
+    monkeypatch.setattr(utils_of_whisper.huggingface_hub, "snapshot_download", snapshot_download)
+    monkeypatch.setattr(models, "FastWhisperModel", lambda place, **_options: place)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    models.whisper_model.cache_clear()
+    monkeypatch.chdir(tmp_path)
+
+    assert models.whisper_model("models/whisper", "cpu", "int8") == str(tmp_path)
+    assert models.whisper_model(f"{HUB}synthetic/whisper-small", "cpu", "int8") == str(tmp_path)
+    assert asked == [("models/whisper", True), ("synthetic/whisper-small", False)]
+    models.whisper_model.cache_clear()
+
+
+def test_a_voice_elsewhere_is_refused_before_any_model_is_loaded(
+    monkeypatch: pytest.MonkeyPatch, followed: list[str]
+) -> None:
+    fake = _Models(monkeypatch)
+    for voice in [f"{NETWORK[0]}/known.safetensors", f"{NETWORK[1]}\\voice.wav", *NETWORK, *ADDRESSES]:
+        with pytest.raises(models.UnusableSpeechModelError, match="pebbo doctor") as refused:
+            models.preload(CPU, GERMAN, voice)
+        assert voice.strip() not in str(refused.value)
+    assert fake.calls == []
+    # Below Pocket TTS as well, whoever asks.
+    monkeypatch.setattr(utils, "download_if_necessary", lambda address: pytest.fail(address))
+    for address in NETWORK:
+        with pytest.raises(tts_files.RefusedFileError):
+            tts_model.download_if_necessary(address)
+    assert followed == []
+
+
+def test_the_doctor_advises_a_download_only_for_a_clear_source(
+    cache: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, followed: list[str]
+) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    fake_model_cache(cache, "german")
+
+    def check(model: str) -> Item:
+        os.environ["PEBBO_WHISPER_CPU_MODEL"] = model
+        return speech_check()
+
+    for model in ("models/whisper", "./whisper", "../whisper", "synthetic/voice..small"):
+        item = check(model)
+        assert item.status == "error" and "download" not in item.fix, model
+        assert "--set whisper_cpu_model=small" in item.fix and model not in item.message
+        assert (FORM in item.message) == (model == "models/whisper")
+
+    # A complete copy keeps working without the internet, and the doctor says that it stays as it is.
+    add_whisper(cache, *WHISPER_FILES, repository="models/whisper")
+    item = check("models/whisper")
+    assert item.status == "ok" and "never asks for a newer one" in item.message and FORM in item.message
+
+    # A folder that is there is a folder, however it is written.
+    for model in ("models/local", "./local", "../local"):
+        (work / model).mkdir(parents=True)
+        for file in WHISPER_FILES:
+            (work / model / file).write_bytes(b"synthetic")
+        item = check(model)
+        assert item.status == "ok" and "shows when Pebbo starts" in item.message, model
+        assert "never asks" not in item.message
+
+    # The address names a repository, and only that is offered for download.
+    item = check(f"{HUB}synthetic/whisper-small")
+    assert item.message == f"Not downloaded yet: Whisper {HUB}synthetic/whisper-small."
+    assert "--download-models" in item.fix
+    add_whisper(cache, *WHISPER_FILES, repository="synthetic/whisper-small")
+    item = check(f"{HUB}synthetic/whisper-small")
+    assert item.status == "ok" and "never asks" not in item.message
+    assert followed == []
+
+
+def test_a_restored_owner_and_name_is_never_asked_of_the_internet(
+    pebbo: Pebbo,
+    restored_copy: Callable[..., Path],
+    cache: Path,
+    loaded: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    followed: list[str],
+) -> None:
+    no_real_model(monkeypatch)
+    into = restored_copy(language="en", whisper_cpu_model="models/whisper")
+
+    review, release = released(pebbo, into)
+    entry = by_id(review)["setting-whisper_cpu_model"]
+    assert entry["status"] == "warning" and "never downloads it under this name" in entry["message"]
+    assert "Look at whisper_cpu_model before you download models" in " ".join(release["notes"])
+
+    item = by_id(pebbo("doctor", at=into)[1])["speech_models"]
+    assert item["status"] == "error" and FORM in item["message"] and "download" not in item["fix"]
+    code, printed = pebbo("download-models", at=into)
+    assert code == 2 and "Nothing was downloaded" in printed and "models/whisper" not in printed
+    assert loaded == [] and not cache.exists()
+
+    # Only the owner's own word for the repository makes it one.
+    assert pebbo("setup", "--set", f"whisper_cpu_model={HUB}models/whisper", at=into)[0] == 0
+    assert pebbo("download-models", at=into)[0] == 0
+    assert loaded == [("load", (f"{HUB}models/whisper", "cpu", "int8"), ENGLISH, "vera")]
+    assert followed == []
+
+
+def test_a_restored_repository_is_shown_and_a_network_path_stops_the_review(
+    pebbo: Pebbo, restored_copy: Callable[..., Path], followed: list[str]
+) -> None:
+    into = restored_copy(whisper_cpu_model=f"{HUB}synthetic/whisper-small")
+
+    code, review = pebbo("backup", "review", at=into)
+    entry = by_id(review)["setting-whisper_cpu_model"]
+    assert code == 0 and entry["status"] == "warning"
+    assert "names a repository on huggingface.co" in entry["message"] and "--unset" in entry["fix"]
+
+    # Written by hand or by an earlier Pebbo: the instance stays held until the setting is corrected.
+    for name, value in (("tts_voice", f"{NETWORK[0]}/voice.safetensors"), ("whisper_model", NETWORK[1])):
+        content = {"version": 1, "settings": {name: value}}
+        (into / "settings.json").write_text(json.dumps(content), encoding="utf-8")
+        code, review = pebbo("backup", "review", at=into)
+        assert code == 1 and f"{name} must be" in json.dumps(review)
+        assert "synthetic.invalid" not in json.dumps(review)
+        code, report = pebbo("doctor", at=into)
+        assert code == 1 and "speech_models" not in by_id(report) and "download" not in json.dumps(report)
+    assert followed == []

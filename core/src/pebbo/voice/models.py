@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pipecat.services.pocket_tts.tts as pocket_tts_service
 from faster_whisper import WhisperModel
+from faster_whisper.utils import download_model
 from loguru import logger
 from pipecat.frames.frames import (
     CancelFrame,
@@ -24,9 +25,10 @@ from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.whisper.stt import WhisperSTTService
 from pipecat.utils.time import time_now_iso8601
 
+from pebbo import speech_sources
 from pebbo.hardware import speech_model as speech_model  # Re-exported for the pipeline.
 from pebbo.languages import SpeechLanguage
-from pebbo.setup.speech import is_recording, multilingual_setting
+from pebbo.setup.speech import is_recording, multilingual_setting, whisper_source
 from pebbo.voice.tts_files import load_tts
 from pebbo.voice.wake import addresses_pebbo
 
@@ -44,9 +46,30 @@ class FastWhisperModel(WhisperModel):  # type: ignore[misc]
         return super().transcribe(audio, **kwargs)
 
 
+class UnusableSpeechModelError(ValueError):
+    """A speech model is there but cannot do its work. The message is safe to show and says what to do."""
+
+
+def _whisper_location(name: str) -> str:
+    """What faster-whisper is given for the setting ``name``, so that it never guesses a source.
+
+    The library takes a folder if there is one and asks Hugging Face otherwise. Here only a name of
+    its own and a repository given by its address may be asked for, and only while downloads are
+    on. A model written as owner/name is taken from the model cache and nobody is asked for it.
+    """
+    source = whisper_source(name)
+    if source.kind == "unusable":
+        raise UnusableSpeechModelError(f"{source.problem} Run 'pebbo doctor'.")
+    if source.kind == "repository":
+        return str(download_model(source.model))
+    if source.kind == "unclear":
+        return str(download_model(source.model, local_files_only=True))
+    return source.model
+
+
 @lru_cache(maxsize=4)
 def whisper_model(name: str, device: str, compute_type: str) -> WhisperModel:
-    return FastWhisperModel(name, device=device, compute_type=compute_type)
+    return FastWhisperModel(_whisper_location(name), device=device, compute_type=compute_type)
 
 
 @lru_cache(maxsize=4)
@@ -166,10 +189,6 @@ class SharedWhisperSTTService(WhisperSTTService):
             raise ValueError(unsupported)
 
 
-class UnusableSpeechModelError(ValueError):
-    """A speech model is there but cannot do its work. The message is safe to show and says what to do."""
-
-
 def preload(speech: tuple[str, str, str], language: SpeechLanguage, voice: str) -> None:
     """Load the speech models and the voice before the first conversation starts.
 
@@ -177,6 +196,11 @@ def preload(speech: tuple[str, str, str], language: SpeechLanguage, voice: str) 
     missing after a language change would only show up when someone talks to Pebbo.
     """
     global _cloning
+    if speech_sources.unusable_voice(voice):  # Before anything looks for the file.
+        raise UnusableSpeechModelError(
+            "tts_voice is a network path or an address. Pebbo reads a voice only from this computer. "
+            "Run 'pebbo doctor'."
+        )
     whisper = whisper_model(*speech)
     if language.code not in whisper.supported_languages:
         raise UnusableSpeechModelError(

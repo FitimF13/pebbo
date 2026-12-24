@@ -17,6 +17,8 @@ from pocket_tts import TTSModel
 from pocket_tts.models import tts_model
 from pocket_tts.utils import utils
 
+from pebbo import speech_sources
+
 OPEN = "hf://kyutai/pocket-tts-without-voice-cloning/"
 CLONING = "hf://kyutai/pocket-tts/"
 
@@ -28,6 +30,8 @@ class RefusedFileError(OSError):
 
 
 def _fetch(address: str) -> Path:
+    if speech_sources.network_path(address):
+        raise RefusedFileError("Pebbo reads speech files only from this computer.")
     if "://" not in address or address.startswith(OPEN):
         return Path(utils.download_if_necessary(address))
     if not (_cloning.get() and address.startswith(CLONING)):

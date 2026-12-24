@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from pebbo import __version__, archive, restored, settings, vault
+from pebbo import __version__, archive, restored, settings, speech_sources, vault
 from pebbo.setup import backup, credentials, models, speech
 from pebbo.setup.home import MCP_PATH, SetupError
 from pebbo.setup.install import DATABASE
@@ -822,10 +822,19 @@ def _settings(path: Path, content: bytes | None, data_dir: Path) -> list[_Entry]
             unset = command(f"setup --unset {name}", data_dir)
             fix = f"To use the default voice instead: {unset}, then review again."
             entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix), is_path=True))
+        elif name != "tts_voice" and name in _MODELS and speech_sources.repository(str(value)):
+            # The only notation that makes the download ask a server for a model of the owner's choice.
+            message = (
+                f"{name}={_shown(value)} names a repository on huggingface.co. Downloading the models "
+                "asks that server for it."
+            )
+            unset = command(f"setup --unset {name}", data_dir)
+            fix = f"To use the default instead: {unset}, then review again."
+            entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix)))
         elif name in _MODELS and (name != "tts_voice" or voices is None) and _can_be_a_path(str(value)):
             message = (
                 f"{name}={_shown(value)} is not a plain name. It can be a file or directory of the earlier "
-                "computer. Pebbo has not looked for it."
+                "computer. Pebbo has not looked for it and never downloads it under this name."
             )
             unset = command(f"setup --unset {name}", data_dir)
             fix = f"To use the default instead: {unset}, then review again."

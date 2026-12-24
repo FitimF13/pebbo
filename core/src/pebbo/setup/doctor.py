@@ -23,7 +23,7 @@ from contextlib import closing
 from importlib import metadata
 from pathlib import Path
 
-from pebbo import restored, settings, vault
+from pebbo import restored, settings, speech_sources, vault
 from pebbo.access import REFUSAL
 from pebbo.config import ServerConfig, VoiceConfig
 from pebbo.languages import DEFAULT
@@ -275,7 +275,8 @@ def _speech_models(voice: VoiceConfig, data_dir: Path) -> list[Item]:
     if problem := speech.mismatch(language, whisper, chosen):
         message, setting = problem
         return [Item("speech_models", "error", message, command(f"setup --set {setting}", data_dir))]
-    files, own_folder = speech.missing_whisper_files(whisper[0]), Path(whisper[0]).is_dir()
+    source = speech.whisper_source(whisper[0])
+    files, own_folder = speech.missing_whisper_files(whisper[0]), source.kind == "folder"
     if files and own_folder:
         message = f"The folder of the Whisper model is incomplete. Missing: {', '.join(files)}."
         other = command(f"setup --set {speech.multilingual_setting(whisper)}", data_dir)
@@ -296,6 +297,11 @@ def _speech_models(voice: VoiceConfig, data_dir: Path) -> list[Item]:
         message += f" Whether the voice file was made for {language.name} cannot be checked."
     if own_folder:
         message += f" Whether your own Whisper model understands {language.name} shows when Pebbo starts."
+    if source.kind == "unclear":
+        message += (
+            " The Whisper model is written as owner/name, so Pebbo uses its copy on this computer and "
+            f"never asks for a newer one. To allow that, write {speech_sources.REPOSITORY_FORM}."
+        )
     return [Item("speech_models", "ok", message)]
 
 
