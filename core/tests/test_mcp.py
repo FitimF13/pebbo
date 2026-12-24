@@ -5,8 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-import threading
-import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -17,6 +15,7 @@ import uvicorn
 from clients import local_client
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from mcp_server import mcp_url
 from ports import silent_port
 from starlette.types import ASGIApp, Receive, Scope, Send
 from test_approvals import set_role
@@ -135,20 +134,29 @@ class RequireToken:
 
 @pytest.fixture(scope="module")
 def server_url() -> Iterator[str]:
-    listener = socket.create_server(("127.0.0.1", 0))
-    port = listener.getsockname()[1]
     mcp_server = fake_home_assistant()
     app = RequireToken(mcp_server.streamable_http_app(stateless_http=True, json_response=True))
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
-    thread = threading.Thread(target=server.run, args=([listener],), daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 10
-    while not server.started and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert server.started
-    yield f"http://127.0.0.1:{port}/mcp"
-    server.should_exit = True
-    thread.join(5)
+    with mcp_url(app) as url:
+        yield url
+
+
+def test_a_failed_start_releases_the_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Stalled:
+        should_exit = False
+        listener: socket.socket
+
+        def run(self, sockets: list[socket.socket]) -> None:
+            self.listener = sockets[0]
+
+        @property
+        def started(self) -> bool:
+            raise TimeoutError
+
+    server = Stalled()
+    monkeypatch.setattr(uvicorn, "Server", lambda config: server)
+    with pytest.raises(TimeoutError), mcp_url(RequireToken(fake_home_assistant().streamable_http_app())):
+        pytest.fail("the server never started")
+    assert server.should_exit and server.listener.fileno() == -1
 
 
 @pytest.fixture

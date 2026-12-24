@@ -66,6 +66,18 @@ def origins(home: StandIn) -> Iterator[Origins]:
         yield running
 
 
+def test_the_gateway_keeps_its_ports_during_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def start(self: script.Gateway, host: str, page: int, ports: dict[str, int]) -> None:
+        for port in (page, *ports.values()):
+            with socket.socket() as second, pytest.raises(OSError):
+                second.bind((host, port))
+        raise TimeoutError
+
+    monkeypatch.setattr(script.Gateway, "listen", start)
+    with pytest.raises(TimeoutError), gateway(silent_port(), silent_port()):
+        pytest.fail("the gateway never started")
+
+
 def ask(
     address: str,
     path: str,

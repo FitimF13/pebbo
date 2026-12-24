@@ -18,6 +18,7 @@ import pytest
 from aiortc import RTCPeerConnection
 from aiortc.rtcicetransport import RTCIceGatherer
 from clients import local_client as on_this_computer
+from ports import silent_port
 
 from pebbo.app import create_app
 from pebbo.store import Store
@@ -191,7 +192,7 @@ def test_requests_follow_no_redirect(core: tuple[str, list[str]], monkeypatch: p
         asyncio.run(local_client.request_json("http://192.0.2.10:8100", "/api/control/people"))
     # Nothing listening is told apart from a core that answers with an error.
     with pytest.raises(local_client.Unreachable):
-        asyncio.run(local_client.request_json(f"http://127.0.0.1:{own_core.free_port()}", "/health"))
+        asyncio.run(local_client.request_json(f"http://127.0.0.1:{silent_port()}", "/health"))
 
 
 def test_the_end_to_end_tool_checks_the_address_before_it_does_anything(

@@ -7,11 +7,38 @@ each run; the worker processes load that file themselves, with the network guard
 """
 
 from collections import Counter
+from collections.abc import Generator, Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
+from xdist.scheduler import LoadScheduling  # type: ignore[import-untyped]
 
 MOST_WORKERS = 3
+
+
+def runs_workers(nodeid: str) -> bool:
+    return Path(nodeid.partition("::")[0]).name == "test_parallel.py"
+
+
+class RunnerLast:
+    """Keep the full collection visible to pytest and preserve xdist's numeric indices."""
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_collection_modifyitems(self, items: list[pytest.Item]) -> None:
+        items.sort(key=lambda item: runs_workers(item.nodeid))
+
+
+class ShareTests(LoadScheduling):  # type: ignore[misc]  # xdist has no py.typed marker.
+    """Reserve the trailing tests that start workers for the controller."""
+
+    def add_node_collection(
+        self, node: Any, collection: Sequence[str], group_names: Sequence[str | None] | None = None
+    ) -> None:
+        shared = [name for name in collection if not runs_workers(name)]
+        if shared != list(collection[: len(shared)]):
+            raise pytest.UsageError("Tests that start workers must come last.")
+        super().add_node_collection(node, shared)
 
 
 class Completeness:
@@ -19,10 +46,16 @@ class Completeness:
 
     def __init__(self) -> None:
         self._collected: dict[str, Counter[str]] = {}
+        self._setup: Counter[str] = Counter()
+        self._results: dict[str, list[str]] = {}
         self._finished: Counter[str] = Counter()
         self._lost: list[str] = []
         self._workers: list[Any] = []
         self._failure: str | None = None
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_xdist_make_scheduler(self, config: pytest.Config, log: Any) -> ShareTests:
+        return ShareTests(config, log)
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodeready(self, node: Any) -> None:
@@ -38,8 +71,41 @@ class Completeness:
             self._lost.append(node.gateway.id)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        if report.when == "setup":
+            self._setup[report.nodeid] += 1
+        # A skip or error during setup takes the place of the call.
+        if report.when == "call" or (report.when == "setup" and not report.passed):
+            self._results.setdefault(report.nodeid, []).append(report.outcome)
         if report.when == "teardown":  # The last report of every test, also of a skipped one.
             self._finished[report.nodeid] += 1
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtestloop(self, session: pytest.Session) -> Generator[None, bool, bool]:
+        result = yield
+        if self._lost or not self._collected:
+            return result
+        collected = next(iter(self._collected.values()))
+        serial = [name for name in collected.elements() if runs_workers(name)]
+        if not serial or any(ids != collected for ids in self._collected.values()):
+            return result
+
+        # xdist has received the last reports, but the processes may still be exiting.
+        distribution = session.config.pluginmanager.get_plugin("dsession")
+        assert distribution is not None
+        distribution.nodemanager.teardown_nodes()
+        if any(node.gateway._io.popen.poll() != 0 for node in self._workers):
+            return result
+        session.perform_collect([str(session.config.rootpath / name) for name in serial])
+        session.testscollected = collected.total()
+        if Counter(item.nodeid for item in session.items) != Counter(serial):
+            self._failure = "the controller collected different runner tests"
+            return result
+        for index, item in enumerate(session.items):
+            following = session.items[index + 1] if index + 1 < len(session.items) else None
+            item.config.hook.pytest_runtest_protocol(item=item, nextitem=following)
+            if session.shouldfail or session.shouldstop:
+                break
+        return result
 
     def problem(self) -> str | None:
         if self._lost:
@@ -52,6 +118,10 @@ class Completeness:
             return f"{missing.total()} collected tests did not finish"
         if repeated := self._finished - collected:
             return f"{repeated.total()} tests finished more often than collected"
+        if {name: len(results) for name, results in self._results.items()} != collected:
+            return "expected one result per collected test"
+        if self._setup != collected:
+            return "expected one setup per collected test"
         return self._failure
 
     # After pytest-xdist has ended its workers.
@@ -79,8 +149,11 @@ class Completeness:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    if hasattr(config, "workerinput"):
+        config.pluginmanager.register(RunnerLast())
+        return
     workers = config.getoption("tx", None)
-    if not workers or hasattr(config, "workerinput"):
+    if not workers:
         return
     if len(workers) > MOST_WORKERS:
         raise pytest.UsageError(f"At most {MOST_WORKERS} test processes, see docs/development.md.")

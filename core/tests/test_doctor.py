@@ -9,7 +9,6 @@ import socket
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,14 +17,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import uvicorn
 from loguru import logger
 from mcp.server.mcpserver import MCPServer
+from mcp_server import mcp_url
 from ports import silent_port
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pebbo import netguard
 from pebbo.__main__ import main
+from pebbo.config import ServerConfig
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import MODEL_FILE
 from pebbo.setup import doctor
@@ -66,10 +66,11 @@ def http_service(answers: dict[str, Any]) -> Iterator[str]:
         thread.join(5)
 
 
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
+@pytest.fixture(scope="module")
+def core_port() -> Iterator[int]:
+    """If the port is taken, doctor requests /health. Keep that listener ours throughout."""
+    with http_service({"/health": {"status": "ok", "version": "0"}}) as url:
+        yield int(url.rsplit(":", 1)[1])
 
 
 @pytest.fixture(scope="module")
@@ -98,18 +99,8 @@ def home_assistant() -> Iterator[str]:
                 return
         await inner(scope, receive, send)
 
-    listener = socket.create_server(("127.0.0.1", 0))
-    port = listener.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
-    thread = threading.Thread(target=server.run, args=([listener],), daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 10
-    while not server.started and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert server.started
-    yield f"http://127.0.0.1:{port}/mcp"
-    server.should_exit = True
-    thread.join(5)
+    with mcp_url(app) as url:
+        yield url
 
 
 @pytest.fixture(autouse=True)
@@ -134,6 +125,7 @@ def data_dir(tmp_path: Path) -> Path:
 def ready(
     data_dir: Path,
     tmp_path: Path,
+    core_port: int,
     ollama: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -145,7 +137,7 @@ def ready(
     web.mkdir()
     (web / "index.html").write_text("synthetic")
     values = {
-        "port": str(free_port()),
+        "port": str(core_port),
         "llm_base_url": ollama,
         "llm_model": MODEL,
         "whisper_device": "cpu",
@@ -188,8 +180,19 @@ def test_a_complete_instance_has_no_problems(ready: Run, data_dir: Path) -> None
     assert {path: path.stat().st_mtime_ns for path in data_dir.rglob("*")} == before
 
 
-def test_a_directory_without_setup(data_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    os.environ.update(PEBBO_WHISPER_DEVICE="cpu", PEBBO_LLM_BASE_URL=f"http://127.0.0.1:{silent_port()}/v1")
+def use_stand_ins_without_settings(core_port: int) -> None:
+    """Missing or unreadable settings would send doctor to this computer's default ports."""
+    os.environ.update(
+        PEBBO_PORT=str(core_port),
+        PEBBO_WHISPER_DEVICE="cpu",
+        PEBBO_LLM_BASE_URL=f"http://127.0.0.1:{silent_port()}/v1",
+    )
+
+
+def test_a_directory_without_setup(
+    data_dir: Path, capsys: pytest.CaptureFixture[str], core_port: int
+) -> None:
+    use_stand_ins_without_settings(core_port)
 
     assert main(["doctor", "--data-dir", str(data_dir)]) == 1
 
@@ -256,6 +259,12 @@ def test_a_public_model_address_is_not_contacted(ready: Run, monkeypatch: pytest
     assert code == 1 and "not on the home network" in items["language_model"]["message"]
 
 
+def test_free_port(tmp_path: Path) -> None:
+    # Let the operating system choose the port at the actual bind, without releasing it first.
+    (item,) = doctor._port(ServerConfig(host="127.0.0.1", port=0), tmp_path)
+    assert item.status == "ok" and "is free" in item.message
+
+
 def test_port_in_use(ready: Run) -> None:
     with http_service({"/health": {"status": "ok", "version": "0"}}) as pebbo:
         code, items = ready("--set", f"port={pebbo.rsplit(':', 1)[1]}")
@@ -307,16 +316,16 @@ def test_invalid_variables_and_overrides(ready: Run) -> None:
 
     os.environ["PEBBO_LLM_MODEL"] = MODEL
     os.environ["PEBBO_LOG_LEVEL"] = "debug"
-    os.environ["PEBBO_PORT"] = str(free_port())
-    code, items = ready()
+    with http_service({"/health": {"status": "ok", "version": "0"}}) as pebbo:
+        os.environ["PEBBO_PORT"] = pebbo.rsplit(":", 1)[1]
+        code, items = ready()
     assert code == 0 and items["environment"]["message"].endswith("PEBBO_PORT.")
 
 
 @pytest.mark.parametrize("name", ["settings.json", "pebbo.sqlite3"])
-def test_damaged_files_are_reported_and_kept(ready: Run, data_dir: Path, name: str) -> None:
+def test_damaged_files_are_reported_and_kept(ready: Run, data_dir: Path, name: str, core_port: int) -> None:
     (data_dir / name).write_bytes(b"{ damaged " * 200)
-    # Defaults apply without settings, so keep the other checks away from this computer's services.
-    os.environ["PEBBO_LLM_BASE_URL"] = f"http://127.0.0.1:{silent_port()}/v1"
+    use_stand_ins_without_settings(core_port)
 
     code, items = ready()
 
@@ -435,7 +444,7 @@ def fake_model_cache(cache: Path) -> None:
     add("kyutai/pocket-tts-without-voice-cloning", "b" * 40, "languages/german/embeddings/vera.safetensors")
 
 
-def test_setup_and_doctor_as_real_programs(tmp_path: Path, ollama: str) -> None:
+def test_setup_and_doctor_as_real_programs(tmp_path: Path, ollama: str, core_port: int) -> None:
     """A fresh computer in separate processes: missing models first, then a complete instance.
 
     The processes install the test guard before they start Pebbo.
@@ -462,7 +471,7 @@ def test_setup_and_doctor_as_real_programs(tmp_path: Path, ollama: str) -> None:
         assert result.stderr == ""
         return result.returncode, json.loads(result.stdout)
 
-    values = (f"port={free_port()}", f"llm_base_url={ollama}", f"llm_model={MODEL}", "whisper_device=cpu")
+    values = (f"port={core_port}", f"llm_base_url={ollama}", f"llm_model={MODEL}", "whisper_device=cpu")
     assert pebbo("setup", *(part for value in values for part in ("--set", value)))[0] == 0
     code, report = pebbo("doctor")
     assert code == 1

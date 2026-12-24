@@ -14,7 +14,7 @@ TESTS = Path(__file__).parent
 
 # Below the real guard, stand-ins take the place of the functions that connect. If the guard were
 # missing in a worker, the test would reach them and fail, and still nothing would leave.
-GUARD = f"""
+RULES = f"""
 import atexit, os, socket, sys
 from pathlib import Path
 sys.path.insert(0, {str(TESTS)!r})
@@ -33,6 +33,7 @@ def only_loopback(connect):
 
 pytest_socket._true_connect = only_loopback(pytest_socket._true_connect)
 socket.socket.connect = pytest_socket._true_connect
+socket.socket.connect_ex = only_loopback(socket.socket.connect_ex)
 if sys.platform == "win32":
     from asyncio.windows_events import IocpProactor
     IocpProactor.connect = only_loopback(IocpProactor.connect)
@@ -49,6 +50,11 @@ def check_model_port(phase):
     with Path(os.environ.get("PYTEST_XDIST_WORKER", "controller")).open("a") as log:
         print(phase, file=log)
 
+check_model_port("guard loaded")
+"""
+GUARD = (
+    RULES
+    + """
 def pytest_sessionstart():
     check_model_port("start")
 
@@ -60,6 +66,7 @@ def pytest_sessionfinish():
 
 atexit.register(check_model_port, "exit")
 """
+)
 GUARDED = """
 import asyncio, os, socket
 import pytest
@@ -81,10 +88,18 @@ def test_guard(number):
     with pytest.raises(ConnectionRefusedError, match="Tests never reach"):
         asyncio.run(connect(11434))
 """
-RULES = f"""
-import os, sys
-sys.path.insert(0, {str(TESTS)!r})
-from parallel import pytest_configure, pytest_report_header
+NO_CALL = """
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_logreport(report):
+    if report.nodeid.endswith("[7]") and report.when == "call" and "PYTEST_XDIST_WORKER" in os.environ:
+        report.when = "setup"
+    return (yield)
+"""
+SETUP = """
+@pytest.fixture(autouse=True)
+def prepare(request):
+    if request.node.nodeid.endswith("[7]"):
+        pytest.{action}("during setup")
 """
 ENDS = "os.environ.get('PYTEST_XDIST_WORKER') == 'gw0' and os._exit(3)"
 LOST = "if os.environ.get('PYTEST_XDIST_WORKER') == 'gw0': os._exit(3)"
@@ -130,6 +145,8 @@ def test_number(number):
 
 
 def pytest_in(folder: Path, *arguments: str) -> tuple[int, str]:
+    if "PYTEST_XDIST_WORKER" in os.environ:
+        raise RuntimeError("A worker cannot start another group of workers.")
     environment = {name: value for name, value in os.environ.items() if not name.startswith("PYTEST_")}
     command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *arguments]
     done = subprocess.run(  # noqa: S603 - fixed arguments
@@ -151,10 +168,20 @@ def test_every_worker_has_the_guard(tmp_path: Path, workers: int) -> None:
     assert code == 0 and f"{2 * workers} passed" in output, output
     # Each worker gets an initial pair of tests. Only workers import the module.
     controller = (tmp_path / "controller").read_text().splitlines()
-    assert controller == ["start", *(["between"] * (2 * workers)), "finish", "exit"]
+    assert controller == ["guard loaded", "start", *(["between"] * (2 * workers)), "finish", "exit"]
     for index in range(workers):
         phases = (tmp_path / f"gw{index}").read_text().splitlines()
-        assert phases == ["start", "import", "call", "between", "call", "between", "finish", "exit"]
+        assert phases == [
+            "guard loaded",
+            "start",
+            "import",
+            "call",
+            "between",
+            "call",
+            "between",
+            "finish",
+            "exit",
+        ]
 
 
 @pytest.mark.parametrize(
@@ -169,6 +196,9 @@ def test_every_worker_has_the_guard(tmp_path: Path, workers: int) -> None:
         (FAILED_SESSION, "pass", "worker gw0 reported exit status 1"),
         (UNREPORTED, "pass", "incomplete run, 1 collected tests did not finish"),
         (REPEATED, "pass", "incomplete run, 1 tests finished more often than collected"),
+        (NO_CALL, "pass", "incomplete run, expected one result per collected test"),
+        (SETUP.format(action="skip"), "pass", "7 passed, 1 skipped"),
+        (SETUP.format(action="fail"), "pass", "7 passed, 1 error"),
     ],
     ids=[
         "passes",
@@ -178,13 +208,54 @@ def test_every_worker_has_the_guard(tmp_path: Path, workers: int) -> None:
         "lost after the tests",
         "lost at the very end",
         "failed session",
-        "no result",
-        "two results",
+        "no teardown",
+        "two teardowns",
+        "no call",
+        "skipped during setup",
+        "failed during setup",
     ],
 )
 def test_a_run_passes_only_if_it_is_complete(tmp_path: Path, conftest: str, body: str, expected: str) -> None:
     code, output = run(tmp_path, f"{RULES}\n{conftest}\n", MANY.format(body=body), "-n", "2")
-    assert (code == 0) == (body == "pass" and not conftest) and expected in output, output
+    success = body == "pass" and conftest in ("", SETUP.format(action="skip"))
+    assert (code == 0) == success and expected in output, output
+    for process in ("controller", "gw0", "gw1"):
+        assert (tmp_path / process).read_text().splitlines() == ["guard loaded"]
+    if conftest in (SETUP.format(action="skip"), SETUP.format(action="fail")):
+        assert "incomplete run" not in output, output
+
+
+def test_workers_cannot_start_another_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("nested subprocess"))
+    with pytest.raises(RuntimeError, match="another group"):
+        pytest_in(tmp_path, "-n", "2")
+
+
+def test_the_controller_waits_for_all_workers_to_exit(tmp_path: Path) -> None:
+    # Collect the runner test first. xdist must still assign the right indices to the workers.
+    (tmp_path / "test_parallel.py").write_text(
+        """
+import os
+from pathlib import Path
+
+def test_after_workers():
+    assert "PYTEST_XDIST_WORKER" not in os.environ
+    for worker in ("gw0", "gw1"):
+        assert Path(worker).read_text().splitlines()[-1] == "exit"
+""",
+        "utf-8",
+    )
+    code, output = run(
+        tmp_path,
+        GUARD,
+        MANY.format(body='assert "PYTEST_XDIST_WORKER" in os.environ'),
+        "-n",
+        "2",
+        "test_parallel.py",
+        "test_synthetic.py",
+    )
+    assert code == 0 and "9 passed" in output, output
 
 
 @pytest.mark.parametrize("arguments", [("-n", "4"), ("-n", "2", "--dist", "each")])
