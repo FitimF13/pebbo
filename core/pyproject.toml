@@ -47,10 +47,13 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 [tool.mypy]
 strict = true
 python_version = "3.12"
-files = ["src", "tests"]
+files = ["src", "tests", "tools/routine_probe.py"]
+# The tests also run the probe in tools/, which is not part of the package.
+mypy_path = "tools"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tools"]
 # Tests may only reach loopback. Any other connection fails (see docs/development.md).
 addopts = "--allow-hosts=127.0.0.1,::1"
 
