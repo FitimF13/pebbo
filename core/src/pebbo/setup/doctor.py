@@ -79,7 +79,7 @@ def run_doctor(
         ("language", lambda: _language(voice, data_dir)),
         ("graphics_card", lambda: _graphics_card(voice, data_dir)),
         ("speech_models", lambda: _speech_models(voice, data_dir)),
-        ("speaker_model", lambda: _speaker_model(data_dir)),
+        ("speaker_model", lambda: _speaker_model(voice, data_dir)),
         ("language_model", lambda: _language_model(voice, database, data_dir)),
         ("port", lambda: _port(server, data_dir)),
         ("web_app", lambda: _web_app(server)),
@@ -291,7 +291,7 @@ def _speech_models(voice: VoiceConfig, data_dir: Path) -> list[Item]:
         missing.append(f"the voice {chosen} for {language.name}")
     if missing:
         message = f"Not downloaded yet: {', '.join(missing)}."
-        return [Item("speech_models", "error", message, command("setup --download-models", data_dir))]
+        return [Item("speech_models", "error", message, _download(voice, data_dir))]
     message = f"The {language.name} speech models are on this computer."
     if chosen.endswith(".safetensors"):
         message += f" Whether the voice file was made for {language.name} cannot be checked."
@@ -305,13 +305,38 @@ def _speech_models(voice: VoiceConfig, data_dir: Path) -> list[Item]:
     return [Item("speech_models", "ok", message)]
 
 
-def _speaker_model(data_dir: Path) -> list[Item]:
+def _before_download(voice: VoiceConfig, data_dir: Path) -> str:
+    """What has to happen before the download can work, as the start of a fix. Mostly nothing.
+
+    The download refuses a Whisper model written as owner/name, also one that is complete on this
+    computer. Advice to download would then lead nowhere, so the way out of that comes first.
+    """
+    from pebbo.hardware import speech_model
+
+    whisper = speech_model(
+        voice.whisper_model, voice.whisper_device, voice.whisper_compute_type, voice.whisper_cpu_model
+    )
+    if speech.whisper_source(whisper[0]).kind != "unclear":
+        return ""
+    usual = speech.multilingual_setting(whisper)
+    named = command(f"setup --set {usual.partition('=')[0]}={speech_sources.REPOSITORY_FORM}", data_dir)
+    return (
+        "The download refuses a Whisper model written as owner/name. First name its repository with "
+        f"{named} or take the usual model with {command(f'setup --set {usual}', data_dir)}. Then: "
+    )
+
+
+def _download(voice: VoiceConfig, data_dir: Path) -> str:
+    return _before_download(voice, data_dir) + command("setup --download-models", data_dir)
+
+
+def _speaker_model(voice: VoiceConfig, data_dir: Path) -> list[Item]:
     from pebbo.people.speaker import MODEL_FILE
 
     if (data_dir / "models" / MODEL_FILE).is_file():
         return [Item("speaker_model", "ok", "The speaker recognition model is on this computer.")]
     message = "Without the speaker recognition model, everyone is a guest."
-    return [Item("speaker_model", "warning", message, command("setup --download-models", data_dir))]
+    return [Item("speaker_model", "warning", message, _download(voice, data_dir))]
 
 
 def _model_state(base_url: str, model: str) -> tuple[str, set[str]]:
@@ -340,9 +365,9 @@ def _language_model(voice: VoiceConfig, database: Path, data_dir: Path) -> list[
         if not here:
             fix = f"Create {model} on that computer or choose one it has, see docs/compute.md."
         elif has_model(installed, base):
-            fix = create
+            fix = _download(voice, data_dir)
         else:
-            fix = f"ollama pull {base}, then {create}"
+            fix = f"{_before_download(voice, data_dir)}ollama pull {base}, then {create}"
     else:
         message = f"No Ollama answers at {where}."
         fix = (

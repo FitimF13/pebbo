@@ -95,7 +95,7 @@ def no_network_path(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
 
     def guard(original: Callable[..., Any], *, missing: Any) -> Callable[..., Any]:
         def look(path: Any = "", *arguments: Any, **options: Any) -> Any:
-            if isinstance(path, str | os.PathLike) and re.match(r"\s*[\\/]{2}", str(path)):
+            if isinstance(path, str | os.PathLike) and re.match(r"\s*[\\/]([\\/]|\?\?[\\/])", str(path)):
                 seen.append(str(path))
                 if isinstance(missing, Exception):
                     raise missing
@@ -868,6 +868,9 @@ NETWORK = [
     r"\/synthetic.invalid/share/whisper",
     r"\\?\UNC\synthetic.invalid\share\whisper",
     r"\\?\C:\synthetic\whisper",
+    r"\??\UNC\synthetic.invalid\share\whisper",
+    r"\??\C:\synthetic\whisper",
+    "/??/UNC/synthetic.invalid/share/whisper",
     "//synthetic.invalid",
     "  //synthetic.invalid/share",
 ]
@@ -1221,6 +1224,52 @@ def test_the_doctor_advises_a_download_only_for_a_clear_source(
     item = check(f"{HUB}synthetic/whisper-small")
     assert item.status == "ok" and "never asks" not in item.message
     assert followed == []
+
+
+def test_the_doctor_names_the_way_out_before_a_download_that_would_be_refused(
+    pebbo: Pebbo, cache: Path, loaded: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A complete copy written as owner/name works, but the download refuses it for every other model."""
+    assert pebbo("setup", "--set", "whisper_cpu_model=Systran/faster-whisper-small")[0] == 0
+    fake_model_cache(cache, "german")
+    monkeypatch.setattr(doctor, "_model_state", lambda *_arguments: ("no_model", set()))
+    assert by_id(pebbo("doctor")[1])["speech_models"]["status"] == "ok"
+
+    assert pebbo("setup", "--set", "language=en")[0] == 0
+    found = by_id(pebbo("doctor")[1])
+    missing = "Not downloaded yet: the English Pocket TTS model, the voice vera for English."
+    assert found["speech_models"]["message"] == missing
+    download = "uv run pebbo setup --download-models"
+    for name in ("speech_models", "speaker_model", "language_model"):
+        fix = found[name]["fix"]
+        assert "--set whisper_cpu_model=" in fix and download in fix, name
+        assert fix.index("--set whisper_cpu_model=") < fix.index(download), name
+        assert FORM in fix and "whisper_cpu_model=small" in fix and "Systran" not in fix, name
+    # Taken at its word before the way out, the download refuses, as the doctor said it would.
+    code, printed = pebbo("download-models")
+    assert code == 2 and "Nothing was downloaded" in printed and loaded == []
+
+    # Either way out leads to the download without a detour.
+    for way_out in ("small", f"{HUB}Systran/faster-whisper-small"):
+        loaded.clear()
+        assert pebbo("setup", "--set", f"whisper_cpu_model={way_out}")[0] == 0
+        found = by_id(pebbo("doctor")[1])
+        assert download in found["speech_models"]["fix"]
+        for name in ("speech_models", "speaker_model", "language_model"):
+            assert "--set" not in found[name]["fix"], name  # The speaker model came with the first download.
+        assert pebbo("download-models")[0] == 0
+        assert loaded == [("load", (way_out, "cpu", "int8"), ENGLISH, "vera")]
+
+
+def test_settings_that_setup_cannot_read_are_corrected_by_hand(tmp_path: Path) -> None:
+    stored = json.dumps({"version": 1, "settings": {"tts_voice": f"{NETWORK[0]}/voice.safetensors"}})
+    contents = archive.Contents(b"", None, stored.encode(), "0", 0.0, 0, 0)
+
+    item = backup.describe(contents, tmp_path)[-1]
+
+    assert item.status == "warning" and "tts_voice must be" in item.message
+    assert "by hand" in item.fix and "settings.json" in item.fix and "pebbo setup" not in item.fix
+    assert "synthetic.invalid" not in item.message + item.fix
 
 
 def test_a_restored_owner_and_name_is_never_asked_of_the_internet(

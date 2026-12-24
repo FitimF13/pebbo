@@ -29,11 +29,12 @@ def _names_a_repository(text: str) -> bool:
 def network_path(value: str) -> bool:
     """Whether the value starts as a path to another computer does, with either kind of slash.
 
-    That also covers the long forms of Windows that start with ``\\\\?\\``, with or without a drive.
+    That also covers the long forms of Windows that start with ``\\\\?\\`` or ``\\??\\``, with or without
+    a drive.
     A drive letter that stands for a network share looks like any other drive and cannot be told
     from its text.
     """
-    return re.match(r"\s*[\\/]{2}", value) is not None
+    return re.match(r"\s*[\\/](?:[\\/]|\?\?[\\/])", value) is not None
 
 
 def repository(value: str) -> str | None:

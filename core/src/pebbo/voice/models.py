@@ -28,7 +28,7 @@ from pipecat.utils.time import time_now_iso8601
 from pebbo import speech_sources
 from pebbo.hardware import speech_model as speech_model  # Re-exported for the pipeline.
 from pebbo.languages import SpeechLanguage
-from pebbo.setup.speech import is_recording, multilingual_setting, whisper_source
+from pebbo.setup.speech import VOICE_ELSEWHERE, is_recording, multilingual_setting, whisper_source
 from pebbo.voice.tts_files import load_tts
 from pebbo.voice.wake import addresses_pebbo
 
@@ -197,10 +197,7 @@ def preload(speech: tuple[str, str, str], language: SpeechLanguage, voice: str) 
     """
     global _cloning
     if speech_sources.unusable_voice(voice):  # Before anything looks for the file.
-        raise UnusableSpeechModelError(
-            "tts_voice is a network path or an address. Pebbo reads a voice only from this computer. "
-            "Run 'pebbo doctor'."
-        )
+        raise UnusableSpeechModelError(f"{VOICE_ELSEWHERE} Run 'pebbo doctor'.")
     whisper = whisper_model(*speech)
     if language.code not in whisper.supported_languages:
         raise UnusableSpeechModelError(

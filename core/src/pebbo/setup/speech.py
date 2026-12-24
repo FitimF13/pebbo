@@ -25,6 +25,7 @@ _UNCLEAR = (
     "such folder on this computer, so Pebbo asks nobody for it. For the repository, write "
     f"{speech_sources.REPOSITORY_FORM}. For a folder, write its full path."
 )
+VOICE_ELSEWHERE = "tts_voice is a network path or an address. Pebbo reads a voice only from this computer."
 _UNKNOWN = (
     "The Whisper model is neither a model that can be downloaded by its name nor a folder on this computer."
 )
@@ -169,8 +170,7 @@ def mismatch(
         return None
     instead = f"tts_voice={DEFAULT_VOICE}"
     if speech_sources.unusable_voice(voice):
-        message = "tts_voice is a network path or an address. Pebbo reads a voice only from this computer."
-        return message, instead
+        return VOICE_ELSEWHERE, instead
     if not Path(voice).is_file():
         return "tts_voice is neither a voice of Pocket TTS nor a file on this computer.", instead
     if is_recording(voice) and not _model_file_cached(language, "weights_path"):
