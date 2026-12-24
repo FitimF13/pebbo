@@ -48,6 +48,8 @@ def stack(folder: Path, project: str, patience: float = 0.0, tool_timeout: float
         has_docker=lambda: True,
         port_free=lambda port: True,
         patience=patience,
+        # Not the computer's clock: how many commands fit into one of its seconds differs between computers.
+        stamp=Engine(folder).stamp,
     )
     # What the services are asked is tested in test_homestack.py. Here nothing may try their ports: on
     # a developer's computer, something else could answer there.

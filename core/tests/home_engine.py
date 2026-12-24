@@ -17,9 +17,15 @@ A file ``hold-<point>`` in the folder makes whoever comes to that point wait unt
 - ``hold-begin``: the container, before it is listed and begins,
 - ``hold-work``: the container, once it began and before it touches the data,
 - ``hold-swap``: the container, in the middle of a restore, after the first folder was moved.
+
+The time in the names of snapshots and folders comes from a clock of its own (``Engine.stamp``), which
+is one second later each time a command asks, in whichever process. With the computer's clock, two
+commands would get the same second on a fast computer and different ones on a slow one, and the second
+snapshot of a second is refused. ``hold-clock`` makes this clock stand still, for the tests of that case.
 """
 
 import contextlib
+import datetime
 import json
 import os
 import runpy
@@ -54,6 +60,7 @@ class Engine:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY, who TEXT, pid INTEGER, what TEXT)"
             )
+            connection.execute("CREATE TABLE IF NOT EXISTS clock (seconds INTEGER)")
             yield connection
             connection.execute("COMMIT")
         finally:
@@ -72,6 +79,18 @@ class Engine:
             self.log(f"waits at {point}")
         while gate.exists() and time.monotonic() < until:
             time.sleep(0.02)
+
+    def stamp(self) -> str:
+        """The time as Pebbo writes it into names. Never the same twice, unless ``hold-clock`` is there."""
+        with self.database() as database:
+            before = database.execute("SELECT seconds FROM clock").fetchone()
+            seconds = 0 if before is None else int(before[0])
+            if before is None or not (self.folder / "hold-clock").exists():
+                seconds += 1
+                database.execute("DELETE FROM clock")
+                database.execute("INSERT INTO clock VALUES (?)", (seconds,))
+        moment = datetime.datetime(2027, 1, 1) + datetime.timedelta(seconds=seconds)
+        return moment.strftime("%Y%m%dT%H%M%SZ")
 
     def set(self, project: str, folder: str, names: tuple[str, ...], state: str) -> None:
         """Change containers and note when a service and the snapshot container run at the same time."""

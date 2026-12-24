@@ -31,10 +31,13 @@ COMMAND = Path(__file__).with_name("home_command.py")
 HANDS_OFF = "Do not move or delete anything in the home stack's folder until then."
 
 
-def until(true: Callable[[], bool], what: str, seconds: float = 40.0) -> None:
+def until(
+    true: Callable[[], bool], what: str, seconds: float = 40.0, seen: Callable[[], str] = lambda: ""
+) -> None:
+    """Wait for something that another process does. A failure shows what ``seen`` found instead."""
     end = time.monotonic() + seconds
     while not true():
-        assert time.monotonic() < end, f"Waited too long until {what}"
+        assert time.monotonic() < end, f"Waited too long until {what}\n{seen()}"
         time.sleep(0.02)
 
 
@@ -105,13 +108,42 @@ class Home:
         return [found[name] for name in BOTH]
 
     def reached(self, point: str) -> None:
-        until(lambda: f"waits at {point}" in self.log(), f"something waits at {point}")
+        until(lambda: f"waits at {point}" in self.log(), f"something waits at {point}", seen=self.seen)
 
     def permits(self) -> list[bool]:
         return [permit.begun for permit in helper.left(self.directory)]
 
+    def ended(self, since: int) -> list[int]:
+        """How the snapshot containers ended that did so after the log had ``since`` entries."""
+        return [int(what.split()[1]) for what in self.log()[since:] if what.startswith("ended ")]
+
     def checked(self) -> dict[str, tuple[str, str, str]]:
         return {check.id: (check.status, check.message, check.fix) for check in self.here.check(self.data)}
+
+    def seen(self) -> str:
+        """What a failure has to show: the end of the engine's log, what the snapshot containers
+        answered, the containers, the permits and the folder."""
+        rows = self._ask("SELECT id, who, pid, what FROM log ORDER BY id DESC LIMIT 40")
+        found = [f"  {number} {who or '-'} ({pid}): {what}" for number, who, pid, what in reversed(rows)]
+        for answer in sorted(self.engine.glob("answer-*")):
+            found.append(f"  {answer.name}: {answer.read_text(encoding='utf-8', errors='replace').strip()}")
+        containers = self._ask("SELECT name, state FROM containers WHERE project = ?", self.project)
+        try:
+            permits = [f"{permit.path.name} begun={permit.begun}" for permit in helper.left(self.directory)]
+            entries = sorted(path.name for path in self.directory.iterdir())
+        except OSError as error:
+            permits, entries = [type(error).__name__], []
+        return "\n".join(
+            [
+                "The end of the engine's log and the answers of the snapshot containers:",
+                *found,
+                f"Containers: {dict(containers)}",
+                f"Permits: {permits}",
+                f"In the folder: {entries}",
+                f"Snapshots: {self.here.snapshots(self.data)}",
+                f"At work: {lock.holder(lock.path_for(self.directory))!r}",
+            ]
+        )
 
 
 def said(process: subprocess.Popen[str]) -> str:
@@ -350,7 +382,7 @@ def test_a_killed_command_that_started_nothing_leaves_no_lock(home: Home) -> Non
     assert process.stdout is not None and process.stdout.readline() == "held\n"
     assert home.here.at_work(home.data).startswith("The command start has been at work")
     end(process)
-    until(lambda: not home.here.at_work(home.data), "the lock is free")
+    until(lambda: not home.here.at_work(home.data), "the lock is free", seen=home.seen)
     assert path.read_bytes() != b""  # The note stays, but it does not count.
     assert home.run("stop") == "done"
 
@@ -364,7 +396,7 @@ def killed_with_its_client(home: Home, point: str, command: str, *rest: str) -> 
     # It still runs and waits for the container.
     with contextlib.suppress(OSError):
         os.kill(home.client("killed"), signal.SIGTERM)
-    until(lambda: not home.here.at_work(home.data), "nothing holds the lock")
+    until(lambda: not home.here.at_work(home.data), "nothing holds the lock", seen=home.seen)
     return gate
 
 
@@ -394,13 +426,55 @@ def test_nothing_starts_while_the_container_of_a_killed_command_works(
     assert not any("move every folder" in fix for _, _, fix in checks.values())
     assert home.here.plan(home.data)[0].startswith("Make sure that an interrupted snapshot or restore")
 
+    entries = len(home.log())
     gate.unlink()
-    until(lambda: "ended 0" in home.log()[-3:] and home.permits() == [], "the container has ended")
-    until(lambda: "home_stack_work" not in home.checked(), "nothing is at work")
+    until(
+        lambda: home.ended(entries) != [] and home.permits() == [], "the container has ended", seen=home.seen
+    )
+    assert home.ended(entries) == [0], home.seen()  # It did its work, and did not merely go away.
+    until(lambda: "home_stack_work" not in home.checked(), "nothing is at work", seen=home.seen)
     assert home.run("start") == "done"
     assert "OVERLAP" not in home.log() and home.states() == ["running"] * 2
     assert notes.read_text(encoding="utf-8") == ("before\n" if command == "restore" else "after\n")
     assert len(home.here.snapshots(home.data)) == (1 if command == "restore" else 2)
+
+
+def test_snapshots_one_after_the_other_get_names_of_their_own_on_any_computer(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The stand-ins are so fast that several snapshots fit into one second of the computer's clock,
+    # and then the second one is refused. Whether that happens must not depend on the computer.
+    second = time.gmtime(1_800_000_000)
+    monkeypatch.setattr(time, "gmtime", lambda *given: second)
+    names = [home.here.snapshot(home.data), home.here.snapshot(home.data), home.run("snapshot")]
+    assert len(set(names)) == 3 and home.here.snapshots(home.data) == names
+
+
+def test_a_killed_command_whose_snapshot_is_refused_leaves_the_stack_free(home: Home) -> None:
+    # A second snapshot in the same second of the clock: the name is taken, and nothing is overwritten.
+    name = home.here.snapshot(home.data)
+    archive = snapshot.archive_path(home.directory, name)
+    made = archive.read_bytes()
+    (home.directory / "homeassistant" / "notes.yaml").write_text("after\n", encoding="utf-8")
+    clock = home.hold("clock")
+    gate = killed_with_its_client(home, "work", "snapshot")
+    assert home.permits() == [True] and home.states() == ["exited"] * 2
+
+    entries = len(home.log())
+    gate.unlink()
+    until(
+        lambda: home.ended(entries) != [] and home.permits() == [], "the container has ended", seen=home.seen
+    )
+    assert home.ended(entries) == [1], home.seen()
+    # Nobody was there to hear it. Nothing is left that keeps the next command out.
+    until(lambda: "home_stack_work" not in home.checked(), "nothing is at work", seen=home.seen)
+    assert home.run("start") == "done" and home.states() == ["running"] * 2
+    # A command that is not killed says why, and starts again what it stopped.
+    assert home.run("snapshot") == f"Error: The snapshot {name} exists already."
+    assert home.states() == ["running"] * 2 and home.permits() == [] and "OVERLAP" not in home.log()
+    assert home.here.snapshots(home.data) == [name] and archive.read_bytes() == made
+    clock.unlink()
+    assert home.run("snapshot") not in ("", name) and len(home.here.snapshots(home.data)) == 2
 
 
 @pytest.mark.parametrize("command", ["snapshot", "restore"])
@@ -419,13 +493,15 @@ def test_a_container_that_begins_too_late_does_nothing(home: Home, command: str)
     worked = home.log().count("works create"), home.log().count("works restore")
     assert home.run("start") == "done"
     assert home.permits() == [] and home.states() == ["running"] * 2
+    entries = len(home.log())
     gate.unlink()
-    until(lambda: "ended 1" in home.log(), "the late container has ended")
+    until(lambda: home.ended(entries) != [], "the late container has ended", seen=home.seen)
+    assert home.ended(entries) == [1], home.seen()
 
     assert (home.log().count("works create"), home.log().count("works restore")) == worked
     assert notes.read_text(encoding="utf-8") == "after\n"
     assert home.here.snapshots(home.data) == [name] and not list(home.directory.glob(".restore-*"))
-    until(lambda: "home_stack_work" not in home.checked(), "nothing is at work")
+    until(lambda: "home_stack_work" not in home.checked(), "nothing is at work", seen=home.seen)
 
 
 def test_render_cannot_fill_in_a_folder_during_a_restore(home: Home) -> None:
@@ -443,7 +519,7 @@ def test_render_cannot_fill_in_a_folder_during_a_restore(home: Home) -> None:
         assert not list(home.directory.glob("*.lock"))
     finally:
         gate.unlink()
-        until(lambda: not home.permits(), "the restore ended")
+        until(lambda: not home.permits(), "the restore ended", seen=home.seen)
     assert (home.directory / "homeassistant" / ".HA_VERSION").is_file()
     assert not list(home.directory.glob(".restore-*"))
 
@@ -461,7 +537,7 @@ def test_a_nested_install_cannot_recreate_a_folder_during_a_restore(home: Home) 
             assert not list(home.directory.glob("*.lock"))
     finally:
         gate.unlink()
-        until(lambda: not home.permits(), "the restore ended")
+        until(lambda: not home.permits(), "the restore ended", seen=home.seen)
     assert (missing / ".HA_VERSION").is_file() and not list(home.directory.glob(".restore-*"))
 
 
@@ -474,10 +550,15 @@ def test_a_command_that_stops_waiting_starts_nothing_beside_its_container(home: 
     assert "A snapshot or a restore still runs in Docker." in answer and HANDS_OFF in answer
     assert "move every folder" not in answer
     assert home.states() == ["exited"] * 2 and home.permits() == [True]
+    entries = len(home.log())
     gate.unlink()
-    until(lambda: home.permits() == [], "the container has ended")
-    until(lambda: "home_stack_work" not in home.checked(), "nothing is at work")
+    until(
+        lambda: home.ended(entries) != [] and home.permits() == [], "the container has ended", seen=home.seen
+    )
+    assert home.ended(entries) == [0], home.seen()  # A container that refused would free the stack as well.
+    until(lambda: "home_stack_work" not in home.checked(), "nothing is at work", seen=home.seen)
     assert home.run("start") == "done" and "OVERLAP" not in home.log()
+    assert len(home.here.snapshots(home.data)) == (1 if command == "restore" else 2)
 
 
 def test_check_never_authorises_moving_a_folder_from_an_earlier_observation(
