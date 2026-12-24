@@ -87,4 +87,4 @@ During Wi-Fi setup the body runs an open hotspot with a web page. Someone within
 | Faces and font | 1,430,237 | `cfc66f53b19e5a11d5f4028b19aeb4d8d4d12bef2bcbe2aad14e6ac162575853` |
 | Image | 9,818,845 | `50741668215b30989f4f13cfa02b5d2c1ee9edbd67d164b39d0f7ff0c9e34afb` |
 
-@@REPEAT@@The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.
+A second build in another new folder gave exactly the same image, byte for byte. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.
