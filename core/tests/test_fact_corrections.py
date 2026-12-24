@@ -14,7 +14,7 @@ from pebbo.store import Memory, MemoryChanged, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.corrections import only_numbers_differ, same_numbers, same_text
 from pebbo.tools.memory import SAME_FACT, Settled, memory_text, settle, similarity
-from pebbo.tools.registry import GUEST_UNKNOWN, TOOL_CHANGED, ToolContext, ToolResult
+from pebbo.tools.registry import GUEST_UNKNOWN, ToolContext, ToolResult
 from pebbo.voice import assistant
 from pebbo.voice.session import ConversationState
 
@@ -43,6 +43,26 @@ class Runner:
     def call(self, tool: str, **arguments: Any) -> ToolResult:
         context = ToolContext(self.store, self.state.person, self.state)
         return asyncio.run(self.registry.call(tool, arguments, context))
+
+
+class Decision:
+    """One decision of the action agent. Its calls build on the facts as they stood when it was
+    made, and on what the conversation changed itself since (decision 160)."""
+
+    def __init__(self, runner: Runner) -> None:
+        assert runner.state.person is not None
+        self.registry = runner.registry
+        self.context = ToolContext(runner.store, runner.state.person, runner.state, origin="voice")
+        self.context.facts_at_decision = runner.store.facts(runner.state.person.id)
+
+    def remember(self, text: str, replaces: str = "") -> ToolResult:
+        arguments: dict[str, Any] = {"text": text, "explicit": True}
+        if replaces:
+            arguments["replaces"] = replaces
+        return asyncio.run(self.registry.call("remember", arguments, self.context))
+
+    def forget(self, what: str) -> ToolResult:
+        return asyncio.run(self.registry.call("forget", {"what": what}, self.context))
 
 
 def texts(store: Store, person_id: int) -> list[str]:
@@ -445,7 +465,9 @@ def test_a_correction_that_cannot_be_written_changes_nothing(tmp_path: Path, fai
 
     # The old date is not lost for a new one that was never stored.
     assert not result.ok and result.outcome != "stored"
-    assert Store(tmp_path / "pebbo.sqlite3").all_memories() == before
+    assert store.all_memories() == before
+    restarted = Store(tmp_path / "pebbo.sqlite3").all_memories()
+    assert [(m.id, m.person_id, m.text) for m in restarted] == [(m.id, m.person_id, m.text) for m in before]
     assert runner.state.created_memories == []
 
 
@@ -457,7 +479,7 @@ def test_a_fact_that_another_screen_just_changed_is_not_replaced(
     old, new = "Tochter Mia hat am 12. Mai Geburtstag", "Tochter Mia hat am 13. Mai Geburtstag"
     edited = "Tochter Mia hat am 21. Mai Geburtstag"
     stored_fact = store.add_memory(alex.id, "fact", old)
-    read = store.all_facts
+    read = store.facts
 
     def facts_then_edit(person_id: int | None, *arguments: Any, **options: Any) -> list[Memory]:
         # The control centre saves its edit right after the tool read the facts.
@@ -465,11 +487,12 @@ def test_a_fact_that_another_screen_just_changed_is_not_replaced(
         store.update_memory(stored_fact.id, edited)
         return found
 
-    monkeypatch.setattr(store, "all_facts", facts_then_edit)
+    monkeypatch.setattr(store, "facts", facts_then_edit)
     result = runner.remember(new, replaces=old)
     monkeypatch.undo()
 
-    assert (result.ok, result.outcome, result.say) == (False, "changed", TOOL_CHANGED)
+    # Nothing is written and nothing is confirmed (decision 160).
+    assert (result.ok, result.outcome, result.say) == (False, "changed", "")
     assert texts(store, alex.id) == [edited]
 
 
@@ -486,17 +509,17 @@ def test_the_store_replaces_all_or_nothing_and_only_what_was_read(store: Store) 
         [of_alex, Memory(of_alex.id, alex.id, "fact", "Mag Kaffee", "said", 0.0)],
     ):
         with pytest.raises(MemoryChanged):
-            store.replace_facts(alex.id, old, "Mag Kakao")
+            store.add_memory(alex.id, "fact", "Mag Kakao", replaces=old[0], duplicates=old[1:])
         assert store.all_memories() == before
     with pytest.raises(ValueError, match="needs text"):
-        store.replace_facts(alex.id, [of_alex], "  ")
+        store.add_memory(alex.id, "fact", "  ", replaces=of_alex)
     assert store.all_memories() == before
 
-    new = store.replace_facts(alex.id, [of_alex], "Mag  Kakao", source="learned")
+    new = store.add_memory(alex.id, "fact", "Mag  Kakao", source="learned", replaces=of_alex)
     assert (new.text, new.source, new.person_id) == ("Mag Kakao", "learned", alex.id)
     assert store.facts(alex.id) == [new] and store.facts(sara.id) == [of_sara]
     with pytest.raises(MemoryChanged):
-        store.replace_facts(alex.id, [of_alex], "Mag Milch")
+        store.add_memory(alex.id, "fact", "Mag Milch", replaces=of_alex)
 
 
 def test_forgetting_the_last_fact_after_a_correction_spares_what_came_later(store: Store) -> None:
@@ -507,7 +530,7 @@ def test_forgetting_the_last_fact_after_a_correction_spares_what_came_later(stor
     assert runner.remember("Tochter Mia hat am 13. Mai Geburtstag").outcome == "stored"
     # The number of the replaced fact is not kept: the database may give it to the next fact.
     created = runner.state.created_memories
-    assert len(created) == len(set(created)) == 2 and {m.id for m in store.facts(alex.id)} == set(created)
+    assert len(created) == 2 and sorted(created, key=lambda m: m.id) == store.facts(alex.id)[::-1]
 
     assert runner.call("forget", what="zuletzt").outcome == "deleted"
     later = store.add_memory(alex.id, "fact", UNRELATED, source="control centre")
@@ -596,7 +619,7 @@ def test_the_old_fact_goes_once_it_is_named_exactly(store: Store) -> None:
 
     assert (result.outcome, result.say) == ("stored", changed(new))
     assert texts(store, alex.id) == sorted([new, UNRELATED])
-    assert runner.state.created_memories == [m.id for m in store.facts(alex.id) if m.text == new]
+    assert runner.state.created_memories == [m for m in store.facts(alex.id) if m.text == new]
     assert runner.remember(new, replaces=old).outcome == "known"
     assert texts(store, alex.id) == sorted([new, UNRELATED])
 
@@ -614,6 +637,132 @@ def test_a_named_correction_spares_a_guess_that_took_the_place_of_the_old_fact(s
 
     assert (result.outcome, result.say) == ("stored", beside(new))
     assert texts(store, alex.id) == sorted([milk, new])
+
+
+SWEET, PLAIN = "Trinkt Kaffee mit Zucker", "Trinkt Kaffee ohne Zucker"
+CINNAMON, NO_CINNAMON, MILK = "Trinkt Kaffee mit Zimt", "Trinkt Kaffee ohne Zimt", "Trinkt Kaffee mit Milch"
+
+
+def test_a_correction_that_names_the_first_version_ends_with_one_entry(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", SWEET)
+    store.add_memory(alex.id, "fact", UNRELATED)
+    decision = Decision(runner)
+    # Without words for an old fact, the coffee without sugar is taken for a variant (decision 51).
+    assert decision.remember(PLAIN).say == changed(PLAIN)
+
+    # The sugar is gone. What took its place was a guess, but the new fact is a variant of it too.
+    newest = "Trinkt Kaffee ganz ohne Zucker"
+    result = decision.remember(newest, replaces=SWEET)
+
+    assert (result.outcome, result.say) == ("stored", changed(newest))
+    assert texts(store, alex.id) == sorted([newest, UNRELATED])
+
+
+@pytest.mark.parametrize("first", ["the guess", "the correction"])
+def test_a_named_correction_does_not_follow_a_guess_to_another_fact(store: Store, first: str) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", CINNAMON)
+    decision = Decision(runner)
+    assert similarity(MILK, CINNAMON) >= 0.8 > similarity(MILK, NO_CINNAMON)
+
+    if first == "the guess":
+        # The milk is taken for a variant of the cinnamon. The correction then names the cinnamon,
+        # which is gone, and says nothing about the milk that was just stored.
+        assert decision.remember(MILK).say == changed(MILK)
+        assert decision.remember(NO_CINNAMON, replaces=CINNAMON).say == stored(NO_CINNAMON)
+    else:
+        assert decision.remember(NO_CINNAMON, replaces=CINNAMON).say == changed(NO_CINNAMON)
+        assert decision.remember(MILK).say == stored(MILK)
+
+    assert texts(store, alex.id) == sorted([MILK, NO_CINNAMON])
+
+
+def test_a_correction_follows_named_corrections_to_what_took_the_place_of_a_fact(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", SWEET)
+    decision = Decision(runner)
+    assert decision.remember(PLAIN, replaces=SWEET).say == changed(PLAIN)
+    assert similarity(MILK, PLAIN) < 0.8
+
+    # The call names the fact as the model was shown it. Each step from there named its fact.
+    assert decision.remember(MILK, replaces=SWEET).say == changed(MILK)
+    assert texts(store, alex.id) == [MILK]
+
+
+@pytest.mark.parametrize("meanwhile", ["deleted", "edited"])
+def test_a_named_fact_that_someone_else_changed_during_the_decision_is_not_replaced(
+    store: Store, meanwhile: str
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    twelfth = store.add_memory(alex.id, "fact", dentist(12))
+    store.add_memory(alex.id, "fact", dentist(19))
+    decision = Decision(runner)
+    if meanwhile == "deleted":
+        store.delete_memory(twelfth.id)
+    else:
+        store.update_memory(twelfth.id, dentist(21))
+    before = store.facts(alex.id)
+
+    result = decision.remember(dentist(26), replaces=dentist(12))
+
+    # The decision knew the 12th of May. It is not there any more, so nothing is written.
+    assert (result.ok, result.outcome, result.say) == (False, "changed", "")
+    assert store.facts(alex.id) == before
+
+
+def test_a_part_of_a_fact_names_nothing_for_a_decision_either(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", SWEET)
+
+    result = Decision(runner).remember(PLAIN, replaces="Kaffee mit Zucker")
+
+    assert (result.outcome, result.say) == ("stored", beside(PLAIN))
+    assert texts(store, alex.id) == sorted([SWEET, PLAIN])
+
+
+NEIGHBOURS = [
+    (
+        "Trinkt Kaffee mit Zucker",
+        "Trinkt Kaffee ohne Zucker",
+        "Trinkt Tee ohne Zucker",
+        "Trinkt Tee mit Zucker",
+    ),
+    ("Mag Brot mit Butter", "Mag Brot ohne Butter", "Mag Toast ohne Butter", "Mag Toast mit Butter"),
+    ("Drinks coffee with sugar", "Drinks plain coffee", "Drinks tea without sugar", "Drinks tea with sugar"),
+]
+
+
+@pytest.mark.parametrize("decisions", [1, 2])
+@pytest.mark.parametrize(
+    ("old", "new", "neighbour", "corrected"), NEIGHBOURS, ids=["tea", "toast", "english"]
+)
+def test_a_named_correction_of_a_neighbour_changes_the_neighbour_alone(
+    store: Store, old: str, new: str, neighbour: str, corrected: str, decisions: int
+) -> None:
+    """The corrected neighbour resembles the fact that just went, and in English it is as alike to
+    the neighbour as a repetition. Its name alone says which fact it replaces."""
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    kim = store.add_person("Kim", "adult")
+    store.add_memory(kim.id, "fact", old)
+    store.add_memory(alex.id, "fact", old)
+    store.add_memory(alex.id, "fact", neighbour)
+    assert as_good_as_identical(corrected, neighbour) == (old == NEIGHBOURS[2][0])
+
+    decision = Decision(runner)
+    assert decision.remember(new, replaces=old).say == changed(new)
+    if decisions == 2:
+        decision = Decision(runner)
+    assert decision.remember(corrected, replaces=neighbour).say == changed(corrected)
+
+    assert texts(store, alex.id) == sorted([new, corrected])
+    assert texts(store, kim.id) == [old]
 
 
 def test_an_exactly_named_fact_is_told_from_one_with_another_sign(store: Store) -> None:
@@ -722,6 +871,25 @@ def test_two_named_corrections_in_a_row_each_change_their_own_fact(
     assert runner.remember(final, replaces=neighbour).say == changed(final)
     assert texts(store, alex.id) == sorted([second, final])
     assert texts(store, sara.id) == [original]
+
+
+@pytest.mark.parametrize(("original", "second", "neighbour", "final"), CHAINS)
+@pytest.mark.parametrize("decisions", [1, 2])
+def test_two_named_corrections_of_one_or_two_decisions_each_change_their_own_fact(
+    store: Store, original: str, second: str, neighbour: str, final: str, decisions: int
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", original)
+    store.add_memory(alex.id, "fact", neighbour)
+
+    decision = Decision(runner)
+    assert decision.remember(second, replaces=original).say == changed(second)
+    if decisions == 2:
+        decision = Decision(runner)
+    assert decision.remember(final, replaces=neighbour).say == changed(final)
+
+    assert texts(store, alex.id) == sorted([second, final])
 
 
 def test_a_similar_fact_about_someone_else_is_kept_beside_the_new_one(store: Store) -> None:

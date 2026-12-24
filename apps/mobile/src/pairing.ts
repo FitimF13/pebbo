@@ -2,7 +2,7 @@
  * Pairing this phone with a Pebbo: from the QR code's link or a typed address and code to
  * stored credentials. The token is kept in the platform's secure storage (see storage.ts).
  */
-import { isPairingCode, localAddress, type PersonInfo } from '@pebbo/contracts';
+import { isPairingCode, localAddress, type PairingTarget, type PersonInfo } from '@pebbo/contracts';
 import { pair, type Fetch } from './api/client';
 import { AppError, errorCode } from './errors';
 import type { ValueStore } from './storage';
@@ -19,6 +19,16 @@ export interface PairingInput {
   address: string;
   code: string;
   name: string;
+}
+
+/** Whether an attempt used the address and code of this QR code, also if the address was typed in a shorter way. */
+export function isAttemptWith(target: PairingTarget, { address, code }: PairingTarget): boolean {
+  if (code !== target.code) return false;
+  try {
+    return localAddress(address) === target.address;
+  } catch {
+    return false;
+  }
 }
 
 /** Pair with the core and store the credentials. `errorCode` tells what went wrong. */

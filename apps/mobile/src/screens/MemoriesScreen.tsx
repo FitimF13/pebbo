@@ -23,7 +23,7 @@ export function MemoriesScreen() {
       load={load}
       toItem={(memory) => ({ id: memory.id, title: memory.text, meta: origin(memory, texts.origins) })}
       remove={(memory) => client.deleteMemory(memory.id)}
-      texts={texts}
+      area="memories"
       header={<Muted>{texts.intro}</Muted>}
     />
   );

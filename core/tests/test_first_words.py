@@ -12,6 +12,7 @@ from pipecat.services.whisper.stt import WhisperSTTService
 from pipecat.utils.asyncio.task_manager import TaskManager
 
 from pebbo.config import VoiceConfig
+from pebbo.languages import LANGUAGES
 from pebbo.store import Store
 from pebbo.tools.registry import ToolRegistry
 from pebbo.voice import actions, assistant, models
@@ -266,7 +267,7 @@ def test_speech_models_run_once_before_the_first_sentence(monkeypatch: pytest.Mo
     monkeypatch.setattr(models, "whisper_model", lambda *_arguments: model)
     monkeypatch.setattr(models, "_pocket_tts_model", lambda *_arguments: model)
 
-    models.warm_up(("small", "cpu", "int8"), "de", "german", "vera")
+    models.warm_up(("small", "cpu", "int8"), LANGUAGES["de"], "vera")
 
     # One second of silence and one word: nothing anyone said.
     assert model.calls == [("transcribed", 16_000, "de"), ("spoke", "vera", "Hallo.")]
@@ -277,7 +278,7 @@ def test_the_language_model_reads_its_fixed_prompts_before_the_first_sentence(
 ) -> None:
     requests: list[tuple[str, dict[str, Any], float]] = []
 
-    def request(base_url: str, _path: str, body: dict[str, Any], timeout: float) -> bytes:
+    def request(base_url: str, _path: str, body: dict[str, Any], timeout: float, **_options: Any) -> bytes:
         requests.append((base_url, body, timeout))
         return json.dumps({"choices": [{"message": {"content": ""}}]}).encode()
 

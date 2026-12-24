@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from loguru import logger
@@ -41,6 +41,7 @@ class RoutineRequest:
     tools: Sequence[tuple[str, str]] = ()
     # The device lists of the integrations, so tool actions name real devices and rooms.
     devices: Sequence[str] = ()
+    allowed: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
 
 
 # Returns the arguments of ``teach_routine`` in the full format, or ``None`` if the model did not
@@ -115,7 +116,11 @@ def llm_structurer(endpoint: Endpoint, timeout: float = 20.0) -> Structurer:
         # Small models now and then answer in words instead of calling the tool; one retry fixes that.
         for _attempt in range(2):
             try:
-                raw = await asyncio.to_thread(llm_request, base_url, "/v1/chat/completions", body, timeout)
+                if request.allowed is not None and not request.allowed():
+                    return None
+                raw = await asyncio.to_thread(
+                    llm_request, base_url, "/v1/chat/completions", body, timeout, allowed=request.allowed
+                )
                 calls = parse_tool_calls(json.loads(raw))
             except OSError as error:
                 logger.warning("Routine could not be structured: {}", type(error).__name__)

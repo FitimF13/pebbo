@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from pebbo.instances.peers import Handoff, Peer, PeerError, Peers
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, speaker, text_argument
@@ -18,8 +18,10 @@ class PairRequest(BaseModel):
     token: str = Field(min_length=20, max_length=200)
 
 
-class HandoffIn(BaseModel):
-    person: str = Field(max_length=60)
+class HandoffIn(BaseModel, extra="forbid"):
+    delivery: str = Field(pattern=r"^[0-9a-f]{32}$")
+    destination: str = Field(min_length=1, max_length=40)
+    person: str = Field(min_length=1, max_length=60)
     content: str = Field(min_length=1, max_length=2000)
 
 
@@ -28,8 +30,8 @@ class ConnectRequest(BaseModel):
     code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 
-class Decision(BaseModel):
-    approve: bool
+class Decision(BaseModel, extra="forbid"):
+    approve: StrictBool
 
 
 def _peer(peer: Peer) -> dict[str, Any]:
@@ -51,7 +53,7 @@ def _handoff(handoff: Handoff) -> dict[str, Any]:
 
 def peer_router(peers: Peers) -> APIRouter:
     """What another paired instance may call. It can only deliver handoffs, never read."""
-    router = APIRouter(prefix="/api/peer")
+    router = APIRouter(prefix="/api/peer/v2")
 
     @router.post("/pair")
     def pair(body: PairRequest) -> dict[str, str]:
@@ -64,10 +66,13 @@ def peer_router(peers: Peers) -> APIRouter:
     @router.post("/handoff")
     def handoff(body: HandoffIn, authorization: str = Header(default="")) -> dict[str, Any]:
         token = authorization.split(" ", 1)[1] if authorization.lower().startswith("bearer ") else ""
-        peer = peers.peer_by_token(token)
-        if peer is None:
-            raise HTTPException(401, "Unbekannte Instanz.")
-        return _handoff(peers.receive(peer, body.person, body.content))
+        try:
+            received = peers.receive(token, body.delivery, body.destination, body.person, body.content)
+        except PermissionError as error:
+            raise HTTPException(401, "Unbekannte Instanz.") from error
+        except PeerError as error:
+            raise HTTPException(409, str(error)) from error
+        return {"status": "received" if received else "failed", "delivery": body.delivery}
 
     return router
 
@@ -119,8 +124,11 @@ def register_handoff_tool(registry: ToolRegistry, peers: Peers) -> None:
         content = text_argument(arguments, "content")
         if not content:
             return ToolResult(ok=False, outcome="empty")
+        target = arguments.get("to", "")
+        if not isinstance(target, str):
+            return ToolResult("Nenne bitte die andere Instanz.", ok=False, outcome="no-peer")
         try:
-            handoff = peers.prepare(person.name, content, text_argument(arguments, "to"))
+            handoff = peers.prepare(person.name, content, target, person_id=person.id)
         except PeerError as error:
             return ToolResult(str(error), ok=False, outcome="no-peer")
         return ToolResult(

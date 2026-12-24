@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from datetime import timezone as fixed_timezone
 from zoneinfo import ZoneInfo
 
@@ -27,6 +27,34 @@ def timezone() -> ZoneInfo:
 
 def now() -> datetime:
     return datetime.now(timezone())
+
+
+def parse_instant(value: str, zone: tzinfo) -> datetime:
+    """An ISO date and time in the supplied zone, independent of any scheduling policy."""
+    text = value.strip()
+    # Require a clock and check offset minutes before fromisoformat can carry them into hours.
+    if not re.fullmatch(
+        r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d{1,6})?)?"
+        r"(?:Z|[+-]\d\d(?::?[0-5]\d)?)?",
+        text,
+    ):
+        raise ValueError("Bitte gib Datum und Uhrzeit als JJJJ-MM-TTTHH:MM an.")
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError as error:
+        raise ValueError("Datum oder Uhrzeit stimmen nicht.") from error
+    if moment.tzinfo is not None:
+        return moment.astimezone(zone)
+    local = moment.replace(tzinfo=zone)
+    change = _fold_offset_change(local)
+    if change > timedelta(0):
+        raise ValueError("Diese Uhrzeit gibt es an diesem Tag nicht. Bitte wähle eine andere.")
+    if change < timedelta(0):
+        raise ValueError(
+            "Diese Uhrzeit gibt es zweimal. Bitte gib den UTC-Versatz an oder wähle eine andere."
+        )
+    # A stored timestamp must be readable again, so the instant has to exist in UTC as well.
+    return local.astimezone(UTC).astimezone(zone)
 
 
 def after(moment: datetime, elapsed: timedelta) -> datetime:
@@ -129,6 +157,18 @@ def _only_instant(local: datetime) -> datetime:
 def is_repeated_time(local: datetime) -> bool:
     """Whether this local clock reading occurs twice when the clocks go back."""
     return _fold_offset_change(local) < timedelta(0)
+
+
+def different_occurrences(first: datetime, second: datetime) -> bool:
+    """Whether two moments of one zone lie on opposite sides of a repeated clock reading."""
+    return first.fold != second.fold and is_repeated_time(first) and is_repeated_time(second)
+
+
+def spoken_side(moment: datetime) -> str:
+    """What to say after a repeated clock reading to tell which one is meant, otherwise nothing."""
+    if not is_repeated_time(moment):
+        return ""
+    return " nach der Zeitumstellung" if moment.fold else " vor der Zeitumstellung"
 
 
 def _fold_offset_change(local: datetime) -> timedelta:

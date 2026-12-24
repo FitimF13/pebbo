@@ -24,6 +24,8 @@ export interface Integration {
   home_assistant: boolean;
   has_token: boolean;
   public_host: string | null;
+  /** The host a public address is allowed for as stored, also while nothing is let through. */
+  allowed_host: string | null;
   status: IntegrationStatus;
 }
 

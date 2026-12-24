@@ -26,16 +26,27 @@ const NotificationsContext = createContext<Notifications>({ pending: [], acknowl
 export const useNotifications = () => useContext(NotificationsContext);
 
 export function NotificationsProvider({ children }: { children: ReactNode }) {
-  const { client, handle, announce } = useSession();
+  const { client, active, handle, announce } = useSession();
   const strings = useLatestStrings();
   const [pending, setPending] = useState<AppNotification[]>([]);
   const [reachable, setReachable] = useState(true);
   const known = useRef(new Set<number>());
   const connected = useRef(true);
+  const asked = useRef(0);
+  const answered = useRef(0);
 
   const poll = useCallback(async () => {
+    const question = (asked.current += 1);
+    // Coming back to the app asks again at once, so answers can overtake each other. A result counts
+    // unless a newer question has its own already or the session has ended.
+    const counts = () => {
+      if (!active() || question < answered.current) return false;
+      answered.current = question;
+      return true;
+    };
     try {
       const due = await client.notifications();
+      if (!counts()) return;
       const fresh = due.filter((notification) => !known.current.has(notification.id));
       if (fresh.length > 0) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
@@ -47,13 +58,14 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       setReachable(true);
     } catch (error) {
       const code = handle(error);
+      if (!counts()) return;
       const lost = code === 'offline' || code === 'timeout';
       // Said once, not every few seconds.
       if (lost && connected.current) announce(strings.current.errors[code]);
       connected.current = !lost;
       setReachable(!lost);
     }
-  }, [client, handle, announce, strings]);
+  }, [client, active, handle, announce, strings]);
 
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | undefined;

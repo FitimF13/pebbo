@@ -39,6 +39,7 @@ from pipecat.frames.frames import (
     STTMetadataFrame,
     TranscriptionFrame,
     TTSAudioRawFrame,
+    TTSSpeakFrame,
     TTSTextFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
@@ -58,7 +59,7 @@ from pebbo.approvals.service import Approvals
 from pebbo.config import VoiceConfig
 from pebbo.delivery import Said, delivery_for
 from pebbo.models_router import ComputeDevice
-from pebbo.people.speaker import SAMPLE_RATE
+from pebbo.people.speaker import SAMPLE_RATE, SpeakerRecognizer
 from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
 from pebbo.store import Store
@@ -68,6 +69,7 @@ from pebbo.voice.announce import Announcements, AnnouncementStartFrame, Discreet
 from pebbo.voice.backchannel import SpokenTextMemory
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech
+from pebbo.voice.session import ConversationState
 from pebbo.voice.turn_end import TranscriptTurnStopStrategy
 
 Announcer = Callable[[str, Callable[[], bool]], Awaitable[Said]]
@@ -219,7 +221,15 @@ class _Voice(DiscreetTTSService, TTSService):
         )
         self._stage = stage
 
+    async def queue_frame(
+        self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM, callback: Any = None
+    ) -> None:
+        await super().queue_frame(frame, direction, callback)
+        if isinstance(frame, TTSSpeakFrame):
+            self._stage.queued.update(part for part in self._stage.slow if part in frame.text)
+
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
+        self._stage.started.update(part for part in self._stage.slow if part in text)
         while any(part in text and not done.is_set() for part, done in self._stage.slow.items()):
             # Slow speech synthesis delivers its audio bit by bit.
             yield TTSAudioRawFrame(b"\0\0" * (_RATE // 100), _RATE, 1, context_id=context_id)
@@ -289,8 +299,8 @@ class Stage:
 
     def __init__(self, ollama: FakeOllama, *, wake: bool) -> None:
         self.store = Store(":memory:")
-        self.sara = self.store.add_person("Sara", "owner")
-        self.alex = self.store.add_person("Alex", "adult")
+        self.sara = Voices.enrol(self.store, self.store.add_person("Sara", "owner"))
+        self.alex = Voices.enrol(self.store, self.store.add_person("Alex", "adult"))
         self.wake = wake
         self.answer = "Mach ich!"
         # Whether Smart Turn finds the next sentence finished.
@@ -302,6 +312,8 @@ class Stage:
         self.broken: set[str] = set()
         # It is not done with a text with one of these in it before the event is set.
         self.slow: dict[str, asyncio.Event] = {}
+        self.queued: set[str] = set()
+        self.started: set[str] = set()
         # What the conversation model was given, once for each answer.
         self.seen: list[str] = []
         # Says something private, as the reminder scheduler does. Set once a client is connected.
@@ -470,6 +482,12 @@ class Stage:
         monkeypatch.setattr(pipeline, "SpokenTextMemory", lambda: self.spoken)
         monkeypatch.setattr(assistant, "_CONFIRMATION_PAUSE_SECONDS", 0.05)
         self.clock.rules(monkeypatch)
+
+        def conversation(store: Store, recognizer: SpeakerRecognizer | None) -> ConversationState:
+            self.state = ConversationState(store, recognizer)
+            return self.state
+
+        monkeypatch.setattr(pipeline, "ConversationState", conversation)
 
         class Ends(TranscriptTurnStopStrategy):  # type: ignore[no-untyped-call]
             """The real one, the last to see a frame. Also notes which frames were handled."""
