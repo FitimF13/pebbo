@@ -1,0 +1,19 @@
+# Home Assistant for Pebbo. Pebbo wrote this file once; from now on it is yours.
+#
+# "default_config" is left out on purpose. It would add Home Assistant's cloud link, its
+# alert feed, device discovery on the network and the redirect through
+# my.home-assistant.io, which sends sign-in links of other integrations past a website.
+# This Home Assistant cannot reach the internet anyway, so those parts would only fail.
+# Add what you need line by line instead. See docs/home-stack.md in the Pebbo repository.
+
+frontend:
+history:
+logbook:
+conversation:
+assist_pipeline:
+media_source:
+sun:
+
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml
