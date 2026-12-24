@@ -64,8 +64,8 @@ NOT_LOCAL = (
 BAD_URL = "Die Adresse muss mit http:// oder https:// beginnen."
 UNCLEAR = (
     "Diese Adresse lässt sich nicht eindeutig lesen. Schreibe sie in der Form http://host:port/pfad: "
-    "als Host einen Namen aus Buchstaben, Ziffern, Punkten und Bindestrichen oder eine IP-Adresse "
-    "in üblicher Schreibweise, ohne Rückstrich."
+    "als Host einen Namen aus Buchstaben, Ziffern, Punkten, Bindestrichen und Unterstrichen oder "
+    "eine IP-Adresse in üblicher Schreibweise, ohne Rückstrich."
 )
 NOT_FOUND = "Diese Adresse finde ich nicht."
 UNREACHABLE = "Nicht erreichbar. Läuft der Server und stimmt die Adresse?"
@@ -180,8 +180,8 @@ def every_entity(url: str) -> bool:
 
 # How to write an address that is clear, for the reports of setup and doctor.
 CLEAR_FORM = (
-    "http://host:port/path, with a host name of letters, digits, dots and hyphens or an IP address "
-    "in its usual notation"
+    "http://host:port/path, with a host name of letters, digits, dots, hyphens and underscores or "
+    "an IP address in its usual notation"
 )
 _HOST_LABEL = r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?"
 _HOST_NAME = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*", re.IGNORECASE)
@@ -195,9 +195,9 @@ def clear_address(url: str) -> bool:
     that is a number in an unusual notation, letters outside ASCII or an escaped character
     in the host, a dot at its end, an address in an IPv6 address, a zone or an empty port.
     What the owner sees in the control centre, what Pebbo compares and where a request goes
-    could then be three different things. So the host is a name of letters, digits, hyphens
-    and dots or an IP address as it is usually written, and the port a number. Nothing is
-    looked up for this. The path is the owner's own, as before.
+    could then be three different things. So the host is a name of letters, digits, hyphens,
+    underscores and dots or an IP address as it is usually written, and the port a number.
+    Nothing is looked up for this. The path is the owner's own, as before.
     """
     url = url.strip()
     if "\\" in url or " " in url or not url.isprintable():
@@ -338,26 +338,57 @@ def _server_of(url: str) -> tuple[str, str | None, str | None, str | None, int |
     return parts.scheme, parts.username, parts.password, parts.hostname, port
 
 
+def host_name(host: str) -> str:
+    """One spelling for a host, the one a browser shows: the only place that decides it.
+
+    Lower case, without brackets and without a dot at the end, and an IPv6 address in its
+    short form, so ``2001:DB8:0:0:0:0:0:1`` and ``2001:db8::1`` are one host. The short form
+    is written here and not left to the Python version: the groups in hexadecimal without
+    leading zeros, and the first longest run of two or more zero groups as ``::``. An address
+    with a zone stays as written. Nothing is looked up.
+    """
+    host = host.lower().removeprefix("[").removesuffix("]").rstrip(".")
+    if ":" not in host or "%" in host:
+        return host
+    try:
+        number = int(ipaddress.IPv6Address(host))
+    except ValueError:
+        return host
+    groups = [number >> shift & 0xFFFF for shift in range(112, -1, -16)]
+    start, length, at = 0, 0, 0
+    while at < len(groups):
+        end = at
+        while end < len(groups) and groups[end] == 0:
+            end += 1
+        if end - at > length:
+            start, length = at, end - at
+        at = max(end, at + 1)
+    words = [format(group, "x") for group in groups]
+    if length < 2:
+        return ":".join(words)
+    return f"{':'.join(words[:start])}::{':'.join(words[start + length :])}"
+
+
 def same_host(before: str, after: str) -> bool:
     """Whether two addresses have the same host, which is what the network guard lets through.
 
-    Compared as written, in lower case and without a dot at the end. Nothing is looked up,
-    so a name and the IP address behind it are two hosts.
+    Compared in one spelling (:func:`host_name`). Nothing is looked up, so a name and the IP
+    address behind it are two hosts.
     """
     try:
-        hosts = [(urlsplit(url.strip()).hostname or "").rstrip(".") for url in (before, after)]
+        hosts = [host_name(urlsplit(url.strip()).hostname or "") for url in (before, after)]
     except ValueError:
         return False
     return hosts[0] != "" and hosts[0] == hosts[1]
 
 
 def _host_of(url: str) -> tuple[str | None, int | None] | None:
-    """The host and the port a request to an address goes to, as written (see :func:`same_host`)."""
+    """The host and the port a request to an address goes to, in one spelling (:func:`host_name`)."""
     server = _server_of(url)
     if server is None:
         return None
     host, port = server[3:]
-    return host.rstrip(".") if host else host, port
+    return host_name(host) if host else host, port
 
 
 def assist_on_the_same_server(before: str, after: str) -> bool:
@@ -659,6 +690,19 @@ def public_host(server: McpServer) -> str | None:
         return None
     host = urlsplit(server.url).hostname
     return host.lower() if host else None
+
+
+def allowed_host(server: McpServer) -> str | None:
+    """The host the owner allowed a public address for, as stored with this server.
+
+    Other than :func:`public_host` this does not say that anything is let through right now:
+    it holds as well while the server is switched off or one Pebbo does not connect to, so a
+    page can show what is stored and what stays for another path or port on this host. An
+    address that can be read as more than one server names no host anything was allowed for.
+    """
+    if not (server.allow_public and clear_address(server.url)):
+        return None
+    return host_name(urlsplit(server.url.strip()).hostname or "") or None
 
 
 @asynccontextmanager

@@ -37,13 +37,16 @@ from pebbo.tools.mcp import (
     check_address,
     clear_address,
     home_anchor,
+    host_name,
     same_host,
+    set_home,
 )
 from pebbo.tools.registry import ToolRegistry
 
-# Not at home for the network guard, and nobody's: the dummy address of RFC 7600 and the relay
-# address that RFC 7526 retired. The ranges for documentation count as not public.
-HOST = "192.0.0.8"
+# Not at home for the network guard in every Python 3.12, and nobody's server: the anycast
+# address of RFC 7723 and the relay address that RFC 7526 retired. The ranges for documentation
+# count as not public, and from Python 3.12.4 on so does the rest of 192.0.0.0/24.
+HOST = "192.0.0.9"
 OTHER = "192.88.99.1"
 HERE = f"https://{HOST}/mcp"
 THERE = f"https://{OTHER}/mcp"
@@ -313,7 +316,7 @@ UNCLEAR_ADDRESSES = [
     "http://host.example:99999/mcp",
     "http://host.example:80a/mcp",
     "http:///mcp",
-    "http://one@two@192.0.0.8/mcp",
+    f"http://one@two@{HOST}/mcp",
     "http://host.example\x7f/mcp",
 ]
 
@@ -442,3 +445,97 @@ def test_what_was_allowed_for_an_unclear_address_ends_with_it(
         assert seen.take() == ([corrected], [("allow", [HOST])])
     else:
         assert allowed(home, entry) == (True, None, set()) and seen.take() == ([], [])
+
+
+# What is stored, and what is let through right now --------------------------------
+
+
+def told(home: Home, entry: dict[str, Any]) -> tuple[str | None, str | None]:
+    """The host a public address is allowed for as stored, and the one that is let through now."""
+    [shown] = [one for one in home.client.get(ROUTE).json() if one["id"] == entry["id"]]
+    return shown["allowed_host"], shown["public_host"]
+
+
+def test_what_is_stored_is_told_apart_from_what_is_let_through(at_home: Home) -> None:
+    entry = at_home.add(token=TOKEN, allow_public=True)
+    assert told(at_home, entry) == (HOST, HOST)
+    at_home.seen.take()
+
+    # Switched off, nothing is let through, and what the owner allowed for this host is still said.
+    assert at_home.change(entry, enabled=False).status_code == 200
+    assert told(at_home, entry) == (HOST, None) and at_home.integrations.public_hosts() == set()
+    # Another path or port on the same host keeps it, also while the entry is off.
+    for address in (f"https://{HOST}/other", f"https://{HOST}:8443/other"):
+        assert at_home.change(entry, url=address, token="").status_code == 200
+        assert allowed(at_home, entry) == (True, None, set()) and told(at_home, entry) == (HOST, None)
+    assert at_home.change(entry, enabled=True).status_code == 200
+    assert told(at_home, entry) == (HOST, HOST)
+    # Another host ends it, and nothing is said for that host.
+    assert at_home.change(entry, url=THERE).status_code == 200
+    assert told(at_home, entry) == (None, None)
+
+    # Nothing allowed, or an address that names no host clearly: nothing is said.
+    plain = at_home.add(name="Zuhause", url="http://192.168.1.30/mcp", enabled=False)
+    assert told(at_home, plain) == (None, None)
+    old = at_home.store.add_mcp_server("Alt", f"https://{HOST}./x", "", allow_public=True)
+    assert told(at_home, {"id": old.id}) == (None, None)
+
+
+def test_an_entry_pebbo_does_not_connect_to_keeps_what_was_allowed_for_its_host(at_home: Home) -> None:
+    # As an earlier version stored it: the home's Home Assistant with the address for every entity.
+    earlier = at_home.store.add_mcp_server("Home Assistant", f"https://{HOST}{ALL}", TOKEN, allow_public=True)
+    set_home(at_home.store, earlier, True)
+    entry = {"id": earlier.id}
+    assert told(at_home, entry) == (HOST, None)
+
+    # The correction on the same host keeps it, as it keeps the token.
+    corrected = at_home.change(entry, url=f"https://{HOST}{ASSIST}")
+    assert corrected.status_code == 200 and corrected.json()["status"]["message"] == UNREACHABLE
+    assert allowed(at_home, entry) == (True, HOST, {HOST}) and told(at_home, entry) == (HOST, HOST)
+    assert at_home.seen.take() == ([f"https://{HOST}{ASSIST}"], [("allow", [HOST])])
+
+
+LONG, SHORT = "2001:db8:0:0:0:0:0:1", "2001:db8::1"
+
+
+@pytest.mark.parametrize(
+    ("written", "one"),
+    [
+        ("Mcp.Example.COM.", "mcp.example.com"),
+        (HOST, HOST),
+        (f"[{LONG}]", SHORT),
+        ("2001:0DB8:0000::0001", SHORT),
+        ("0:0:0:0:0:0:0:0", "::"),
+        ("0:0:0:0:0:0:0:1", "::1"),
+        ("1:0:0:0:0:0:0:0", "1::"),
+        # The first of the longest runs, and never a single group, as a browser writes it.
+        ("2001:db8:0:0:1:0:0:1", "2001:db8::1:0:0:1"),
+        ("2001:0:0:1:0:0:0:1", "2001:0:0:1::1"),
+        ("2001:db8:0:1:1:1:1:1", "2001:db8:0:1:1:1:1:1"),
+        # Never in the notation with an IPv4 address in it, whatever the Python version prefers.
+        ("::ffff:102:304", "::ffff:102:304"),
+        ("fe80::1%eth0", "fe80::1%eth0"),
+    ],
+)
+def test_a_host_has_one_spelling(written: str, one: str) -> None:
+    assert host_name(written) == one
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_an_ipv6_host_is_the_same_however_it_is_written(at_home: Home, enabled: bool) -> None:
+    assert same_host(f"https://[{LONG}]/mcp", f"https://[{SHORT.upper()}]:8443/other")
+    assert not same_host(f"https://[{LONG}]/mcp", "https://[2001:db8::2]/mcp")
+    entry = at_home.add(url=f"https://[{LONG}]/mcp", allow_public=True, enabled=enabled)
+    # Said the way a browser writes it, so a page can compare it with what is typed.
+    assert told(at_home, entry)[0] == SHORT
+
+    for address in (
+        f"https://[{SHORT}]/other",
+        f"https://[{LONG}]:8443/mcp",
+        f"https://[{SHORT.upper()}]/mcp",
+    ):
+        assert at_home.change(entry, url=address).status_code == 200
+        assert at_home.store.mcp_server(entry["id"]).allow_public and told(at_home, entry)[0] == SHORT  # type: ignore[union-attr]
+    assert at_home.change(entry, url="https://[2001:db8::2]/mcp").status_code == 200
+    assert not at_home.store.mcp_server(entry["id"]).allow_public  # type: ignore[union-attr]
+    assert told(at_home, entry) == (None, None)

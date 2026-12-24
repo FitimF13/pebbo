@@ -117,6 +117,7 @@ test.each(languages)('changing the address and the token of an integration in %s
     home_assistant: false,
     has_token: false,
     public_host: null,
+    allowed_host: null,
     status: { state: 'connected', message: '', tools: [], live_context: false, checked_at: 0 },
   };
   mockCore({

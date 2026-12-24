@@ -342,7 +342,7 @@ def test_the_review_says_that_an_unclear_address_is_not_connected(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, home: StandIn
 ) -> None:
     # Addresses a browser, Python and the system read differently, stored by an earlier version.
-    hidden = "https://192.88.99.1\\@192.0.0.8/api/mcp/assist"
+    hidden = "https://192.88.99.1\\@192.0.0.9/api/mcp/assist"
     with closing(Store(database)) as store:
         store.add_person("Sam", "owner")
         store.add_mcp_server("Alt", hidden, TOKEN, allow_public=True)
@@ -357,7 +357,7 @@ def test_the_review_says_that_an_unclear_address_is_not_connected(
         assert NO_CONTACT in message(review, name) and "more than one server" in message(review, name)
     assert NO_CONTACT not in message(review, "integration-3")
     # The address with a part that can be a secret is shown no more than before.
-    assert "192.88.99.1" not in json.dumps(review) and "192.0.0.8" not in json.dumps(review)
+    assert "192.88.99.1" not in json.dumps(review) and "192.0.0.9" not in json.dumps(review)
 
     assert release(cli, into)[0] == 0
     states = started(into / "pebbo.sqlite3")

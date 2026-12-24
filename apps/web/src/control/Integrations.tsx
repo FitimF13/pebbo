@@ -20,10 +20,14 @@ const isConnected = ({ status }: Integration) => status.state === 'connected';
 
 const isAddress = (text: string) => /^https?:\/\/\S+$/.test(text);
 
-/** The host of an address, which is what a public address is allowed for. */
+/**
+ * The host of an address, which is what a public address is allowed for. Written as the core
+ * says it in `allowed_host`: as the browser reads it, in lower case and without the brackets
+ * of an IPv6 address, which the browser already brings into its short form.
+ */
 function hostOf(text: string): string {
   try {
-    return new URL(text.trim()).hostname.toLowerCase();
+    return new URL(text.trim()).hostname.toLowerCase().replace(/^\[(.*)\]$/, '$1');
   } catch {
     return '';
   }
@@ -76,9 +80,10 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
   /** What the owner chose in the address form for the host that is typed there, if anything. */
   const [addressPublic, setAddressPublic] = useState<boolean>();
   const { id, name, status } = integration;
-  // A public address is allowed for one host: the one the core says it lets through. Another
-  // host starts without it, and so does an entry for which the core lets none through.
-  const allowPublic = addressPublic ?? (integration.public_host !== null && address !== undefined && hostOf(address) === integration.public_host);
+  // A public address is allowed for one host: the one the core says it is stored for, also
+  // while the entry is switched off or one the core does not connect to. Another host starts
+  // without it, and so does an entry whose address names no host clearly.
+  const allowPublic = addressPublic ?? (integration.allowed_host !== null && address !== undefined && hostOf(address) === integration.allowed_host);
 
   function closeAddress() {
     setAddress(undefined);
@@ -97,8 +102,8 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
    * token of the new one, unless only the path for Assist on the same server is corrected.
    * Whether a public address is allowed is said when the owner used the switch for the host
    * that is typed here, and when the switch shows something else than what is stored: then
-   * it is off, and off is what holds after saving. Only on the host the core lets through
-   * the page says nothing, and the core keeps what was allowed by its own reading.
+   * it is off, and off is what holds after saving. Only on the host it is stored for the
+   * page says nothing, and the core keeps what was allowed by its own reading.
    */
   async function saveAddress(event: FormEvent) {
     event.preventDefault();

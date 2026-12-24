@@ -20,6 +20,7 @@ from pebbo.tools.mcp import (
     UNCLEAR,
     McpTools,
     ServerStatus,
+    allowed_host,
     assist_on_the_same_server,
     beyond_assist,
     clear_address,
@@ -63,6 +64,9 @@ class IntegrationOut(BaseModel):
     has_token: bool
     # The public host the network guard lets through for this server, if the owner allowed one.
     public_host: str | None
+    # The host a public address is allowed for as stored, also while nothing is let through:
+    # the entry is switched off or one Pebbo does not connect to. In the spelling a browser shows.
+    allowed_host: str | None
     status: IntegrationStatusOut
 
 
@@ -111,6 +115,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             home_assistant=is_home(store, server),
             has_token=bool(server.token) or server.locked,
             public_host=None if beyond_assist(store, server) else public_host(server),
+            allowed_host=allowed_host(server),
             status=_status(integrations.status(server.id)),
         )
 

@@ -74,8 +74,8 @@ const KNOWN = new Map<string, Translation>([
   ),
   same('Die Adresse muss mit http:// oder https:// beginnen.', 'The address must start with http:// or https://.'),
   same(
-    'Diese Adresse lässt sich nicht eindeutig lesen. Schreibe sie in der Form http://host:port/pfad: als Host einen Namen aus Buchstaben, Ziffern, Punkten und Bindestrichen oder eine IP-Adresse in üblicher Schreibweise, ohne Rückstrich.',
-    'This address cannot be read in one way only. Write it as http://host:port/path: as the host a name of letters, digits, dots and hyphens or an IP address in its usual notation, without a backslash.',
+    'Diese Adresse lässt sich nicht eindeutig lesen. Schreibe sie in der Form http://host:port/pfad: als Host einen Namen aus Buchstaben, Ziffern, Punkten, Bindestrichen und Unterstrichen oder eine IP-Adresse in üblicher Schreibweise, ohne Rückstrich.',
+    'This address cannot be read in one way only. Write it as http://host:port/path: as the host a name of letters, digits, dots, hyphens and underscores or an IP address in its usual notation, without a backslash.',
   ),
   same(
     'Diese Adresse erreicht in Home Assistant alle Entitäten. Verwende die Adresse, die auf /api/mcp/assist endet: Sie enthält nur die Geräte, die für Assist freigegeben sind.',

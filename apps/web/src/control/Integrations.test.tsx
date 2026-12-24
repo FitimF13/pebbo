@@ -14,6 +14,7 @@ const homeAssistant: Integration = {
   home_assistant: true,
   has_token: true,
   public_host: null,
+  allowed_host: null,
   status: {
     state: 'connected',
     message: '',
@@ -33,6 +34,7 @@ const broken: Integration = {
   allow_public: true,
   home_assistant: false,
   public_host: '203.0.113.9',
+  allowed_host: '203.0.113.9',
   status: { state: 'error', message: 'Der Server hat den Zugangstoken abgelehnt.', tools: [], live_context: false, checked_at: 0 },
 };
 
@@ -274,7 +276,7 @@ test.each([
   ['https://a.example\\@b.example/mcp', 'https://b.example/mcp'],
 ])('shows what holds after a change away from an earlier address that is read in two ways: %s', async (earlier, corrected) => {
   // Allowed earlier. The core lets no host through for such an address, and says so.
-  const old: Integration = { ...broken, url: earlier, public_host: null };
+  const old: Integration = { ...broken, url: earlier, public_host: null, allowed_host: null };
   const core = mockCore({ '/integrations': [old] });
   renderPanel(<Integrations />, 'en');
   fireEvent.click(await screen.findByRole('button', { name: 'Change address: Werkstatt' }));
@@ -293,6 +295,76 @@ test.each([
   fireEvent.click(allowed());
   fireEvent.click(button('Save'));
   await core.received('PATCH', '/integrations/2', { url: corrected, allow_public: true });
+});
+
+const off: Integration['status'] = { state: 'disabled', message: '', tools: [], live_context: false, checked_at: 0 };
+
+test.each<[string, Integration, string]>([
+  // Switched off: the core lets nothing through, and what was allowed for the host is stored.
+  ['switched off', { ...broken, enabled: false, public_host: null, status: off }, 'https://203.0.113.9:8443/other'],
+  // The home's Home Assistant at the address for every entity, which the core does not connect to.
+  [
+    'not connected to',
+    { ...broken, url: 'https://203.0.113.9/api/mcp', home_assistant: true, public_host: null },
+    'https://203.0.113.9/api/mcp/assist',
+  ],
+])('shows what is stored for the host of an entry that is %s', async (_, entry, sameHost) => {
+  const core = mockCore({ '/integrations': [entry] });
+  renderPanel(<Integrations />, 'en');
+  fireEvent.click(await screen.findByRole('button', { name: 'Change address: Werkstatt' }));
+  const allowed = () => screen.getByRole('switch', { name: 'Allow a public address: Werkstatt' }) as HTMLInputElement;
+  // Nothing is let through right now, and the page says so. The switch shows what is stored.
+  expect(screen.queryByText('Public address allowed: 203.0.113.9')).toBeNull();
+  expect(allowed().checked).toBe(true);
+  expect(button('Save').disabled).toBe(true);
+
+  // Another path or port on the same host keeps it, and the page leaves that to the core.
+  fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: sameHost } });
+  expect(allowed().checked).toBe(true);
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/2', { url: sameHost });
+
+  // Another host starts without it, and off is what is sent.
+  fireEvent.click(button('Change address: Werkstatt'));
+  fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: 'https://198.51.100.7/mcp' } });
+  expect(allowed().checked).toBe(false);
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/2', { url: 'https://198.51.100.7/mcp', allow_public: false });
+
+  // Taken back for the host it was stored for, that is sent as well.
+  fireEvent.click(button('Change address: Werkstatt'));
+  fireEvent.click(allowed());
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/2', { url: entry.url, allow_public: false });
+});
+
+test.each([
+  ['https://[2001:db8:0:0:0:0:0:1]/mcp', '2001:db8:0:0:0:0:0:1'],
+  ['https://[2001:db8::1]/mcp', '2001:db8::1'],
+])('reads an IPv6 host the same way in its long and its short form: %s', async (url, written) => {
+  // The core says the host in its short form and without brackets, however the address is written.
+  const entry: Integration = { ...broken, url, public_host: written, allowed_host: '2001:db8::1' };
+  const core = mockCore({ '/integrations': [entry] });
+  renderPanel(<Integrations />, 'en');
+  fireEvent.click(await screen.findByRole('button', { name: 'Change address: Werkstatt' }));
+  const address = screen.getByLabelText('New address for this integration') as HTMLInputElement;
+  const allowed = () => screen.getByRole('switch', { name: 'Allow a public address: Werkstatt' }) as HTMLInputElement;
+  expect(allowed().checked).toBe(true);
+
+  for (const same of ['https://[2001:db8::1]/other', 'https://[2001:DB8:0:0:0:0:0:1]:8443/mcp', 'https://[2001:0db8:0000::0001]/mcp']) {
+    fireEvent.change(address, { target: { value: same } });
+    expect(allowed().checked).toBe(true);
+  }
+  // Only another path: nothing is said about what was allowed, so the core keeps it.
+  fireEvent.change(address, { target: { value: 'https://[2001:db8::1]/other' } });
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/2', { url: 'https://[2001:db8::1]/other' });
+
+  fireEvent.click(button('Change address: Werkstatt'));
+  fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: 'https://[2001:db8::2]/mcp' } });
+  expect(allowed().checked).toBe(false);
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/2', { url: 'https://[2001:db8::2]/mcp', allow_public: false });
 });
 
 test('changes permission, reconnects, switches off and removes', async () => {
