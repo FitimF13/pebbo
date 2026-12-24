@@ -1,0 +1,968 @@
+"""The standalone push gateway, against stand-in providers and inside the process only.
+
+No listener is opened: requests reach the ASGI application directly, piece by piece, so the
+tests see how much of a body the gateway asked for. People, instances, devices and ciphertext
+are synthetic.
+"""
+
+import ast
+import asyncio
+import base64
+import dataclasses
+import json
+import logging
+import subprocess
+import sys
+from collections.abc import Awaitable, Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from starlette.types import ASGIApp, Message
+
+from pebbo.pushgateway import (
+    PROVIDERS,
+    GatewayLimits,
+    IssuedGrant,
+    Outcome,
+    ProviderResult,
+    ProviderStatus,
+    PushGateway,
+    PushRequest,
+    gateway_app,
+)
+from pebbo.pushgateway.fakes import FakeProvider, local_test_gateway
+from pebbo.pushgateway.grants import GrantRefused
+
+PACKAGE = Path(__file__).parents[1] / "src" / "pebbo" / "pushgateway"
+
+HOME_A = "instance-household-a-01"
+HOME_B = "instance-household-b-02"
+PHONE_A = "apns-device-a-" + "a1" * 24
+PHONE_B = "android-device-b:" + "b2" * 24
+SEALED = bytes(range(256)) * 4
+ENTRY = "entry-0000000000000001"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class Naps:
+    """Stands in for ``asyncio.sleep``: notes the pauses and lets a test act during one."""
+
+    def __init__(self, clock: Clock) -> None:
+        self.clock = clock
+        self.taken: list[float] = []
+        self.during: Callable[[], object] | None = None
+
+    async def __call__(self, seconds: float) -> None:
+        self.taken.append(seconds)
+        self.clock.now += seconds
+        if self.during is not None:
+            self.during()
+
+
+class Bench:
+    """A gateway with stand-in providers and one grant for each of two households."""
+
+    def __init__(self, **limits: Any) -> None:
+        self.clock = Clock()
+        self.naps = Naps(self.clock)
+        self.gateway, self.fakes = local_test_gateway(
+            GatewayLimits(**limits), clock=self.clock, sleep=self.naps
+        )
+        self.app = gateway_app(self.gateway)
+        self.a = self.grant(HOME_A, "apns", PHONE_A)
+        self.b = self.grant(HOME_B, "android", PHONE_B)
+
+    def grant(self, instance: str, provider: str, target: str, ttl: float = 600) -> IssuedGrant:
+        return self.gateway.grants.issue(instance=instance, provider=provider, target=target, ttl=ttl)
+
+    @property
+    def calls(self) -> int:
+        return sum(len(fake.received) for fake in self.fakes.values())
+
+
+def push(
+    instance: str = HOME_A,
+    provider: str = "apns",
+    target: str = PHONE_A,
+    entry: str = ENTRY,
+    ttl: int = 60,
+    ciphertext: bytes = SEALED,
+    collapse: str | None = None,
+) -> PushRequest:
+    return PushRequest(
+        instance=instance,
+        provider=provider,
+        entry=entry,
+        ttl=ttl,
+        target=target,
+        ciphertext=ciphertext,
+        collapse=collapse,
+    )
+
+
+def wire(**changes: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "v": 1,
+        "instance": HOME_A,
+        "provider": "apns",
+        "target": PHONE_A,
+        "id": ENTRY,
+        "ciphertext": base64.b64encode(SEALED).decode(),
+        "ttl": 60,
+    }
+    body.update(changes)
+    return {key: value for key, value in body.items() if value is not ...}
+
+
+@dataclasses.dataclass
+class Reply:
+    status: int
+    headers: dict[str, str]
+    text: str
+    # How many pieces of the body the application asked for.
+    consumed: int
+
+    @property
+    def json(self) -> Any:
+        return json.loads(self.text)
+
+
+async def call(
+    app: ASGIApp,
+    body: Any = None,
+    *,
+    credential: str | None = None,
+    method: str = "POST",
+    path: str = "/v1/send",
+    headers: list[tuple[str, str]] | None = None,
+    chunks: list[bytes | None] | None = None,
+    length: bool = True,
+) -> Reply:
+    """One request to the application, as a server would hand it over. ``None`` never arrives."""
+    if chunks is None:
+        raw = body if isinstance(body, bytes) else json.dumps(wire() if body is None else body).encode()
+        chunks = [raw]
+    sent = [("content-type", "application/json")] if headers is None else list(headers)
+    if credential is not None:
+        sent.append(("authorization", f"Bearer {credential}"))
+    if length and not any(name == "content-length" for name, _ in sent):
+        sent.append(("content-length", str(sum(len(chunk or b"") for chunk in chunks))))
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(name.encode(), value.encode()) for name, value in sent],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8443),
+    }
+    pending = list(chunks)
+    consumed = 0
+    answer: list[Message] = []
+
+    async def receive() -> Message:
+        nonlocal consumed
+        if not pending or pending[0] is None:
+            await asyncio.Event().wait()
+        consumed += 1
+        chunk = pending.pop(0)
+        return {"type": "http.request", "body": chunk, "more_body": bool(pending)}
+
+    async def send(message: Message) -> None:
+        answer.append(message)
+
+    await app(scope, receive, send)
+    start = next(message for message in answer if message["type"] == "http.response.start")
+    text = b"".join(m.get("body", b"") for m in answer if m["type"] == "http.response.body").decode()
+    return Reply(
+        status=start["status"],
+        headers={name.decode(): value.decode() for name, value in start["headers"]},
+        text=text,
+        consumed=consumed,
+    )
+
+
+def run[T](work: Awaitable[T]) -> T:
+    async def main() -> T:
+        return await work
+
+    return asyncio.run(main())
+
+
+@pytest.fixture
+def lines(caplog: pytest.LogCaptureFixture) -> Iterator[Callable[[], str]]:
+    """Everything the gateway logged, at the most talkative level."""
+    caplog.set_level(logging.DEBUG, logger="pebbo.pushgateway")
+    yield lambda: "\n".join(
+        f"{record.getMessage()} {record.exc_info} {record.args}" for record in caplog.records
+    )
+
+
+def everything_kept(thing: object, seen: set[int] | None = None) -> Iterator[str | bytes]:
+    """Every text and byte string reachable from an object's state."""
+    seen = set() if seen is None else seen
+    if id(thing) in seen:
+        return
+    seen.add(id(thing))
+    if isinstance(thing, str | bytes):
+        yield thing
+    elif isinstance(thing, dict):
+        for key, value in thing.items():
+            yield from everything_kept(key, seen)
+            yield from everything_kept(value, seen)
+    elif isinstance(thing, list | tuple | set | frozenset):
+        for item in thing:
+            yield from everything_kept(item, seen)
+    elif hasattr(thing, "__dict__") and not isinstance(thing, type):
+        yield from everything_kept(vars(thing), seen)
+
+
+# The boundary of the package
+
+
+def test_the_package_imports_only_itself_and_a_few_libraries() -> None:
+    allowed = {
+        "asyncio",
+        "base64",
+        "binascii",
+        "collections",
+        "dataclasses",
+        "enum",
+        "hashlib",
+        "hmac",
+        "json",
+        "logging",
+        "math",
+        "re",
+        "secrets",
+        "time",
+        "typing",
+        "starlette",
+    }
+    for file in sorted(PACKAGE.glob("**/*.py")):
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                assert node.level == 0, f"{file.name} uses a relative import"
+                names = [node.module or ""]
+            else:
+                continue
+            for name in names:
+                inside = name == "pebbo.pushgateway" or name.startswith("pebbo.pushgateway.")
+                assert inside or name.split(".")[0] in allowed, f"{file.name} imports {name}"
+
+
+def test_importing_the_gateway_loads_nothing_of_the_core() -> None:
+    code = (
+        "import sys, pebbo.pushgateway, pebbo.pushgateway.fakes\n"
+        "core = sorted(n for n in sys.modules if n.startswith('pebbo.') "
+        "and not n.startswith('pebbo.pushgateway'))\n"
+        "others = ('sqlite3', 'loguru', 'httpx', 'uvicorn', 'fastapi')\n"
+        "other = sorted(n for n in others if n in sys.modules)\n"
+        "print(core + other)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)  # noqa: S603
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
+
+def test_nothing_in_the_core_knows_the_gateway() -> None:
+    core = PACKAGE.parent
+    for file in sorted(core.glob("**/*.py")):
+        if PACKAGE not in file.parents:
+            assert "pushgateway" not in file.read_text(encoding="utf-8"), file.name
+
+
+# Off by default
+
+
+def test_a_gateway_without_providers_sends_nothing() -> None:
+    gateway = PushGateway()
+    grant = gateway.grants.issue(instance=HOME_A, provider="apns", target=PHONE_A, ttl=60)
+    assert gateway.health() == {
+        "status": "disabled",
+        "providers": {"apns": "disabled", "android": "disabled"},
+    }
+    assert run(gateway.submit(grant.credential, push())).outcome is Outcome.DISABLED
+    reply = run(call(gateway_app(gateway), credential=grant.credential))
+    assert (reply.status, reply.json) == (503, {"outcome": "disabled"})
+
+
+def test_a_provider_that_is_switched_off_gets_nothing() -> None:
+    bench = Bench()
+    bench.gateway.disable("apns")
+    assert run(bench.gateway.submit(bench.a.credential, push())).outcome is Outcome.DISABLED
+    other = push(HOME_B, "android", PHONE_B)
+    assert run(bench.gateway.submit(bench.b.credential, other)).outcome is Outcome.ACCEPTED
+    assert bench.gateway.health() == {"status": "ok", "providers": {"apns": "disabled", "android": "ready"}}
+    assert len(bench.fakes["apns"].received) == 0
+
+
+def test_only_the_two_fixed_providers_exist() -> None:
+    assert PROVIDERS == ("apns", "android")
+    with pytest.raises(ValueError, match="Unknown provider"):
+        PushGateway(providers={"https://push.example.invalid": FakeProvider()})
+
+
+# Sending
+
+
+def test_ciphertext_reaches_the_provider_unchanged_on_both_paths() -> None:
+    bench = Bench()
+    first = run(call(bench.app, wire(collapse="reminders"), credential=bench.a.credential))
+    assert (first.status, first.json) == (200, {"outcome": "accepted"})
+    assert first.headers["cache-control"] == "no-store"
+    second = run(
+        call(
+            bench.app,
+            wire(instance=HOME_B, provider="android", target=PHONE_B, ttl=30),
+            credential=bench.b.credential,
+        )
+    )
+    assert (second.status, second.json) == (200, {"outcome": "accepted"})
+    (to_apple,) = bench.fakes["apns"].received
+    (to_android,) = bench.fakes["android"].received
+    assert (to_apple.target, to_apple.ciphertext, to_apple.ttl, to_apple.collapse) == (
+        PHONE_A,
+        SEALED,
+        60,
+        "reminders",
+    )
+    assert (to_android.target, to_android.ciphertext, to_android.ttl, to_android.collapse) == (
+        PHONE_B,
+        SEALED,
+        30,
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "status", "outcome"),
+    [
+        (ProviderStatus.REJECTED, 422, "rejected"),
+        (ProviderStatus.REFUSED, 502, "provider_refused"),
+        (ProviderStatus.GONE, 410, "gone"),
+    ],
+)
+def test_a_final_answer_of_the_provider_is_not_repeated(
+    answer: ProviderStatus, status: int, outcome: str
+) -> None:
+    bench = Bench()
+    bench.fakes["apns"].answer(answer)
+    reply = run(call(bench.app, credential=bench.a.credential))
+    assert (reply.status, reply.json) == (status, {"outcome": outcome})
+    assert bench.calls == 1
+    assert bench.naps.taken == []
+
+
+def test_a_device_the_provider_no_longer_knows_loses_its_grant() -> None:
+    bench = Bench()
+    bench.fakes["apns"].answer(ProviderStatus.GONE)
+    assert run(bench.gateway.submit(bench.a.credential, push())).outcome is Outcome.GONE
+    assert run(bench.gateway.submit(bench.a.credential, push())).outcome is Outcome.UNAUTHORIZED
+    assert bench.calls == 1
+
+
+# Who may send
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [],
+        [("authorization", "Basic " + "x" * 43)],
+        [("authorization", "Bearer")],
+        [("authorization", "Bearer " + "x" * 43)],
+        [("authorization", "Bearer " + "x" * 4000)],
+        [("authorization", "Bearer {credential}"), ("authorization", "Bearer {credential}")],
+    ],
+)
+def test_without_one_valid_credential_nothing_is_read(headers: list[tuple[str, str]]) -> None:
+    bench = Bench()
+    sent = [(name, value.format(credential=bench.a.credential)) for name, value in headers]
+    sent.append(("content-type", "application/json"))
+    reply = run(call(bench.app, headers=sent))
+    assert (reply.status, reply.json) == (401, {"outcome": "unauthorized"})
+    assert reply.headers["www-authenticate"] == "Bearer"
+    assert reply.consumed == 0
+    assert bench.calls == 0
+
+
+def test_an_expired_and_a_revoked_grant_look_like_an_unknown_one() -> None:
+    bench = Bench()
+    short = bench.grant(HOME_A, "apns", PHONE_A, ttl=30)
+    unknown = run(call(bench.app, credential="x" * 43))
+    bench.clock.now += 30
+    expired = run(call(bench.app, credential=short.credential))
+    assert bench.gateway.grants.revoke(bench.a.grant_id)
+    revoked = run(call(bench.app, credential=bench.a.credential))
+    for reply in (expired, revoked):
+        assert (reply.status, reply.text, reply.headers) == (401, unknown.text, unknown.headers)
+        assert reply.consumed == 0
+    assert bench.calls == 0
+    assert not bench.gateway.grants.revoke(bench.a.grant_id)
+
+
+@pytest.mark.parametrize(
+    "request_of_b",
+    [
+        push(HOME_A, "apns", PHONE_A),
+        push(HOME_B, "apns", PHONE_A),
+        push(HOME_B, "android", PHONE_A),
+        push(HOME_A, "android", PHONE_B),
+        push(HOME_B, "apns", PHONE_B),
+    ],
+)
+def test_a_grant_reaches_only_its_own_instance_provider_and_device(request_of_b: PushRequest) -> None:
+    bench = Bench()
+    assert run(bench.gateway.submit(bench.b.credential, request_of_b)).outcome is Outcome.FORBIDDEN
+    as_wire = wire(instance=request_of_b.instance, provider=request_of_b.provider, target=request_of_b.target)
+    reply = run(call(bench.app, as_wire, credential=bench.b.credential))
+    assert (reply.status, reply.json) == (403, {"outcome": "forbidden"})
+    assert bench.calls == 0
+
+
+def test_two_households_do_not_affect_each_other() -> None:
+    bench = Bench(rate_limit=2)
+    second_phone = bench.grant(HOME_A, "android", PHONE_B)
+    to_b = push(HOME_B, "android", PHONE_B)
+    # The same entry id in two households is two entries.
+    assert run(bench.gateway.submit(bench.a.credential, push())).outcome is Outcome.ACCEPTED
+    assert run(bench.gateway.submit(bench.b.credential, to_b)).outcome is Outcome.ACCEPTED
+    assert run(bench.gateway.submit(bench.a.credential, push())).outcome is Outcome.DUPLICATE
+    # Household A used up its window and is then revoked as a whole. B notices neither.
+    assert run(bench.gateway.submit(bench.a.credential, push())).outcome is Outcome.RATE_LIMITED
+    assert bench.gateway.grants.revoke_instance(HOME_A) == 2
+    assert run(bench.gateway.submit(second_phone.credential, push())).outcome is Outcome.UNAUTHORIZED
+    again = push(HOME_B, "android", PHONE_B, entry="entry-0000000000000002")
+    assert run(bench.gateway.submit(bench.b.credential, again)).outcome is Outcome.ACCEPTED
+    assert (len(bench.fakes["apns"].received), len(bench.fakes["android"].received)) == (1, 2)
+
+
+def test_grants_are_few_short_lived_and_well_formed() -> None:
+    bench = Bench(max_grants=3, max_grant_ttl=600)
+    issue = bench.gateway.grants.issue
+    for refused in (
+        {"provider": "fcm"},
+        {"ttl": 601},
+        {"ttl": 0},
+        {"ttl": True},
+        {"instance": "short"},
+        {"target": "https://push.example.invalid/device"},
+    ):
+        with pytest.raises(GrantRefused) as error:
+            issue(**{"instance": HOME_A, "provider": "apns", "target": PHONE_A, "ttl": 60, **refused})  # type: ignore[arg-type]
+        assert not any(str(value) in str(error.value) for value in refused.values() if value is not True)
+    third = bench.grant(HOME_A, "apns", PHONE_A, ttl=10)
+    with pytest.raises(GrantRefused, match="Too many grants"):
+        bench.grant(HOME_A, "apns", PHONE_A)
+    # An expired grant makes room again.
+    bench.clock.now += 10
+    assert bench.gateway.grants.count() == 2
+    assert bench.grant(HOME_A, "apns", PHONE_A).credential != third.credential
+
+
+# Size and form
+
+
+def test_a_declared_body_over_the_limit_is_never_read() -> None:
+    bench = Bench()
+    huge = [b"x" * 4096] * 64
+    reply = run(call(bench.app, chunks=list(huge), credential=bench.a.credential))
+    assert (reply.status, reply.json) == (413, {"outcome": "too_large"})
+    assert reply.consumed == 0
+
+
+def test_a_streamed_body_is_cut_off_at_the_limit() -> None:
+    bench = Bench()
+    # No Content-Length, and no valid request either: 64 pieces of 1 KiB against a limit of 8.
+    pieces: list[bytes | None] = [b"\xff" * 1024] * 64
+    reply = run(call(bench.app, chunks=pieces, credential=bench.a.credential, length=False))
+    assert (reply.status, reply.json) == (413, {"outcome": "too_large"})
+    assert reply.consumed == 9
+    # A body that lies about its length is cut off just the same.
+    lying = [("content-type", "application/json"), ("content-length", "100")]
+    reply = run(call(bench.app, chunks=list(pieces), credential=bench.a.credential, headers=lying))
+    assert (reply.status, reply.consumed) == (413, 9)
+    assert bench.calls == 0
+
+
+def test_a_body_that_does_not_arrive_is_given_up() -> None:
+    bench = Bench(body_timeout=0.05)
+    reply = run(call(bench.app, chunks=[b'{"v": 1,', None], credential=bench.a.credential, length=False))
+    assert (reply.status, reply.json) == (408, {"outcome": "timeout"})
+    # The place of the request is free again.
+    assert run(call(bench.app, credential=bench.a.credential)).status == 200
+
+
+INVALID_BODIES: list[Any] = [
+    b"",
+    b"not json",
+    b"\xff\xfe",
+    b"[" * 4000 + b"]" * 4000,
+    b'{"v": 1, "v": 1}',
+    b'{"v": NaN}',
+    [wire()],
+    wire(extra="value"),
+    wire(url="https://push.example.invalid/send"),
+    wire(v=2),
+    wire(v=True),
+    wire(v="1"),
+    wire(instance=...),
+    wire(instance="short"),
+    wire(instance=HOME_A + "/../x"),
+    wire(provider="fcm"),
+    wire(provider="https://push.example.invalid"),
+    wire(provider=["apns"]),
+    wire(target="https://push.example.invalid/device/0000000000000000"),
+    wire(target="x" * 513),
+    wire(id="has spaces in the id 00000"),
+    wire(ttl=0),
+    wire(ttl=-5),
+    wire(ttl=3601),
+    wire(ttl=1.5),
+    wire(ttl=True),
+    wire(ttl="60"),
+    wire(ttl=10**30),
+    wire(ciphertext=""),
+    wire(ciphertext="not base64!"),
+    wire(ciphertext="YWJj\n"),
+    wire(ciphertext=[1, 2, 3]),
+    wire(ciphertext=base64.b64encode(b"x" * 3073).decode()),
+    wire(collapse=""),
+    wire(collapse="a key with spaces"),
+    wire(collapse=5),
+]
+
+
+@pytest.mark.parametrize("body", INVALID_BODIES)
+def test_an_invalid_request_is_refused_without_repeating_it(body: Any, lines: Callable[[], str]) -> None:
+    bench = Bench()
+    reply = run(call(bench.app, body, credential=bench.a.credential))
+    assert (reply.status, reply.json) == (400, {"outcome": "invalid_request"})
+    assert bench.calls == 0
+    assert "example.invalid" not in lines()
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [],
+        [("content-type", "text/plain")],
+        [("content-type", "application/json"), ("content-length", "-1")],
+        [("content-type", "application/json"), ("content-length", "1e3")],
+        [("content-type", "application/json"), ("content-length", "10"), ("content-length", "10")],
+    ],
+)
+def test_headers_that_do_not_fit_are_refused_before_the_body(headers: list[tuple[str, str]]) -> None:
+    bench = Bench()
+    reply = run(call(bench.app, credential=bench.a.credential, headers=headers, length=False))
+    assert (reply.status, reply.json) == (400, {"outcome": "invalid_request"})
+    assert reply.consumed == 0
+
+
+def test_a_request_inside_the_process_is_checked_like_one_over_http() -> None:
+    bench = Bench()
+    for request in (
+        push(ttl=0),
+        push(ttl=3601),
+        push(ciphertext=b""),
+        push(ciphertext=b"x" * 3073),
+        push(entry="short"),
+        push(collapse="a key with spaces"),
+        dataclasses.replace(push(), ciphertext="text"),  # type: ignore[arg-type]
+    ):
+        assert run(bench.gateway.submit(bench.a.credential, request)).outcome is Outcome.INVALID
+    assert bench.calls == 0
+
+
+def test_other_paths_and_methods_do_not_exist() -> None:
+    bench = Bench()
+    for method, path, status in (
+        ("GET", "/v1/send", 405),
+        ("DELETE", "/v1/send", 405),
+        ("POST", "/v1/health", 405),
+        ("POST", "/v1/send/", 404),
+        ("POST", "/v1/grants", 404),
+        ("GET", "/", 404),
+        ("POST", "/v1/send/https://push.example.invalid", 404),
+    ):
+        reply = run(call(bench.app, method=method, path=path, credential=bench.a.credential))
+        assert reply.status == status, (method, path)
+        assert reply.consumed == 0
+    assert bench.calls == 0
+
+
+# Rate, places and waiting
+
+
+def test_a_grant_has_a_number_of_requests_per_window_whatever_their_outcome() -> None:
+    bench = Bench(rate_limit=3, rate_window=60)
+    assert run(call(bench.app, credential=bench.a.credential)).status == 200
+    assert run(call(bench.app, b"not json", credential=bench.a.credential)).status == 400
+    bench.clock.now += 20
+    assert run(call(bench.app, wire(provider="android"), credential=bench.a.credential)).status == 403
+    limited = run(call(bench.app, wire(id="entry-0000000000000002"), credential=bench.a.credential))
+    assert (limited.status, limited.json) == (429, {"outcome": "rate_limited", "retry_after": 40})
+    assert limited.headers["retry-after"] == "40"
+    assert limited.consumed == 0
+    # The window counts from its first request, and a new one starts after it.
+    bench.clock.now += 40
+    assert (
+        run(call(bench.app, wire(id="entry-0000000000000002"), credential=bench.a.credential)).status == 200
+    )
+    assert bench.calls == 2
+
+
+def test_a_revoked_grant_is_not_sent_after_waiting_for_a_place() -> None:
+    bench = Bench(max_in_flight=1, max_wait=5)
+    to_b = push(HOME_B, "android", PHONE_B)
+
+    async def scene() -> tuple[Outcome, Outcome]:
+        held = asyncio.Event()
+        bench.fakes["apns"].hold = held
+        first = asyncio.create_task(bench.gateway.submit(bench.a.credential, push()))
+        await asyncio.sleep(0)
+        second = asyncio.create_task(bench.gateway.submit(bench.b.credential, to_b))
+        await asyncio.sleep(0.01)
+        assert not second.done()
+        bench.gateway.grants.revoke(bench.b.grant_id)
+        held.set()
+        return (await first).outcome, (await second).outcome
+
+    assert run(scene()) == (Outcome.ACCEPTED, Outcome.UNAUTHORIZED)
+    assert len(bench.fakes["android"].received) == 0
+
+
+def test_an_expired_grant_or_notification_is_not_sent_after_waiting_for_a_place() -> None:
+    for passed, expected in ((61, Outcome.EXPIRED), (601, Outcome.UNAUTHORIZED)):
+        bench = Bench(max_in_flight=1, max_wait=5)
+        to_b = push(HOME_B, "android", PHONE_B, ttl=60)
+
+        async def scene(bench: Bench = bench, to_b: PushRequest = to_b, passed: int = passed) -> Outcome:
+            held = asyncio.Event()
+            bench.fakes["apns"].hold = held
+            first = asyncio.create_task(bench.gateway.submit(bench.a.credential, push(ttl=3600)))
+            await asyncio.sleep(0)
+            second = asyncio.create_task(bench.gateway.submit(bench.b.credential, to_b))
+            await asyncio.sleep(0.01)
+            bench.clock.now += passed
+            held.set()
+            await first
+            return (await second).outcome
+
+        assert run(scene()) is expected
+        assert len(bench.fakes["android"].received) == 0
+
+
+def test_the_places_and_the_queue_are_bounded() -> None:
+    bench = Bench(max_in_flight=1, max_waiting=1, max_wait=0.05, max_in_flight_per_grant=2)
+    third = bench.grant(HOME_B, "android", PHONE_B)
+    to_b = push(HOME_B, "android", PHONE_B)
+
+    async def scene() -> list[tuple[Outcome, int | None]]:
+        held = asyncio.Event()
+        bench.fakes["apns"].hold = held
+        first = asyncio.create_task(bench.gateway.submit(bench.a.credential, push()))
+        await asyncio.sleep(0)
+        waiting = asyncio.create_task(bench.gateway.submit(bench.b.credential, to_b))
+        await asyncio.sleep(0)
+        # The queue is full: this one is turned away at once.
+        turned_away = await bench.gateway.submit(
+            third.credential, dataclasses.replace(to_b, entry="entry-0000000000000003")
+        )
+        # The one in the queue gives up after its wait.
+        gave_up = await waiting
+        held.set()
+        done = await first
+        return [(r.outcome, r.retry_after) for r in (turned_away, gave_up, done)]
+
+    assert run(scene()) == [(Outcome.BUSY, 1), (Outcome.BUSY, 1), (Outcome.ACCEPTED, None)]
+    assert bench.calls == 1
+    # Nothing stays occupied, and what was turned away may come again.
+    assert run(bench.gateway.submit(bench.b.credential, to_b)).outcome is Outcome.ACCEPTED
+
+
+def test_one_grant_cannot_take_every_place() -> None:
+    bench = Bench(max_in_flight_per_grant=1)
+
+    async def scene() -> tuple[Reply, Outcome]:
+        held = asyncio.Event()
+        bench.fakes["apns"].hold = held
+        first = asyncio.create_task(bench.gateway.submit(bench.a.credential, push()))
+        await asyncio.sleep(0)
+        second = await call(bench.app, wire(id="entry-0000000000000002"), credential=bench.a.credential)
+        held.set()
+        return second, (await first).outcome
+
+    second, first = run(scene())
+    assert (second.status, second.json, second.consumed) == (503, {"outcome": "busy", "retry_after": 1}, 0)
+    assert first is Outcome.ACCEPTED
+
+
+# Repeats
+
+
+def test_an_outage_is_repeated_a_few_times_with_growing_pauses() -> None:
+    bench = Bench(max_attempts=3, retry_delay=0.5)
+    bench.fakes["apns"].answer(ProviderStatus.UNAVAILABLE, ProviderStatus.THROTTLED)
+    result = run(bench.gateway.submit(bench.a.credential, push()))
+    assert (result.outcome, result.attempts, result.retry_after) == (Outcome.ACCEPTED, 3, None)
+    assert bench.naps.taken == [0.5, 1.0]
+    assert bench.gateway.health()["status"] == "ok"
+
+
+def test_repeats_end_and_the_client_is_told_to_come_back() -> None:
+    bench = Bench(max_attempts=3, retry_delay=0.5)
+    bench.fakes["apns"].answer(*[ProviderStatus.UNAVAILABLE] * 6)
+    reply = run(call(bench.app, credential=bench.a.credential))
+    assert (reply.status, reply.json) == (503, {"outcome": "retry", "retry_after": 2})
+    assert reply.headers["retry-after"] == "2"
+    assert (bench.calls, bench.naps.taken) == (3, [0.5, 1.0])
+    assert bench.gateway.health() == {
+        "status": "degraded",
+        "providers": {"apns": "failing", "android": "ready"},
+    }
+    # The entry was not accepted, so the same entry may be sent again, and is repeated anew.
+    result = run(bench.gateway.submit(bench.a.credential, push()))
+    assert (result.outcome, result.attempts) == (Outcome.RETRY, 3)
+    assert bench.calls == 6
+
+
+@pytest.mark.parametrize(
+    ("asked", "hint", "naps"),
+    [
+        (120.0, 120, []),
+        (100000.0, 300, []),
+        (2.0, 2, [2.0]),
+        (float("inf"), 1, [0.5]),
+        (float("nan"), 1, [0.5]),
+        (-5.0, 1, [0.5]),
+    ],
+)
+def test_a_throttling_provider_decides_the_pause_within_bounds(
+    asked: float, hint: int, naps: list[float]
+) -> None:
+    bench = Bench(max_attempts=2, retry_delay=0.5, max_retry_delay=4)
+    throttled = ProviderResult(ProviderStatus.THROTTLED, retry_after=asked)
+    bench.fakes["apns"].answer(throttled, throttled)
+    result = run(bench.gateway.submit(bench.a.credential, push()))
+    assert (result.outcome, result.retry_after) == (Outcome.RETRY, hint)
+    assert bench.naps.taken == naps
+    assert bench.gateway.health()["providers"] == {"apns": "throttled", "android": "ready"}
+
+
+def test_a_pause_never_runs_past_the_lifetime_of_the_notification() -> None:
+    bench = Bench(max_attempts=5, retry_delay=0.5)
+    bench.fakes["apns"].answer(*[ProviderStatus.UNAVAILABLE] * 5)
+    result = run(bench.gateway.submit(bench.a.credential, push(ttl=1)))
+    assert (result.outcome, result.attempts) == (Outcome.RETRY, 2)
+    assert bench.naps.taken == [0.5]
+
+
+@pytest.mark.parametrize(
+    ("during", "expected"),
+    [
+        (lambda bench: bench.gateway.grants.revoke(bench.a.grant_id), Outcome.UNAUTHORIZED),
+        (lambda bench: bench.gateway.grants.revoke_instance(HOME_A), Outcome.UNAUTHORIZED),
+        (lambda bench: setattr(bench.clock, "now", bench.clock.now + 600), Outcome.UNAUTHORIZED),
+        (lambda bench: setattr(bench.clock, "now", bench.clock.now + 60), Outcome.EXPIRED),
+        (lambda bench: bench.gateway.pause(), Outcome.DISABLED),
+        (lambda bench: bench.gateway.disable("apns"), Outcome.DISABLED),
+    ],
+)
+def test_what_changed_during_a_pause_stops_the_repeat(
+    during: Callable[[Bench], object], expected: Outcome
+) -> None:
+    bench = Bench()
+    bench.fakes["apns"].answer(ProviderStatus.UNAVAILABLE)
+    bench.naps.during = lambda: during(bench)
+    result = run(bench.gateway.submit(bench.a.credential, push(ttl=60)))
+    assert (result.outcome, result.attempts) == (expected, 1)
+    assert bench.calls == 1
+
+
+def test_a_provider_that_hangs_or_fails_counts_as_an_outage(lines: Callable[[], str]) -> None:
+    bench = Bench(provider_timeout=0.05, max_attempts=2)
+    bench.fakes["apns"].hold = asyncio.Event()
+    assert run(bench.gateway.submit(bench.a.credential, push())).outcome is Outcome.RETRY
+    bench.fakes["apns"].hold = None
+    bench.fakes["apns"].answer(RuntimeError(f"cannot send {SEALED!r} to {PHONE_A}"), "nonsense")  # type: ignore[arg-type]
+    result = run(bench.gateway.submit(bench.a.credential, push()))
+    assert (result.outcome, result.attempts) == (Outcome.RETRY, 2)
+    assert "type=RuntimeError" in lines()
+    assert "type=TimeoutError" in lines()
+    assert PHONE_A not in lines()
+
+
+# Entries that come twice
+
+
+def test_an_accepted_entry_is_not_sent_twice() -> None:
+    bench = Bench()
+    first = run(call(bench.app, credential=bench.a.credential))
+    second = run(call(bench.app, credential=bench.a.credential))
+    assert (first.json, second.status, second.json) == (
+        {"outcome": "accepted"},
+        200,
+        {"outcome": "duplicate"},
+    )
+    assert bench.calls == 1
+    # It is forgotten when its lifetime is over.
+    bench.clock.now += 60
+    assert run(call(bench.app, credential=bench.a.credential)).json == {"outcome": "accepted"}
+    assert bench.calls == 2
+
+
+def test_an_entry_that_is_being_sent_is_not_sent_again() -> None:
+    bench = Bench()
+
+    async def scene() -> tuple[Outcome, Outcome]:
+        held = asyncio.Event()
+        bench.fakes["apns"].hold = held
+        first = asyncio.create_task(bench.gateway.submit(bench.a.credential, push()))
+        await asyncio.sleep(0)
+        second = await bench.gateway.submit(bench.a.credential, push())
+        held.set()
+        return (await first).outcome, second.outcome
+
+    assert run(scene()) == (Outcome.ACCEPTED, Outcome.DUPLICATE)
+    assert bench.calls == 1
+
+
+def test_the_memory_for_entries_is_bounded() -> None:
+    bench = Bench(max_remembered_entries=2, rate_limit=10)
+    outcomes = [
+        run(bench.gateway.submit(bench.a.credential, push(entry=f"entry-000000000000000{n}"))).outcome
+        for n in range(3)
+    ]
+    assert outcomes == [Outcome.ACCEPTED, Outcome.ACCEPTED, Outcome.BUSY]
+    assert bench.calls == 2
+
+
+# Control and health
+
+
+def test_pausing_stops_everything_and_health_says_so() -> None:
+    bench = Bench()
+    bench.gateway.pause()
+    reply = run(call(bench.app, credential=bench.a.credential))
+    assert (reply.status, reply.json, reply.consumed) == (503, {"outcome": "disabled"}, 0)
+    health = run(call(bench.app, method="GET", path="/v1/health"))
+    assert (health.status, health.json) == (
+        200,
+        {"status": "paused", "providers": {"apns": "ready", "android": "ready"}},
+    )
+    bench.gateway.resume()
+    assert run(call(bench.app, credential=bench.a.credential)).json == {"outcome": "accepted"}
+    assert bench.calls == 1
+
+
+def test_health_calls_no_provider_and_names_nobody() -> None:
+    bench = Bench()
+    bench.fakes["android"].answer(ProviderStatus.REFUSED)
+    run(bench.gateway.submit(bench.b.credential, push(HOME_B, "android", PHONE_B)))
+    before = bench.calls
+    health = run(call(bench.app, method="GET", path="/v1/health"))
+    assert health.json == {"status": "degraded", "providers": {"apns": "ready", "android": "failing"}}
+    assert health.headers["cache-control"] == "no-store"
+    assert bench.calls == before
+
+
+def test_limits_must_be_positive_and_fit_together() -> None:
+    for wrong in ({"max_in_flight": 0}, {"rate_limit": -1}, {"max_ttl": True}, {"max_body_bytes": 1000}):
+        with pytest.raises(ValueError, match="limit"):
+            GatewayLimits(**wrong)
+
+
+# Nothing secret in logs, answers, text forms or state
+
+
+def test_no_credential_address_or_content_is_logged_shown_or_kept(lines: Callable[[], str]) -> None:
+    bench = Bench(rate_limit=20)
+    request = push(collapse="collapse-key-0001")
+    secrets = [
+        bench.a.credential,
+        PHONE_A,
+        HOME_A,
+        ENTRY,
+        "collapse-key-0001",
+        base64.b64encode(SEALED).decode(),
+        repr(SEALED),
+        SEALED.hex(),
+    ]
+    bench.fakes["apns"].answer(
+        ProviderStatus.UNAVAILABLE,
+        RuntimeError(f"{bench.a.credential} {PHONE_A} {SEALED!r}"),
+        ProviderStatus.ACCEPTED,
+        ProviderStatus.REJECTED,
+    )
+    replies = [
+        run(call(bench.app, wire(collapse="collapse-key-0001"), credential=bench.a.credential)),
+        run(call(bench.app, wire(collapse="collapse-key-0001"), credential=bench.a.credential)),
+        run(call(bench.app, wire(id="entry-0000000000000002"), credential=bench.a.credential)),
+        run(call(bench.app, wire(ttl=0), credential=bench.a.credential)),
+        run(call(bench.app, wire(), credential=bench.b.credential)),
+        run(call(bench.app, wire(), credential=bench.a.credential[:-1] + "!")),
+        run(call(bench.app, method="GET", path="/v1/health")),
+    ]
+    assert [reply.status for reply in replies] == [200, 200, 422, 400, 403, 401, 200]
+    shown = "\n".join(
+        [
+            lines(),
+            *(reply.text + repr(reply.headers) for reply in replies),
+            repr(bench.a),
+            repr(request),
+            repr(bench.fakes["apns"].received),
+            repr(bench.gateway),
+            repr(bench.gateway.grants),
+            repr(bench.gateway.grants.lookup(bench.a.credential)),
+            repr(bench.gateway.admit(bench.a.credential)),
+        ]
+    )
+    assert "outcome=accepted provider=apns attempts=3" in shown
+    for secret in secrets:
+        assert secret not in shown
+    # In memory the gateway keeps the instance of a grant, and nothing else of all this.
+    bench.gateway.disable("apns")
+    kept = list(everything_kept(bench.gateway))
+    texts = [item for item in kept if isinstance(item, str)]
+    raw = [item for item in kept if isinstance(item, bytes)]
+    assert HOME_A in texts
+    for secret in secrets:
+        if secret != HOME_A:
+            assert not any(secret in item for item in texts), secret
+            assert not any(secret.encode() in item for item in raw), secret
+    assert not any(SEALED in item for item in raw)
+
+
+def test_an_error_inside_the_gateway_says_nothing(
+    lines: Callable[[], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bench = Bench()
+
+    async def broken(*_: object) -> None:
+        raise RuntimeError(f"failed for {PHONE_A}")
+
+    monkeypatch.setattr(bench.gateway, "deliver", broken)
+    reply = run(call(bench.app, credential=bench.a.credential))
+    assert (reply.status, reply.json) == (500, {"outcome": "internal_error"})
+    assert "type=RuntimeError" in lines()
+    assert PHONE_A not in lines()
+    # The place of the request is free again.
+    monkeypatch.undo()
+    assert run(call(bench.app, credential=bench.a.credential)).status == 200
