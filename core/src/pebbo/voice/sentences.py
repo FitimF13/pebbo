@@ -84,7 +84,13 @@ class Sentence:
             if sentence.person_id != person_id and not sentence.unsure:
                 continue
             seen = sentence.settled is not None and sentence.settled < self.began
-            if seen and not (sentence.failed and sentence is before[-1]):
+            # What could not be stored stays the last thing they wanted, until something else was stored.
+            missed = sentence.failed and not any(
+                later.memories
+                for later in before
+                if later.began > sentence.began and later.person_id == person_id
+            )
+            if seen and not missed:
                 continue
             stored = sentence.memories
             if target in stored or (sentence.settled is not None and not sentence.failed and not stored):

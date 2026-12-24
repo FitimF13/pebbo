@@ -158,7 +158,7 @@ def test_what_is_said_next_does_not_let_an_earlier_mistake_delete_a_fact(
     [
         "Vergiss, dass ich Angst vor dem Zahnarzt habe.",
         "Das mit dem Zahnarzt soll weg.",
-        "Forget what I said.",
+        "Forget what I said about the Zahnarzt.",
     ],
 )
 def test_what_is_said_next_does_not_stop_a_request_to_forget(slow: Slow, text: str, then: str) -> None:
@@ -326,6 +326,78 @@ def test_a_named_fact_is_forgotten_while_something_else_is_remembered(slow: Slow
     assert set(room.facts(room.sara)) == {DENTIST, "Mag Tee", "Trinkt Tee mit Milch"}
 
 
+@pytest.mark.parametrize(
+    ("text", "what", "gone"),
+    [
+        # Only "das", and everything is stored: the last one, or nothing.
+        (FORGET_IT, OLD, None),
+        (FORGET_IT, "Kaffee", None),
+        ("Forget it again, please.", OLD, None),
+        ("Kannst du das komplett aus deinem Gedächtnis löschen?", OLD, None),
+        ("Vergiss, was ich dir gerade gesagt habe.", OLD, None),
+        ("Vergiss das, ich trinke gerade Kaffee.", OLD, None),
+        ("Das stimmt nicht mehr.", OLD, None),
+        (FORGET_IT, "Mag Tee", "Mag Tee"),
+        (FORGET_IT, "das gerade eben", "Mag Tee"),
+        # Named, an older one goes as well.
+        ("Vergiss das mit dem Kaffee.", OLD, OLD),
+        ("Vergiss, dass ich Kaffee mag.", OLD, OLD),
+        ("Ich mag Kaffee. Vergiss das bitte.", OLD, OLD),
+        ("Ich mag keinen Kaffee mehr.", OLD, OLD),
+        ("Forget what I said about the Kaffee.", OLD, OLD),
+        # In another language or in other words the sentence still says what it is about.
+        ("Forget that I like coffee.", OLD, OLD),
+        ("Vergiss mein Lieblingsgetränk.", OLD, OLD),
+        ("Vergiss alles über mich.", OLD, OLD),
+        ("Vergiss alles, was ich gesagt habe.", OLD, None),
+    ],
+)
+def test_a_bare_request_to_forget_never_costs_an_older_memory(
+    slow: Slow, text: str, what: str, gone: str | None
+) -> None:
+    said: list[str] = []
+
+    async def play(room: Room) -> None:
+        await remember(room, slow, room.sara.id, OLD)
+        await remember(room, slow, room.sara.id, "Mag Tee")
+        await room.acted()
+        slow.scripts[text] = (forget(what), None)
+        await say(room, room.sara.id, text)
+        said.extend(await room.acted())
+
+    room = scene(play, slow)
+    assert set(room.facts(room.sara)) == {DENTIST, OLD, "Mag Tee"} - {gone}
+    assert said == [f"Okay, vergessen: {gone}." if gone else f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}"]
+
+
+@pytest.mark.parametrize("stored_since", [False, True])
+@pytest.mark.parametrize("what", ["das", "zuletzt", OLD])
+def test_what_could_not_be_remembered_counts_until_something_else_is(
+    slow: Slow, what: str, stored_since: bool
+) -> None:
+    async def play(room: Room) -> None:
+        await remember(room, slow, room.sara.id, OLD)
+        slow.scripts[KEEP_TEA] = (BROKEN, None)
+        await say(room, room.sara.id, KEEP_TEA)
+        await room.personal.wait_for_decisions()
+        await say(room, room.sara.id, "Danke dir, das ist nett von dir.")
+        if stored_since:
+            await remember(room, slow, room.sara.id, "Mag Wandern")
+        # It says a subject in other words, so it is not bare. Still the tea may be meant.
+        for text in (FORGET_IT, "Vergiss mein Lieblingsgetränk."):
+            slow.scripts[text] = (forget(what), None)
+            await say(room, room.sara.id, text)
+            await room.personal.wait_for_decisions()
+            if not stored_since or text == FORGET_IT:
+                assert OLD in room.facts(room.sara)
+        slow.scripts["Vergiss das mit dem Kaffee."] = (forget(OLD), None)
+        await say(room, room.sara.id, "Vergiss das mit dem Kaffee.")
+        await room.personal.wait_for_decisions()
+
+    room = scene(play, slow)
+    assert OLD not in room.facts(room.sara)
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_two_quick_requests_to_forget_delete_one_memory(slow: Slow, reverse: bool) -> None:
     async def play(room: Room) -> None:
@@ -367,11 +439,7 @@ def test_another_person_or_conversation_does_not_move_what_is_meant(
         await room.personal.wait_for_decisions()
 
     room = scene(play, slow)
-    assert "Mag Tee" in room.facts(room.sara)
-    # Once nothing is open, the agent has seen every fact and may name an older one. The same goes for
-    # Alex in the next conversation.
-    assert (OLD in room.facts(room.sara)) == ((between, what) != ("alex", OLD))
-    assert (OLD in room.facts(room.alex)) == ((between, what) != ("alex next", OLD))
+    assert {OLD, "Mag Tee"} <= set(room.facts(room.sara)) and OLD in room.facts(room.alex)
 
 
 def test_a_reused_number_is_not_the_same_memory(slow: Slow) -> None:

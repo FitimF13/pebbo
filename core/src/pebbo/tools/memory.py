@@ -10,7 +10,7 @@ from loguru import logger
 
 from pebbo.store import Memory, Store
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, passive, speaker, text_argument
-from pebbo.voice.forgetting import Request, content_words, read_request
+from pebbo.voice.forgetting import Request, content_words, read_request, subject_words
 from pebbo.voice.summary import withdraw_outdated
 
 # How alike two facts must be to count as the same (0 to 1).
@@ -149,7 +149,7 @@ def _to_delete(request: Request, what: str, facts: list[Memory], last: Memory | 
     if last is not None:
         best = last if last in candidates else None
     else:
-        named = content_words(what)
+        named = subject_words(what)
         candidates = [
             m for m in candidates if content_words(m.text) & named or similarity(m.text, what) >= SAME_FACT
         ]
@@ -185,14 +185,20 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             outcome="missing",
         )
     facts = store.facts(person.id)
-    last, certain = None, True
-    if what.lower() in _LAST:
-        last, certain = context.sentence.last_memory(person.id)
-    target = _to_delete(request, what, facts, last) if certain else None
-    if target is not None and last is None:
-        certain = not context.sentence.may_mean_newer(person.id, target, request)
+    last, certain = context.sentence.last_memory(person.id)
+    bare = what.lower() in _LAST or not subject_words(what)
+    if bare:
+        # Without a memory before it there is nothing "das gerade" could mean, whatever facts contain.
+        target = _to_delete(request, what, facts, last) if last is not None else None
+    else:
+        target = _to_delete(request, what, facts)
+        if target is not None and context.utterance and not request.means(target.text):
+            # The sentence only says "das". The agent may have picked any fact for it.
+            certain = certain and target == last
+        else:
+            certain = target is None or not context.sentence.may_mean_newer(person.id, target, request)
     if target is None or not certain:
-        if last or not certain or any(content_words(m.text) & content_words(what) for m in facts):
+        if not certain or any(bare or content_words(m.text) & subject_words(what) for m in facts):
             return ToolResult(f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}", ok=False, outcome="missing")
         return ToolResult("Dazu hatte ich nichts gespeichert.", ok=False, outcome="missing")
     store.delete_memory(target.id)
