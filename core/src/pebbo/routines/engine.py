@@ -211,6 +211,10 @@ class RoutineEngine:
         if missing:
             outcome.conditions.append({"text": missing, "ok": False})
             met = False
+        # The people first, the routine after them. It goes with the person who taught it and loses its
+        # approval with the owner who gave it. If both still stand, nobody else has their number.
+        person, teacher = self.runner(routine), self.store.person(routine.person_id)
+        current = self._unchanged(routine)
         result: RunResult
         if dry_run:
             outcome.actions = [
@@ -218,7 +222,7 @@ class RoutineEngine:
                 for action in routine.actions
             ]
             result = "test"
-        elif self._unchanged(routine) is None:
+        elif current is None or (met and current.approved_by != routine.approved_by):
             # Checking devices took a moment. From here until the first action is called nothing is
             # awaited. The action itself may wait, for example a tool call for the approvals: they
             # compare the version again for a step that rests on the owner's approval.
@@ -227,7 +231,7 @@ class RoutineEngine:
             result = "skipped"
         else:
             try:
-                await self._act(routine, firing, moment, outcome)
+                await self._act(routine, person, teacher, firing, moment, outcome)
             except BaseException:
                 # A step raised an error, or the core stops in the middle of it. Whether that step
                 # took effect is not known. The log says so and keeps what ran before it, so the
@@ -272,8 +276,9 @@ class RoutineEngine:
             same = not plan.problem and call.get("guarded") and call.get("spoken") == plan.text
             if plan.needs_owner and not same:
                 return CHANGED
-        # The person who approved it may no longer be the owner.
-        return "" if approved(self.store, routine) else NOT_APPROVED
+        # The person who approved it may no longer be the owner, or may be gone, which leaves the
+        # version of the routine as it was. Their number may be someone else's.
+        return "" if approved(self.store, self._unchanged(routine) or routine) else NOT_APPROVED
 
     def _still_here(self, *people: Person | None) -> bool:
         """Whether these are still the same people, not someone who got a number that became free.
@@ -286,26 +291,36 @@ class RoutineEngine:
                 return False
         return True
 
-    async def _act(self, routine: Routine, firing: Firing, moment: datetime, outcome: _Outcome) -> None:
-        person = self.runner(routine)
-        teacher = self.store.person(routine.person_id)
+    async def _act(
+        self,
+        routine: Routine,
+        person: Person | None,
+        teacher: Person | None,
+        firing: Firing,
+        moment: datetime,
+        outcome: _Outcome,
+    ) -> None:
+        """Carry out the actions for ``person``, whose permissions they use, as ``teacher`` taught them.
+
+        Each may take a while. If one of the two was removed meanwhile, nothing more is done, said
+        or planned: the words are theirs, and their number may already be someone else's.
+        """
         reports: list[str] = []
         for action in routine.actions:
             entry: dict[str, Any] = {"text": describe_action(action, True)}
             kind = action["type"]
-            if kind == "say":
+            if person is None or not self._still_here(person, teacher):
+                entry.update(ok=False, outcome="no person")
+            elif kind == "say":
                 entry.update(await self._say(action["text"], moment))
             elif kind == "remind":
-                if person is None:
+                due = moment.timestamp() + int(action.get("in_minutes", 0)) * 60
+                try:
+                    self.store.add_reminder(person.id, action["text"], due, epoch=person.voice_epoch)
+                    entry.update(ok=True, outcome="planned")
+                except (LookupError, sqlite3.IntegrityError):
+                    # The person was removed in this very moment.
                     entry.update(ok=False, outcome="no person")
-                else:
-                    due = moment.timestamp() + int(action.get("in_minutes", 0)) * 60
-                    try:
-                        self.store.add_reminder(person.id, action["text"], due)
-                        entry.update(ok=True, outcome="planned")
-                    except sqlite3.IntegrityError:
-                        # The person was removed while an earlier action of this run took its time.
-                        entry.update(ok=False, outcome="no person")
             else:
                 # The call uses the runner's permissions, but it stays the request of the person who
                 # taught the routine. A call that needs an approval is held like any other. It ends
@@ -328,7 +343,7 @@ class RoutineEngine:
                     if result.ok:
                         reports.append(result.say)
             outcome.actions.append(entry)
-        if routine.report and reports:
+        if routine.report and reports and self._still_here(person, teacher):
             await self._say(" ".join(reports), moment)
 
     async def _say(self, text: str, moment: datetime) -> dict[str, Any]:
