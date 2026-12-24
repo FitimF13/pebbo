@@ -279,7 +279,7 @@ def test_only_the_checks_of_a_group_that_may_run_do(
     report = doctor.run_doctor(tmp_path, {}, invalid, STACK)
 
     allowed = {OWN_FILES}
-    if unknown is None:
+    if unknown is None and standing in ("free", "held"):  # In the others setup refuses a change.
         allowed |= {FROM_CONFIGURATION} | ({RELEASED_AND_CONFIGURED} if standing == "free" else set())
     assert ran == [name for name in GROUPS if GROUPS[name] in allowed]
     # Each state has one finding of its own, and only a released, configured instance is sent on.

@@ -89,12 +89,12 @@ The last line gives the release command with a **code** tied to this restore and
 
 #### If the review cannot read the instance
 
-- **An earlier change was cut off,** for example because the process of a release or of `pebbo secrets rotate` was killed. The journal of that change, `pebbo.sqlite3-journal`, is then still next to the database. Reading alone cannot undo the change, so nobody can tell yet whether the instance is held back. Until that is clear Pebbo treats it like a held one: `doctor` contacts and probes nothing, and `download-models` and adding a service or models with `setup` are refused.
+- **An earlier change was cut off,** for example because the process of a release or of `pebbo secrets rotate` was killed. The journal of that change, `pebbo.sqlite3-journal`, is then still next to the database. Reading alone cannot undo the change, so nobody can tell yet whether the instance is held back. Until that is clear Pebbo treats it like a held one: `doctor` contacts and probes nothing, and `download-models`, adding a service or models and changing a setting with `setup` are refused.
   1. Keep `pebbo.sqlite3` and `pebbo.sqlite3-journal` together. Do not delete, move or copy only one of them.
   2. Run `pebbo serve --data-dir <directory>` once. SQLite undoes the unfinished database change before Pebbo checks any path from the settings, even a missing `web_dist`. If the instance is held back, Pebbo stops there with "not released yet". An ordinary or released instance continues its normal startup checks.
   3. If it was held back, run `review` again and go on from there. A write such as saving settings or repeating `release` with the code you have can also recover the journal.
 - **The database cannot be read for another reason,** such as another program that uses it, missing access rights or damage: the same is refused, and `pebbo doctor` says what to do. If a restored database is damaged, delete the directory and restore the backup again into a new one.
-- **`settings.json` cannot be read or is not valid:** the report names it, and the instance stays held back. Correct the file or its access rights, then review again.
+- **`settings.json` cannot be read or is not valid:** the report names it, and the instance stays held back. If a setting has a value Pebbo does not accept, replace or remove it with `pebbo setup --data-dir <directory> --set <name>=<value>` or `--unset <name>`, and name every such setting in the same call. If `setup` cannot read the file, for example because it is not valid JSON or holds a list as a value, correct the file by hand or its access rights. Then review again.
 
 ### 3. Release
 

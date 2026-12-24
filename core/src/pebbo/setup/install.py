@@ -25,6 +25,36 @@ from pebbo.setup.report import Item, Report, command
 from pebbo.store import Store
 
 DATABASE = "pebbo.sqlite3"
+# In these states setup saves a change of the settings. In the others nobody can tell whether the
+# instance is held back, and _settings_step refuses it.
+CHANGEABLE: tuple[restored.Standing, ...] = ("free", "held")
+
+
+def once_changeable(advice: str, standing: restored.Standing) -> str:
+    """Advice that names a change of the settings, with what has to come first in this state."""
+    return advice if standing in CHANGEABLE else f"Once the database can be read: {advice}"
+
+
+def replace_unusable(
+    error: settings.SettingsError,
+    data_dir: Path | None = None,
+    standing: restored.Standing = "free",
+    otherwise: str = "",
+) -> str:
+    """How the owner corrects settings Pebbo cannot use: with setup, if it can do that, or ``otherwise``.
+
+    The values themselves are not repeated. Without ``data_dir`` nobody knows yet where they will be, so
+    the commands leave a place for it.
+    """
+    if not error.unusable:
+        return otherwise
+    put, remove = (
+        f"pebbo {words} --data-dir DIRECTORY" if data_dir is None else command(words, data_dir)
+        for words in ("setup --set NAME=VALUE", "setup --unset NAME")
+    )
+    together = " Name every setting that is not accepted in the same call." if len(error.unusable) > 1 else ""
+    advice = f"Store a value Pebbo accepts with {put} or remove the setting with {remove}.{together}"
+    return once_changeable(f"{advice} Or: {otherwise}" if otherwise else advice, standing)
 
 
 @dataclass(frozen=True)

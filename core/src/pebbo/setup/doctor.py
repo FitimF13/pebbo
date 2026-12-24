@@ -39,7 +39,7 @@ from pebbo.local_http import NotLocalError, request
 from pebbo.models_router import has_model, listed_models
 from pebbo.setup import credentials, home, models, speech
 from pebbo.setup.home import HomeStack
-from pebbo.setup.install import DATABASE
+from pebbo.setup.install import CHANGEABLE, DATABASE, once_changeable, replace_unusable
 from pebbo.setup.report import Item, Report, command, shell_path
 from pebbo.store import McpServer
 
@@ -52,8 +52,9 @@ _TIMEOUT = 3.0
 #
 # These read the instance's own files, contact nothing and report on no value of the configuration.
 _OWN_FILES = ("settings", "data_dir", "database", "credentials")
-# These only say what the configuration means. They look at no path, advise no command a held
-# instance refuses, and need settings that can be used, because a default is not the owner's choice.
+# These only say what the configuration means and how to change it. They look at no path, advise
+# nothing a held instance refuses, and need settings that can be used, because a default is not the
+# owner's choice. While the database cannot be read, setup changes no setting, so they do not run.
 _FROM_CONFIGURATION = ("language",)
 
 
@@ -120,7 +121,7 @@ def _runs(name: str, standing: restored.Standing, settled: bool) -> bool:
     if name in _OWN_FILES:
         return True
     if name in _FROM_CONFIGURATION:
-        return settled
+        return settled and standing in CHANGEABLE
     return standing == "free" and settled
 
 
@@ -188,20 +189,15 @@ def _settings(data_dir: Path, environ: Mapping[str, str], invalid: Sequence[str]
         Item("environment", "error", problem, "Correct or remove this environment variable.")
         for problem in invalid
     ]
+    standing = restored.standing(data_dir / DATABASE)
     try:
         stored = settings.load(data_dir)
     except settings.SettingsError as error:
-        fix = f"Correct {data_dir / settings.FILE_NAME}. An earlier version may be in the .bak file."
-        if error.unusable:
-            # The value itself is not repeated, so the owner names a new one or removes the setting.
-            replace = command("setup --set NAME=VALUE", data_dir)
-            fix = (
-                f"Store a value Pebbo accepts with {replace}, or remove the setting with "
-                f"--unset NAME. Or: {fix}"
-            )
+        by_hand = f"Correct {data_dir / settings.FILE_NAME}. An earlier version may be in the .bak file."
+        fix = replace_unusable(error, data_dir, standing, by_hand)
         return [*items, *(Item("settings", "error", problem, fix) for problem in error.problems)]
     if not stored.exists:
-        fix = command("setup", data_dir)
+        fix = once_changeable(command("setup", data_dir), standing)
         return [*items, Item("settings", "warning", "Pebbo is not set up here. Defaults apply.", fix)]
     if stored.unknown:
         message = f"Ignored unknown settings: {', '.join(stored.unknown)}."

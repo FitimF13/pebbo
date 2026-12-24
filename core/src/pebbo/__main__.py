@@ -411,6 +411,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     from pebbo import restored, settings
     from pebbo.setup.home import SetupError
+    from pebbo.setup.install import DATABASE, replace_unusable
     from pebbo.setup.report import redact
     from pebbo.store import default_data_dir
 
@@ -424,7 +425,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _secrets(arguments, data_dir)
         if arguments.command == "backup":
             return _backup(arguments, data_dir)
-        database = data_dir / "pebbo.sqlite3"
+        database = data_dir / DATABASE
         new_place = not data_dir.exists()
         standing = restored.standing(database)
         # Even checking web_dist can reach another computer. Recover before loading any old settings.
@@ -458,12 +459,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _serve() if arguments.command == "serve" else _download_models()
     except (settings.SettingsError, SetupError) as error:
         problems, code = list(getattr(error, "problems", [str(error)])), 2
-        if getattr(error, "unusable", None):
+        if isinstance(error, settings.SettingsError) and error.unusable:
             # A value an earlier version stored. It is not repeated, so say how to replace it.
-            problems.append(
-                "Store a value Pebbo accepts with 'pebbo setup --set NAME=VALUE' or remove the "
-                "setting with 'pebbo setup --unset NAME'."
-            )
+            problems.append(replace_unusable(error, data_dir, restored.standing(data_dir / DATABASE)))
     except Exception as error:
         if arguments.command not in ("setup", "doctor", "secrets", "backup"):
             raise

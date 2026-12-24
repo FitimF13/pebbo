@@ -36,6 +36,7 @@ class SettingsError(ValueError):
 
     ``unusable`` names the stored settings whose value is not accepted, by an earlier version's
     rules perhaps, or lacks its other half. ``pebbo setup`` can replace or remove exactly those.
+    It is empty if something else is wrong with the file as well: setup then refuses every change.
     """
 
     def __init__(self, problems: Iterable[str], unusable: Iterable[str] = ()) -> None:
@@ -320,6 +321,7 @@ def _parsed(path: Path, document: Any, exists: bool, replacing: Collection[str] 
     values: dict[str, str] = {}
     problems: list[str] = []
     unusable: list[str] = []
+    by_hand = False
     for name, setting in SETTINGS.items():
         if name not in stored:
             continue
@@ -327,6 +329,7 @@ def _parsed(path: Path, document: Any, exists: bool, replacing: Collection[str] 
         if not isinstance(raw, str | int | float):
             # No version stored this, so the file was changed by hand and is corrected by hand.
             problems.append(f"{name} must be a text or a number.")
+            by_hand = True
             continue
         try:
             values[name] = setting.check(str(raw))
@@ -343,7 +346,7 @@ def _parsed(path: Path, document: Any, exists: bool, replacing: Collection[str] 
         # unless it was written by hand as something no version stored.
         unusable += [name for name in pair if name in values and name not in unusable]
     if problems:
-        raise SettingsError(problems, unusable)
+        raise SettingsError(problems, () if by_hand else unusable)
     return SettingsFile(path, exists, document, values, [name for name in stored if name not in SETTINGS])
 
 
