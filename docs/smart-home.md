@@ -47,7 +47,7 @@ The MCP server's option **Require an administrator account** is on by default. I
 
 From the command line, `pebbo setup --home-assistant-url <address> --home-assistant-token-file <file>` does the same for the household. The token comes from a file, so it never appears in the shell history. An existing entry keeps its name, permission and on/off switch, and a different address needs its own token.
 
-The token is stored only in Pebbo's local database. The control centre can replace it with **Token ändern** but never shows it again. **Neu verbinden** lists the tools again, for example after exposing more devices in Home Assistant. Pebbo also reconnects to all servers when it starts.
+The token is stored only in Pebbo's local database, encrypted with the instance's key (see [stored credentials](running.md#stored-credentials-and-their-key)). The control centre can replace it with **Token ändern** but never shows it again. **Neu verbinden** lists the tools again, for example after exposing more devices in Home Assistant. Pebbo also reconnects to all servers when it starts.
 
 ## How Pebbo uses it
 

@@ -357,6 +357,23 @@ def test_home_assistant_connection(ready: Run, data_dir: Path, home_assistant: s
     assert "does not answer" in items["integration_5"]["message"]
 
 
+def test_stored_credentials_are_checked(ready: Run, data_dir: Path, home_assistant: str) -> None:
+    code, items = ready()
+    assert code == 0 and items["credentials"]["message"] == "No credentials are stored."
+
+    add_server(data_dir, "Good", home_assistant, TOKEN)
+    code, items = ready()
+    assert code == 0 and items["credentials"]["status"] == "ok"
+    assert "offers 1 tools" in items["integration_1"]["message"]
+
+    (data_dir / "keys").rename(data_dir / "keys set aside")
+    code, items = ready()
+    assert code == 1 and items["credentials"]["status"] == "error"
+    assert "the key is missing" in items["credentials"]["message"]
+    assert "access token cannot be read" in items["integration_1"]["message"]
+    assert not (data_dir / "keys").exists()  # The doctor creates nothing.
+
+
 def test_managed_home_checks_are_included(ready: Run, data_dir: Path) -> None:
     class Stack:
         url = "http://127.0.0.1:8123"

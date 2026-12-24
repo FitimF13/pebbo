@@ -1592,6 +1592,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "av" },
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "mcp" },
     { name = "pipecat-ai", extra = ["local-smart-turn", "openai", "pocket-tts", "webrtc", "websocket", "whisper"] },
@@ -1618,6 +1619,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "av", specifier = ">=19.0.2" },
+    { name = "cryptography", specifier = ">=50.0.2" },
     { name = "fastapi", specifier = ">=0.162.5" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "nvidia-cublas-cu12", marker = "sys_platform != 'darwin' and extra == 'gpu'", specifier = "==12.9.2.10" },
