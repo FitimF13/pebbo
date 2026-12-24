@@ -89,7 +89,7 @@ _NOBODY = re.compile(r"nobody|none|no|not|\w+n't")
 # These stand for something named before, unlike "das" and "es".
 _REFERRING = _words("sie ihn die den them")
 _PRONOUNS = _words("das es dies dieses that this it those")
-_AFTER_PRONOUN = _PREPOSITIONS | _words("was wo what i ich we wir thing")
+_AFTER_PRONOUN = _PREPOSITIONS | _words("was wo what i ich we wir thing alles ganz")
 _OWN = _words("mein meine meinen meinem my alles everything was what")
 
 _YOU_CAN = re.compile(
@@ -149,7 +149,11 @@ _AFTER_REQUEST = _words("mach mache schalt schalte stell stelle sag sage dreh sp
 _ASKED_TO = re.compile(
     r"(?:\byou (?:need |have |ought |are )?to|(?:^|\byou )try to)$|\b(?:ca|wo|could)n't you$"
 )
-_MYSELF = re.compile(r"(?:es|it) (?:, )?(?:ich|i'll|i) .*\b(?:selbst|selber|myself)\b")
+# "Vergiss es, das mach ich selbst" tells what the speaker will do, "..., das hab ich selbst gesagt" does not.
+_MYSELF = re.compile(
+    r"(?:es|it) (?:[,.!] )?(?:(?:das|that) )?(?:(?:mach|kann|schaff|erledig)\w* )?(?:ich|i'll|i) "
+    r"(?!hab|hatt|have|had|war|was)[^.!?;:]*\b(?:selbst|selber|myself)\b"
+)
 
 _NEVER = _words("nicht nie niemals")
 _NOTHING = re.compile(r"nichts|kein\w*|nothing|none")
@@ -186,8 +190,19 @@ _DO_NOT_KEEP = re.compile(
     r"|\bi don't want you to (?:remember|know|save|store|keep|record)\b"
 )
 _TELL_ON = re.compile(r"(?:n't|\bnot|\bnever|\bto)(?: ever)? (?:share|repeat)\b")
+# "Das soll unter uns bleiben", "aber das unter uns", "unter uns bleibt das". "Die Familie unter uns bleibt in
+# Bern" is about the neighbours.
+_US = r"\bunter uns(?: beiden| zwei(?:en)?)?"
+_THAT = r"\b(?:das|es|dies|alles)"
+_CLAUSE_END = r"(?= ?(?:$|[.,!?;:])| (?:und|oder|aber)\b)"
+_BETWEEN_US = (
+    rf"{_US} (?:bleib\w*|blieb\w*|behalten|lassen|halten){_CLAUSE_END}|{_THAT} {_US} bleib"
+    rf"|{_THAT} {_US}{_CLAUSE_END}|\b(?:sag\w*|erzähl\w*)\b[^.!?;:]{{0,80}}{_US}{_CLAUSE_END}"
+    rf"|{_US} bleibt {_THAT}{_CLAUSE_END}|{_US} (?:soll\w*|muss|kann|darf) {_THAT} bleiben\b"
+)
 # The gaps are limited, so a long text cannot make the search slow.
 _SECRET = re.compile(
+    rf"{_BETWEEN_US}|"
     r"\bbehalt\w*\b[^.!?;:]{0,80}\bfür dich\b|\bfür dich (?:behalten|behältst)\b"
     # Something between us, not the neighbours below us.
     r"|\b(?:bleib\w*|behalt\w*|nur|ganz|(?:das|es) (?:ist|war|sei))\b[^.!?;:]{0,80}\bunter uns\b"
@@ -195,7 +210,7 @@ _SECRET = re.compile(
     r"|(?:^|[.,!?;:] )unter uns(?: gesagt\b| ?$| [.,!?;:])"
     r"|\b(?<!ich )(?:sag|sag's|sags|sage|erzähl|erzähl's|erzähle|verrat|verrate)\b(?! mir\b)"
     r"(?:[^.,!?;:]{0,80}\b(?:niemande[mn]|keinem|nicht weiter|nichts davon)\b"
-    r"|(?: (?:das|es|davon|dies))* niemand\b)"
+    r"|(?: (?:das|es|davon|dies))*(?: mit(?: \w+){1,3})? niemand\b)"
     r"|\b(?:darf|soll|sollte|muss)\b[^.!?;:]{0,80}\b(?:niemand|keiner)\b[^.!?;:]{0,80}\b(?:wissen|erfahren|hören)\b"
     r"|\b(?:keep|leave) (?:that|this|it|what\b[^.!?;:]{0,80}|everything\b[^.!?;:]{0,80}) "
     r"(?:to yourself|between (?:us|you and me))\b"
@@ -257,30 +272,39 @@ _HIDDEN = r"(?:privat|private[mnrs]?|privatsache|geheim|geheime[mnrs]?|geheimnis
 _PRIVATE = re.compile(
     rf"\b(?:das|es|that|this|it)(?:'s| ist| bleibt| war| is| stays| was)\b.*\b{_HIDDEN}\b"
     rf"|(?:\S (?:ist|sind|bleibt|bleiben|war|is|are|stays|was) (?:\w+ )?|^(?:\w+ )?){_HIDDEN}$"
+    # "Halt meine Adresse geheim": "halt" is also a filler and is gone by now.
+    r"|^(?!(?:ist|sind|war|waren)\b).*\bgeheim$"
+    rf"|^(?:das|es|dies|alles)(?: (?:mit|von|über|was)\b.*)? {_HIDDEN}$"
+    r"|\bich (?:will|möchte) (?:das|es) (?:nicht|nie) (?:speichern|gespeichert)\b"
     rf"|\b{_HIDDEN} (?:bleib|halt|behalt|behand)\w*"
     rf"|\b(?:bleib\w*|(?:be)?halt\w*|behand\w*|keep|stay)\b.*\b{_HIDDEN}$"
     r"|\b(?:none of [\w']+|(?:nobody|no one)(?: else)?'s) business\b"
     r"|\bgeh(?:t|en)\b.*\b(?:niemand\w*|kein(?:en|em)|\w+ nichts)\b.*\ban$"
 )
+# What someone may, should or has to, in every person: "darf", "dürfen", "musst", "müssen".
+_MODAL = r"(?:darf\w*|dürf\w*|soll\w*|muss\w*|müss\w*|brauch\w*)"
+_ENGLISH_MODAL = r"(?:(?:should|must|may|need)(?:n't)?|needs|ha(?:s|ve) to)"
 # "merk dir das" is not among them: that asks Pebbo to know something.
 _KNOWS = re.compile(
     r"\b(?:know\w*|kenn\w*|hear\w*|find out|remember\w*|save\w*|store\w*|wiss\w*|weisst?|erfähr\w*|erfahren"
-    r"|hör\w*|\w*speicher(?:n|s?t)|merk(?:en|s?t))\b"
+    r"|hör(?:en?|s?t)|\w*speicher(?:n|s?t)|merk(?:en|s?t))\b"
     # "dass Tom das nicht wissen darf"
-    r"(?: (?:darf\w*|dürf\w*|soll\w*|muss|braucht)\b)?"
+    rf"(?: {_MODAL}\b)?"
 )
 # That someone wants or allows it. "Tom weiss nicht, wo ..." only tells what is.
 _WANTING = r"\b(?:will|wollen|möchten?|mag|hätten?|want|like)\b"
 _WANTS_KNOWN = re.compile(
     rf"{_WANTING}.*\bdass (?!(?:ich|wir|man)\b)|\b(?:want|like)\b(?! to\b)"
-    r"|\b(?:darf\w*|dürf\w*|soll\w*|muss|brauch\w*|(?:should|must|may|need)(?:n't)?|needs|ha(?:s|ve) to)\b"
+    rf"|\b(?:{_MODAL}|{_ENGLISH_MODAL})\b"
 )
 # "Ich darf das nicht wissen", "I don't need to know" are about the speaker.
 _I_MAY = re.compile(
-    r"\b(?:ich|wir|man|i|we) (?:(?:don't|never) )?"
-    r"(?:darf|dürfen|sollt?e?n?|muss|müssen|brauch\w*|(?:should|must|may|need|have)(?:n't)?)\b"
-    r"|\b(?:darf|dürfen|sollt?e?n?|muss|müssen|brauch\w*) (?:ich|wir|man)\b"
+    rf"\b(?:ich|wir|man|i|we) (?:(?:don't|never) )?(?:{_MODAL}|{_ENGLISH_MODAL})\b"
+    rf"|\b{_MODAL} (?:ich|wir|man)\b"
 )
+# "Kein Hörspiel hören", "das Hörspiel nicht hören", unlike "nichts davon hören".
+_PLAYED = re.compile(r"\bhör(?:spiel|buch|büch)|\b(?:kein(?:en?)?|any|no) (?!one\b)\w+")
+_OF_IT = re.compile(r"\b(?:davon|von|vom|about|of)\b")
 # Where the reason starts when nobody wrote a comma: "Cancel the reminder because I ...".
 _SUBJECT = re.compile(r"(?:ich|wir|er)|(?:i|we|he|she|they)(?:'\w+)?")
 _BECAUSE = _words("because since as cause weil denn")
@@ -487,6 +511,8 @@ def _is_told(words: Sequence[str]) -> bool:
         return False
     if words[0] in _PRONOUNS:
         return len(words) == 1 or words[1] in _AFTER_PRONOUN
+    if _TOLD_THING.match(" ".join(words[:3])):  # "die Sache mit Tom"
+        return True
     return words[0] in _OWN
 
 
@@ -907,16 +933,19 @@ class Request:
         return self.everything or self.states(fact) or (self.names_topic and bool(self.covers(fact)))
 
     def names_rather(self, lost: str, fact: str) -> bool:
-        """Whether it names what the sentence ``lost`` was about at least in part better than ``fact``.
+        """Whether it may name what the sentence ``lost`` was about, and not ``fact``.
 
         "Fussballtraining" is a word of "Mein Fussballtraining ist am Dienstag". "Spielt Fussball" only
-        shares a part of it. What ``lost`` itself asked to forget is no fact that could be meant.
+        shares a part of it. If both only do, nobody can tell. What ``lost`` itself asked to forget is no
+        fact that could be meant.
         """
         request = read_request(lost)
         words = content_words(lost) - (request.topic if request.asks else frozenset())
         known = content_words(fact)
-        if any(_closeness(word, words) > _closeness(word, known) for word in self.topic):
-            return True
+        for word in self.topic:
+            here, there = _closeness(word, known), _closeness(word, words)
+            if there and here <= there and here < 2:
+                return True
         # "Vergiss, dass ich keinen Kaffee trinke" does not name "Trinkt Kaffee".
         denied = _is_negative(_tokens(lost)) and not _is_negative(_tokens(fact))
         return bool(words) and self.negated and denied
@@ -967,7 +996,7 @@ def read_request(text: str) -> Request:
     joined = " ".join(words)
     clauses = _separate(_requests(joined))
     whole = _asks_to_delete(words, _PLEASE_NOT.search(text) is not None)
-    given_up = asks_to_forget(text)
+    given_up = whole or _asks_for_secrecy(joined)
 
     # On its own a clause may look like a request: "my parents are old and | forget things".
     # And "vergiss es" on its own is one, but not in "Vergiss es, ich mach das selbst".
@@ -1117,19 +1146,15 @@ def _shared(words: Iterable[str], others: Iterable[str]) -> frozenset[str]:
 def _closeness(word: str, others: Iterable[str]) -> int:
     """2 if ``word`` is one of ``others``, 1 if it only belongs together with one, 0 if it does not."""
     others = tuple(others)
-    if any(_equal(word, other) for other in others):
+    if any(_inflected(word, other) for other in others):
         return 2
     return int(any(_same(word, other) for other in others))
-
-
-def _equal(first: str, second: str) -> bool:
-    return first.removesuffix("s") == second.removesuffix("s")
 
 
 def _same(first: str, second: str) -> bool:
     """Whether two words belong together, like "cat" and "cats", "Kaffee" and "Kaffeevorliebe" or
     "Allergie" and "allergisch"."""
-    if _equal(first, second):
+    if first.removesuffix("s") == second.removesuffix("s"):
         return True
     shorter = min(len(first), len(second))
     if shorter < 5:
@@ -1208,8 +1233,12 @@ def _may_not_know(text: str) -> bool:
     start = 0
     for known in _KNOWS.finditer(text):
         wish, start = text[start : known.end()], known.end()
-        # What the kids should not hear is the music, and no secret.
-        heard = known.group().startswith(("hör", "hear")) and any(any(_thing(w)[:2]) for w in wish.split())
+        # What the kids should not hear is the music, and no secret. In English it comes after the verb.
+        sound = text[known.start() :] if known.group().startswith("hear") else wish
+        heard = known.group().startswith(("hör", "hear")) and (
+            any(any(_thing(word)[:2]) for word in sound.split())
+            or (_PLAYED.search(sound) is not None and not _OF_IT.search(sound))
+        )
         if _is_negative(wish.split()) and _WANTS_KNOWN.search(wish) and not heard:
             return True
     return False

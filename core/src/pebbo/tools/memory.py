@@ -21,6 +21,8 @@ SAME_TOPIC = 0.8
 NOTHING_FORGOTTEN = "Aus deinem Gedächtnis habe ich nichts gelöscht."
 # Added when the person did ask, but it is not sure enough that this fact was meant.
 ONE_AT_A_TIME = "Sag mir bitte in einem eigenen Satz, was ich vergessen soll."
+# Added when an earlier sentence may be meant that was not stored (yet), so the same words do not help.
+ASK_FIRST = "Frag mich, was ich über dich weiss, und sag mir dann mit diesen Worten, was ich vergessen soll."
 _WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
 _MEMORY_SUBJECT = re.compile(
     r"^\s*(?:die person|der nutzer|die nutzerin|der benutzer|die benutzerin|der user|die userin)\s+",
@@ -259,6 +261,8 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             else:
                 certain = target is None or not context.sentence.may_mean_newer(person.id, target, request)
         if target is None or not certain:
+            if target is not None and request.means(target.text):
+                return _nothing_forgotten(what, ASK_FIRST)
             if not certain or any(bare or content_words(m.text) & subject_words(what) for m in facts):
                 return _nothing_forgotten(what, ONE_AT_A_TIME)
             return ToolResult("Dazu hatte ich nichts gespeichert.", ok=False, outcome="missing")

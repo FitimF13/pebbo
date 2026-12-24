@@ -1,6 +1,7 @@
 """Which sentences ask Pebbo to forget something, and which only concern a reminder or a light."""
 
 import time
+from itertools import product
 
 import pytest
 
@@ -744,7 +745,16 @@ Das soll geheim bleiben.
 Ich will, dass das privat bleibt.
 Halt das bitte geheim.
 Behalte das bitte geheim.
+Halt meine Adresse geheim.
+Halt das mit dem Zahnarzt geheim.
+Halte meine Adresse bitte geheim.
+Kannst du meine Adresse geheim halten?
+Halt das bitte privat.
+Die Nachbarn müssen das nicht wissen.
+Das musst du nicht wissen.
+Die Kinder sollen kein Wort davon hören.
 Lösch die Erinnerung und behalte das geheim.
+Ich will das nicht speichern.
 Das mit dem Kaffee soll weg.
 Nein, das mit dem Kaffee kann weg.
 Das von meinem Bruder soll weg.
@@ -799,6 +809,26 @@ Im Bad geht keine Lampe an.
 Das Licht geht nicht an.
 Hier geht nichts mehr an.
 Leon kann nicht gut hören.
+Die Kinder sollen heute kein Hörspiel hören.
+Die Kinder sollen das Hörspiel nicht hören.
+Die Kinder dürfen heute keine Geschichte hören.
+The kids should not hear any audiobooks today.
+The kids should not hear the music.
+Vergiss es, das mach ich selbst.
+Vergiss es, mach ich selbst.
+Vergiss es. Ich mach das selbst.
+Vergiss es, das kann ich selber.
+Ist das geheim?
+Tom und Anna treffen sich heute privat.
+Forget it, that I can do myself.
+Unter uns wohnt eine Familie.
+Die Familie unter uns bleibt in Bern.
+Die Nachbarn unter uns bleiben bis Mai.
+Die Wohnung unter uns soll leer bleiben.
+Der Hund unter uns bellt.
+Ich sag dir, wer unter uns wohnt.
+Unter uns bleibt es laut.
+Ich will die Routine nicht speichern.
 Du musst wissen, dass ich keine Nüsse essen darf.
 Ich möchte, dass du dir merkst, dass wir nie Fisch essen.
 Speicher bitte, dass Tom nicht kommen soll.
@@ -826,6 +856,87 @@ I don't drink coffee anymore.
 """
 
 
+# "Unter uns" as a wish, in every order. Below the neighbours it is only a place, see NOT_PRIVATE.
+BETWEEN_US = """
+Das bleibt unter uns.
+Das bleibt unter uns beiden.
+Bleibt das unter uns?
+Es muss unter uns bleiben.
+Das kann unter uns bleiben.
+Das darf nur unter uns bleiben.
+Das wird unter uns bleiben.
+Das soll bitte unter uns zwei bleiben.
+Das mit dem Kaffee soll unter uns bleiben.
+Das Gespräch muss unter uns bleiben.
+Was ich gesagt habe, soll unter uns bleiben.
+Ich will, dass das unter uns bleibt.
+ich will dass das unter uns bleibt lösch die erinnerung
+Ich hoffe, dass das unter uns bleibt.
+Es wäre gut, wenn das unter uns bleibt.
+Mir wäre lieber, wenn das unter uns bliebe.
+Wichtig ist, dass es unter uns bleibt.
+Lass das unter uns bleiben.
+Lass das unter uns.
+Halten wir das unter uns.
+Behalt das unter uns.
+Kannst du das unter uns lassen?
+Kannst du das unter uns behalten?
+Könnte das bitte unter uns bleiben?
+Unter uns bleibt das.
+Unter uns soll das bleiben.
+Unter uns beiden soll das bleiben.
+Unter uns gesagt, ich mag Tom nicht.
+Mal ganz unter uns, ich mag Tom nicht.
+Unter uns: Ich mag Tom nicht.
+Das sage ich dir unter uns.
+Ich sag dir das unter uns.
+Tom hat gekündigt, aber das unter uns.
+Mach das Licht aus, und das soll unter uns bleiben.
+Lösch die Erinnerung, das muss unter uns bleiben.
+"""
+WHO = {
+    "Tom": ("darf", "soll", "sollte", "muss", "braucht"),
+    "Du": ("darfst", "sollst", "solltest", "musst", "brauchst"),
+    "Ihr": ("dürft", "sollt", "solltet", "müsst", "braucht"),
+    "Die Nachbarn": ("dürfen", "sollen", "sollten", "müssen", "brauchen"),
+}
+TOLD = ("das", "es", "alles", "dies", "das alles", "meine Adresse", "das mit dem Kaffee", "die Sache mit Tom")
+# Every wording that withdrew quotes before decision 111 and is meant as a wish, part by part.
+WISHES = {
+    "vergiss": (
+        ("Vergiss", "Nein, vergiss", "Vergiss bitte", "Lösch", "Lösche bitte", "Streich", "Streiche bitte"),
+        TOLD,
+        (".", " wieder.", " einfach.", " ganz schnell."),
+    ),
+    "kannst du": (
+        ("Kannst du", "Könntest du", "Sollst du", "Solltest du", "Musst du", "Darfst du", "Du kannst"),
+        TOLD,
+        ("vergessen?", "löschen?", "streichen?", "bitte wieder vergessen.", "jetzt streichen."),
+    ),
+    "du sollst": (
+        TOLD,
+        ("kannst du", "sollst du", "solltest du", "musst du", "darfst du"),
+        ("vergessen.", "löschen.", "streichen."),
+    ),
+    "für dich": (("Behalt", "Behalte", "Bitte behalte"), TOLD, ("für dich.", "bitte nur für dich.")),
+    "nicht merken": (
+        ("Bitte", "Das bitte", "Das musst du dir", "Du sollst dir das", "Du darfst das", "Kannst du dir das"),
+        ("nicht", "nie"),
+        ("merken.", "speichern.", "aufschreiben.", "notieren.", "behalten.", "wieder merken."),
+    ),
+    "merk nicht": (
+        ("Merk dir", "Merke dir", "Speicher", "Speichere", "Notier", "Notiere", "Merk dir lieber"),
+        ("", "das", "es", "davon", "das bitte", "dies"),
+        ("nicht.", "nichts."),
+    ),
+    "sag niemandem": (
+        ("Sag", "Sag's", "Erzähl", "Erzähle", "Bitte sag"),
+        ("", "das", "es", "davon", "das bitte", "das mit dem Kaffee"),
+        ("niemand.", "niemandem.", "niemanden.", "keinem.", "nicht weiter."),
+    ),
+}
+
+
 def lines(*texts: str) -> list[str]:
     return [line for text in texts for line in text.strip().splitlines()]
 
@@ -845,6 +956,31 @@ def test_what_gives_up_the_quotes_does_so_with_and_without_the_tool(text: str) -
     # The tool asks the request, everything else the function.
     for said in (text, f"Hey Pebbo, {text}", text.lower()):
         assert gives_up_quotes(said) and read_request(said).gives_up_quotes, said
+
+
+@pytest.mark.parametrize("text", lines(BETWEEN_US))
+def test_what_stays_between_us_gives_up_the_quotes_and_no_fact(text: str) -> None:
+    for said in (text, f"Hey Pebbo, {text}", text.lower().rstrip(".?")):
+        assert gives_up_quotes(said) and read_request(said).gives_up_quotes, said
+        assert not read_request(said).asks, said
+
+
+@pytest.mark.parametrize("wish", WISHES)
+def test_no_wish_lost_its_protection_with_the_new_rules(wish: str) -> None:
+    texts = [" ".join(filter(None, parts)).replace(" .", ".") for parts in product(*WISHES[wish])]
+    assert [text for text in texts if not gives_up_quotes(text)] == []
+
+
+@pytest.mark.parametrize(("who", "may"), [(who, may) for who, forms in WHO.items() for may in forms])
+def test_who_may_not_know_it_counts_in_every_person(who: str, may: str) -> None:
+    zu = "zu " if may.startswith("brauch") else ""
+    for no, know in product(("das nicht", "nichts davon", "das nie"), ("wissen", "erfahren", "hören")):
+        for text in (
+            f"{who} {may} {no} {zu}{know}.",
+            f"Meine Adresse {may} {who.lower()} nicht {zu}{know}.",
+            f"Merk dir, dass {who.lower()} {no} {zu}{know} {may}.",
+        ):
+            assert gives_up_quotes(text) and read_request(text).gives_up_quotes, text
 
 
 @pytest.mark.parametrize("text", lines(NOT_PRIVATE, GERMAN_KEEP, ENGLISH_KEEP, MORE_KEEP, EVERYDAY))

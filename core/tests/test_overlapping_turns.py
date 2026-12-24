@@ -29,7 +29,7 @@ from pebbo.routines.structure import RoutineRequest
 from pebbo.routines.tools import question_about, routine_text
 from pebbo.store import WITHDRAWN_SUMMARY
 from pebbo.tools import builtin_tools
-from pebbo.tools.memory import NOTHING_FORGOTTEN, ONE_AT_A_TIME
+from pebbo.tools.memory import ASK_FIRST, NOTHING_FORGOTTEN, ONE_AT_A_TIME
 from pebbo.tools.registry import Consent, ToolContext
 from pebbo.voice import sentences
 from pebbo.voice.assistant import ActionAgent
@@ -501,7 +501,7 @@ def test_what_was_lost_is_not_replaced_by_a_fact_that_fits_less(slow: Slow) -> N
         await remember(room, slow, room.sara.id, OLD)
         await fails(room, slow, room.sara.id, MILKY)
         said = await asks(room, slow, "Vergiss das mit dem Kaffee mit Milch.", OLD)
-        assert said == [f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}"] and OLD in room.facts(room.sara)
+        assert said == [f"{NOTHING_FORGOTTEN} {ASK_FIRST}"] and OLD in room.facts(room.sara)
         assert await asks(room, slow, ABOUT_COFFEE, OLD) == [f"Okay, vergessen: {OLD}."]
 
     scene(play, slow)
@@ -527,6 +527,37 @@ def test_what_was_lost_is_not_replaced_by_a_fact_that_fits_less(slow: Slow) -> N
         (OLD, "Die Kaffeemaschine geht nicht mehr.", "Vergiss das mit der Kaffeemaschine.", False),
         # One word fits what was lost, another one the fact, so nobody can tell.
         (OLD, "Merk dir, dass ich Tee mag.", "Vergiss das mit dem Tee und dem Kaffee.", False),
+        # Neither of them has the word of the request, only one like it.
+        (
+            "Hat Angst vor dem Zahnarzt",
+            "Merk dir meine Zahnarzttermine.",
+            "Vergiss das mit dem Zahnarzttermin.",
+            False,
+        ),
+        (
+            "Hat Angst vor dem Zahnarzt",
+            "Merk dir meinen Zahnarzttermin.",
+            "Vergiss das mit den Zahnarztterminen.",
+            False,
+        ),
+        (
+            "Spielt Fussball",
+            "Merk dir, dass mein Fussballtrainer Leon heisst.",
+            "Vergiss das mit dem Fussballtraining.",
+            False,
+        ),
+        (
+            "Spielt Fussball",
+            "Merk dir mein Fussballtraining.",
+            "Vergiss das mit dem Fussballtrainer.",
+            False,
+        ),
+        ("Hates secretarial work", "Remember my two secretaries.", "Forget about the secretary.", False),
+        ("Hates secretarial work", "Remember my secretary.", "Forget about the secretaries.", False),
+        ("Enjoys photography", "Remember my photographing trip.", "Forget about the photographer.", False),
+        # The fact has the word itself, in the singular or the plural.
+        ("Hat einen Zahnarzttermin", "Merk dir meine Zahnarzttermine.", "Vergiss die Zahnarzttermine.", True),
+        ("Hates secretaries", "Remember my secretarial work.", "Forget about the secretaries.", True),
         # They name the fact, and what was lost only has a longer word for it.
         (OLD, "Merk dir, dass die Kaffeemaschine kaputt ist.", ABOUT_COFFEE, True),
         ("Spielt Fussball", "Merk dir mein Fussballtraining.", "Vergiss das mit dem Fussball.", True),
@@ -563,7 +594,7 @@ def test_after_a_failure_the_words_of_the_request_decide_which_one_is_meant(
         await fails(room, slow, room.sara.id, lost)
         for _ in range(1 if gone else 2):  # Repeating it makes nothing clearer.
             said = await asks(room, slow, text, fact)
-            assert said == [f"Okay, vergessen: {fact}." if gone else f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}"]
+            assert said == [f"Okay, vergessen: {fact}." if gone else f"{NOTHING_FORGOTTEN} {ASK_FIRST}"]
         assert (fact in room.facts(room.sara)) is not gone
 
     scene(play, slow)
@@ -575,9 +606,22 @@ def test_what_was_lost_counts_until_something_else_was_stored(slow: Slow) -> Non
     async def play(room: Room) -> None:
         await remember(room, slow, room.sara.id, "Spielt Fussball")
         await fails(room, slow, room.sara.id, "Merk dir, dass mein Fussballtraining am Dienstag ist.")
-        assert await asks(room, slow, text, "Spielt Fussball") == [f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}"]
+        assert await asks(room, slow, text, "Spielt Fussball") == [f"{NOTHING_FORGOTTEN} {ASK_FIRST}"]
         await remember(room, slow, room.sara.id, "Mag Tee")
         assert await asks(room, slow, text, "Spielt Fussball") == ["Okay, vergessen: Spielt Fussball."]
+
+    scene(play, slow)
+
+
+def test_the_answer_after_a_failure_names_a_way_that_works(slow: Slow) -> None:
+    """Saying the same again does not help. The words of the stored fact do."""
+
+    async def play(room: Room) -> None:
+        await remember(room, slow, room.sara.id, OLD)
+        await fails(room, slow, room.sara.id, "Ich trinke keinen Kaffee mehr.")
+        [said] = await asks(room, slow, "Vergiss, dass ich Kaffee trinke.", OLD)
+        assert said == f"{NOTHING_FORGOTTEN} {ASK_FIRST}" and "Kaffee" not in said
+        assert await asks(room, slow, "Vergiss, dass ich Kaffee mag.", OLD) == [f"Okay, vergessen: {OLD}."]
 
     scene(play, slow)
 

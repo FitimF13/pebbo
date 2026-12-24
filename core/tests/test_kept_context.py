@@ -133,6 +133,8 @@ NOT_FOR_OTHERS = [
     "Das geht niemanden etwas an.",
     "Das mit dem Kaffee soll weg.",
     "Tom darf nichts vom Zahnarzt wissen.",
+    "Das soll unter uns bleiben.",
+    "Ich will, dass das unter uns bleibt.",
     "That's nobody's business.",
     "What I said about the coffee is not true.",
     "I don't want anyone to know about the dentist.",
