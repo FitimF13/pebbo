@@ -304,7 +304,6 @@ MISPLACED: list[dict[str, Any]] = [
     {"weekdays": [8]},
     {"days": ["Monster"]},
     {"weekdays": False},
-    {"days": None},
     {"weekdays": [], "days": ["Mo"]},
     {"weekdays": ["Mo"], "days": []},
 ]
@@ -471,9 +470,7 @@ def taught(store: Store, person: Person, **routine: Any) -> str:
     return result.say if not drafts else SAVE_QUESTION
 
 
-@pytest.mark.parametrize(
-    "extra", [{"weekdays": ["Mo"]}, {"days": []}, {"days": ["täglich"]}, *UNKNOWN], ids=str
-)
+@pytest.mark.parametrize("extra", [{"weekdays": ["Mo"]}, {"days": ["täglich"]}, *UNKNOWN], ids=str)
 @pytest.mark.parametrize("trigger", [*CLOCKS, *EVENTS], ids=by_type)
 def test_days_beside_the_trigger_are_never_dropped(
     store: Store, sara: Person, door: Door, trigger: dict[str, Any], extra: dict[str, Any]
@@ -890,12 +887,12 @@ def test_a_range_is_not_its_two_ends(store: Store, sara: Person, words: str) -> 
     assert taught(store, sara, trigger=trigger, description=words) == WORDS
 
 
-@pytest.mark.parametrize("words", ["So wie immer", "Licht für die Montage", "Montage", "Alle Montagelampen"])
+@pytest.mark.parametrize("words", ["So wie immer", "so wie immer, do it", "das ist so"])
 def test_ordinary_words_are_no_days(store: Store, sara: Person, words: str) -> None:
     assert taught(store, sara, trigger=CLOCKS[0], note=words) == SAVE_QUESTION
 
 
-@pytest.mark.parametrize("words", ["So um zwei", "So", "Mo wie immer", "Alle Montage", "an allen Montagen"])
+@pytest.mark.parametrize("words", ["So um zwei", "So", "Mo wie immer", "Alle Montage", "Montage"])
 def test_a_short_day_is_still_one(store: Store, sara: Person, words: str) -> None:
     assert taught(store, sara, trigger=CLOCKS[0], note=words) == WORDS
 
@@ -911,3 +908,40 @@ def test_the_next_attempt_knows_why_the_last_one_was_refused(home: Home, sara: P
     assert WORDS in asked() and said.endswith(SAVE_QUESTION)
     phone.says("Lieber um drei", TEACH, routine=light("15:00"))
     assert WORDS not in asked()
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        *("jeden do", "jeden so", "nur do", "nur so.", "am do", "immer am so", "do um zwei", "so um 14:00"),
+        *("Licht am do an", "jeden  do, bitte", "das licht und so"),
+    ],
+)
+def test_a_small_do_or_so_is_a_day_where_a_day_belongs(home: Home, sara: Person, words: str) -> None:
+    phone = home.phone(sara)
+    for routine in (light("14:00", repeat=words), lamp({"repeat": words})):
+        assert phone.says("Um zwei das Licht an", TEACH, routine=routine) == WORDS
+        assert phone.says("Ja", YES) == NOTHING_OPEN
+    assert not home.statuses() and not switched_days(home)
+
+
+@pytest.mark.parametrize("blank", [None, "", [], {}], ids=str)
+@pytest.mark.parametrize(
+    "field", ["day", "days", "weekday", "day_of_month", "wochentage", "monday", "repeat"]
+)
+def test_a_blank_field_is_passed_over_everywhere(
+    store: Store, sara: Person, door: Door, field: str, blank: object
+) -> None:
+    extra = {field: blank}
+    say, tool = {"type": "say", "text": "Hallo"}, {"type": "tool", "tool": "list_events"}
+    routines: list[dict[str, Any]] = [
+        {"trigger": CLOCKS[0], **extra},
+        *({"trigger": trigger | extra} for trigger in (*CLOCKS, *EVENTS)),
+        *({"trigger": CLOCKS[0], "conditions": [extra | part]} for part in (WEEKDAY, *OTHER_CONDITIONS)),
+        {"trigger": CLOCKS[0], "actions": [say | extra]},
+        {"trigger": CLOCKS[0], "actions": [tool | {"arguments": extra | {"day": "heute"}}]},
+    ]
+    for routine in routines:
+        assert taught(store, sara, **routine) == SAVE_QUESTION
+        for draft in routine_book(store).routines():
+            assert routine_book(store).delete(draft)
