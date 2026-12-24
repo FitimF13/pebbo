@@ -24,6 +24,7 @@ from pebbo.people.speaker import (
 from pebbo.presence import presence_for
 from pebbo.routines.talk import RoutineTalk
 from pebbo.store import Person, Store
+from pebbo.timers import LocalTimers
 
 # An uncertain short turn does not turn a recognised person into a guest.
 _SECONDS_TO_LOSE_IDENTITY = 3.0
@@ -195,6 +196,9 @@ class ConversationState:
     # What this conversation's voices are reported with, so Pebbo says a private reminder only
     # in the conversation in which it recognised the person (pebbo.delivery).
     voice_source: object = field(default_factory=object, repr=False, compare=False)
+    # The short timers of the PC app or body this conversation runs on (pebbo.timers). They
+    # outlast the conversation and end with the connection. A phone's chat has none.
+    timers: LocalTimers | None = field(default=None, repr=False, compare=False)
     _voices: list[Voice] = field(default_factory=list)
     _heard: int = 0
     _applied: int = 0

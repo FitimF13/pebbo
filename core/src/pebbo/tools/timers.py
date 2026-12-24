@@ -1,0 +1,265 @@
+"""Tools for short timers at the PC app or body someone is speaking to (decision 146).
+
+They are for everyone, also for a guest, and read or keep nothing about anyone: a timer has a
+length and nothing else. The timers themselves belong to the conversation of one connected PC
+app or body (``pebbo.timers``). A call from anywhere else, such as the phone app's chat or a
+routine, finds none and is refused. They have nothing to do with the timers of Home Assistant,
+which are that integration's own tools.
+
+The sentences are German or English, as the Pebbo they are said at speaks.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from pebbo.timers import MAX_SECONDS, MAX_TIMERS, MIN_SECONDS, LocalTimers, listed, spoken_length, spoken_rest
+from pebbo.tools.registry import Preview, Tool, ToolContext, ToolRegistry, ToolResult, flag
+
+# Said where there is no Pebbo to say the end at. German like everything else there.
+NOT_HERE = "Einen Timer stelle ich nur, wenn du direkt mit einem Pebbo sprichst, nicht hier."
+NOT_IN_A_ROUTINE = "Einen Timer kann ich nur im Gespräch an einem Pebbo stellen, nicht in einer Routine."
+_UNAVAILABLE = ToolResult(NOT_HERE, ok=False, outcome="unavailable")
+# The conversation ended while the model decided. Nobody is there to hear a sentence about it.
+_ENDED = ToolResult(ok=False, outcome="ended")
+_PARTS = (("hours", 3600), ("minutes", 60), ("seconds", 1))
+
+_SENTENCES: dict[str, dict[str, str]] = {
+    "de": {
+        "started": "Timer gestellt: {length}.",
+        "changed": "Timer geändert: {length}.",
+        "known": "Ein Timer über {length} läuft hier schon, noch {rest}.",
+        "too short": "Ein Timer geht hier ab {shortest}.",
+        "too long": "Ein Timer geht hier höchstens {longest}.",
+        "full": "Hier laufen schon {most} Timer, mehr gehen nicht. Brich zuerst einen ab.",
+        "invalid": "Sag mir bitte, wie lange der Timer laufen soll.",
+        "unclear": "Sag mir bitte noch einmal, welchen Timer du meinst.",
+        "none": "Hier läuft gerade kein Timer.",
+        "running": "Der Timer über {length} läuft noch {rest}.",
+        "over": "Der Timer über {length} ist abgelaufen.",
+        "cancelled": "Timer abgebrochen: {length}.",
+        "all cancelled": "Alle Timer abgebrochen.",
+        "missing": "Einen Timer über {length} gibt es hier nicht.",
+        "which": "Hier laufen {count} Timer: {lengths}. Sag mir, welchen ich abbrechen soll, oder alle.",
+    },
+    "en": {
+        "started": "Timer set: {length}.",
+        "changed": "Timer changed: {length}.",
+        "known": "A timer for {length} is already running here, {rest} left.",
+        "too short": "A timer here needs at least {shortest}.",
+        "too long": "A timer here runs for {longest} at most.",
+        "full": "{most} timers are already running here, which is the most. Cancel one first.",
+        "invalid": "Please tell me how long the timer should run.",
+        "unclear": "Please tell me again which timer you mean.",
+        "none": "No timer is running here right now.",
+        "running": "The timer for {length} has {rest} left.",
+        "over": "The timer for {length} is done.",
+        "cancelled": "Timer cancelled: {length}.",
+        "all cancelled": "All timers cancelled.",
+        "missing": "There is no timer for {length} here.",
+        "which": "{count} timers are running here: {lengths}. Tell me which one to cancel, or all of them.",
+    },
+}
+
+
+def timers_of(context: ToolContext) -> LocalTimers | None:
+    """The timers of the PC app or body the call comes from, or ``None`` if it comes from elsewhere.
+
+    Only a conversation at a Pebbo has any. A phone's chat never does, whatever its state holds.
+    """
+    state = context.state
+    timers = getattr(state, "timers", None)
+    if not isinstance(timers, LocalTimers) or getattr(state, "by_phone", False):
+        return None
+    return timers
+
+
+def _say(timers: LocalTimers, sentence: str, **values: object) -> str:
+    return _SENTENCES[timers.language][sentence].format(**values)
+
+
+def length_of(arguments: dict[str, Any]) -> int | None:
+    """The length a call names in hours, minutes and seconds, in whole seconds. ``None`` if it names none.
+
+    Models write numbers as text now and then. Anything else is no length.
+
+    Raises:
+        ValueError: A part is no number, or not a length.
+    """
+    total, named = 0.0, False
+    for key, factor in _PARTS:
+        value = arguments.get(key)
+        if value is None or value == "":
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            raise ValueError(key)
+        amount = float(value)
+        if not math.isfinite(amount) or amount < 0:
+            raise ValueError(key)
+        total, named = total + amount * factor, True
+    if not named:
+        return None
+    # Far beyond the limit there is nothing to tell apart, and no huge number to carry around.
+    return round(min(total, MAX_SECONDS + 1.0))
+
+
+async def start_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+    timers = timers_of(context)
+    if timers is None:
+        return _UNAVAILABLE
+    language = timers.language
+    try:
+        seconds = length_of(arguments)
+    except ValueError:
+        seconds = None
+    if seconds is None:
+        return ToolResult(_say(timers, "invalid"), ok=False, outcome="invalid")
+    outcome, timer = timers.start(seconds, replace=flag(arguments, "replace"))
+    if outcome == "ended":
+        return _ENDED
+    length = spoken_length(seconds, language)
+    values: dict[str, object] = {
+        "length": length,
+        "shortest": spoken_length(MIN_SECONDS, language),
+        "longest": spoken_length(MAX_SECONDS, language),
+        "most": MAX_TIMERS,
+    }
+    if outcome == "known" and timer is not None:
+        rest = next(left for running, left in timers.status() if running == timer.seconds and left > 0)
+        values["rest"] = spoken_rest(rest, language)
+    return ToolResult(
+        _say(timers, outcome, **values),
+        ok=outcome in ("started", "changed", "known"),
+        outcome=outcome,
+        data={"seconds": seconds} if timer is not None else {},
+    )
+
+
+async def timer_status(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+    timers = timers_of(context)
+    if timers is None:
+        return _UNAVAILABLE
+    if timers.closed:
+        return _ENDED
+    language = timers.language
+    status = timers.status()
+    if not status:
+        return ToolResult(_say(timers, "none"), outcome="none")
+    sentences = [
+        _say(
+            timers,
+            "running" if left > 0 else "over",
+            length=spoken_length(seconds, language),
+            rest=spoken_rest(left, language),
+        )
+        for seconds, left in status
+    ]
+    return ToolResult(
+        " ".join(sentences), outcome="running", data={"seconds": [seconds for seconds, _left in status]}
+    )
+
+
+async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+    timers = timers_of(context)
+    if timers is None:
+        return _UNAVAILABLE
+    language = timers.language
+    try:
+        seconds = length_of(arguments)
+    except ValueError:
+        return ToolResult(_say(timers, "unclear"), ok=False, outcome="invalid")
+    outcome, about = timers.cancel(seconds, everything=flag(arguments, "all"))
+    if outcome == "ended":
+        return _ENDED
+    lengths = [spoken_length(timer.seconds, language) for timer in about]
+    if outcome == "cancelled":
+        say = (
+            _say(timers, "cancelled", length=lengths[0])
+            if len(lengths) == 1
+            else _say(timers, "all cancelled")
+        )
+        return ToolResult(say, outcome=outcome, data={"seconds": [timer.seconds for timer in about]})
+    if outcome == "missing" and seconds is not None:
+        return ToolResult(
+            _say(timers, "missing", length=spoken_length(seconds, language)), ok=False, outcome=outcome
+        )
+    if outcome == "which":
+        say = _say(timers, "which", count=len(lengths), lengths=listed(lengths, language))
+        return ToolResult(say, ok=False, outcome=outcome)
+    return ToolResult(_say(timers, "none"), ok=False, outcome="none")
+
+
+def _not_in_a_routine(_arguments: dict[str, Any]) -> Preview:
+    """A routine runs without a conversation, so there is no Pebbo to say the end at."""
+    return Preview(problem=NOT_IN_A_ROUTINE)
+
+
+_LENGTH: dict[str, Any] = {
+    "hours": {"type": "number", "description": "Stunden, sonst weglassen"},
+    "minutes": {"type": "number", "description": "Minuten, sonst weglassen"},
+    "seconds": {"type": "number", "description": "Sekunden, sonst weglassen"},
+}
+
+
+def register_timer_tools(registry: ToolRegistry) -> None:
+    registry.register(
+        Tool(
+            name="start_timer",
+            description=(
+                "Stellt an diesem Pebbo einen kurzen Timer, dessen Ende Pebbo einmal ansagt. Für alle, auch "
+                "für Gäste. Nur wenn jemand einen Timer oder Countdown für eine Dauer möchte, zum Beispiel "
+                "'Stell einen Timer auf 5 Minuten' oder 'Set a timer for 5 minutes'. Die Dauer genau wie "
+                "gesagt: 'anderthalb Minuten' ist minutes 1 und seconds 30. Höchstens 2 Stunden. Nicht "
+                "für eine Uhrzeit und nicht, wenn Pebbo an eine Sache erinnern soll: das ist set_reminder."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    **_LENGTH,
+                    "replace": {
+                        "type": "boolean",
+                        "description": (
+                            "true, wenn die Person den eben gestellten Timer korrigiert oder neu startet, "
+                            "zum Beispiel 'nein, zehn Minuten'. Sonst weglassen."
+                        ),
+                    },
+                },
+            },
+            run=start_timer,
+            permission="everyone",
+            preview=_not_in_a_routine,
+        )
+    )
+    registry.register(
+        Tool(
+            name="timer_status",
+            description=(
+                "Sagt, wie lange die Timer an diesem Pebbo noch laufen, zum Beispiel bei 'Wie lange noch?' "
+                "oder 'How much time is left?'. Pebbo weiss das nur durch dieses Werkzeug."
+            ),
+            parameters={"type": "object", "properties": {}},
+            run=timer_status,
+            permission="everyone",
+            preview=_not_in_a_routine,
+        )
+    )
+    registry.register(
+        Tool(
+            name="cancel_timer",
+            description=(
+                "Bricht einen Timer an diesem Pebbo ab, zum Beispiel bei 'Brich den Timer ab', 'Lösch den "
+                "Timer' oder 'Cancel the timer'. Laufen mehrere, die Dauer des gemeinten Timers angeben."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    **_LENGTH,
+                    "all": {"type": "boolean", "description": "true, wenn alle Timer gemeint sind"},
+                },
+            },
+            run=cancel_timer,
+            permission="everyone",
+            preview=_not_in_a_routine,
+        )
+    )

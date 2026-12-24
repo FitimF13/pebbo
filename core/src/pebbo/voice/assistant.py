@@ -71,6 +71,12 @@ KNOWLEDGE_RULE = (
     "erfinde nie Erinnerungen, Vorlieben, Eigenschaften oder Erlebnisse von jemandem. Wenn du etwas nicht "
     "weisst, frag nach oder sag es ehrlich."
 )
+# Timers are for everyone who speaks to a Pebbo (decision 146), so guests hear this too.
+TIMER_RULE = (
+    "Einen kurzen Timer bekommt hier jeder, auch ein Gast. Er wird nach deiner Antwort von selbst gestellt, "
+    "abgefragt oder abgebrochen und danach kurz bestätigt. Antworte darauf nur kurz, etwa 'Gern!', und "
+    "nenne nie selbst eine Restzeit."
+)
 # For a turn in a known person's conversation whose voice Pebbo did not surely recognise.
 UNSURE_RULES = (
     "Du bist mitten in einem Gespräch, hast die Stimme in diesem Satz aber nicht sicher erkannt. "
@@ -156,7 +162,7 @@ def context_for(
     """
     lines = [CONTEXT_MARKER, f"Jetzt ist {clock.describe_now(reference)}."]
     if person is None and unsure:
-        return "\n".join([*lines, *UNSURE_RULES, KNOWLEDGE_RULE])
+        return "\n".join([*lines, *UNSURE_RULES, TIMER_RULE, KNOWLEDGE_RULE])
     if person is None:
         lines += [
             "Du erkennst die Menschen im Haushalt an ihrer Stimme. Diese Stimme hast du gerade nicht "
@@ -173,6 +179,7 @@ def context_for(
             'frag Tom doch selbst!"',
             'Sagt der Gast "Merk dir, dass ich gern Tee trinke", antwortest du nur "Tee, gute Wahl!" und '
             "sonst nichts.",
+            TIMER_RULE,
             KNOWLEDGE_RULE,
         ]
         return "\n".join(lines)
@@ -227,6 +234,9 @@ def context_for(
     sources = [text for text in extra if text]
     lines += sources or [NO_DEVICES_RULE]
     lines += [KNOWLEDGE_RULE, ACTIONS_RULE]
+    if channel == "voice":
+        # The phone app's chat has no Pebbo to say the end of a timer at.
+        lines.append(TIMER_RULE)
     return "\n".join(lines)
 
 

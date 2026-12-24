@@ -22,6 +22,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 ### Act
 
+- Short timers for everyone who speaks to Pebbo, also guests: from 5 seconds to 2 hours, up to three per body, kept in memory only and ended with one spoken sentence at the body where they were set. See [timers](features.md#timers).
 - Smart home and music through Home Assistant's MCP server (and Music Assistant inside it): Pebbo uses its tools like its own and knows the state of the devices. Any MCP server can be added in the control centre. See [smart home and music](smart-home.md).
 - In preparation: a Home Assistant and Music Assistant of Pebbo's own, in containers that only the instance's computer reaches and that have no way to the internet, with a local page that keeps their web pages from loading anything from the internet in the browser. See [home stack](home-stack.md).
 - Routines taught in plain language ("Wenn ich gehe und niemand mehr da ist, schalte alle Lichter aus"), read back and saved only after a yes, by voice or in the phone app's chat. They run in the core, even without a language model.

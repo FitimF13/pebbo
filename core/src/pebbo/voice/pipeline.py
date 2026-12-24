@@ -33,6 +33,7 @@ from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import SpeakerRecognizer
 from pebbo.reminders import ReminderScheduler
 from pebbo.store import Person, Store
+from pebbo.timers import LocalTimers
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolRegistry
 from pebbo.voice.announce import Announcements, DiscreetTTSService, TextTransform, private_speech_path
@@ -237,6 +238,10 @@ async def run_conversation(
 
         return await announcements.say(text, allowed, queue)
 
+    # Short timers of this PC app or body. Their end is said here and nowhere else, after whoever
+    # is speaking, and they are gone when the client disconnects (decision 146).
+    timers = state.timers = LocalTimers(announce, language=config.language, hear_out=floor.understood)
+
     async def on_private_played(text: str) -> None:
         # Its echo in the microphone is Pebbo's own voice, like that of any answer, and must not
         # become part of the conversation.
@@ -344,6 +349,7 @@ async def run_conversation(
         logger.info("Client connected")
         await send({"type": "wake", "state": "asleep" if config.require_wake_phrase else "awake"})
         services.scheduler.connect(speak, state.voice_source, announce)
+        timers.watch()
         await services.scheduler.deliver_due()
 
     @transport.event_handler("on_client_disconnected")
@@ -356,4 +362,6 @@ async def run_conversation(
     try:
         await runner.run()
     finally:
+        # However the conversation ended: its timers end with it and are never said later.
+        await timers.close()
         unsubscribe()

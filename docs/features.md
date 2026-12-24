@@ -58,6 +58,20 @@ Each person sees and can change their delivery rules in the app.
 
 Current state: the voice, the app's requests from the home network and the away switch are used. Watching for phones on the Wi-Fi, the relay and beacons are open, and the app has no screen for the rules yet, only the API.
 
+## Timers
+
+Anyone who speaks to Pebbo can set a short timer, also a guest: "Stell einen Timer auf zehn Minuten" (set a timer for ten minutes), "Wie lange noch?" (how long is left?), "Brich den Timer ab" (cancel the timer). A timer is no reminder. It has a length and nothing else, belongs to nobody and is never stored (decision 146).
+
+- **Where it lives:** in the core's memory, with the connection of the body it was asked at, which is the PC app's page or a desk robot. Only that body says its end, and only people who speak there can ask about it or cancel it. The phone app's chat, routines and integrations cannot set or reach one. Home Assistant's own timers are separate tools of that integration.
+- **How long and how many:** from 5 seconds to 2 hours, at most three at a time per body and one per length. Asking twice for the same timer starts one, and Pebbo says how long it still runs. "Nein, zehn Minuten" (no, ten minutes) replaces the timer that was set last.
+- **Cancelling:** "Brich den Timer ab" or "Lösch den Timer", with its length when several run ("den über zehn Minuten"), or all of them. "Stopp den Timer" does not cancel it: "Stopp" and "stop" stay Pebbo's stop words, so the conversation ends and the timer goes on.
+- **The end:** one short sentence that names only the length, "Der Timer über 10 Minuten ist abgelaufen" (the timer for 10 minutes is done). Pebbo waits for whoever is speaking and says it once. If someone starts to speak, at this body or another one, or the body stops playing, the sentence is cut off and not repeated. If not a word of it could be said, Pebbo tries again every few seconds for one minute and then drops the timer. There is no tone, no caption and no sign of its own on the screen, and the sentence does not become part of the conversation.
+- **When it ends early:** a timer ends without a sound when its body disconnects: **Schlafen legen** or a closed page in the PC app, a body that loses the Wi-Fi or is removed, and a restart of the core. A body that connects again starts without timers. A conversation that goes back to sleep does not end them.
+- **Mute and quiet hours:** a muted microphone does not stop a running timer, and its end is still said: the core is not told about the mute. Quiet hours do not hold it back either, because someone at that body asked for it at most two hours earlier.
+- **Language:** the sentences are German or English and follow the speech language of the core (`PEBBO_LANGUAGE`, German unless it is set to `en`). Everything else the core says stays German for now (decision 105), so the English sentences are prepared for an English Pebbo rather than part of one.
+
+Current state: the tools and the timers run in the core. `core/tests/test_timers.py` checks them offline with a clock only the test moves and a stand-in for the loudspeaker, and runs four scenes through the voice pipeline as the core puts it together. How reliably the local model picks the timer tools from German and English sentences has not been measured yet.
+
 ## Proactive behaviour
 
 - **Reminders:** spoken or pushed as described above.
@@ -104,7 +118,7 @@ Pebbo learns voices gradually in everyday use. Only the owner adds people.
 2. When Pebbo hears an unknown voice, it asks casually who it is. If the answer matches an invited person, that person confirms once in their app, so nobody can simply claim to be someone else.
 3. From then on, Pebbo collects voice samples whenever it is confident who is speaking. Until it is confident enough, it asks briefly ("Sara, bist du das?") before sharing anything personal.
 
-**Guest mode** applies to unknown or uncertain voices: general questions, timers, music and jokes work. Personal memories, reminders, calendars and devices that need approval do not.
+**Guest mode** applies to unknown or uncertain voices: general questions, [timers](#timers), music and jokes work. Personal memories, reminders, calendars and devices that need approval do not.
 
 **Several voices in one conversation:** a short, unclear sentence keeps the person Pebbo recognised before, but a voice that clearly sounds different is treated as a guest at once. Keeping the person only keeps the conversation going: what Pebbo knows about them and does for them needs their voice in that very sentence. Without it Pebbo answers that sentence on its own, briefly: neither what was said or answered before nor what Pebbo keeps about anyone reaches the language model, and Pebbo asks to hear a request again in a whole sentence. This also holds when the voice is recognised a moment too late or was not heard completely. The person then goes on where they were, without that sentence in between (decision 151). When someone else starts speaking, what the person before said is kept as a short summary for them and removed from the conversation, so the guest never hears it, not even from the language model's memory of the last minutes (decision 98). Only a self-introduction ("Ich bin Sara", "Sara hier") claims a voice; a guest who talks about Sara does not.
 

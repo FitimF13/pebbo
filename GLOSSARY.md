@@ -76,6 +76,10 @@ _Avoid_: Sync, transfer, export
 A behaviour a person taught Pebbo in plain language, which Pebbo confirms, saves and then runs on its own.
 _Avoid_: Automation, rule, script
 
+**Timer**:
+A short countdown that anyone who speaks to a body starts there, and whose end that body says once. It belongs to nobody and is never stored.
+_Avoid_: Reminder (which belongs to a person), alarm, Home Assistant timer
+
 **Outbox**:
 The due reminders of one person that wait for their phone until the person acknowledges them, because Pebbo could not say them out loud, or said them and waits for the acknowledgement.
 _Avoid_: Queue, inbox, notification list
