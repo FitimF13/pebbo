@@ -457,6 +457,7 @@ export const de = {
     connect: 'Verbinden',
     connected: 'Instanz verbunden.',
     handoffs: 'Übergaben',
+    noText: 'Text nicht gespeichert',
     to: (peer: string) => `An ${peer}`,
     from: (peer: string) => `Von ${peer}`,
     status: {

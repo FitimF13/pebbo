@@ -447,6 +447,7 @@ export const en: Messages = {
     connect: 'Connect',
     connected: 'Instance connected.',
     handoffs: 'Handoffs',
+    noText: 'Text not stored',
     to: (peer) => `To ${peer}`,
     from: (peer) => `From ${peer}`,
     status: {

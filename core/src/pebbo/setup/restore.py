@@ -242,9 +242,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
             "DELETE FROM peer_invites",
         )
     )
-    handoffs = db.execute(
-        "UPDATE handoffs SET status = 'failed', decided_at = ? WHERE status = 'pending'", (now,)
-    ).rowcount
+    handoffs = _close_handoffs(db, now)
     voices, questions = forget_voices_in(db)
     homes = _forget_moved_homes(db)
     requests = void_in(db, now)
@@ -277,6 +275,31 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
         ),
         *([Item("homes", "ok", _MOVED.format(homes))] if homes else []),
     ]
+
+
+def _close_handoffs(db: sqlite3.Connection, now: float) -> int:
+    """Close every handoff that waited for a yes, without its text and recipient, and count them.
+
+    A backup can be older than a rejection, a receipt or the end of a pairing. Said here in full and
+    checked, rather than left to a foreign key or to the rules a running core has on its connection.
+    Handoffs that were closed before stay as they are, with their delivery identifiers.
+    """
+    db.execute("DELETE FROM handoff_people")
+    closed = db.execute(
+        "UPDATE handoffs SET status = 'failed', decided_at = ?, content = '', person_name = '' "
+        "WHERE status = 'pending' RETURNING id",
+        (now,),
+    ).fetchall()
+    left = db.execute(
+        "SELECT 1 FROM handoffs WHERE status = 'pending' UNION ALL SELECT 1 FROM handoff_people "
+        "UNION ALL SELECT 1 FROM peers UNION ALL SELECT 1 FROM peer_invites"
+    ).fetchone()
+    kept = (
+        "SELECT 1 FROM handoffs WHERE id = ? AND (status <> 'failed' OR content <> '' OR person_name <> '')"
+    )
+    if left or any(db.execute(kept, (row[0],)).fetchone() for row in closed):
+        raise archive.ArchiveError("The handoffs and pairings in this backup could not be closed completely.")
+    return len(closed)
 
 
 _MOVED = (

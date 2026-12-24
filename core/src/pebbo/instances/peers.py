@@ -86,10 +86,12 @@ WHEN NEW.status = 'pending' AND NEW.peer_id IS NOT NULL
 BEGIN
     UPDATE handoffs SET status = 'failed', decided_at = unixepoch() WHERE id = OLD.id;
 END;
--- A restore also closes older drafts after removing all pairings. Preserve completed history.
+-- Only a draft of this format loses its text and recipient when it closes. A draft of an earlier
+-- core has no delivery identifier: it can never be sent and stays readable as it was written,
+-- also when its pairing is gone. A restore empties what it closes itself (pebbo.setup.restore).
 CREATE TEMP TRIGGER IF NOT EXISTS handoff_closed AFTER UPDATE OF status ON main.handoffs
 WHEN OLD.status = 'pending' AND NEW.status <> 'pending'
-    AND (NEW.peer_id IS NULL OR EXISTS (SELECT 1 FROM handoff_ids WHERE handoff_id = NEW.id))
+    AND EXISTS (SELECT 1 FROM handoff_ids WHERE handoff_id = NEW.id)
 BEGIN
     UPDATE handoffs SET content = '', person_name = '' WHERE id = NEW.id;
 END;
@@ -188,7 +190,8 @@ class Peers:
                 self._db.execute("DROP INDEX handoff_delivery")
                 self._db.execute("ALTER TABLE handoffs DROP COLUMN delivery")
                 self._db.execute("ALTER TABLE handoffs DROP COLUMN receipt_digest")
-            # Earlier drafts never bound the person or pairing. A restore counts its own closures.
+            # Earlier drafts never bound the person or pairing, so they close here. Their text and
+            # person stay for the owner to read. A restore counts and empties its own closures.
             self._db.execute(
                 "UPDATE handoffs SET status = 'failed', decided_at = ? WHERE status = 'pending' "
                 "AND (peer_id IS NULL OR NOT EXISTS "

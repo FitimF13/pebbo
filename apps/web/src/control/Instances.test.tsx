@@ -46,6 +46,23 @@ test.each([
   expect(screen.getAllByRole('status').map((element) => element.textContent).join()).not.toMatch(/zugestellt|delivered/);
 });
 
+test.each([
+  ['de', 'Text nicht gespeichert', 'Empfang nicht bestätigt', /^An Zuhause · [^·]+$/],
+  ['en', 'Text not stored', 'Not confirmed', /^To Zuhause · [^·]+$/],
+] as const)('names in %s a closed handoff that keeps no text and no person', async (language, title, status, meta) => {
+  const closed = { ...overview.handoffs[0]!, person: '', content: '', status: 'failed' };
+  mockCore({ '/instances': { ...overview, handoffs: [closed, overview.handoffs[1]] } });
+  renderPanel(<Instances />, language);
+
+  const entry = (await screen.findByText(title)).closest('li')!;
+  expect(entry.querySelector('.entry-title')!.textContent).toBe(`${title} ${status}`);
+  expect(entry.querySelector('.entry-meta')!.textContent).toMatch(meta);
+  // An entry that still has its text and person shows both as before.
+  const kept = screen.getByText('Schlüssel abholen').closest('li')!;
+  expect(kept.querySelector('.entry-meta')!.textContent).toMatch(/ · Sara · /);
+  expect(screen.getAllByText(title)).toHaveLength(1);
+});
+
 test('a double click approves only the handoff that was read', async () => {
   vi.useFakeTimers();
   let handoffs = [

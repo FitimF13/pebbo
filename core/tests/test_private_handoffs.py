@@ -2,7 +2,9 @@
 
 import asyncio
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Any
@@ -414,3 +416,153 @@ def test_a_live_early_v2_database_keeps_receipts_when_the_identifier_moves(tmp_p
     with closing(sqlite3.connect(path)) as db:
         assert not db.execute("SELECT 1 FROM sqlite_master WHERE type = 'trigger'").fetchall()
         assert "delivery" not in {row[1] for row in db.execute("PRAGMA table_info(handoffs)")}
+
+
+def test_an_upgrade_keeps_an_earlier_draft_that_lost_its_pairing_closed_and_readable(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.sqlite3"
+    with closing(Store(path)) as store:
+        store.add_person("Example One", "owner")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE peers (
+                id INTEGER PRIMARY KEY, name TEXT, address TEXT, outgoing_token TEXT,
+                incoming_token_hash TEXT UNIQUE, created_at REAL
+            );
+            INSERT INTO peers VALUES (1, 'Home', 'http://192.168.51.10:8100', 'synthetic', 'fixture', 1);
+            CREATE TABLE handoffs (
+                id INTEGER PRIMARY KEY, peer_id INTEGER REFERENCES peers(id) ON DELETE SET NULL,
+                peer_name TEXT, direction TEXT, person_name TEXT, content TEXT,
+                status TEXT, created_at REAL, decided_at REAL
+            );
+            INSERT INTO handoffs VALUES (1, 1, 'Home', 'out', 'Example One', 'Past', 'sent', 1, 2);
+            INSERT INTO handoffs VALUES (2, 1, 'Home', 'out', 'Example One', 'Draft', 'pending', 3, NULL);
+            INSERT INTO handoffs VALUES (3, 1, 'Home', 'in', 'Example One', 'Refused', 'rejected', 4, 5);
+            -- What disconnecting did in the earlier core: the draft stayed open without its pairing.
+            DELETE FROM peers;
+        """)
+        assert db.execute("SELECT peer_id, status FROM handoffs WHERE id = 2").fetchone() == (None, "pending")
+
+    kept = [("Example One", "Refused", "rejected"), ("Example One", "Draft", "failed")]
+    kept.append(("Example One", "Past", "sent"))
+    for _ in range(2):
+        with closing(Store(path)) as store:
+            peers = Peers(store, "Work", WORK, transport=lambda *_: pytest.fail("legacy send"))
+            assert not peers.peers()
+            assert [(h.person_name, h.content, h.status) for h in peers.handoffs()] == kept
+            for approve in (True, False):
+                with pytest.raises(PeerError):
+                    peers.decide(2, approve)
+            # Pairing again with the same name gives the closed draft nothing to send.
+            fresh = peers.accept(peers.invite(), "Home", HOME, "synthetic-replacement")
+            with pytest.raises(PeerError):
+                peers.decide(2, True)
+            [again] = peers.peers()
+            assert peers.remove(again.id) and peers.peer_by_token(fresh) is None
+            assert [(h.person_name, h.content, h.status) for h in peers.handoffs()] == kept
+
+
+# Two connections to one database, as two processes or a second page of the control centre have.
+
+
+def beside(offices: Offices, name: str) -> Peers:
+    store = offices.stack.enter_context(closing(Store(offices.root / name / "pebbo.sqlite3")))
+    return Peers(store, name, WORK if name == "Work" else HOME, transport=offices.send)
+
+
+def test_two_connections_approving_at_once_send_one_message(offices: Offices) -> None:
+    other = beside(offices, "Work")
+
+    def approve(decide: Callable[[int], str], number: int, start: threading.Barrier) -> str:
+        start.wait(timeout=10)
+        try:
+            return decide(number)
+        except PeerError:
+            return "refused"
+
+    def page(number: int) -> str:
+        answer = offices.decide(number)
+        return str(answer.json()["status"]) if answer.is_success else "refused"
+
+    def beside_it(number: int) -> str:
+        return other.decide(number, True).status
+
+    for round_ in range(1, 4):
+        number = offices.draft()
+        start = threading.Barrier(2)
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(approve, page, number, start)
+            second = pool.submit(approve, beside_it, number, start)
+            assert sorted([first.result(30), second.result(30)]) == ["refused", "sent"]
+        assert len(offices.deliveries) == len(offices.home.reminders()) == round_
+        assert len({body["delivery"] for _, body, _ in offices.deliveries}) == round_
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_another_connection_cannot_decide_while_the_message_is_on_its_way(
+    offices: Offices, approve: bool
+) -> None:
+    other = beside(offices, "Work")
+    number = offices.draft()
+    refused: list[str] = []
+
+    def meanwhile() -> None:
+        with pytest.raises(PeerError):
+            other.decide(number, approve)
+        refused.extend(f"{h.status}:{h.content}:{h.person_name}" for h in other.handoffs())
+
+    offices.during = meanwhile
+    assert offices.decide(number).json()["status"] == "sent"
+    # Before the receipt the other connection saw a spent decision without the text.
+    assert refused == ["failed::"]
+    assert len(offices.deliveries) == len(offices.home.reminders()) == 1
+    assert [h.status for h in other.handoffs()] == ["sent"]
+
+
+def test_a_decision_on_one_connection_is_final_on_the_other_and_after_a_restart(offices: Offices) -> None:
+    other = beside(offices, "Work")
+    rejected, sent = offices.draft(), offices.draft()
+    assert other.decide(rejected, False).status == "rejected"
+    assert not offices.decide(rejected).is_success
+    assert offices.decide(sent).json()["status"] == "sent"
+    for _ in range(2):
+        for number in (rejected, sent):
+            for approve in (True, False):
+                with pytest.raises(PeerError):
+                    other.decide(number, approve)
+                assert not offices.decide(number, approve).is_success
+        offices.restart()
+        other = beside(offices, "Work")
+    [(_, body, token)] = offices.deliveries
+    arrived = beside(offices, "Home")
+    assert arrived.receive(token, body["delivery"], body["destination"], body["person"], body["content"])
+    with pytest.raises(PeerError):
+        arrived.receive(token, body["delivery"], body["destination"], body["person"], "other")
+    assert len(offices.home.reminders()) == 1
+    assert {h["status"] for h in offices.office.get(CONTROL).json()["handoffs"]} == {"rejected", "sent"}
+
+
+def test_unpairing_on_another_connection_ends_the_draft_before_any_decision(offices: Offices) -> None:
+    other = beside(offices, "Work")
+    number = offices.draft()
+    [peer] = other.peers()
+    assert other.remove(peer.id)
+    assert not offices.decide(number).is_success
+    offices.pair()
+    offices.restart()
+    assert not offices.decide(number).is_success
+    [closed] = offices.office.get(CONTROL).json()["handoffs"]
+    assert (closed["status"], closed["person"], closed["content"]) == ("failed", "", "")
+    assert not offices.deliveries and not offices.home.reminders()
+
+
+def test_unpairing_at_the_receiver_on_another_connection_precedes_acceptance(offices: Offices) -> None:
+    other = beside(offices, "Home")
+    [peer] = other.peers()
+    offices.during = lambda: None if other.remove(peer.id) else pytest.fail("not removed")
+    assert offices.decide(offices.draft()).json()["status"] == "failed"
+    [(url, body, token)] = offices.deliveries
+    assert offices.post(url, body, token).status_code == 401
+    offices.restart()
+    assert offices.post(url, body, token).status_code == 401
+    assert not offices.home.reminders() and not offices.desk.get(CONTROL).json()["handoffs"]
