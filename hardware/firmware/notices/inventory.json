@@ -1,0 +1,2250 @@
+{
+  "checked": "2026-12-24",
+  "pins": {
+    "xiaozhi-esp32": "831ffd14188553cc887408b75396ae38618538e0",
+    "esp-idf": "fff9895c82d744c7237be8847347bdd1b07c6643",
+    "compiler": "esp-15.2.0_20251204"
+  },
+  "image": [
+    {
+      "name": "Pebbo's board code",
+      "licence": "Apache-2.0",
+      "copyright": "Pebbo contributors",
+      "source": "https://github.com/FitimF13/pebbo/tree/main/hardware/firmware/pebbo-box-3",
+      "objects": [
+        "libmain.a(pebbo_box3_board.cc.obj)",
+        "libmain.a(core_address.cc.obj)",
+        "libmain.a(core_only_network.cc.obj)"
+      ],
+      "headers": [
+        "xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/"
+      ],
+      "header_objects": [],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "This repository."
+    },
+    {
+      "name": "Pebbo's faces",
+      "licence": "CC-BY-4.0",
+      "copyright": "Pebbo contributors",
+      "source": "https://github.com/FitimF13/pebbo/tree/main/hardware/firmware/faces",
+      "assets": [
+        "index.json",
+        "faces/png/angry.png",
+        "faces/png/confident.png",
+        "faces/png/confused.png",
+        "faces/png/cool.png",
+        "faces/png/crying.png",
+        "faces/png/delicious.png",
+        "faces/png/embarrassed.png",
+        "faces/png/funny.png",
+        "faces/png/happy.png",
+        "faces/png/kissy.png",
+        "faces/png/laughing.png",
+        "faces/png/loving.png",
+        "faces/png/neutral.png",
+        "faces/png/relaxed.png",
+        "faces/png/sad.png",
+        "faces/png/shocked.png",
+        "faces/png/silly.png",
+        "faces/png/sleepy.png",
+        "faces/png/surprised.png",
+        "faces/png/thinking.png",
+        "faces/png/winking.png"
+      ],
+      "texts": [
+        "docs/LICENSE"
+      ],
+      "evidence": "Drawn by faces/make_faces.py in this repository. The build packs them as the emoji pictures, and no object or packed file is named after Noto Color Emoji."
+    },
+    {
+      "name": "xiaozhi-esp32",
+      "licence": "MIT",
+      "copyright": "2025 Shenzhen Xinzhi Future Technology Co., Ltd., 2025 Project Contributors",
+      "source": "https://github.com/78/xiaozhi-esp32/tree/831ffd14188553cc887408b75396ae38618538e0",
+      "objects": [
+        "libmain.a"
+      ],
+      "headers": [
+        "xiaozhi-esp32/main/application.h",
+        "xiaozhi-esp32/main/assets.h",
+        "xiaozhi-esp32/main/assets/",
+        "xiaozhi-esp32/main/audio/",
+        "xiaozhi-esp32/main/boards/common/",
+        "xiaozhi-esp32/main/cjson_utils.h",
+        "xiaozhi-esp32/main/device_state_machine.h",
+        "xiaozhi-esp32/main/display/",
+        "xiaozhi-esp32/main/led/",
+        "xiaozhi-esp32/main/mcp_server.h",
+        "xiaozhi-esp32/main/notify/",
+        "xiaozhi-esp32/main/ota.h",
+        "xiaozhi-esp32/main/protocols/",
+        "xiaozhi-esp32/main/settings.h"
+      ],
+      "header_objects": [
+        "liblvgl__lvgl.a(lv_mem_core_builtin.c.obj)"
+      ],
+      "texts": [
+        "xiaozhi-esp32.txt"
+      ],
+      "evidence": "LICENSE of the pinned commit.",
+      "open": [
+        "GIF decoder in xiaozhi-esp32 (gifdec.c)"
+      ]
+    },
+    {
+      "name": "gifdec in xiaozhi-esp32",
+      "licence": "LicenseRef-gifdec-Public-Domain",
+      "source": "https://github.com/78/xiaozhi-esp32/tree/831ffd14188553cc887408b75396ae38618538e0/main/display/lvgl_display/gif",
+      "objects": [
+        "libmain.a(gifdec.c.obj)"
+      ],
+      "texts": [
+        "gifdec.txt"
+      ],
+      "evidence": "LICENSE.txt in the same folder releases the source code of gifdec into the public domain and names no holder. README.md there says that the code is ported from LVGL's GIF program and lists changes. gifdec.c itself has no notice.",
+      "open": [
+        "GIF decoder in xiaozhi-esp32 (gifdec.c)"
+      ]
+    },
+    {
+      "name": "xiaozhi-esp32 sounds",
+      "licence": "MIT",
+      "copyright": "2025 Shenzhen Xinzhi Future Technology Co., Ltd., 2025 Project Contributors",
+      "source": "https://github.com/78/xiaozhi-esp32/tree/831ffd14188553cc887408b75396ae38618538e0/main/assets",
+      "objects": [
+        "libmain.a(0.ogg.S.obj)",
+        "libmain.a(1.ogg.S.obj)",
+        "libmain.a(2.ogg.S.obj)",
+        "libmain.a(3.ogg.S.obj)",
+        "libmain.a(4.ogg.S.obj)",
+        "libmain.a(5.ogg.S.obj)",
+        "libmain.a(6.ogg.S.obj)",
+        "libmain.a(7.ogg.S.obj)",
+        "libmain.a(8.ogg.S.obj)",
+        "libmain.a(9.ogg.S.obj)",
+        "libmain.a(activation.ogg.S.obj)",
+        "libmain.a(err_pin.ogg.S.obj)",
+        "libmain.a(err_reg.ogg.S.obj)",
+        "libmain.a(exclamation.ogg.S.obj)",
+        "libmain.a(low_battery.ogg.S.obj)",
+        "libmain.a(popup.ogg.S.obj)",
+        "libmain.a(success.ogg.S.obj)",
+        "libmain.a(upgrade.ogg.S.obj)",
+        "libmain.a(vibration.ogg.S.obj)",
+        "libmain.a(wificonfig.ogg.S.obj)"
+      ],
+      "texts": [
+        "xiaozhi-esp32.txt"
+      ],
+      "evidence": "15 files of main/assets/locales/de-DE and five of main/assets/common. No notice lies next to them, and the LICENSE of the repository is the MIT licence.",
+      "open": [
+        "Sounds of xiaozhi-esp32"
+      ]
+    },
+    {
+      "name": "xiaozhi-fonts (code)",
+      "package": "78/xiaozhi-fonts",
+      "version": "2.0.0",
+      "licence": "Apache-2.0",
+      "source": "https://components.espressif.com/components/78/xiaozhi-fonts/versions/2.0.0",
+      "objects": [
+        "lib78__xiaozhi-fonts.a"
+      ],
+      "headers": [
+        "xiaozhi-esp32/managed_components/78__xiaozhi-fonts/include/"
+      ],
+      "header_objects": [
+        "libmain.a(lcd_display.cc.obj)"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Loader and lookup tables of the package. idf_component.yml declares Apache-2.0; the package has no licence file and says nothing about the fonts, which have the entries below.",
+      "open": [
+        "Packages without a copyright line"
+      ]
+    },
+    {
+      "name": "Noto Sans",
+      "licence": "OFL-1.1",
+      "copyright": "2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosans/OFL.txt",
+      "objects": [
+        "lib78__xiaozhi-fonts.a(font_noto_sans_basic_20_4.c.obj)"
+      ],
+      "assets": [
+        "font_noto_sans_common_20_4.bin"
+      ],
+      "texts": [
+        "noto-sans.txt"
+      ],
+      "evidence": "manifest.json of the package names the file NotoSans-Regular.ttf for this font. Basic (program) and common (assets) character sets are merged from it and the other Noto Sans files, each character from the first file that has it.",
+      "open": [
+        "Noto fonts"
+      ]
+    },
+    {
+      "name": "Noto Sans SC, TC, JP and KR",
+      "licence": "OFL-1.1",
+      "copyright": "Adobe (http://www.adobe.com/), with Reserved Font Name 'Source', 2014-2021",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosanssc/OFL.txt",
+      "objects": [
+        "lib78__xiaozhi-fonts.a(font_noto_sans_basic_20_4.c.obj)"
+      ],
+      "assets": [
+        "font_noto_sans_common_20_4.bin"
+      ],
+      "texts": [
+        "noto-sans-cjk.txt"
+      ],
+      "evidence": "manifest.json of the package names the files NotoSansSC-Regular.ttf, NotoSansTC-Regular.ttf, NotoSansJP-Regular.ttf and NotoSansKR-Regular.ttf for this font. Basic (program) and common (assets) character sets are merged from it and the other Noto Sans files, each character from the first file that has it.",
+      "open": [
+        "Noto fonts"
+      ]
+    },
+    {
+      "name": "Noto Sans Thai",
+      "licence": "OFL-1.1",
+      "copyright": "2022 The Noto Project Authors (https://github.com/notofonts/thai)",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosansthai/OFL.txt",
+      "objects": [
+        "lib78__xiaozhi-fonts.a(font_noto_sans_basic_20_4.c.obj)"
+      ],
+      "assets": [
+        "font_noto_sans_common_20_4.bin"
+      ],
+      "texts": [
+        "noto-sans-thai.txt"
+      ],
+      "evidence": "manifest.json of the package names the file NotoSansThai-Regular.ttf for this font. Basic (program) and common (assets) character sets are merged from it and the other Noto Sans files, each character from the first file that has it.",
+      "open": [
+        "Noto fonts"
+      ]
+    },
+    {
+      "name": "Noto Sans Arabic",
+      "licence": "OFL-1.1",
+      "copyright": "2022 The Noto Project Authors (https://github.com/notofonts/arabic)",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosansarabic/OFL.txt",
+      "objects": [
+        "lib78__xiaozhi-fonts.a(font_noto_sans_basic_20_4.c.obj)"
+      ],
+      "assets": [
+        "font_noto_sans_common_20_4.bin"
+      ],
+      "texts": [
+        "noto-sans-arabic.txt"
+      ],
+      "evidence": "manifest.json of the package names the file NotoSansArabic-Regular.ttf for this font. Basic (program) and common (assets) character sets are merged from it and the other Noto Sans files, each character from the first file that has it.",
+      "open": [
+        "Noto fonts"
+      ]
+    },
+    {
+      "name": "Noto Emoji",
+      "licence": "OFL-1.1",
+      "copyright": "2013 Google LLC",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notoemoji/OFL.txt",
+      "objects": [
+        "lib78__xiaozhi-fonts.a(font_noto_emoji_30_4.c.obj)"
+      ],
+      "texts": [
+        "noto-emoji.txt"
+      ],
+      "evidence": "The header of the font file names NotoEmoji-Regular.ttf and 21 characters.",
+      "open": [
+        "Noto fonts"
+      ]
+    },
+    {
+      "name": "Material Symbols Outlined",
+      "licence": "Apache-2.0",
+      "source": "https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/LICENSE",
+      "objects": [
+        "lib78__xiaozhi-fonts.a(font_material_symbols_20_4.c.obj)",
+        "lib78__xiaozhi-fonts.a(font_material_symbols_30_4.c.obj)"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "The headers of both font files name MaterialSymbolsOutlined[FILL,GRAD,opsz,wght]. The LICENSE of the named repository is the plain Apache-2.0 text without a copyright line.",
+      "open": [
+        "Material Symbols"
+      ]
+    },
+    {
+      "name": "LVGL",
+      "package": "lvgl/lvgl",
+      "version": "9.5.0",
+      "licence": "MIT",
+      "copyright": "2025 LVGL Kft, 2024 EDGEMTech Ltd.",
+      "source": "https://components.espressif.com/components/lvgl/lvgl/versions/9.5.0",
+      "objects": [
+        "liblvgl__lvgl.a"
+      ],
+      "headers": [
+        "xiaozhi-esp32/managed_components/lvgl__lvgl/src/"
+      ],
+      "header_objects": [
+        "libmain.a(lcd_display.cc.obj)"
+      ],
+      "texts": [
+        "lvgl.txt",
+        "lvgl-headers.txt"
+      ],
+      "evidence": "LICENCE.txt of the package. One header that was read for linked objects, src/indev/lv_indev_gesture.h, names EDGEMTech Ltd. and no licence of its own; it is not the origin of instructions in the checked image."
+    },
+    {
+      "name": "Montserrat Medium",
+      "licence": "OFL-1.1",
+      "copyright": "2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)",
+      "source": "https://github.com/lvgl/lvgl/tree/v9.5.0/scripts/built_in_font",
+      "objects": [
+        "liblvgl__lvgl.a(lv_font_montserrat_14.c.obj)"
+      ],
+      "texts": [
+        "montserrat.txt"
+      ],
+      "evidence": "LVGL's built-in 14 px font. The header of the font file names Montserrat-Medium.ttf; OFL.txt comes with the package."
+    },
+    {
+      "name": "Font Awesome 5 Free",
+      "licence": "OFL-1.1",
+      "copyright": "2022 Fonticons, Inc. (https://fontawesome.com), with Reserved Font Name \"Font Awesome\"",
+      "source": "https://github.com/lvgl/lvgl/tree/v9.5.0/scripts/built_in_font",
+      "objects": [
+        "liblvgl__lvgl.a(lv_font_montserrat_14.c.obj)"
+      ],
+      "texts": [
+        "font-awesome-5.txt"
+      ],
+      "evidence": "LVGL's symbols inside the same 14 px font. The header names FontAwesome5-Solid+Brands+Regular.woff; LICENSE.txt comes with the package and puts font files under the OFL. Brand icons stay trademarks of their owners."
+    },
+    {
+      "name": "LodePNG",
+      "version": "20230410",
+      "licence": "Zlib",
+      "copyright": "2005-2023 Lode Vandevenne",
+      "source": "https://github.com/lvgl/lvgl/blob/v9.5.0/src/libs/lodepng/lodepng.c",
+      "objects": [
+        "liblvgl__lvgl.a(lodepng.c.obj)"
+      ],
+      "texts": [
+        "lodepng.txt"
+      ],
+      "evidence": "Header of the file in LVGL. A comment in it describes a change made for LVGL."
+    },
+    {
+      "name": "TLSF allocator in LVGL",
+      "version": "3.1",
+      "licence": "BSD-3-Clause",
+      "copyright": "2006-2016 Matthew Conte",
+      "source": "https://github.com/lvgl/lvgl/blob/v9.5.0/src/stdlib/builtin/lv_tlsf.h",
+      "objects": [
+        "liblvgl__lvgl.a(lv_tlsf.c.obj)"
+      ],
+      "texts": [
+        "lvgl-tlsf.txt"
+      ],
+      "evidence": "Header of the file in LVGL."
+    },
+    {
+      "name": "bezier-easing in LVGL",
+      "licence": "MIT",
+      "copyright": "2014 Gaëtan Renaudeau",
+      "source": "https://github.com/lvgl/lvgl/blob/v9.5.0/src/misc/lv_math.c",
+      "objects": [
+        "liblvgl__lvgl.a(lv_math.c.obj)"
+      ],
+      "texts": [
+        "bezier-easing.txt"
+      ],
+      "evidence": "Notice inside the file in LVGL."
+    },
+    {
+      "name": "78/esp-wifi-connect",
+      "package": "78/esp-wifi-connect",
+      "version": "3.3.3",
+      "licence": "MIT",
+      "copyright": "2024 Terrence",
+      "source": "https://components.espressif.com/components/78/esp-wifi-connect/versions/3.3.3",
+      "objects": [
+        "lib78__esp-wifi-connect.a",
+        "lib78__esp-wifi-connect.a(wifi_configuration.html.S.obj)",
+        "lib78__esp-wifi-connect.a(wifi_configuration_done.html.S.obj)"
+      ],
+      "headers": [
+        "xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/"
+      ],
+      "header_objects": [
+        "libmain.a(wifi_board.cc.obj)"
+      ],
+      "texts": [
+        "esp-wifi-connect.txt"
+      ],
+      "evidence": "LICENSE of the package."
+    },
+    {
+      "name": "Feather icons in the Wi-Fi setup page",
+      "licence": "MIT",
+      "copyright": "2013-2023 Cole Bemis",
+      "source": "https://github.com/feathericons/feather/tree/v4.29.2",
+      "objects": [
+        "lib78__esp-wifi-connect.a(wifi_configuration.html.S.obj)"
+      ],
+      "texts": [
+        "feather.txt"
+      ],
+      "evidence": "The page's four icons have the same drawing commands as Feather's wifi, globe, x and chevron-down in version 4.29.2.",
+      "open": [
+        "Feather icons"
+      ]
+    },
+    {
+      "name": "78/esp-ml307",
+      "package": "78/esp-ml307",
+      "version": "3.8.3",
+      "licence": "Apache-2.0",
+      "source": "https://components.espressif.com/components/78/esp-ml307/versions/3.8.3",
+      "objects": [
+        "lib78__esp-ml307.a"
+      ],
+      "headers": [
+        "xiaozhi-esp32/managed_components/78__esp-ml307/include/",
+        "xiaozhi-esp32/managed_components/78__esp-ml307/src/"
+      ],
+      "header_objects": [
+        "libmain.a(core_only_network.cc.obj)"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "LICENSE of the package, without a copyright line.",
+      "open": [
+        "Packages without a copyright line"
+      ]
+    },
+    {
+      "name": "cJSON",
+      "package": "espressif/cjson",
+      "version": "1.7.19~2",
+      "licence": "MIT",
+      "copyright": "2009-2017 Dave Gamble and cJSON contributors",
+      "source": "https://components.espressif.com/components/espressif/cjson/versions/1.7.19~2",
+      "objects": [
+        "libespressif__cjson.a"
+      ],
+      "texts": [
+        "cjson.txt"
+      ],
+      "evidence": "LICENSE of the package."
+    },
+    {
+      "name": "espressif/mqtt",
+      "package": "espressif/mqtt",
+      "version": "1.1.0",
+      "licence": "Apache-2.0",
+      "copyright": "2016 Tuan PM, Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/mqtt/versions/1.1.0",
+      "objects": [
+        "libespressif__mqtt.a",
+        "libmqtt_outbox_lib.a",
+        "libmqtt_utils_lib.a"
+      ],
+      "texts": [
+        "esp-mqtt.txt"
+      ],
+      "evidence": "LICENSE of the package. Objects of it are in the image, although Pebbo's patch takes the MQTT protocol out of xiaozhi-esp32."
+    },
+    {
+      "name": "MQTT message code in espressif/mqtt",
+      "licence": "BSD-3-Clause",
+      "copyright": "2014 Stephen Robinson",
+      "source": "https://github.com/espressif/esp-mqtt/blob/1a1e5788a5cf57a0f44a3c6c061407f6c9be1026/lib/mqtt_msg.c",
+      "objects": [
+        "libespressif__mqtt.a"
+      ],
+      "headers": [
+        "xiaozhi-esp32/managed_components/espressif__mqtt/lib/include/mqtt_msg.h"
+      ],
+      "header_objects": [],
+      "texts": [
+        "mqtt-msg.txt"
+      ],
+      "evidence": "idf_component.yml of the package names this commit of esp-mqtt. The header of lib/mqtt_msg.c names the holder and BSD-3-Clause, without the wording. README.md of the package names Stephen Robinson's contiki-mqtt as the origin and says that the package is based on github.com/tuanpmt/esp_mqtt, whose mqtt/mqtt_msg.c has the full notice.",
+      "open": [
+        "Texts without a local source"
+      ]
+    },
+    {
+      "name": "espressif/esp-sr",
+      "package": "espressif/esp-sr",
+      "version": "2.4.7",
+      "licence": "LicenseRef-Espressif-MIT",
+      "copyright": "2018 Espressif Systems (Shanghai) PTE LTD",
+      "source": "https://components.espressif.com/components/espressif/esp-sr/versions/2.4.7",
+      "objects": [
+        "libespressif__esp-sr.a",
+        "libdl_lib.a",
+        "libesp_audio_front_end.a",
+        "libesp_audio_processor.a",
+        "libc_speech_features.a",
+        "libfst.a",
+        "libhufzip.a",
+        "libmultinet.a",
+        "libnsnet.a",
+        "libvadnet.a",
+        "libwakenet.a"
+      ],
+      "texts": [
+        "esp-sr.txt"
+      ],
+      "evidence": "LICENSE of the package. Three of its objects were compiled in the checked build, the others came compiled. The build's settings turn the wake word off and select no command model, and the packed assets have no model file.",
+      "open": [
+        "Compiled libraries of esp-sr",
+        "Header files"
+      ]
+    },
+    {
+      "name": "WebRTC audio processing in esp-sr",
+      "licence": "BSD-3-Clause",
+      "copyright": "2011 The WebRTC project authors",
+      "source": "https://github.com/webrtc-sdk/webrtc/blob/m125_release/LICENSE",
+      "objects": [
+        "libesp_audio_processor.a(webrtc_ns.c.obj)",
+        "libesp_audio_processor.a(webrtc_vad.c.obj)"
+      ],
+      "texts": [
+        "webrtc.txt"
+      ],
+      "evidence": "The package's own settings offer \"noise suppression (WebRTC)\" and \"voice activity detection (WebRTC)\", and both are on in the checked build. The package has no notice for it.",
+      "open": [
+        "Compiled libraries of esp-sr"
+      ]
+    },
+    {
+      "name": "espressif/esp_audio_codec",
+      "package": "espressif/esp_audio_codec",
+      "version": "2.5.0",
+      "licence": "LicenseRef-Espressif-Modified-MIT",
+      "copyright": "2025 Espressif Systems (Shanghai) CO., LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_audio_codec/versions/2.5.0",
+      "objects": [
+        "libesp_audio_codec.a"
+      ],
+      "texts": [
+        "esp-audio.txt"
+      ],
+      "evidence": "LICENSE of the package. Its settings and headers offer several codecs. The linked objects have no copyright line, so which of them belong to which codec is an open point.",
+      "open": [
+        "Opus in esp_audio_codec",
+        "Compiled audio and picture libraries",
+        "Header files"
+      ]
+    },
+    {
+      "name": "Opus in esp_audio_codec",
+      "licence": "BSD-3-Clause",
+      "copyright": "2001-2011 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo",
+      "source": "https://github.com/xiph/opus/blob/v1.4/COPYING",
+      "objects": [
+        "libesp_audio_codec.a(opus_encoder.c.obj)",
+        "libesp_audio_codec.a(opus_decoder.c.obj)"
+      ],
+      "texts": [
+        "opus.txt"
+      ],
+      "evidence": "Espressif's list of copyrights (ESP-ADF docs/en/COPYRIGHT.rst) names xiph/opus with these holders, and the linked library contains the words \"libopus unknown-fixed\".",
+      "open": [
+        "Opus in esp_audio_codec"
+      ]
+    },
+    {
+      "name": "espressif/esp_audio_effects",
+      "package": "espressif/esp_audio_effects",
+      "version": "1.3.0~1",
+      "licence": "LicenseRef-Espressif-Modified-MIT",
+      "copyright": "2025 Espressif Systems (Shanghai) CO., LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_audio_effects/versions/1.3.0~1",
+      "objects": [
+        "libesp_audio_effects.a"
+      ],
+      "texts": [
+        "esp-audio.txt"
+      ],
+      "evidence": "LICENSE of the package, the same text as that of esp_audio_codec.",
+      "open": [
+        "Compiled audio and picture libraries",
+        "Header files"
+      ]
+    },
+    {
+      "name": "espressif/esp_image_effects",
+      "package": "espressif/esp_image_effects",
+      "version": "1.1.0",
+      "licence": "LicenseRef-Espressif-MIT",
+      "copyright": "2025 Espressif Systems (Shanghai) CO., LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_image_effects/versions/1.1.0",
+      "objects": [
+        "libesp_image_effects.a"
+      ],
+      "texts": [
+        "esp-image-effects.txt"
+      ],
+      "evidence": "LICENSE of the package.",
+      "open": [
+        "Compiled audio and picture libraries",
+        "Header files"
+      ]
+    },
+    {
+      "name": "espressif/esp_new_jpeg",
+      "package": "espressif/esp_new_jpeg",
+      "version": "1.0.2",
+      "licence": "LicenseRef-Espressif-MIT",
+      "copyright": "2024 Espressif Systems (Shanghai) CO., LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_new_jpeg/versions/1.0.2",
+      "objects": [
+        "libesp_new_jpeg.a"
+      ],
+      "texts": [
+        "esp-new-jpeg.txt"
+      ],
+      "evidence": "LICENSE of the package. It came compiled. Two of its headers, which were only read, name the same holder without terms.",
+      "open": [
+        "Compiled audio and picture libraries",
+        "Header files"
+      ]
+    },
+    {
+      "name": "espressif/dl_fft",
+      "package": "espressif/dl_fft",
+      "version": "0.8.0",
+      "licence": "MIT AND Apache-2.0",
+      "copyright": "2021 Espressif Systems (Shanghai) Co., Ltd., 2018-2019 Espressif Systems (Shanghai) PTE LTD, 2018-2025 Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/dl_fft/versions/0.8.0",
+      "objects": [
+        "libespressif__dl_fft.a"
+      ],
+      "texts": [
+        "esp-dl.txt",
+        "apache-2.0.txt"
+      ],
+      "evidence": "idf_component.yml of the package declares MIT and names a commit of esp-dl; the package has no licence file. The MIT text is the LICENSE of esp-dl at that commit. Four of the linked source files state Apache-2.0 themselves.",
+      "open": [
+        "Texts without a local source"
+      ]
+    },
+    {
+      "name": "espressif/esp-dsp",
+      "package": "espressif/esp-dsp",
+      "version": "1.8.0",
+      "licence": "Apache-2.0",
+      "copyright": "2018-2019 Espressif Systems (Shanghai) PTE LTD, Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/esp-dsp/versions/1.8.0",
+      "objects": [
+        "libespressif__esp-dsp.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Licence file and file headers of the package."
+    },
+    {
+      "name": "espressif/esp_codec_dev",
+      "package": "espressif/esp_codec_dev",
+      "version": "1.6.2",
+      "licence": "Apache-2.0",
+      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_codec_dev/versions/1.6.2",
+      "objects": [
+        "libespressif__esp_codec_dev.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Licence file and file headers of the package."
+    },
+    {
+      "name": "espressif/esp_lvgl_port",
+      "package": "espressif/esp_lvgl_port",
+      "version": "2.9.3",
+      "licence": "Apache-2.0",
+      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_lvgl_port/versions/2.9.3",
+      "objects": [
+        "liblvgl_port_lib.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Licence file and file headers of the package."
+    },
+    {
+      "name": "espressif/esp_lcd_ili9341",
+      "package": "espressif/esp_lcd_ili9341",
+      "version": "2.1.0",
+      "licence": "Apache-2.0",
+      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_lcd_ili9341/versions/2.1.0",
+      "objects": [
+        "libespressif__esp_lcd_ili9341.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Licence file and file headers of the package."
+    },
+    {
+      "name": "espressif/button",
+      "package": "espressif/button",
+      "version": "4.2.3",
+      "licence": "Apache-2.0",
+      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/button/versions/4.2.3",
+      "objects": [
+        "libespressif__button.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Licence file and file headers of the package."
+    },
+    {
+      "name": "espressif/led_strip",
+      "package": "espressif/led_strip",
+      "version": "3.0.3",
+      "licence": "Apache-2.0",
+      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/led_strip/versions/3.0.3",
+      "objects": [
+        "libespressif__led_strip.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Licence file and file headers of the package."
+    },
+    {
+      "name": "ESP-IDF",
+      "version": "6.1",
+      "licence": "Apache-2.0",
+      "copyright": "2015-2026 Espressif Systems (Shanghai) CO LTD, 2015-2016 Espressif Systems (Shanghai) PTE LTD",
+      "source": "https://github.com/espressif/esp-idf/tree/fff9895c82d744c7237be8847347bdd1b07c6643",
+      "objects": [
+        "libapp_update.a",
+        "libbootloader_support.a",
+        "libcxx.a",
+        "libefuse.a",
+        "libesp-tls.a",
+        "libesp_adc.a",
+        "libesp_app_format.a",
+        "libesp_bootloader_format.a",
+        "libesp_common.a",
+        "libesp_driver_dma.a",
+        "libesp_driver_gpio.a",
+        "libesp_driver_i2c.a",
+        "libesp_driver_i2s.a",
+        "libesp_driver_ledc.a",
+        "libesp_driver_rmt.a",
+        "libesp_driver_spi.a",
+        "libesp_driver_uart.a",
+        "libesp_driver_usb_serial_jtag.a",
+        "libesp_event.a",
+        "libesp_hal_ana_conv.a",
+        "libesp_hal_clock.a",
+        "libesp_hal_dma.a",
+        "libesp_hal_gpio.a",
+        "libesp_hal_gpspi.a",
+        "libesp_hal_i2c.a",
+        "libesp_hal_i2s.a",
+        "libesp_hal_ledc.a",
+        "libesp_hal_mspi.a",
+        "libesp_hal_pmu.a",
+        "libesp_hal_rmt.a",
+        "libesp_hal_security.a",
+        "libesp_hal_systimer.a",
+        "libesp_hal_uart.a",
+        "libesp_http_server.a",
+        "libesp_hw_support.a",
+        "libesp_lcd.a",
+        "libesp_libc.a",
+        "libesp_mm.a",
+        "libesp_netif.a",
+        "libesp_partition.a",
+        "libesp_phy.a",
+        "libesp_pm.a",
+        "libesp_psram.a",
+        "libesp_ringbuf.a",
+        "libesp_rom.a",
+        "libesp_security.a",
+        "libesp_stdio.a",
+        "libesp_system.a",
+        "libesp_timer.a",
+        "libesp_wifi.a",
+        "libfreertos.a(app_startup.c.obj)",
+        "libfreertos.a(heap_idf.c.obj)",
+        "libfreertos.a(idf_additions.c.obj)",
+        "libfreertos.a(port_common.c.obj)",
+        "libfreertos.a(port_systick.c.obj)",
+        "libhal.a",
+        "libheap.a",
+        "liblog.a",
+        "liblwip.a(acd_dhcp_check.c.obj)",
+        "liblwip.a(dhcpserver.c.obj)",
+        "liblwip.a(lwip_default_hooks.c.obj)",
+        "liblwip.a(sockets_ext.c.obj)",
+        "liblwip.a(tcp_isn_default.c.obj)",
+        "liblwip.a(vfs_lwip.c.obj)",
+        "libmain.a(bootloader_start.c.obj)",
+        "libmbedtls.a(esp_crt_bundle.c.obj)",
+        "libmbedtls.a(esp_mbedtls_dynamic_impl.c.obj)",
+        "libmbedtls.a(esp_mem.c.obj)",
+        "libmbedtls.a(esp_platform_time.c.obj)",
+        "libmbedtls.a(esp_psa_crypto_init.c.obj)",
+        "libmbedtls.a(esp_ssl_cli.c.obj)",
+        "libmbedtls.a(esp_ssl_srv.c.obj)",
+        "libmbedtls.a(esp_ssl_tls.c.obj)",
+        "libnvs_flash.a",
+        "libnvs_sec_provider.a",
+        "libpthread.a",
+        "libsoc.a",
+        "libspi_flash.a",
+        "libtcp_transport.a",
+        "libtfpsacrypto.a(bignum_alt.c.obj)",
+        "libtfpsacrypto.a(esp_aes_dma_core.c.obj)",
+        "libtfpsacrypto.a(esp_aes_gdma_impl.c.obj)",
+        "libtfpsacrypto.a(esp_crypto_shared_gdma.c.obj)",
+        "libtfpsacrypto.a(esp_hardware.c.obj)",
+        "libtfpsacrypto.a(esp_psa_its.c.obj)",
+        "libtfpsacrypto.a(esp_sha.c.obj)",
+        "libtfpsacrypto.a(esp_sha_gdma_impl.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_aes.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_aes_gcm.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_cmac.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_hmac_opaque.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_hmac_transparent.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_md5.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_rsa_ds.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_rsa_ds_utilities.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_sha.c.obj)",
+        "libtfpsacrypto.a(sha.c.obj)",
+        "libvfs.a",
+        "libwpa_supplicant.a(crypto_mbedtls-bignum.c.obj)",
+        "libwpa_supplicant.a(crypto_mbedtls-ec.c.obj)",
+        "libwpa_supplicant.a(crypto_mbedtls.c.obj)",
+        "libwpa_supplicant.a(crypto_ops.c.obj)",
+        "libwpa_supplicant.a(eloop.c.obj)",
+        "libwpa_supplicant.a(esp_common.c.obj)",
+        "libwpa_supplicant.a(esp_hostap.c.obj)",
+        "libwpa_supplicant.a(esp_owe.c.obj)",
+        "libwpa_supplicant.a(esp_wpa3.c.obj)",
+        "libwpa_supplicant.a(esp_wpa_main.c.obj)",
+        "libwpa_supplicant.a(esp_wpas_glue.c.obj)",
+        "libwpa_supplicant.a(esp_wps.c.obj)",
+        "libwpa_supplicant.a(fastpsk.c.obj)"
+      ],
+      "headers": [
+        "esp-idf/components/bootloader_support/",
+        "esp-idf/components/esp-tls/",
+        "esp-idf/components/esp_hal_ana_conv/",
+        "esp-idf/components/esp_hal_clock/",
+        "esp-idf/components/esp_hal_dma/",
+        "esp-idf/components/esp_hal_gpio/",
+        "esp-idf/components/esp_hal_gpspi/",
+        "esp-idf/components/esp_hal_i2c/",
+        "esp-idf/components/esp_hal_i2s/",
+        "esp-idf/components/esp_hal_ledc/",
+        "esp-idf/components/esp_hal_mspi/",
+        "esp-idf/components/esp_hal_pmu/",
+        "esp-idf/components/esp_hal_regi2c/",
+        "esp-idf/components/esp_hal_rmt/",
+        "esp-idf/components/esp_hal_rtc_timer/",
+        "esp-idf/components/esp_hal_security/",
+        "esp-idf/components/esp_hal_systimer/",
+        "esp-idf/components/esp_hal_timg/",
+        "esp-idf/components/esp_hal_uart/",
+        "esp-idf/components/esp_hal_usb/",
+        "esp-idf/components/esp_http_server/",
+        "esp-idf/components/esp_hw_support/",
+        "esp-idf/components/esp_lcd/",
+        "esp-idf/components/freertos/esp_additions/",
+        "esp-idf/components/hal/",
+        "esp-idf/components/heap/heap_private.h",
+        "esp-idf/components/heap/multi_heap_platform.h",
+        "esp-idf/components/log/",
+        "esp-idf/components/lwip/include/",
+        "esp-idf/components/mbedtls/port/",
+        "esp-idf/components/nvs_flash/",
+        "esp-idf/components/vfs/",
+        "esp-idf/components/wpa_supplicant/esp_supplicant/",
+        "esp-idf/components/xtensa/"
+      ],
+      "header_objects": [
+        "lib78__esp-ml307.a(esp_ssl.cc.obj)",
+        "lib78__esp-ml307.a(esp_tcp.cc.obj)",
+        "lib78__esp-ml307.a(esp_udp.cc.obj)",
+        "lib78__esp-wifi-connect.a(dns_server.cc.obj)",
+        "lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)",
+        "libfreertos.a(event_groups.c.obj)",
+        "libfreertos.a(port.c.obj)",
+        "libfreertos.a(queue.c.obj)",
+        "libfreertos.a(tasks.c.obj)",
+        "libfreertos.a(timers.c.obj)",
+        "liblvgl_port_lib.a(esp_lvgl_port.c.obj)",
+        "libmbedtls.a(net_sockets.c.obj)",
+        "libmbedx509.a(x509_crt.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_sha1.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_sha256.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_sha512.c.obj)",
+        "libxtensa.a(xtensa_intr.c.obj)"
+      ],
+      "texts": [
+        "apache-2.0.txt",
+        "esp-idf-headers.txt"
+      ],
+      "evidence": "LICENSE and docs/en/COPYRIGHT.rst of the pinned commit, and the headers of the linked source files. Includes the bootloader. 51 objects are named one by one: their source files are in the components of FreeRTOS, lwIP, Mbed TLS and wpa_supplicant or in the bootloader's main, and state Espressif and Apache-2.0, two of them besides another notice. Among them components/spi_flash/spi_flash_hpm_enable.c, git blob 6b303b0d01473b8627f77abee2c830fd7e152df2: 2020-2026 Espressif Systems (Shanghai) CO LTD, Apache-2.0. esp-idf-headers.txt has the notices of two headers that were read for linked objects and name Francesco Giancane besides Espressif; one of them, endian.h, is under BSD-2-Clause-FreeBSD AND Apache-2.0. None of them is the origin of instructions in the checked image.",
+      "open": [
+        "Notices of headers without code in the image"
+      ]
+    },
+    {
+      "name": "Wi-Fi, radio and coexistence libraries of ESP-IDF",
+      "licence": "Apache-2.0",
+      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "source": "https://github.com/espressif/esp32-wifi-lib/tree/7cd4d7b2b4acc38aead43b029ac9409c3eba9c54",
+      "objects": [
+        "libcore.a",
+        "libespnow.a",
+        "libnet80211.a",
+        "libpp.a",
+        "libsmartconfig.a",
+        "libphy.a",
+        "libesp_coex.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Compiled libraries. LICENSE of esp32-wifi-lib, esp-phy-lib and esp-coex-lib at the commits ESP-IDF pins.",
+      "open": [
+        "Header files"
+      ]
+    },
+    {
+      "name": "FreeBSD net80211 in the Wi-Fi library",
+      "licence": "BSD-2-Clause",
+      "copyright": "2004-2008 Sam Leffler, Errno Consulting",
+      "source": "https://github.com/freebsd/freebsd-src/blob/0f76e1c4408fcbcc397e38ffe2dc53133f4ae8ba/sys/net80211/ieee80211.c",
+      "objects": [
+        "libnet80211.a"
+      ],
+      "texts": [
+        "freebsd-net80211.txt"
+      ],
+      "evidence": "ESP-IDF's list of copyrights, docs/en/COPYRIGHT.rst, names FreeBSD net80211 with this holder and these years under the BSD License.",
+      "open": [
+        "FreeBSD code in the Wi-Fi library"
+      ]
+    },
+    {
+      "name": "wpa_supplicant",
+      "licence": "BSD-3-Clause",
+      "copyright": "2002-2022 Jouni Malinen and contributors, 2011-2017 Qualcomm Atheros, Inc., 2013 Cozybit, Inc., 2018-2020 The Linux Foundation",
+      "source": "https://github.com/espressif/esp-idf/tree/fff9895c82d744c7237be8847347bdd1b07c6643/components/wpa_supplicant",
+      "objects": [
+        "libwpa_supplicant.a"
+      ],
+      "headers": [
+        "esp-idf/components/wpa_supplicant/include/",
+        "esp-idf/components/wpa_supplicant/port/",
+        "esp-idf/components/wpa_supplicant/src/"
+      ],
+      "header_objects": [],
+      "texts": [
+        "wpa-supplicant.txt",
+        "wpa-supplicant-headers.txt"
+      ],
+      "evidence": "README and headers of the linked files. COPYING there says that the project uses only the BSD option since February 11, 2012; three headers with code in the image, list.h, os.h and wpabuf.h, still name it besides the BSD licence. wpa-supplicant-headers.txt has the notices of the eight headers with code in the image and of wnm_sta.h and dpp.h, which were only read.",
+      "open": [
+        "Choice between offered licences"
+      ]
+    },
+    {
+      "name": "FreeRTOS kernel",
+      "licence": "MIT",
+      "copyright": "2021 Amazon.com, Inc. or its affiliates, 2015-2019 Cadence Design Systems, Inc.",
+      "source": "https://github.com/espressif/esp-idf/tree/fff9895c82d744c7237be8847347bdd1b07c6643/components/freertos/FreeRTOS-Kernel",
+      "objects": [
+        "libfreertos.a"
+      ],
+      "headers": [
+        "esp-idf/components/freertos/FreeRTOS-Kernel/"
+      ],
+      "header_objects": [
+        "lib78__esp-ml307.a(esp_ssl.cc.obj)",
+        "lib78__esp-ml307.a(esp_tcp.cc.obj)",
+        "lib78__esp-ml307.a(esp_udp.cc.obj)",
+        "lib78__esp-wifi-connect.a(dns_server.cc.obj)",
+        "lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)",
+        "libcxx.a(cxx_guards.cpp.obj)",
+        "libesp_coex.a(esp_coex_adapter.c.obj)",
+        "libesp_driver_dma.a(gdma.c.obj)",
+        "libesp_driver_gpio.a(gpio.c.obj)",
+        "libesp_driver_gpio.a(rtc_io.c.obj)",
+        "libesp_driver_i2c.a(i2c_common.c.obj)",
+        "libesp_driver_i2c.a(i2c_master.c.obj)",
+        "libesp_driver_i2s.a(i2s_common.c.obj)",
+        "libesp_driver_i2s.a(i2s_pdm.c.obj)",
+        "libesp_driver_i2s.a(i2s_platform.c.obj)",
+        "libesp_driver_i2s.a(i2s_std.c.obj)",
+        "libesp_driver_i2s.a(i2s_tdm.c.obj)",
+        "libesp_driver_ledc.a(ledc.c.obj)",
+        "libesp_driver_rmt.a(rmt_common.c.obj)",
+        "libesp_driver_rmt.a(rmt_tx.c.obj)",
+        "libesp_driver_spi.a(spi_master.c.obj)",
+        "libesp_driver_uart.a(uart.c.obj)",
+        "libesp_driver_uart.a(uart_vfs.c.obj)",
+        "libesp_driver_usb_serial_jtag.a(usb_serial_jtag_vfs.c.obj)",
+        "libesp_hw_support.a(adc_share_hw_ctrl.c.obj)",
+        "libesp_hw_support.a(esp_clk.c.obj)",
+        "libesp_hw_support.a(intr_alloc.c.obj)",
+        "libesp_hw_support.a(io_mux.c.obj)",
+        "libesp_hw_support.a(periph_ctrl.c.obj)",
+        "libesp_hw_support.a(regi2c_ctrl.c.obj)",
+        "libesp_hw_support.a(rtc_module.c.obj)",
+        "libesp_hw_support.a(sar_periph_ctrl.c.obj)",
+        "libesp_hw_support.a(sar_periph_ctrl_common.c.obj)",
+        "libesp_hw_support.a(sar_tsens_ctrl.c.obj)",
+        "libesp_hw_support.a(sleep_modes.c.obj)",
+        "libesp_hw_support.a(spi_bus_lock.c.obj)",
+        "libesp_libc.a(locks.c.obj)",
+        "libesp_libc.a(stdatomic.c.obj)",
+        "libesp_mm.a(esp_cache_msync.c.obj)",
+        "libesp_mm.a(esp_cache_utils.c.obj)",
+        "libesp_ringbuf.a(ringbuf.c.obj)",
+        "libesp_system.a(apb_backup_dma.c.obj)",
+        "libesp_system.a(crosscore_int.c.obj)",
+        "libesp_system.a(freertos_hooks.c.obj)",
+        "libesp_system.a(task_wdt.c.obj)",
+        "libesp_timer.a(esp_timer.c.obj)",
+        "libesp_timer.a(esp_timer_impl_systimer.c.obj)",
+        "libesp_wifi.a(esp_adapter.c.obj)",
+        "libesp_wifi.a(smartconfig_ack.c.obj)",
+        "libespressif__button.a(iot_button.c.obj)",
+        "libheap.a(heap_caps_init.c.obj)",
+        "libheap.a(multi_heap.c.obj)",
+        "libmain.a(afe_audio_engine.cc.obj)",
+        "libmain.a(application.cc.obj)",
+        "libmain.a(audio_service.cc.obj)",
+        "libmain.a(custom_wake_word.cc.obj)",
+        "libmain.a(notify_player.cc.obj)",
+        "libmain.a(wifi_board.cc.obj)",
+        "libpthread.a(pthread.c.obj)",
+        "libpthread.a(pthread_cond_var.c.obj)",
+        "libpthread.a(pthread_local_storage.c.obj)"
+      ],
+      "texts": [
+        "freertos.txt",
+        "freertos-headers.txt",
+        "xtensa.txt"
+      ],
+      "evidence": "LICENSE.md, which has no copyright line, and the notices of the linked files and of two headers with code in the image, all in freertos-headers.txt; portasm.S, port.c and portmacro.h for the processor name Cadence."
+    },
+    {
+      "name": "Xtensa processor code",
+      "licence": "MIT",
+      "copyright": "2015-2019 Cadence Design Systems, Inc., 2003, 2006, 2010 Tensilica Inc.",
+      "source": "https://github.com/espressif/esp-idf/tree/fff9895c82d744c7237be8847347bdd1b07c6643/components/xtensa",
+      "objects": [
+        "libxtensa.a",
+        "libxt_hal.a"
+      ],
+      "texts": [
+        "xtensa.txt"
+      ],
+      "evidence": "Headers of the linked files, and ESP-IDF's list of copyrights for libhal."
+    },
+    {
+      "name": "lwIP",
+      "licence": "BSD-3-Clause",
+      "copyright": "2001-2004 Swedish Institute of Computer Science and the holders named in the texts",
+      "source": "https://github.com/espressif/esp-lwip/tree/c6f2f878e7b0f86033214b85547d579be43351e3",
+      "objects": [
+        "liblwip.a",
+        "libesp_netif.a(wlanif.c.obj)"
+      ],
+      "headers": [
+        "esp-idf/components/lwip/port/include/lwipopts.h"
+      ],
+      "header_objects": [],
+      "texts": [
+        "lwip.txt",
+        "lwip-headers.txt"
+      ],
+      "evidence": "COPYING and every different notice in the linked files. lwip-headers.txt has the notices of nine headers: eight that were read for linked objects and name other holders, and lwipopts.h, the only one of them with code in the image."
+    },
+    {
+      "name": "Mbed TLS and TF-PSA-Crypto",
+      "licence": "Apache-2.0",
+      "copyright": "The Mbed TLS Contributors",
+      "source": "https://github.com/espressif/mbedtls/tree/a2b32072ea898afc1ed5b6caf6931e36028c91d6",
+      "objects": [
+        "libmbedtls.a",
+        "libmbedx509.a",
+        "libtfpsacrypto.a"
+      ],
+      "headers": [
+        "esp-idf/components/mbedtls/mbedtls/"
+      ],
+      "header_objects": [
+        "libesp-tls.a(esp_tls_mbedtls.c.obj)",
+        "libwpa_supplicant.a(crypto_mbedtls-ec.c.obj)",
+        "libwpa_supplicant.a(crypto_mbedtls.c.obj)"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Offered under Apache-2.0 or GPL-2.0-or-later. This entry has the text of Apache-2.0; the choice is an open point.",
+      "open": [
+        "Choice between offered licences"
+      ]
+    },
+    {
+      "name": "Mozilla's certificate authorities",
+      "licence": "MPL-2.0",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/mbedtls/esp_crt_bundle/cacrt_all.pem",
+      "objects": [
+        "libmbedtls.a(x509_crt_bundle.S.obj)"
+      ],
+      "texts": [
+        "mpl-2.0.txt"
+      ],
+      "evidence": "This list only, not the firmware around it. The header of cacrt_all.pem says that it was made from Mozilla's certdata.txt, last updated on 2026-02-11. certdata.txt is under MPL-2.0. ESP-IDF's gen_crt_bundle.py writes the names and public keys of these certificates into the image.",
+      "open": [
+        "Mozilla's certificate authorities"
+      ]
+    },
+    {
+      "name": "TLSF allocator in ESP-IDF",
+      "licence": "BSD-3-Clause",
+      "copyright": "2006-2016, 2024 Matthew Conte",
+      "source": "https://github.com/espressif/tlsf/tree/2867f6883a12920b1969ff9624c0ab0e4185c2ce",
+      "objects": [
+        "libheap.a(tlsf.c.obj)"
+      ],
+      "headers": [
+        "esp-idf/components/heap/tlsf/"
+      ],
+      "header_objects": [
+        "libheap.a(multi_heap.c.obj)"
+      ],
+      "texts": [
+        "lvgl-tlsf.txt",
+        "tlsf-headers.txt"
+      ],
+      "evidence": "tlsf.c and two headers name the holder and BSD-3-Clause, without the wording. LVGL's copy of the allocator has the full notice of the same holder."
+    },
+    {
+      "name": "Undefined behaviour checks in ESP-IDF",
+      "licence": "BSD-2-Clause",
+      "copyright": "2016 Linaro Limited, Jiří Zárevúcky",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/esp_system/ubsan.c",
+      "objects": [
+        "libesp_system.a(ubsan.c.obj)"
+      ],
+      "texts": [
+        "ubsan.txt"
+      ],
+      "evidence": "Header of the file."
+    },
+    {
+      "name": "HTTP parser",
+      "licence": "MIT",
+      "copyright": "Igor Sysoev, Joyent, Inc. and other Node contributors",
+      "source": "https://github.com/espressif/esp-idf/tree/fff9895c82d744c7237be8847347bdd1b07c6643/components/http_parser",
+      "objects": [
+        "libhttp_parser.a"
+      ],
+      "texts": [
+        "http-parser.txt"
+      ],
+      "evidence": "LICENSE.txt in ESP-IDF."
+    },
+    {
+      "name": "Picolibc",
+      "version": "1.8.10, Espressif's branch esp-1.8.10_20251204",
+      "licence": "LicenseRef-Picolibc",
+      "copyright": "Keith Packard, The Newlib Project and the holders named in the text",
+      "source": "https://github.com/espressif/crosstool-NG/releases/download/esp-15.2.0_20251204/xtensa-esp-elf-15.2.0_20251204-x86_64-w64-mingw32.zip",
+      "objects": [
+        "libc.a"
+      ],
+      "headers": [
+        "compiler/picolibc/include/"
+      ],
+      "header_objects": [
+        "libespressif__cjson.a(cJSON.c.obj)",
+        "liblwip.a(dns.c.obj)",
+        "liblwip.a(ip4_addr.c.obj)",
+        "liblwip.a(ip6_addr.c.obj)",
+        "libmqtt_utils_lib.a(mqtt_utils.c.obj)"
+      ],
+      "texts": [
+        "picolibc.txt"
+      ],
+      "evidence": "The linker's records take libc.a from the picolibc folder of the compiler package. The package's build settings name the branch esp-1.8.10_20251204 of Espressif's picolibc, and the line tables of the checked build name picolibc-git-1738c754 as its source folder. The text is the one in that package. ESP-IDF's copy in components/esp_libc is from another state of picolibc, with 395 instead of 400 file entries, and is no longer used here. The text covers the whole project and also names a build script under AGPL and two tests under GPL. For 120 of the 125 objects the line tables name 119 source files and 9 headers: 127 are listed by name and one, newlib/libm/machine/xtensa/sf_sqrt.c, falls under the general entry. None of these 128 is among the files under AGPL or GPL. The other five objects have no line table, see the open points.",
+      "open": [
+        "Picolibc"
+      ]
+    },
+    {
+      "name": "GCC runtime library (libstdc++, libgcc)",
+      "status": "finding",
+      "version": "15.2.0",
+      "licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "copyright": "Free Software Foundation, Inc.",
+      "source": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/COPYING.RUNTIME",
+      "objects": [
+        "libgcc.a(_sqrtf.o)",
+        "libstdc++.a(bad_alloc.o)",
+        "libstdc++.a(bad_array_new.o)",
+        "libstdc++.a(chrono.o)",
+        "libstdc++.a(class_type_info.o)",
+        "libstdc++.a(condition_variable.o)",
+        "libstdc++.a(cow-stdexcept.o)",
+        "libstdc++.a(cow-string-inst.o)",
+        "libstdc++.a(cxx11-stdexcept.o)",
+        "libstdc++.a(del_op.o)",
+        "libstdc++.a(del_ops.o)",
+        "libstdc++.a(del_opv.o)",
+        "libstdc++.a(eh_alloc.o)",
+        "libstdc++.a(eh_catch.o)",
+        "libstdc++.a(eh_exception.o)",
+        "libstdc++.a(eh_globals.o)",
+        "libstdc++.a(eh_term_handler.o)",
+        "libstdc++.a(eh_terminate.o)",
+        "libstdc++.a(functexcept.o)",
+        "libstdc++.a(functional.o)",
+        "libstdc++.a(new_handler.o)",
+        "libstdc++.a(new_op.o)",
+        "libstdc++.a(new_opnt.o)",
+        "libstdc++.a(new_opv.o)",
+        "libstdc++.a(new_opvnt.o)",
+        "libstdc++.a(shared_ptr.o)",
+        "libstdc++.a(si_class_type_info.o)",
+        "libstdc++.a(stdexcept.o)",
+        "libstdc++.a(string-inst.o)",
+        "libstdc++.a(system_error.o)",
+        "libstdc++.a(tinfo.o)",
+        "libstdc++.a(tree.o)"
+      ],
+      "files": {
+        "libgcc.a(_sqrtf.o)": {
+          "libgcc/config/xtensa/ieee754-sf.S": "not read"
+        },
+        "libstdc++.a(bad_alloc.o)": {
+          "libstdc++-v3/libsupc++/bad_alloc.cc": "not read"
+        },
+        "libstdc++.a(bad_array_new.o)": {
+          "libstdc++-v3/libsupc++/bad_array_new.cc": "not read"
+        },
+        "libstdc++.a(chrono.o)": {
+          "libstdc++-v3/include/bits/chrono.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++11/chrono.cc": "not read"
+        },
+        "libstdc++.a(class_type_info.o)": {
+          "libstdc++-v3/libsupc++/class_type_info.cc": "not read",
+          "libstdc++-v3/libsupc++/tinfo.h": "not read",
+          "libstdc++-v3/libsupc++/typeinfo": "read in the installed copy of the compiler package"
+        },
+        "libstdc++.a(condition_variable.o)": {
+          "libstdc++-v3/include/xtensa-esp-elf/bits/gthr-default.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++11/condition_variable.cc": "not read"
+        },
+        "libstdc++.a(cow-stdexcept.o)": {
+          "libstdc++-v3/src/c++11/cow-stdexcept.cc": "not read"
+        },
+        "libstdc++.a(cow-string-inst.o)": {
+          "libstdc++-v3/include/bits/char_traits.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/cow_string.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/new_allocator.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/stl_iterator_base_funcs.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/ext/atomicity.h": "read in the installed copy of the compiler package"
+        },
+        "libstdc++.a(cxx11-stdexcept.o)": {
+          "libstdc++-v3/src/c++11/cxx11-stdexcept.cc": "not read"
+        },
+        "libstdc++.a(del_op.o)": {
+          "libstdc++-v3/libsupc++/del_op.cc": "not read"
+        },
+        "libstdc++.a(del_ops.o)": {
+          "libstdc++-v3/libsupc++/del_ops.cc": "not read"
+        },
+        "libstdc++.a(del_opv.o)": {
+          "libstdc++-v3/libsupc++/del_opv.cc": "not read"
+        },
+        "libstdc++.a(eh_alloc.o)": {
+          "libstdc++-v3/include/bits/char_traits.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/stl_algobase.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/stl_pair.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/ext/concurrence.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/string_view": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/xtensa-esp-elf/bits/gthr-default.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/libsupc++/eh_alloc.cc": "not read"
+        },
+        "libstdc++.a(eh_catch.o)": {
+          "libstdc++-v3/libsupc++/eh_catch.cc": "not read",
+          "libstdc++-v3/libsupc++/unwind-cxx.h": "not read"
+        },
+        "libstdc++.a(eh_exception.o)": {
+          "libstdc++-v3/libsupc++/eh_exception.cc": "not read"
+        },
+        "libstdc++.a(eh_globals.o)": {
+          "libstdc++-v3/include/xtensa-esp-elf/bits/gthr-default.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/libsupc++/eh_globals.cc": "not read"
+        },
+        "libstdc++.a(eh_term_handler.o)": {},
+        "libstdc++.a(eh_terminate.o)": {
+          "libstdc++-v3/libsupc++/eh_terminate.cc": "not read"
+        },
+        "libstdc++.a(functexcept.o)": {
+          "libstdc++-v3/libsupc++/new": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++11/functexcept.cc": "not read"
+        },
+        "libstdc++.a(functional.o)": {
+          "libstdc++-v3/include/bits/std_function.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++11/functional.cc": "not read"
+        },
+        "libstdc++.a(new_handler.o)": {
+          "libstdc++-v3/libsupc++/new_handler.cc": "not read"
+        },
+        "libstdc++.a(new_op.o)": {
+          "libstdc++-v3/libsupc++/new": "read in the installed copy of the compiler package",
+          "libstdc++-v3/libsupc++/new_op.cc": "not read"
+        },
+        "libstdc++.a(new_opnt.o)": {
+          "libstdc++-v3/libsupc++/new_opnt.cc": "not read"
+        },
+        "libstdc++.a(new_opv.o)": {
+          "libstdc++-v3/libsupc++/new_opv.cc": "not read"
+        },
+        "libstdc++.a(new_opvnt.o)": {
+          "libstdc++-v3/libsupc++/new_opvnt.cc": "not read"
+        },
+        "libstdc++.a(shared_ptr.o)": {
+          "libstdc++-v3/include/ext/concurrence.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/xtensa-esp-elf/bits/gthr-default.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++11/shared_ptr.cc": "not read"
+        },
+        "libstdc++.a(si_class_type_info.o)": {
+          "libstdc++-v3/libsupc++/si_class_type_info.cc": "not read",
+          "libstdc++-v3/libsupc++/tinfo.h": "not read",
+          "libstdc++-v3/libsupc++/typeinfo": "read in the installed copy of the compiler package"
+        },
+        "libstdc++.a(stdexcept.o)": {
+          "libstdc++-v3/include/bits/cow_string.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++98/stdexcept.cc": "not read"
+        },
+        "libstdc++.a(string-inst.o)": {
+          "libstdc++-v3/include/bits/basic_string.tcc": "read in the installed copy of the compiler package"
+        },
+        "libstdc++.a(system_error.o)": {
+          "libstdc++-v3/include/bits/basic_string.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/basic_string.tcc": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/char_traits.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/new_allocator.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/system_error": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++11/system_error.cc": "not read"
+        },
+        "libstdc++.a(tinfo.o)": {
+          "libstdc++-v3/libsupc++/tinfo.cc": "not read"
+        },
+        "libstdc++.a(tree.o)": {
+          "libstdc++-v3/src/c++98/tree.cc": "read in GCC 15.2.0"
+        }
+      },
+      "headers": [
+        "compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/"
+      ],
+      "header_objects": [
+        "lib78__esp-ml307.a(esp_mqtt.cc.obj)",
+        "lib78__esp-ml307.a(esp_network.cc.obj)",
+        "lib78__esp-ml307.a(esp_ssl.cc.obj)",
+        "lib78__esp-ml307.a(esp_tcp.cc.obj)",
+        "lib78__esp-ml307.a(esp_udp.cc.obj)",
+        "lib78__esp-ml307.a(http_client.cc.obj)",
+        "lib78__esp-ml307.a(web_socket.cc.obj)",
+        "lib78__esp-wifi-connect.a(dns_server.cc.obj)",
+        "lib78__esp-wifi-connect.a(ssid_manager.cc.obj)",
+        "lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)",
+        "lib78__esp-wifi-connect.a(wifi_manager.cc.obj)",
+        "lib78__esp-wifi-connect.a(wifi_station.cc.obj)",
+        "libcxx.a(cxx_guards.cpp.obj)",
+        "libmain.a(afe_audio_engine.cc.obj)",
+        "libmain.a(application.cc.obj)",
+        "libmain.a(assets.cc.obj)",
+        "libmain.a(audio_codec.cc.obj)",
+        "libmain.a(audio_service.cc.obj)",
+        "libmain.a(backlight.cc.obj)",
+        "libmain.a(board.cc.obj)",
+        "libmain.a(box_audio_codec.cc.obj)",
+        "libmain.a(button.cc.obj)",
+        "libmain.a(circular_strip.cc.obj)",
+        "libmain.a(core_address.cc.obj)",
+        "libmain.a(core_only_network.cc.obj)",
+        "libmain.a(custom_wake_word.cc.obj)",
+        "libmain.a(device_state_machine.cc.obj)",
+        "libmain.a(display.cc.obj)",
+        "libmain.a(dynamic_glyph_cache.cc.obj)",
+        "libmain.a(emoji_collection.cc.obj)",
+        "libmain.a(lcd_display.cc.obj)",
+        "libmain.a(lvgl_display.cc.obj)",
+        "libmain.a(lvgl_gif.cc.obj)",
+        "libmain.a(lvgl_theme.cc.obj)",
+        "libmain.a(main.cc.obj)",
+        "libmain.a(mcp_server.cc.obj)",
+        "libmain.a(notify_player.cc.obj)",
+        "libmain.a(ogg_demuxer.cc.obj)",
+        "libmain.a(ota.cc.obj)",
+        "libmain.a(pebbo_box3_board.cc.obj)",
+        "libmain.a(protocol.cc.obj)",
+        "libmain.a(settings.cc.obj)",
+        "libmain.a(system_info.cc.obj)",
+        "libmain.a(text_glyph_payload.cc.obj)",
+        "libmain.a(wake_word_audio_cache.cc.obj)",
+        "libmain.a(websocket_protocol.cc.obj)",
+        "libmain.a(wifi_board.cc.obj)",
+        "libnvs_flash.a(nvs_api.cpp.obj)",
+        "libnvs_flash.a(nvs_page.cpp.obj)",
+        "libnvs_flash.a(nvs_pagemanager.cpp.obj)",
+        "libnvs_flash.a(nvs_partition_manager.cpp.obj)",
+        "libnvs_flash.a(nvs_storage.cpp.obj)"
+      ],
+      "texts": [
+        "gcc-runtime-exception-3.1.txt",
+        "libstdcxx-headers.txt"
+      ],
+      "evidence": "A finding, not an accepted licence. GCC's runtime library is in the checked image in two ways. Compiled in advance: 32 objects of libstdc++ and libgcc from the compiler package, listed under objects. The line tables name 48 files as the origin of their instructions, listed under files; eh_term_handler.o holds data only and has none. The notice of the exception was read for 18 of them: for tree.cc in GCC 15.2.0, and for 17 headers in the copies that the compiler package installs. The other 30 are sources that the package does not contain. Compiled in this build: instructions from 54 headers of libstdc++, all with that notice, in 52 objects of the firmware's own code and packages, listed under header_objects and by header in header-code.txt. The exception applies file by file, to files that carry its notice. Section 1 permits passing on a combination only if all target code came from eligible compilation processes, and section 2 rules out a general presumption.",
+      "open": [
+        "GCC runtime objects"
+      ]
+    },
+    {
+      "name": "Standard template library in libstdc++",
+      "licence": "HPND-sell-variant",
+      "copyright": "1994 Hewlett-Packard Company, 1996-1998 Silicon Graphics Computer Systems, Inc.",
+      "source": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/libstdc%2B%2B-v3/src/c%2B%2B98/tree.cc",
+      "objects": [
+        "libstdc++.a(cow-string-inst.o)",
+        "libstdc++.a(eh_alloc.o)",
+        "libstdc++.a(tree.o)"
+      ],
+      "headers": [
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/allocator.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/deque.tcc",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_algo.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_algobase.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_construct.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_deque.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_function.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_heap.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator_base_funcs.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_map.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_pair.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_tempbuf.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_tree.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_uninitialized.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_vector.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/vector.tcc"
+      ],
+      "header_objects": [
+        "lib78__esp-ml307.a(esp_mqtt.cc.obj)",
+        "lib78__esp-ml307.a(http_client.cc.obj)",
+        "lib78__esp-ml307.a(web_socket.cc.obj)",
+        "lib78__esp-wifi-connect.a(ssid_manager.cc.obj)",
+        "lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)",
+        "lib78__esp-wifi-connect.a(wifi_station.cc.obj)",
+        "libcxx.a(cxx_guards.cpp.obj)",
+        "libmain.a(afe_audio_engine.cc.obj)",
+        "libmain.a(application.cc.obj)",
+        "libmain.a(assets.cc.obj)",
+        "libmain.a(audio_codec.cc.obj)",
+        "libmain.a(audio_service.cc.obj)",
+        "libmain.a(circular_strip.cc.obj)",
+        "libmain.a(core_only_network.cc.obj)",
+        "libmain.a(custom_wake_word.cc.obj)",
+        "libmain.a(device_state_machine.cc.obj)",
+        "libmain.a(display.cc.obj)",
+        "libmain.a(dynamic_glyph_cache.cc.obj)",
+        "libmain.a(emoji_collection.cc.obj)",
+        "libmain.a(lcd_display.cc.obj)",
+        "libmain.a(lvgl_display.cc.obj)",
+        "libmain.a(lvgl_theme.cc.obj)",
+        "libmain.a(mcp_server.cc.obj)",
+        "libmain.a(notify_player.cc.obj)",
+        "libmain.a(ogg_demuxer.cc.obj)",
+        "libmain.a(ota.cc.obj)",
+        "libmain.a(protocol.cc.obj)",
+        "libmain.a(text_glyph_payload.cc.obj)",
+        "libmain.a(wake_word_audio_cache.cc.obj)",
+        "libmain.a(websocket_protocol.cc.obj)",
+        "libnvs_flash.a(nvs_api.cpp.obj)",
+        "libnvs_flash.a(nvs_page.cpp.obj)",
+        "libnvs_flash.a(nvs_pagemanager.cpp.obj)",
+        "libnvs_flash.a(nvs_partition_manager.cpp.obj)",
+        "libnvs_flash.a(nvs_storage.cpp.obj)"
+      ],
+      "texts": [
+        "libstdcxx-stl.txt",
+        "libstdcxx-stl-headers.txt"
+      ],
+      "evidence": "A second notice, besides that of the GCC runtime, in the header of tree.cc and in 17 headers of libstdc++ with code in the image. Two objects compiled in advance also have instructions from such headers."
+    },
+    {
+      "name": "Boost smart pointers in libstdc++",
+      "status": "finding",
+      "licence": "BSL-1.0",
+      "copyright": "1998, 1999 Greg Colvin and Beman Dawes, 2001-2003 Peter Dimov, 2001-2003 Multi Media Ltd.",
+      "source": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/libstdc%2B%2B-v3/include/bits/shared_ptr_base.h",
+      "headers": [
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr.h",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr_base.h"
+      ],
+      "header_objects": [
+        "libmain.a(assets.cc.obj)",
+        "libmain.a(lcd_display.cc.obj)",
+        "libmain.a(lvgl_display.cc.obj)",
+        "libmain.a(lvgl_theme.cc.obj)",
+        "libmain.a(websocket_protocol.cc.obj)"
+      ],
+      "texts": [
+        "boost-shared-ptr.txt"
+      ],
+      "evidence": "The headers bits/shared_ptr.h and bits/shared_ptr_base.h of the compiler package say that they are based on files of Boost 1.32.0 and name these holders and the Boost Software License, besides the notice of the GCC runtime. The line tables of the checked build name both as the origin of instructions. The licence text is the one in the compiler package. It leaves out its duty to pass on the notices for machine-executable object code.",
+      "open": [
+        "Boost code in headers of libstdc++"
+      ]
+    }
+  ],
+  "not_in_image": [
+    {
+      "name": "uart-uhci",
+      "package": "78/uart-uhci",
+      "version": "0.4.1",
+      "why": "For mobile network modules. Built, but the linker takes nothing from it."
+    },
+    {
+      "name": "cmake_utilities",
+      "package": "espressif/cmake_utilities",
+      "version": "0.5.3",
+      "why": "Build scripts only."
+    },
+    {
+      "name": "gmf_fft",
+      "package": "espressif/gmf_fft",
+      "version": "1.0.0",
+      "why": "Needed by esp_audio_effects to build. The linker takes nothing from it."
+    },
+    {
+      "name": "Noto Color Emoji and the other sizes in xiaozhi-fonts",
+      "why": "Not linked. Pebbo's own faces take the place of the pictures."
+    },
+    {
+      "name": "Speech models of esp-sr",
+      "why": "No wake word or command model is selected or packed."
+    },
+    {
+      "name": "ESP-IDF tools, GCC itself, CMake, Ninja, Python and esptool",
+      "why": "Build tools that run on the computer. Objects of the compiler's runtime libraries are in the image, see there."
+    },
+    {
+      "name": "Pebbo core, Home Assistant, Music Assistant",
+      "why": "Separate programs on the computer, see docs/third-party.md."
+    },
+    {
+      "name": "Programs in the chip's own ROM",
+      "why": "Part of the chip, not of the image."
+    }
+  ],
+  "gaps": [
+    {
+      "about": "Noto fonts",
+      "known": "File names and layout match the download of Google Fonts.",
+      "missing": "The versions of the font files, and whether they are the files of Google Fonts at all: that was concluded from the names of folders and files. xiaozhi-fonts leaves its source folder out and its repository 78/noto-fonts could not be opened on the day of the check. The copyright lines are those of Google Fonts at commit ba5b6e57f9ba, not read from the files used.",
+      "who": [
+        "a download after an audit",
+        "the maker"
+      ]
+    },
+    {
+      "about": "Material Symbols",
+      "known": "File name and licence, from the headers of the font files.",
+      "missing": "The version of the font file, a copyright line from Google, and whether the file is the one of the named repository.",
+      "who": [
+        "a download after an audit"
+      ]
+    },
+    {
+      "about": "Sounds of xiaozhi-esp32",
+      "known": "They lie in a repository under MIT.",
+      "missing": "Who recorded or generated the spoken prompts and signals, and under which terms.",
+      "who": [
+        "the maker"
+      ]
+    },
+    {
+      "about": "GIF decoder in xiaozhi-esp32 (gifdec.c)",
+      "known": "LICENSE.txt in the folder of the file releases gifdec into the public domain. The changes by xiaozhi-esp32 are in a repository under MIT.",
+      "missing": "Which version of LVGL and of gifdec the copy was made from, and whether changes by LVGL, whose own code is under MIT, are in it.",
+      "who": [
+        "a download after an audit",
+        "the maker"
+      ]
+    },
+    {
+      "about": "Compiled libraries of esp-sr",
+      "known": "The line tables of the checked build name the source files of the linked objects by their paths in Espressif's build. The objects carry the mark of GCC 14.2.0 (esp-14.2.0_20241119) or, for assembly, none. In libesp_audio_processor.a, objects define functions named WebRtcSpl_ (14 objects), WebRtcAgc_ (2), WebRtcVad_ (5) and WebRtcNs_ (1). Nine objects are named dios_ssp_* and lie under voip_signal/kernels, names as in athena-signal. One, resample.c.obj, defines functions named elevoc_resampler_* and two named speex_resampler_*, names as in the Speex resampler. The three objects of libc_speech_features.a are named esp_speech_features.c, esp_mfcc_fbank.c and esp_mfcc_models.c. The data of the linked objects holds no copyright or licence line.",
+      "missing": "A list of third-party code from Espressif for esp-sr. Names are no proof of origin: none was assigned from them. WebRTC has an entry because the package's settings name it; that webrtc_ns.c and webrtc_vad.c are the objects meant, and the holder and wording of the notice, are concluded from names and from the project's LICENSE. The versions of WebRTC and of anything else that was taken over are unknown, and so are the notices it would need.",
+      "who": [
+        "the maker"
+      ]
+    },
+    {
+      "about": "Opus in esp_audio_codec",
+      "known": "Holders and licence from Espressif. Of the 123 linked objects of libesp_audio_codec.a, 96 define functions named silk_ and others functions named celt_, opus_ and ec_, as Opus does. 122 carry the mark of GCC 15.2.0 of the pinned compiler package, one carries none.",
+      "missing": "The version: the library only says \"libopus unknown-fixed\", and its objects have no line tables and no copyright line. The text is that of version 1.4, chosen without a proof. Whether Espressif changed the code.",
+      "who": [
+        "the maker"
+      ]
+    },
+    {
+      "about": "Compiled audio and picture libraries",
+      "known": "Linked are 123 objects of libesp_audio_codec.a, 6 of libesp_audio_effects.a, 3 of libesp_image_effects.a and 9 of libesp_new_jpeg.a. Their data holds no copyright or licence line. The LICENSE of each package names only Espressif. README.md of esp_audio_codec lists several codecs besides Opus and refers to a web page of Espressif for third-party licences. docs/README_SONIC.md of esp_audio_effects names one third-party part, Sonic, copyright 2010 Bill Cox, under Apache-2.0; no linked object has sonic in its name.",
+      "missing": "Which linked objects of esp_audio_codec belong to which codec, and which third-party code is in the linked objects of the four libraries, with its licences and notices. Espressif's web page was not read.",
+      "who": [
+        "a download after an audit",
+        "the maker"
+      ]
+    },
+    {
+      "about": "FreeBSD code in the Wi-Fi library",
+      "known": "Named in ESP-IDF's list of copyrights. 25 of the 33 linked objects of libnet80211.a define functions named ieee80211_, as FreeBSD's net80211 does. All 33 carry the mark of GCC 11.2.0 (esp-2022r1).",
+      "missing": "Which files and versions of FreeBSD were used, and which objects come from them. The text is the header of ieee80211.c, chosen without a proof; it names other years and one more holder than Espressif's list. The objects have no line tables and no copyright line, and the package holds compiled libraries only.",
+      "who": [
+        "the maker"
+      ]
+    },
+    {
+      "about": "Packages without a copyright line",
+      "known": "xiaozhi-fonts and esp-ml307 declare Apache-2.0.",
+      "missing": "The name of the copyright holder.",
+      "who": [
+        "the maker"
+      ]
+    },
+    {
+      "about": "Header files",
+      "known": "740 of the 1371 objects were compiled in the checked build. The compiler read 1830 headers for them, listed in headers.txt with the licences they state. The line tables of the build name 221 of the 1830 headers as the origin of instructions in the image, 150924 bytes in 361 objects, listed in header-code.txt with their notices. 54 of them are the compiler's own C++ headers, 58 state neither licence nor holder and belong to a package or project with an entry. Each of the 221 is covered by an entry with its licence, and its copyright lines are in the texts here or, under Apache-2.0, its holder is named in the entry.",
+      "missing": "For the 631 objects from compiled libraries the headers are unknown; their line tables name 28 headers on the makers' build machines, which were not read.",
+      "who": [
+        "the maker"
+      ]
+    },
+    {
+      "about": "Notices of headers without code in the image",
+      "known": "The words of the licences in all 1830 headers were grouped by paragraph and compared with the texts, see header-notices.txt: 53 different paragraphs are in a text. 20 headers have a copyright line or a pointer to a LICENSE without terms of their own, and headers_without_terms names where their terms are. No header has terms that were not recognised.",
+      "missing": "5 paragraphs and 64 copyright lines are in no text, from 109 headers. None of these has instructions in the image, but line tables do not show constants, macros and data layouts, so a header outside header-code.txt may still have shaped it. Whether that is so for these headers was not read, nor whether their notices must go along. 386 headers say nothing about a licence or a holder; that they are under the licence of their package is concluded from where they are.",
+      "who": [
+        "this project"
+      ]
+    },
+    {
+      "about": "Choice between offered licences",
+      "known": "Three headers of wpa_supplicant with code in the image, list.h, os.h and wpabuf.h, and four of its source files, os_xtensa.c, wpa.c, wpa_ie.c and wpabuf.c, offer GPL-2.0-only or BSD. Mbed TLS and TF-PSA-Crypto offer Apache-2.0 or GPL-2.0-or-later. The entries have the texts of BSD-3-Clause and Apache-2.0. Without the GPL, 83 headers of ESP-IDF that have no instructions in the image and four of its source files offer Apache-2.0 or MIT; the entry of ESP-IDF names Apache-2.0.",
+      "missing": "The decision to use the BSD licence for the files of wpa_supplicant and Apache-2.0 for Mbed TLS, and Apache-2.0 for the files that offer it or MIT.",
+      "who": [
+        "the owner"
+      ]
+    },
+    {
+      "about": "GCC runtime objects",
+      "known": "32 objects of libstdc++ and libgcc are in the checked image, and instructions from 54 headers of libstdc++ in 52 objects compiled in the checked build. The entry lists both apart. All 54 headers carry the notice of the exception, and so do 18 of the 48 files behind the 32 objects. Compiler marks of the 1356 objects of the program: 982 name GCC 15.2.0 of the pinned compiler package, 145 GCC 14.2.0 (esp-14.2.0_20241119, the libraries of esp-sr), 59 GCC 11.2.0 (esp-2022r1, Wi-Fi libraries), 18 GCC 5.2.0 (crosstool-ng-1.22.0, libphy.a), one GCC 8.4.0 (esp-2021r1, libxt_hal.a), and 151 carry none, 147 of them assembly files. The 33 objects of the bootloader all name GCC 15.2.0 of the pinned package.",
+      "missing": "The notice in the 30 runtime sources that the compiler package does not contain; they belong to Espressif's GCC branch esp-15.2.0_20251204. Whether all code in the image came from eligible compilation processes: a mark is what an object says about itself, it shows neither plugins nor other steps of a build, and how Espressif built its compiled libraries is not known. Whether the project accepts code under this exception at all. The project rule against bundled GPL code is unchanged.",
+      "who": [
+        "a download after an audit",
+        "the maker",
+        "the owner"
+      ]
+    },
+    {
+      "about": "Picolibc",
+      "known": "The text of the compiler package that the linked libc.a is part of, and from the line tables the source files of 120 of its 125 objects.",
+      "missing": "The sources of that state of picolibc were not read: whether each linked file carries the notice that the text assigns to it, and which notice newlib/libm/machine/xtensa/sf_sqrt.c carries, which the text covers only by its general entry. Five objects hold data only and have no line table; their source files, and that none is one of the files under AGPL or GPL, are concluded from their names.",
+      "who": [
+        "a download after an audit"
+      ]
+    },
+    {
+      "about": "Mozilla's certificate authorities",
+      "known": "The source file and its licence.",
+      "missing": "Whether the extracted names and keys count as an executable form of certdata.txt. For a covered part in executable form, section 3.2 of MPL-2.0 asks that its source form is available and that recipients are told how to get it; how that would be done. A copyright line, which the list does not have.",
+      "who": [
+        "the owner"
+      ]
+    },
+    {
+      "about": "Feather icons",
+      "known": "Four icons of the Wi-Fi setup page have the same drawing commands as icons of Feather 4.29.2.",
+      "missing": "The package does not say where they come from. That they were taken from Feather, and from which version, is concluded from the drawings.",
+      "who": [
+        "the maker"
+      ]
+    },
+    {
+      "about": "Boost code in headers of libstdc++",
+      "known": "Two headers with code in the image name the Boost Software License 1.0, whose text is in the compiler package.",
+      "missing": "Whether the project accepts this licence. It is recorded as a finding until then.",
+      "who": [
+        "the owner"
+      ]
+    },
+    {
+      "about": "Texts without a local source",
+      "known": "The other texts were compared word for word with the local files of the pinned sources, listed under compared, or are the packages' own licence files.",
+      "missing": "These texts were taken from the web and not compared with a pinned local file: esp-dl.txt, feather.txt, freebsd-net80211.txt, mpl-2.0.txt, mqtt-msg.txt, noto-emoji.txt, noto-sans-arabic.txt, noto-sans-cjk.txt, noto-sans-thai.txt, noto-sans.txt, opus.txt, webrtc.txt. For mqtt-msg.txt it is also open whether the notice in tuanpmt/esp_mqtt is the one that the package means. mqtt-msg.txt and webrtc.txt were taken from a branch (master, m125_release), and nothing on the machine names the commit.",
+      "who": [
+        "a download after an audit"
+      ],
+      "texts": [
+        "esp-dl.txt",
+        "feather.txt",
+        "freebsd-net80211.txt",
+        "mpl-2.0.txt",
+        "mqtt-msg.txt",
+        "noto-emoji.txt",
+        "noto-sans-arabic.txt",
+        "noto-sans-cjk.txt",
+        "noto-sans-thai.txt",
+        "noto-sans.txt",
+        "opus.txt",
+        "webrtc.txt"
+      ]
+    }
+  ],
+  "headers_without_terms": {
+    "compiler/picolibc/include/alloca.h": "picolibc.txt lists newlib/libc/include/alloca.h under Default-1",
+    "compiler/picolibc/include/limits.h": "picolibc.txt lists newlib/libc/include/limits.h under Default-1",
+    "compiler/picolibc/include/machine/_default_types.h": "picolibc.txt lists newlib/libc/include/machine/_default_types.h under Default-1",
+    "compiler/picolibc/include/machine/_endian.h": "picolibc.txt lists newlib/libc/include/machine/_endian.h under Default-1",
+    "compiler/picolibc/include/machine/_time.h": "picolibc.txt lists newlib/libc/include/machine/_time.h under Default-1",
+    "compiler/picolibc/include/machine/_types.h": "picolibc.txt lists newlib/libc/include/machine/_types.h under Default-1",
+    "compiler/picolibc/include/machine/endian.h": "picolibc.txt lists newlib/libc/include/machine/endian.h under Default-1",
+    "compiler/picolibc/include/machine/malloc.h": "picolibc.txt lists newlib/libc/include/machine/malloc.h under Default-1",
+    "compiler/picolibc/include/machine/param.h": "picolibc.txt lists newlib/libc/include/machine/param.h under Default-1",
+    "compiler/picolibc/include/machine/stdlib.h": "picolibc.txt lists newlib/libc/include/machine/stdlib.h under Default-1",
+    "compiler/picolibc/include/sys/_default_fcntl.h": "picolibc.txt lists newlib/libc/include/sys/_default_fcntl.h under Default-1",
+    "compiler/picolibc/include/sys/_locale.h": "picolibc.txt lists newlib/libc/include/sys/_locale.h under Default-1",
+    "compiler/picolibc/include/sys/lock.h": "picolibc.txt lists newlib/libc/include/sys/lock.h under Default-1",
+    "compiler/picolibc/include/sys/string.h": "picolibc.txt lists newlib/libc/include/sys/string.h under Default-1",
+    "compiler/picolibc/include/wctype.h": "picolibc.txt lists newlib/libc/include/wctype.h under Default-1",
+    "esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/opi_flash.h": "docs/en/COPYRIGHT.rst of ESP-IDF puts its original source code under Apache-2.0, see LICENSE there",
+    "esp-idf/components/tcp_transport/include/esp_transport_ws.h": "It refers to a file LICENSE. The one of ESP-IDF, which it is part of, is Apache-2.0",
+    "xiaozhi-esp32/managed_components/espressif__esp_new_jpeg/include/esp_jpeg_common.h": "LICENSE of the package, esp-new-jpeg.txt",
+    "xiaozhi-esp32/managed_components/espressif__esp_new_jpeg/include/esp_jpeg_enc.h": "LICENSE of the package, esp-new-jpeg.txt",
+    "xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_indev_gesture.h": "LICENCE.txt of the package, lvgl.txt"
+  },
+  "content_files": {
+    "main/assets/common/exclamation.ogg": "61d0a91d7658e62c2ee0a940bd8b99e2062c4b760848f0ba2d793c852def4716",
+    "main/assets/common/low_battery.ogg": "a0d9eebf8b55db5f3da9b325f76eee5db9123e4215d134804204fc56eb3191d1",
+    "main/assets/common/popup.ogg": "f9806e04bbbc7b496f53632ea00610ec239fec02ea8ab41489782f079a3fc19b",
+    "main/assets/common/success.ogg": "c6bcb6322575df4ddaaa266c388d287338e8f857e85d4b5e3d90e8ee6ea2d678",
+    "main/assets/common/vibration.ogg": "576747b283d4fcfab690435d7abcb92e549dfdf7dfcea82dc39fa686d983f8d5",
+    "main/assets/locales/de-DE/0.ogg": "fe483e114ab4cef473be6827653ea4c7afa4bcdaec4caacc68aff5f8ef3f1843",
+    "main/assets/locales/de-DE/1.ogg": "7a027d2ff93b0f68998006dbfb5333dbdfc63292cc8334ac31698935494c82d4",
+    "main/assets/locales/de-DE/2.ogg": "5dd0f0252a8755e66cf7efd4fc7514ba6cbb4652e6dd4673083a32f604c99662",
+    "main/assets/locales/de-DE/3.ogg": "c10dd85f919cf2c72485ed0a78c0e100c1eb99e2e8bbed9c596f5cb65d869825",
+    "main/assets/locales/de-DE/4.ogg": "328ec25310b328862e156c41d59eb2bc978efa5e669371b5f218a307b9c4443a",
+    "main/assets/locales/de-DE/5.ogg": "674950d8a35edf30216705ed1f98e688de98318bbedbb780eb2ae62df5693f7b",
+    "main/assets/locales/de-DE/6.ogg": "687372879141027c0226f44dc5a4f2960be53d7992e93a2d8b3763a7d03dd215",
+    "main/assets/locales/de-DE/7.ogg": "be580bdbd2c96e66525efc7d0b8e7f3a9c0a298c7f261822a037f746dca0cb39",
+    "main/assets/locales/de-DE/8.ogg": "82e8ec2b2cf17fbf587ec5d819934b09dff5ed5284ff0a855de7ca03b55734fb",
+    "main/assets/locales/de-DE/9.ogg": "0b64d67b537877a1c70d184d3473bfc97779dc4c5014a08e2437699a4d83fc1a",
+    "main/assets/locales/de-DE/activation.ogg": "ee22cb67cf011fbb033a9077270c6f8dd8da9a7a2e5467d60766def2ad068cea",
+    "main/assets/locales/de-DE/err_pin.ogg": "00c5a8bda26ad3038e3879e154258b08c3eab8a94c944942a426c8d8c2e0493f",
+    "main/assets/locales/de-DE/err_reg.ogg": "94ded9bb336ab7e8a38de9ab271d6bb8c0219c12fac562c20b1b071ef7d7a618",
+    "main/assets/locales/de-DE/upgrade.ogg": "d3a428b433b45d63a0ffcf51024daf3dabd4425a91a4fb6c6805ce4848d645c1",
+    "main/assets/locales/de-DE/wificonfig.ogg": "bc3f3bc048b25a07c6fe5ed5be1e88f95e28d8b0d9e0a8311a9c1657a9fce004",
+    "managed_components/78__esp-wifi-connect/assets/wifi_configuration.html": "01618f854e6af694bdca85758f255e35009e58c96bde7d12310ffdd6c9e4c059",
+    "managed_components/78__esp-wifi-connect/assets/wifi_configuration_done.html": "f0cc7ae6e167fbe35cd808f37ca8630bb6945d631ffc81b185f0e9d2a68c97b5",
+    "managed_components/78__xiaozhi-fonts/cbin/font_noto_sans_common_20_4.bin": "cfb1df62669b7cba490ca5cd7b7010827292b80b864b857c1a22279f6d7dfefb",
+    "managed_components/78__xiaozhi-fonts/src/font_material_symbols_20_4.c": "ca234026bc1870a5948c657bb4241aecea077251d8dabc836c87b1b523d6ffe2",
+    "managed_components/78__xiaozhi-fonts/src/font_material_symbols_30_4.c": "b39b4bd7851334da8d7232c76102f9b3c4d02db3aa880f119478fcb138e83c88",
+    "managed_components/78__xiaozhi-fonts/src/font_noto_emoji_30_4.c": "ff317cb340bae41877177ef99d4516f1fcfefa553d71ca8b38fa8b249f5b44a0",
+    "managed_components/78__xiaozhi-fonts/src/font_noto_sans_basic_20_4.c": "90c5c1f13b20a55469ec208f4ca5d0dbfbfbc411a33d8ff0b2aef3a63aafb110",
+    "managed_components/lvgl__lvgl/src/font/lv_font_montserrat_14.c": "a050906a9d05b51d4678b8beecf41bdb353d161729c34fe9c930856a3036d353",
+    "managed_components/lvgl__lvgl/src/indev/lv_indev_gesture.h": "49fb7df618c84affb253f480b8a076efcf1fa03850d3357adfae27c54197cea6"
+  },
+  "texts": {
+    "apache-2.0.txt": {
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/LICENSE",
+      "package_files": [
+        "managed_components/espressif__button/license.txt",
+        "managed_components/espressif__esp-dsp/LICENSE",
+        "managed_components/espressif__esp_codec_dev/LICENSE",
+        "managed_components/espressif__esp_lcd_ili9341/license.txt",
+        "managed_components/espressif__esp_lvgl_port/license.txt",
+        "managed_components/espressif__led_strip/LICENSE"
+      ],
+      "compared": {
+        "esp-idf/LICENSE": "git blob d645695673349e3947e8e5ae42332d0ac3164cd7",
+        "esp-idf/components/esp_coex/lib/LICENSE": "git blob d645695673349e3947e8e5ae42332d0ac3164cd7",
+        "esp-idf/components/esp_phy/lib/LICENSE": "git blob d645695673349e3947e8e5ae42332d0ac3164cd7",
+        "esp-idf/components/esp_wifi/lib/LICENSE": "git blob d645695673349e3947e8e5ae42332d0ac3164cd7"
+      }
+    },
+    "bezier-easing.txt": {
+      "sha256": "32bfd1097d45b41ca6792bf07b389b26ee4045e7f7db28349f4199eef889c516",
+      "source": "Notice in src/misc/lv_math.c in lvgl/lvgl 9.5.0",
+      "compared": {
+        "xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_math.c": "sha256 53c33c88b47b187b23edca894a3d1b843249e88b22d8ee97576e1a56f351d096"
+      }
+    },
+    "cjson.txt": {
+      "sha256": "a36dda207c36db5818729c54e7ad4e8b0c6fba847491ba64f372c1a2037b6d5c",
+      "package_files": [
+        "managed_components/espressif__cjson/LICENSE"
+      ]
+    },
+    "esp-audio.txt": {
+      "sha256": "f9af95d73bd683a810ed8dc655b2af91258852934ba8e687ddcfaaf54ff2d755",
+      "package_files": [
+        "managed_components/espressif__esp_audio_codec/LICENSE",
+        "managed_components/espressif__esp_audio_effects/LICENSE"
+      ]
+    },
+    "esp-dl.txt": {
+      "sha256": "3513f1605ebcc227f7364956f6c30a303412597e232648cb3090e76697ca5aa3",
+      "source": "https://github.com/espressif/esp-dl/blob/1ab1e264d4270bfad6a45760ea19273dca0cedfc/LICENSE"
+    },
+    "esp-image-effects.txt": {
+      "sha256": "18f5b91101b93b6140ae0cc23bd420d0c6f9279b7266b72e60e7c380a44e1222",
+      "package_files": [
+        "managed_components/espressif__esp_image_effects/LICENSE"
+      ]
+    },
+    "esp-mqtt.txt": {
+      "sha256": "20ed622a5f1a273258b415097609f6a236fb2f23f8c593c63e29e6cc77de0032",
+      "package_files": [
+        "managed_components/espressif__mqtt/LICENSE"
+      ]
+    },
+    "esp-new-jpeg.txt": {
+      "sha256": "0bf7f2018fffa1caff5ecbf10d79707b218eea4e26b8c705d744de4556552815",
+      "package_files": [
+        "managed_components/espressif__esp_new_jpeg/LICENSE"
+      ]
+    },
+    "esp-sr.txt": {
+      "sha256": "7d916fb00bc0742c47cafb0d0144b67f826d76779730b1cb8796045ea6ba1b9a",
+      "package_files": [
+        "managed_components/espressif__esp-sr/LICENSE"
+      ]
+    },
+    "esp-wifi-connect.txt": {
+      "sha256": "35a84cad890590c2aa8421fa48db5d2fb7e5fc938f8f31ca00dc349eb5a3d5b7",
+      "package_files": [
+        "managed_components/78__esp-wifi-connect/LICENSE"
+      ]
+    },
+    "feather.txt": {
+      "sha256": "308028e93fcf84972523cdf6e616f73168546b4953895f516d01287f16fe7bee",
+      "source": "https://github.com/feathericons/feather/blob/v4.29.2/LICENSE"
+    },
+    "font-awesome-5.txt": {
+      "sha256": "de784a808496d49f5f80dd9d1d6e9a51cff712cfbc339e7c25155631ae3cdb5d",
+      "package_files": [
+        "managed_components/lvgl__lvgl/scripts/built_in_font/font_license/FontAwesome5/LICENSE.txt"
+      ]
+    },
+    "freebsd-net80211.txt": {
+      "sha256": "0cba5a068f884de39ac2fb86d79ea414d08c22f7d3d7e3d527ca1355c3d2b51b",
+      "source": "Header of https://github.com/freebsd/freebsd-src/blob/0f76e1c4408fcbcc397e38ffe2dc53133f4ae8ba/sys/net80211/ieee80211.c"
+    },
+    "freertos.txt": {
+      "sha256": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/freertos/FreeRTOS-Kernel/LICENSE.md",
+      "compared": {
+        "esp-idf/components/freertos/FreeRTOS-Kernel/LICENSE.md": "git blob 9cf106272ac3b56b0c4c80218e8fc10a664ca5f4"
+      }
+    },
+    "gcc-runtime-exception-3.1.txt": {
+      "sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
+      "source": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/COPYING.RUNTIME",
+      "compared": {
+        "compiler/share/licenses/gcc/COPYING.RUNTIME": "sha256 9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
+      }
+    },
+    "http-parser.txt": {
+      "sha256": "3aced2d086d3f59cafb6589770c30c1e45a5bdf50c1d4375060b81a615db604c",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/http_parser/LICENSE.txt",
+      "compared": {
+        "esp-idf/components/http_parser/LICENSE.txt": "git blob df6ff2563adcf2133cccc209f11440b209f22d92"
+      }
+    },
+    "libstdcxx-stl.txt": {
+      "sha256": "cffa6c50a80e53ce0078d90fb5a91cf39c65df5db73894825130649650553498",
+      "source": "Second header of https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/libstdc%2B%2B-v3/src/c%2B%2B98/tree.cc",
+      "compared": {
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_tree.h": "sha256 a5c668740a2df101a2c4ab205c1368e38100585b6f601652eb401e6edecaaf9f"
+      }
+    },
+    "lodepng.txt": {
+      "sha256": "7ee8b820dc4ada3edb33a3067b2ede6762aa72c6729bf5c9451f660ad55b7f40",
+      "source": "Header of src/libs/lodepng/lodepng.c in lvgl/lvgl 9.5.0",
+      "compared": {
+        "xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/lodepng/lodepng.c": "sha256 d8356d63aaf018f50eefea3153c37c969cada4490761736afb3a55a1d744cd7c"
+      }
+    },
+    "lvgl-tlsf.txt": {
+      "sha256": "d0310f84caee320366641154ffdf68e8ff9dec0225dd963d7c4daabf83aa576b",
+      "source": "Header of src/stdlib/builtin/lv_tlsf.h in lvgl/lvgl 9.5.0",
+      "compared": {
+        "xiaozhi-esp32/managed_components/lvgl__lvgl/src/stdlib/builtin/lv_tlsf.h": "sha256 d133a30d9dfdd2cec4a6e26d3124aa9d079d397d276df338fd83637466a3e3c3"
+      }
+    },
+    "lvgl.txt": {
+      "sha256": "27a80bd36832ab42d35ad60c08b2b230a807a9bc0d58e94ec1531543dc49cbe8",
+      "package_files": [
+        "managed_components/lvgl__lvgl/LICENCE.txt"
+      ]
+    },
+    "lwip.txt": {
+      "sha256": "ee1c1354fcb5970ca794ae93c5a37bba11ebf70fb025dcb79db53912d4c1d3cc",
+      "source": "COPYING of espressif/esp-lwip at c6f2f878e7b0, and the different notices in the headers of the linked files",
+      "compared": {
+        "esp-idf/components/lwip/lwip/COPYING": "git blob 90465f592ceafc10f2e8d3374cf52d55a39d6cde",
+        "esp-idf/components/lwip/lwip/src/api/api_lib.c": "git blob 56b0e77fd7ac687f3b14dd8024545468f5a6fffd",
+        "esp-idf/components/lwip/lwip/src/api/api_msg.c": "git blob 0f4a71ba80f0ae221187ba34f89b84fb2ef2fddf",
+        "esp-idf/components/lwip/lwip/src/api/err.c": "git blob dd2b62dab12297fd4bce230051b856581e9acf52",
+        "esp-idf/components/lwip/lwip/src/api/netbuf.c": "git blob 8f5be9e2b2294932b45c7300141808624145ce05",
+        "esp-idf/components/lwip/lwip/src/api/netdb.c": "git blob d278f678144ad38f619e4bf0f30b99e5c0408504",
+        "esp-idf/components/lwip/lwip/src/api/sockets.c": "git blob 5c53191dbcdd77a1e91e3cb5e4d0281d25324e33",
+        "esp-idf/components/lwip/lwip/src/api/tcpip.c": "git blob 3aecbd432c4be880d183f4fca9afac35b922cec0",
+        "esp-idf/components/lwip/lwip/src/core/def.c": "git blob 282fb41de3428f44a784442ce5e2c446ffeece3a",
+        "esp-idf/components/lwip/lwip/src/core/dns.c": "git blob 196e0fdf14b94d37f1b0de77061e726aac0b9874",
+        "esp-idf/components/lwip/lwip/src/core/inet_chksum.c": "git blob 6a343ed730230f559cf8e039f183b2710b21c769",
+        "esp-idf/components/lwip/lwip/src/core/init.c": "git blob 47f6a3c362312ed0f759dd6e27bc07d8c29614aa",
+        "esp-idf/components/lwip/lwip/src/core/ip.c": "git blob 18514cf32cbaa5df7276cfc54c6c4e090865cec4",
+        "esp-idf/components/lwip/lwip/src/core/ipv4/dhcp.c": "git blob cacf555d3555f067dba4125b7a4b20147c8d4bda",
+        "esp-idf/components/lwip/lwip/src/core/ipv4/etharp.c": "git blob 367b7c130f83071fbd06ca235f5db0142cbd22ce",
+        "esp-idf/components/lwip/lwip/src/core/ipv4/icmp.c": "git blob 9a82a67aa935aaae5375421b479c04d1354c26c0",
+        "esp-idf/components/lwip/lwip/src/core/ipv4/igmp.c": "git blob 2be7de527cf558a17cda67099a158e6b293d494d",
+        "esp-idf/components/lwip/lwip/src/core/ipv4/ip4.c": "git blob 863df55dafc569160220deca41c921b23a094f33",
+        "esp-idf/components/lwip/lwip/src/core/ipv4/ip4_addr.c": "git blob 79127ac9534199dab219504724e3cdfa5bb23dc2",
+        "esp-idf/components/lwip/lwip/src/core/ipv4/ip4_frag.c": "git blob 7923f8d7fff37bb00cece50bbc265c5e07f43be7",
+        "esp-idf/components/lwip/lwip/src/core/ipv6/ethip6.c": "git blob fec8b28a9ddd934a9d28c0756962a35fd37ad2bf",
+        "esp-idf/components/lwip/lwip/src/core/ipv6/icmp6.c": "git blob d0d0812bdc9b600a255a154b0be8efc00dbbd213",
+        "esp-idf/components/lwip/lwip/src/core/ipv6/ip6.c": "git blob d37ea9007c6dbd50129d2b61d89a7446c743c0a7",
+        "esp-idf/components/lwip/lwip/src/core/ipv6/ip6_addr.c": "git blob 6e0ac86b05f106d71762397adf2423fd45b202ef",
+        "esp-idf/components/lwip/lwip/src/core/ipv6/ip6_frag.c": "git blob 7e12c62f35cebeebb0529a2cfff374266094cf58",
+        "esp-idf/components/lwip/lwip/src/core/ipv6/mld6.c": "git blob 6f8bb15d08b8f24d2f520dd1fb4298d137656f9a",
+        "esp-idf/components/lwip/lwip/src/core/ipv6/nd6.c": "git blob 324dfdaecea4a0229293354b6aa1b8fe1d323ad5",
+        "esp-idf/components/lwip/lwip/src/core/mem.c": "git blob 8566edce5531606dc23e13a8dc84b16a29be346e",
+        "esp-idf/components/lwip/lwip/src/core/memp.c": "git blob 39433cf476b3456b046e337e9b1f016299964a84",
+        "esp-idf/components/lwip/lwip/src/core/netif.c": "git blob 53e3177803b265f123b0a0c78436d6994b86b73b",
+        "esp-idf/components/lwip/lwip/src/core/pbuf.c": "git blob 1fb64d411511d19fa4da61a4310ba88cb533c8a1",
+        "esp-idf/components/lwip/lwip/src/core/raw.c": "git blob d85aaec051d5f016bf9e316172ad709dd8d3382c",
+        "esp-idf/components/lwip/lwip/src/core/tcp.c": "git blob fd352a5e78a7819ddc72109088616ef1e4ed5e44",
+        "esp-idf/components/lwip/lwip/src/core/tcp_in.c": "git blob 9af29630f71a78dc022aad23c035216a072d1ca6",
+        "esp-idf/components/lwip/lwip/src/core/tcp_out.c": "git blob 64579ee5cbd81f821f42b916efb707323541e916",
+        "esp-idf/components/lwip/lwip/src/core/timeouts.c": "git blob af7ee2e6d7bd4a56e6a74770ae0a406b14fb869b",
+        "esp-idf/components/lwip/lwip/src/core/udp.c": "git blob 1a285bd5231775e21d7e4c18c65a067c3db1d331",
+        "esp-idf/components/lwip/lwip/src/netif/ethernet.c": "git blob db5c514b457a2bd39b0e90db8e04b50e36f8a373",
+        "esp-idf/components/lwip/port/hooks/tcp_isn_default.c": "git blob 7996b2f3d908309586fe996ef04f5e731ebd665e"
+      }
+    },
+    "montserrat.txt": {
+      "sha256": "41f82bb4d24b304f30f7136bc47abdd083782e4265c984160f5649d1e78ea49c",
+      "package_files": [
+        "managed_components/lvgl__lvgl/scripts/built_in_font/font_license/Montserrat/OFL.txt"
+      ]
+    },
+    "mpl-2.0.txt": {
+      "sha256": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
+      "source": "https://www.mozilla.org/media/MPL/2.0/index.txt"
+    },
+    "mqtt-msg.txt": {
+      "sha256": "1c3f0ac6fd7242b2e170d8305d0e718cc6852be695763987c53002a0e8a1d4dd",
+      "source": "Header of https://github.com/tuanpmt/esp_mqtt/blob/master/mqtt/mqtt_msg.c"
+    },
+    "noto-emoji.txt": {
+      "sha256": "500bb1ccf43df7bbb522112f9133a52b16e1c35e809632f5d8609b179152de5b",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notoemoji/OFL.txt"
+    },
+    "noto-sans-arabic.txt": {
+      "sha256": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosansarabic/OFL.txt"
+    },
+    "noto-sans-cjk.txt": {
+      "sha256": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosanssc/OFL.txt (the same file for TC, JP and KR)"
+    },
+    "noto-sans-thai.txt": {
+      "sha256": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosansthai/OFL.txt"
+    },
+    "noto-sans.txt": {
+      "sha256": "cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosans/OFL.txt"
+    },
+    "opus.txt": {
+      "sha256": "8338ce8d922bb4416ce3dd1e5680173332435e3f0755007ac7801ccd674fe682",
+      "source": "https://github.com/xiph/opus/blob/v1.4/COPYING"
+    },
+    "picolibc.txt": {
+      "sha256": "1e427387b690483dad761268beb0f09a824ecba6132c4dfee78d1fb21a6e75b5",
+      "source": "xtensa-esp-elf/share/licenses/picolibc/COPYING.picolibc in the compiler package esp-15.2.0_20251204 for 64-bit Windows, https://github.com/espressif/crosstool-NG/releases/download/esp-15.2.0_20251204/xtensa-esp-elf-15.2.0_20251204-x86_64-w64-mingw32.zip with the SHA-256 efa1e337b5f64239674bf755b767969cbba7f4e66fe7c6ab8d19b650f56012a9 that tools/tools.json of the pinned ESP-IDF names",
+      "compared": {
+        "compiler/share/licenses/picolibc/COPYING.picolibc": "sha256 1e427387b690483dad761268beb0f09a824ecba6132c4dfee78d1fb21a6e75b5"
+      }
+    },
+    "ubsan.txt": {
+      "sha256": "55ac1c1fc2255097dc0d9b90c7be36a74b4d2aae02658b6b0c7d086b100deed6",
+      "source": "Header of https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/esp_system/ubsan.c",
+      "compared": {
+        "esp-idf/components/esp_system/ubsan.c": "git blob 1812683553fb108a2b7be36233f3e317c196c239"
+      }
+    },
+    "webrtc.txt": {
+      "sha256": "ab00a482b6a3902e40211b43c5d0441962ea99b6cc7c25c0f243fa270b78d482",
+      "source": "https://github.com/webrtc-sdk/webrtc/blob/m125_release/LICENSE"
+    },
+    "wpa-supplicant.txt": {
+      "sha256": "1aec24da0dfbd7e557892e52f8b35a5256d839cd98f9f605d970befad97395f2",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/wpa_supplicant/README, and the copyright lines of the linked files",
+      "compared": {
+        "esp-idf/components/wpa_supplicant/README": "git blob ce871f52841bb7d5af1a0bf110439843c66b1f60",
+        "esp-idf/components/wpa_supplicant/port/eloop.c": "git blob 206a37c38c974758c2584505b17646b9c20e1712",
+        "esp-idf/components/wpa_supplicant/port/os_xtensa.c": "git blob 7a2309e8b5b018f0baafe1e7599898559b298b4c",
+        "esp-idf/components/wpa_supplicant/src/ap/ap_config.c": "git blob de1e392ab6ac9193f748b4455de283f8bca7fd52",
+        "esp-idf/components/wpa_supplicant/src/ap/comeback_token.c": "git blob f6693e8a5107ad88cc096f30ce06dd886560725e",
+        "esp-idf/components/wpa_supplicant/src/ap/ieee802_11.c": "git blob 4ba44dad40e7fb1abe18483536fec049c65dbae1",
+        "esp-idf/components/wpa_supplicant/src/ap/pmksa_cache_auth.c": "git blob ffe619ea7104f4e7e991efff0b83fde7ad1a0e83",
+        "esp-idf/components/wpa_supplicant/src/ap/sta_info.c": "git blob 017fabb63055a32678b9978802126d32bf9dbc7e",
+        "esp-idf/components/wpa_supplicant/src/ap/wpa_auth.c": "git blob 5eb27af0352f52aa07ae30b25125ab95b780d37e",
+        "esp-idf/components/wpa_supplicant/src/ap/wpa_auth_ie.c": "git blob 61a17f554fb58d7c9c9c8944b5f95d496d5ef200",
+        "esp-idf/components/wpa_supplicant/src/common/dragonfly.c": "git blob 1e842716668e139634593f1f8dfdbcd0a3717484",
+        "esp-idf/components/wpa_supplicant/src/common/ieee802_11_common.c": "git blob 9b134c4d4a8eed7a6c746da2820cd7302fe80e79",
+        "esp-idf/components/wpa_supplicant/src/common/sae.c": "git blob 1d11ecfd6583d8f2ee215ab9fbb7295a1c0aa00c",
+        "esp-idf/components/wpa_supplicant/src/common/sae_pk.c": "git blob a1d88ac1ba6fd4a72df12517cc30f58bf5ac654d",
+        "esp-idf/components/wpa_supplicant/src/common/wpa_common.c": "git blob 2e72886327ee86bdcd93c855eaa8278c8ac64d0f",
+        "esp-idf/components/wpa_supplicant/src/crypto/aes-ccm.c": "git blob 8b906890d8672c3dd5dbc0f2718c8205484749c9",
+        "esp-idf/components/wpa_supplicant/src/crypto/aes-gcm.c": "git blob 84294d2d104caae7268d91e98ab6836ac3d68cfb",
+        "esp-idf/components/wpa_supplicant/src/crypto/aes-siv.c": "git blob b8b152f7ca31db65ef59cb6e1688fbe55406e662",
+        "esp-idf/components/wpa_supplicant/src/crypto/aes-unwrap.c": "git blob ec793d9dbf78b74a96579efcf73d83397bfcfdba",
+        "esp-idf/components/wpa_supplicant/src/crypto/aes-wrap.c": "git blob 7ed34e803e4e53383793d3f4278b033636090f6d",
+        "esp-idf/components/wpa_supplicant/src/crypto/ccmp.c": "git blob 9b1cfa0e9dfe4998d8db48e35d0ad0cf9c79841e",
+        "esp-idf/components/wpa_supplicant/src/crypto/dh_groups.c": "git blob cd82dc28c1817728c2138afc20e3b7e552f22746",
+        "esp-idf/components/wpa_supplicant/src/crypto/rc4.c": "git blob 98ae269a633f05ba86d89c570c07cf4702a5b5f0",
+        "esp-idf/components/wpa_supplicant/src/crypto/sha1-prf.c": "git blob 13851494fb92372f8cb97ae22cd28b9f0cfed4c9",
+        "esp-idf/components/wpa_supplicant/src/crypto/sha256-kdf.c": "git blob 5a6b744552d6a7c9e4c5445535d44d32c81c7605",
+        "esp-idf/components/wpa_supplicant/src/crypto/sha256-prf.c": "git blob de7394a32a730038b628e79fbdc6ca3fc21d2da6",
+        "esp-idf/components/wpa_supplicant/src/rsn_supp/pmksa_cache.c": "git blob 710de74ef17745e0a959cc175bdbd9e91cf93105",
+        "esp-idf/components/wpa_supplicant/src/rsn_supp/wpa.c": "git blob f75819b9d64ce686617be66c9277a049cc0b29ff",
+        "esp-idf/components/wpa_supplicant/src/rsn_supp/wpa_ie.c": "git blob 4e0d75ee0506b4e7dba249d334d3035051902c2d",
+        "esp-idf/components/wpa_supplicant/src/utils/common.c": "git blob ef36edc7dca3815a2b0b89a04c74493f22a9739c",
+        "esp-idf/components/wpa_supplicant/src/utils/wpabuf.c": "git blob 17ebdafc5fa53df88f8d2cd122bdbd12745998ac"
+      },
+      "own": [
+        "Copyright lines of the source files in the image, all under the licence above:"
+      ]
+    },
+    "xiaozhi-esp32.txt": {
+      "sha256": "0a5a839033bfe18fe75d32b50d9d028912cf876f69ef59c2791aeb2971335d05",
+      "package_files": [
+        "LICENSE"
+      ]
+    },
+    "xtensa.txt": {
+      "sha256": "2149c98b1ccd74aa56ea48d0eb79e63bc380cdd74c9fcd34cfd8706e777549f4",
+      "source": "Header of https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/xtensa/xtensa_context.S, and the libhal section of https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/docs/en/COPYRIGHT.rst",
+      "compared": {
+        "esp-idf/components/xtensa/xtensa_context.S": "git blob 4a6239abe3a97d6f104cd6dbdd9e0846cd3f0259",
+        "esp-idf/docs/en/COPYRIGHT.rst": "git blob b619d0955dea9856b490f950554febd0c7393ca3"
+      }
+    },
+    "lwip-headers.txt": {
+      "sha256": "fc66cb188593e3ffc77d3e14d9aadbf1e80006f9fef91f2c7e2bddf201f5e51f",
+      "source": "The notices of eight headers of espressif/esp-lwip at c6f2f878e7b0, under src/include: lwip/acd.h (git blob e2e6cddfdc84149b7a6b4328219cca5f152ddbe3), lwip/prot/acd.h (git blob 66413e82371733033edea1adda8226dd46b40513), lwip/autoip.h (git blob b3f9feb1947e8ec41a4f6b8699caf4cffca38bff), lwip/if_api.h (git blob b7269e2a62817fb27c2b4a617e718fab79a26213), lwip/priv/sockets_priv.h (git blob c604734c2593cb9bce7aa6cef7675fb482de918e), lwip/prot/ieee.h (git blob cd4d2dea3093951cebef68416a2893c0bcc6e719), lwip/prot/iana.h (git blob 32890cccd3f1d687316af647ce5683dbcdc377f1), netif/ppp/ppp_impl.h (git blob 22828311a7090158077fdd6db61019caa2e5bc2e), and the SPDX lines of ESP-IDF's components/lwip/port/include/lwipopts.h",
+      "compared": {
+        "esp-idf/components/lwip/lwip/src/include/lwip/acd.h": "git blob e2e6cddfdc84149b7a6b4328219cca5f152ddbe3",
+        "esp-idf/components/lwip/lwip/src/include/lwip/autoip.h": "git blob b3f9feb1947e8ec41a4f6b8699caf4cffca38bff",
+        "esp-idf/components/lwip/lwip/src/include/lwip/if_api.h": "git blob b7269e2a62817fb27c2b4a617e718fab79a26213",
+        "esp-idf/components/lwip/lwip/src/include/lwip/priv/sockets_priv.h": "git blob c604734c2593cb9bce7aa6cef7675fb482de918e",
+        "esp-idf/components/lwip/lwip/src/include/lwip/prot/acd.h": "git blob 66413e82371733033edea1adda8226dd46b40513",
+        "esp-idf/components/lwip/lwip/src/include/lwip/prot/iana.h": "git blob 32890cccd3f1d687316af647ce5683dbcdc377f1",
+        "esp-idf/components/lwip/lwip/src/include/lwip/prot/ieee.h": "git blob cd4d2dea3093951cebef68416a2893c0bcc6e719",
+        "esp-idf/components/lwip/lwip/src/include/netif/ppp/ppp_impl.h": "git blob 22828311a7090158077fdd6db61019caa2e5bc2e",
+        "esp-idf/components/lwip/port/include/lwipopts.h": "git blob 85e7b6037c241da57b7beb98d861919bface0df4"
+      }
+    },
+    "esp-idf-headers.txt": {
+      "sha256": "f6b53bcdd3332deb2db6b3d58c83a5c7d58ffd9b82516481ced31d0872ca18c0",
+      "source": "The notices of https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/lwip/port/include/netinet/tcp.h (git blob 4f73a7d3fb4c2fcff6c8173ec221f55c9f5fc0b9) and https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/esp_libc/platform_include/endian.h (git blob 3bb2dc7114c3e41e13223071c756ae0800e1eadd)",
+      "compared": {
+        "esp-idf/components/esp_libc/platform_include/endian.h": "git blob 3bb2dc7114c3e41e13223071c756ae0800e1eadd",
+        "esp-idf/components/lwip/port/include/netinet/tcp.h": "git blob 4f73a7d3fb4c2fcff6c8173ec221f55c9f5fc0b9"
+      }
+    },
+    "wpa-supplicant-headers.txt": {
+      "sha256": "5278f726c1f33b417429cb7023bf44eb10e1899477bf9a38e399a00c67f16fa6",
+      "source": "The copyright lines and terms of headers of wpa_supplicant in the pinned ESP-IDF: eight with code in the image and two others that name further holders",
+      "compared": {
+        "esp-idf/components/wpa_supplicant/include/utils/wpabuf.h": "git blob 092b31e08ba4e17ffa6681de433e4adeb846c7ca",
+        "esp-idf/components/wpa_supplicant/port/include/os.h": "git blob 44050907137c7da8dfaea929fb154ddff0597356",
+        "esp-idf/components/wpa_supplicant/src/ap/wpa_auth.h": "git blob 696a04de3d28d7783465e0401363010646bb645b",
+        "esp-idf/components/wpa_supplicant/src/common/defs.h": "git blob a9174922bfae43257526932ebe5bc70e1fa254ff",
+        "esp-idf/components/wpa_supplicant/src/common/dpp.h": "git blob 4587cea45e5cc94f9ce8661d07efefcbe4ba2320",
+        "esp-idf/components/wpa_supplicant/src/common/wnm_sta.h": "git blob c0c1535dba6efe792ce508b3dbfb5ada8cf97444",
+        "esp-idf/components/wpa_supplicant/src/common/wpa_common.h": "git blob e5b2d345165832b9e138caa97bf01e2b49ae55f0",
+        "esp-idf/components/wpa_supplicant/src/utils/common.h": "git blob 4fa4e11798a165ec6b79c200f00d58b2213b20b6",
+        "esp-idf/components/wpa_supplicant/src/utils/const_time.h": "git blob ab8f611ef6931c47ebabf7dc0c00943e8874e6af",
+        "esp-idf/components/wpa_supplicant/src/utils/list.h": "git blob 2b026054fe77cc7446663a39b0f1df062cb9d969"
+      }
+    },
+    "lvgl-headers.txt": {
+      "sha256": "dde2ad7b7e9c02c79ee4b8a439c42a7b5260db6c6874160d96db48d20512130c",
+      "source": "The notice of src/indev/lv_indev_gesture.h in the package lvgl/lvgl 9.5.0",
+      "compared": {
+        "xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_indev_gesture.h": "sha256 49fb7df618c84affb253f480b8a076efcf1fa03850d3357adfae27c54197cea6"
+      }
+    },
+    "tlsf-headers.txt": {
+      "sha256": "30dcb2995e0f97ce8252ae0f3d1424893bdf740a6207685fc6cbca50a92c3002",
+      "source": "The SPDX lines of the TLSF allocator in the pinned ESP-IDF, components/heap/tlsf",
+      "compared": {
+        "esp-idf/components/heap/tlsf/tlsf.c": "git blob 89f12feb69c8cbbcd09ebf380b0024740b401635",
+        "esp-idf/components/heap/tlsf/tlsf_block_functions.h": "git blob d801442d7a9387f9a39cd196cb96847cded79fda",
+        "esp-idf/components/heap/tlsf/tlsf_control_functions.h": "git blob 1ed3443598bb656fe65b07a39dba2766357f1038"
+      }
+    },
+    "libstdcxx-headers.txt": {
+      "sha256": "1779e3bf92f7d36e781664e6cdcf1069fd7b02c2df9c87531d0fa725d7ee362f",
+      "source": "The notices of the 54 headers of libstdc++ in the compiler package that have code in the image, by the files they are in",
+      "compared": {
+        "compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/gthr-default.h": "sha256 5b4242f4c32526185948c0615bfc5a4dcadce139523d0e595553af043e9c7723",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/array": "sha256 01c907cd814896810911d1c2703790d34ab9c93552dec257019cd587b7275df0",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/atomic": "sha256 b8297e4f8415e1c77edb9e1d82b6b837b11c898a00cb3348c5982c90d772d6ac",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bit": "sha256 9aa15a89513b5c540322170dbd657f65e9b0b0b290d801f5ad4c08c9a35f70e1",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/alloc_traits.h": "sha256 aacc9ad8e66d9c5118bf336c01729e3a2a7e512dace395b09f4717ac384ec6e0",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/allocator.h": "sha256 d4e5bc6d36bc57723a4634201b725fba98d51c106ed0180f6e6bd2f2be3e6bf6",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/atomic_base.h": "sha256 3942989fdd66643b08eecb2b547c1e375c63a1e3347b60593958693784cf356b",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/atomic_wait.h": "sha256 5e87d488b55958181f5d02628dcdbf91580a242346b01ac88671be8b3a33e5e3",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.h": "sha256 4270e7cf5ebec4881db9fd06c1e7dc4e41cbf47f704c26c4deaad345352c9bc3",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.tcc": "sha256 7648af0bdfab6b8dbad3aa568e40da75003d7fb3f465585c7140bd90b6e6577b",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/char_traits.h": "sha256 fede2bfa2b754354b254d19c1dfa51d7d8e1da9289ff6b198fbd88089f229c2c",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/charconv.h": "sha256 ea0fcf14e54ffb9c3509df844f8645f5a5ddbc67f1352916c25b53543a44c793",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/chrono.h": "sha256 e1705c04a03021a6c8b41cbe99d0d51fe3ef7eac9e77c83796e920cd318aa2a9",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/deque.tcc": "sha256 2f1ce7b341725ae7448511c02119acb5fbdebc5c91eb060e738ecf4b64462b70",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/invoke.h": "sha256 ad472939aebb37fcf68ba83c6caa6ea45ed5474b91a3204c904b394b19b8e945",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/move.h": "sha256 c75af1d3f0c48e44547409ce43274adbd8790b1fb63926bdfb8fabfb7960f6bc",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/new_allocator.h": "sha256 e81b789ed8cab7674db3799f447b80553ef102481d787884641df5099bba94f2",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/predefined_ops.h": "sha256 18f5aacab724424cc61615cd66c66dab04439e8876c8a40e80045d4ec7fff5b0",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_base.h": "sha256 31c476925b646b6fb81fdad396d4f43498d5bb7fcc435ad9cb98091154c6fdab",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr.h": "sha256 72cc45d6cc2f237d344866959a2184e15c29dc63c789945747ee3d83aa7da34e",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr_base.h": "sha256 a78944127d78c48425125f4bc16f1e3fb5b66d3adf381d4168f0298425172e96",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_function.h": "sha256 fd80de316ac3193ffc06ecf1d20cbf2749fdd5e9cee2d3b760c08e726586b215",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_mutex.h": "sha256 20821dd1f5fcfd160df488d479b575d595158a436ee0aded3f0aa1eaeff4f415",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_algo.h": "sha256 e65d697268d714022119deeb6e01678aa1e93e9c5ffc203416a45b94ef55298a",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_algobase.h": "sha256 80669c0984b59281832f970495e929a697ea32056fa5db3a3a707cbb2d6d1aa6",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_construct.h": "sha256 7f3ab2cc2e00cb1b3a5040f500d8cfd79c7c6c88e5bef64c8a7c3bc94ee0b5e0",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_deque.h": "sha256 8ee15f7e3c828b2ef73181ee9fcfaaeb51076988c3da32f218dda8c81bba7c20",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_function.h": "sha256 22c89dc4448acdcc922c773ad0e1cfd20b7c7e868fc34c4a39bcb013a21b738a",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_heap.h": "sha256 4cd107c49adb58a1a31735b16bbc65ed8bd2d81967f2cecc651caa1beaaff5ef",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator.h": "sha256 7069cf3e004e51255233ad488752efb3326eb194247147e64020bae21048e67f",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator_base_funcs.h": "sha256 8ad31a56f36d0a41d038a2d96d34daaa32d79db7433d91f14a4f773af0249fdf",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_map.h": "sha256 e48a728217880153e2bd1786312e24acc6985a23480469786fbee0d9ba9fd325",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_pair.h": "sha256 a31de699d79b43e15d013a557085a8d1ee6bd76937b8f153ed1148ec065452ee",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_tempbuf.h": "sha256 fd894aaf6d65981d84289ea85d48755fe6c6e491bc353111096c7769e3924758",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_tree.h": "sha256 a5c668740a2df101a2c4ab205c1368e38100585b6f601652eb401e6edecaaf9f",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_uninitialized.h": "sha256 fd3c45def3508f75dc1599a5221dc7a86dc45f9d8e41d800b55c03535978442f",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_vector.h": "sha256 463f0dc30617595d996443e2c74193319bf47019ae3b589fe58a0daccf440704",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/string_view.tcc": "sha256 1866d0985d21e8e7e88bd6a3f8ae0ff63582ee04e5719ec7e93e29027216c647",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unique_lock.h": "sha256 55b145bcddd53c65dae3118503720bb841411fed62372369d299aa87373f664f",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unique_ptr.h": "sha256 685fc777446bdf61deff2ff22151899a2f5b1c55209634d9e60d8ad932274245",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/vector.tcc": "sha256 b874b8427f1ff5f64828ba53a6c3614b037fea7ca10e672fffac37ecb9edde99",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/charconv": "sha256 997a0981aa9009a0f44cf889197b6a969809e916fd1500a102411015e3ef0129",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/cmath": "sha256 90e22105a00b80d93f78131920d34fdd088e3ff360ebd6aee4606d99e552f91f",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/compare": "sha256 4609098bf19bfacaa6f67989bc366f7459f49e1131f67528ae665d29b8eb7c31",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/condition_variable": "sha256 4120956cf72d61171dd966ec925d3c37aeba18ff7df9fdfaf5aa675e6e7edbef",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/expected": "sha256 72a6126f7a00bf023a66258a45838c3d4c7ab3c589630b1d76e858a69010fa83",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/ext/aligned_buffer.h": "sha256 68ec0a36cbe09df4e956dec6643559ac0913a5b62b70ee7cab902d85d1628195",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/ext/atomicity.h": "sha256 2e3616d9f7e7516ef65ad10271fb59019e0327e7017bebd811d02fdbcd144aaa",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/ext/string_conversions.h": "sha256 616f0331c1445daba2fb90ca960a003879835dc570d7df1a62cf1875097c7f29",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/initializer_list": "sha256 0daf0c7b4d21a0962bfa22661cd39bc5f3cb629ff7c86d42aa0ea9b83a4f063b",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/optional": "sha256 92ef82c491c1349505c4867683106c648e1e315c25d05fa50782f26ed1f75db1",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/string_view": "sha256 071eaec8f3781cdf6dcca474030c934f496f0395c09901f46f6b85a4432b15cc",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/tuple": "sha256 66b1e0d7ab7b64cf539aeb29b20abcca73baa31ba7a4d76cad244803e47a1841",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/variant": "sha256 eb5924b0cb7a0c644160e275e7f05bfe5c1f170b3e65d5920b3b9d9335db093a"
+      }
+    },
+    "libstdcxx-stl-headers.txt": {
+      "sha256": "c5f6327b9ce49c24999d748261a4dff6238803326afdc145b885bc42ea52d445",
+      "source": "The further notices of 17 of these headers, by the files they are in",
+      "compared": {
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/allocator.h": "sha256 d4e5bc6d36bc57723a4634201b725fba98d51c106ed0180f6e6bd2f2be3e6bf6",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/deque.tcc": "sha256 2f1ce7b341725ae7448511c02119acb5fbdebc5c91eb060e738ecf4b64462b70",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_algo.h": "sha256 e65d697268d714022119deeb6e01678aa1e93e9c5ffc203416a45b94ef55298a",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_algobase.h": "sha256 80669c0984b59281832f970495e929a697ea32056fa5db3a3a707cbb2d6d1aa6",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_construct.h": "sha256 7f3ab2cc2e00cb1b3a5040f500d8cfd79c7c6c88e5bef64c8a7c3bc94ee0b5e0",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_deque.h": "sha256 8ee15f7e3c828b2ef73181ee9fcfaaeb51076988c3da32f218dda8c81bba7c20",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_function.h": "sha256 22c89dc4448acdcc922c773ad0e1cfd20b7c7e868fc34c4a39bcb013a21b738a",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_heap.h": "sha256 4cd107c49adb58a1a31735b16bbc65ed8bd2d81967f2cecc651caa1beaaff5ef",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator.h": "sha256 7069cf3e004e51255233ad488752efb3326eb194247147e64020bae21048e67f",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator_base_funcs.h": "sha256 8ad31a56f36d0a41d038a2d96d34daaa32d79db7433d91f14a4f773af0249fdf",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_map.h": "sha256 e48a728217880153e2bd1786312e24acc6985a23480469786fbee0d9ba9fd325",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_pair.h": "sha256 a31de699d79b43e15d013a557085a8d1ee6bd76937b8f153ed1148ec065452ee",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_tempbuf.h": "sha256 fd894aaf6d65981d84289ea85d48755fe6c6e491bc353111096c7769e3924758",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_tree.h": "sha256 a5c668740a2df101a2c4ab205c1368e38100585b6f601652eb401e6edecaaf9f",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_uninitialized.h": "sha256 fd3c45def3508f75dc1599a5221dc7a86dc45f9d8e41d800b55c03535978442f",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_vector.h": "sha256 463f0dc30617595d996443e2c74193319bf47019ae3b589fe58a0daccf440704",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/vector.tcc": "sha256 b874b8427f1ff5f64828ba53a6c3614b037fea7ca10e672fffac37ecb9edde99"
+      }
+    },
+    "boost-shared-ptr.txt": {
+      "sha256": "3b222936a23db05f04ff3090dd6bddbde81d7d954573653ab8fe4113db9b9ba8",
+      "source": "The further notice of two of these headers, and the licence it names from the compiler package",
+      "compared": {
+        "compiler/share/licenses/gcc/libphobos/src/LICENSE_1_0.txt": "sha256 c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr.h": "sha256 72cc45d6cc2f237d344866959a2184e15c29dc63c789945747ee3d83aa7da34e",
+        "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr_base.h": "sha256 a78944127d78c48425125f4bc16f1e3fb5b66d3adf381d4168f0298425172e96"
+      }
+    },
+    "freertos-headers.txt": {
+      "sha256": "5e5cf207cc84d1abe2b95b3687cbb4c98f2c1ce71c1b38af721f24720fd504f7",
+      "source": "The notices of the FreeRTOS kernel's linked sources and of its headers with code in the image, in the pinned ESP-IDF, components/freertos/FreeRTOS-Kernel. FreeRTOS's LICENSE.md has no copyright line",
+      "compared": {
+        "esp-idf/components/freertos/FreeRTOS-Kernel/event_groups.c": "git blob 108061b25422fd315a26a9c4b55b583a8e7e7a20",
+        "esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h": "git blob a52179fccd3abb2515e13a7e5e153239a7d1a181",
+        "esp-idf/components/freertos/FreeRTOS-Kernel/list.c": "git blob 43418eddfb9dcd63112885ce1a7f7ab17f94b3de",
+        "esp-idf/components/freertos/FreeRTOS-Kernel/portable/xtensa/include/freertos/portmacro.h": "git blob 34f387ff25c766b5acf2d2ccd4b7ab76be31f56d",
+        "esp-idf/components/freertos/FreeRTOS-Kernel/portable/xtensa/port.c": "git blob 558475de23195c8dec5b86251f1cda5156152118",
+        "esp-idf/components/freertos/FreeRTOS-Kernel/queue.c": "git blob 185dd47aefc9737d832dbd0810cd99637c34f1e3",
+        "esp-idf/components/freertos/FreeRTOS-Kernel/tasks.c": "git blob ee5b800eabd136efded02fdcfb179f6a07ef4495",
+        "esp-idf/components/freertos/FreeRTOS-Kernel/timers.c": "git blob c0e55d58c9b260cada938bd3cfa7ef37f5d121f5"
+      }
+    },
+    "gifdec.txt": {
+      "sha256": "910f11cb457d2b125544615a038af00ad73b59516e51af42cecf084543beccbc",
+      "package_files": [
+        "main/display/lvgl_display/gif/LICENSE.txt"
+      ]
+    }
+  }
+}
