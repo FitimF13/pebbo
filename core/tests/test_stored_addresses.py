@@ -506,7 +506,7 @@ def test_a_stored_setting_that_is_no_longer_accepted_stops_serve_the_download_an
         assert main([*arguments, "--data-dir", str(tmp_path)]) == 2
         printed = capsys.readouterr()
         assert "llm_base_url" in printed.out + printed.err and EVERYWHERE not in printed.out + printed.err
-        assert "pebbo setup --unset llm_base_url" in printed.out + printed.err
+        assert "--unset llm_base_url --data-dir" in printed.out + printed.err
     assert path.read_bytes() == content and not (tmp_path / "pebbo.sqlite3").exists()
 
 

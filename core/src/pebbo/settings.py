@@ -19,7 +19,7 @@ import tempfile
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -213,16 +213,30 @@ SETTINGS = {
 PAIR = ("latitude", "longitude")
 
 
-def named_together(names: Iterable[str]) -> list[str]:
-    """The settings one call has to name to correct these: both halves of the pair, whichever is wrong.
+Action = Literal["set", "unset"]
 
-    Storing both always leaves a pair, and removing both leaves none. Naming only one works for some
-    files and leaves half a pair in others.
+
+def asked_for(changes: Iterable[str], unset: Iterable[str]) -> dict[str, Action]:
+    """What the ``--set`` and ``--unset`` arguments of a call do to the settings Pebbo knows."""
+    asked: dict[str, Action] = {_normalised(name): "unset" for name in unset}
+    asked |= {_normalised(pair.partition("=")[0]): "set" for pair in changes}
+    return {name: action for name, action in asked.items() if name in SETTINGS}
+
+
+def correction(unusable: Collection[str], asked: Mapping[str, Action], action: Action) -> dict[str, Action]:
+    """The whole call that corrects ``unusable`` with ``action`` and still does what was ``asked``.
+
+    It names both halves of the pair or none. Storing both always leaves a pair and removing both
+    leaves none, while naming one can leave half a pair.
     """
-    named = set(names)
-    if named.intersection(PAIR):
-        named.update(PAIR)
-    return [name for name in SETTINGS if name in named]
+    call = {**dict.fromkeys(unusable, action), **asked}
+    if halves := [asked[name] for name in PAIR if name in asked]:
+        agreed = len(halves) == len(PAIR) and len(set(halves)) == 1
+        wanted: Action = "set" if "set" in halves else "unset"
+        call |= dict.fromkeys(PAIR, wanted if agreed or not set(PAIR) & set(unusable) else action)
+    elif set(PAIR) & set(unusable):
+        call |= dict.fromkeys(PAIR, action)
+    return {name: call[name] for name in SETTINGS if name in call}
 
 
 def _normalised(name: str) -> str:

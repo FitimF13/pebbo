@@ -10,9 +10,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 from collections.abc import Callable
 from contextlib import closing
+from itertools import combinations, product
 from pathlib import Path
 from typing import Any
 
@@ -36,11 +38,12 @@ from test_stored_addresses import (
     worker,
 )
 
-from pebbo import restored
+from pebbo import restored, settings
 from pebbo.__main__ import main
 from pebbo.models_router import ModelRouter
 from pebbo.setup import credentials, models
 from pebbo.setup import doctor as checks
+from pebbo.setup.install import replace_unusable
 from pebbo.store import Store
 
 # The fixtures of the backup, restore and stored address tests.
@@ -391,6 +394,8 @@ USABLE = {
     "llm_base_url": "http://127.0.0.1:9/v1",
     "latitude": "47",
     "longitude": "8",
+    "tts_voice": "vera",
+    "port": "8200",
 }
 # What is stored next to usable settings. None: there is no settings file.
 ADVISED: dict[str, dict[str, Any] | None] = {
@@ -411,11 +416,17 @@ STATES = ["free", "held", "interrupted", "held and interrupted", "unreadable", "
 
 def setup_calls(fix: str) -> list[list[str]]:
     """The setup calls a fix names, exactly as it names them, with a usable value for each VALUE."""
-    calls = re.findall(r"pebbo setup((?: --(?:set|unset) [\w=]+)*)", fix)
-    return [
-        [re.sub(r"(\w+)=VALUE", lambda at: f"{at[1]}={USABLE[at[1]]}", w) for w in call.split()]
-        for call in calls
-    ]
+    calls = []
+    for found in re.finditer(r"pebbo setup(?= --| or |[.,]| *$)", fix):
+        # Read like a shell, but only as far as the options go: the text after them is prose.
+        words = shlex.shlex(fix[found.end() :], posix=True)
+        words.whitespace_split, words.escape = True, ""
+        call: list[str] = []
+        while (option := words.get_token()) in ("--set", "--unset"):
+            name, equals, value = str(words.get_token()).partition("=")
+            call += [option, f"{name}={USABLE[name] if value == 'VALUE' else value}" if equals else name]
+        calls.append(call)
+    return calls
 
 
 @pytest.fixture
@@ -512,6 +523,8 @@ def test_setup_accepts_every_call_the_advice_names_or_the_advice_says_what_comes
 
     named = 0
     for left, fix in dict.fromkeys(advised):
+        # Without the directory, a call would change the usual instance and not this one.
+        assert fix.count("pebbo setup") <= fix.count("--data-dir"), fix
         # "Then run setup" comes after one of the corrections before it, and is no way of its own.
         corrections, _, then = fix.partition(" Then run ")
         for words in setup_calls(corrections):
@@ -542,3 +555,95 @@ def test_setup_accepts_every_call_the_advice_names_or_the_advice_says_what_comes
     elif case != "a usable language":
         assert named > 0
     assert worker.requests == [] and lookups == []
+
+
+# Settings that are not usable, each for a reason of its own. Those of the pair exclude each other.
+BROKEN: dict[str, dict[str, Any]] = {
+    "language": {"language": SECRET},
+    "timezone": {"timezone": f"Nowhere/{SECRET}"},
+    "network path": {"tts_voice": NETWORK_VOICE},
+    "list": {"port": [8123]},
+    "latitude of a pair": {"latitude": SECRET, "longitude": "8"},
+    "longitude of a pair": {"latitude": "47", "longitude": SECRET},
+    "whole pair": {"latitude": SECRET, "longitude": SECRET},
+    "half a pair": {"longitude": "8"},
+    # Nothing is wrong with this one until a call names only one half.
+    "usable pair": {"latitude": "47", "longitude": "8"},
+}
+COMBINATIONS = [
+    names
+    for size in (1, 2, 3)
+    for names in combinations(BROKEN, size)
+    if sum("pair" in name for name in names) <= 1
+]
+
+
+@pytest.mark.parametrize("names", COMBINATIONS, ids=", ".join)
+def test_a_refused_setup_call_names_the_one_that_works(
+    tmp_path: Path, capsys: Output, looked_at: list[str], names: tuple[str, ...]
+) -> None:
+    """Whatever part of the correction a call holds, its refusal leads to an accepted call in one step."""
+    assert command(capsys, "setup", "--data-dir", tmp_path)[0] == 0
+    file = tmp_path / "settings.json"
+    broken = {name: value for each in names for name, value in BROKEN[each].items()}
+    content = json.dumps({"version": 1, "settings": broken | {"llm_model": MODEL}})
+    by_hand = "list" in names
+    touched = list(broken)
+    if "longitude" in touched and "latitude" not in touched:
+        touched.append("latitude")
+
+    # Every way to leave out, store or remove each setting, and with few of them also to store another
+    # value that is not accepted. Every other call also changes a setting that is fine.
+    ways = product(["", "--set", "--unset", "wrong"][: 4 if len(touched) < 3 else 3], repeat=len(touched))
+    parts = [[(way, name) for way, name in zip(chosen, touched, strict=True) if way] for chosen in ways]
+    refused = 0
+    works: list[list[str]] = []
+    for part in parts:
+        given = [*part, ("--set", "llm_base_url")] if len(part) % 2 else part
+        words = []
+        for way, name in given:
+            wrong = NETWORK_VOICE if name == "tts_voice" else SECRET  # Any other word names a voice.
+            value = wrong if way == "wrong" else USABLE[name]
+            words += ["--unset", name] if way == "--unset" else ["--set", f"{name}={value}"]
+        file.write_text(content, encoding="utf-8")
+        code, shown = command(capsys, "setup", "--json", "--data-dir", tmp_path, *words)
+        assert unseen(shown)
+        if code == 0:
+            assert not by_hand and settings.load(tmp_path).exists
+            continue
+        refused += 1
+        assert code == 2 and file.read_text(encoding="utf-8") == content
+        errors = " ".join(json.loads(shown)["errors"])
+        calls = setup_calls(errors)
+        if by_hand:
+            assert calls == [] and "Correct " in errors and "settings.json" in errors, errors
+            continue
+        if names == ("usable pair",) and "wrong" in dict(given):
+            assert " must be " in errors  # The file is fine, so only the value of this call is not.
+            continue
+        assert calls, (words, errors)
+        for call in calls:
+            if call not in works:  # The file is the same each time, so once is enough for each call.
+                file.write_text(content, encoding="utf-8")
+                code, shown = command(capsys, "setup", "--json", "--data-dir", tmp_path, *call)
+                assert code == 0, (words, call, shown)
+                works.append(call)
+            # What the owner asked for is still in the call. Only the pair can turn out differently.
+            asked = {
+                (way.replace("wrong", "--set"), name) for way, name in given if name not in settings.PAIR
+            }
+            assert asked <= set(zip(call[::2], (word.partition("=")[0] for word in call[1::2]), strict=True))
+    assert refused and looked_at == []
+
+
+def test_the_advice_for_the_usual_directory_can_be_copied_as_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """There the call ends with a setting, and no full stop may stick to its name."""
+    monkeypatch.setenv("PEBBO_DATA_DIR", str(tmp_path))
+    error = settings.SettingsError(["language is not usable."], ["language"])
+
+    fix = replace_unusable(error, tmp_path)
+
+    assert "--data-dir" not in fix
+    assert setup_calls(fix) == [["--set", "language=de"], ["--unset", "language"]]
