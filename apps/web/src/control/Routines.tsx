@@ -1,156 +1,165 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useI18n, type Messages } from '../i18n';
+import { Icon } from '../icons';
 import type { Person } from './api';
-import { RUN_RESULTS, routinesApi, type Routine, type RoutineRun } from './routinesApi';
+import { ownerName } from './owner';
+import { routinesApi, type Routine, type RoutineRun, type RoutineStep } from './routinesApi';
+import { ActionButton, Badge, CoreText, Entry, FaceNote, Panel, RemoveButton, type Tone } from './ui';
+import { useResource, type Run } from './useResource';
 
 const REFRESH_MS = 4000;
+const SHOWN_RUNS = 10;
 
-function statusText(routine: Routine): string {
-  if (routine.status === 'active') return 'Aktiv';
-  if (routine.status === 'paused') return 'Pausiert';
-  return routine.waiting_for_owner ? 'Wartet auf Freigabe' : 'Entwurf';
-}
+const readRoutines = async () => {
+  const [routines, runs] = await Promise.all([routinesApi.routines(), routinesApi.runs()]);
+  return { routines, runs };
+};
 
-function when(seconds: number): string {
-  return new Date(seconds * 1000).toLocaleString('de-CH', { dateStyle: 'short', timeStyle: 'short' });
+function statusOf(routine: Routine, t: Messages): { text: string; tone: Tone } {
+  if (routine.status === 'active') return { text: t.routines.status.active, tone: 'good' };
+  if (routine.status === 'paused') return { text: t.routines.status.paused, tone: 'plain' };
+  return routine.waiting_for_owner
+    ? { text: t.routines.status.waiting, tone: 'notice' }
+    : { text: t.routines.status.draft, tone: 'plain' };
 }
 
 /** Routines taught by talking to Pebbo: pause, resume, approve, try, delete and the run log. */
 export function Routines({ people }: { people: Person[] }) {
-  const [routines, setRoutines] = useState<Routine[]>();
-  const [runs, setRuns] = useState<RoutineRun[]>([]);
-  const [open, setOpen] = useState<number>();
-  const [tried, setTried] = useState<{ id: number; say: string }>();
-  const [error, setError] = useState<string>();
+  const { t } = useI18n();
+  const resource = useResource(readRoutines, REFRESH_MS);
+  return (
+    <Panel resource={resource}>
+      {({ routines, runs }) => (
+        <>
+          {t.routines.germanNote && routines.length > 0 && <p className="hint">{t.routines.germanNote}</p>}
+          {routines.length === 0 ? (
+            <FaceNote face="curious" title={t.routines.emptyTitle}>
+              {t.routines.empty}
+            </FaceNote>
+          ) : (
+            <ul className="entries" aria-label={t.routines.list}>
+              {routines.map((routine) => (
+                <RoutineEntry
+                  key={routine.id}
+                  routine={routine}
+                  owner={ownerName(people, routine.person_id, t)}
+                  runs={runs.filter((run) => run.routine_id === routine.id).slice(0, SHOWN_RUNS)}
+                  run={resource.run}
+                />
+              ))}
+            </ul>
+          )}
+          <p className="hint">{t.routines.hint}</p>
+        </>
+      )}
+    </Panel>
+  );
+}
 
-  const load = useCallback(async () => {
-    try {
-      const [list, log] = await Promise.all([routinesApi.routines(), routinesApi.runs()]);
-      setRoutines(list);
-      setRuns(log);
-    } catch {
-      setError('Die Routinen können gerade nicht geladen werden.');
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-    const interval = window.setInterval(() => void load(), REFRESH_MS);
-    return () => window.clearInterval(interval);
-  }, [load]);
-
-  async function act(action: () => Promise<unknown>) {
-    try {
-      await action();
-      setError(undefined);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Das hat nicht geklappt.');
-    }
-    await load();
-  }
-
-  if (!routines) return <p className="control-empty">Lädt …</p>;
+function RoutineEntry({ routine, owner, runs, run }: { routine: Routine; owner: string; runs: RoutineRun[]; run: Run }) {
+  const { t, format } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [answer, setAnswer] = useState<string>();
+  const status = statusOf(routine, t);
+  const active = routine.status === 'active';
+  const details = [
+    owner,
+    ...(routine.needs_owner ? [t.routines.needsOwner] : []),
+    ...(routine.last_run_at ? [t.routines.lastRun(format.dateTime(routine.last_run_at))] : []),
+  ];
 
   return (
-    <div className="stack">
-      {error && (
-        <p className="control-error" role="alert">
-          {error}
-        </p>
-      )}
-      {routines.length === 0 ? (
-        <p className="control-empty">
-          Noch keine Routinen. Sag zum Beispiel «Pebbo, jeden Werktag um sieben sagst du mir guten Morgen».
-        </p>
-      ) : (
-        <ul className="list" aria-label="Routinen">
-          {routines.map((routine) => {
-            const owner = people.find((person) => person.id === routine.person_id)?.name ?? 'Unbekannt';
-            const log = runs.filter((run) => run.routine_id === routine.id);
-            return (
-              <li key={routine.id} className="card item routine">
-                <div className="item-main">
-                  <p className="item-title">
-                    {routine.name} <span className={routine.status === 'active' ? 'badge online' : 'badge'}>{statusText(routine)}</span>
-                  </p>
-                  <p>{routine.description}</p>
-                  <p className="item-meta">
-                    {owner}
-                    {routine.needs_owner && ' · braucht die Freigabe des Besitzers'}
-                    {routine.last_run_at ? ` · zuletzt ${when(routine.last_run_at)}` : ''}
-                  </p>
-                  {tried?.id === routine.id && <p className="item-meta">{tried.say}</p>}
-                  {open === routine.id && <RunLog runs={log} />}
-                </div>
-                <div className="row">
-                  {routine.waiting_for_owner && (
-                    <button type="button" className="primary" onClick={() => void act(() => routinesApi.setStatus(routine.id, 'active'))}>
-                      Freigeben
-                    </button>
-                  )}
-                  {routine.status === 'active' && (
-                    <button type="button" className="quiet" onClick={() => void act(() => routinesApi.setStatus(routine.id, 'paused'))}>
-                      Pausieren
-                    </button>
-                  )}
-                  {routine.status === 'paused' && (
-                    <button type="button" className="quiet" onClick={() => void act(() => routinesApi.setStatus(routine.id, 'active'))}>
-                      Fortsetzen
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="quiet"
-                    onClick={() =>
-                      void act(async () => setTried({ id: routine.id, say: (await routinesApi.test(routine.id)).say }))
-                    }
-                  >
-                    Testen
-                  </button>
-                  <button
-                    type="button"
-                    className="quiet"
-                    aria-expanded={open === routine.id}
-                    onClick={() => setOpen(open === routine.id ? undefined : routine.id)}
-                  >
-                    Verlauf
-                  </button>
-                  <button type="button" className="danger" onClick={() => void act(() => routinesApi.remove(routine.id))}>
-                    Löschen
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      <p className="hint">
-        Routinen bringst du Pebbo im Gespräch bei, zum Beispiel «Wenn ich gehe und niemand mehr da ist, sag mir
-        tschüss». Pebbo liest sie vor und speichert sie erst nach deinem Ja. Routinen, die andere betreffen,
-        gelten erst nach der Freigabe hier. «Testen» zeigt nur, was die Routine tun würde.
+    <Entry
+      title={routine.name}
+      badge={<Badge tone={status.tone}>{status.text}</Badge>}
+      actions={
+        <>
+          {routine.waiting_for_owner && (
+            <ActionButton
+              kind="primary"
+              label={t.routines.approve}
+              item={routine.name}
+              onClick={() => void run(() => routinesApi.setStatus(routine.id, 'active'), t.routines.approved(routine.name))}
+            />
+          )}
+          {/* One button for both, so the keyboard focus survives the change. */}
+          {(active || routine.status === 'paused') && (
+            <ActionButton
+              label={active ? t.routines.pause : t.routines.resume}
+              item={routine.name}
+              onClick={() =>
+                void run(
+                  () => routinesApi.setStatus(routine.id, active ? 'paused' : 'active'),
+                  active ? t.routines.paused(routine.name) : t.routines.resumed(routine.name),
+                )
+              }
+            />
+          )}
+          <ActionButton
+            label={t.routines.test}
+            item={routine.name}
+            onClick={() => void run(async () => setAnswer((await routinesApi.test(routine.id)).say), t.routines.tested)}
+          />
+          <ActionButton label={t.routines.log} item={routine.name} expanded={open} onClick={() => setOpen(!open)} />
+          <RemoveButton
+            label={t.common.delete}
+            item={routine.name}
+            question={t.routines.deleteQuestion(routine.name)}
+            onRemove={() => run(() => routinesApi.remove(routine.id), t.common.deleted)}
+          />
+        </>
+      }
+    >
+      <p>
+        <CoreText>{routine.description}</CoreText>
       </p>
-    </div>
+      <p className="entry-meta">{details.join(' · ')}</p>
+      {answer && (
+        <p className="answer">
+          <CoreText>{answer}</CoreText>
+        </p>
+      )}
+      {open && <RunLog runs={runs} />}
+    </Entry>
   );
 }
 
 function RunLog({ runs }: { runs: RoutineRun[] }) {
-  if (runs.length === 0) return <p className="item-meta">Noch nie gelaufen.</p>;
+  const { t, format } = useI18n();
+  if (runs.length === 0) return <p className="entry-meta">{t.routines.neverRan}</p>;
   return (
-    <ul className="run-log" aria-label="Verlauf">
-      {runs.slice(0, 10).map((run) => (
+    <ol className="run-log" aria-label={t.routines.log}>
+      {runs.map((run) => (
         <li key={run.id}>
-          <p className="item-meta">
-            {when(run.started_at)} · {run.trigger} · <strong>{RUN_RESULTS[run.result]}</strong>
+          <p>
+            <strong>{t.routines.results[run.result]}</strong> · {format.dateTime(run.started_at)} · <CoreText>{run.trigger}</CoreText>
           </p>
-          {[...run.conditions.map((step) => ({ ...step, kind: 'Bedingung' })), ...run.actions.map((step) => ({ ...step, kind: 'Aktion' }))].map(
-            (step, index) => (
-              <p key={index} className="item-meta">
-                {step.ok ? '✓' : '✗'} {step.kind}: {step.text}
-                {step.outcome && step.outcome !== 'would' ? ` (${step.outcome})` : ''}
-              </p>
-            ),
-          )}
+          <ul>
+            {run.conditions.map((step, index) => (
+              <Step key={`condition-${index}`} kind={t.routines.condition} step={step} />
+            ))}
+            {run.actions.map((step, index) => (
+              <Step key={`action-${index}`} kind={t.routines.action} step={step} />
+            ))}
+          </ul>
         </li>
       ))}
-    </ul>
+    </ol>
+  );
+}
+
+function Step({ kind, step }: { kind: string; step: RoutineStep }) {
+  const { t } = useI18n();
+  // "would" is the outcome of a test run, which the result above already says.
+  const outcome = step.outcome && step.outcome !== 'would' ? (t.routines.outcomes[step.outcome] ?? step.outcome) : undefined;
+  return (
+    <li className="step" data-ok={step.ok}>
+      <Icon name={step.ok ? 'check' : 'close'} />
+      <span>
+        <span className="visually-hidden">{step.ok ? t.routines.ok : t.routines.notOk}, </span>
+        {kind}: <CoreText>{step.text}</CoreText>
+        {outcome && ` (${outcome})`}
+      </span>
+    </li>
   );
 }
