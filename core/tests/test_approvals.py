@@ -42,6 +42,7 @@ from pebbo.approvals.service import (
     Approvals,
 )
 from pebbo.approvals.storage import Approval, Policy
+from pebbo.delivery import delivery_for
 from pebbo.presence import PresenceService
 from pebbo.routines.engine import Firing, RoutineScheduler, StateChange
 from pebbo.routines.storage import Routine, RoutineRun, routine_book
@@ -1777,6 +1778,49 @@ def test_a_phone_removed_while_its_yes_is_checked_approves_nothing(
     done = phone.post(f"/api/app/approvals/{approval}", json={"approve": True}, headers=second)
     assert done.status_code == 200 and done.json()["status"] == "done"
     assert world.home.calls == [(ON, LOCK)]
+
+
+def test_a_removed_phone_hands_on_neither_what_waits_for_approval_nor_a_reminder(
+    served: Served, sara: Person, jonas: Person
+) -> None:
+    world, phone = served.world, served.network()
+    owner, old = served.phone(sara), served.phone(jonas)
+    [number] = [found.id for found in world.store.phones() if found.person_id == jonas.id]
+    asked = held(
+        world.call(
+            ON,
+            LOCK,
+            person=jonas,
+            origin=f"phone:{number}",
+            pairing=phones.token_hash(old["Authorization"].removeprefix("Bearer ")),
+        )
+    )
+    reminder = world.store.add_reminder(jonas.id, "Paket abholen", time.time() - 1)
+    asyncio.run(delivery_for(world.store).router.run())  # Nobody is near: it goes to the phone.
+    seen = phone.get("/api/app/notifications", headers=old).json()
+    assert [entry["id"] for entry in seen] == [reminder.id]
+
+    # The phone is removed. The next one gets its number in the database, but not its place.
+    assert served.control.delete(f"/api/control/phones/{number}").status_code == 204
+    new = served.phone(jonas)
+    assert [found.id for found in world.store.phones() if found.person_id == jonas.id] == [number]
+    ids = {"ids": [reminder.id]}
+    assert phone.post("/api/app/notifications/ack", json=ids, headers=old).status_code == 401
+    path = f"/api/app/approvals/{asked}"
+    assert phone.post(path, json={"approve": False}, headers=old).status_code == 401
+    # It was never given the reminder yet, so it cannot close it unseen.
+    assert phone.post("/api/app/notifications/ack", json=ids, headers=new).status_code == 204
+
+    # The owner's yes comes too late for what the removed phone asked for.
+    reply = phone.post(path, json={"approve": True}, headers=owner)
+    assert reply.status_code == 200 and reply.json()["status"] == "invalid"
+    assert world.home.calls == []
+
+    # The reminder is the person's: it waits for the phone they have now.
+    waiting = phone.get("/api/app/notifications", headers=new).json()
+    assert [entry["id"] for entry in waiting] == [reminder.id]
+    assert phone.post("/api/app/notifications/ack", json=ids, headers=new).status_code == 204
+    assert phone.get("/api/app/notifications", headers=new).json() == []
 
 
 def test_the_owner_does_not_read_what_someone_told_pebbos_own_tool(

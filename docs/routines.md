@@ -94,7 +94,7 @@ Routines cannot call the routine tools themselves. Sunrise and sunset are comput
 
 Presence is local and, for now, comes only from the voice: when speaker identification recognises a person, they are "near Pebbo" and count as at home. After `PEBBO_PRESENCE_AWAY_MINUTES` (60 by default) without hearing them, they count as away. Arriving and leaving are events for `arrive` and `leave` triggers. Presence lives in memory, so after a restart everyone is unknown until Pebbo hears them again. Presence is good enough for a lamp or a greeting, but never for what needs an [approval](approvals.md#routines).
 
-Phones on the home Wi-Fi, the phone app connection and a manual "I'm away" switch come with phase 4. Until then, "when I leave" means "when Pebbo has not heard me for a while", so such routines fire about an hour after the last sentence.
+Reminders use more signals to decide whether Pebbo may speak: the phone app and an away switch (see [delivering reminders](delivery.md)). Routines do not use them yet. Until then, "when I leave" means "when Pebbo has not heard me for a while", so such routines fire about an hour after the last sentence.
 
 ## Device states for integrations
 
@@ -153,6 +153,6 @@ The first time Pebbo recognises a person on a day, from 05:00, and there is some
 ## Open points
 
 - Measured rates of the routine probe with the real model. The second look is a judgement of the same model, not a proof: it can also be wrong. It takes one more short request before a device is switched or a routine is saved, and how much longer that takes on the reference PC is not measured yet either.
-- Presence from phones, the phone app and Bluetooth beacons (phase 4).
+- Presence for routines from the phone app, the away switch, phones on the Wi-Fi and Bluetooth beacons (phase 4).
 - Triggers for calendar events ("when a meeting starts") and actions that send a push or ask the other instance.
 - Calendar connectors with sign-in (iCloud, Google, Microsoft 365) and phones subscribing to Pebbo's calendar (Radicale, decision 27).
