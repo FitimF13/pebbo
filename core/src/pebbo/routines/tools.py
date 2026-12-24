@@ -359,7 +359,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if arguments.get("trigger") or structure is None:
             return arguments
         person = speaker(context)
-        said = str(getattr(context.state, "last_utterance", "") or "").strip()
+        said = (context.utterance or "").strip()
         text = text_argument(arguments, "text") or said
         if not text:
             return None
@@ -498,12 +498,12 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 f"{UNSURE} Sag bitte im ganzen Satz: Ja, {whole} die Routine.", ok=False, outcome="unsure"
             )
         if consent == "change" and question.kind == "save":
-            return await teach(context, {"text": str(getattr(context.state, "last_utterance", ""))})
+            return await teach(context, {"text": context.utterance or ""})
         if consent == "failed":
             return ask_again(context, question, ANSWER_NOT_CHECKED)
         # An approval takes a yes without any doubt, so one that also asks something is none, whatever
         # the second look made of it. This only ever withholds an approval.
-        doubtful = question.approves and "?" in str(getattr(context.state, "last_utterance", ""))
+        doubtful = question.approves and "?" in (context.utterance or "")
         if consent != "given" or doubtful:
             return ask_again(context, question, NOT_CLEAR)
         # Look again: the routine or the person's role may have changed while the model thought.

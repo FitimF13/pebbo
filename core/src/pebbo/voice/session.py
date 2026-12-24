@@ -82,9 +82,10 @@ class SpokenTurn:
 
     message: dict[str, Any]
     voices: list[Voice]
-    # Whether the forget tool ran for this turn.
+    # Whether the forget tool ran for this turn: nothing said until then may be quoted.
     forgets: bool = False
-    # Facts that were corrected in this turn, each as it was before and as it is now.
+    # Facts that were corrected in this turn, each as it was before and as it is now. What was said
+    # about them until then is not quoted.
     corrected: list[tuple[str, str]] = field(default_factory=list)
     # Whom the turn was from when Pebbo handled it, see :meth:`settle`.
     settled: bool = False
@@ -234,16 +235,6 @@ class ConversationState:
             self.turns.append(SpokenTurn(message, voices))
             self.turn_count += 1
         return self.turns[-1]
-
-    def note_forget(self) -> None:
-        """The person asked to forget something: nothing said until now may be quoted."""
-        if self.turns:
-            self.turns[-1].forgets = True
-
-    def note_correction(self, old: str, new: str) -> None:
-        """A fact was corrected: what was said about it until now is not quoted."""
-        if self.turns:
-            self.turns[-1].corrected.append((old, new))
 
     def with_speakers(self, messages: Sequence[dict[str, Any]], person_id: int) -> list[dict[str, Any]]:
         """Copies of context messages. User turns say whether the person surely spoke them."""

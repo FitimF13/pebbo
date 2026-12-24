@@ -13,8 +13,9 @@ quote does little harm, using one the person wanted forgotten does.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from typing import Literal
 
 # How strongly a verb points to a memory. "streichen" (to paint, to spread) and "remove" need an
@@ -88,9 +89,15 @@ _CONTRACTED = _words("it let that what there here he she who how where mach geht
 _REACH = 80
 _IMPERATIVES: dict[str, _Verb] = {
     "vergiss": "forget", "vergesst": "forget", "lösch": "delete", "lösche": "delete", "streich": "remove",
-    "streiche": "remove", "forget": "forget", "delete": "delete", "erase": "delete", "remove": "remove",
+    "streiche": "remove", "entfern": "remove", "entferne": "remove", "forget": "forget",
+    "delete": "delete", "erase": "delete", "remove": "remove",
 }  # fmt: skip
-_INFINITIVES: dict[str, _Verb] = {"vergessen": "forget", "löschen": "delete", "streichen": "remove"}
+_INFINITIVES: dict[str, _Verb] = {
+    "vergessen": "forget",
+    "löschen": "delete",
+    "streichen": "remove",
+    "entfernen": "remove",
+}
 _MIND = {"forget": "forget", "delet": "delete", "remov": "remove"}
 _ENGLISH = frozenset(["forget", "delete", "erase", "remove"])
 _GERMAN_SUBJECTS = _words("ich er sie wir man")
@@ -228,8 +235,20 @@ _ENDING = re.compile(r"(?:en|er|es|em|st|e|t|n|s)$")
 
 _BY_NO_MEANS = re.compile(r"\bauf (?:gar )?keinen fall\b|\bunter keinen umständen\b|\bkeinesfalls\b")
 _NOTHING_BUT = re.compile(r"\bnichts (?:ausser|bis auf)\b|\bnothing (?:except|but)\b")
-_AGAIN = {"vergessen": "vergiss", "löschen": "lösch", "streichen": "streich"}
+_AGAIN = {"vergessen": "vergiss", "löschen": "lösch", "streichen": "streich", "entfernen": "entfern"}
 _ASKING = frozenset(_IMPERATIVES) | frozenset(_INFINITIVES)
+
+
+# Verbs that say what to do or that something was said. A fact that shares one is not about the same.
+_NOISE = frozenset(
+    _ENDING.sub("", word) if len(word) > 4 else word
+    for word in _ASKING
+    | _words(
+        "mach mache machen macht schalt schalte stell stelle sag sage nimm nehmen kannst könntest würdest "
+        "willst sollst solltest musst darfst can could would should turn switch take cancel tell told thing "
+        "erzählt vorhin eben gerade earlier before weg raus sache danke ausser except"
+    )
+)
 
 
 def _tokens(text: str) -> list[str]:
@@ -282,7 +301,7 @@ def _join_entries(tokens: list[str]) -> list[str]:
             if entry > 3 or joined[index] in other:
                 return tokens
         index -= 1
-    return joined if index >= 0 and joined[index] in stops else tokens
+    return joined
 
 
 def _is_english(before: Sequence[str]) -> bool:
@@ -633,6 +652,12 @@ class Request:
     everyday: bool
     # The content words that are only in such a request, or only in what is to be kept.
     spared: frozenset[str]
+    # The content words of everything else. In a request to forget they say what it is about.
+    topic: frozenset[str]
+    # Whether the sentence also asks for something else, or excludes something: "..., aber nicht ...".
+    mixed: bool
+    # Whether it excludes something.
+    excludes: bool
     # Next to an everyday request there is something that may ask for more, in another wording.
     open: bool
 
@@ -645,10 +670,22 @@ class Request:
         """
         named = content_words(what)
         if self.forgets:
-            return not named or bool(named - self.spared)
+            return not _shared(named, self.spared) or bool(_shared(named, self.topic))
         if self.keeps or self.everyday:
             return False
-        return not self.spared or (self.open and bool(named) and not named & self.spared)
+        return not self.mixed or (self.open and bool(named) and not _shared(named, self.spared))
+
+    def covers(self, fact: str) -> frozenset[str]:
+        """The words of a stored fact that the sentence names outside of what it spares."""
+        return _shared(content_words(fact), self.topic)
+
+    def protects(self, fact: str) -> bool:
+        """Whether a stored fact must stay, whatever words the agent used for it.
+
+        It is about a reminder that is cancelled or about what is to be kept, or the sentence only
+        says what to keep ("alles ausser meiner Adresse"), so nothing tells whether this is it.
+        """
+        return bool(_shared(content_words(fact), self.spared)) or (self.excludes and not self.topic)
 
     def is_about_something_else(self, what: str) -> bool:
         """Whether it is clear that nothing the person told is meant, so quotes stay in use as well."""
@@ -656,7 +693,7 @@ class Request:
             return False
         if self.keeps or self.everyday:
             return True
-        return bool(self.spared) and (not self.open or bool(content_words(what) & self.spared))
+        return self.mixed and (not self.open or bool(_shared(content_words(what), self.spared)))
 
 
 def read_request(text: str) -> Request:
@@ -671,21 +708,48 @@ def read_request(text: str) -> Request:
     )
     spared: set[str] = set()
     told: set[str] = set()
-    asked, only, more = False, True, False
+    asked, only, more, excludes = False, True, False, False
     previous: bool | None = None
     for clause in _requests(joined):
         text = " ".join(clause)
         kept = _KEEP_IT.search(text) is not None
         keeps = keeps or kept
-        kept = kept or clause[0] in _EXCEPT or _is_left_out(clause)
+        kept = kept or _is_left_out(clause) or (_is_exception(clause) and (forgets or bool(previous)))
         is_spared = kept or _is_spared(clause, previous, forgets)
-        (spared if is_spared else told).update(content_words(text))
+        excludes = excludes or kept or None in _verbs(clause)
+        (spared if is_spared else told).update(content_words(text) - _NOISE)
         asked = asked or (is_spared and not kept)
         only = only and is_spared
         more = more or not (is_spared or _explains(clause))
         previous = is_spared
     everyday = asked and only and not (forgets or keeps)
-    return Request(forgets, keeps, everyday, frozenset(spared - told), more)
+    mixed = asked or excludes
+    return Request(forgets, keeps, everyday, frozenset(spared - told), frozenset(told), mixed, excludes, more)
+
+
+def _shared(words: Iterable[str], others: Iterable[str]) -> frozenset[str]:
+    """The ``words`` that are also in ``others``, see :func:`_same`."""
+    others = tuple(others)
+    return frozenset(word for word in words if any(_same(word, other) for other in others))
+
+
+def _same(first: str, second: str) -> bool:
+    """Whether two words belong together, like "cat" and "cats", "Kaffee" and "Kaffeevorliebe" or
+    "Allergie" and "allergisch"."""
+    if first.removesuffix("s") == second.removesuffix("s"):
+        return True
+    shorter = min(len(first), len(second))
+    if shorter < 5:
+        return False
+    if first in second or second in first:
+        return True
+    return shorter >= 7 and SequenceMatcher(None, first, second, False).find_longest_match().size >= 7
+
+
+def _is_exception(clause: list[str]) -> bool:
+    """ "ausser meiner Adresse" and "nicht die Adresse", but not "nicht wahr" and "nicht mehr in Bern"."""
+    clause = clause[1:] if clause[0] in ("nur", "only") and clause[1:] else clause
+    return clause[0] in _EXCEPT and not (clause[1:2] and clause[1] in _NOT_NEGATED | {"mehr"})
 
 
 def _explains(clause: list[str]) -> bool:
@@ -735,6 +799,8 @@ def _is_spared(clause: list[str], previous: bool | None, forgets: bool) -> bool:
         return False
     if _GONE.search(text):
         return _is_thing(clause, "delete")
+    if _is_about_list(clause):
+        return True
     if previous is not None and not verbs and _goes_on(clause):
         return previous
     if previous and not forgets and _is_item(clause) and not _is_told(clause):
@@ -744,10 +810,21 @@ def _is_spared(clause: list[str], previous: bool | None, forgets: bool) -> bool:
         return thing
     if _TOLD_THING.search(text) or _ASKS_FIRST.search(text):
         return False
-    if _SWITCH.search(text) or (thing and (_REQUEST.search(text) or _YOU_CAN.search(text) or previous)):
+    if _SWITCH.search(text) or (
+        thing and (verbs or _REQUEST.search(text) or _YOU_CAN.search(text) or previous)
+    ):
         return True
     # "..., du kannst sie löschen" after a reminder
     return bool(verbs) and previous is True and any(word in _REFERRING for word in clause)
+
+
+def _is_about_list(clause: Sequence[str]) -> bool:
+    """ "Nimm die Milch vom Einkaufszettel", with any verb in front, but not "Meine Adresse steht auf ..."."""
+    return (
+        _LIST.search(" ".join(clause)) is not None
+        and clause[0] not in _ARTICLES | _OWN | _PRONOUNS
+        and not any(word in _FINITE or _ASKS_FIRST.fullmatch(word) for word in clause)
+    )
 
 
 def _goes_on(clause: Sequence[str]) -> bool:

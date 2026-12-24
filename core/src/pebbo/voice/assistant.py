@@ -43,7 +43,7 @@ from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult
 from pebbo.voice.actions import GUEST, check_consent, choose_actions
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.persona import SYSTEM_PROMPT
-from pebbo.voice.session import ConversationState, confirmed
+from pebbo.voice.session import ConversationState, SpokenTurn, confirmed
 from pebbo.voice.summary import withdraw_if_asked
 
 CONTEXT_MARKER = "[Pebbo-Kontext]"
@@ -349,25 +349,36 @@ class ActionAgent:
             return []
 
     async def act(
-        self, person: Person | None, messages: list[dict[str, Any]], *, unsure: bool = False
+        self,
+        person: Person | None,
+        messages: list[dict[str, Any]],
+        *,
+        unsure: bool = False,
+        spoken: SpokenTurn | None = None,
     ) -> list[tuple[str, ToolResult]]:
         """Decide what to do after a sentence and do it.
 
         ``person`` is who the sentence surely came from. In the app's chat the phone's token says
         so, in a voice conversation the person's own voice in that turn (decision 151). A spoken
         turn in a known person's conversation without their voice is ``unsure``: it is handled
-        for nobody, as a guest's turn is, and what is refused says why.
+        for nobody, as a guest's turn is, and what is refused says why. ``spoken`` is that turn.
 
         When the decision fails, nothing is done and the results hold :data:`UNDECIDED`. A
         sentence about a routine only does that (see :func:`pebbo.routines.tools.one_step`);
         anything else the agent picked is left out, noted as :data:`LEFT_OUT`.
         """
-        tool_context = ToolContext(
-            self._state.store, person, self._state, unsure=unsure, allowed=self._allowed
-        )
         last = messages[-1] if messages else {}
         if last.get("role") == "user" and isinstance(last.get("content"), str):
             self._state.last_utterance = last["content"]
+        tool_context = ToolContext(
+            self._state.store,
+            person,
+            self._state,
+            unsure=unsure,
+            allowed=self._allowed,
+            utterance=self._state.last_utterance,
+            turn=spoken,
+        )
         results: list[tuple[str, ToolResult]] = []
         pending = self._claim_pending_name(tool_context)
         if pending is not None:
@@ -609,7 +620,9 @@ class PersonalContext(FrameProcessor):
             if self._speech is not None:
                 self._speech.allow_claims(False)
             said = [dict(m) for m in self._view(context) if isinstance(m, dict)]
-            task = asyncio.create_task(self._act_and_release(turn, self._speaker, said, unsure=self._unsure))
+            task = asyncio.create_task(
+                self._act_and_release(turn, self._speaker, said, unsure=self._unsure, spoken=spoken)
+            )
             self._background.add(task)
             task.add_done_callback(self._background.discard)
         elif self._turn is None:
@@ -763,11 +776,17 @@ class PersonalContext(FrameProcessor):
         return True
 
     async def _act_and_release(
-        self, turn: int, speaker: Person | None, messages: list[dict[str, Any]], *, unsure: bool
+        self,
+        turn: int,
+        speaker: Person | None,
+        messages: list[dict[str, Any]],
+        *,
+        unsure: bool,
+        spoken: SpokenTurn | None,
     ) -> None:
         say, talk = "", self._state.routines
         try:
-            say = confirmation(await self._agent.act(speaker, messages, unsure=unsure))
+            say = confirmation(await self._agent.act(speaker, messages, unsure=unsure, spoken=spoken))
         finally:
             if say and self._speech is not None:
                 self._speech.allow(say)

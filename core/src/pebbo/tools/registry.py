@@ -69,12 +69,25 @@ class ToolContext:
     # Asked right before a tool runs. ``False`` once whoever asked lost the right to, for
     # example a phone that was unpaired while the model decided. Then nothing runs.
     allowed: Callable[[], bool] | None = None
+    # The sentence the tool was chosen for, and its turn (pebbo.voice.session.SpokenTurn) in a spoken
+    # conversation. Like ``talk`` they are kept from the start of the turn: deciding takes a moment, and
+    # by then someone else may have spoken or the conversation may be over. Tools never read the last
+    # sentence from ``state``.
+    utterance: str | None = None
+    turn: Any = None
+    # The memories stored in this conversation before the turn, oldest first.
+    created: tuple[int, ...] = field(init=False)
     # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
     # turn: it may end while a tool still runs, and its question must not reach the next conversation.
     talk: Any = field(init=False)
 
     def __post_init__(self) -> None:
         self.talk = getattr(self.state, "routines", None)
+        self.created = tuple(getattr(self.state, "created_memories", ()))
+        if self.utterance is None:
+            self.utterance = str(getattr(self.state, "last_utterance", "") or "")
+        if self.turn is None:
+            self.turn = next(reversed(getattr(self.state, "turns", None) or []), None)
 
 
 @dataclass

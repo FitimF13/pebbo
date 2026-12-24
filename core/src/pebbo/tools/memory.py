@@ -10,7 +10,7 @@ from loguru import logger
 
 from pebbo.store import Memory, Store
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, passive, speaker, text_argument
-from pebbo.voice.forgetting import content_words, read_request
+from pebbo.voice.forgetting import Request, content_words, read_request
 from pebbo.voice.summary import withdraw_outdated
 
 # How alike two facts must be to count as the same (0 to 1).
@@ -19,6 +19,8 @@ SAME_FACT = 0.92
 SAME_TOPIC = 0.8
 # Said when the action agent wanted to forget something that nobody asked for.
 NOTHING_FORGOTTEN = "Aus deinem Gedächtnis habe ich nichts gelöscht."
+# Added when the person did ask, but it is not sure enough that this fact was meant.
+ONE_AT_A_TIME = "Sag mir bitte in einem eigenen Satz, was ich vergessen soll."
 _WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
 _MEMORY_SUBJECT = re.compile(
     r"^\s*(?:die person|der nutzer|die nutzerin|der benutzer|die benutzerin|der user|die userin)\s+",
@@ -99,8 +101,8 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
         store.delete_memory(replaced.id)
         # An old quote must not bring back what was just corrected.
         withdraw_outdated(store, person.id, replaced.text, fact)
-        if context.state is not None:
-            context.state.note_correction(replaced.text, fact)
+        if context.turn is not None:
+            context.turn.corrected.append((replaced.text, fact))
     memory = store.add_memory(person.id, "fact", fact, source="learned" if quiet else "said")
     if context.state is not None:
         context.state.created_memories.append(memory.id)
@@ -132,37 +134,66 @@ def _replaced(store: Store, person_id: int, old: str, new: str) -> Memory | None
     return max(variants, key=lambda m: similarity(m.text, new), default=None)
 
 
+def _to_delete(request: Request, what: str, facts: list[Memory], last: int | None = None) -> Memory | None:
+    """The stored fact that ``what`` means, or the one with the id ``last``, if the sentence allows
+    deleting exactly that one.
+
+    The agent sees all facts and may name the wrong one, or more than was asked for. So the fact
+    itself is held against the sentence: if the sentence says what is to be forgotten, the fact must
+    be about that, and about nothing that belongs to another request or is to be kept.
+    """
+    about = [m for m in facts if request.covers(m.text)]
+    # Without a stored fact in the words of the sentence, the agent may have understood it better than
+    # words can tell. Not next to another request: then the fact may belong to that one.
+    candidates = about if request.topic and (about or request.mixed) else facts
+    if last is not None:
+        best = next((m for m in candidates if m.id == last), None)
+    else:
+        named = content_words(what)
+        candidates = [
+            m for m in candidates if content_words(m.text) & named or similarity(m.text, what) >= SAME_FACT
+        ]
+        best = max(
+            candidates,
+            key=lambda m: (len(content_words(m.text) & named), similarity(m.text, what)),
+            default=None,
+        )
+    if best is None:
+        return None
+    covered = request.covers(best.text)
+    if request.protects(best.text) or any(covered < request.covers(m.text) for m in about):
+        return None
+    return best
+
+
 async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     person = speaker(context)
     what = text_argument(arguments, "what")
     store = context.store
-    request = read_request(context.state.last_utterance if context.state is not None else "")
+    request = read_request(context.utterance or "")
     if not request.is_about_something_else(what):
         # A quote from a conversation could still hold what is to be forgotten, in any wording.
         store.withdraw_summaries(person.id)
-        if context.state is not None:
-            context.state.note_forget()
+        if context.turn is not None:
+            context.turn.forgets = True
     if not request.allows_deleting(what):
         # The agent took "Sag die Erinnerung ab" or "Vergiss das nicht" for this tool. A deleted fact
         # is gone, so the sentence itself has the last word.
-        return ToolResult(NOTHING_FORGOTTEN, ok=False, outcome="missing")
-    candidates = store.facts(person.id)
-    created = context.state.created_memories if context.state is not None else []
-    target = None
-    if what.lower() in _LAST and created:
-        target = next((m for m in candidates if m.id == created[-1]), None)
-    if target is None and candidates:
-        # Words such as "das" or "mit" say nothing about which fact is meant, and neither do those
-        # of another request in the same sentence.
-        meant = content_words(what) - request.spared
-        best = max(candidates, key=lambda m: (len(content_words(m.text) & meant), similarity(m.text, what)))
-        same = similarity(best.text, what) >= SAME_FACT
-        target = best if same or content_words(best.text) & meant else None
+        return ToolResult(
+            f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}" if request.forgets else NOTHING_FORGOTTEN,
+            ok=False,
+            outcome="missing",
+        )
+    facts = store.facts(person.id)
+    last = context.created[-1] if what.lower() in _LAST and context.created else None
+    target = _to_delete(request, what, facts, last)
     if target is None:
+        if any(m.id == last or content_words(m.text) & content_words(what) for m in facts):
+            return ToolResult(f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}", ok=False, outcome="missing")
         return ToolResult("Dazu hatte ich nichts gespeichert.", ok=False, outcome="missing")
     store.delete_memory(target.id)
-    if target.id in created:
-        created.remove(target.id)
+    if context.state is not None and target.id in context.state.created_memories:
+        context.state.created_memories.remove(target.id)
     return ToolResult(f"Okay, vergessen: {target.text}.", outcome="deleted", data={"text": target.text})
 
 
@@ -193,7 +224,7 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     if state is None or context.person is not None or not name or name.lower() in ("pebbo", "gast"):
         return ToolResult(outcome="ignored")
     # The action agent sometimes takes a guest who talks about Sara for Sara introducing herself.
-    if state.last_utterance and not introduces_self(state.last_utterance, name):
+    if context.utterance and not introduces_self(context.utterance, name):
         logger.info("A name was mentioned, but nobody introduced themselves")
         return ToolResult(outcome="ignored")
     known = context.store.find_similar_person(name)

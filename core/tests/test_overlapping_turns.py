@@ -1,0 +1,283 @@
+"""The next sentence comes while the action agent still decides about the one before.
+
+Every tool must go by the sentence it was chosen for, whoever speaks in the meantime and also when the
+conversation is over by then. Synthetic audio and scripted decisions, no model.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from typing import Any
+
+import pytest
+from test_turn_speakers import (
+    COFFEE,
+    GUEST,
+    SEASIDE,
+    TEA,
+    Actions,
+    Decisions,
+    Room,
+    scene,
+)
+
+from pebbo.routines.storage import routine_book
+from pebbo.routines.structure import RoutineRequest
+from pebbo.routines.talk import OpenQuestion
+from pebbo.store import WITHDRAWN_SUMMARY
+from pebbo.tools import builtin_tools
+from pebbo.tools.registry import Consent, ToolContext
+from pebbo.voice.session import ConversationState
+
+pytestmark = pytest.mark.usefixtures("only_stand_in_models")
+
+AFRAID = "Hat Angst vor dem Zahnarzt"
+FORGET: Actions = [("forget", {"what": AFRAID})]
+UNCLEAR = 8
+
+
+class Slow(Decisions):
+    """Decides about each sentence on its own, some only once the test lets it."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__(monkeypatch)
+        self.scripts: dict[str, tuple[Actions, threading.Event | None]] = {}
+        self.asked: list[str] = []
+
+    def _choose(self, _url: str, _model: str, _tools: Any, messages: Any, *_known: Any) -> Actions:
+        actions, event = self.scripts.get(str(messages[-1]["content"]), ([], None))
+        self.asked.append(str(messages[-1]["content"]))
+        if event is not None:
+            assert event.wait(10)
+        return actions
+
+
+@pytest.fixture
+def slow(monkeypatch: pytest.MonkeyPatch) -> Slow:
+    return Slow(monkeypatch)
+
+
+async def say(room: Room, who: int, text: str, seconds: float = 2.0) -> None:
+    """A turn that is handled, whether or not the decision about it is in."""
+    room.silence += 6  # So it is not identified together with the turn before.
+    await room.speak(who, seconds)
+    room.write(text)
+    await room.handle()
+
+
+async def begin(room: Room, slow: Slow, who: int, text: str, actions: Actions) -> threading.Event:
+    """A turn whose decision waits until the event is set."""
+    deciding = threading.Event()
+    slow.scripts[text] = (actions, deciding)
+    await say(room, who, text)
+    while text not in slow.asked:
+        await asyncio.sleep(0.001)
+    return deciding
+
+
+async def meanwhile(room: Room, what: str) -> None:
+    """What happens before the decision about Sara's sentence is in."""
+    if what == "thanks":
+        await say(room, room.sara.id, "Danke dir, das ist nett von dir.")
+    elif what == "light":
+        await say(room, room.sara.id, "Mach bitte das Licht in der Küche aus.")
+    elif what == "forget":
+        await say(room, room.sara.id, "Vergiss bitte, dass ich Angst vor dem Zahnarzt habe.")
+    elif what == "alex":
+        await say(room, room.alex.id, "Ich habe Angst vor dem Zahnarzt, vergiss das bitte wieder.")
+    elif what == "guest":
+        await say(room, GUEST, "Vergiss das mit dem Zahnarzt bitte wieder.")
+    elif what == "unclear":
+        room.voices.unclear.add(UNCLEAR)
+        await say(room, UNCLEAR, "Ja, mach das so.", 1.2)
+    else:
+        room.end()
+        if what == "next conversation":
+            await say(room, room.alex.id, "Vergiss das mit dem Zahnarzt bitte wieder.")
+
+
+MEANWHILE = ["thanks", "light", "forget", "alex", "guest", "unclear", "end", "next conversation"]
+
+
+def withdrawn(room: Room) -> list[str]:
+    return [m.text for m in room.store.memories(room.sara.id, kind="summary", source=WITHDRAWN_SUMMARY)]
+
+
+@pytest.mark.parametrize("then", MEANWHILE)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Sag die Erinnerung an den Zahnarzt ab.",
+        "Vergiss nicht, dass ich Angst vor dem Zahnarzt habe.",
+        "Cancel the reminder about the dentist, please.",
+    ],
+)
+def test_what_is_said_next_does_not_let_an_earlier_mistake_delete_a_fact(
+    slow: Slow, text: str, then: str
+) -> None:
+    async def play(room: Room) -> None:
+        for person in (room.sara, room.alex):
+            room.store.add_memory(person.id, "fact", AFRAID)
+        deciding = await begin(room, slow, room.sara.id, text, FORGET)
+        await meanwhile(room, then)
+        deciding.set()
+        await room.personal.wait_for_decisions()
+
+    room = scene(play, slow)
+    assert AFRAID in room.facts(room.sara) and AFRAID in room.facts(room.alex)
+    if then != "forget":  # That sentence itself withdraws Sara's quotes.
+        assert withdrawn(room) == [] and SEASIDE in room.quotes(room.sara)
+
+
+@pytest.mark.parametrize("then", MEANWHILE)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Vergiss, dass ich Angst vor dem Zahnarzt habe.",
+        "Das mit dem Zahnarzt soll weg.",
+        "Forget what I said.",
+    ],
+)
+def test_what_is_said_next_does_not_stop_a_request_to_forget(slow: Slow, text: str, then: str) -> None:
+    async def play(room: Room) -> None:
+        for person in (room.sara, room.alex):
+            room.store.add_memory(person.id, "fact", AFRAID)
+        deciding = await begin(room, slow, room.sara.id, text, FORGET)
+        await meanwhile(room, then)
+        deciding.set()
+        await room.personal.wait_for_decisions()
+
+    room = scene(play, slow)
+    assert AFRAID not in room.facts(room.sara) and AFRAID in room.facts(room.alex)
+    assert SEASIDE in withdrawn(room)
+
+
+def test_a_late_decision_counts_for_its_own_turn_in_the_summary(slow: Slow) -> None:
+    async def forgets(room: Room) -> None:
+        await say(room, room.sara.id, COFFEE)
+        deciding = await begin(room, slow, room.sara.id, "Das mit dem Zahnarzt soll weg.", FORGET)
+        await say(room, room.sara.id, TEA)
+        deciding.set()
+        await room.personal.wait_for_decisions()
+        room.end()
+
+    async def corrects(room: Room) -> None:
+        room.store.add_memory(room.sara.id, "fact", "Trinkt Tee mit Zucker")
+        await say(room, room.sara.id, "Ich trinke meinen Tee mit viel Zucker.")
+        new = {"text": "Trinkt Tee ohne Zucker", "explicit": True, "replaces": "Trinkt Tee mit Zucker"}
+        text = "Den Zucker lasse ich jetzt weg."
+        deciding = await begin(room, slow, room.sara.id, text, [("remember", new)])
+        await say(room, room.sara.id, "Tee ohne Zucker schmeckt mir gut.")
+        deciding.set()
+        await room.personal.wait_for_decisions()
+        room.end()
+
+    room = scene(forgets, slow)
+    assert room.quotes(room.sara) == [f"Sara sagte: «{TEA}»"]
+    room = scene(corrects, slow)
+    quotes = " ".join(room.quotes(room.sara))
+    assert "Tee ohne Zucker schmeckt mir gut." in quotes and "mit viel Zucker" not in quotes
+
+
+def test_a_late_decision_leaves_the_next_conversation_alone(slow: Slow) -> None:
+    async def play(room: Room) -> None:
+        deciding = await begin(room, slow, room.sara.id, "Das mit dem Zahnarzt soll weg.", FORGET)
+        room.end()
+        room.context.set_messages([])
+        await say(room, room.alex.id, TEA)
+        deciding.set()
+        await room.personal.wait_for_decisions()
+        room.end()
+
+    room = scene(play, slow)
+    assert room.quotes(room.alex) == [f"Alex sagte: «{TEA}»"]
+
+
+def test_the_last_memory_is_the_last_one_before_the_sentence(slow: Slow) -> None:
+    async def play(room: Room) -> None:
+        coffee, tea = "Merk dir, dass ich Kaffee mag.", "Merk dir, dass ich Tee mag."
+        slow.scripts[coffee] = ([("remember", {"text": "Mag Kaffee", "explicit": True})], None)
+        slow.scripts[tea] = ([("remember", {"text": "Mag Tee", "explicit": True})], None)
+        await say(room, room.sara.id, coffee)
+        await room.personal.wait_for_decisions()
+        last: Actions = [("forget", {"what": "zuletzt"})]
+        deciding = await begin(room, slow, room.sara.id, "Vergiss das bitte wieder.", last)
+        await say(room, room.sara.id, tea)
+        while "Mag Tee" not in room.facts(room.sara):
+            await asyncio.sleep(0.01)
+        deciding.set()
+        await room.personal.wait_for_decisions()
+
+    room = scene(play, slow)
+    assert "Mag Tee" in room.facts(room.sara) and "Mag Kaffee" not in room.facts(room.sara)
+
+
+@pytest.mark.parametrize(
+    ("text", "then", "claimed"),
+    [
+        ("Mein Freund Tom kommt heute noch vorbei.", "Hallo zusammen, ich bin Tom.", False),
+        ("Hallo zusammen, ich bin Tom.", "Mein Freund kommt heute noch vorbei.", True),
+    ],
+)
+def test_a_name_counts_only_if_its_own_sentence_introduces_the_speaker(
+    slow: Slow, text: str, then: str, claimed: bool
+) -> None:
+    async def play(room: Room) -> None:
+        room.store.add_person("Tom", "adult")
+        deciding = await begin(room, slow, GUEST, text, [("introduce", {"name": "Tom"})])
+        await say(room, GUEST, then)
+        deciding.set()
+        await room.personal.wait_for_decisions()
+
+    room = scene(play, slow)
+    assert bool(room.store.voice_claims()) is claimed
+
+
+@pytest.mark.parametrize(
+    ("said", "then", "saved"),
+    [("Ja, gibst du sie frei?", "Danke", False), ("Ja, speichere sie.", "Wie spät ist es?", True)],
+)
+def test_an_approval_goes_by_the_sentence_with_the_yes(said: str, then: str, saved: bool) -> None:
+    room = Room()
+    state = ConversationState(room.store, recognizer=None, person=room.sara, by_phone=True)
+    book = routine_book(room.store)
+    action = {"type": "say", "text": "Guten Morgen"}
+    trigger = {"type": "time", "at": "07:00", "weekdays": []}
+    routine = book.add(
+        room.sara.id,
+        "Morgen",
+        "Jeden Morgen",
+        trigger,
+        [],
+        [action],
+        needs_owner=True,
+        cooldown_minutes=0,
+        daily_limit=5,
+    )
+    state.routines.ask(OpenQuestion("save", routine.id, room.sara.id, routine.name, "Morgen", approves=True))
+    state.last_utterance = said
+
+    async def agrees(_action: str) -> Consent:
+        state.last_utterance = then  # Someone speaks while the model takes its second look.
+        return "given"
+
+    context = ToolContext(room.store, room.sara, state, agrees)
+    result = asyncio.run(builtin_tools().call("confirm_routine", {}, context))
+    assert (result.outcome == "active") is saved
+
+
+def test_a_routine_is_made_from_the_sentence_that_taught_it() -> None:
+    room = Room()
+    asked: list[RoutineRequest] = []
+
+    async def structure(request: RoutineRequest, *_schema: Any) -> None:
+        asked.append(request)
+
+    state = ConversationState(room.store, recognizer=None, person=room.sara, by_phone=True)
+    state.last_utterance = "Sag mir jeden Morgen um sieben guten Morgen."
+    context = ToolContext(room.store, room.sara, state)
+    state.last_utterance = "Mach die Tür auf."
+    asyncio.run(builtin_tools(structure).call("teach_routine", {"text": ""}, context))
+    assert [request.text for request in asked] == ["Sag mir jeden Morgen um sieben guten Morgen."]
+    assert "Tür" not in str(asked)

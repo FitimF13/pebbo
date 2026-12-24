@@ -317,6 +317,9 @@ Did you delete the reminder?
 """
 # Lists, negations, words of both languages and more than one request in a sentence.
 MORE_FORGET = """
+Entferne meine Adresse.
+Entferne die Erinnerung und alles über mich.
+Kannst du das mit dem Kaffee entfernen?
 Lösch den Timer, die Erinnerung und alles über mich.
 Lösch die Erinnerung und die Adresse von Tom.
 Vergiss meine Abneigung gegen laute Musik.
@@ -516,6 +519,14 @@ Lösch alle Wecker ausser dem um sieben.
 Delete all alarms except the one at seven.
 """
 EVERYDAY = """
+Entferne die Erinnerung an den Zahnarzt.
+Entfern bitte den Timer.
+Kannst du die Erinnerung an den Zahnarzt entfernen?
+Nimm die Milch vom Einkaufszettel.
+Nimm Brot, Milch und Käse von der Einkaufsliste.
+Kannst du die Milch vom Einkaufszettel nehmen?
+Take milk off the shopping list.
+Take the bread and the milk off my shopping list, please.
 Sag die Erinnerung an den Zahnarzt ab.
 Nein, mach das Licht aus.
 No, turn off the lamp.
@@ -570,6 +581,9 @@ Mach das Licht aus, aber nicht im Flur.
 Lösch die Milch und den Käse von der Liste.
 """
 NOT_EVERYDAY = """
+Meine Adresse steht auf der Liste.
+Ich nehme Milch von der Liste.
+Entferne meine Adresse.
 Nein, am Samstag.
 No, on Saturday.
 Nein, ich wohne in Basel.

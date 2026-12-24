@@ -153,6 +153,9 @@ DENTIST_REMINDER: Call = ("forget", {"what": "Erinnerung an den Zahnarzt"})
         ("Lösch den Kalendereintrag beim Zahnarzt.", "Zahnarzt"),
         ("Vergiss nicht, dass ich Angst vor dem Zahnarzt habe!", "Hat Angst vor dem Zahnarzt"),
         ("Lösch nichts!", "Angst vor dem Zahnarzt"),
+        ("Entferne die Erinnerung an den Zahnarzt.", "Hat Angst vor dem Zahnarzt"),
+        ("Nimm die Milch vom Einkaufszettel.", "Hat Angst vor dem Zahnarzt"),
+        ("Take milk off the shopping list.", "Hat Angst vor dem Zahnarzt"),
         ("Du darfst nicht alles vergessen.", "Hat Angst vor dem Zahnarzt"),
         ("Cancel the reminder about the Zahnarzt, please.", "Angst vor dem Zahnarzt"),
         ("Please don't forget that I am afraid of the dentist.", "Hat Angst vor dem Zahnarzt"),
@@ -186,6 +189,115 @@ def test_of_two_requests_only_the_one_to_forget_deletes_a_fact(chat: Chat, text:
     assert [m.text for m in chat.store.facts(chat.sara.id)] == [DENTIST]
     assert {m.text for m in chat.store.facts(chat.alex.id)} == {DENTIST, coffee}
     assert used(chat.store, chat.sara) == "" and FOOTBALL in used(chat.store, chat.alex)
+
+
+COFFEE_FACT = "Trinkt Kaffee mit Zucker"
+ENGLISH_DENTIST = "Is afraid of the dentist"
+ENGLISH_COFFEE = "Drinks coffee with sugar"
+
+
+@pytest.mark.parametrize(
+    ("text", "wrong"),
+    [
+        # The full text of the protected fact, which is also its most similar match.
+        ("Vergiss das mit dem Kaffee, aber nicht das mit dem Zahnarzt.", DENTIST),
+        ("Lösch die Erinnerung an den Zahnarzt und vergiss das mit dem Kaffee.", DENTIST),
+        ("Vergiss nicht, dass ich Angst vor dem Zahnarzt habe, aber vergiss das mit dem Kaffee.", DENTIST),
+        ("Lösch den Termin beim Zahnarzt und vergiss meine Kaffeevorliebe.", DENTIST),
+        ("Vergiss alles ausser das mit dem Zahnarzt.", DENTIST),
+        ("Vergiss alles über meinen Kaffee, nur nicht die Angst vor dem Zahnarzt.", DENTIST),
+        # A word of the fact that the sentence does not have.
+        ("Vergiss das mit dem Kaffee, aber nicht das mit dem Zahnarzt.", "Angst"),
+        ("Lösch die Erinnerung an den Zahnarzt und vergiss das mit dem Kaffee.", "die Angst"),
+        # Another sentence for it, more than was asked for, and nothing but the wrong fact.
+        ("Vergiss das mit dem Kaffee, aber nicht das mit dem Zahnarzt.", "Angst vor dem Zahnarzttermin"),
+        ("Lösch die Erinnerung und vergiss das mit dem Kaffee.", DENTIST),
+        ("Vergiss das mit dem Kaffee.", DENTIST),
+        ("Delete the reminder about the dentist and forget what I said about the Kaffee.", DENTIST),
+        ("Forget the coffee, but not the dentist.", ENGLISH_DENTIST),
+        ("Forget the coffee, but not the dentist.", "afraid"),
+        ("Cancel the dentist reminder and forget what I said about coffee.", ENGLISH_DENTIST),
+        ("Don't forget that I am afraid of the dentist, but forget the coffee.", ENGLISH_DENTIST),
+        ("Delete everything except what I said about the dentist.", ENGLISH_DENTIST),
+        # The fact is German, the sentence English: no shared word protects it, but none asks for it either.
+        ("Forget the coffee, but not the dentist.", DENTIST),
+    ],
+)
+def test_the_fact_itself_must_be_what_the_sentence_asks_to_forget(chat: Chat, text: str, wrong: str) -> None:
+    facts = [DENTIST, COFFEE_FACT, ENGLISH_DENTIST, ENGLISH_COFFEE, "Hat Angst vor Hunden"]
+    for fact in facts:
+        chat.store.add_memory(chat.sara.id, "fact", fact)
+    chat.write(text, ("forget", {"what": wrong}))
+    assert {m.text for m in chat.store.facts(chat.sara.id)} == set(facts)
+    # The request to forget still counts for the quotes.
+    assert used(chat.store, chat.sara) == ""
+
+
+@pytest.mark.parametrize(
+    ("text", "what", "gone"),
+    [
+        ("Vergiss das mit dem Kaffee, aber nicht das mit dem Zahnarzt.", COFFEE_FACT, COFFEE_FACT),
+        (
+            "Lösch die Erinnerung an den Zahnarzt und vergiss das mit dem Kaffee.",
+            "Trinkt Kaffee, hat Angst vor dem Zahnarzt",
+            COFFEE_FACT,
+        ),
+        ("Mach das Licht aus und vergiss meine Kaffeevorliebe.", COFFEE_FACT, COFFEE_FACT),
+        ("Forget the coffee, but not the dentist.", ENGLISH_COFFEE, ENGLISH_COFFEE),
+        ("Turn off the light and forget that I drink coffee with sugar.", ENGLISH_COFFEE, ENGLISH_COFFEE),
+        ("Turn off the light and forget what I said.", COFFEE_FACT, COFFEE_FACT),
+        ("Lösch den Timer und vergiss meine Zahnarztangst.", DENTIST, DENTIST),
+        ("Delete the timer and forget my coffees.", ENGLISH_COFFEE, ENGLISH_COFFEE),
+        ("Vergiss, dass ich Angst vor dem Zahnarzt habe.", DENTIST, DENTIST),
+        ("Forget what I said about my drinks.", COFFEE_FACT, COFFEE_FACT),
+        ("Das von heute morgen soll weg.", COFFEE_FACT, COFFEE_FACT),
+    ],
+)
+def test_what_is_asked_for_is_forgotten_next_to_other_requests(
+    chat: Chat, text: str, what: str, gone: str
+) -> None:
+    facts = {DENTIST, COFFEE_FACT, ENGLISH_DENTIST}
+    if gone == ENGLISH_COFFEE:
+        facts.add(ENGLISH_COFFEE)
+    for fact in sorted(facts):
+        chat.store.add_memory(chat.sara.id, "fact", fact)
+    chat.write(text, ("forget", {"what": what}))
+    assert {m.text for m in chat.store.facts(chat.sara.id)} == facts - {gone}
+
+
+@pytest.mark.parametrize(
+    ("text", "gone"),
+    [
+        ("Vergiss das bitte wieder.", True),
+        ("Mach das Licht aus und vergiss das wieder.", True),
+        ("Vergiss das mit dem Kaffee.", True),
+        ("Vergiss das mit dem Zahnarzt.", False),
+        ("Vergiss das mit dem Zahnarzt, aber nicht das mit dem Kaffee.", False),
+        ("Lösch die Erinnerung an den Kaffee und vergiss das andere.", False),
+        ("Forget what I said, but not the Kaffee.", False),
+    ],
+)
+def test_the_last_memory_goes_only_if_the_sentence_means_it(chat: Chat, text: str, gone: bool) -> None:
+    chat.store.add_memory(chat.sara.id, "fact", DENTIST)
+    chat.write("Merk dir das.", ("remember", {"text": COFFEE_FACT, "explicit": True}))
+    chat.write(text, ("forget", {"what": "zuletzt"}))
+    assert {m.text for m in chat.store.facts(chat.sara.id)} == {DENTIST} | (set() if gone else {COFFEE_FACT})
+
+
+def test_a_fact_that_only_partly_fits_is_not_deleted(chat: Chat) -> None:
+    partly = ["Hat Angst vor dem Zahnarzt", "Trinkt nach dem Zahnarzt Kaffee"]
+    for fact in partly:
+        chat.store.add_memory(chat.sara.id, "fact", fact)
+    # It is also about what is to be kept.
+    text = "Vergiss das mit dem Kaffee, aber nicht das mit dem Zahnarzt."
+    chat.write(text, ("forget", {"what": partly[1]}))
+    # Another fact fits the sentence better.
+    dogs = chat.store.add_memory(chat.sara.id, "fact", "Hat Angst vor Hunden")
+    text = "Vergiss, dass ich Angst vor Hunden habe."
+    chat.write(text, ("forget", {"what": partly[0]}))
+    assert {m.text for m in chat.store.facts(chat.sara.id)} == {*partly, dogs.text}
+    chat.write(text, ("forget", {"what": "Angst vor Hunden"}))
+    assert {m.text for m in chat.store.facts(chat.sara.id)} == set(partly)
 
 
 @pytest.mark.parametrize(
