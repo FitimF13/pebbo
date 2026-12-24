@@ -7,7 +7,7 @@ import { announce, useLargeText } from '../accessibility';
 import { NativeButton } from '../components/NativeButton';
 import { AppText, Card, Muted, Notice, SectionTitle } from '../components/ui';
 import type { ErrorCode } from '../errors';
-import { useLocalisation } from '../i18n';
+import { useLatestStrings, useLocalisation } from '../i18n';
 import { LANGUAGE_PREFERENCES } from '../i18n/language';
 import { useReport, useSession } from '../session';
 import { useSingleRun } from '../singleRun';
@@ -18,7 +18,8 @@ type Connection = { state: 'connecting' } | { state: 'connected'; version: strin
 export function SettingsScreen() {
   const theme = useTheme();
   const { strings, preference, setPreference } = useLocalisation();
-  const { client, credentials, unpair } = useSession();
+  const { client, credentials, unpair, announce: announceInSession } = useSession();
+  const latest = useLatestStrings();
   const report = useReport();
   const [connection, setConnection] = useState<Connection>({ state: 'connecting' });
   const [unpairing, setUnpairing] = useState(false);
@@ -44,7 +45,8 @@ export function SettingsScreen() {
 
   async function check() {
     setConnection({ state: 'connecting' });
-    if (await connect()) announce(texts.connected);
+    // By now the language may have changed or the phone may be unpaired.
+    if (await connect()) announceInSession(latest.current.settings.connected);
   }
 
   async function unpairNow() {

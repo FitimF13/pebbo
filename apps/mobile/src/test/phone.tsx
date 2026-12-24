@@ -2,7 +2,7 @@
  * A phone for the screen tests: the whole app on react-native-web, with a synthetic Pebbo behind
  * `fetch`, stores in memory and stand-ins for the native parts. Import it before the app.
  */
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { AccessibilityInfo, Alert, Linking, type AlertButton } from 'react-native';
 import { afterEach, vi } from 'vitest';
 import type { AppMemory, AppNotification, AppReminder } from '@pebbo/contracts';
@@ -98,6 +98,11 @@ export const ADDRESS = 'http://192.168.1.20:8100';
 const PERSON = { id: 2, name: 'Sara', role: 'adult' };
 export const CREDENTIALS = { address: ADDRESS, token: 'tok', phoneId: 7, phoneName: 'Testhandy', person: PERSON };
 
+/** Rejects when the app gives up on a request, as `fetch` does. */
+function givenUp(signal: AbortSignal | null | undefined): Promise<never> {
+  return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new TypeError('Aborted'))));
+}
+
 /** A synthetic Pebbo. Change its fields to change what it answers. */
 export class FakePebbo {
   reminders: AppReminder[] = [];
@@ -106,7 +111,7 @@ export class FakePebbo {
   offline = false;
   /** The token the next pairing gets. */
   token = 'tok';
-  /** Every request waits for this. */
+  /** Every request waits for this, unless the app gives up on it first. */
   gate: Promise<void> | undefined;
   /** Answer every request with this status. */
   status: number | undefined;
@@ -117,7 +122,7 @@ export class FakePebbo {
     const method = init?.method ?? 'GET';
     const path = url.replace(`${ADDRESS}/api/app`, '');
     this.calls.push(`${method} ${path}`);
-    await this.gate;
+    await (this.gate && Promise.race([this.gate, givenUp(init?.signal)]));
     if (this.offline) throw new TypeError('Network request failed');
     if (this.status) return Response.json({ detail: 'Eine Meldung vom Core.' }, { status: this.status });
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, string>) : {};
@@ -160,6 +165,19 @@ export function later<T = void>() {
   let arrive: (value: T) => void = () => undefined;
   const promise = new Promise<T>((resolve) => (arrive = resolve));
   return { promise, arrive: (value: T) => act(async () => arrive(value)) };
+}
+
+/**
+ * Act in the same moment the screen shows a label, before anything else runs. `findBy…` returns a
+ * little later, and how much later depends on how busy the computer is.
+ */
+export function onceShown(label: string, action: () => void): void {
+  const observer = new MutationObserver(() => {
+    if (!screen.queryByLabelText(label)) return;
+    observer.disconnect();
+    action();
+  });
+  observer.observe(document.body, { attributes: true, childList: true, subtree: true });
 }
 
 /** What the screen reader was asked to say. */
