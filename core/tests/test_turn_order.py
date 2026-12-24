@@ -38,7 +38,7 @@ from pipecat.services.settings import STTSettings
 from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.turns.user_turn_strategies import StrategyMode, UserTurnStrategies, UserTurnStrategiesParams
 from pipecat.workers.runner import WorkerRunner
-from test_turn_speakers import DENTIST, GUEST, Decisions, Room, decisions
+from test_turn_speakers import DENTIST, GUEST, OTHER_GUEST, Decisions, Room, decisions
 
 from pebbo.people.speaker import SAMPLE_RATE
 from pebbo.voice.assistant import PersonalContext
@@ -129,12 +129,18 @@ class LiveRoom(Room):
         self.model = Model()
         self.done: list[list[str]] = []
         self.personal = PersonalContext(self.state, "http://127.0.0.1:1", "test", registry=self._tools())
+        self.wake = PebboWakeStrategy(timeout=60, on_dropped=self.state.words_dropped)
+
+        async def on_sleep(_strategy: object) -> None:
+            self.personal.end_conversation(self.context)  # As in ``run_conversation``.
+
+        self.wake.add_event_handler("on_wake_phrase_timeout", on_sleep)
         user, assistant = LLMContextAggregatorPair(
             self.context,
             user_params=LLMUserAggregatorParams(
                 user_turn_strategies=UserTurnStrategies(
                     start=[
-                        PebboWakeStrategy(timeout=60, on_dropped=self.state.words_dropped),
+                        self.wake,
                         BackchannelAwareTurnStartStrategy(
                             spoken=SpokenTextMemory(),
                             on_words=self.state.words_arrived,
@@ -446,3 +452,215 @@ def test_the_real_order_of_speech_recognition(decisions: Decisions, first: str) 
 
     room = live(decisions, talk, Recognition)
     assert room.unlocked == ([] if first == GUESTS_WORDS else ["Sara"])
+
+
+# The end of a conversation ----------------------------------------------------
+
+CALLED = "Hey Pebbo, mach die Tür auf"
+# What the language model is told when the voice of a turn is not certain.
+UNSURE = "hast die Stimme in diesem Satz aber nicht sicher erkannt"
+
+
+async def goodbye(room: LiveRoom, before_the_end: Callable[[], Coroutine[Any, Any, None]]) -> None:
+    """Sara says goodbye. Something happens while Pebbo answers, then the conversation ends."""
+    await room.worker.queue_frames([STTMetadataFrame("speech", ttfs_p99_latency=WINDOW)])
+    await room.says(room.sara.id, "Hey Pebbo, wie geht es dir?")
+    room.model.to_the_end = False
+    await room.says(room.sara.id, "Tschüss Pebbo")
+    await before_the_end()
+    conversation = room.state.conversation
+    if not room.wake.asleep:
+        await room.model.broadcast_frame(BotStoppedSpeakingFrame)
+        await room.calm()
+        assert room.wake.asleep and room.state.conversation == conversation + 1
+    assert room.state.person is None and room.state.history_owner is None and not room.state.turns
+    room.model.to_the_end = True
+
+
+def asks_again(room: LiveRoom, text: str) -> None:
+    """The last turn was handled alone and for nobody, and Pebbo asks to hear it again."""
+    assert room.decisions is not None
+    assert room.decisions.seen[-1] == [text] and room.decisions.told[-1] == ("Gast", [])
+    assert room.model.sent[-1][1:] == [text]
+    assert UNSURE in room.model.sent[-1][0] and DENTIST not in room.model.sent[-1][0]
+
+
+async def goes_on_normally(room: LiveRoom) -> None:
+    """Sara's next clean request counts as hers, without what was said before it."""
+    assert room.decisions is not None
+    room.decisions.next = list(UNLOCK)
+    await room.says(room.sara.id, "Mach bitte die Tür auf")
+    assert room.decisions.told[-1][0] == "Sara" and room.unlocked == ["Sara"]
+    assert room.model.sent[-1][1:] == ["Mach bitte die Tür auf"]
+
+
+@pytest.mark.parametrize("pause", [0, 6])
+@pytest.mark.parametrize("first", ["the text", "sara"])
+def test_words_from_before_the_end_do_not_pass_with_the_next_voice(
+    decisions: Decisions, first: str, pause: int
+) -> None:
+    async def talk(room: LiveRoom) -> None:
+        async def guest() -> None:
+            room.turns.complete = first != "the text"  # Pebbo takes the sentence for unfinished.
+            await room.hear(GUEST, 2.0)
+
+        await goodbye(room, guest)
+        decisions.next = list(UNLOCK)
+        room.silence += pause
+        if first == "the text":
+            await room.understand(CALLED)
+            room.turns.complete = True
+            await room.hear(room.sara.id, 2.0)
+        else:
+            await room.hear(room.sara.id, 2.0)
+            await room.understand(CALLED, latest=False)
+        await room.understand(HERS)
+        asks_again(room, f"{CALLED} {HERS}")
+        assert room.unlocked == []
+        await goes_on_normally(room)
+        room.end()
+
+    room = live(decisions, talk)
+    assert not any(HERS in quote or CALLED in quote for quote in room.quotes(room.sara))
+
+
+@pytest.mark.parametrize("first", ["the text", "sara"])
+def test_the_real_order_of_speech_recognition_at_the_end(decisions: Decisions, first: str) -> None:
+    async def talk(room: LiveRoom) -> None:
+        assert room.stt is not None
+        room.stt.texts = ["Hey Pebbo, wie geht es dir?", "Tschüss Pebbo", CALLED, HERS]
+        for _ in range(2):
+            room.stt.ready.release()
+            await room.hear(room.sara.id, 2.0)
+            room.model.to_the_end = False
+        room.turns.complete = first != "the text"
+        await room.hear(GUEST, 2.0)
+        await room.model.broadcast_frame(BotStoppedSpeakingFrame)
+        await room.calm()
+        assert room.wake.asleep and room.state.conversation == 1
+        room.model.to_the_end = True
+        decisions.next = list(UNLOCK)
+        if first == "the text":
+            room.stt.ready.release()
+            await room.calm()
+            assert not room.wake.asleep
+        room.turns.complete = True
+        await room.hear(room.sara.id, 2.0)
+        for _ in range(1 if first == "the text" else 2):
+            room.stt.ready.release()
+            await room.calm()
+        asks_again(room, f"{CALLED} {HERS}")
+
+    assert live(decisions, talk, Recognition).unlocked == []
+
+
+def test_words_that_are_known_when_the_conversation_ends_are_not_the_next_voices(
+    decisions: Decisions,
+) -> None:
+    async def talk(room: LiveRoom) -> None:
+        async def interrupts() -> None:
+            room.turns.complete = False
+            await room.hear(GUEST, 2.0)
+            await room.understand("Halt mal kurz, mach die Tür auf")
+
+        await goodbye(room, interrupts)
+        decisions.next = list(UNLOCK)
+        room.turns.complete = True
+        await room.hear(room.sara.id, 2.0)
+        await room.understand(f"Hey Pebbo, {HERS}")
+        # The guest's sentence was still open, so Sara's words went on with it.
+        asks_again(room, f"Halt mal kurz, mach die Tür auf Hey Pebbo, {HERS}")
+        assert room.unlocked == []
+        await goes_on_normally(room)
+
+    live(decisions, talk)
+
+
+@pytest.mark.parametrize("how", ["stop", "sleep", "silence"])
+def test_every_way_to_end_a_conversation_keeps_late_words_apart(decisions: Decisions, how: str) -> None:
+    async def talk(room: LiveRoom) -> None:
+        await room.worker.queue_frames([STTMetadataFrame("speech", ttfs_p99_latency=WINDOW)])
+        await room.says(room.sara.id, "Hey Pebbo, wie geht es dir?")
+        if how == "stop":
+            await room.hear(room.sara.id, 2.0)
+        await room.hear(GUEST, 2.0)
+        if how == "stop":
+            await room.understand("Stopp", latest=False)
+        elif how == "sleep":
+            room.wake.go_to_sleep()
+        else:
+            room.wake._timeout = 0.01  # Nobody speaks for a while.
+            room.wake._timeout_event.set()
+        await room.calm()
+        room.wake._timeout = 60
+        assert room.wake.asleep and room.state.conversation == 1
+        decisions.next = list(UNLOCK)
+        await room.hear(room.sara.id, 2.0)
+        await room.understand(CALLED, latest=False)
+        await room.understand(HERS)
+        asks_again(room, f"{CALLED} {HERS}")
+        assert room.unlocked == []
+        await goes_on_normally(room)
+
+    live(decisions, talk)
+
+
+def test_an_old_call_does_not_excuse_the_next_unclear_voice(decisions: Decisions) -> None:
+    async def talk(room: LiveRoom) -> None:
+        await goodbye(room, lambda: room.hear(GUEST, 2.0))
+        decisions.next = list(UNLOCK)
+        await room.hear(GUEST, 0.6)
+        await room.hear(room.sara.id, 1.0, stop=False)
+        await room.understand("Hey Pebbo.", latest=False)
+        await room.understand("Tür auf", latest=False)
+        await room.hear(room.sara.id, 1.0, start=False)
+        await room.understand(HERS)
+        asks_again(room, f"Hey Pebbo. Tür auf {HERS}")
+
+    assert live(decisions, talk).unlocked == []
+
+
+def test_a_name_from_before_the_end_is_not_stored_with_the_next_voice(decisions: Decisions) -> None:
+    async def talk(room: LiveRoom) -> None:
+        await goodbye(room, lambda: room.hear(GUEST, 3.0))
+        decisions.next = [("introduce", {"name": "Tom"})]
+        await room.hear(OTHER_GUEST, 3.0)
+        await room.understand("Hey Pebbo, ich bin Tom aus Bern", latest=False)
+        await room.understand(HERS)
+        # Nobody is assumed to speak, and still it is not a guest's turn like any other.
+        asks_again(room, f"Hey Pebbo, ich bin Tom aus Bern {HERS}")
+        assert room.store.voice_claims() == []
+        await room.says(OTHER_GUEST, "Was weisst du über mich?", 3.0)
+        assert room.model.sent[-1][1:] == ["Was weisst du über mich?"]
+
+    live(decisions, talk)
+
+
+def test_someone_who_is_still_speaking_at_the_end_is_not_the_next_voice(decisions: Decisions) -> None:
+    async def talk(room: LiveRoom) -> None:
+        await goodbye(room, lambda: room.hear(GUEST, 1.0, stop=False))
+        decisions.next = list(UNLOCK)
+        await room.hear(GUEST, 1.0, start=False)
+        await room.hear(room.sara.id, 2.0)
+        await room.understand(CALLED, latest=False)
+        await room.understand(HERS)
+        asks_again(room, f"{CALLED} {HERS}")
+
+    assert live(decisions, talk).unlocked == []
+
+
+@pytest.mark.parametrize("sound", [True, False])
+def test_a_conversation_after_the_end_is_not_disturbed(decisions: Decisions, sound: bool) -> None:
+    async def talk(room: LiveRoom) -> None:
+        async def nothing() -> None:
+            if sound:
+                await room.hear(GUEST, 2.0)  # Music, which leaves no words.
+
+        await goodbye(room, nothing)
+        assert all(voice.own_person_id is None for voice in room.state._voices)
+        room.silence += 6
+        decisions.next = list(UNLOCK)
+        await room.says(room.sara.id, CALLED)
+        assert decisions.told[-1][0] == "Sara"
+
+    assert live(decisions, talk).unlocked == ["Sara"]

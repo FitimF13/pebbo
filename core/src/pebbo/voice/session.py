@@ -72,6 +72,8 @@ class Voice:
     # that is not sure. ``said`` are its words, if they surely belong to this stretch.
     worded: bool | None = None
     said: str | None = None
+    # Only a mark that words from before the last conversation ended may still arrive.
+    leftover: bool = False
 
     def other_than(self, person_id: int) -> bool:
         """Whether this stretch of speech on its own was clearly not the person's voice."""
@@ -130,6 +132,10 @@ class SpokenTurn:
             return False
         said = words_of(voice.said or "")
         return not said or f" {said} " in f" {words_of(str(self.message.get('content')))} "
+
+    def holds_leftovers(self) -> bool:
+        """Whether words from before the last conversation ended may be in this turn."""
+        return any(voice.leftover and self._may_hold(voice) for voice in (*self.late, *self.voices))
 
     def _recognised(self, speech: list[Voice], person_id: int) -> bool:
         """Whether each stretch of speech matched the person on its own.
@@ -445,6 +451,7 @@ class ConversationState:
             oldest, following = self._voices.pop(0), self._voices[0]
             following.fresh = following.whole = False
             following.said = None
+            following.leftover = following.leftover or oldest.leftover
             either = {oldest.worded, following.worded}
             following.worded = True if True in either else None if None in either else False
             self._mixed_up = self._mixed_up or None in either
@@ -581,10 +588,28 @@ class ConversationState:
         self.routines.end()
         self.routines = RoutineTalk()
         self.turns.clear()
-        self._voices, self._late, self._behind, self._mixed_up = [], [], False, False
+        self._leave_a_mark()
         self._epochs.clear()
-        self._speaking = False
         self.turn_count += 1
         self.conversation += 1
         # An identification still running belongs to the conversation that ended.
         self._applied = self._heard
+
+    def _leave_a_mark(self) -> None:
+        """Let go of the voices heard until now, but not of the fact that their words may still come.
+
+        Speech recognition and Pipecat's open turn know nothing of the end of a conversation.
+        Words that are still on their way, or not in a handled turn yet, reach the next one. All
+        that stays is one voice without a person or a fingerprint, so the turn with those words
+        is nobody's. It goes with that turn, or with the next words Pebbo ignores.
+        """
+        open_words = {voice.worded for voice in (*self._late, *self._voices)} - {False}
+        if self._speaking:
+            open_words.add(None)
+        self._voices, self._late = [], []
+        if open_words:
+            worded = None if None in open_words else True
+            self._voices = [
+                Voice(self._heard, fresh=False, whole=False, done=True, worded=worded, leftover=True)
+            ]
+            self._mixed_up = self._mixed_up or worded is None

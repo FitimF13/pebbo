@@ -19,8 +19,9 @@ other voice may still be in the room.
 
 What a voice said belongs to the stored voice it matched, not to the person's number: the
 database gives the number of a removed person to the next one. So it carries the voice epoch
-(see ``pebbo.store.Person``), and once that voice was deleted it makes nobody near or home. It
-still keeps Pebbo silent towards everyone else, because whoever spoke may still be there.
+(see ``pebbo.store.Person``), and once that voice was deleted it makes nobody near or home. For
+the near window it counts as another voice for everyone, also for whoever has the number now,
+because whoever spoke may still be there. Only the time is kept for that, not whose voice it was.
 
 Only the newest signal of each kind is kept, in memory. Nothing is written to the database
 or the log, so there is no record of where someone was. After a restart everyone is
@@ -88,8 +89,8 @@ class Signal:
 @dataclass(frozen=True)
 class _Matched:
     at: float
-    # The voice epoch of the person at that time. ``None`` once that voice was forgotten.
-    epoch: int | None
+    # The voice epoch of the person at that time.
+    epoch: int
 
 
 @dataclass(frozen=True)
@@ -208,7 +209,11 @@ class Whereabouts:
             # The person was heard when they spoke, not when the answer arrived.
             heard_at = at if speech.ended_at is None else min(at, speech.ended_at)
             before = self._matched.get(person_id)
-            if before is None or before.epoch != epoch or before.at <= heard_at:
+            if before is not None and before.epoch != epoch:
+                # The same number, but not the same voice.
+                self._other(before.at)
+                before = None
+            if before is None or before.at <= heard_at:
                 self._matched[person_id] = _Matched(heard_at, epoch)
             confirmed = self._confirmed.get(person_id)
             if not clean:
@@ -348,10 +353,10 @@ class Whereabouts:
         Speech that is still being identified can no longer count for them either.
         """
         with self._lock:
-            matched = self._matched.get(person_id)
+            matched = self._matched.pop(person_id, None)
             if matched is not None:
-                # Whoever it was may still be in the room, so it keeps blocking everyone else.
-                self._matched[person_id] = _Matched(matched.at, None)
+                # Whoever it was may still be in the room.
+                self._other(matched.at)
             self._confirmed.pop(person_id, None)
             self._void[person_id] = self._tickets
 

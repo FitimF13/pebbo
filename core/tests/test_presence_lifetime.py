@@ -38,10 +38,21 @@ def test_whoever_has_the_number_afterwards_is_not_near(how: str) -> None:
         return
     home.remind(now)
     assert home.run() == [("queued", "unknown")] and home.said == []
-    if how != "voice off":
-        # A voice that is recognised now counts again.
-        home.hear(desk, now)
-        assert home.place(now) == "near"
+    if how == "voice off":
+        return
+    # A voice that is recognised now counts again. But the one from before was another voice,
+    # whatever its number, and may still be in the room.
+    home.clock.advance(MINUTE)
+    home.hear(desk, now)
+    assert home.place(now) == "home"
+    home.remind(now, "Privates")
+    assert ("queued", "others_present") in home.run() and home.said == []
+
+    home.clock.advance(home.delivery.whereabouts.near_after - MINUTE + 1)
+    home.hear(desk, now)
+    assert home.place(now) == "near"
+    home.run()
+    assert any("Privates" in text for _, text in home.said)
 
 
 @pytest.mark.parametrize("how", WAYS)
@@ -67,6 +78,29 @@ def test_an_identification_from_before_does_not_make_anyone_near(how: str) -> No
     # Nobody knows any more whose voice it was, so it silences Pebbo like a guest's.
     home.remind(home.sara)
     assert home.run() == [("queued", "others_present")] and home.said == []
+
+
+@pytest.mark.parametrize("told", [True, False], ids=["told", "found-out"])
+def test_the_voice_of_someone_who_was_removed_keeps_pebbo_silent_towards_the_next_one(told: bool) -> None:
+    home = Home()
+    api = Phones(home)
+    desk, kitchen = home.desk("desk"), home.desk("kitchen")
+    home.hear(kitchen, home.alex)
+    if told:
+        assert api.control.delete(f"/api/control/people/{home.alex.id}").status_code == 204
+    else:
+        home.store.remove_person(home.alex.id)
+    mia = home.store.add_person("Mia", "adult")
+    assert mia.id == home.alex.id
+    home.hear(desk, mia)
+    home.remind(mia, "Geschenk")
+    assert home.run() == [("queued", "others_present")] and home.said == []
+
+    # Counted from when Alex was heard, not from the change.
+    home.clock.advance(home.delivery.whereabouts.near_after + 1)
+    home.hear(desk, mia)
+    assert home.run() == [("spoken", None)]
+    assert len(home.said) == 1 and "Mia" in home.said[0][1] and "Geschenk" in home.said[0][1]
 
 
 @pytest.mark.parametrize("told", [True, False], ids=["told", "found-out"])

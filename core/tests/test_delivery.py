@@ -2540,7 +2540,9 @@ def test_a_reminder_that_gets_the_number_of_a_removed_one_inherits_nothing(told:
         kim = replace_alex(home, api if told else None)
         new = home.remind(kim, "Neues für Kim")
         assert new.id == old.id
-        # Kim is recognised at the same desk, so a check by number alone would allow both.
+        # Kim is recognised at the same desk, so a check by number alone would allow both. By
+        # then Alex's voice, which is another one in the room, was heard long enough ago.
+        home.clock.advance(home.delivery.whereabouts.near_after + 1)
         await desk.say(kim)
         assert await home.round() == []
         await desk.pebbo_speaks(False)
@@ -2573,6 +2575,8 @@ def test_a_late_report_about_a_removed_reminder_changes_nothing_for_the_next_one
         await asyncio.sleep(0)
         kim = replace_alex(home, None)
         home.remind(kim, "Neues für Kim")
+        # Alex's voice no longer counts as another one in the room.
+        home.clock.advance(home.delivery.whereabouts.near_after + 1)
         await desk.say(kim)
         assert await home.round() == []
         (delivery,) = home.delivery.book.open()

@@ -435,3 +435,31 @@ def test_a_decision_of_an_ended_conversation_leaves_the_facts_of_the_next_one_al
         assert room.state.created_memories == [fact.id] and not turn.forgets
 
     scene(talk, decisions)
+
+
+def test_several_sentences_from_before_the_end_belong_to_nobody(decisions: Decisions) -> None:
+    async def talk(room: Room) -> None:
+        await room.turn(room.sara.id, COFFEE)
+        for _ in range(2):
+            await room.speak(room.sara.id)
+        room.end()  # Neither sentence is transcribed yet.
+        room.silence += 6  # So the voice itself is surely a guest's.
+        await room.speak(8)
+        # Each becomes a turn of its own, while someone else is the last one who spoke.
+        for text in (TENNIS, SAID):
+            room.state.words_arrived(text, False)
+            room.context.add_message({"role": "user", "content": text})
+            await room.handle()
+            await room.answer()
+            assert room.conversation() == [text] and "nicht sicher erkannt" in room.told()
+        room.write("Wer hat hier gesprochen?")
+        await room.handle()
+        await room.answer()
+        await room.turn(8, "Was wurde hier gesagt?")
+        assert room.conversation() == ["Was wurde hier gesagt?"]
+        await room.personal.wait_for_decisions()
+        room.silence += 6
+        await room.ask(room.sara.id, "Mach das Licht an", [("switch_light", {})])
+        assert decisions.told[-1][0] == "Sara" and room.conversation() == ["Mach das Licht an"]
+
+    assert scene(talk, decisions).switched == ["Sara"]

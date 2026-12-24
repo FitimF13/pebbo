@@ -601,7 +601,9 @@ class PersonalContext(FrameProcessor):
             # Decided once for the turn. A voice identified later does not change what this turn
             # was told and did: Pebbo has asked to hear it again by then.
             self._speaker = confirmed(person, spoken)
-            self._unsure = person is not None and self._speaker is None
+            # Words from before the last conversation ended are not a guest's in this one either.
+            leftovers = spoken is not None and spoken.holds_leftovers()
+            self._unsure = self._speaker is None and (person is not None or leftovers)
             if self._unsure:
                 logger.info("The voice of this turn is not surely the person's, nothing personal is used")
             self._part = _NOBODY if self._unsure else _GUESTS

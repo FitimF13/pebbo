@@ -123,9 +123,10 @@ def words_of(text: str) -> str:
 def only_a_call(text: str) -> bool:
     """Return whether a transcript is a greeting, Pebbo's name or both, and nothing else.
 
-    "Okay" is not taken for a greeting here, because on its own it is a yes.
+    "Okay" is not taken for a greeting here, because on its own it is a yes. Digits and letters
+    of other scripts are words as well, although Pebbo does not look for its name in them.
     """
-    if any(character.isdigit() for character in text):
+    if any(character.isalnum() for character in _WORD.sub("", text.lower())):
         return False
     tokens = _WORD.findall(text.lower())
     if not tokens:
