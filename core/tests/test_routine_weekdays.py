@@ -16,6 +16,7 @@ from pebbo.routines.engine import StateChange
 from pebbo.routines.model import (
     CLOCK_TRIGGERS,
     CONDITION_TYPES,
+    FORMAT_FIELDS,
     TRIGGER_TYPES,
     RoutineError,
     parse_weekdays,
@@ -23,7 +24,7 @@ from pebbo.routines.model import (
 from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import RoutineRequest
 from pebbo.routines.sun import sun_times
-from pebbo.routines.tools import NEEDS_OWNER, NOTHING_OPEN, SAVE_QUESTION
+from pebbo.routines.tools import DISCARDED, NEEDS_OWNER, NOTHING_OPEN, SAVE_QUESTION, TEACH_PARAMETERS
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 
@@ -433,3 +434,154 @@ def test_every_day_on_an_event_trigger_restricts_nothing(
     phone.says("Ja", YES)
     assert not {"days", "weekdays"} & {*home.only().trigger, *home.only().conditions[0]}
     assert event_days(home, door, sara) == list(range(7))
+
+
+CLOCKS: list[dict[str, Any]] = [
+    {"type": "time", "at": "14:00"},
+    {"type": "sunrise"},
+    {"type": "sunset", "offset_minutes": 10},
+]
+WEEKDAY: dict[str, Any] = {"type": "weekday", "days": ["Mo", "Fr"]}
+# Fields the format does not have, as a model may still name them.
+UNKNOWN: list[dict[str, Any]] = [
+    {"weekday": ["Mo"]},
+    {"day": "Montag"},
+    {"Weekdays": ["Mo"]},
+    {"wochentage": "werktags"},
+    {"days_of_week": [1]},
+    {"monday": True},
+    {"weekday": [8]},
+    {"repeat": "montags"},
+    {"on": ["Mo", "Fr"]},
+    {"schedule": {"days": ["Mo"]}},
+    {"filters": [{"type": "weekday", "day": "Mo"}]},
+]
+WORDS = "An welchen Wochentagen soll die Routine laufen?"
+
+
+def taught(store: Store, person: Person, **routine: Any) -> str:
+    """What Pebbo says to a routine as the model fills it in. Without a draft there is nothing to confirm."""
+    routine = {"name": "Licht", "actions": [{"type": "say", "text": "Hallo"}], **routine}
+    result = call(builtin_tools(), store, person, "teach_routine", **routine)
+    drafts = routine_book(store).routines()
+    assert len(drafts) == (result.outcome == "draft")
+    return result.say if not drafts else SAVE_QUESTION
+
+
+@pytest.mark.parametrize(
+    "extra", [{"weekdays": ["Mo"]}, {"days": []}, {"days": ["täglich"]}, *UNKNOWN], ids=str
+)
+@pytest.mark.parametrize("trigger", [*CLOCKS, *EVENTS], ids=by_type)
+def test_days_beside_the_trigger_are_never_dropped(
+    store: Store, sara: Person, door: Door, trigger: dict[str, Any], extra: dict[str, Any]
+) -> None:
+    assert taught(store, sara, trigger=trigger, **extra) == WORDS
+
+
+@pytest.mark.parametrize("extra", UNKNOWN, ids=str)
+@pytest.mark.parametrize("trigger", [*CLOCKS, *EVENTS], ids=by_type)
+def test_days_in_an_unknown_field_of_a_trigger_are_never_dropped(
+    store: Store, sara: Person, door: Door, trigger: dict[str, Any], extra: dict[str, Any]
+) -> None:
+    assert taught(store, sara, trigger=trigger | extra) == WORDS
+
+
+@pytest.mark.parametrize("extra", UNKNOWN, ids=str)
+@pytest.mark.parametrize("condition", [WEEKDAY, *OTHER_CONDITIONS], ids=by_type)
+def test_days_in_an_unknown_field_of_a_condition_are_never_dropped(
+    store: Store, sara: Person, door: Door, condition: dict[str, Any], extra: dict[str, Any]
+) -> None:
+    assert taught(store, sara, trigger=CLOCKS[0], conditions=[condition | extra]) == WORDS
+
+
+@pytest.mark.parametrize("field", ["conditions", "condition"])
+@pytest.mark.parametrize("condition", [WEEKDAY, *OTHER_CONDITIONS], ids=by_type)
+@pytest.mark.parametrize("trigger", [*CLOCKS, *EVENTS], ids=by_type)
+def test_a_condition_inside_the_trigger_is_never_dropped(
+    store: Store, sara: Person, door: Door, trigger: dict[str, Any], condition: dict[str, Any], field: str
+) -> None:
+    expected = WORDS if condition is WEEKDAY else "Eine Bedingung habe ich nicht verstanden."
+    assert taught(store, sara, trigger=trigger | {field: [condition]}) == expected
+    assert taught(store, sara, trigger=trigger | {field: condition}) == expected
+
+
+@pytest.mark.parametrize("extra", [{"weekdays": ["Mo"]}, {"days": ["Mo"]}, *UNKNOWN], ids=str)
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"type": "say", "text": "Hallo"},
+        {"type": "remind", "text": "Post"},
+        {"type": "tool", "tool": "list_events", "arguments": {"day": "heute"}},
+    ],
+    ids=by_type,
+)
+def test_days_on_an_action_are_never_dropped(
+    store: Store, sara: Person, action: dict[str, Any], extra: dict[str, Any]
+) -> None:
+    if action["type"] == "tool":
+        # A day the tool asks for is the tool's. Any other one would be lost there, too.
+        inside = action | {"arguments": extra | action["arguments"]}
+        expected = SAVE_QUESTION if "day" in extra else WORDS
+        assert taught(store, sara, trigger=CLOCKS[0], actions=[inside]) == expected
+        for draft in routine_book(store).routines():
+            assert routine_book(store).delete(draft)
+    assert taught(store, sara, trigger=CLOCKS[0], actions=[action | extra]) == WORDS
+
+
+def test_what_names_no_day_or_belongs_to_a_tool_needs_no_question(store: Store, sara: Person) -> None:
+    said = taught(
+        store,
+        sara,
+        name="Montag",
+        text="Montags um zwei",
+        trigger=CLOCKS[0] | {"weekdays": ["Mo"], "who": "", "entity": "", "conditions": [], "priority": "1"},
+        conditions=[OTHER_CONDITIONS[0] | {"days": [], "who": ""}],
+        actions=[
+            {"type": "tool", "tool": "list_events", "arguments": {"day": "heute"}},
+            {"type": "say", "text": "Montag"},
+        ],
+        daily_limit=1,
+        note="Das ist so gewünscht",
+    )
+    assert said == SAVE_QUESTION
+
+
+def test_the_known_fields_are_those_the_model_is_told_about() -> None:
+    def names(schema: dict[str, Any]) -> set[str]:
+        inner = schema.get("properties", {})
+        found = set(inner).union(*(names(part) for part in inner.values()))
+        return found | names(schema["items"]) if "items" in schema else found
+
+    assert names(TEACH_PARAMETERS) == FORMAT_FIELDS
+
+
+LOST: list[dict[str, Any]] = [
+    light("14:00", weekdays=["Mo"]),
+    light(trigger={"type": "time", "at": "14:00", "weekday": ["Mo"]}),
+    light(trigger={"type": "time", "at": "14:00", "conditions": [{"type": "weekday", "days": ["Mo"]}]}),
+]
+
+
+@pytest.mark.parametrize("routine", LOST, ids=["beside", "singular", "inside"])
+def test_days_lost_on_the_way_never_switch_the_lamp(
+    home: Home, sara: Person, routine: dict[str, Any]
+) -> None:
+    phone = home.phone(sara)
+    assert phone.says("Montags um zwei das Licht an", TEACH, routine=routine) == WORDS
+    assert phone.says("Ja", YES) == NOTHING_OPEN
+    assert not home.statuses() and not switched_days(home)
+
+
+@pytest.mark.parametrize("routine", LOST, ids=["beside", "singular", "inside"])
+def test_a_no_after_a_failed_correction_discards_the_old_draft(
+    home: Home, sara: Person, routine: dict[str, Any]
+) -> None:
+    phone = home.phone(sara)
+    phone.says("Jeden Tag um zwei das Licht an", TEACH, routine=light("14:00"))
+    before = home.only()
+    assert phone.says("Ja, aber nur montags", YES, consent="aenderung", routine=routine) == WORDS
+    assert home.only() == before
+    said = phone.says("Nein, dann lass es", ("discard_routine", {}), consent="bitte")
+    assert said == DISCARDED and not home.statuses()
+    assert phone.says("Ja", YES) == NOTHING_OPEN
+    assert not home.statuses() and not switched_days(home)

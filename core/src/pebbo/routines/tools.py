@@ -26,7 +26,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from typing import Any, Literal
 
@@ -458,6 +458,10 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 action["arguments"] = fit_arguments(action["arguments"], tool.parameters)
         return {**filled, "text": said or text}
 
+    def tool_fields(name: str) -> Collection[str]:
+        tool = registry.get(name)
+        return tool.parameters.get("properties") or () if tool is not None else ()
+
     async def check_devices(context: ToolContext, parts: Sequence[dict[str, Any]]) -> None:
         """Refuse a routine that waits for a device state nobody reports: it would never run."""
         entities = [str(part["entity"]) for part in parts if part.get("entity")]
@@ -480,14 +484,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             if filled is None:
                 return ToolResult(NOT_UNDERSTOOD, ok=False, outcome="incomplete")
             arguments = filled
-            trigger, conditions, actions = normalise(
-                arguments.get("trigger"),
-                arguments.get("conditions"),
-                arguments.get("actions"),
-                store,
-                person,
-                registry.preview,
-            )
+            trigger, conditions, actions = normalise(arguments, store, person, registry.preview, tool_fields)
             await check_devices(context, [trigger, *conditions])
         except RoutineError as error:
             return ToolResult(f"{error}", ok=False, outcome="incomplete")
