@@ -1570,6 +1570,17 @@ def test_a_leftover_that_a_repeated_confirmation_removes_is_confirmed_by_the_dis
     assert confirmed == [home.directory]
 
 
+def test_a_sentence_is_added_to_an_error_of_any_kind() -> None:
+    """Also to one that is not made from a message."""
+    in_place = identity.ChangeInPlace("0" * 64, second_name_left=True)
+    for error in (identity.IdentityExposed(), in_place, identity.ChangeRefused("Refused.")):
+        told = identity._adding(error, "One more sentence.")
+        assert type(told) is type(error)
+        assert str(told) == f"{error} One more sentence."
+        assert (told.left_behind, told.request_open) == (error.left_behind, error.request_open)
+    assert identity._adding(in_place, "One more sentence.").fingerprint == "0" * 64  # type: ignore[attr-defined]
+
+
 def test_a_request_that_is_open_next_to_a_held_file_is_reported_as_open(
     home: Instance, monkeypatch: pytest.MonkeyPatch
 ) -> None:

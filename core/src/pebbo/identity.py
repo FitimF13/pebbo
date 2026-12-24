@@ -141,7 +141,9 @@ class IdentityError(Exception):
     left_behind = False
     # Whether a request that was open before the failed step could neither be withdrawn nor taken,
     # so that its code can still be used, also where nobody can tell whether there is one. The
-    # message says so as well.
+    # message says so as well. Only an error that comes after the write lock is held and the
+    # directory is checked sets it. An attempt that ended earlier looked for no request: its error
+    # leaves this ``False``, and a request that was open before is still open.
     request_open = False
 
 
@@ -676,12 +678,14 @@ def request_change(database: Path, now: float | None = None) -> Change:
             user only.
 
     The identity is as it was after each of them. An earlier request is still open if the attempt
-    ended before it got the write lock and a directory it may use, because nothing was read or
-    written then, if a file that an earlier change left could not be removed, and if its own
-    file could not be removed: those errors say so (``request_open``), and no new request is
-    made. After a failure to store the new request, no request is open. If the disk did not
-    confirm the withdrawal either, the error adds that the earlier request can be open again
-    after a power failure.
+    ended before it got the write lock and a directory it may use (database in use, missing or
+    a link, instance not released, directory a link or open to others): nothing was read or
+    written then, and such an error says nothing about a request, so its ``request_open`` stays
+    ``False``. It is also still open if a file that an earlier change left could not be removed,
+    and if its own file could not be removed: those errors say so (``request_open``), and no
+    new request is made. After a failure to store the new request, no request is open. If the
+    disk did not confirm the withdrawal either, the error adds that the earlier request can be
+    open again after a power failure.
     """
     moment = _now(now)
     database = database.absolute()
@@ -757,9 +761,12 @@ def confirm_change(database: Path, code: str, now: float | None = None) -> Ident
     an open request as it is. From then on what an earlier change left is removed first, also if
     no request is open. If that fails, the attempt ends there and says so, and a request stays
     open. Otherwise the request is used up by the attempt, whatever its result, except one whose
-    file cannot be taken out of the directory. Each error says whether a request stays open
-    (``request_open``) and whether a file was left (``left_behind``). A request that was used up
-    shortly before a power failure can be open again afterwards, until it is ten minutes old.
+    file cannot be taken out of the directory. Each error from then on says whether a request
+    stays open (``request_open``) and whether a file was left (``left_behind``). An error of
+    before (database in use, missing or a link, instance not released, directory a link or open
+    to others) looked for no request and leaves ``request_open`` ``False``. A request that was
+    used up shortly before a power failure can be open again afterwards, until it is ten minutes
+    old.
 
     Raises:
         ChangeRefused: No request is open, the code is not its code, it is too old, or the
@@ -1111,9 +1118,10 @@ def _plain_file(path: Path) -> bool:
 
 
 def _adding(error: IdentityError, sentence: str) -> IdentityError:
-    """The same error with one more sentence."""
-    told = type(error)(f"{error} {sentence}")
-    told.left_behind, told.request_open = error.left_behind, error.request_open
+    """The same error with one more sentence, whatever its kind takes to be made."""
+    told = type(error).__new__(type(error))
+    told.__dict__.update(error.__dict__)  # What it carries: a fingerprint, what was left, what is open.
+    told.args = (f"{error} {sentence}",)
     return told
 
 
