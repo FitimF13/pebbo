@@ -352,6 +352,8 @@ class RoutineScheduler:
         self._events: deque[tuple[PresenceEvent | StateChange, frozenset[str]]] = deque(maxlen=200)
         self._events_lock = threading.Lock()
         self._last_tick: datetime | None = None
+        # From where the next check looks again, after a start could not be reserved.
+        self._look_again: datetime | None = None
         self._task: asyncio.Task[None] | None = None
         self.engine.presence.subscribe(self._queue)
 
@@ -408,14 +410,27 @@ class RoutineScheduler:
                     runs.append(await self._fire(routine, firing, now))
         previous, self._last_tick = self._last_tick, now
         if previous is not None:
+            # Looking at an earlier time again starts nothing twice: what started is reserved.
+            since = min(previous, self._look_again or previous)
+            failed = False
             for routine in active:
-                due = occurrence(routine, now, previous=previous)
-                # Reserved before the routine can do anything. Whatever becomes of this start, no
-                # later or overlapping check and no restart gives the same planned time another.
-                if due is not None and self.book.reserve(routine, due.start):
+                try:
+                    due = occurrence(routine, now, previous=since, backup_at=self.book.backup_at)
+                    # Reserved before the routine can do anything. Whatever becomes of this start, no
+                    # later or overlapping check and no restart gives the same planned time another.
+                    reserved = due is not None and self.book.reserve(routine, due.start)
+                except Exception as error:
+                    # For example the database was locked for too long. Without a reservation
+                    # the routine does not start. The others still do, and the next checks look
+                    # at this time again for as long as a missed time is made up for.
+                    logger.error("Routine {} could not be reserved: {}", routine.id, type(error).__name__)
+                    failed = True
+                    continue
+                if reserved:
                     text = describe_trigger(routine.trigger, Names(self.engine.store, None))[0]
                     firing = Firing(text[:1].upper() + text[1:], by_clock=True)
                     runs.append(await self._fire(routine, firing, now))
+            self._look_again = since if failed else None
         return [run for run in runs if run is not None]
 
     async def _fire(self, routine: Routine, firing: Firing, now: datetime) -> RoutineRun | None:

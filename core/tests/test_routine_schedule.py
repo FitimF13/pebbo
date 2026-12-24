@@ -556,3 +556,83 @@ def test_solar_offsets_east_of_the_date_line(
         tick(scheduler, due + timedelta(days=day, seconds=-3))
         tick(scheduler, due + timedelta(days=day, seconds=1))
         assert len(lights.calls) == int(day >= 0)
+
+
+def test_two_sunsets_on_one_local_date_both_start(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Near the polar circle the sunset moves from just after midnight to just before it."""
+    monkeypatch.setenv("PEBBO_TIMEZONE", "Atlantic/Reykjavik")
+    monkeypatch.setenv("PEBBO_LATITUDE", "64.15")
+    monkeypatch.setenv("PEBBO_LONGITUDE", "-21.94")
+    zone = clock.timezone()
+    sunsets = [sun_times(date(2027, 6, 30) + timedelta(days=day), 64.15, -21.94, zone)[1] for day in range(3)]
+    early, late, next_day = (event.replace(second=0, microsecond=0) for event in sunsets if event)
+    assert (early.date(), late.date(), next_day.date()) == (
+        date(2027, 7, 1),
+        date(2027, 7, 1),
+        date(2027, 7, 2),
+    )
+    assert (early.hour, late.hour) == (0, 23)
+    person = store.add_person("Alex", "owner")
+    active_routine(store, person, trigger={"type": "sunset"}, actions=[LIGHT], cooldown_minutes=15)
+    lights = Lights()
+    scheduler = RoutineScheduler(store, registry_with_lights(lights))
+    for count, due in enumerate([early, late, next_day], start=1):
+        # Asked at its own minute, because the first one is the first minute of the day.
+        assert [moment for moment, _ in today_routines(store, person, due)] == [due]
+        tick(scheduler, due - timedelta(seconds=3))
+        tick(scheduler, due + timedelta(seconds=2))
+        assert len(lights.calls) == count
+    assert [r.result for r in scheduler.book.runs()] == ["done", "done", "done"]
+
+
+@pytest.mark.parametrize("failure", ["once", "written", "lasting"])
+def test_a_start_that_cannot_be_reserved_does_not_keep_the_others_from_starting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
+    file = tmp_path / "home.sqlite3"
+    database = Store(file)
+    person = database.add_person("Alex", "owner")
+    trigger = {"type": "time", "at": "07:00"}
+    rooms = [{"type": "tool", "tool": "lights_off", "arguments": {"room": room}} for room in ("A", "B")]
+    locked = active_routine(database, person, name="A", trigger=trigger, actions=[rooms[0]])
+    active_routine(database, person, name="B", trigger=trigger, actions=[rooms[1]])
+    lights = Lights()
+    scheduler = RoutineScheduler(database, registry_with_lights(lights))
+    reserve, failing = scheduler.book.reserve, [True]
+
+    def unreliable(routine: Any, start: str) -> bool:
+        if routine.id != locked.id or not failing[0]:
+            return reserve(routine, start)
+        failing[0] = failure == "lasting"
+        if failure == "written":
+            # The reservation was stored, but its answer never arrived.
+            assert reserve(routine, start)
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(scheduler.book, "reserve", unreliable)
+
+    def switched() -> list[str]:
+        return [arguments["room"] for _, arguments in lights.calls]
+
+    due = datetime(2027, 7, 5, 7, 0, tzinfo=clock.timezone())
+    tick(scheduler, due - timedelta(seconds=3))
+    tick(scheduler, due + timedelta(seconds=2))
+    assert switched() == ["B"], "the routine after the one that failed still starts"
+    # The next checks try again while the time is not older than ten minutes, and start it once.
+    for seconds in (7, 12, 598, 603, 608):
+        tick(scheduler, due + timedelta(seconds=seconds))
+    assert switched() == (["B", "A"] if failure == "once" else ["B"])
+    failing[0] = False
+    tick(scheduler, due + timedelta(seconds=613))
+
+    database.close()
+    database = Store(file)
+    scheduler = RoutineScheduler(database, registry_with_lights(lights))
+    tick(scheduler, due + timedelta(seconds=620))
+    tick(scheduler, due + timedelta(seconds=625))
+    assert switched() == (["B", "A"] if failure == "once" else ["B"])
+    tick(scheduler, due + timedelta(days=1, seconds=-3))
+    tick(scheduler, due + timedelta(days=1, seconds=2))
+    assert sorted(switched()[-2:]) == ["A", "B"] and len(switched()) == (4 if failure == "once" else 3)
+    database.close()

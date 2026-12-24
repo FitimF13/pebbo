@@ -76,7 +76,7 @@ def today_routines(store: Store, person: Person, reference: datetime) -> list[tu
     found = []
     book = routine_book(store)
     for routine in book.routines(person.id, "active"):
-        moment = next_occurrence(routine, reference)
+        moment = next_occurrence(routine, reference, backup_at=book.backup_at)
         if moment is not None:
             found.append((moment, routine.name))
     return sorted(found, key=lambda item: (item[0].timestamp(), item[1]))

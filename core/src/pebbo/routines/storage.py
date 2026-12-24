@@ -25,6 +25,7 @@ import weakref
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from pebbo import restored
 from pebbo.store import Store
 
 RoutineStatus = Literal["draft", "active", "paused"]
@@ -140,6 +141,10 @@ class RoutineBook:
         self._db, self._lock = store.extension(SCHEMA)
         with self._lock, self._db:
             add_missing_columns(self._db)
+            found = restored.found_in(self._db)
+            # When the backup was made that this database was restored from. ``None`` if it never
+            # was. What the instance the backup was made of did after that is not in here.
+            self.backup_at: float | None = found.backup_at if found is not None else None
             # The core just started, perhaps with a restored backup. Nothing shown before counts.
             numbers = [row["id"] for row in self._db.execute("SELECT id FROM routines")]
             self._db.executemany(

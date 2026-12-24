@@ -28,6 +28,8 @@ class Occurrence:
     start: str
     # Minutes already missed when the clocks jumped forward.
     missed: timedelta = timedelta()
+    # For the second occurrence of a repeated minute: when the first one was.
+    earlier: float | None = None
 
 
 def _wall_times(routine: Routine, day: date, zone: tzinfo) -> Iterator[Occurrence]:
@@ -39,7 +41,7 @@ def _wall_times(routine: Routine, day: date, zone: tzinfo) -> Iterator[Occurrenc
     if first.timestamp() <= second.timestamp():
         yield Occurrence(first, start)
         if first.timestamp() < second.timestamp():
-            yield Occurrence(second, start)
+            yield Occurrence(second, start, earlier=first.timestamp())
         return
     if routine.needs_owner or any(action["type"] != "say" for action in routine.actions):
         return
@@ -68,14 +70,17 @@ def _on_day(routine: Routine, day: date, zone: tzinfo) -> Iterator[Occurrence]:
     minutes = int(trigger.get("offset_minutes", 0))
     # Offsets are at most twelve hours. A neighbouring day's event can fire today.
     for distance in (-1, 0, 1):
-        sunrise, sunset = sun_times(day + timedelta(days=distance), *place, zone)
+        solar_day = day + timedelta(days=distance)
+        sunrise, sunset = sun_times(solar_day, *place, zone)
         event = sunrise if trigger["type"] == "sunrise" else sunset
         if event is None or (weekdays and event.weekday() not in weekdays):
             continue
         moment = event.astimezone(UTC) + timedelta(minutes=minutes)
         moment = moment.astimezone(zone).replace(second=0, microsecond=0)
         if moment.date() == day:
-            yield Occurrence(moment, f"{event.date().isoformat()} {trigger['type']} {minutes:+d}")
+            # Named by the sun's day, not by the date of the event. Near the polar circle a sunset
+            # just after midnight and the next one just before it share a local date.
+            yield Occurrence(moment, f"{solar_day.isoformat()} {trigger['type']} {minutes:+d}")
 
 
 def scheduled_today(routine: Routine, reference: datetime) -> datetime | None:
@@ -85,10 +90,26 @@ def scheduled_today(routine: Routine, reference: datetime) -> datetime | None:
     return next((item.moment for item in _on_day(routine, reference.date(), reference.tzinfo)), None)
 
 
-def next_occurrence(routine: Routine, now: datetime, *, days_ahead: int = 0) -> datetime | None:
+def next_occurrence(
+    routine: Routine, now: datetime, *, days_ahead: int = 0, backup_at: float | None = None
+) -> datetime | None:
     """When the clock next starts the routine, from now on. Only looks, reserves nothing."""
-    found = occurrence(routine, now, days_ahead=days_ahead)
+    found = occurrence(routine, now, days_ahead=days_ahead, backup_at=backup_at)
     return found.moment if found is not None else None
+
+
+def _undecided(routine: Routine, item: Occurrence, backup_at: float | None) -> bool:
+    """Whether a restored copy cannot tell if the first of two equal times started the routine.
+
+    The backup would hold the reservation of a start made before it. The instance it was made of
+    may still have started the routine afterwards: at a first time that came later, or in a late
+    check of one that was less than the catch-up time old. Once the routine is resumed in the
+    copy, the copy starts it itself. For a first time in between nobody can tell, so the second
+    one is left out. A routine the copy got after the backup is its own and is not affected.
+    """
+    if backup_at is None or item.earlier is None or routine.created_at > backup_at:
+        return False
+    return backup_at - CATCH_UP.total_seconds() < item.earlier <= routine.changed_at
 
 
 def occurrence(
@@ -97,11 +118,13 @@ def occurrence(
     *,
     previous: datetime | None = None,
     days_ahead: int = 0,
+    backup_at: float | None = None,
 ) -> Occurrence | None:
     """Preview from now, or find a start in (previous, now] for a scheduler pass.
 
     A planned time that was reserved is left out, so a repeated minute is offered a second time
     only while its first went unused. The scheduler still has to reserve what it finds here.
+    ``backup_at`` is when the backup was made that the database was restored from, if it was.
     """
     zone = now.tzinfo
     if zone is None or routine.trigger["type"] not in CLOCK_TRIGGERS:
@@ -117,6 +140,8 @@ def occurrence(
         for item in _on_day(routine, day, zone):
             due = item.moment.timestamp()
             if due <= routine.changed_at or item.start == routine.reserved_start:
+                continue
+            if _undecided(routine, item, backup_at):
                 continue
             if after is None:
                 if due < stamp:
