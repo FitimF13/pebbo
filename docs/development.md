@@ -55,7 +55,7 @@ To update a component, change its version in `hardware/firmware/xiaozhi/idf_comp
 
 ### Body simulator
 
-The body's firmware also runs on this computer, against the real core and without a device, see [the simulator](devices.md#the-simulator). It needs the prepared sources from a firmware build and a C++23 compiler (g++ 13, clang 18 or `zig c++`):
+The body's firmware also runs on this computer, against the real core and without a device, see [the simulator](devices.md#the-simulator). It needs the prepared sources from a firmware build and a C++23 compiler. It was built with `zig c++` on Windows so far; other compilers and Linux are untested:
 
 ```sh
 python hardware/firmware/simulator/build_simulator.py --cxx "g++"

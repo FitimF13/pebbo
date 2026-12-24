@@ -8,7 +8,7 @@ and the network guard. Only ESP-IDF, the chip's own libraries and the hardware a
     python build_firmware.py --core http://127.0.0.1:8100          (once, for the sources)
     python simulator/build_simulator.py --cxx "g++"
 
-Any C++23 compiler works (g++ 13, clang 18 or "zig c++"). The result is
+It needs a C++23 compiler and was built with "zig c++" on Windows so far. The result is
 simulator/build/simulator, which the tests start: see docs/development.md.
 """
 

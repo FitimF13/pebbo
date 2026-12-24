@@ -154,7 +154,11 @@ def test_the_patch_leaves_no_way_to_choose_another_core() -> None:
     files = {part.split(" b/", 1)[0]: part for part in patch.split("diff --git a/")[1:]}
     ota = files["main/ota.cc"]
     assert '-    std::string url = settings.GetString("ota_url");' in ota
-    assert re.findall(r"^\+    (?!//)(.*)$", ota, re.MULTILINE) == ["return CONFIG_OTA_URL;"]
+    # Every line it adds: the address, and asking for the result of pairing without a challenge.
+    assert re.findall(r"^\+    (?!//)(.*)$", ota, re.MULTILINE) == [
+        "return CONFIG_OTA_URL;",
+        "if (!has_activation_code_ && !has_activation_challenge_) {",
+    ]
     assert "+    config.show_ota_config = false;" in files["main/boards/common/wifi_board.cc"]
     # What the board erases at start is written to the flash, not only forgotten until a restart.
     assert files["main/settings.cc"].count("+        dirty_ = true;") == 2
