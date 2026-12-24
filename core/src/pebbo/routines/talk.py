@@ -72,6 +72,18 @@ class RoutineTalk:
         self.cut_off()
         self.question, self.ended = None, True
 
+    def unsure_block(self) -> str:
+        """What the action agent learns in a turn that is nobody's for sure: that a question
+        waits for a yes. Neither whose it is nor what the routine does."""
+        question = self.question
+        if question is None or not question.direct or time.time() - question.asked_at > OPEN_SECONDS:
+            return ""
+        doing = "löschen" if question.kind == "delete" else "speichern"
+        return (
+            f"Pebbo hat gerade gefragt, ob es eine Routine {doing} soll. Stimmt der Gast zu, rufe "
+            "confirm_routine auf, sonst nichts davon."
+        )
+
     def decision_block(self, name: str, person_id: int | None) -> str:
         """What the action agent needs to know while Pebbo waits for an answer."""
         question = self.open(person_id)

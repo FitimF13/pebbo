@@ -84,6 +84,8 @@ _YOU_CAN = re.compile(
     r"|\bdu (?:kannst|könntest|sollst|solltest|musst|darfst)\b"
 )
 _CONTRACTED = _words("it let that what there here he she who how where mach geht gib ist")
+# How many words around a verb count, so a long text cannot make the check slow.
+_REACH = 80
 _IMPERATIVES: dict[str, _Verb] = {
     "vergiss": "forget", "vergesst": "forget", "lösch": "delete", "lösche": "delete", "streich": "remove",
     "streiche": "remove", "forget": "forget", "delete": "delete", "erase": "delete", "remove": "remove",
@@ -419,7 +421,7 @@ def _is_negated(words: Sequence[str]) -> bool:
 
 def _imperative(words: Sequence[str], index: int, verb: _Verb) -> bool | None:
     """Whether "vergiss ..." asks to forget something the person told. ``None`` if it says not to."""
-    before, after = words[:index], words[index + 1 :]
+    before, after = words[max(0, index - _REACH) : index], words[index + 1 : index + 1 + _REACH]
     parts = _parts(after)
     if words[index] in _ENGLISH:
         start = max((i + 1 for i, word in enumerate(before) if word in _ENDS or word == ","), default=0)
