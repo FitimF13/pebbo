@@ -263,6 +263,18 @@ class ToolContext:
                 known.insert(0, change.stored)
         return known, gone
 
+    def successor(self, removed: Memory) -> Memory | None:
+        """What the conversation put in the place of a fact it replaced, through every further
+        correction. ``None`` if it forgot the fact, or what took its place, without storing
+        another one for it."""
+        current = removed
+        for change in self._own_changes():
+            if change.removed == current:
+                if change.stored is None:
+                    return None
+                current = change.stored
+        return None if current == removed else current
+
     def last_stored(self) -> Memory | None:
         """The fact "the last one" means: the last one stored for the speaker in this conversation
         when they asked, or since then for a sentence before theirs."""
