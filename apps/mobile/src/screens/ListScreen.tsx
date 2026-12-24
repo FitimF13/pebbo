@@ -5,7 +5,7 @@ import { useFocusEffect, useNavigation, type NavigationProp } from '@react-navig
 import { NativeButton } from '../components/NativeButton';
 import { Card, EmptyState, Loading, Notice } from '../components/ui';
 import type { ErrorCode } from '../errors';
-import { useStrings } from '../i18n';
+import { useLatestStrings, useStrings } from '../i18n';
 import type { TabParams } from '../navigation';
 import { useReport, useSession } from '../session';
 import { useSingleRun } from '../singleRun';
@@ -21,14 +21,17 @@ interface Props<T> {
   load(): Promise<T[]>;
   toItem(value: T): ListItem;
   remove(value: T): Promise<void>;
-  texts: { remove: string; confirm: string; removed: string; emptyTitle: string; empty: string };
+  /** Which of the app's texts belong to this list. */
+  area: 'reminders' | 'memories';
   header?: ReactElement;
 }
 
 /** A list from the core that can be refreshed and whose entries can be removed. */
-export function ListScreen<T>({ load, toItem, remove, texts, header }: Props<T>) {
+export function ListScreen<T>({ load, toItem, remove, area, header }: Props<T>) {
   const theme = useTheme();
   const strings = useStrings();
+  const latest = useLatestStrings();
+  const texts = strings[area];
   const { announce } = useSession();
   const report = useReport();
   const navigation = useNavigation<NavigationProp<TabParams>>();
@@ -66,7 +69,7 @@ export function ListScreen<T>({ load, toItem, remove, texts, header }: Props<T>)
       // A list that was asked for before may still hold the entry.
       await settled();
       setValues((current) => current?.filter((other) => toItem(other).id !== id));
-      announce(texts.removed);
+      announce(latest.current[area].removed);
       await refresh();
     } catch (cause) {
       setError(report(cause));

@@ -79,6 +79,7 @@ const DATA = {
       dry_run: false,
     },
   ],
+  '/calendar/zone': { time_zone: 'America/Argentina/ComodRivadavia' },
   '/calendar/events': [
     { event_id: 3, person_id: 1, source_id: null, title: TEXT, start: soon, end: null, all_day: true, recurring: true },
     { event_id: 4, person_id: null, source_id: 8, title: LONG, start: soon, end: null, all_day: false, recurring: false },
@@ -126,7 +127,7 @@ const DATA = {
     handoffs: [{ id: 4, peer: LONG, direction: 'out', person: LONG, content: TEXT, status: 'pending', created_at: soon }],
   },
 };
-const EMPTY = { '/people': DATA['/people'], '/phones': { phones: [], pairings: [] }, '/instances': { ...DATA['/instances'], peers: [], handoffs: [] } };
+const EMPTY = { '/people': DATA['/people'], '/calendar/zone': DATA['/calendar/zone'], '/phones': { phones: [], pairings: [] }, '/instances': { ...DATA['/instances'], peers: [], handoffs: [] } };
 const PAIRING = { id: 1, person_id: 1, expires_at: soon, code: '123456', addresses: [URL_LONG, 'http://192.0.2.7:8100'], reachable: false };
 /** Case `vanish`: whether another window has removed the first body by now. */
 const removed = new Set();

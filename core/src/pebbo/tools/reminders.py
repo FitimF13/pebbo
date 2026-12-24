@@ -32,15 +32,7 @@ def reminder_task(text: str) -> str:
 
 
 def _spoken_due(moment: datetime) -> str:
-    wording = clock.spoken_datetime(moment)
-    if clock.is_repeated_time(moment):
-        side = "nach" if moment.fold else "vor"
-        return f"{wording} {side} der Zeitumstellung"
-    return wording
-
-
-def _different_occurrences(first: datetime, second: datetime) -> bool:
-    return first.fold != second.fold and clock.is_repeated_time(first) and clock.is_repeated_time(second)
+    return clock.spoken_datetime(moment) + clock.spoken_side(moment)
 
 
 def due_moment(arguments: dict[str, Any]) -> datetime:
@@ -88,7 +80,7 @@ async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolR
             for r in store.reminders(person.id)
             if abs(r.due_at - due_at) <= SAME_REMINDER_SECONDS
             and similarity(r.text, task) >= SAME_TASK
-            and not _different_occurrences(moment, datetime.fromtimestamp(r.due_at, moment.tzinfo))
+            and not clock.different_occurrences(moment, datetime.fromtimestamp(r.due_at, moment.tzinfo))
         ),
         None,
     )
