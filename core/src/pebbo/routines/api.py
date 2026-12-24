@@ -106,7 +106,7 @@ def routines_router(store: Store, scheduler: RoutineScheduler) -> APIRouter:
         return [out(routine) for routine in book.routines()]
 
     @router.post("/routines/{routine_id}/status")
-    def set_status(routine_id: int, body: RoutineStatusIn) -> RoutineOut:
+    async def set_status(routine_id: int, body: RoutineStatusIn) -> RoutineOut:
         routine = require(routine_id)
         if body.status == "active":
             if routine.status == "draft" and not routine.waiting_for_owner:
@@ -115,6 +115,10 @@ def routines_router(store: Store, scheduler: RoutineScheduler) -> APIRouter:
             if routine.needs_owner and owner is None:
                 raise HTTPException(409, "Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.")
             book.activate(routine_id, approved_by=owner.id if routine.needs_owner and owner else None)
+            guard = scheduler.engine.registry.guard
+            if routine.needs_owner and guard is not None:
+                # The owner approves the routine as it is listed now, with the devices as they are.
+                await guard.approve_routine(routine_id)
         else:
             if routine.status == "draft":
                 raise HTTPException(400, "Ein Entwurf kann nicht pausiert werden.")
