@@ -253,16 +253,23 @@ def load(data_dir: Path) -> SettingsFile:
     """Read and check the settings file. A missing file is an empty one."""
     path = data_dir / FILE_NAME
     try:
-        # utf-8-sig: Windows editors may add a byte order mark.
-        document = json.loads(path.read_text(encoding="utf-8-sig"))
+        content = path.read_bytes()
     except FileNotFoundError:
         return SettingsFile(path)
+    except OSError as error:
+        raise SettingsError([f"{FILE_NAME} cannot be read ({type(error).__name__})."]) from None
+    return parse(path, content)
+
+
+def parse(path: Path, content: bytes) -> SettingsFile:
+    """Check the content of a settings file that is, or will be, at ``path``."""
+    try:
+        # utf-8-sig: Windows editors may add a byte order mark.
+        document = json.loads(content.decode("utf-8-sig"))
     except json.JSONDecodeError as error:
         raise SettingsError([f"{FILE_NAME} is not valid JSON (line {error.lineno})."]) from None
     except UnicodeDecodeError:
         raise SettingsError([f"{FILE_NAME} is not UTF-8 text."]) from None
-    except OSError as error:
-        raise SettingsError([f"{FILE_NAME} cannot be read ({type(error).__name__})."]) from None
     return _parsed(path, document, True)
 
 

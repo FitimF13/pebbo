@@ -1,0 +1,275 @@
+"""``pebbo backup``: write an encrypted backup of an instance, and check one.
+
+``create`` takes the write lock of the database, as the ``secrets`` commands do. Under it, it
+reads the database into memory and the keyring from its file, so both are from the same moment
+also while Pebbo runs or a key change waits. Where the user may only read the database, SQLite
+gives a read lock instead. The two still fit together: the database is read first, and a keyring
+only ever gains keys. Then it lets go of the database, encrypts, writes the
+file under an unfinished name, reads it back from the disk, opens it with the password, and only
+then gives it its name. Nothing unencrypted is written anywhere, and nothing in the instance is
+changed. An existing file is never replaced.
+
+``verify`` opens a backup in memory and checks that it is complete. It does not look at the
+instance and writes nothing. There is no command for restoring yet: ``pebbo.archive.read`` is the
+interface for it.
+
+Both commands contact nothing and never print a password, a credential or a key.
+"""
+
+from __future__ import annotations
+
+import getpass
+import os
+import sqlite3
+import sys
+import tempfile
+import time
+from collections.abc import Mapping
+from pathlib import Path
+
+from pebbo import archive, settings, vault
+from pebbo.setup import credentials
+from pebbo.setup.home import SetupError
+from pebbo.setup.install import DATABASE
+from pebbo.setup.report import Item, Report, command, shell_path
+
+_NOTHING = "No backup was made."
+
+
+def create(
+    data_dir: Path,
+    file: Path,
+    environ: Mapping[str, str],
+    password_file: Path | None = None,
+    *,
+    dry_run: bool = False,
+) -> Report:
+    """Back up the instance in ``data_dir`` to the new file ``file``.
+
+    Raises:
+        SetupError: The path or the password cannot be used. Nothing was done.
+    """
+    report = Report("backup create", data_dir, dry_run=dry_run)
+    database = data_dir / DATABASE
+    target = _target(file, data_dir)
+    if not database.exists():
+        fix = command("setup", data_dir)
+        report.items.append(Item("database", "failed", f"There is no database yet. {_NOTHING}", fix))
+        return report
+    try:
+        password = "" if dry_run and password_file is None else _password(password_file, new=True)
+        _create(database, target, password, environ, report)
+    except (archive.ArchiveError, vault.VaultError) as error:
+        report.items.append(Item("backup", "failed", f"{error} {_NOTHING}"))
+    except sqlite3.Error as error:
+        report.items.append(_database_problem(error, database, report))
+    except OSError as error:
+        message = f"A file could not be read or written ({type(error).__name__}). {_NOTHING}"
+        report.items.append(Item("backup", "failed", message))
+    except (KeyboardInterrupt, EOFError):
+        report.items.append(Item("stopped", "failed", f"The command was stopped. {_NOTHING}"))
+    if dry_run:
+        report.next.append("Run the same command without --dry-run to apply it.")
+    elif report.ok:
+        report.next.append(command(f"backup verify {shell_path(target)}", data_dir))
+    return report
+
+
+def verify(data_dir: Path, file: Path, password_file: Path | None = None) -> Report:
+    """Check a backup file without changing anything. ``data_dir`` is only named in the report.
+
+    Raises:
+        SetupError: The password cannot be read. Nothing was done.
+    """
+    report = Report("backup verify", data_dir)
+    try:
+        contents = archive.read(file.expanduser(), _password(password_file, new=False))
+    except (archive.ArchiveError, vault.VaultError) as error:
+        report.items.append(Item("backup", "failed", str(error)))
+    except OSError as error:
+        report.items.append(Item("backup", "failed", f"The file cannot be read ({type(error).__name__})."))
+    except (KeyboardInterrupt, EOFError):
+        report.items.append(Item("stopped", "failed", "The command was stopped before it was done."))
+    else:
+        made = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(contents.created_at))
+        message = f"Complete. Made by Pebbo {contents.pebbo} on {made}."
+        report.items += [Item("backup", "ok", message), *_describe(contents, data_dir)]
+    return report
+
+
+def _create(database: Path, target: Path, password: str, environ: Mapping[str, str], report: Report) -> None:
+    key_dir = vault.default_key_dir(database)
+    settings_file = database.parent / settings.FILE_NAME
+    for path in (database, key_dir, key_dir / vault.KEY_FILE, settings_file):
+        if path.is_symlink() or path.is_junction():
+            raise archive.ArchiveError(
+                f"{path.name} is a link. A backup only reads the instance's own files."
+            )
+    if database.stat().st_size > archive.MAX_CONTENT:
+        raise archive.TooLarge
+    with credentials.session(database, report.dry_run) as db:
+        state = vault.survey(db, key_dir)
+        if problem := credentials.blocked(state, key_dir):
+            message = f"{problem.message} {_NOTHING}"
+            report.items.append(Item("credentials", "failed", message, problem.fix))
+            return
+        content = _image(db)
+        keyring = vault.export_keyring(key_dir)
+    stored_settings = settings_file.read_bytes() if settings_file.exists() else None
+    _notes(state, environ, report)
+    if report.dry_run:
+        report.items.append(Item("backup", "planned", f"Write an encrypted backup to {target}."))
+        return
+    contents = _write(target, content, keyring, stored_settings, password, report)
+    report.items += [
+        Item("backup", "created", f"Wrote {target} and checked it with the password."),
+        *_describe(contents, report.data_dir),
+    ]
+
+
+def _image(db: sqlite3.Connection) -> bytes:
+    """The database file as this connection sees it, without its journal or write-ahead log."""
+    content = db.serialize()
+    if content[18:20] == b"\x02\x02":
+        # Marked as using a write-ahead log. SQLite documents this change for opening it in memory.
+        content = content[:18] + b"\x01\x01" + content[20:]
+    return content
+
+
+def _notes(state: vault.Protection, environ: Mapping[str, str], report: Report) -> None:
+    report.notes.append(
+        "The backup can only be opened with its password. Keep the password somewhere else than the file."
+    )
+    if state.plain or state.residue:
+        report.notes.append(
+            "This instance still holds credentials as they were entered. In the backup only the password "
+            f"protects them. Encrypt them with {command('secrets migrate', report.data_dir)}"
+        )
+    if state.retired:
+        report.notes.append(
+            "An earlier key change is not finished. The backup is complete, because it holds the earlier "
+            f"keys too. Finish the change with {command('secrets rotate', report.data_dir)}"
+        )
+    if used := [item.variable for item in settings.SETTINGS.values() if item.variable in environ]:
+        report.notes.append(f"Set in the environment and not in the backup: {', '.join(used)}.")
+
+
+def _describe(contents: archive.Contents, data_dir: Path) -> list[Item]:
+    count = f"{contents.sealed + contents.plain} stored credential(s) can be read"
+    kept = f", {contents.plain} of them not encrypted by the instance." if contents.plain else "."
+    items = [Item("credentials", "ok", count + kept)]
+    if contents.settings is None:
+        return [*items, Item("settings", "ok", "There was no settings file, so the defaults apply.")]
+    try:
+        settings.parse(data_dir / settings.FILE_NAME, contents.settings)
+    except settings.SettingsError as error:
+        # Kept as it is: paths and time zones can be right on one computer and wrong on another.
+        message = f"The backup holds the settings, but they do not work on this computer: {error}"
+        fix = "Correct them with pebbo setup before Pebbo uses them."
+        return [*items, Item("settings", "warning", message, fix)]
+    return [*items, Item("settings", "ok", "The settings can be used on this computer.")]
+
+
+def _database_problem(error: sqlite3.Error, database: Path, report: Report) -> Item:
+    code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+    if vault.was_interrupted(error):
+        message, fix = credentials.interrupted(database)
+    elif code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        message = "Another program kept the database locked for too long."
+        fix = "Stop Pebbo and run the command again."
+    else:
+        message, fix = "The database cannot be read.", command("doctor", report.data_dir)
+    return Item("database", "failed", f"{message} {_NOTHING}", fix)
+
+
+def _target(file: Path, data_dir: Path) -> Path:
+    """Where the backup goes: a new file in a directory that exists, outside the data directory."""
+    try:
+        file = file.expanduser().absolute()
+        target = file.parent.resolve(strict=True) / file.name
+        usable = bool(file.name) and target.parent.is_dir()
+    except (OSError, RuntimeError):
+        usable = False
+    # On Windows a colon in a name would write into a hidden part of another file.
+    if not usable or (sys.platform == "win32" and ":" in target.name):
+        raise SetupError("Give a file name in a directory that exists.")
+    if target.is_relative_to(data_dir):
+        raise SetupError("Choose a place outside the data directory, so the backup is not lost with it.")
+    if os.path.lexists(target):
+        raise SetupError("The backup file exists already. It is never replaced, choose another name.")
+    return target
+
+
+def _password(file: Path | None, *, new: bool) -> str:
+    """The password from a file or typed in, never from an argument or a variable."""
+    if file is not None:
+        try:
+            lines = file.expanduser().read_text(encoding="utf-8-sig").splitlines()
+        except UnicodeDecodeError:
+            raise SetupError("The password file is not plain UTF-8 text.") from None
+        except OSError as error:
+            raise SetupError(f"The password file cannot be read ({type(error).__name__}).") from None
+        if len(lines) != 1:
+            raise SetupError("The password file must contain the password as its only line.")
+        password = lines[0]
+    elif sys.stdin is None or not sys.stdin.isatty():
+        raise SetupError("Run this command in a terminal to type the password, or use --password-file.")
+    else:
+        password = getpass.getpass("Password for the new backup: " if new else "Password of the backup: ")
+    if new:
+        try:
+            archive.check_password(password)
+        except archive.ArchiveError as error:
+            raise SetupError(str(error)) from None
+        if file is None and getpass.getpass("Repeat the password: ") != password:
+            raise SetupError("The two passwords are not the same.")
+    return password
+
+
+def _write(
+    target: Path,
+    database: bytes,
+    keyring: bytes | None,
+    stored_settings: bytes | None,
+    password: str,
+    report: Report,
+) -> archive.Contents:
+    """Write the backup completely or not at all, and return what is in the file on the disk."""
+    document = archive.pack(database, keyring, stored_settings, password)
+    # Readable for this user only where the file system knows access rights. A process that is
+    # killed leaves this file behind. It is encrypted, and it does not stand in the way of a new try.
+    handle, name = tempfile.mkstemp(
+        prefix=f"{target.name}-", suffix=credentials.UNFINISHED, dir=target.parent
+    )
+    created = [Path(name)]
+    try:
+        with os.fdopen(handle, "wb") as output:
+            output.write(document)
+            output.flush()
+            os.fsync(output.fileno())
+        contents = archive.read(created[0], password)
+        if (contents.database, contents.keyring, contents.settings) != (database, keyring, stored_settings):
+            raise archive.Damaged
+        # Takes the name only if it is free. Hard links would do this in one step, but the file
+        # systems of most USB drives have none.
+        os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        created.append(target)
+        os.replace(created[0], target)
+    except BaseException:
+        if left := [str(path) for path in created if not _removed(path)]:
+            message = f"Not finished and no backup, delete it: {', '.join(left)}"
+            report.items.append(Item("unfinished", "failed", message))
+        raise
+    try:
+        vault.sync_directory(target.parent)
+    except OSError:
+        report.notes.append(f"The disk did not confirm the new file name. Check that {target} is there.")
+    return contents
+
+
+def _removed(path: Path) -> bool:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True

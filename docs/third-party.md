@@ -22,7 +22,7 @@ Pebbo downloads these models once and then runs them locally. Each keeps its own
 | jsonschema, referencing, rpds-py, PyJWT | Dependencies of the MCP SDK | MIT | PyPI |
 | sse-starlette | Dependency of the MCP SDK (server side, unused by Pebbo) | BSD-3-Clause | PyPI |
 | pywin32 | Dependency of the MCP SDK on Windows | PSF | PyPI |
-| cryptography | Encrypting stored credentials with Fernet (decision 109). Already installed as a dependency of the WebRTC library and PyJWT, now also used directly. Version 50.0.2, published 2026-09-30. It computes locally and Pebbo uses no part of it that opens a connection; no telemetry was found in the installed sources. | Apache-2.0 or BSD-3-Clause | [pyca/cryptography](https://github.com/pyca/cryptography) |
+| cryptography | Encrypting stored credentials with Fernet (decision 109), and backups with Fernet and Argon2id (decision 117). Already installed as a dependency of the WebRTC library and PyJWT, now also used directly. Version 50.0.2, published 2026-09-30. It computes locally and Pebbo uses no part of it that opens a connection; no telemetry was found in the installed sources. | Apache-2.0 or BSD-3-Clause | [pyca/cryptography](https://github.com/pyca/cryptography) |
 
 Home Assistant and Music Assistant run as separate programs and are not bundled.
 
