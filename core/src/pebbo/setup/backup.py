@@ -177,8 +177,14 @@ def describe(contents: archive.Contents, data_dir: Path) -> list[Item]:
     except settings.SettingsError as error:
         # Kept as it is: paths and time zones can be right on one computer and wrong on another.
         message = f"The backup holds the settings, but they do not work on this computer: {error}"
-        # Setup reads the file before it changes it, so it cannot repair one that is not valid.
+        # Setup reads the file before it changes it, so it cannot repair one it cannot read.
         fix = f"Correct {settings.FILE_NAME} in the restored directory by hand before Pebbo uses it."
+        if error.unusable:
+            # A value Pebbo does not accept is different: setup replaces or removes the one it is given.
+            fix = (
+                "In the restored directory, store a value Pebbo accepts with pebbo setup --set NAME=VALUE "
+                f"or remove the setting with --unset NAME. Or correct {settings.FILE_NAME} there by hand."
+            )
         return [*items, Item("settings", "warning", message, fix)]
     return [*items, Item("settings", "ok", "The settings can be used on this computer.")]
 

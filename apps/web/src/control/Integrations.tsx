@@ -18,6 +18,21 @@ function statusText({ status }: Integration, t: Messages): ReactNode {
 
 const isConnected = ({ status }: Integration) => status.state === 'connected';
 
+const isAddress = (text: string) => /^https?:\/\/\S+$/.test(text);
+
+/**
+ * The host of an address, which is what a public address is allowed for. Written as the core
+ * says it in `allowed_host`: as the browser reads it, in lower case and without the brackets
+ * of an IPv6 address, which the browser already brings into its short form.
+ */
+function hostOf(text: string): string {
+  try {
+    return new URL(text.trim()).hostname.toLowerCase().replace(/^\[(.*)\]$/, '$1');
+  } catch {
+    return '';
+  }
+}
+
 /** MCP servers such as Home Assistant, whose tools Pebbo uses like its own. */
 export function Integrations() {
   const { t } = useI18n();
@@ -60,7 +75,48 @@ function PermissionSelect({ value, label, onChange }: { value: IntegrationPermis
 function IntegrationEntry({ integration, run }: { integration: Integration; run: Run }) {
   const { t } = useI18n();
   const [token, setToken] = useState<string>();
+  const [address, setAddress] = useState<string>();
+  const [addressToken, setAddressToken] = useState('');
+  /** What the owner chose in the address form for the host that is typed there, if anything. */
+  const [addressPublic, setAddressPublic] = useState<boolean>();
   const { id, name, status } = integration;
+  // A public address is allowed for one host: the one the core says it is stored for, also
+  // while the entry is switched off or one the core does not connect to. Another host starts
+  // without it, and so does an entry whose address names no host clearly.
+  const allowPublic = addressPublic ?? (integration.allowed_host !== null && address !== undefined && hostOf(address) === integration.allowed_host);
+
+  function closeAddress() {
+    setAddress(undefined);
+    setAddressToken('');
+    setAddressPublic(undefined);
+  }
+
+  function typeAddress(next: string) {
+    if (address !== undefined && hostOf(next) !== hostOf(address)) setAddressPublic(undefined);
+    setAddress(next);
+  }
+
+  /**
+   * A new address is a server the owner has not named yet, so the core drops that word with it.
+   * The stored token is never sent along: the core keeps it with its address and asks for the
+   * token of the new one, unless only the path for Assist on the same server is corrected.
+   * Whether a public address is allowed is said when the owner used the switch for the host
+   * that is typed here, and when the switch shows something else than what is stored: then
+   * it is off, and off is what holds after saving. Only on the host it is stored for the
+   * page says nothing, and the core keeps what was allowed by its own reading.
+   */
+  async function saveAddress(event: FormEvent) {
+    event.preventDefault();
+    const next = address?.trim();
+    if (!next || !isAddress(next)) return;
+    const given = addressToken.trim();
+    const change = {
+      url: next,
+      ...(addressPublic === undefined && allowPublic === integration.allow_public ? {} : { allow_public: allowPublic }),
+      ...(given ? { token: given } : {}),
+    };
+    if (await run(() => integrationsApi.update(id, change), t.common.saved)) closeAddress();
+  }
 
   async function saveToken(event: FormEvent) {
     event.preventDefault();
@@ -101,6 +157,12 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
             onClick={() => void run(() => integrationsApi.update(id, { home_assistant: !integration.home_assistant }), t.common.saved)}
           />
           <ActionButton
+            label={address === undefined ? t.integrations.changeAddress : t.common.cancel}
+            item={name}
+            expanded={address !== undefined}
+            onClick={() => (address === undefined ? setAddress(integration.url) : closeAddress())}
+          />
+          <ActionButton
             label={token === undefined ? t.integrations.changeToken : t.common.cancel}
             item={name}
             expanded={token !== undefined}
@@ -121,11 +183,48 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
       </p>
       {integration.public_host && <p className="entry-meta">{t.integrations.publicHost(integration.public_host)}</p>}
       <p className="entry-meta">{integration.home_assistant ? t.integrations.isHome : t.integrations.isNotHome}</p>
+      {address !== undefined && (
+        <form className="inline-form" onSubmit={(event) => void saveAddress(event)}>
+          <input
+            aria-label={t.integrations.newAddress}
+            value={address}
+            onChange={(event) => typeAddress(event.target.value)}
+            maxLength={300}
+            inputMode="url"
+            autoComplete="off"
+            autoFocus
+          />
+          {integration.has_token && (
+            <input
+              type="password"
+              aria-label={t.integrations.addressToken(name)}
+              placeholder={t.integrations.addressTokenExample}
+              value={addressToken}
+              onChange={(event) => setAddressToken(event.target.value)}
+              autoComplete="off"
+            />
+          )}
+          <Switch
+            label={t.integrations.allowPublic}
+            item={name}
+            hint={t.integrations.addressPublicHint}
+            checked={allowPublic}
+            onChange={setAddressPublic}
+          />
+          <button
+            type="submit"
+            className="button button-primary"
+            disabled={!isAddress(address.trim()) || (address.trim() === integration.url && allowPublic === integration.allow_public)}
+          >
+            {t.common.save}
+          </button>
+        </form>
+      )}
       {token !== undefined && (
         <form className="inline-form" onSubmit={(event) => void saveToken(event)}>
           <input
             type="password"
-            aria-label={t.integrations.newToken(name)}
+            aria-label={t.integrations.newToken}
             value={token}
             onChange={(event) => setToken(event.target.value)}
             autoComplete="off"
@@ -153,7 +252,7 @@ function AddIntegration({ run }: { run: Run }) {
     <FormCard
       title={t.integrations.addTitle}
       submit={t.common.add}
-      ready={name.trim() !== '' && /^https?:\/\/\S+$/.test(url.trim())}
+      ready={name.trim() !== '' && isAddress(url.trim())}
       onSubmit={() =>
         run(
           () => integrationsApi.add({ name: name.trim(), url: url.trim(), token: token.trim(), permission, allow_public: allowPublic, home_assistant: home }),

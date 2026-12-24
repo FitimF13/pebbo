@@ -26,7 +26,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from typing import Any, Literal
 
@@ -43,7 +43,9 @@ from pebbo.routines.model import (
     limits,
     normalise,
     people_referenced,
+    short_days,
 )
+from pebbo.routines.schedule import fold_label, next_occurrence
 from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, routine_book
 from pebbo.routines.structure import RoutineRequest, Structurer
 from pebbo.routines.talk import OPEN_SECONDS, OpenQuestion, RoutineTalk
@@ -273,9 +275,18 @@ def fit_arguments(arguments: dict[str, Any], parameters: dict[str, Any]) -> dict
 
 
 def _parts(routine: Routine) -> dict[str, Any]:
+    """Give the structurer a draft it can copy without reinterpreting stored day indices."""
+    names = short_days()
+    trigger = routine.trigger.copy()
+    if "weekdays" in trigger:
+        trigger["weekdays"] = [names[day] for day in trigger["weekdays"]]
+    conditions = [condition.copy() for condition in routine.conditions]
+    for condition in conditions:
+        if condition["type"] == "weekday":
+            condition["days"] = [names[day] for day in condition["days"]]
     return {
-        "trigger": routine.trigger,
-        "conditions": routine.conditions,
+        "trigger": trigger,
+        "conditions": conditions,
         "actions": routine.actions,
         "report": routine.report,
     }
@@ -455,6 +466,10 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 action["arguments"] = fit_arguments(action["arguments"], tool.parameters)
         return {**filled, "text": said or text}
 
+    def tool_fields(name: str) -> Collection[str]:
+        tool = registry.get(name)
+        return tool.parameters.get("properties") or () if tool is not None else ()
+
     async def check_devices(context: ToolContext, parts: Sequence[dict[str, Any]]) -> None:
         """Refuse a routine that waits for a device state nobody reports: it would never run."""
         entities = [str(part["entity"]) for part in parts if part.get("entity")]
@@ -479,14 +494,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             if filled is None:
                 return ToolResult(NOT_UNDERSTOOD, ok=False, outcome="incomplete")
             arguments = filled
-            trigger, conditions, actions = normalise(
-                arguments.get("trigger"),
-                arguments.get("conditions"),
-                arguments.get("actions"),
-                store,
-                person,
-                registry.preview,
-            )
+            trigger, conditions, actions = normalise(arguments, store, person, registry.preview, tool_fields)
             await check_devices(context, [trigger, *conditions])
         except RoutineError as error:
             return ToolResult(f"{error}", ok=False, outcome="incomplete")
@@ -841,10 +849,16 @@ async def dry_run(engine: RoutineEngine, routine: Routine) -> tuple[str, Routine
 
     ``None`` if the routine was deleted in the meantime.
     """
-    run = await engine.run(routine, Firing("Probelauf"), clock.now(), dry_run=True)
+    now = clock.now()
+    run = await engine.run(routine, Firing("Probelauf"), now, dry_run=True)
     if run is None:
         return None
-    return _what_it_would_do(routine, run), run
+    text = _what_it_would_do(routine, run)
+    if routine.status == "active":
+        moment = next_occurrence(routine, now, days_ahead=366, backup_at=engine.book.backup_at)
+        if moment is not None:
+            text += f" Der nächste Termin ist {clock.spoken_datetime(moment, now)}{fold_label(moment)}."
+    return text, run
 
 
 def _what_it_would_do(routine: Routine, run: RoutineRun) -> str:
@@ -906,7 +920,9 @@ TEACH_PARAMETERS: dict[str, Any] = {
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "Wochentage wie Mo, Di, Mi, Do, Fr, Sa, So oder werktags; leer heisst täglich"
+                        "Nur bei time, sunrise oder sunset: Mo, Di, Mi, Do, Fr, Sa, So (1 bis 7) oder "
+                        "werktags. Für täglich weglassen oder []. Bei arrive, leave oder device gehören "
+                        "Tage in eine Bedingung weekday."
                     ),
                 },
                 "offset_minutes": {
@@ -942,7 +958,11 @@ TEACH_PARAMETERS: dict[str, Any] = {
                             "someone_home: jemand ist da; device_state: ein Gerät hat einen Zustand"
                         ),
                     },
-                    "days": {"type": "array", "items": {"type": "string"}, "description": "Bei weekday"},
+                    "days": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Nur bei weekday: die erlaubten Tage, z. B. Mo, Fr oder Wochenende.",
+                    },
                     "from": {"type": "string", "description": "Bei time_window: HH:MM"},
                     "to": {"type": "string", "description": "Bei time_window: HH:MM"},
                     "who": {

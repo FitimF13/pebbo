@@ -23,7 +23,7 @@ A voice never approves anything, not even the owner's. Voice recognition tells P
 
 Pebbo judges device actions one by one only for a server the owner named as the home's Home Assistant: with the switch "Das ist das Home Assistant dieses Haushalts" when adding an integration, with "Als Home Assistant führen" on an existing one, or by connecting it with `pebbo setup --home-assistant-url`. Offering Home Assistant's tool names and a device list is not enough, because any MCP server can do both.
 
-The owner's word is for that entry at that address. After the address changes it has to be given again. Every call to a server without it waits for the owner, whatever the tool is called. An integration that was added before this existed has to be named once, otherwise all its actions wait.
+The owner's word is for that entry at that address. After the address changes it has to be given again, also when the earlier address comes back. It is not accepted for Home Assistant's address that reaches every entity, `/api/mcp`: devices are judged by what is exposed to Assist, see [the address of the home's Home Assistant](smart-home.md#the-address-of-the-homes-home-assistant). Every call to a server without it waits for the owner, whatever the tool is called. An integration that was added before this existed has to be named once, otherwise all its actions wait.
 
 ## What needs an approval
 
