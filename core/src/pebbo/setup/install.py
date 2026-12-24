@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pebbo import settings
+from pebbo import settings, vault
 from pebbo.runtime import describe_hosts
 from pebbo.setup import home
 from pebbo.setup.home import HomeStack, SetupError
@@ -85,6 +85,7 @@ def run_setup(
         _models_step(options, download),
     ]
     _apply(steps, report)
+    report.notes += _credential_notes(data_dir)
     for name in settings.overrides(target.values, environ):
         report.notes.append(f"{name} is set in the environment and wins over the settings file.")
     if options.dry_run:
@@ -109,7 +110,7 @@ def _apply(steps: list[_Step], report: Report) -> None:
         else:
             try:
                 step.run()
-            except SetupError as error:
+            except (SetupError, vault.VaultError) as error:
                 report.items.append(Item(step.id, "failed", str(error)))
             except Exception as error:
                 # Other messages may quote paths, addresses or data, so only name the kind.
@@ -118,6 +119,17 @@ def _apply(steps: list[_Step], report: Report) -> None:
             else:
                 report.items.append(Item(step.id, step.status, step.message))
                 report.notes += step.notes
+
+
+def _credential_notes(data_dir: Path) -> list[str]:
+    """Point to credentials an earlier version stored without encryption. Setup never converts them."""
+    try:
+        unencrypted = vault.inspect(data_dir / DATABASE).plain
+    except sqlite3.Error:
+        return []
+    if not unencrypted:
+        return []
+    return [f"Stored credentials are not encrypted yet. Run: {command('secrets migrate', data_dir)}"]
 
 
 def _directory_step(data_dir: Path) -> _Step:
