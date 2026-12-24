@@ -1,0 +1,26 @@
+# Pebbo's settings on top of xiaozhi-esp32's sdkconfig.defaults. build_firmware.py adds the
+# address of the core (CONFIG_OTA_URL) and checks after the build that each line took effect.
+CONFIG_BOARD_TYPE_ESP32_S3_BOX_3=y
+CONFIG_LANGUAGE_DE_DE=y
+
+# The core recognises "Hey Pebbo" itself, so the body has no wake word of its own.
+CONFIG_WAKE_WORD_DISABLED=y
+CONFIG_USE_DEVICE_AEC=y
+
+# Pebbo's faces are packed by build_firmware.py instead of the default emoji.
+CONFIG_FLASH_NONE_ASSETS=y
+
+# The same sources give the same image, wherever and whenever they are built.
+CONFIG_APP_REPRODUCIBLE_BUILD=y
+
+# Nothing that could reach another server or a radio Pebbo does not use.
+CONFIG_USE_AUDIO_DEBUGGER=n
+CONFIG_USE_SERVER_AEC=n
+CONFIG_USE_ESP_BLUFI_WIFI_PROVISIONING=n
+CONFIG_BT_ENABLED=n
+CONFIG_RECEIVE_CUSTOM_MESSAGE=n
+CONFIG_LWIP_DHCP_GET_NTP_SRV=n
+CONFIG_ESP_COREDUMP_ENABLE=n
+
+# The serial console shows warnings only. The next level would print what people say.
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y

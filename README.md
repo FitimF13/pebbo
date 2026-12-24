@@ -33,6 +33,7 @@ Pebbo holds natural spoken conversations in German on a PC or in its own body, r
 | [Guide for the owner's agent](docs/owner-agent.md) | Setting up your own Pebbo step by step, with hardware selection |
 | [Running Pebbo](docs/running.md) | Setup, start, settings and measured response times |
 | [Smart home and music](docs/smart-home.md) | Connecting Home Assistant and Music Assistant through MCP |
+| [Home stack](docs/home-stack.md) | The Home Assistant and Music Assistant Pebbo installs itself: audit, isolation, first sign-in, recovery |
 | [Approvals](docs/approvals.md) | Which actions wait for a one-time approval, who gives it and what it is bound to |
 | [Encrypted backups](docs/backup.md) | Making and checking a backup, what is in it, the file format and what a restore has to do |
 | [Development](docs/development.md) | Repository layout, setup, checks, network guard and dependency safety |
