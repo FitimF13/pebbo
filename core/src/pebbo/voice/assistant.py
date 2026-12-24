@@ -654,14 +654,19 @@ class PersonalContext(FrameProcessor):
                 self._parts[id(message)] = (message, self._said_in)
 
     def _file_turn(self, context: LLMContext) -> None:
-        """File the turn, and what was said before it without a turn of its own, under its part."""
+        """File the turn under its part.
+
+        A sentence before it that got no turn of its own was never checked for who said it.
+        It is in nobody's part, so it does not pass as the words of whoever speaks now.
+        """
         if self._turn is None:
             return
         for message in context.get_messages():
-            if id(message) not in self._parts:
-                self._parts[id(message)] = (message, self._part)
             if message is self._turn:
                 break
+            if id(message) not in self._parts:
+                self._parts[id(message)] = (message, _NOBODY)
+        self._parts[id(self._turn)] = (self._turn, self._part)
 
     def _view(self, context: LLMContext) -> list[LLMContextMessage]:
         """What the language model and the action agent get for the handled turn.

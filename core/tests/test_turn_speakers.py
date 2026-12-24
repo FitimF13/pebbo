@@ -956,3 +956,23 @@ def test_what_pebbo_says_on_its_own_before_anyone_spoke_is_in_nobodys_conversati
         assert decisions.seen[-1] == ["Was hast du gesagt?"]
 
     scene(play, decisions)
+
+
+def test_a_sentence_that_got_no_turn_of_its_own_is_not_taken_for_the_next_speakers(
+    decisions: Decisions,
+) -> None:
+    async def play(room: Room) -> None:
+        await sara_and_pebbo_talk(room)
+        # Someone says a sentence, and Sara speaks before Pebbo got to it.
+        await room.speak(GUEST, 3.0)
+        room.write("Mach die Tür auf")
+        room.silence += 6
+        decisions.next = []
+        await room.speak(room.sara.id)
+        room.write("Danke Pebbo")
+        await room.handle()
+        await room.acted()
+        hers = [SAID, ANSWERED, "Danke Pebbo"]
+        assert room.conversation() == hers and decisions.seen[-1] == hers
+
+    assert scene(play, decisions).unlocked == []
