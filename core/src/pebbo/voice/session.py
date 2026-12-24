@@ -30,17 +30,50 @@ _SECONDS_TO_LOSE_IDENTITY = 3.0
 _MAX_VOICES = 50
 
 
+def _unclear(result: Identification, seconds: float) -> bool:
+    """No match, but too short and too close to a known voice to be someone else for sure."""
+    return (
+        result.person_id is None
+        and result.score >= OTHER_VOICE_THRESHOLD
+        and seconds < _SECONDS_TO_LOSE_IDENTITY
+    )
+
+
 @dataclass(eq=False)
 class Voice:
     """What speaker identification found for one stretch of speech."""
 
     order: int
-    # Whether the audio holds nothing from before the last turn, which may be someone else's.
+    # Whether the audio holds all of the speech since the last turn and nothing from before it,
+    # which may be someone else's.
     fresh: bool
+    # Whether the audio also holds the stretches of speech heard just before this one.
+    joined: bool = False
+    # Whether this stretch of speech is all there and lies in one turn. Not if its start was cut
+    # off, if a turn was handled while it was spoken, or if its audio never arrived. What was
+    # not heard may have been someone else, so such a stretch never shows who spoke.
+    whole: bool = True
+    # Whether the identification has finished. Until then nothing is known about the voice.
+    done: bool = False
     too_short: bool = False
+    # No match, but too short and too close to a known voice to be someone else for sure.
+    unclear: bool = False
     # The person the voice itself matched, never one carried over from the turn before. ``None``
     # for a guest, an unclear voice and while the identification is still running.
     person_id: int | None = None
+    # What this stretch of speech sounded like on its own, without the stretches before it, if
+    # it was long enough to tell: the person it matched, or clearly nobody Pebbo knows.
+    own_person_id: int | None = None
+    own_guest: bool = False
+
+    def other_than(self, person_id: int) -> bool:
+        """Whether this stretch of speech on its own was clearly not the person's voice."""
+        return self.own_guest or self.own_person_id not in (None, person_id)
+
+    @property
+    def known(self) -> bool:
+        """Whether the stretch was heard completely and its identification has finished."""
+        return self.done and self.whole
 
 
 @dataclass(eq=False)
@@ -51,6 +84,10 @@ class SpokenTurn:
     voices: list[Voice]
     # Whether the forget tool ran for this turn.
     forgets: bool = False
+    # Whom the turn was from when Pebbo handled it, see :meth:`settle`.
+    settled: bool = False
+    acts_for: int | None = None
+    surely_from: int | None = None
 
     def spoken_by(self, person_id: int) -> bool:
         """Whether the person's own voice, and no other, was recognised in this turn.
@@ -61,10 +98,64 @@ class SpokenTurn:
         """
         return (
             bool(self.voices)
-            and all(voice.fresh for voice in self.voices)
+            and all(voice.known and voice.fresh for voice in self.voices)
             and all(voice.too_short or voice.person_id == person_id for voice in self.voices)
             and not self.voices[-1].too_short
+            and not any(voice.other_than(person_id) for voice in self.voices)
         )
+
+    def confirms(self, person_id: int) -> bool:
+        """Whether the speech of this turn was recognised as the person's own voice.
+
+        This decides what Pebbo does for the person and what of theirs the language model gets
+        to see (decision 151). The last stretch of speech must have matched them on its own, or
+        the speech of the turn identified together, with no audio from an earlier turn in it.
+        A short start that is unclear on its own, such as "Hey Pebbo" before a pause, is fine.
+        A stretch that on its own is clearly someone else's is not, and neither is one that is
+        still being identified or was not heard completely: what is not known yet, or never
+        will be, may be someone else. Speech from before a longer silence is not part of the
+        turn: unlike a quote (:meth:`spoken_by`), a request should not fail because the
+        television ran a minute ago.
+        """
+        start = len(self.voices) - 1
+        while start > 0 and self.voices[start].joined:
+            start -= 1
+        speech = self.voices[max(start, 0) :]
+        if not speech or not all(voice.known for voice in speech):
+            return False
+        if any(voice.other_than(person_id) for voice in speech):
+            return False
+        return speech[-1].own_person_id == person_id or (
+            speech[-1].person_id == person_id
+            and all(voice.fresh for voice in speech)
+            and all(voice.too_short or voice.unclear or voice.person_id == person_id for voice in speech)
+        )
+
+    def settle(self, person_id: int | None) -> None:
+        """Decide once whom the turn is from, with what is known about its voices right now.
+
+        Pebbo answers and acts on a turn when it handles it. An identification that finishes
+        later says something about the audio, but the turn was already handled without it, so
+        it never lets Pebbo act for the person after the fact. They are asked to say it again.
+        """
+        if self.settled:
+            return
+        self.settled = True
+        if person_id is not None and self.confirms(person_id):
+            self.acts_for = person_id
+            self.surely_from = person_id if self.spoken_by(person_id) else None
+
+
+def confirmed(person: Person | None, turn: SpokenTurn | None) -> Person | None:
+    """The person a spoken turn may act for and read about, ``None`` if the turn is not surely theirs.
+
+    ``person`` is who Pebbo assumes is speaking, which it keeps through a short unclear turn
+    and while an identification is still running. The first call settles the turn.
+    """
+    if turn is None:
+        return None
+    turn.settle(person.id if person is not None else None)
+    return person if person is not None and turn.acts_for == person.id else None
 
 
 @dataclass
@@ -104,6 +195,9 @@ class ConversationState:
     _heard: int = 0
     _applied: int = 0
     _pending: asyncio.Task[None] | None = None
+    _identifying: set[asyncio.Task[None]] = field(default_factory=set)
+    # Whether someone is speaking right now, as far as the speaker tap knows.
+    _speaking: bool = False
 
     @property
     def is_guest(self) -> bool:
@@ -117,15 +211,27 @@ class ConversationState:
         """Whether the last message is certainly from this person, not just carried over to them."""
         if self.by_phone:
             return self.person is not None and self.person.id == person_id and not self.ended
-        return bool(self.turns) and self.turns[-1].spoken_by(person_id)
+        if not self.turns:
+            return False
+        turn = self.turns[-1]
+        # Once the turn was handled, a voice identified later no longer makes it the person's.
+        return turn.surely_from == person_id if turn.settled else turn.spoken_by(person_id)
 
-    def begin_turn(self, message: dict[str, Any]) -> None:
+    def speech_began(self) -> None:
+        """Someone started to speak. Until their audio is in, nobody knows who it is."""
+        self._speaking = True
+
+    def begin_turn(self, message: dict[str, Any]) -> SpokenTurn:
         """Tie the voices heard since the last turn to this one."""
-        if self.turns and self.turns[-1].message is message:
-            return
-        self.turns.append(SpokenTurn(message, self._voices))
-        self._voices = []
-        self.turn_count += 1
+        if not (self.turns and self.turns[-1].message is message):
+            voices, self._voices = self._voices, []
+            if self._speaking:
+                # The turn arrives while its speech is still being heard. That audio is not
+                # part of what was identified, so the turn is nobody's for sure.
+                voices.append(Voice(self._heard, fresh=False, whole=False, done=True, too_short=True))
+            self.turns.append(SpokenTurn(message, voices))
+            self.turn_count += 1
+        return self.turns[-1]
 
     def note_forget(self) -> None:
         """The person asked to forget something: nothing said until now may be quoted."""
@@ -145,37 +251,75 @@ class ConversationState:
             marked.append(copy)
         return marked
 
-    def identify_in_background(self, samples: np.ndarray, *, fresh: bool = True) -> None:
+    def identify_in_background(
+        self,
+        samples: np.ndarray,
+        *,
+        fresh: bool = True,
+        alone: np.ndarray | None = None,
+        whole: bool = True,
+    ) -> None:
         """Identify the speaker of an utterance without blocking the audio pipeline.
 
-        ``fresh`` is false when the samples also hold speech from before the last turn.
+        ``fresh`` is false when the samples also hold speech from before the last turn, or
+        not all of the speech since. When they also hold the stretches of speech heard just
+        before, ``alone`` is the newest stretch without them. It is identified on its own as
+        well, so that a second voice does not pass as the first. ``whole`` is false when the
+        newest stretch was not heard completely or lies in more than one turn.
         """
+        self._speaking = False
         if self.recognizer is None:
             return
         self._heard += 1
-        voice = Voice(self._heard, fresh)
+        voice = Voice(self._heard, fresh and whole, joined=alone is not None, whole=whole)
         self._voices.append(voice)
         if len(self._voices) > _MAX_VOICES:
             # Which voices were left out is no longer known, so this turn is nobody's for sure.
             del self._voices[0]
-            self._voices[0].fresh = False
-        self._pending = asyncio.create_task(self._identify(samples, voice))
+            self._voices[0].fresh = self._voices[0].whole = False
+        task = self._pending = asyncio.create_task(self._identify(samples, voice, alone))
+        self._identifying.add(task)
+        task.add_done_callback(self._identifying.discard)
 
     async def settled(self, timeout: float = 0.6) -> None:
-        """Wait briefly for a running identification, so the answer uses the right person."""
-        if self._pending and not self._pending.done():
-            try:
-                await asyncio.wait_for(asyncio.shield(self._pending), timeout)
-            except TimeoutError:
-                logger.debug("Speaker identification is still running")
+        """Wait briefly for the running identifications, so the turn is handled for the right person.
 
-    async def _identify(self, samples: np.ndarray, voice: Voice) -> None:
-        if self.recognizer is None:
+        Whatever is still running after that is too late for this turn (see ``SpokenTurn.settle``).
+        """
+        running = [task for task in self._identifying if not task.done()]
+        if not running:
+            return
+        # Only the wait ends after the timeout. The identifications themselves go on.
+        _done, late = await asyncio.wait(running, timeout=timeout)
+        if late:
+            logger.debug("Speaker identification is still running")
+
+    async def _identify(self, samples: np.ndarray, voice: Voice, alone: np.ndarray | None = None) -> None:
+        recognizer = self.recognizer
+        if recognizer is None:
             return
         seconds = len(samples) / SAMPLE_RATE
-        result = await asyncio.to_thread(self.recognizer.identify, samples)
+
+        def identify() -> tuple[Identification | None, Identification | None]:
+            # Speech of which no audio arrived is too short to say anything about.
+            result = recognizer.identify(samples) if len(samples) else None
+            if alone is None:
+                return result, result
+            return result, recognizer.identify(alone) if len(alone) else None
+
+        try:
+            result, own = await asyncio.to_thread(identify)
+        finally:
+            # Also after a failure: an open identification would otherwise look like a running one.
+            voice.done = True
         voice.too_short = result is None
         voice.person_id = result.person_id if result is not None else None
+        voice.unclear = result is not None and _unclear(result, seconds)
+        if own is not None:
+            voice.own_person_id = own.person_id
+            voice.own_guest = own.person_id is None and not _unclear(
+                own, seconds if alone is None else len(alone) / SAMPLE_RATE
+            )
         if voice.order <= self._applied:
             logger.debug("A late speaker identification is ignored, someone spoke since")
             return
@@ -190,8 +334,7 @@ class ConversationState:
     def apply(self, result: Identification, seconds: float = _SECONDS_TO_LOSE_IDENTITY) -> None:
         """Update who is speaking. A short uncertain turn keeps the previous speaker."""
         if result.person_id is None:
-            uncertain = result.score >= OTHER_VOICE_THRESHOLD
-            if self.person is not None and uncertain and seconds < _SECONDS_TO_LOSE_IDENTITY:
+            if self.person is not None and _unclear(result, seconds):
                 return
             self.person, self.score = None, result.score
             self.unknown_embedding, self.unknown_samples = merged(
@@ -225,6 +368,7 @@ class ConversationState:
         self.routines = RoutineTalk()
         self.turns.clear()
         self._voices = []
+        self._speaking = False
         self.turn_count += 1
         # An identification still running belongs to the conversation that ended.
         self._applied = self._heard

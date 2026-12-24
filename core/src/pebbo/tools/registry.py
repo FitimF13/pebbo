@@ -35,6 +35,9 @@ GUEST_UNCONFIRMED = (
     "Danach sag es mir einfach nochmal."
 )
 OWNER_ONLY = "Das darf bei mir nur der Besitzer."
+VOICE_UNSURE = (
+    "Ich war mir gerade nicht sicher, wer das gesagt hat. Sag es mir bitte noch einmal in einem ganzen Satz."
+)
 NOT_WANTED = "Getan habe ich nichts, weil ich nicht sicher war, ob du das jetzt möchtest."
 NOT_CHECKED = (
     "Getan habe ich nichts, weil ich gerade nicht prüfen konnte, ob du das möchtest. Versuch es bitte noch "
@@ -60,6 +63,12 @@ class ToolContext:
     state: Any = None
     # Set in a conversation. A routine runs without it: the person agreed when they saved it.
     consent: ConsentCheck | None = None
+    # Pebbo assumes a known person is speaking, but did not surely hear their voice in this
+    # turn. ``person`` is then ``None``: nothing is done for them or read about them.
+    unsure: bool = False
+    # Asked right before a tool runs. ``False`` once whoever asked lost the right to, for
+    # example a phone that was unpaired while the model decided. Then nothing runs.
+    allowed: Callable[[], bool] | None = None
     # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
     # turn: it may end while a tool still runs, and its question must not reach the next conversation.
     talk: Any = field(init=False)
@@ -108,6 +117,9 @@ class Tool:
     # Whether the person's sentence is read a second time before the tool runs.
     consent: bool = False
     preview: Callable[[dict[str, Any]], Preview] | None = None
+    # What the tool says to a voice that is nobody's for sure, in place of the general sentence.
+    # It gets no person and must neither read nor change anything of one.
+    unsure: Callable[[ToolContext], ToolResult] | None = None
 
     def schema(self) -> dict[str, Any]:
         """The tool in the OpenAI function format that Ollama understands."""
@@ -181,6 +193,10 @@ class ToolRegistry:
         if tool.permission == "everyone":
             return None
         if person is None:
+            if context.unsure:
+                if tool.unsure is not None:
+                    return tool.unsure(context)
+                return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
             claimed = bool(getattr(context.state, "claimed_names", None))
             return ToolResult(GUEST_UNCONFIRMED if claimed else GUEST_UNKNOWN, ok=False, outcome="denied")
         if tool.permission == "owner" and person.role != "owner":
@@ -217,10 +233,13 @@ class ToolRegistry:
         return ToolResult("" if consent == "question" else NOT_WANTED, ok=False, outcome="unwanted")
 
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
-        """Run a tool after checking the permission and, in a conversation, the consent. Never raises."""
+        """Run a tool after checking that the context still stands, the permission and, in a
+        conversation, the consent. Never raises."""
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(ok=False, outcome="unknown")
+        if context.allowed is not None and not context.allowed():
+            return ToolResult(ok=False, outcome="revoked")
         denied = self.denial(tool, context)
         if denied is not None:
             # Something the agent chose on its own is not worth a refusal.
