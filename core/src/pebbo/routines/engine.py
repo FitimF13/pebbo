@@ -411,7 +411,8 @@ class RoutineScheduler:
         previous, self._last_tick = self._last_tick, now
         if previous is not None:
             # Looking at an earlier time again starts nothing twice: what started is reserved.
-            since = min(previous, self._look_again or previous)
+            # Compared as instants: when the clock went back, the later one shows the earlier time.
+            since = min(previous, self._look_again or previous, key=datetime.timestamp)
             failed = False
             for routine in active:
                 try:

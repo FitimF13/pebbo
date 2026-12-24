@@ -636,3 +636,40 @@ def test_a_start_that_cannot_be_reserved_does_not_keep_the_others_from_starting(
     tick(scheduler, due + timedelta(days=1, seconds=2))
     assert sorted(switched()[-2:]) == ["A", "B"] and len(switched()) == (4 if failure == "once" else 3)
     database.close()
+
+
+@pytest.mark.parametrize("kind", ["time", "sunrise"])
+def test_trying_a_reservation_again_goes_on_when_the_clock_goes_back(
+    store: Store, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
+    monkeypatch.setenv("PEBBO_LATITUDE", "47")
+    monkeypatch.setenv("PEBBO_LONGITUDE", "8")
+    # 02:55 in the first of the two hours. Five minutes later the clock shows 02:00 again.
+    due = datetime.fromisoformat("2027-10-31T00:55Z")
+    sunrise, _ = sun_times(date(2027, 10, 31), 47, 8, clock.timezone())
+    assert sunrise is not None
+    offset = int((due - sunrise.replace(second=0, microsecond=0)).total_seconds() / 60)
+    trigger = {"type": "time", "at": "02:55"} if kind == "time" else {"type": kind, "offset_minutes": offset}
+    person = store.add_person("Alex", "owner")
+    active_routine(store, person, trigger=trigger, actions=[LIGHT], cooldown_minutes=15)
+    lights = Lights()
+    scheduler = RoutineScheduler(store, registry_with_lights(lights))
+    reserve, locked = scheduler.book.reserve, [True]
+
+    def unreliable(routine: Any, start: str) -> bool:
+        if locked[0]:
+            raise sqlite3.OperationalError("database is locked")
+        return reserve(routine, start)
+
+    monkeypatch.setattr(scheduler.book, "reserve", unreliable)
+    for seconds in (-3, 2, 298, 303):
+        tick(scheduler, due + timedelta(seconds=seconds))
+    assert not lights.calls
+    locked[0] = False
+    # The clock shows 02:00:08, which is five minutes after 02:55 and not fifty-five before it.
+    tick(scheduler, due + timedelta(seconds=308))
+    assert len(lights.calls) == 1
+    tick(scheduler, due + timedelta(hours=1, seconds=-3))
+    tick(scheduler, due + timedelta(hours=1, seconds=2))
+    assert len(lights.calls) == 1

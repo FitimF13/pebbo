@@ -1,11 +1,18 @@
 """What a restored instance does with the planned times of its routines (decisions 120 and 141).
 
 Every instance is a fresh temporary directory with a made-up person, a simulated lamp and a
-controlled clock. The backup is made, restored and released with the real commands.
+controlled clock.
+
+Two kinds of tests. Those that take ``cli`` make, restore and release a backup with the real
+commands. Such a backup is made now, by the real clock, so it is always older than the simulated
+nights. The two tests around the moment of the backup need one made at a chosen second of the
+test clock. They take no ``cli`` and use ``copy_of``, which writes the restore's own mark into a
+fresh database with the functions of ``pebbo.restored``, and do not run the commands.
 """
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -22,6 +29,7 @@ from pebbo import clock, restored
 from pebbo.briefing import today_routines
 from pebbo.routines.engine import RoutineScheduler
 from pebbo.routines.storage import routine_book
+from pebbo.routines.tools import dry_run
 from pebbo.store import Store
 
 # The fixtures of the backup and restore tests.
@@ -224,10 +232,13 @@ FOLDS = [
 @pytest.mark.parametrize(
     ("backup", "created", "resumed", "starts"),
     [
-        # The backup was made when the first time could no longer start: it would know of a start.
-        (600, -86400, 720, [1]),
-        # One second earlier a late check may still have started it after the backup.
-        (599, -86400, 720, []),
+        # The backup was made twenty minutes after the first time: it would know of a start.
+        (1200, -86400, 1320, [1]),
+        # One second earlier it might not.
+        (1199, -86400, 1320, []),
+        # Ten minutes after the first time a check that began just in time may still have been
+        # about to reserve when the backup copied the database.
+        (600, -86400, 720, []),
         (0, -86400, 720, []),
         # The first time came after the backup and before the routine was resumed.
         (-3600, -86400, 720, []),
@@ -235,6 +246,8 @@ FOLDS = [
         (-3600, -3599, 720, [1]),
         # Resumed before the first time, the copy starts that one itself.
         (-3600, -86400, -60, [0]),
+        # A year after the restore the copy still does not know when the earlier instance stopped.
+        (-366 * 86400, -367 * 86400, 720, []),
     ],
 )
 def test_a_copy_starts_a_repeated_time_only_where_it_can_tell(
@@ -269,6 +282,12 @@ def test_a_copy_starts_a_repeated_time_only_where_it_can_tell(
         shown = [moment.timestamp() for moment, _ in today_routines(store, person, before)]
         expected = [times[starts[0]].timestamp()] if starts and starts[0] >= index else []
         assert shown == expected, "the briefing and the scheduler agree"
+        if index:
+            monkeypatch.setattr(clock, "now", lambda before=before: before)
+            [current] = book.routines()
+            tried = asyncio.run(dry_run(scheduler.engine, current))
+            said = f"heute um {at} nach der Zeitumstellung" if starts == [1] else f"morgen um {at}"
+            assert tried and f"Der nächste Termin ist {said}." in tried[0], "and so does the dry run"
         tick(scheduler, due - timedelta(seconds=3))
         tick(scheduler, due + timedelta(seconds=2))
         assert len(lights.calls) == len([start for start in starts if start <= index])

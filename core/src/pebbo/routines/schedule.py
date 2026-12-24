@@ -11,6 +11,10 @@ from pebbo.routines.storage import Routine
 from pebbo.routines.sun import location, sun_times
 
 CATCH_UP = timedelta(minutes=10)
+# How long before a backup a time must lie for the backup to know whether it started a routine:
+# the catch-up time, and as much again, because a check reserves some time after it began and a
+# backup notes its time after it copied the database.
+BACKUP_KNOWS = 2 * CATCH_UP
 
 
 def fold_label(moment: datetime) -> str:
@@ -91,9 +95,12 @@ def scheduled_today(routine: Routine, reference: datetime) -> datetime | None:
 
 
 def next_occurrence(
-    routine: Routine, now: datetime, *, days_ahead: int = 0, backup_at: float | None = None
+    routine: Routine, now: datetime, *, backup_at: float | None, days_ahead: int = 0
 ) -> datetime | None:
-    """When the clock next starts the routine, from now on. Only looks, reserves nothing."""
+    """When the clock next starts the routine, from now on. Only looks, reserves nothing.
+
+    ``backup_at`` has no default, so that no preview differs from the scheduler by leaving it out.
+    """
     found = occurrence(routine, now, days_ahead=days_ahead, backup_at=backup_at)
     return found.moment if found is not None else None
 
@@ -103,22 +110,25 @@ def _undecided(routine: Routine, item: Occurrence, backup_at: float | None) -> b
 
     The backup would hold the reservation of a start made before it. The instance it was made of
     may still have started the routine afterwards: at a first time that came later, or in a late
-    check of one that was less than the catch-up time old. Once the routine is resumed in the
-    copy, the copy starts it itself. For a first time in between nobody can tell, so the second
-    one is left out. A routine the copy got after the backup is its own and is not affected.
+    check of one that was not yet old enough for the backup to know. Once the routine is resumed
+    in the copy, the copy starts it itself. For a first time in between nobody can tell, so the
+    second one is left out. A routine the copy got after the backup is its own and is not affected.
+
+    The upper end is the routine's last change and not the release of the copy: the copy never
+    learns when the earlier instance was switched off, and both may run side by side for a while.
     """
     if backup_at is None or item.earlier is None or routine.created_at > backup_at:
         return False
-    return backup_at - CATCH_UP.total_seconds() < item.earlier <= routine.changed_at
+    return backup_at - BACKUP_KNOWS.total_seconds() < item.earlier <= routine.changed_at
 
 
 def occurrence(
     routine: Routine,
     now: datetime,
     *,
+    backup_at: float | None,
     previous: datetime | None = None,
     days_ahead: int = 0,
-    backup_at: float | None = None,
 ) -> Occurrence | None:
     """Preview from now, or find a start in (previous, now] for a scheduler pass.
 
