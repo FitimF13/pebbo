@@ -66,6 +66,11 @@ class Service:
                     status, answer = service.answer
                 elif streamed:
                     status, answer = 200, _stream("Hallo", " zusammen")
+                elif self.path == "/api/peer/v2/handoff":
+                    receipt = {"status": "received", "delivery": json.loads(body)["delivery"]}
+                    status, answer = 200, json.dumps(receipt).encode()
+                elif self.path == "/api/peer/v2/pair":
+                    status, answer = 200, json.dumps({"token": TOKEN, "name": "Zuhause"}).encode()
                 else:
                     message = {"role": "assistant", "content": "Hallo zusammen"}
                     reply = {"choices": [{"message": message}], "status": "received", "token": TOKEN}
@@ -190,7 +195,8 @@ def streamed(base_url: str) -> str:
 
 
 def handoff(url: str) -> str:
-    return str(http_transport(f"{url}/api/peer/handoff", {"content": SAID}, TOKEN).get("status"))
+    body = {"content": SAID, "person": "Alex", "delivery": "a" * 32}
+    return str(http_transport(f"{url}/api/peer/v2/handoff", body, TOKEN).get("status"))
 
 
 # Every kind of request that used to have an HTTP client of its own: (name, send to this address).
@@ -422,6 +428,7 @@ def test_the_streamed_client_refuses_before_it_connects(service: Service) -> Non
 def paired(address: str) -> tuple[Peers, int]:
     """An instance that is paired with one at ``address`` and has a handoff waiting for approval."""
     peers = Peers(Store(":memory:"), "Büro", "http://127.0.0.1:8101")
+    peers.store.add_person("Alex", "owner")
     peers.accept(peers.invite(), "Zuhause", address, TOKEN)
     return peers, peers.prepare("Alex", SAID).id
 
@@ -431,7 +438,7 @@ def test_an_approved_handoff_goes_straight_to_the_other_instance(service: Servic
 
     assert peers.decide(handoff_id, approve=True).status == "sent"
 
-    assert service.requests == [("POST", "/api/peer/handoff")]
+    assert service.requests == [("POST", "/api/peer/v2/handoff")]
     assert service.tokens == [f"Bearer {TOKEN}"]
     assert proxy.requests == []
 
@@ -464,7 +471,7 @@ def test_pairing_does_not_send_the_code_to_an_address_that_is_not_at_home(servic
     assert peers.peers() == [] and service.requests == []
 
     assert peers.connect(f"http://worker.test:{service.port}", "123456").address.startswith("http://worker")
-    assert service.requests == [("POST", "/api/peer/pair")] and service.tokens == [""]
+    assert service.requests == [("POST", "/api/peer/v2/pair")] and service.tokens == [""]
 
 
 def test_an_answer_that_is_no_object_is_not_a_receipt(service: Service) -> None:

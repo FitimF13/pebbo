@@ -5,8 +5,8 @@ Pebbo downloads these models once and then runs them locally. Each keeps its own
 | Component | Used for | Licence | Source |
 | --- | --- | --- | --- |
 | Whisper large-v3-turbo (CTranslate2 conversion) | Speech recognition | MIT | [OpenAI](https://huggingface.co/openai/whisper-large-v3-turbo) |
-| Pocket TTS, German model | Speech synthesis | Code MIT, weights CC BY 4.0, © Kyutai | [Kyutai](https://github.com/kyutai-labs/pocket-tts) |
-| Voice "vera" (VCTK speaker p229) | Pebbo's default voice | CC BY 4.0, from the [CSTR VCTK Corpus](https://datashare.ed.ac.uk/handle/10283/3443), University of Edinburgh | [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices) |
+| Pocket TTS, German model, or the English one if chosen | Speech synthesis | Code MIT, weights CC BY 4.0, © Kyutai | [Kyutai](https://github.com/kyutai-labs/pocket-tts) |
+| Voice "vera" (VCTK speaker p229) | Pebbo's default voice in both languages | CC BY 4.0, from the [CSTR VCTK Corpus](https://datashare.ed.ac.uk/handle/10283/3443), University of Edinburgh | [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices) |
 | Voice "alba" (Alba MacKenna, casual) | Alternative voice | CC BY 4.0, voice acted by Alba MacKenna | [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices) |
 | Ministral 3 8B Instruct | Answers | Apache-2.0, © Mistral AI | [Mistral AI](https://huggingface.co/mistralai/Ministral-3-8B-Instruct-2512) |
 | CAM++ speaker embedding model (3D-Speaker, VoxCeleb) | Speaker recognition | Apache-2.0 | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) |
