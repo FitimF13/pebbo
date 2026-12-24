@@ -165,14 +165,15 @@ class RoutineEngine:
     ) -> RoutineRun | None:
         """Run a routine because its trigger fired, respecting its cooldown and daily limit.
 
-        Returns ``None`` if it was paused or deleted in the meantime.
+        Returns ``None`` if it was paused, deleted or replaced in the meantime.
         """
         moment = moment or clock.now()
         stamp = moment.timestamp()
         # Read it again: an earlier event in the same check may just have run it, and someone may
         # have paused or deleted it.
         current = self.book.routine(routine.id)
-        if current is None or current.status != "active":
+        if current is None or current.status != "active" or current.trigger != routine.trigger:
+            # Also when its number belongs to another routine by now, which did not start.
             return None
         routine = current
         if routine.last_run_at is not None and stamp - routine.last_run_at < routine.cooldown_minutes * 60:
@@ -267,6 +268,7 @@ class RoutineEngine:
                     origin=f"routine:{routine.id}",
                     requester=self.store.person(routine.person_id),
                     by_clock=firing.by_clock,
+                    routine_version=routine.version,
                 )
                 result = await self.registry.call(action["tool"], dict(action.get("arguments", {})), context)
                 entry.update(ok=result.ok, outcome=result.outcome or ("done" if result.ok else "failed"))

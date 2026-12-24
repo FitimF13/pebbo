@@ -44,7 +44,7 @@ from pebbo.approvals.service import (
 from pebbo.approvals.storage import Approval, Policy
 from pebbo.presence import PresenceService
 from pebbo.routines.engine import Firing, RoutineScheduler, StateChange
-from pebbo.routines.storage import RoutineRun, routine_book
+from pebbo.routines.storage import Routine, RoutineRun, routine_book
 from pebbo.store import Person, Store
 from pebbo.tools.mcp import device_preview
 from pebbo.tools.registry import (
@@ -179,8 +179,26 @@ class World:
             allowed=allowed,
             # A routine is started by the clock here, unless a test says otherwise.
             by_clock=origin.startswith("routine:") if by_clock is None else by_clock,
+            routine_version=self.version(origin),
         )
         return asyncio.run(self.registry.call(tool, arguments or {}, context))
+
+    def version(self, origin: str) -> str:
+        """The version of the routine a call comes from, as the engine sends it along."""
+        number = origin.removeprefix("routine:")
+        routine = routine_book(self.store).routine(int(number)) if number.isdigit() else None
+        return routine.version if routine is not None else ""
+
+    def routine(self, number: int) -> Routine:
+        routine = routine_book(self.store).routine(number)
+        assert routine is not None
+        return routine
+
+    def approve_routine(self, number: int, owner: Person) -> bool:
+        """The owner approves a routine as it is now."""
+        shown = self.routine(number)
+        approving = self.approvals.approve_routine(shown, lambda: self.store.person(owner.id))
+        return asyncio.run(approving) is not None
 
     def pairing(self, person: Person | None) -> str:
         """The token hash of the person's phone. They get one if they have none yet."""
@@ -1030,10 +1048,9 @@ def routine_with(world: World, creator: Person, approver: Person | None, tool: s
         daily_limit=5,
     )
     if approver is not None:
-        book.activate(routine.id, approved_by=approver.id)
-        asyncio.run(world.approvals.approve_routine(routine.id))
+        assert world.approve_routine(routine.id, approver)
     else:
-        book.activate(routine.id)
+        book.activate(routine)
     return routine.id
 
 
@@ -1074,7 +1091,7 @@ def uncovered_unapproved(world: World, _sara: Person, mia: Person) -> int:
 
 def uncovered_paused(world: World, sara: Person, mia: Person) -> int:
     routine = lock_routine(world, mia, sara)
-    routine_book(world.store).set_status(routine, "paused")
+    routine_book(world.store).set_status(world.routine(routine), "paused")
     return routine
 
 
@@ -1130,13 +1147,13 @@ def test_a_routines_read_back_alone_covers_nothing(world: World, sara: Person, m
     # Stored as approved and marked as spelled out, but nobody remembered what the owner approved,
     # as with a routine from before approvals existed.
     routine = routine_with(world, mia, None)
-    routine_book(world.store).activate(routine, approved_by=sara.id)
+    routine_book(world.store).activate(world.routine(routine), approved_by=sara.id)
 
     held(world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia))
 
     assert world.home.calls == []
     # Approving it again remembers the step as it is now.
-    asyncio.run(world.approvals.approve_routine(routine))
+    assert world.approve_routine(routine, sara)
     assert world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia).ok
 
 
@@ -1220,7 +1237,7 @@ def test_a_changed_tool_is_not_covered_by_an_approved_routine(
 
 
 def pause(world: World, routine: int, _sara: Person) -> None:
-    routine_book(world.store).set_status(routine, "paused")
+    routine_book(world.store).set_status(world.routine(routine), "paused")
 
 
 def demote(world: World, _routine: int, sara: Person) -> None:
@@ -1228,7 +1245,9 @@ def demote(world: World, _routine: int, sara: Person) -> None:
 
 
 def forget(world: World, routine: int, _sara: Person) -> None:
-    world.approvals.book.grant(routine, set(), None, world.clock[0])
+    db, lock = world.store.extension("")
+    with lock, db:
+        db.execute("DELETE FROM approval_grants WHERE routine_id = ?", (routine,))
 
 
 @pytest.mark.parametrize("meanwhile", [pause, demote, forget])
@@ -1253,14 +1272,13 @@ def test_a_routine_approved_again_is_remembered_as_it_is_then(
     world.decide(world.waiting()[0].id, approve=False, by=sara)
 
     # The owner approves the routine again, now with the button in the hall.
-    asyncio.run(world.approvals.approve_routine(routine))
+    assert world.approve_routine(routine, sara)
 
     assert world.call(OFF, hall, person=sara, origin=f"routine:{routine}", requester=mia).ok
-    # Nothing is remembered for a routine whose approver is no longer the owner.
+    # Who is no longer the owner approves nothing, and nothing changes.
+    before = world.routine(routine)
     set_role(world.store, sara, "adult")
-    asyncio.run(world.approvals.approve_routine(routine))
-    set_role(world.store, sara, "owner")
-    held(world.call(OFF, hall, person=sara, origin=f"routine:{routine}", requester=mia))
+    assert not world.approve_routine(routine, sara) and world.routine(routine) == before
 
 
 class Sensors:
@@ -1424,7 +1442,7 @@ def test_an_approval_for_a_routine_a_voice_starts_is_none_for_one_the_clock_star
     assert world.decide(world.waiting()[0].id, approve=False, by=sara).status == "denied"
 
     # Approved again as it is now, it runs.
-    asyncio.run(world.approvals.approve_routine(routine))
+    assert world.approve_routine(routine, sara)
     routine_book(world.store).record_run(routine, "", [], [], "done", started_at=0)
     live(world, nothing)
     assert world.home.calls == [(ON, LOCK)]
@@ -1473,7 +1491,7 @@ class Meanwhile:
         await asyncio.sleep(0)
         self.happens()
 
-    async def approve_routine(self, _routine_id: int) -> None:
+    async def approve_routine(self, shown: Routine, approver: Callable[[], Person | None]) -> Routine | None:
         return None
 
 

@@ -31,7 +31,22 @@ The model that picks the tools is small and sometimes wrong, so its choice alone
 - **One step per sentence.** A sentence about a routine does only that. "Mach jeden Morgen das Licht an" does not also switch the light on now, whatever the model picked.
 - **The read-back is what will run.** It is built from the stored routine, not from the model's words. For Home Assistant's device tools it names the device and what happens to it. If a call reaches a whole room or several devices, every lock, alarm, garage door and gate among them is named with its own effect: "alles im Bereich Flur ausschalten (auch Haustür aufschliessen)". For other tools it adds the tool's name and every argument the model's description leaves out. A gap between runs or a daily limit other than the usual one is read out too.
 
+- **Only for what was read or shown.** See [which version a decision is for](#which-version-a-decision-is-for).
+
 When something goes wrong, Pebbo says so: the model did not answer, the routine was not understood, a device is unknown or several routines came at once. In the chat, a reply ends with "Die Routine «...» ist noch nicht gespeichert." as long as a yes is missing.
+
+## Which version a decision is for
+
+A page of the control centre or a question in the chat can be older than the routine it is about. The number of a routine does not help, because the database gives the number of a deleted routine out again. So every routine has a version, a random value (decision 119):
+
+- **When it changes.** Saving, approving, pausing and resuming a routine draws a new version, and so does the start of the core. A new routine gets its own, also a corrected draft, which is stored as a new routine. A run changes nothing. Routines from before versions existed get one when the core starts.
+- **What it covers.** `GET /api/control/routines` gives out a `version` made of that value, the name and the text of the routine as listed. The words count too, because they contain names of people, who can be renamed or replaced while the routine stays the same.
+- **Decisions name it.** `POST /api/control/routines/{id}/status` takes it as `version` in the body, `DELETE /api/control/routines/{id}` as the parameter `version`. If the routine would be listed differently now, the answer is 409 and nothing happens. Without a `version` the answer is 409 too, so a page from before this existed can still show routines but decide nothing until it is reloaded. If the routine is gone, the answer is 404.
+- **In a conversation,** Pebbo remembers with its question which version it read out and in which words. A yes, a no or a correction reaches only that version. If it is gone, Pebbo has nothing open. If only a name in it changed, Pebbo reads it again. "Pausier sie" means the routine talked about last, never another one with its number. Then Pebbo asks which one you mean.
+- **One step.** A change happens in one database statement that expects the version, so of two decisions at the same moment only one counts. An approval reads the devices first, which can take a while, and until then the routine stays as it was. After that Pebbo checks the version, the words, the owner and, in the chat, the pairing of the phone again. Then it activates the routine and stores what the approval covers together, or neither if something changed or cannot be stored.
+- **Runs.** A start that was meant for one routine does not start another one that got its number, and a running routine never rests on the approval of another version, see [approvals](approvals.md#routines).
+
+Trying a routine out ("Testen") changes nothing and always shows the routine as it is now.
 
 ## Safety rules
 
@@ -92,7 +107,7 @@ The scheduler and the teaching tools share these sources, so a dry run checks th
 
 ## Checking it with a real model
 
-`core/tests/test_routine_chat.py` walks through the whole flow in the phone chat with a scripted model, including its mistakes and failures. `core/tests/test_routine_voice.py` does so for spoken answers with synthetic audio: unrecognised voices, other speakers, interruptions and conversations that end while Pebbo is thinking. How often a real model gets it right is measured by `core/tools/routine_probe.py`, on the computer that runs Ollama:
+`core/tests/test_routine_chat.py` walks through the whole flow in the phone chat with a scripted model, including its mistakes and failures. `core/tests/test_routine_voice.py` does so for spoken answers with synthetic audio: unrecognised voices, other speakers, interruptions and conversations that end while Pebbo is thinking. `core/tests/test_routine_versions.py` checks [which version a decision is for](#which-version-a-decision-is-for): reused numbers, changes while Pebbo thinks or reads the devices, decisions at the same moment, failed writes, a restart, a restored file and a database from before versions existed. How often a real model gets it right is measured by `core/tools/routine_probe.py`, on the computer that runs Ollama:
 
 ```sh
 cd core && uv run python tools/routine_probe.py --rounds 3 --model pebbo-ministral

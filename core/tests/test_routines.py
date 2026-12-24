@@ -228,7 +228,9 @@ def test_routines_watching_others_or_using_owner_tools_need_the_owner(store: Sto
     assert routine.status == "draft" and routine.waiting_for_owner
 
     client = local_client(create_app(store=store))
-    approved = client.post(f"/api/control/routines/{routine.id}/status", json={"status": "active"}).json()
+    shown = client.get("/api/control/routines").json()[0]
+    decision = {"status": "active", "version": shown["version"]}
+    approved = client.post(f"/api/control/routines/{routine.id}/status", json=decision).json()
     assert approved["status"] == "active"
     assert routine_book(store).routine(routine.id).approved_by == alex.id  # type: ignore[union-attr]
 
@@ -379,7 +381,7 @@ def test_actions_call_tools_with_the_runners_permissions_and_report(store: Store
     assert speaker.said == ["Ich habe drei Lichter ausgeschaltet."]
     assert OWNER_ONLY not in speaker.said
 
-    routine_book(store).activate(routine.id, approved_by=alex.id)
+    routine_book(store).activate(routine, approved_by=alex.id)
     approved = routine_book(store).routine(routine.id)
     assert approved is not None
     asyncio.run(engine.run(approved, Firing("Test"), noon))
@@ -583,15 +585,17 @@ def test_control_api_lists_tests_and_deletes_routines(store: Store) -> None:
         "Jeden Tag um 07:00 sage ich «Guten Morgen». Sie darf sofort wieder laufen. "
         "Sie läuft höchstens 5-mal am Tag."
     )
-    paused = client.post(f"/api/control/routines/{routine.id}/status", json={"status": "paused"}).json()
+    decision = {"status": "paused", "version": listed[0]["version"]}
+    paused = client.post(f"/api/control/routines/{routine.id}/status", json=decision).json()
     assert paused["status"] == "paused"
     tested = client.post(f"/api/control/routines/{routine.id}/test").json()
     assert tested["run"]["result"] == "test" and "würde ich «Guten Morgen» sagen" in tested["say"]
     runs = client.get("/api/control/routine-runs", params={"routine_id": routine.id}).json()
     assert [run["result"] for run in runs] == ["test"]
-    assert client.delete(f"/api/control/routines/{routine.id}").status_code == 204
+    shown = {"version": paused["version"]}
+    assert client.delete(f"/api/control/routines/{routine.id}", params=shown).status_code == 204
     assert client.get("/api/control/routines").json() == []
-    assert client.delete(f"/api/control/routines/{routine.id}").status_code == 404
+    assert client.delete(f"/api/control/routines/{routine.id}", params=shown).status_code == 404
 
 
 def test_the_action_agent_passes_only_words_and_the_structurer_fills_the_routine(store: Store) -> None:

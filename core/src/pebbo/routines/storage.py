@@ -1,8 +1,16 @@
-"""Routines and their run log, in their own tables of the instance database."""
+"""Routines and their run log, in their own tables of the instance database.
+
+A person decides about a routine they were shown or read, and that can be a while ago. Its number
+does not say which one that was: SQLite gives the number of a deleted routine out again. So every
+routine also has a ``version``, a random value that is drawn again with every change and whenever
+the core starts. Every change names the version it was decided for and happens in one statement
+that expects it, so it reaches exactly that routine in exactly that state, or nothing.
+"""
 
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import threading
 import time
@@ -37,7 +45,9 @@ CREATE TABLE IF NOT EXISTS routines (
     cooldown_minutes INTEGER NOT NULL,
     daily_limit INTEGER NOT NULL,
     created_at REAL NOT NULL,
-    last_run_at REAL
+    last_run_at REAL,
+    -- Drawn again with every change, see RoutineBook. A run is no change.
+    version TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS routine_runs (
     id INTEGER PRIMARY KEY,
@@ -51,6 +61,11 @@ CREATE TABLE IF NOT EXISTS routine_runs (
 );
 CREATE INDEX IF NOT EXISTS routine_runs_by_routine ON routine_runs (routine_id, started_at);
 """
+
+
+def new_version() -> str:
+    """A version no routine ever had, also none that a restored backup does not know."""
+    return secrets.token_hex(16)
 
 
 @dataclass(frozen=True)
@@ -73,6 +88,8 @@ class Routine:
     daily_limit: int
     created_at: float
     last_run_at: float | None
+    # Names this routine in this state. Another routine, and this one after a change, has another.
+    version: str
 
     @property
     def waiting_for_owner(self) -> bool:
@@ -94,10 +111,25 @@ class RoutineRun:
 
 
 class RoutineBook:
-    """Thread-safe access to the routine tables."""
+    """Thread-safe access to the routine tables.
+
+    Whoever changes a routine passes it as they know it. If it is another one by now, or was
+    changed in the meantime, nothing happens and the result is ``None`` or ``False``.
+    """
 
     def __init__(self, store: Store) -> None:
         self._db, self._lock = store.extension(SCHEMA)
+        with self._lock, self._db:
+            columns = [row["name"] for row in self._db.execute("PRAGMA table_info(routines)")]
+            if "version" not in columns:
+                # A database from before versions existed.
+                self._db.execute("ALTER TABLE routines ADD COLUMN version TEXT NOT NULL DEFAULT ''")
+            # The core just started, perhaps with a restored backup. Nothing shown before counts.
+            numbers = [row["id"] for row in self._db.execute("SELECT id FROM routines")]
+            self._db.executemany(
+                "UPDATE routines SET version = ? WHERE id = ?",
+                [(new_version(), number) for number in numbers],
+            )
 
     def add(
         self,
@@ -117,8 +149,8 @@ class RoutineBook:
         with self._lock, self._db:
             cursor = self._db.execute(
                 "INSERT INTO routines (person_id, name, text, trigger, conditions, actions, report, status, "
-                "needs_owner, cooldown_minutes, daily_limit, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "needs_owner, cooldown_minutes, daily_limit, created_at, version) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     person_id,
                     name.strip() or "Routine",
@@ -132,6 +164,7 @@ class RoutineBook:
                     cooldown_minutes,
                     daily_limit,
                     time.time(),
+                    new_version(),
                 ),
             )
         routine = self.routine(int(cursor.lastrowid or 0))
@@ -165,26 +198,27 @@ class RoutineBook:
                 (before,),
             ).rowcount
 
-    def confirm(self, routine_id: int) -> None:
+    def confirm(self, shown: Routine) -> Routine | None:
         """The person said yes, the routine now waits for the owner."""
         with self._lock, self._db:
-            self._db.execute("UPDATE routines SET confirmed_at = ? WHERE id = ?", (time.time(), routine_id))
+            return _change(self._db, shown, "confirmed_at = ?", time.time())
 
-    def activate(self, routine_id: int, approved_by: int | None = None) -> None:
+    def activate(self, shown: Routine, approved_by: int | None = None) -> Routine | None:
         with self._lock, self._db:
-            self._db.execute(
-                "UPDATE routines SET status = 'active', confirmed_at = COALESCE(confirmed_at, ?), "
-                "approved_by = COALESCE(?, approved_by) WHERE id = ?",
-                (time.time(), approved_by, routine_id),
+            return activate_in(self._db, shown, approved_by)
+
+    def set_status(self, shown: Routine, status: RoutineStatus) -> Routine | None:
+        with self._lock, self._db:
+            return _change(self._db, shown, "status = ?", status)
+
+    def delete(self, shown: Routine) -> bool:
+        with self._lock, self._db:
+            return (
+                self._db.execute(
+                    "DELETE FROM routines WHERE id = ? AND version = ?", (shown.id, shown.version)
+                ).rowcount
+                > 0
             )
-
-    def set_status(self, routine_id: int, status: RoutineStatus) -> None:
-        with self._lock, self._db:
-            self._db.execute("UPDATE routines SET status = ? WHERE id = ?", (status, routine_id))
-
-    def delete(self, routine_id: int) -> bool:
-        with self._lock, self._db:
-            return self._db.execute("DELETE FROM routines WHERE id = ?", (routine_id,)).rowcount > 0
 
     def record_run(
         self,
@@ -248,6 +282,26 @@ class RoutineBook:
         return int(row[0])
 
 
+def _change(db: sqlite3.Connection, shown: Routine, assignments: str, *values: object) -> Routine | None:
+    """Change exactly the version ``shown`` and return the routine as it is then."""
+    rows = db.execute(
+        f"UPDATE routines SET {assignments}, version = ? WHERE id = ? AND version = ? RETURNING *",  # noqa: S608
+        (*values, new_version(), shown.id, shown.version),
+    ).fetchall()
+    return _routine(rows[0]) if rows else None
+
+
+def activate_in(db: sqlite3.Connection, shown: Routine, approved_by: int | None) -> Routine | None:
+    """Activate a routine within the caller's transaction, see ``ApprovalBook.approve_routine``."""
+    return _change(
+        db,
+        shown,
+        "status = 'active', confirmed_at = COALESCE(confirmed_at, ?), approved_by = COALESCE(?, approved_by)",
+        time.time(),
+        approved_by,
+    )
+
+
 def _routine(row: sqlite3.Row) -> Routine:
     return Routine(
         id=row["id"],
@@ -266,6 +320,7 @@ def _routine(row: sqlite3.Row) -> Routine:
         daily_limit=int(row["daily_limit"]),
         created_at=row["created_at"],
         last_run_at=row["last_run_at"],
+        version=row["version"],
     )
 
 
