@@ -458,6 +458,8 @@ def test_driver_without_a_seat_cannot_pass(changed: Changed) -> None:
     case = changed({"torso": meshes.box((0, 0, 0), (1, 1, 1))})
     case.bracket_problem = ""
     assert status(case, "tool:back left head screw") == "open"
+    assert status(case, "hole:head screws") == "FAIL"
+    assert status(case, "screw:head") == "FAIL"
 
 
 def test_an_open_torso_fails_but_cannot_prove_a_bad_screw(
