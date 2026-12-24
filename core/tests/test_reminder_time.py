@@ -183,6 +183,8 @@ def test_a_local_time_that_names_no_single_instant_is_not_planned(
 
     assert not refused.ok and refused.outcome == "invalid"
     assert refused.say.startswith(INVALID) and reason in refused.say
+    assert due[11:16] not in refused.say
+    assert "Nenn mir eine andere Uhrzeit" in refused.say
     assert house.due() == []
 
 
@@ -194,6 +196,14 @@ def test_a_local_time_that_names_no_single_instant_is_not_planned(
         ("2027-10-31T02:30+02:00", "2027-10-31T02:30+02:00", "morgen um 02:30 vor der Zeitumstellung"),
         ("2027-10-31T02:30+01:00", "2027-10-31T02:30+01:00", "morgen um 02:30 nach der Zeitumstellung"),
         ("2027-10-31T01:30Z", "2027-10-31T02:30+01:00", "morgen um 02:30 nach der Zeitumstellung"),
+        ("2027-10-31T01:30:12Z", "2027-10-31T02:30:12+01:00", "morgen um 02:30 nach der Zeitumstellung"),
+        ("2027-10-31T02:30+01", "2027-10-31T02:30+01:00", "morgen um 02:30 nach der Zeitumstellung"),
+        ("20271031T071545+054515", "2027-10-31T02:30:30+01:00", "morgen um 02:30 nach der Zeitumstellung"),
+        (
+            "2027-10-31T07:15:15.25+05:45:15.25",
+            "2027-10-31T02:30+01:00",
+            "morgen um 02:30 nach der Zeitumstellung",
+        ),
         # Another offset names an instant too. It is shown and confirmed in the household's time.
         ("2027-10-31T07:15+05:45", "2027-10-31T02:30+01:00", "morgen um 02:30 nach der Zeitumstellung"),
         ("2027-10-30T23:30-04:00", "2027-10-31T04:30+01:00", "morgen um 04:30"),
@@ -212,6 +222,20 @@ def test_an_unambiguous_time_or_an_offset_is_kept(
     known = house.remind(due=due)
     assert known.outcome == "known" and known.say == f"Die Erinnerung habe ich schon: {said}."
     assert house.due() == [datetime.fromisoformat(local).timestamp()]
+
+
+@pytest.mark.parametrize("offset", ["+01:60", "-0160", "+00:00:60", "+010060", "+01:00:60.7"])
+def test_out_of_range_offset_components_are_refused_before_storing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offset: str
+) -> None:
+    house = Household(tmp_path, monkeypatch, "2027-10-30T12:00+02:00")
+
+    refused = house.remind(due=f"2027-10-31T02:30{offset}")
+
+    assert not refused.ok and refused.outcome == "invalid"
+    assert "Zeitversatz" in refused.say and "Nenn mir eine andere Uhrzeit" in refused.say
+    assert "02:30" not in refused.say and offset not in refused.say
+    assert house.due() == []
 
 
 def test_both_occurrences_of_a_time_are_two_reminders(
@@ -293,6 +317,7 @@ NO_DELAY: list[Any] = [
 NO_MOMENT: list[Any] = [
     *("0001-01-01T00:00", "9999-12-31T23:59", "9999-12-31T23:59-23:59", "0001-01-01T00:00+23:59"),
     *("2027-02-30T10:00", "2027-11-02T25:00", "2027-11-02T10:00+24:00", "10000-01-01T00:00"),
+    "2027-11-03T12:30+01:60\0",
     *("morgen", "", None, True, 10**400, 1825000000, [], {"at": "2027-11-03T10:00"}),
 ]
 

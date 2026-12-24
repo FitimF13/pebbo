@@ -7,8 +7,8 @@ When a reminder becomes due, Pebbo decides whether to say it out loud or to hand
 A person gives a delay ("in 75 minutes") or a date and time. Either way the core stores one instant and confirms it in the household's time zone (`PEBBO_TIMEZONE`, decision 133).
 
 - **A delay** is real elapsed time. If the clocks change in between, the reminder still comes after 75 minutes.
-- **A date and time** is the household's local time, unless it carries an offset such as `+01:00` or `Z`. With an offset it is that instant, whatever zone the offset belongs to.
-- **A local time that does not exist or happens twice** because the clocks change is not guessed. Nothing is stored. Pebbo says why and asks for another time or for the number of hours from now.
+- **A date and time** is the household's local time, unless it carries an offset such as `+01:00` or `Z`. A valid offset identifies one instant, whatever zone the offset belongs to. Offset minutes and seconds must be between 00 and 59.
+- **A local time that does not exist or happens twice** because the clocks change is not guessed. Nothing is stored. Pebbo explains why without repeating the submitted time and asks for another time or for the number of hours from now.
 - **When a delay or an offset selects a clock time that happens twice**, Pebbo says whether it is before or after the clocks change. It does the same when confirming an existing reminder. Pending reminders on opposite sides of the repeated period are kept separate, even when they fall within the usual ten-minute duplicate window.
 - **The range** goes from the next moment to 366 days ahead, measured in elapsed time. Anything else, and anything that is no time or number, is refused and nothing is stored.
 

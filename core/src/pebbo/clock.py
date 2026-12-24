@@ -13,6 +13,8 @@ MONTHS = (
     "Juli", "August", "September", "Oktober", "November", "Dezember",
 )  # fmt: skip
 MAX_REMINDER_AHEAD = timedelta(days=366)
+_OFFSET_WITH_MINUTES = re.compile(r"[+-][0-9]{2}:?([0-9]{2})(?::?([0-9]{2}))?(?:[.,][0-9]+)?\Z")
+_ASK_FOR_ANOTHER_TIME = "Nenn mir eine andere Uhrzeit oder sag, in wie vielen Stunden."
 
 
 def timezone() -> ZoneInfo:
@@ -63,8 +65,15 @@ def parse_due(value: str, reference: datetime | None = None) -> datetime:
     The result is in the zone of the reference.
     """
     reference = reference or now()
+    value = value.strip()
+    # fromisoformat carries excess offset minutes and seconds into the next unit.
+    offset = _OFFSET_WITH_MINUTES.search(value)
+    if offset and any(int(part) >= 60 for part in offset.groups(default="0")):
+        raise ValueError(f"Der Zeitversatz hat ungültige Minuten oder Sekunden. {_ASK_FOR_ANOTHER_TIME}")
     try:
-        moment = datetime.fromisoformat(value.strip())
+        if "\0" in value:
+            raise ValueError("NUL inside date or time")
+        moment = datetime.fromisoformat(value)
     except (ValueError, OverflowError) as error:
         raise ValueError("Die Zeit muss im Format JJJJ-MM-TTTHH:MM angegeben werden.") from error
     if moment.tzinfo is None:
@@ -86,10 +95,7 @@ def _only_instant(local: datetime) -> datetime:
     happens = (
         "nicht, weil die Uhr vorgestellt" if change > timedelta(0) else "zweimal, weil die Uhr zurückgestellt"
     )
-    raise ValueError(
-        f"{local:%H:%M} Uhr gibt es an diesem Tag {happens} wird. "
-        "Nenn mir eine andere Uhrzeit oder sag, in wie vielen Stunden."
-    )
+    raise ValueError(f"Diese Uhrzeit gibt es an diesem Tag {happens} wird. {_ASK_FOR_ANOTHER_TIME}")
 
 
 def is_repeated_time(local: datetime) -> bool:
