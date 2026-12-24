@@ -91,6 +91,8 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
         # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
         return ToolResult(outcome="known")
     replaced = _replaced(store, person.id, text_argument(arguments, "replaces"), fact)
+    if replaced is not None and context.state is not None and not context.same_conversation():
+        return ToolResult(ok=False, outcome="changed")
     try:
         # The control centre may remove the person at any moment, and their number may be given away.
         memory = store.add_memory(
@@ -134,6 +136,9 @@ def _replaced(store: Store, person_id: int, old: str, new: str) -> Memory | None
 
 
 async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+    # Neither a text match nor a quote found now need belong to the conversation that asked.
+    if context.state is not None and not context.same_conversation():
+        return ToolResult(ok=False, outcome="changed")
     person = speaker(context)
     what = text_argument(arguments, "what")
     store = context.store
@@ -169,7 +174,11 @@ def claim_voice(context: ToolContext, name: str) -> ToolResult:
     """Link the voice of this turn to the name once the person or the owner confirms it."""
     state = context.state
     store = context.store
-    claim = store.add_voice_claim(name, context.voice)
+    try:
+        claim = store.add_voice_claim(name, context.voice, candidates=context.candidates)
+    except LookupError:
+        return ToolResult(outcome="ignored")
+    name = claim.claimed_name
     state.claimed_names.add(name)
     logger.info("Voice claim {} created", claim.id)
     if claim.person_id is None:
@@ -197,8 +206,9 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     if state.last_utterance and not introduces_self(state.last_utterance, name):
         logger.info("A name was mentioned, but nobody introduced themselves")
         return ToolResult(outcome="ignored")
-    known = context.store.find_similar_person(name)
-    name = known.name if known else name
+    heard = name
+    known = context.store.find_similar_person(heard, among=context.candidates)
+    name = known.name if known else heard
     if name in state.claimed_names:
         return ToolResult(outcome="pending")
     if context.voice is None:
@@ -209,7 +219,7 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
             "deine Stimme merken kann.",
             outcome="waiting",
         )
-    return claim_voice(context, name)
+    return claim_voice(context, heard)
 
 
 def register_memory_tools(registry: ToolRegistry) -> None:

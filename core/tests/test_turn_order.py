@@ -661,6 +661,31 @@ def test_words_that_are_known_when_the_conversation_ends_are_not_the_next_voices
 
 
 @pytest.mark.usefixtures("patient")
+def test_a_sound_without_words_does_not_clear_known_guest_words_at_sleep(decisions: Decisions) -> None:
+    left = "Halt mal kurz, vergiss das bitte"
+
+    async def talk(room: LiveRoom) -> None:
+        async def interrupts() -> None:
+            room.turns.complete = False
+            await room.hear(GUEST, 2.0)
+            await room.understand(left)
+            await room.hear(GUEST, 0.5)  # No transcript.
+
+        await goodbye(room, interrupts)
+        assert room.quotes(room.sara) == [SEASIDE]
+        room.silence += 6  # The next speaker is recognised on her own.
+        room.turns.complete = True
+        await room.hear(room.sara.id, 2.0)
+        await room.understand(f"Hey Pebbo, {HERS}")
+        assert room.quotes(room.sara) == [SEASIDE]
+        asks_again(room, f"{left} Hey Pebbo, {HERS}")
+        room.end()
+
+    room = live(decisions, talk)
+    assert room.quotes(room.sara) == [SEASIDE]
+
+
+@pytest.mark.usefixtures("patient")
 @pytest.mark.parametrize("late", [False, True], ids=["one after the other", "words late"])
 @pytest.mark.parametrize("pause", [0, 6])
 def test_words_ignored_while_pebbo_sleeps_take_what_was_left_before_them_along(

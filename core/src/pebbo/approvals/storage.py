@@ -188,6 +188,7 @@ class ApprovalBook:
     """Thread-safe access to the approval tables."""
 
     def __init__(self, store: Store) -> None:
+        self._store: Store = weakref.proxy(store)
         self._db, self._lock = store.extension(SCHEMA)
 
     # Rules ----------------------------------------------------------------
@@ -296,13 +297,16 @@ class ApprovalBook:
         now: float,
         expires_at: float,
         max_open: int,
+        voice_epoch: int | None,
     ) -> tuple[Approval | None, bool]:
         """Open an approval. Returns it and whether it is new.
 
         The same call that is still waiting is returned instead of a second one. ``None`` means
-        the person already has ``max_open`` requests waiting.
+        the person already has ``max_open`` requests waiting. A revoked voice raises ``LookupError``.
         """
         with self._lock, self._db:
+            # The control API can reset a voice on another thread. Both writes share this lock.
+            self._store.check_voice_epoch_locked(actor_id, voice_epoch)
             row = self._db.execute(
                 "SELECT * FROM approvals WHERE digest = ? AND status = 'pending' AND expires_at > ?",
                 (digest, now),

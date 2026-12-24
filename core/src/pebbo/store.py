@@ -209,11 +209,14 @@ class Store:
 
     def people(self) -> list[Person]:
         with self._lock:
-            rows = self._db.execute(
-                "SELECT p.*, COALESCE(v.samples, 0) AS samples FROM people p "
-                "LEFT JOIN voiceprints v ON v.person_id = p.id ORDER BY p.id"
-            ).fetchall()
-            return [self._person(row) for row in rows]
+            return self._people()
+
+    def _people(self) -> list[Person]:
+        rows = self._db.execute(
+            "SELECT p.*, COALESCE(v.samples, 0) AS samples FROM people p "
+            "LEFT JOIN voiceprints v ON v.person_id = p.id ORDER BY p.id"
+        ).fetchall()
+        return [self._person(row) for row in rows]
 
     def person(self, person_id: int) -> Person | None:
         with self._lock:
@@ -228,13 +231,14 @@ class Store:
         wanted = name.strip().lower()
         return next((person for person in self.people() if person.name.lower() == wanted), None)
 
-    def find_similar_person(self, name: str) -> Person | None:
+    def find_similar_person(self, name: str, *, among: list[Person] | None = None) -> Person | None:
         """Find a person whose name sounds like ``name``, for names misheard by speech recognition."""
-        exact = self.find_person(name)
+        people = self.people() if among is None else among
+        wanted = name.strip().lower()
+        exact = next((person for person in people if person.name.lower() == wanted), None)
         if exact or len(name.strip()) < 3:
             return exact
-        wanted = name.strip().lower()
-        scored = [(SequenceMatcher(None, wanted, p.name.lower()).ratio(), p) for p in self.people()]
+        scored = [(SequenceMatcher(None, wanted, p.name.lower()).ratio(), p) for p in people]
         score, person = max(scored, key=lambda pair: pair[0], default=(0.0, None))
         return person if score >= SIMILAR_NAME else None
 
@@ -307,9 +311,18 @@ class Store:
         self._voice_epochs[person_id] = self._voice_epochs.get(person_id, 0) + 1
         self._db.execute("DELETE FROM voiceprints WHERE person_id = ?", (person_id,))
 
-    def add_voice_claim(self, claimed_name: str, embedding: np.ndarray) -> VoiceClaim:
-        person = self.find_similar_person(claimed_name)
+    def add_voice_claim(
+        self, claimed_name: str, embedding: np.ndarray, *, candidates: list[Person] | None = None
+    ) -> VoiceClaim:
+        """A suggestion must still match the same person as before the decision, or nobody both times."""
         with self._lock, self._db:
+            person = self.find_similar_person(claimed_name, among=self._people())
+            if candidates is not None:
+                before = self.find_similar_person(claimed_name, among=candidates)
+                if before != person:
+                    raise LookupError("The person this voice was proposed for has changed.")
+                if person is not None:
+                    claimed_name = person.name
             cursor = self._db.execute(
                 "INSERT INTO voice_claims (claimed_name, person_id, embedding, created_at) "
                 "VALUES (?, ?, ?, ?)",
@@ -362,7 +375,7 @@ class Store:
             raise ValueError("A memory needs text.")
         now = time.time()
         with self._lock, self._db:
-            self._check_epoch(person_id, epoch)
+            self.check_voice_epoch_locked(person_id, epoch)
             if replaces is not None and replaces.person_id == person_id:
                 self._delete_same(replaces)
             cursor = self._db.execute(
@@ -423,7 +436,7 @@ class Store:
     def forget_memory(self, memory: Memory, *, epoch: int) -> bool:
         """Delete this very memory of a person. Raises ``LookupError`` like :meth:`add_memory`."""
         with self._lock, self._db:
-            self._check_epoch(memory.person_id, epoch)
+            self.check_voice_epoch_locked(memory.person_id, epoch)
             return self._delete_same(memory)
 
     def _delete_same(self, memory: Memory) -> bool:
@@ -437,7 +450,7 @@ class Store:
             > 0
         )
 
-    def _check_epoch(self, person_id: int | None, epoch: int | None) -> None:
+    def check_voice_epoch_locked(self, person_id: int | None, epoch: int | None) -> None:
         """Call it with the lock held, in the same transaction as what is written."""
         if epoch is not None and person_id is not None and self._voice_epochs.get(person_id, 0) != epoch:
             raise LookupError("The voice this was recognised by was deleted.")
@@ -448,7 +461,7 @@ class Store:
         With ``epoch``, raises ``LookupError`` like :meth:`add_memory`.
         """
         with self._lock, self._db:
-            self._check_epoch(person_id, epoch)
+            self.check_voice_epoch_locked(person_id, epoch)
             self._db.execute(
                 "UPDATE memories SET source = ? WHERE person_id = ? AND kind = 'summary' AND source = ?",
                 (WITHDRAWN_SUMMARY, person_id, QUOTED_SUMMARY),
@@ -457,7 +470,7 @@ class Store:
     def prune_summaries(self, person_id: int, keep: int = 20, *, epoch: int | None = None) -> None:
         """Keep the newest quoted summaries. Those no longer in use are never removed here."""
         with self._lock, self._db:
-            self._check_epoch(person_id, epoch)
+            self.check_voice_epoch_locked(person_id, epoch)
             self._db.execute(
                 "DELETE FROM memories WHERE person_id = ? AND kind = 'summary' AND source = ? AND id NOT IN "
                 "(SELECT id FROM memories WHERE person_id = ? AND kind = 'summary' AND source = ? "

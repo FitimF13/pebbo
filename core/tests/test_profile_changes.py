@@ -328,6 +328,34 @@ def test_removing_the_person_while_the_context_is_put_together(decisions: Decisi
     assert scene(talk, decisions).switched == []
 
 
+@pytest.mark.parametrize("when", ["devices", "dispatch"])
+def test_the_decision_model_gets_nothing_if_preparation_outlasts_the_voice(
+    decisions: Decisions, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    async def talk(room: Room) -> None:
+        async def devices(_context: ToolContext) -> str:
+            if when == "devices":
+                room.store.reset_voice(room.alex.id)
+            return LIGHT
+
+        agent = room.personal._agent
+        schemas = agent._registry.schemas
+
+        def tools() -> list[dict[str, Any]]:
+            if when == "dispatch":
+                room.store.reset_voice(room.alex.id)
+            return schemas()
+
+        monkeypatch.setattr(agent._registry, "schemas", tools)
+        agent._registry.add_context(ContextSource("home", devices))
+        room.store.add_memory(room.alex.id, "fact", "Mag Nelkenfalter")
+        assert await agent.act(room.alex, [{"role": "user", "content": SAID}]) == []
+        assert room.store.voice_epoch(room.alex.id) != room.alex.voice_epoch
+        assert decisions.told == []
+
+    scene(talk, decisions)
+
+
 def test_a_tool_runs_only_if_the_right_to_it_outlasts_the_second_look() -> None:
     store, ran = Store(":memory:"), []
     alex = store.add_person("Alex", "owner")
@@ -627,6 +655,84 @@ def test_an_introduction_overtaken_by_someone_else_is_stored_for_nobody(
         deciding.set()
         await room.personal.wait_for_decisions()
         assert claims(room) == {} and room.state.claimed_names == set()
+
+    scene(talk, decisions)
+
+
+@pytest.mark.parametrize("change", ["speaking", "waiting for words", "same name", "closer match", "reset"])
+def test_an_introduction_can_expire_even_before_the_next_turn(decisions: Decisions, change: str) -> None:
+    async def talk(room: Room) -> None:
+        deciding = decisions.hold()
+        name = "Alexa" if change == "closer match" else "Alex"
+        decisions.next = [("introduce", {"name": name})]
+        await room.speak(9, 4.0)
+        room.write(f"Ich bin {name} und wohne auch hier")
+        await room.handle()
+        while not decisions.told:
+            await asyncio.sleep(0.01)
+        if change == "speaking":
+            await room.start_speaking()
+        elif change == "waiting for words":
+            await room.speak(8, 4.0)
+        elif change == "same name":
+            room.store.remove_person(room.alex.id)
+            assert room.store.add_person("Alex", "adult").id == room.alex.id
+        elif change == "closer match":
+            assert room.store.find_similar_person(name) == room.alex
+            room.store.add_person(name, "adult")
+        else:
+            room.store.reset_voice(room.alex.id)
+        deciding.set()
+        await room.personal.wait_for_decisions()
+        assert claims(room) == {} and room.state.claimed_names == set()
+
+    scene(talk, decisions)
+
+
+def test_a_decision_that_has_not_started_cannot_borrow_the_next_conversation(
+    decisions: Decisions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def talk(room: Room) -> None:
+        async def end_before_task_starts(_person: Person | None) -> list[str]:
+            if not room.state.conversation:
+                room.end()
+                room.store.add_memory(room.sara.id, "fact", "Mag Nelkenfalter")
+            return []
+
+        agent = room.personal._agent
+        monkeypatch.setattr(agent, "source_context", end_before_task_starts)
+        decisions.next = [("forget", {"what": "Nelkenfalter"})]
+        await room.speak(room.sara.id)
+        room.write("Vergiss die Nelkenfalter")
+        await room.handle()
+        await room.personal.wait_for_decisions()
+        assert decisions.told == [] and "Mag Nelkenfalter" in room.facts(room.sara)
+
+    scene(talk, decisions)
+
+
+@pytest.mark.parametrize("change", ["forget", "replace"])
+def test_an_old_decision_cannot_change_a_later_fact_or_quote(decisions: Decisions, change: str) -> None:
+    async def talk(room: Room) -> None:
+        deciding = decisions.hold()
+        decisions.next = (
+            [("forget", {"what": "Kaffee"})]
+            if change == "forget"
+            else [("remember", {"text": "Trinkt Kaffee ohne Zucker", "explicit": True})]
+        )
+        await room.speak(room.sara.id)
+        room.write("Vergiss den Kaffee" if change == "forget" else "Ich trinke Kaffee ohne Zucker")
+        await room.handle()
+        while not decisions.told:
+            await asyncio.sleep(0.01)
+        room.end()
+        room.state.begin_turn({"role": "user", "content": TENNIS})
+        room.store.add_memory(room.sara.id, "fact", "Trinkt Kaffee mit Zucker")
+        room.store.add_memory(room.sara.id, "summary", f"Sara sagte: «{TENNIS}»", source=QUOTED_SUMMARY)
+        before = room.facts(room.sara), room.quotes(room.sara)
+        deciding.set()
+        await room.personal.wait_for_decisions()
+        assert (room.facts(room.sara), room.quotes(room.sara)) == before
 
     scene(talk, decisions)
 

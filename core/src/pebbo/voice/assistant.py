@@ -626,7 +626,7 @@ class ActionAgent:
         word_missing: bool,
     ) -> list[tuple[str, ToolResult]]:
         talk: RoutineTalk = context.talk
-        calls = await self._decide(person, messages, talk, unsure=context.unsure)
+        calls = await self._decide(person, messages, context)
         if calls is None:
             return [("decision", UNDECIDED)]
         if word_missing:
@@ -677,9 +677,7 @@ class ActionAgent:
         self,
         person: Person | None,
         messages: list[dict[str, Any]],
-        talk: RoutineTalk,
-        *,
-        unsure: bool = False,
+        context: ToolContext,
     ) -> list[tuple[str, dict[str, Any]]] | None:
         """The tools to use, or ``None`` if the model failed."""
         store = self._state.store
@@ -687,29 +685,35 @@ class ActionAgent:
         reminders = [r.text for r in store.reminders(person.id)] if person else []
         # The device names and rooms, so the agent switches the right device. Never for guests.
         devices = await self.source_context(person)
+        if not context.stands():
+            return []
+        talk: RoutineTalk = context.talk
         question = talk.decision_block(person.name, person.id) if person else ""
-        if person is None and unsure:
+        if person is None and context.unsure:
             # That a question is open, so a yes gets its honest answer. Not what it is about.
             question = talk.unsure_block()
+
+        def decide() -> list[tuple[str, dict[str, Any]]]:
+            # A worker may only become available after the voice or pairing was revoked.
+            if not context.stands():
+                return []
+            return choose_actions(
+                *self._decider,
+                tools,
+                messages,
+                person.name if person else GUEST,
+                facts,
+                reminders,
+                devices,
+                question,
+                # The request ends with the wait, so an abandoned decision frees the model.
+                timeout=_DECISION_TIMEOUT_SECONDS,
+            )
+
         started = time.monotonic()
         try:
-            actions = await asyncio.wait_for(
-                asyncio.to_thread(
-                    choose_actions,
-                    self._decider[0],
-                    self._decider[1],
-                    self._registry.schemas(),
-                    messages,
-                    person.name if person else GUEST,
-                    facts,
-                    reminders,
-                    devices,
-                    question,
-                    # The request ends with the wait, so an abandoned decision frees the model.
-                    timeout=_DECISION_TIMEOUT_SECONDS,
-                ),
-                _DECISION_TIMEOUT_SECONDS,
-            )
+            tools = self._registry.schemas()
+            actions = await asyncio.wait_for(asyncio.to_thread(decide), _DECISION_TIMEOUT_SECONDS)
         except TimeoutError:  # The conversation goes on without the action.
             logger.warning("No decision on actions within {:.0f} s", _DECISION_TIMEOUT_SECONDS)
             return None
@@ -882,6 +886,7 @@ class PersonalContext(FrameProcessor):
                     turn,
                     self._speaker,
                     said,
+                    turn_count=self._state.turn_count,
                     unsure=self._unsure,
                     cuts=cuts,
                     lost=lost,
@@ -1102,11 +1107,15 @@ class PersonalContext(FrameProcessor):
         speaker: Person | None,
         messages: list[dict[str, Any]],
         *,
+        turn_count: int,
         unsure: bool,
         cuts: int,
         lost: int | None,
         word_missing: bool,
     ) -> None:
+        # A task scheduled just before the end must not start with the next turn's context.
+        if self._state.turn_count != turn_count:
+            return
         results: list[tuple[str, ToolResult]] = []
         talk = self._state.routines
         try:

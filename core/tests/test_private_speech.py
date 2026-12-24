@@ -239,9 +239,17 @@ def test_a_yes_in_the_echo_of_a_reminder_is_no_consent(play: Play, said: str) ->
     play(scene)
 
 
+def pending_save(stage: Stage, *, direct: bool, unspoken: bool = False) -> None:
+    talk = stage.state.routines
+    pending = talk.question
+    assert pending is not None and pending.kind == "save" and pending.person_id == stage.sara.id
+    assert pending.direct is direct and talk.unspoken is (pending if unspoken else None)
+
+
 async def answer_once(stage: Stage, *, ask_again: bool = False) -> None:
     """One yes reaches the agent once. It either saves one draft or repeats the question."""
     assert stage.routines() == ["draft"] and question(stage)
+    pending_save(stage, direct=not ask_again)
     before, questions = len(stage.turns()), str(stage.played).count(SAVE_QUESTION)
     stage.does(YES)
     await stage.say(stage.sara.id, "Ja")
@@ -249,6 +257,10 @@ async def answer_once(stage: Stage, *, ask_again: bool = False) -> None:
     assert stage.turns()[before:] == ["Ja"]
     assert str(stage.played).count(SAVE_QUESTION) == questions + int(ask_again)
     assert stage.routines() == (["draft"] if ask_again else ["active"])
+    if ask_again:
+        pending_save(stage, direct=True)
+    else:
+        assert stage.state.routines.question is None
     assert stage.lit() == 0
 
 
@@ -297,13 +309,15 @@ def test_a_question_that_waited_behind_a_reminder_can_be_answered(play: Play) ->
         said, asked = asyncio.Event(), asyncio.Event()
         stage.slow = {"Quittenmus": said, SAVE_QUESTION: asked}
         reminder = stage.remind(REMINDER)
-        await asyncio.sleep(0.1)
+        await stage.until(lambda: "Quittenmus" in stage.started)
         release()
-        await stage.until(lambda: stage.routines() == ["draft"])
-        await asyncio.sleep(0.2)
-        assert stage.announced == 0
+        await stage.until(lambda: SAVE_QUESTION in stage.queued)
+        assert stage.announced == 0 and SAVE_QUESTION not in stage.started
+        pending_save(stage, direct=False, unspoken=True)
         said.set()
         assert await reminder == "played" and not question(stage)
+        await stage.until(lambda: SAVE_QUESTION in stage.started)
+        pending_save(stage, direct=False, unspoken=True)
         asked.set()
         await stage.until(lambda: question(stage) and not stage.speaking)
         await stage.silence()
@@ -333,19 +347,19 @@ def test_a_question_behind_a_stopped_reminder_is_asked_and_can_be_answered(play:
     async def scene(stage: Stage) -> None:
         release = await teach(stage)
         reminder = await reminded(stage, 1.5)
+        ready = asyncio.Event()
+        ready.set()
+        stage.slow[SAVE_QUESTION] = ready
         release()
-        await stage.until(lambda: stage.routines() == ["draft"])
-        await asyncio.sleep(0.3)
+        await stage.until(lambda: SAVE_QUESTION in stage.queued)
+        pending_save(stage, direct=False, unspoken=True)
         assert not question(stage), "it waits behind the reminder"
         # Someone speaks at another Pebbo.
         stage.hush()
         assert await reminder == "lost"
         await stage.until(lambda: question(stage) and not stage.speaking)
         await stage.silence()
-        stage.does(YES)
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["active"]
+        await answer_once(stage)
 
     play(scene)
 

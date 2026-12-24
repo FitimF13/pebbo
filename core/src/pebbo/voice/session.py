@@ -256,6 +256,8 @@ class ConversationState:
     # The frame with which the newest speech began. A transcript says which speech it is of
     # (``pebbo.voice.speech_order``).
     newest_speech: int | None = None
+    # The same marker when the turn began, before waiting for identification or a decision.
+    turn_speech: int | None = None
     # Whether someone is speaking right now, as far as the speaker tap knows.
     _speaking: bool = False
     # A number may change hands even before the audio reaches the recognizer.
@@ -415,6 +417,7 @@ class ConversationState:
                 # part of what was identified, so the turn is nobody's for sure.
                 voices.append(Voice(self._heard, fresh=False, whole=False, done=True, worded=True))
             self.turns.append(SpokenTurn(message, voices, late=self._late))
+            self.turn_speech = self.newest_speech
             self._late = [*self._late, *voices] if self._behind else []
             self.turn_count += 1
         return self.turns[-1]
@@ -657,8 +660,10 @@ class ConversationState:
             open_words.add(None)
         self._voices, self._late = [], []
         if open_words:
-            worded = None if None in open_words else True
+            # A later final transcript can rule out a sound without words. It cannot undo
+            # words already in the aggregator, even if both shared this marker.
+            worded = True if True in open_words else None
             self._voices = [
                 Voice(self._heard, fresh=False, whole=False, done=True, worded=worded, leftover=True)
             ]
-            self._mixed_up = self._mixed_up or worded is None
+            self._mixed_up = self._mixed_up or None in open_words
