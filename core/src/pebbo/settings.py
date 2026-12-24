@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from pebbo.languages import LANGUAGES
 from pebbo.netguard import is_home_address, is_local_address
 
 FILE_NAME = "settings.json"
@@ -167,6 +168,7 @@ SETTINGS = {
         Setting("llm_model", _model),
         Setting("llm_base_model", _model),
         Setting("decision_model", _model, empty=True),
+        Setting("language", _one_of(*LANGUAGES)),
         Setting("whisper_model", _model),
         Setting("whisper_cpu_model", _model),
         Setting("whisper_device", _one_of("auto", "cuda", "cpu")),

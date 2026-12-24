@@ -8,6 +8,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - "Hey Pebbo" or "Pebbo" wakes it. After that the conversation flows without the wake word until Pebbo says goodbye or it goes quiet.
 - Speech recognition with Whisper large-v3-turbo on an NVIDIA GPU (Whisper `small` on the CPU without one), answers from Ministral 3 8B through Ollama, a German voice from Pocket TTS.
+- The speech models can be set to English per core with `pebbo setup --set language=en`. This is a first step: Pebbo still thinks and answers in German, and English was not tested with real models, see [speech language](running.md#speech-language).
 - Pebbo answers while it decides on actions and starts speaking at the first clause of its answer. In a first short series of 7 turns on the reference PC its first word came 2.21 s after the end of a sentence (median); the target of 1.5 s is not reached, and the state as released has not been measured. What it did is said right after the answer. If you say "Stopp" or something new before a device action was sent, it is not started, and Pebbo waits for words you have already begun. "Mhm" or "danke" does not cancel it. What was already sent to a device is not taken back.
 - Pebbo aims for one or two short sentences, longer when you ask for more, and leaves out closing phrases.
 - Interruptions work, "mhm" and "ja" do not stop Pebbo, "stopp" does.

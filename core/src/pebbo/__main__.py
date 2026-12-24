@@ -39,6 +39,7 @@ def _serve() -> int:
     from pebbo.access import SERVER_OPTIONS
     from pebbo.app import create_app
     from pebbo.config import ServerConfig, VoiceConfig
+    from pebbo.languages import DEFAULT
     from pebbo.logs import configure_logging
     from pebbo.models_router import ComputeDevice, ModelRouter
     from pebbo.people.speaker import MODEL_FILE, SpeakerRecognizer
@@ -47,7 +48,7 @@ def _serve() -> int:
     from pebbo.setup.report import redact
     from pebbo.store import Store, default_data_dir
     from pebbo.voice import actions, assistant, models
-    from pebbo.voice.models import preload
+    from pebbo.voice.models import SpeechMismatchError, preload
     from pebbo.voice.ollama_setup import warm_up
     from pebbo.voice.pipeline import VoiceServices
 
@@ -78,11 +79,18 @@ def _serve() -> int:
     router.refresh()
     services = VoiceServices(voice_config, store, ReminderScheduler(store), recognizer, router=router)
     logger.info("Data is stored in {}", data_dir)
+    language = voice_config.speech_language
+    if language.code != DEFAULT:
+        logger.warning("Speech is set to {}, but Pebbo still answers in German.", language.name)
     logger.info("Loading speech models and the language model")
     try:
-        preload(*services.speech, "german")
+        preload(services.speech, language, voice_config.tts_voice)
         device = router.current()
         warm_up(device.base_url, device.model)
+    except SpeechMismatchError as error:
+        logger.error("{} Run 'pebbo doctor'.", error)
+        store.close()
+        return 1
     except Exception as error:
         logger.debug("Loading the models failed\n{}", redact(traceback.format_exc()))
         logger.error("Pebbo cannot load its models ({}). Run 'pebbo doctor'.", type(error).__name__)
@@ -90,7 +98,7 @@ def _serve() -> int:
         return 1
     logger.info("Warming up, so the first answer is as fast as the next")
     try:
-        models.warm_up(services.speech, voice_config.language, "german", voice_config.tts_voice)
+        models.warm_up(services.speech, language, voice_config.tts_voice)
         # The same model decides and answers on another compute device (see run_conversation).
         decider = (voice_config.decision_model if device.id == 0 else "") or device.model
         actions.warm_up(device.base_url, decider, services.registry.schemas())
@@ -124,6 +132,7 @@ def _download_models() -> int:
     from pebbo.store import default_data_dir
 
     config, data_dir = VoiceConfig(), default_data_dir()
+    _check_speech_choice(config)
     try:
         _download_speech_models(config)
         target = data_dir / "models" / MODEL_FILE
@@ -147,20 +156,32 @@ def _download_models() -> int:
     return 0
 
 
-def _download_speech_models(config: VoiceConfig) -> None:
-    from pebbo.setup.report import redact
-    from pebbo.voice.models import preload, speech_model
+def _speech(config: VoiceConfig) -> tuple[str, str, str]:
+    from pebbo.hardware import speech_model
 
-    speech = speech_model(
+    return speech_model(
         config.whisper_model, config.whisper_device, config.whisper_compute_type, config.whisper_cpu_model
     )
+
+
+def _check_speech_choice(config: VoiceConfig) -> None:
+    """Refuse a model or voice that does not fit the language before anything is downloaded."""
+    from pebbo.setup.home import SetupError
+    from pebbo.setup.speech import mismatch
+
+    if problem := mismatch(config.speech_language, _speech(config), config.tts_voice):
+        message, setting = problem
+        raise SetupError(f"{message} Nothing was downloaded. Choose another one, for example {setting}.")
+
+
+def _download_speech_models(config: VoiceConfig) -> None:
+    from pebbo.setup.report import redact
+    from pebbo.voice.models import preload
+
+    speech, language = _speech(config), config.speech_language
     whisper = redact(speech[0])
-    print(f"Downloading Whisper '{whisper}' and the German Pocket TTS model from Hugging Face ...")
-    preload(*speech, "german")
-
-    from pocket_tts import TTSModel
-
-    TTSModel.load_model(language="german").get_state_for_audio_prompt(config.tts_voice)
+    print(f"Downloading Whisper '{whisper}' and the {language.name} Pocket TTS model from Hugging Face ...")
+    preload(speech, language, config.tts_voice)
 
 
 def _setup(arguments: argparse.Namespace, data_dir: Path) -> int:

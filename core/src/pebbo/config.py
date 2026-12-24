@@ -10,9 +10,18 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from pebbo.languages import DEFAULT, DEFAULT_VOICE, LANGUAGES, SpeechLanguage
+
 
 def _env(name: str, default: str) -> str:
     return os.environ.get(f"PEBBO_{name}", default)
+
+
+def _language() -> str:
+    code = _env("LANGUAGE", DEFAULT).lower()
+    if code not in LANGUAGES:
+        raise ValueError(f"PEBBO_LANGUAGE must be one of {', '.join(LANGUAGES)}.")
+    return code
 
 
 def _web_dist() -> str | None:
@@ -28,13 +37,14 @@ def _web_dist() -> str | None:
 class VoiceConfig:
     """Settings for the voice pipeline."""
 
-    language: str = field(default_factory=lambda: _env("LANGUAGE", "de"))
+    # What Pebbo hears and speaks. The display language of a browser or phone does not change it.
+    language: str = field(default_factory=_language)
     whisper_model: str = field(default_factory=lambda: _env("WHISPER_MODEL", "large-v3-turbo"))
     whisper_device: str = field(default_factory=lambda: _env("WHISPER_DEVICE", "auto"))
     whisper_compute_type: str = field(default_factory=lambda: _env("WHISPER_COMPUTE_TYPE", "int8_float16"))
     # Used instead when there is no NVIDIA GPU, for example on an always-on mini PC.
     whisper_cpu_model: str = field(default_factory=lambda: _env("WHISPER_CPU_MODEL", "small"))
-    tts_voice: str = field(default_factory=lambda: _env("TTS_VOICE", "vera"))
+    tts_voice: str = field(default_factory=lambda: _env("TTS_VOICE", DEFAULT_VOICE))
     # Raises pitch and tempo of the voice by this factor, for example 1.1 for a cuter sound.
     tts_pitch: float = field(default_factory=lambda: float(_env("TTS_PITCH", "1.0")))
     llm_base_url: str = field(default_factory=lambda: _env("LLM_BASE_URL", "http://127.0.0.1:11434/v1"))
@@ -49,6 +59,10 @@ class VoiceConfig:
     # Keep the GPU at speed while someone speaks to Pebbo in a conversation (pebbo.voice.models).
     keep_gpu_awake: bool = field(default_factory=lambda: _env("KEEP_GPU_AWAKE", "0") == "1")
     require_wake_phrase: bool = field(default_factory=lambda: _env("REQUIRE_WAKE_PHRASE", "1") == "1")
+
+    @property
+    def speech_language(self) -> SpeechLanguage:
+        return LANGUAGES[self.language]
 
 
 @dataclass(frozen=True)

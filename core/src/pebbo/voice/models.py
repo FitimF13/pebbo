@@ -26,6 +26,7 @@ from pipecat.utils.time import time_now_iso8601
 from pocket_tts import TTSModel
 
 from pebbo.hardware import speech_model as speech_model  # Re-exported for the pipeline.
+from pebbo.languages import SpeechLanguage
 from pebbo.voice.wake import addresses_pebbo
 
 
@@ -162,20 +163,31 @@ class SharedWhisperSTTService(WhisperSTTService):
             raise ValueError(unsupported)
 
 
-def preload(whisper_name: str, whisper_device: str, whisper_compute_type: str, tts_language: str) -> None:
-    """Load the speech models before the first conversation starts."""
-    whisper_model(whisper_name, whisper_device, whisper_compute_type)
-    _pocket_tts_model(tts_language, False, None)
+class SpeechMismatchError(ValueError):
+    """Speech recognition does not know the configured language. The message is safe to show."""
 
 
-def warm_up(speech: tuple[str, str, str], language: str, tts_language: str, voice: str) -> None:
+def preload(speech: tuple[str, str, str], language: SpeechLanguage, voice: str) -> None:
+    """Load the speech models and the voice before the first conversation starts.
+
+    Everything a conversation needs in this language is loaded here. Otherwise a voice that is
+    missing after a language change would only show up when someone talks to Pebbo.
+    """
+    if language.code not in whisper_model(*speech).supported_languages:
+        raise SpeechMismatchError(f"The Whisper model does not understand {language.name}.")
+    _pocket_tts_model(language.tts_model, False, None).get_state_for_audio_prompt(voice)
+
+
+def warm_up(speech: tuple[str, str, str], language: SpeechLanguage, voice: str) -> None:
     """Run speech recognition and speech synthesis once, on silence and one word.
 
     The first run of each is slow: on the reference PC the first transcription took over
     three seconds instead of 0.3, and the first synthesised word 0.8 instead of 0.3.
     """
-    segments, _ = whisper_model(*speech).transcribe(np.zeros(16_000, dtype=np.float32), language=language)
+    segments, _ = whisper_model(*speech).transcribe(
+        np.zeros(16_000, dtype=np.float32), language=language.code
+    )
     list(segments)  # Transcription is lazy and only runs when its segments are read.
-    tts = _pocket_tts_model(tts_language, False, None)
-    for _chunk in tts.generate_audio_stream(tts.get_state_for_audio_prompt(voice), "Hallo."):
+    tts = _pocket_tts_model(language.tts_model, False, None)
+    for _chunk in tts.generate_audio_stream(tts.get_state_for_audio_prompt(voice), language.warm_up_word):
         pass

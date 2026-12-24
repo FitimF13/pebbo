@@ -11,7 +11,6 @@ import asyncio
 import errno
 import json
 import os
-import re
 import shutil
 import socket
 import sqlite3
@@ -19,15 +18,16 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
-from importlib import metadata, util
+from importlib import metadata
 from pathlib import Path
 
 from pebbo import settings, vault
 from pebbo.access import REFUSAL
 from pebbo.config import ServerConfig, VoiceConfig
+from pebbo.languages import DEFAULT
 from pebbo.local_http import NotLocalError, request
 from pebbo.models_router import has_model, listed_models
-from pebbo.setup import credentials, home, models
+from pebbo.setup import credentials, home, models, speech
 from pebbo.setup.home import HomeStack
 from pebbo.setup.install import DATABASE
 from pebbo.setup.report import Item, Report, command, shell_path
@@ -60,6 +60,7 @@ def run_doctor(
         ("data_dir", lambda: _data_dir(data_dir)),
         ("database", lambda: _database(database, data_dir)),
         ("credentials", lambda: credentials.check(database, data_dir)),
+        ("language", lambda: _language(voice, data_dir)),
         ("graphics_card", lambda: _graphics_card(voice, data_dir)),
         ("speech_models", lambda: _speech_models(voice, data_dir)),
         ("speaker_model", lambda: _speaker_model(data_dir)),
@@ -146,6 +147,15 @@ def _database(database: Path, data_dir: Path) -> list[Item]:
     return items
 
 
+def _language(voice: VoiceConfig, data_dir: Path) -> list[Item]:
+    language = voice.speech_language
+    if language.code == DEFAULT:
+        return [Item("language", "ok", f"Pebbo listens and speaks in {language.name}.")]
+    message = f"Speech is set to {language.name}, but Pebbo still thinks and answers in German."
+    fix = f"For conversations, go back with {command(f'setup --set language={DEFAULT}', data_dir)}"
+    return [Item("language", "warning", message, fix)]
+
+
 def _graphics_card(voice: VoiceConfig, data_dir: Path) -> list[Item]:
     from pebbo.hardware import has_cuda
 
@@ -207,55 +217,43 @@ def _speech_models(voice: VoiceConfig, data_dir: Path) -> list[Item]:
 
     whisper = speech_model(
         voice.whisper_model, voice.whisper_device, voice.whisper_compute_type, voice.whisper_cpu_model
-    )[0]
+    )
+    language, chosen = voice.speech_language, voice.tts_voice
+    if problem := speech.mismatch(language, whisper, chosen):
+        message, setting = problem
+        return [Item("speech_models", "error", message, command(f"setup --set {setting}", data_dir))]
     missing = []
-    if not whisper_downloaded(whisper):
-        missing.append(f"Whisper {whisper}")
-    if not voice_downloaded(voice.tts_voice):
-        missing.append("the German Pocket TTS voice")
+    if not whisper_downloaded(whisper[0]):
+        missing.append(f"Whisper {whisper[0]}")
+    if not speech.tts_model_downloaded(language):
+        missing.append(f"the {language.name} Pocket TTS model")
+    if not speech.voice_downloaded(language, chosen):
+        missing.append(f"the voice {chosen} for {language.name}")
     if missing:
-        message = f"Not downloaded yet: {' and '.join(missing)}."
+        message = f"Not downloaded yet: {', '.join(missing)}."
         return [Item("speech_models", "error", message, command("setup --download-models", data_dir))]
-    return [Item("speech_models", "ok", "The speech models are on this computer.")]
+    message = f"The {language.name} speech models are on this computer."
+    if chosen.endswith(".safetensors"):
+        message += f" Whether the voice file was made for {language.name} cannot be checked."
+    return [Item("speech_models", "ok", message)]
 
 
 def whisper_downloaded(name: str) -> bool:
     """Whether the model is in the local cache. Never contacts a server."""
     from faster_whisper.utils import download_model
+    from huggingface_hub import try_to_load_from_cache
     from huggingface_hub.errors import LocalEntryNotFoundError
 
-    if Path(name).is_dir():
-        return (Path(name) / "model.bin").is_file()
     try:
-        return (Path(download_model(name, local_files_only=True)) / "model.bin").is_file()
+        model = Path(name) if Path(name).is_dir() else Path(download_model(name, local_files_only=True))
     except (LocalEntryNotFoundError, ValueError):  # Missing, or no such model.
         return False
-
-
-def voice_downloaded(voice: str) -> bool:
-    """Whether the German Pocket TTS files are in the local cache. Never contacts a server."""
-    from huggingface_hub import try_to_load_from_cache
-    from huggingface_hub.constants import HF_HUB_CACHE
-
-    # Read the pinned files from the package without importing it, which would load PyTorch.
-    package = util.find_spec("pocket_tts")
-    if package is None or package.origin is None:
-        return False
-    config = (Path(package.origin).parent / "config" / "german.yaml").read_text(encoding="utf-8")
-
-    def cached(key: str) -> bool:
-        match = re.search(rf"^\s*{key}: hf://([^/\s]+/[^/\s]+)/(\S+)@(\w+)\s*$", config, re.MULTILINE)
-        return match is not None and isinstance(
-            try_to_load_from_cache(match[1], match[2], revision=match[3]), str
-        )
-
-    weights = cached("weights_path") or cached("weights_path_without_voice_cloning")
-    repository = Path(HF_HUB_CACHE) / "models--kyutai--pocket-tts-without-voice-cloning"
-    pattern = f"snapshots/*/languages/german/embeddings/{voice}.safetensors"
-    known_voice = Path(voice).is_file() or (
-        re.fullmatch(r"\w+", voice) is not None and any(repository.glob(pattern))
+    # For a model without a tokenizer of its own, faster-whisper takes the one of Whisper tiny.
+    tiny = "openai/whisper-tiny" + (".en" if name.endswith(".en") else "")
+    tokenizer = (model / "tokenizer.json").is_file() or isinstance(
+        try_to_load_from_cache(tiny, "tokenizer.json"), str
     )
-    return weights and cached("tokenizer_path") and known_voice
+    return tokenizer and (model / "model.bin").is_file()
 
 
 def _speaker_model(data_dir: Path) -> list[Item]:

@@ -22,7 +22,7 @@ Ask what the owner has before you recommend buying anything. On Windows and Linu
 | Only a small PC without an NVIDIA card | Possible for trying it out, but slow. Speech recognition uses a small model on the CPU. |
 | A Mac | Not supported yet. |
 
-Allow about 20 GB of free disk space. The models take about 8 GB: Ministral 3 8B 6.0 GB, Whisper large-v3-turbo 1.6 GB and the German voice 0.3 GB. The computer must be on whenever Pebbo should listen. For the desk robot itself, see the [shopping list](../hardware/README.md), and suggest it only after Pebbo works on the PC.
+Allow about 20 GB of free disk space. The models take about 8 GB: Ministral 3 8B 6.0 GB, Whisper large-v3-turbo 1.6 GB and the German voice 0.3 GB. English speech models come on top if the owner wants to prepare them. The computer must be on whenever Pebbo should listen. For the desk robot itself, see the [shopping list](../hardware/README.md), and suggest it only after Pebbo works on the PC.
 
 ## 2. Install the programs
 
@@ -52,6 +52,8 @@ uv run pebbo setup --set instance_name=Home --set timezone=Europe/Zurich
 ```
 
 Every setting is listed in [running Pebbo](running.md#settings). Leave the rest at its default, so it can improve with updates. Repeating setup is safe: it changes only what you name and keeps everything else.
+
+Pebbo listens and speaks in German. `--set language=en` prepares the English speech models, but Pebbo still answers in German, so do not choose it for daily use yet. See [speech language](running.md#speech-language).
 
 Only if phones, a Pebbo body or a second instance should connect, and after asking the owner: `--set host=0.0.0.0`. The operating system may ask whether to allow connections. Allow private networks only.
 
