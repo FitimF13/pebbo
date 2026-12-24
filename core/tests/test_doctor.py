@@ -21,6 +21,7 @@ import pytest
 import uvicorn
 from loguru import logger
 from mcp.server.mcpserver import MCPServer
+from ports import silent_port
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pebbo import netguard
@@ -97,9 +98,10 @@ def home_assistant() -> Iterator[str]:
                 return
         await inner(scope, receive, send)
 
-    port = free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    thread = threading.Thread(target=server.run, args=([listener],), daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
     while not server.started and time.monotonic() < deadline:
@@ -187,7 +189,7 @@ def test_a_complete_instance_has_no_problems(ready: Run, data_dir: Path) -> None
 
 
 def test_a_directory_without_setup(data_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    os.environ.update(PEBBO_WHISPER_DEVICE="cpu", PEBBO_LLM_BASE_URL=f"http://127.0.0.1:{free_port()}/v1")
+    os.environ.update(PEBBO_WHISPER_DEVICE="cpu", PEBBO_LLM_BASE_URL=f"http://127.0.0.1:{silent_port()}/v1")
 
     assert main(["doctor", "--data-dir", str(data_dir)]) == 1
 
@@ -206,7 +208,7 @@ def test_missing_language_model_and_ollama(ready: Run, ollama: str) -> None:
     # The base model is there, so only Pebbo's own model has to be created.
     assert code == 1 and items["language_model"]["fix"].startswith("uv run pebbo setup --download-models")
 
-    code, items = ready("--set", f"llm_base_url=http://127.0.0.1:{free_port()}/v1")
+    code, items = ready("--set", f"llm_base_url=http://127.0.0.1:{silent_port()}/v1")
     assert code == 1 and "No Ollama answers" in items["language_model"]["message"]
 
 
@@ -222,7 +224,7 @@ def test_hints_for_a_language_model_on_another_computer(
     worker = ollama.replace("127.0.0.1", "worker.test")
 
     assert ready("--set", f"llm_base_url={worker}")[0] == 0
-    for change in ("llm_model=not-there", f"llm_base_url=http://worker.test:{free_port()}/v1"):
+    for change in ("llm_model=not-there", f"llm_base_url=http://worker.test:{silent_port()}/v1"):
         code, items = ready("--set", change)
         fix = items["language_model"]["fix"]
         assert code == 1 and "that computer" in fix and "--download-models" not in fix
@@ -233,7 +235,7 @@ def test_another_compute_device_keeps_pebbo_running(ready: Run, data_dir: Path, 
     ModelRouter(store, ComputeDevice(0, "Here", "", "", 0)).add("Worker", ollama, MODEL)
     store.close()
 
-    code, items = ready("--set", f"llm_base_url=http://127.0.0.1:{free_port()}/v1")
+    code, items = ready("--set", f"llm_base_url=http://127.0.0.1:{silent_port()}/v1")
 
     assert code == 0 and items["language_model"]["status"] == "warning"
 
@@ -314,7 +316,7 @@ def test_invalid_variables_and_overrides(ready: Run) -> None:
 def test_damaged_files_are_reported_and_kept(ready: Run, data_dir: Path, name: str) -> None:
     (data_dir / name).write_bytes(b"{ damaged " * 200)
     # Defaults apply without settings, so keep the other checks away from this computer's services.
-    os.environ["PEBBO_LLM_BASE_URL"] = f"http://127.0.0.1:{free_port()}/v1"
+    os.environ["PEBBO_LLM_BASE_URL"] = f"http://127.0.0.1:{silent_port()}/v1"
 
     code, items = ready()
 
@@ -350,7 +352,7 @@ def test_home_assistant_connection(ready: Run, data_dir: Path, home_assistant: s
     assert items["integration_2"]["status"] == items["integration_3"]["status"] == "skipped"
 
     add_server(data_dir, "Refused", home_assistant, "wrong")
-    add_server(data_dir, "Gone", f"http://127.0.0.1:{free_port()}/mcp", TOKEN)
+    add_server(data_dir, "Gone", f"http://127.0.0.1:{silent_port()}/mcp", TOKEN)
     code, items = ready()
     assert code == 1
     assert "refused the access token" in items["integration_4"]["message"]

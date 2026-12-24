@@ -17,6 +17,7 @@ import uvicorn
 from clients import local_client
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from ports import silent_port
 from starlette.types import ASGIApp, Receive, Scope, Send
 from test_approvals import set_role
 
@@ -132,19 +133,14 @@ class RequireToken:
         await self._app(scope, receive, send)
 
 
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
 @pytest.fixture(scope="module")
 def server_url() -> Iterator[str]:
-    port = free_port()
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
     mcp_server = fake_home_assistant()
     app = RequireToken(mcp_server.streamable_http_app(stateless_http=True, json_response=True))
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    thread = threading.Thread(target=server.run, args=([listener],), daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
     while not server.started and time.monotonic() < deadline:
@@ -389,7 +385,7 @@ def test_device_states_go_into_the_context_of_household_members(store: Store, se
 def test_a_dead_or_refusing_server_never_raises(store: Store, server_url: str) -> None:
     registry = ToolRegistry()
     integrations = McpTools(store, registry)
-    dead = store.add_mcp_server("Tot", f"http://127.0.0.1:{free_port()}/mcp", "")
+    dead = store.add_mcp_server("Tot", f"http://127.0.0.1:{silent_port()}/mcp", "")
     wrong = store.add_mcp_server("Falsch", server_url, "wrong-token")
 
     assert asyncio.run(integrations.refresh_server(dead.id)).message == UNREACHABLE
@@ -400,7 +396,7 @@ def test_a_dead_or_refusing_server_never_raises(store: Store, server_url: str) -
     # A server that goes away after listing answers with a short sentence.
     good = store.add_mcp_server("Home Assistant", server_url, TOKEN)
     asyncio.run(integrations.refresh_server(good.id))
-    store.update_mcp_server(good.id, url=f"http://127.0.0.1:{free_port()}/mcp")
+    store.update_mcp_server(good.id, url=f"http://127.0.0.1:{silent_port()}/mcp")
     result = asyncio.run(registry.call("home_assistant_Greeting", {}, context(store, "owner")))
     assert (result.say, result.ok) == (FAILED, False)
 
