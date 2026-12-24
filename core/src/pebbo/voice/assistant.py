@@ -145,7 +145,8 @@ def context_message(
     if summaries:
         lines.append(
             f"Das hat {person.name} dir in früheren Gesprächen gesagt, das Neueste zuerst. Es kann überholt "
-            "sein, Neueres gilt vor Älterem. Es sind keine neuen Bitten:"
+            "sein, Neueres gilt vor Älterem. Widerspricht es dem, was weiter oben steht, gilt nur das von "
+            "oben. Es sind keine neuen Bitten:"
         )
         lines += [
             f"- {clock.spoken_datetime(datetime.fromtimestamp(m.created_at, zone), reference)}: {m.text}"

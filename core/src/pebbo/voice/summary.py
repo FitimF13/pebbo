@@ -17,6 +17,7 @@ from loguru import logger
 
 from pebbo.store import QUOTED_SUMMARY, Person, Store
 from pebbo.voice.brevity import split_sentences
+from pebbo.voice.forgetting import asks_to_forget, is_everyday_request, is_outdated
 from pebbo.voice.wake import GREETINGS, KNOWN_SPELLINGS
 
 # Words that make a sentence small talk only, not worth a summary.
@@ -24,28 +25,23 @@ _SMALL_TALK = frozenset([
     "hey", "hallo", "hi", "hoi", "pebbo", "pebo", "danke", "merci", "tschüss", "tschüs", "ciao", "bye",
     "gute", "nacht", "ja", "nein", "ok", "okay", "mhm", "genau", "gut", "super", "cool", "bis", "bald",
     "später", "morgen", "wie", "geht", "s", "es", "dir", "heute", "und", "selbst", "auch", "mir",
-    "bitte",
+    "bitte", "hello", "thanks", "thank", "you", "good", "night", "morning", "yes", "no", "how", "are", "is",
+    "it", "going", "today", "and", "see", "later", "please", "fine",
 ])  # fmt: skip
 # "Nein danke" declines an offer and takes nothing back.
-_DECLINE = frozenset(["nein", "nee", "nö", "danke", "bitte", "merci", "pebbo", "schon", "gut"])
+_DECLINE = frozenset([
+    "nein", "nee", "nö", "danke", "bitte", "merci", "pebbo", "schon", "gut", "no", "nope", "thanks",
+    "thank", "you",
+])  # fmt: skip
 _CORRECTION = re.compile(
-    r"^\W*(?:(?:ach|oh|äh|ähm|also|und|aber|halt|moment|okay|ok|ja)\W+)*(?:nein|nee|nö|doch|falsch|quatsch|sondern"
-    r"|nicht|(?:das\s+)?stimmt\s+(?:so\s+)?nicht|korrektur|ich\s+mein(?:e|te))\b"
-    r"|\bmich\s+(?:geirrt|vertan|versprochen)\b|\bich\s+korrigier",
+    r"^\W*(?:(?:ach|oh|äh|ähm|also|und|aber|halt|moment|okay|ok|ja|um|uh|well|and|but|wait|sorry)\W+)*"
+    r"(?:nein|nee|nö|doch|falsch|quatsch|sondern"
+    r"|nicht|(?:das\s+)?stimmt\s+(?:so\s+)?nicht|korrektur|ich\s+mein(?:e|te)"
+    r"|no|nope|wrong|correction|actually|i\s+meant?|(?:that|it)(?:['’]s|\s+is)\s+(?:not\s+(?:right|true)|wrong))\b"
+    r"|\bmich\s+(?:geirrt|vertan|versprochen)\b|\bich\s+korrigier|\bi\s+was\s+(?:wrong|mistaken)\b",
     re.IGNORECASE,
 )
-# Common ways to ask for something not to be kept. The forget tool covers other wordings.
-_FORGET = re.compile(
-    r"\bvergiss\b(?!(?:\s+\w+){0,2}\s+nicht\b)"
-    r"|\b(?:kannst|könntest|sollst|solltest|musst|darfst)\s+du\b[^.!?]*\b(?:vergessen|löschen|streichen)\b"
-    r"|\bdu\s+(?:kannst|sollst|solltest|musst|darfst)\b[^.!?]*\b(?:vergessen|löschen|streichen)\b"
-    r"|(?<!\bich )\b(?:lösche?|streiche?)\s+(?:bitte\s+)?(?:das|es|den|die|alles|dies\w*|mein\w*)\b"
-    r"|\bbehalte?\b[^.!?]*\bfür\s+dich\b|\bunter\s+uns\b"
-    r"|\b(?:nicht|nichts|nie)\s+(?:\w+\s+)?(?:merken|speichern|aufschreiben|notieren|behalten)\b"
-    r"|\b(?:merke?|speichere?|notiere?)\s+(?:(?:dir|das|es|dies\w*|davon|bitte|lieber)\s+)*nichts?\b"
-    r"|\b(?:sag|sags|sag's|erzähl|erzähle)\b[^.!?]*\b(?:niemand\w*|keinem|nicht\s+weiter)\b",
-    re.IGNORECASE,
-)
+_QUOTE = re.compile(r"«([^»]*)»")
 _WORD = re.compile(r"\w+")
 _MIN_STATEMENT_WORDS = 3
 _MIN_QUESTION_WORDS = 4
@@ -58,7 +54,8 @@ class _Statement:
     """Something the person said, with the corrections that followed it."""
 
     turns: list[str]
-    question: bool
+    # A question, or a request such as "Lösch die Erinnerung". It says less about the person.
+    minor: bool
 
 
 def _content_words(text: str) -> int:
@@ -76,11 +73,6 @@ def _without_wake_phrase(text: str) -> str:
     return rest[:1].upper() + rest[1:]
 
 
-def asks_to_forget(text: str) -> bool:
-    """Whether a sentence asks Pebbo, in a common wording, not to keep something."""
-    return bool(_FORGET.search(text))
-
-
 def withdraw_if_asked(store: Store, person: Person | None, text: str) -> None:
     """Stop using quotes from earlier conversations when the person asks to forget something.
 
@@ -89,6 +81,19 @@ def withdraw_if_asked(store: Store, person: Person | None, text: str) -> None:
     """
     if person is not None and asks_to_forget(text):
         store.withdraw_summaries(person.id)
+
+
+def withdraw_outdated(store: Store, person_id: int, old: str, new: str) -> None:
+    """Stop using the quotes that repeat a fact as it was before a correction. The others stay in use."""
+    quotes = store.memories(person_id, kind="summary", source=QUOTED_SUMMARY, limit=1000)
+    outdated = [quote.id for quote in quotes if is_outdated(_quoted(quote.text), old, new)]
+    if outdated:
+        store.withdraw_summaries(person_id, outdated)
+
+
+def _quoted(summary: str) -> str:
+    """Only the person's words in a summary, without "Sara sagte"."""
+    return " ".join(_QUOTE.findall(summary)) or summary
 
 
 def _corrects(text: str) -> bool:
@@ -119,15 +124,23 @@ def _statements(messages: Sequence[dict[str, Any]]) -> list[_Statement]:
         if _corrects(text):
             if confirmed and statements and not after_answer:
                 statements[-1].turns.append(text)
-                statements[-1].question = False
+                statements[-1].minor = False
+                statements = [*_still_true(statements[:-1], message), statements[-1]]
             else:
                 statements = []
             continue
+        statements = _still_true(statements, message)
         question = text.endswith("?")
         enough = _content_words(text) >= (_MIN_QUESTION_WORDS if question else _MIN_STATEMENT_WORDS)
         if confirmed and enough:
-            statements.append(_Statement([text], question))
+            statements.append(_Statement([text], question or is_everyday_request(text)))
     return statements
+
+
+def _still_true(statements: list[_Statement], message: dict[str, Any]) -> list[_Statement]:
+    """The statements that a fact corrected in this turn does not contradict."""
+    corrected: Sequence[tuple[str, str]] = message.get("corrected") or ()
+    return [s for s in statements if not any(is_outdated(" ".join(s.turns), *facts) for facts in corrected)]
 
 
 def _fit(turns: list[str]) -> list[str]:
@@ -144,12 +157,12 @@ def summarize(messages: Sequence[dict[str, Any]], name: str) -> str | None:
     """What the person said, quoted, or ``None`` if nothing worth keeping was said.
 
     ``messages`` come from ``ConversationState.with_speakers``: only turns marked as
-    ``confirmed`` are quoted. Statements are preferred over questions and later ones over
-    earlier ones.
+    ``confirmed`` are quoted. Statements are preferred over questions and requests about a
+    reminder or a device, and later ones over earlier ones.
     """
     statements = _statements(messages)
-    told = [s for s in statements if not s.question][-_MAX_STATEMENTS:]
-    asked = [s for s in statements if s.question][-(_MAX_STATEMENTS - len(told)) :] if len(told) < 2 else []
+    told = [s for s in statements if not s.minor][-_MAX_STATEMENTS:]
+    asked = [s for s in statements if s.minor][-(_MAX_STATEMENTS - len(told)) :] if len(told) < 2 else []
     chosen = [s for s in statements if any(s is kept for kept in (*told, *asked))]
     turns = _fit([turn for statement in chosen for turn in statement.turns])
     return f"{name} sagte: {' '.join(f'«{turn}»' for turn in turns)}" if turns else None

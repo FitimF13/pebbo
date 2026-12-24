@@ -10,6 +10,8 @@ from loguru import logger
 
 from pebbo.store import Memory, Store
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, passive, speaker, text_argument
+from pebbo.voice.forgetting import content_words, is_everyday_request
+from pebbo.voice.summary import withdraw_outdated
 
 # How alike two facts must be to count as the same (0 to 1).
 SAME_FACT = 0.92
@@ -93,6 +95,10 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     replaced = _replaced(store, person.id, text_argument(arguments, "replaces"), fact)
     if replaced is not None:
         store.delete_memory(replaced.id)
+        # An old quote must not bring back what was just corrected.
+        withdraw_outdated(store, person.id, replaced.text, fact)
+        if context.state is not None:
+            context.state.note_correction(replaced.text, fact)
     memory = store.add_memory(person.id, "fact", fact, source="learned" if quiet else "said")
     if context.state is not None:
         context.state.created_memories.append(memory.id)
@@ -129,17 +135,23 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     what = text_argument(arguments, "what")
     store = context.store
     candidates = store.facts(person.id)
-    # A quote from a conversation could still hold what is to be forgotten, in any wording.
-    store.withdraw_summaries(person.id)
-    if context.state is not None:
-        context.state.note_forget()
     created = context.state.created_memories if context.state is not None else []
     target = None
     if what.lower() in _LAST and created:
         target = next((m for m in candidates if m.id == created[-1]), None)
     if target is None and candidates:
-        best = max(candidates, key=lambda m: (overlap(m.text, what), similarity(m.text, what)))
-        target = best if overlap(best.text, what) > 0 else None
+        # Words such as "das" or "mit" say nothing about which fact is meant.
+        meant = content_words(what)
+        best = max(candidates, key=lambda m: (len(content_words(m.text) & meant), similarity(m.text, what)))
+        same = similarity(best.text, what) >= SAME_FACT
+        target = best if same or content_words(best.text) & meant else None
+    said = context.state.last_utterance if context.state is not None else ""
+    if target is not None or not is_everyday_request(said):
+        # A quote from a conversation could still hold what is to be forgotten, in any wording. Only
+        # when the action agent took "Sag die Erinnerung ab" for this tool, nobody asked for that.
+        store.withdraw_summaries(person.id)
+        if context.state is not None:
+            context.state.note_forget()
     if target is None:
         return ToolResult("Dazu hatte ich nichts gespeichert.", ok=False, outcome="missing")
     store.delete_memory(target.id)

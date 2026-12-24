@@ -51,6 +51,8 @@ class SpokenTurn:
     voices: list[Voice]
     # Whether the forget tool ran for this turn.
     forgets: bool = False
+    # Facts that were corrected in this turn, each as it was before and as it is now.
+    corrected: list[tuple[str, str]] = field(default_factory=list)
 
     def spoken_by(self, person_id: int) -> bool:
         """Whether the person's own voice, and no other, was recognised in this turn.
@@ -132,6 +134,11 @@ class ConversationState:
         if self.turns:
             self.turns[-1].forgets = True
 
+    def note_correction(self, old: str, new: str) -> None:
+        """A fact was corrected: what was said about it until now is not quoted."""
+        if self.turns:
+            self.turns[-1].corrected.append((old, new))
+
     def with_speakers(self, messages: Sequence[dict[str, Any]], person_id: int) -> list[dict[str, Any]]:
         """Copies of context messages. User turns say whether the person surely spoke them."""
         turns = {id(turn.message): turn for turn in self.turns}
@@ -142,6 +149,7 @@ class ConversationState:
                 turn = turns.get(id(message))
                 copy["confirmed"] = turn is not None and turn.spoken_by(person_id)
                 copy["forgets"] = turn is not None and turn.forgets
+                copy["corrected"] = list(turn.corrected) if turn is not None else []
             marked.append(copy)
         return marked
 

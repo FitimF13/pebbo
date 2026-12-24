@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -28,7 +29,8 @@ MemoryKind = Literal["fact", "preference", "summary"]
 # deletable, but only summaries that quote the person are given to the language model.
 LEGACY_SUMMARY = "summary"
 QUOTED_SUMMARY = "quoted"
-# A quoted summary from before the person asked to forget something. Kept, but no longer used.
+# A quoted summary from before the person asked to forget something or a fact in it was corrected.
+# Kept, but no longer used.
 WITHDRAWN_SUMMARY = "withdrawn"
 ROLES: tuple[Role, ...] = ("owner", "adult", "child", "colleague")
 
@@ -367,13 +369,18 @@ class Store:
         with self._lock, self._db:
             return self._db.execute("DELETE FROM memories WHERE id = ?", (memory_id,)).rowcount > 0
 
-    def withdraw_summaries(self, person_id: int) -> None:
-        """Stop using a person's quoted summaries. They stay visible until someone deletes them."""
+    def withdraw_summaries(self, person_id: int, ids: Sequence[int] | None = None) -> None:
+        """Stop using a person's quoted summaries, all of them or only ``ids``.
+
+        They stay visible until someone deletes them.
+        """
+        query = "UPDATE memories SET source = ? WHERE person_id = ? AND kind = 'summary' AND source = ?"
+        values = (WITHDRAWN_SUMMARY, person_id, QUOTED_SUMMARY)
         with self._lock, self._db:
-            self._db.execute(
-                "UPDATE memories SET source = ? WHERE person_id = ? AND kind = 'summary' AND source = ?",
-                (WITHDRAWN_SUMMARY, person_id, QUOTED_SUMMARY),
-            )
+            if ids is None:
+                self._db.execute(query, values)
+            else:
+                self._db.executemany(f"{query} AND id = ?", [(*values, memory_id) for memory_id in ids])
 
     def prune_summaries(self, person_id: int, keep: int = 20) -> None:
         """Keep the newest quoted summaries. Those no longer in use are never removed here."""

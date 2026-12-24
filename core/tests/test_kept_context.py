@@ -1,0 +1,279 @@
+"""Conversations of several turns: which quotes Pebbo still uses after ordinary and private requests.
+
+The chat runs with the real requests to a scripted model on 127.0.0.1, the voice conversation with
+synthetic audio.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from clients import local_client
+from fake_ollama import Call, FakeOllama, Kind, fake_ollama, tool_calls, words
+from test_turn_speakers import GUEST, Room, scene
+
+from pebbo.app import create_app
+from pebbo.chat import ChatModel, TextChat
+from pebbo.store import QUOTED_SUMMARY, WITHDRAWN_SUMMARY, Person, Store
+from pebbo.tools import builtin_tools
+from pebbo.tools.registry import ToolContext
+from pebbo.voice.session import ConversationState
+from pebbo.voice.summary import keep_summary, summarize
+
+COFFEE = "Ich trinke meinen Kaffee mit viel Zucker."
+FOOTBALL = "Mein Bruder Leon spielt Fussball."
+SAILING = "I went sailing with my brother Leon."
+
+
+def user(text: str, **more: Any) -> dict[str, Any]:
+    return {"role": "user", "content": text, "confirmed": True, **more}
+
+
+def quote(store: Store, person: Person, text: str) -> None:
+    store.add_memory(person.id, "summary", f"{person.name} sagte: «{text}»", source=QUOTED_SUMMARY)
+
+
+def used(store: Store, person: Person) -> str:
+    return " ".join(m.text for m in store.memories(person.id, kind="summary", source=QUOTED_SUMMARY))
+
+
+def withdrawn(store: Store, person: Person) -> str:
+    return " ".join(m.text for m in store.memories(person.id, kind="summary", source=WITHDRAWN_SUMMARY))
+
+
+class Chat:
+    """Sara's phone chat, with Alex as another person in the household."""
+
+    def __init__(self, ollama: FakeOllama) -> None:
+        self.store = Store(":memory:")
+        self.sara = self.store.add_person("Sara", "owner")
+        self.alex = self.store.add_person("Alex", "adult")
+        self.calls: list[Call] = []
+        self.ollama = ollama
+        ollama.brain = self._think
+        model = ChatModel(f"{ollama.url}/v1", "test", "test")
+        self.client = local_client(create_app(store=self.store, chat=TextChat(self.store, lambda: model)))
+        pairing = self.client.post("/api/control/phones/pairings", json={"person_id": self.sara.id}).json()
+        paired = self.client.post("/api/app/pair", json={"code": pairing["code"], "name": "Test"}).json()
+        self.headers = {"Authorization": f"Bearer {paired['token']}"}
+        for person in (self.sara, self.alex):
+            quote(self.store, person, FOOTBALL)
+            quote(self.store, person, SAILING)
+
+    def _think(self, kind: Kind, _body: dict[str, Any]) -> dict[str, Any]:
+        return tool_calls(*(self.calls or [("nothing", {})])) if kind == "decide" else words("Gern!")
+
+    def write(self, text: str, *calls: Call) -> str:
+        """Write a message, let the action agent choose ``calls``, and return what the model knew."""
+        self.calls = list(calls)
+        reply = self.client.post("/api/app/chat", json={"text": text}, headers=self.headers)
+        assert reply.status_code == 200
+        return str(self.ollama.asked("answer")[-1]["messages"][0]["content"])
+
+
+@pytest.fixture
+def chat(monkeypatch: pytest.MonkeyPatch) -> Iterator[Chat]:
+    monkeypatch.setattr("pebbo.phones.local_addresses", lambda: ["192.0.2.20"])
+    with fake_ollama(lambda _kind, _body: words("")) as ollama:
+        yield Chat(ollama)
+
+
+@pytest.mark.parametrize(
+    ("turns", "what"),
+    [
+        (("Welche Erinnerungen habe ich?", "Lösch die Erinnerung an den Zahnarzt."), "Zahnarzt"),
+        (("Mach bitte das Licht aus.", "Kannst du auch die Erinnerung an den Zahnarzt löschen?"), "Zahnarzt"),
+        (("Vergiss bitte nicht den Müll.", "Vergiss die Erinnerung an den Zahnarzt."), "Zahnarzt"),
+        (("Turn off the light, please.", "Can you delete the reminder about the dentist?"), "Zahnarzt"),
+        (("Please don't forget the parcel.", "Forget about the dentist reminder."), "Zahnarzt"),
+    ],
+)
+def test_the_chat_keeps_its_context_when_a_reminder_is_cancelled(
+    chat: Chat, turns: tuple[str, str], what: str
+) -> None:
+    chat.store.add_reminder(chat.sara.id, "Zahnarzt", time.time() + 3600)
+    first, cancel = turns
+    assert FOOTBALL in chat.write(first)
+    assert FOOTBALL in chat.write(cancel, ("cancel_reminder", {"what": what}))
+    assert chat.store.reminders(chat.sara.id) == []
+    context = chat.write("Was macht mein Bruder gern?")
+    assert FOOTBALL in context and SAILING in context
+    assert withdrawn(chat.store, chat.sara) == ""
+
+
+@pytest.mark.parametrize(
+    "turns",
+    [
+        ("Ich war heute beim Arzt.", "Wie spät ist es?", "Äh, also, vergiss das mit dem Arzt bitte wieder."),
+        ("Kannst du das, was ich gesagt habe? Also das mit dem Arzt, wieder vergessen?",),
+        ("Mach das Licht aus und vergiss, was ich gesagt habe.",),
+        ("I saw the doctor today.", "What time is it?", "Um, could you, uh, forget what I said?"),
+        ("Turn off the light. Oh, and please don't remember that.",),
+    ],
+)
+def test_the_chat_honours_a_request_to_forget_only_for_the_person(chat: Chat, turns: tuple[str, ...]) -> None:
+    fact = chat.store.add_memory(chat.sara.id, "fact", "Mag Tee")
+    *before, request = turns
+    for text in before:
+        assert FOOTBALL in chat.write(text)
+    # The model answering this very message no longer gets the quotes, whatever the agent decides.
+    context = chat.write(request)
+    assert FOOTBALL not in context and SAILING not in context and "Mag Tee" in context
+    assert FOOTBALL not in chat.write("Was macht mein Bruder gern?")
+    # Nothing is deleted, and Alex is not affected.
+    assert FOOTBALL in withdrawn(chat.store, chat.sara) and chat.store.memory_by_id(fact.id) is not None
+    assert FOOTBALL in used(chat.store, chat.alex) and withdrawn(chat.store, chat.alex) == ""
+
+
+@pytest.mark.parametrize("text", ["Sag bitte die Erinnerung ab.", "Cancel the reminder, please."])
+def test_a_wrongly_chosen_forget_tool_does_not_cost_the_context(chat: Chat, text: str) -> None:
+    forget: Call = ("forget", {"what": "die Erinnerung"})
+    chat.store.add_memory(chat.sara.id, "fact", "Mag die Berge")  # Shares only "die" with it.
+    assert FOOTBALL in chat.write(text, forget)
+    assert FOOTBALL in chat.write("Danke")
+    assert [m.text for m in chat.store.facts(chat.sara.id)] == ["Mag die Berge"]
+    # In any other wording the tool still speaks for the person.
+    chat.write("Das von meinem Bruder soll weg", forget)
+    assert FOOTBALL not in chat.write("Danke")
+
+
+def test_a_corrected_fact_replaces_what_older_quotes_say(chat: Chat) -> None:
+    store, sara, alex = chat.store, chat.sara, chat.alex
+    store.add_memory(sara.id, "fact", "Trinkt Kaffee mit Zucker")
+    quote(store, sara, COFFEE)
+    quote(store, alex, COFFEE)
+    assert COFFEE in chat.write("Hallo")
+    new = {"text": "Trinkt Kaffee ohne Zucker", "explicit": True, "replaces": "Trinkt Kaffee mit Zucker"}
+    chat.write("Ich trinke ihn jetzt ohne Zucker.", ("remember", new))
+
+    context = chat.write("Wie trinke ich meinen Kaffee?")
+    assert "Trinkt Kaffee ohne Zucker" in context and COFFEE not in context
+    # The other quotes stay. If one still contradicts a fact, the model is told what counts.
+    assert FOOTBALL in context and context.index("Trinkt Kaffee ohne") < context.index(
+        "gilt nur das von oben"
+    )
+    assert COFFEE in withdrawn(store, sara) and COFFEE in used(store, alex)
+
+
+def test_correcting_a_fact_in_the_control_centre_also_replaces_old_quotes(chat: Chat) -> None:
+    store, sara = chat.store, chat.sara
+    fact = store.add_memory(sara.id, "fact", "Trinkt Kaffee mit Zucker")
+    household = store.add_memory(None, "fact", "Der Kaffee steht im Schrank")
+    quote(store, sara, COFFEE)
+    for memory_id, text in ((fact.id, fact.text), (household.id, "Der Kaffee mit Zucker ist im Regal")):
+        assert chat.client.patch(f"/api/control/memories/{memory_id}", json={"text": text}).status_code == 204
+    assert COFFEE in used(store, sara)
+    patch = {"text": "Trinkt Kaffee ohne Zucker"}
+    assert chat.client.patch(f"/api/control/memories/{fact.id}", json=patch).status_code == 204
+    assert COFFEE in withdrawn(store, sara) and FOOTBALL in used(store, sara)
+
+
+def test_ordinary_requests_do_not_push_statements_out_of_a_summary() -> None:
+    requests = ["Lösch die Erinnerung an den Zahnarzt.", "Mach bitte das Licht im Wohnzimmer aus."]
+    assert summarize([user(FOOTBALL), user(COFFEE), *map(user, requests)], "Sara") == (
+        f"Sara sagte: «{FOOTBALL}» «{COFFEE}»"
+    )
+    english = ["Delete the reminder about the dentist.", "Can you turn off the light in the kitchen?"]
+    assert summarize([user(SAILING), *map(user, english)], "Sara") == (
+        f"Sara sagte: «{SAILING}» «{english[-1]}»"
+    )
+
+
+@pytest.mark.parametrize("request_text", ["Um, forget what I said, please.", "Keep that to yourself."])
+def test_an_english_request_gives_up_what_was_said_before(request_text: str) -> None:
+    store = Store(":memory:")
+    sara = store.add_person("Sara", "owner")
+    quote(store, sara, FOOTBALL)
+    keep_summary(store, sara, [user(SAILING), user("What time is it?"), user(request_text), user(COFFEE)])
+    assert used(store, sara) == f"Sara sagte: «{COFFEE}»" and FOOTBALL in withdrawn(store, sara)
+
+
+@pytest.mark.parametrize("correction", ["No, on Saturday.", "Sorry, I meant Saturday."])
+def test_an_english_correction_stays_with_its_statement(correction: str) -> None:
+    cinema = "I am going to the cinema on Friday."
+    assert summarize([user(cinema), user(correction)], "Sara") == f"Sara sagte: «{cinema}» «{correction}»"
+    answer = {"role": "assistant", "content": "Schön!"}
+    assert summarize([user(cinema), answer, user(correction)], "Sara") is None
+    assert summarize([user(cinema), answer, user("No thank you.")], "Sara") == f"Sara sagte: «{cinema}»"
+
+
+async def correct(room: Room) -> None:
+    """The action agent corrects Sara's fact in the turn just handled."""
+    context = ToolContext(room.store, room.store.person(room.sara.id), room.state)
+    new = {"text": "Trinkt Kaffee ohne Zucker", "explicit": True, "replaces": "Trinkt Kaffee mit Zucker"}
+    assert (await builtin_tools().call("remember", new, context)).outcome == "stored"
+
+
+@pytest.mark.parametrize(("seconds", "quoted"), [(2.0, " «Jetzt ohne Zucker.»"), (0.8, "")])
+def test_a_correction_counts_in_the_same_conversation_even_if_it_is_not_quoted(
+    seconds: float, quoted: str
+) -> None:
+    async def play(room: Room) -> None:
+        room.store.add_memory(room.sara.id, "fact", "Trinkt Kaffee mit Zucker")
+        await room.turn(room.sara.id, FOOTBALL)
+        await room.turn(room.sara.id, COFFEE)
+        await room.turn(room.sara.id, "Jetzt ohne Zucker.", seconds)
+        await correct(room)
+        room.end()
+
+    room = scene(play)
+    assert room.quotes(room.sara) == [f"Sara sagte: «{FOOTBALL}»{quoted}"]
+
+
+def test_unclear_and_mixed_voices_never_reach_a_summary_and_cost_no_context() -> None:
+    async def play(room: Room) -> None:
+        quote(room.store, room.sara, SAILING)
+        await room.turn(room.sara.id, FOOTBALL)
+        await room.turn(GUEST, "Lösch die Erinnerung an den Zahnarzt.", seconds=0.8)  # Too short to identify.
+        await room.speak(GUEST)
+        await room.speak(room.sara.id, 5.0)
+        room.write("Ich gehe morgen allein in die Berge.")  # Two voices in one turn.
+        await room.handle()
+        room.end()
+
+    room = scene(play)
+    assert set(room.quotes(room.sara)) == {f"Sara sagte: «{SAILING}»", f"Sara sagte: «{FOOTBALL}»"}
+    assert room.quotes(room.alex) == [] and withdrawn(room.store, room.sara) == ""
+
+
+def test_a_request_to_forget_counts_for_the_person_who_speaks() -> None:
+    async def play(room: Room) -> None:
+        for person in (room.sara, room.alex):
+            quote(room.store, person, SAILING)
+        await room.turn(room.sara.id, FOOTBALL)
+        await room.turn(GUEST, "Vergiss das bitte wieder.")  # A guest withdraws nothing of Sara's.
+        assert SAILING in used(room.store, room.sara)
+        await room.turn(room.alex.id, "Also, vergiss das bitte wieder.")
+        room.end()
+
+    room = scene(play)
+    assert SAILING in used(room.store, room.sara) and FOOTBALL in used(room.store, room.sara)
+    assert room.quotes(room.alex) == [] and SAILING in withdrawn(room.store, room.alex)
+
+
+def test_an_unclear_voice_can_only_stop_the_use_of_quotes() -> None:
+    async def play(room: Room) -> None:
+        quote(room.store, room.sara, SAILING)
+        room.store.add_memory(room.sara.id, "fact", "Mag Tee")
+        await room.turn(room.sara.id, FOOTBALL)
+        await room.turn(GUEST, "Vergiss das bitte wieder.", seconds=0.8)
+        room.end()
+
+    room = scene(play)
+    assert room.quotes(room.sara) == [] and SAILING in withdrawn(room.store, room.sara)
+    assert [m.text for m in room.store.facts(room.sara.id)] == ["Mag Tee"]
+
+
+def test_forgetting_needs_more_than_a_filler_word_in_common() -> None:
+    async def play(room: Room) -> None:
+        room.store.add_memory(room.sara.id, "fact", "Geht mit dem Hund in den Wald")
+        context = ToolContext(room.store, room.sara, ConversationState(room.store, recognizer=None))
+        tools = builtin_tools()
+        for what in ("das mit dem Auto", "das", "den Termin"):
+            assert (await tools.call("forget", {"what": what}, context)).outcome == "missing"
+        assert (await tools.call("forget", {"what": "das mit dem Hund"}, context)).outcome == "deleted"
+
+    scene(play)
