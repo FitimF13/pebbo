@@ -155,8 +155,8 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
     starts speaking or after ``reply_wait_seconds``. A plain "ja" outside that window is a
     real answer, for example to a question Pebbo asked.
 
-    ``on_words`` runs for every transcript and ``on_dropped`` when its words are ignored. Both
-    get whether it is of the latest speech, or someone has spoken again since.
+    ``on_words`` runs for every transcript with its text, and ``on_dropped`` when its words are
+    ignored. Both get whether it is of the latest speech, or someone has spoken again since.
     """
 
     def __init__(
@@ -164,7 +164,7 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         *,
         spoken: SpokenTextMemory,
         reply_wait_seconds: float = 8.0,
-        on_words: Callable[[bool], None] | None = None,
+        on_words: Callable[[str, bool], None] | None = None,
         on_dropped: Callable[[bool], None] | None = None,
         **kwargs: object,
     ) -> None:
@@ -195,7 +195,7 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         elif isinstance(frame, TranscriptionFrame) and not isinstance(frame, InterimTranscriptionFrame):
             self._latest = frame.finalized
             if self._on_words is not None:
-                self._on_words(self._latest)
+                self._on_words(frame.text, self._latest)
             await self._handle_transcription(frame.text)
 
     async def _drop(self) -> None:

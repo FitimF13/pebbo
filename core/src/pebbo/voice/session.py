@@ -23,12 +23,12 @@ from pebbo.people.speaker import (
 from pebbo.presence import presence_for
 from pebbo.routines.talk import RoutineTalk
 from pebbo.store import Person, Store
-from pebbo.voice.wake import begins_with_call
+from pebbo.voice.wake import only_a_call, words_of
 
 # An uncertain short turn does not turn a recognised person into a guest.
 _SECONDS_TO_LOSE_IDENTITY = 3.0
 # "Hey Pebbo" before a pause may stay unrecognised if it is not longer than this. An estimate,
-# not measured: long enough for the call, too short for a request after it.
+# not measured. Its transcript must also hold nothing but the call.
 _CALL_SECONDS = 1.0
 # Stretches of speech remembered for one turn. While Pebbo sleeps there can be many.
 _MAX_VOICES = 50
@@ -51,8 +51,8 @@ class Voice:
     # Whether the audio holds all of the speech since the last turn and nothing from before it,
     # which may be someone else's.
     fresh: bool
-    # Whether the audio also holds the stretches of speech heard just before this one.
-    joined: bool = False
+    # Whether a long silence lies before this stretch of speech.
+    after_silence: bool = False
     # Whether this stretch of speech is all there and lies in one turn. Not if its start was cut
     # off, if a turn was handled while it was spoken, or if its audio never arrived. What was
     # not heard may have been someone else, so such a stretch never shows who spoke.
@@ -67,6 +67,10 @@ class Voice:
     unknown_print: np.ndarray | None = None
     # How long this stretch of speech was, without the silence before it.
     seconds: float = 0.0
+    # Whether this stretch became words: ``None`` until its transcript is in, ``True`` also if
+    # that is not sure. ``said`` are its words, if they surely belong to this stretch.
+    worded: bool | None = None
+    said: str | None = None
 
     def other_than(self, person_id: int) -> bool:
         """Whether this stretch of speech on its own was clearly not the person's voice."""
@@ -106,14 +110,25 @@ class SpokenTurn:
         """Whether the speech of this turn was recognised as the person's own voice.
 
         This decides what Pebbo does for the person and what of theirs the language model gets
-        to see (decisions 151 and 160). Speech from before a longer silence is not part of the
-        turn: unlike a quote (:meth:`spoken_by`), a request should not fail because the
-        television ran a minute ago.
+        to see (decisions 151 and 160). Sounds from before a long silence do not count if they
+        surely left no words in the turn: unlike a quote (:meth:`spoken_by`), a request should
+        not fail because music played a minute ago. That Pebbo began to speak in between, or
+        that much time passed, does not matter: Pipecat may still have the same turn open.
         """
-        start = len(self.voices) - 1
-        while start > 0 and self.voices[start].joined:
-            start -= 1
-        return self._recognised(self.voices[max(start, 0) :], person_id)
+        speech: list[Voice] = []
+        long_ago = False
+        for voice in reversed(self.voices):
+            if not long_ago or self._may_hold(voice):
+                speech.insert(0, voice)
+            long_ago = long_ago or voice.after_silence
+        return self._recognised(speech, person_id)
+
+    def _may_hold(self, voice: Voice) -> bool:
+        """Whether words of this stretch of speech may be in the turn."""
+        if voice.worded is False:
+            return False
+        said = words_of(voice.said or "")
+        return not said or f" {said} " in f" {words_of(str(self.message.get('content')))} "
 
     def _recognised(self, speech: list[Voice], person_id: int) -> bool:
         """Whether each stretch of speech matched the person on its own.
@@ -121,8 +136,8 @@ class SpokenTurn:
         Together with a longer sentence of theirs, a few words of someone else still sound like
         the person. So what several stretches sound like together is no evidence, and neither
         is a stretch that is too short or unclear, still being identified or not heard
-        completely. The one exception is the call before a pause: a turn that begins with "Hey
-        Pebbo" may begin with a moment of unclear speech, because a call alone asks for nothing.
+        completely. The one exception is the call before a pause: a moment of unclear speech at
+        the start is fine if its own transcript is nothing but "Hey Pebbo", which asks for nothing.
         """
         if not all(voice.known for voice in (*self.late, *speech)):
             return False
@@ -135,7 +150,7 @@ class SpokenTurn:
             return False
         return not call or (
             sum(voice.seconds for voice in call) <= _CALL_SECONDS
-            and begins_with_call(str(self.message.get("content")))
+            and all(voice.said is not None and only_a_call(voice.said) for voice in call)
         )
 
     def unknown_voice(self) -> np.ndarray | None:
@@ -222,6 +237,9 @@ class ConversationState:
     # may therefore still have been on their way when the last turn began.
     _behind: bool = False
     _late: list[Voice] = field(default_factory=list)
+    # Whether words arrived that may be of more than one stretch of speech, so that the next
+    # ones may be of an earlier stretch as well.
+    _mixed_up: bool = False
     # The voice epoch (see ``Person``) under which each person was recognised in this conversation.
     _epochs: dict[int, int] = field(default_factory=dict)
 
@@ -301,9 +319,33 @@ class ConversationState:
         """Someone started to speak. Until their audio is in, nobody knows who it is."""
         self._speaking = self._behind = True
 
-    def words_arrived(self, latest: bool) -> None:
-        """Speech was transcribed. ``latest`` is false if someone has spoken again since then."""
+    def words_arrived(self, text: str, latest: bool) -> None:
+        """Speech was transcribed. ``latest`` is false if someone has spoken again since then.
+
+        Stretches of speech are transcribed one after the other, each into one text or none. So
+        a latest text is of the newest stretch, and those before it without a text have none.
+        Another text is of an earlier stretch. Which one is only sure if there is just one.
+        """
         self._behind = self._speaking or not latest
+        heard = [*self._late, *self._voices]
+        waiting = [voice for voice in heard if voice.worded is None]
+        if latest:
+            for voice in waiting:
+                voice.worded = False
+            if heard:
+                newest = heard[-1]
+                newest.said = text if newest in waiting else None
+                newest.worded = True
+            self._mixed_up = False
+            return
+        if waiting and waiting[-1] is heard[-1] and not self._speaking:
+            waiting.pop()  # The newest stretch is the one that began after these words.
+        for voice in waiting:
+            voice.worded = True
+        if len(waiting) == 1 and not self._mixed_up:
+            waiting[0].said = text
+        else:
+            self._mixed_up = True
 
     def words_dropped(self, latest: bool) -> None:
         """The words transcribed until now, such as a "mhm" while Pebbo speaks, are in no turn.
@@ -325,7 +367,7 @@ class ConversationState:
             if self._speaking:
                 # The turn arrives while its speech is still being heard. That audio is not
                 # part of what was identified, so the turn is nobody's for sure.
-                voices.append(Voice(self._heard, fresh=False, whole=False, done=True))
+                voices.append(Voice(self._heard, fresh=False, whole=False, done=True, worded=True))
             self.turns.append(SpokenTurn(message, voices, late=self._late))
             self._late = [*self._late, *voices] if self._behind else []
             self.turn_count += 1
@@ -357,6 +399,7 @@ class ConversationState:
         alone: np.ndarray | None = None,
         whole: bool = True,
         seconds: float | None = None,
+        after_silence: bool = False,
     ) -> None:
         """Identify the speaker of an utterance without blocking the audio pipeline.
 
@@ -365,7 +408,8 @@ class ConversationState:
         before, ``alone`` is the newest stretch without them. It is identified on its own as
         well, so that a second voice does not pass as the first. ``whole`` is false when the
         newest stretch was not heard completely or lies in more than one turn. ``seconds`` is
-        how long it was, if its audio also holds the silence before it.
+        how long it was, if its audio also holds the silence before it, and ``after_silence``
+        whether a long silence lies before it.
         """
         self._speaking = False
         if self.recognizer is None:
@@ -373,12 +417,17 @@ class ConversationState:
         self._heard += 1
         if seconds is None:
             seconds = len(samples if alone is None else alone) / SAMPLE_RATE
-        voice = Voice(self._heard, fresh and whole, joined=alone is not None, whole=whole, seconds=seconds)
+        voice = Voice(self._heard, fresh and whole, after_silence=after_silence, whole=whole, seconds=seconds)
         self._voices.append(voice)
         if len(self._voices) > _MAX_VOICES:
-            # Which voices were left out is no longer known, so this turn is nobody's for sure.
-            del self._voices[0]
-            self._voices[0].fresh = self._voices[0].whole = False
+            # The oldest two count as one that nobody can be recognised by. If either may have
+            # words in the turn, the turn is nobody's for sure.
+            oldest, following = self._voices.pop(0), self._voices[0]
+            following.fresh = following.whole = False
+            following.said = None
+            either = {oldest.worded, following.worded}
+            following.worded = True if True in either else None if None in either else False
+            self._mixed_up = self._mixed_up or None in either
         task = self._pending = asyncio.create_task(self._identify(samples, voice, alone))
         self._identifying.add(task)
         task.add_done_callback(self._identifying.discard)
@@ -436,6 +485,8 @@ class ConversationState:
             return
         self._applied = voice.order
         self.apply(result, seconds)
+        if own is not None and voice.whole:
+            self._learn(own)
         who = f"person {self.person.id}" if self.person else "guest"
         logger.info("Speaker: {} (similarity {:.2f}, {:.1f} s)", who, result.score, seconds)
 
@@ -450,12 +501,20 @@ class ConversationState:
         if self.person:
             self.people_in_conversation.add(self.person.id)
             presence_for(self.store).heard(self.person.id)
-            # A new fingerprint from one short sentence is weak, so it also learns from
-            # matching turns until it has a few samples.
-            young = self.person.voice_samples < YOUNG_VOICEPRINT
-            threshold = MATCH_THRESHOLD if young else LEARN_THRESHOLD
-            if result.score >= threshold and self.recognizer is not None:
-                self.recognizer.learn(self.person.id, result.embedding)
+
+    def _learn(self, own: Identification) -> None:
+        """Strengthen the person's fingerprint with one complete stretch of speech.
+
+        ``own`` is what that stretch sounded like alone. Audio of several stretches may hold a
+        few words of someone else, which must not become part of the person's fingerprint.
+        """
+        if self.recognizer is None or self.person is None or own.person_id != self.person.id:
+            return
+        # A new fingerprint from one short sentence is weak, so it also learns from
+        # matching speech until it has a few samples.
+        young = self.person.voice_samples < YOUNG_VOICEPRINT
+        if own.score >= (MATCH_THRESHOLD if young else LEARN_THRESHOLD):
+            self.recognizer.learn(self.person.id, own.embedding)
 
     def reset(self) -> None:
         """Start a fresh conversation. Who is speaking is decided again from the next utterance."""
@@ -469,7 +528,7 @@ class ConversationState:
         self.routines.end()
         self.routines = RoutineTalk()
         self.turns.clear()
-        self._voices, self._late, self._behind = [], [], False
+        self._voices, self._late, self._behind, self._mixed_up = [], [], False, False
         self._epochs.clear()
         self._speaking = False
         self.turn_count += 1

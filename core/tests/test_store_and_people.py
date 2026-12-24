@@ -198,8 +198,16 @@ class LearningRecorder:
     def __init__(self) -> None:
         self.learned: list[int] = []
 
+    def identify(self, _samples: np.ndarray) -> Identification:
+        return Identification(1, 0.6, normalise(np.ones(8, dtype=np.float32)))
+
     def learn(self, person_id: int, _embedding: np.ndarray) -> None:
         self.learned.append(person_id)
+
+
+async def say_something(state: ConversationState) -> None:
+    state.identify_in_background(np.zeros(32_000, dtype=np.float32))
+    await state.settled()
 
 
 def test_young_voiceprints_learn_from_every_matching_turn(store: Store) -> None:
@@ -209,9 +217,9 @@ def test_young_voiceprints_learn_from_every_matching_turn(store: Store) -> None:
     embedding = normalise(np.ones(8, dtype=np.float32))
 
     store.save_voiceprint(alex.id, embedding, 1)
-    state.apply(Identification(alex.id, 0.6, embedding))
+    asyncio.run(say_something(state))
     assert recorder.learned == [alex.id]
 
     store.save_voiceprint(alex.id, embedding, 20)
-    state.apply(Identification(alex.id, 0.6, embedding))
+    asyncio.run(say_something(state))
     assert recorder.learned == [alex.id]

@@ -61,6 +61,8 @@ class SpeakerTap(FrameProcessor):
         # Whether the collected audio holds earlier stretches of speech, and when the last one ended.
         self._joined = False
         self._stopped_at = 0.0
+        # Whether a long silence lies before the newest stretch.
+        self._after_silence = False
         # Whether the start of the collected audio or of the newest stretch was dropped, and
         # how many pieces of audio arrived while the newest stretch was spoken.
         self._cut = False
@@ -83,7 +85,9 @@ class SpeakerTap(FrameProcessor):
         elif isinstance(frame, VADUserStartedSpeakingFrame) and not self._collecting:
             self._collecting = True
             self._state.speech_began()
-            if self._chunks and self._clock() - self._stopped_at > _JOIN_SECONDS:
+            # Measured, not taken from the collected audio: that is also emptied when Pebbo speaks.
+            self._after_silence = self._clock() - self._stopped_at > _JOIN_SECONDS
+            if self._after_silence:
                 self._chunks = []
             self._joined = bool(self._chunks)
             if not self._chunks:
@@ -103,6 +107,7 @@ class SpeakerTap(FrameProcessor):
                 alone=self._samples(self._stretch) if self._joined else None,
                 whole=bool(self._stretch_pieces) and not self._stretch_cut and self._stretch_since == turn,
                 seconds=self._stretch_spoken / self._rate,
+                after_silence=self._after_silence,
             )
             self._stretch = []
             if self._answered:

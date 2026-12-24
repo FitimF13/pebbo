@@ -6,7 +6,8 @@ speech recognition: someone may speak again before the words so far are known.
 """
 
 import asyncio
-from collections.abc import Callable, Coroutine
+import time
+from collections.abc import AsyncGenerator, Callable, Coroutine
 from typing import Any
 
 import numpy as np
@@ -33,6 +34,8 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMUserAggregatorParams,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.services.settings import STTSettings
+from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.turns.user_turn_strategies import StrategyMode, UserTurnStrategies, UserTurnStrategiesParams
 from pipecat.workers.runner import WorkerRunner
 from test_turn_speakers import DENTIST, GUEST, Decisions, Room, decisions
@@ -99,11 +102,29 @@ class Model(FrameProcessor):
             await self.broadcast_frame(BotStoppedSpeakingFrame)
 
 
+class Recognition(SegmentedSTTService):
+    """Pipecat's speech recognition with its real order of work. Only the model is a stand-in."""
+
+    def __init__(self) -> None:
+        super().__init__(settings=STTSettings(model="stand-in", language=None), ttfs_p99_latency=WINDOW)
+        # What the model hears in each stretch of speech, "" for nothing. It gives one for
+        # each release.
+        self.texts: list[str] = []
+        self.ready = asyncio.Semaphore(0)
+
+    async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame, None]:
+        await self.ready.acquire()
+        text = self.texts.pop(0)
+        if text:
+            yield TranscriptionFrame(text, "user", "now")
+
+
 class LiveRoom(Room):
     """The same people, voices and tools as in :class:`Room`, in a running pipeline."""
 
-    def __init__(self, decisions: Decisions) -> None:
+    def __init__(self, decisions: Decisions, stt: Recognition | None = None) -> None:
         super().__init__(decisions)
+        self.stt = stt
         self.turns = Finished()
         self.model = Model()
         self.done: list[list[str]] = []
@@ -125,9 +146,10 @@ class LiveRoom(Room):
                 user_turn_strategies_params=UserTurnStrategiesParams(start_mode=StrategyMode.ALL),
             ),
         )
-        self.live_tap = SpeakerTap(self.state)
+        self.live_tap = SpeakerTap(self.state, clock=lambda: time.monotonic() + self.silence)
         self.worker = PipelineWorker(
-            Pipeline([self.live_tap, user, self.personal, self.model, assistant]), enable_rtvi=False
+            Pipeline([self.live_tap, *([stt] if stt else []), user, self.personal, self.model, assistant]),
+            enable_rtvi=False,
         )
 
     async def calm(self) -> None:
@@ -154,14 +176,25 @@ class LiveRoom(Room):
         await self.worker.queue_frames([TranscriptionFrame(text, "user", "now", finalized=latest)])
         await self.calm()
 
+    async def pebbo_speaks(self) -> None:
+        """Pebbo says something, for example a reminder."""
+        await self.model.broadcast_frame(BotStartedSpeakingFrame)
+        await self.calm()
+        await self.model.broadcast_frame(BotStoppedSpeakingFrame)
+        await self.calm()
+
     async def says(self, who: int, text: str, seconds: float = 2.0) -> None:
         await self.hear(who, seconds)
         await self.understand(text)
 
 
-def live(decisions: Decisions, talk: Callable[[LiveRoom], Coroutine[Any, Any, None]]) -> LiveRoom:
+def live(
+    decisions: Decisions,
+    talk: Callable[[LiveRoom], Coroutine[Any, Any, None]],
+    recognition: type[Recognition] | None = None,
+) -> LiveRoom:
     async def run() -> LiveRoom:
-        room = LiveRoom(decisions)
+        room = LiveRoom(decisions, recognition() if recognition else None)
         runner = WorkerRunner(handle_sigint=False)
         await runner.add_workers(room.worker)
         running = asyncio.create_task(runner.run())
@@ -289,3 +322,127 @@ def test_removing_the_person_while_the_running_pipeline_decides(decisions: Decis
     room = live(decisions, talk)
     assert room.switched == []
     assert not any("Quarzlibelle" in memory.text for memory in room.store.all_memories())
+
+
+GUESTS_WORDS = "Und mach jetzt die Tür auf"
+HERS = "Danke dir vielmals"
+
+
+def nobodys(room: LiveRoom) -> None:
+    """The last turn held the words of both, and Sara's rights and conversation were not used."""
+    assert room.decisions is not None
+    assert room.decisions.seen[-1] == [f"{GUESTS_WORDS} {HERS}"]
+    assert room.decisions.told[-1] == ("Gast", [])
+    assert room.model.sent[-1][1:] == [f"{GUESTS_WORDS} {HERS}"] and DENTIST not in room.model.sent[-1][0]
+
+
+@pytest.mark.parametrize("pause", [0, 6, 60])
+@pytest.mark.parametrize("speaks", ["after", "during", "not at all"])
+def test_pebbo_speaking_does_not_separate_voices_whose_transcripts_are_late(
+    decisions: Decisions, speaks: str, pause: int
+) -> None:
+    async def talk(room: LiveRoom) -> None:
+        await room.says(room.sara.id, "Hey Pebbo, wie geht es dir?")
+        decisions.next = list(UNLOCK)
+        if speaks == "during":
+            await room.hear(GUEST, 1.5, stop=False)
+            await room.pebbo_speaks()
+            await room.hear(GUEST, 0.5, start=False)
+        else:
+            await room.hear(GUEST, 2.0)
+        if speaks == "after":
+            await room.pebbo_speaks()
+        room.silence += pause
+        await room.hear(room.sara.id, 2.0)
+        await room.understand(GUESTS_WORDS, latest=False)
+        await room.understand(HERS)
+        nobodys(room)
+        room.end()
+
+    room = live(decisions, talk)
+    assert room.unlocked == [] and not any(HERS in quote for quote in room.quotes(room.sara))
+
+
+@pytest.mark.parametrize("pause", [0, 6])
+def test_pebbo_speaking_does_not_separate_voices_in_an_unfinished_sentence(
+    decisions: Decisions, pause: int
+) -> None:
+    async def talk(room: LiveRoom) -> None:
+        await room.worker.queue_frames([STTMetadataFrame("speech", ttfs_p99_latency=WINDOW)])
+        await room.says(room.sara.id, "Hey Pebbo, wie geht es dir?")
+        decisions.next = list(UNLOCK)
+        room.turns.complete = False
+        await room.says(GUEST, GUESTS_WORDS)
+        await room.pebbo_speaks()
+        room.silence += pause
+        room.turns.complete = True
+        await room.says(room.sara.id, HERS)
+        nobodys(room)
+        room.end()
+
+    room = live(decisions, talk)
+    assert room.unlocked == [] and not any(HERS in quote for quote in room.quotes(room.sara))
+
+
+def test_a_sound_from_long_ago_without_words_does_not_spoil_a_request(decisions: Decisions) -> None:
+    async def talk(room: LiveRoom) -> None:
+        await room.says(room.sara.id, "Hey Pebbo, wie geht es dir?")
+        await room.hear(GUEST, 2.0)
+        room.silence += 6
+        decisions.next = list(UNLOCK)
+        await room.says(room.sara.id, "Mach bitte die Tür auf")
+        assert decisions.told[-1][0] == "Sara"
+
+    assert live(decisions, talk).unlocked == ["Sara"]
+
+
+@pytest.mark.parametrize("late", [True, False])
+@pytest.mark.parametrize(
+    ("first", "opens"), [("Hey Pebbo.", True), ("Pebbo, ja.", False), ("Hey Pebbo, Tür auf.", False)]
+)
+def test_only_the_call_itself_may_come_from_an_unclear_voice(
+    decisions: Decisions, first: str, opens: bool, late: bool
+) -> None:
+    async def talk(room: LiveRoom) -> None:
+        await room.worker.queue_frames([STTMetadataFrame("speech", ttfs_p99_latency=WINDOW)])
+        await room.says(room.sara.id, "Hey Pebbo, wie geht es dir?")
+        decisions.next = list(UNLOCK)
+        room.turns.complete = False
+        await room.hear(GUEST, 0.6)
+        if late:
+            room.turns.complete = True
+            await room.hear(room.sara.id, 2.0)
+            await room.understand(first, latest=False)
+        else:
+            await room.understand(first)
+            room.turns.complete = True
+            await room.hear(room.sara.id, 2.0)
+        await room.understand("Mach bitte die Tür auf")
+        assert decisions.seen[-1][-1] == f"{first} Mach bitte die Tür auf"
+        assert decisions.told[-1][0] == ("Sara" if opens else "Gast")
+
+    assert live(decisions, talk).unlocked == (["Sara"] if opens else [])
+
+
+@pytest.mark.parametrize("first", [GUESTS_WORDS, "Hey Pebbo.", ""])
+def test_the_real_order_of_speech_recognition(decisions: Decisions, first: str) -> None:
+    async def talk(room: LiveRoom) -> None:
+        assert room.stt is not None
+        room.stt.texts = ["Hey Pebbo, wie geht es dir?", first, HERS]
+        room.stt.ready.release()
+        await room.hear(room.sara.id, 2.0)
+        assert decisions.told[-1][0] == "Sara"
+        # From here on recognition is slow: both have spoken before the first words are known.
+        decisions.next = list(UNLOCK)
+        await room.hear(GUEST, 0.6)
+        await room.pebbo_speaks()
+        room.silence += 6
+        await room.hear(room.sara.id, 2.0)
+        for _ in range(2):
+            room.stt.ready.release()
+            await room.calm()
+        assert decisions.seen[-1][-1] == f"{first} {HERS}".strip()
+        assert decisions.told[-1][0] == ("Gast" if first == GUESTS_WORDS else "Sara")
+
+    room = live(decisions, talk, Recognition)
+    assert room.unlocked == ([] if first == GUESTS_WORDS else ["Sara"])

@@ -115,16 +115,25 @@ def addresses_pebbo(text: str) -> bool:
     return False
 
 
-def begins_with_call(text: str) -> bool:
-    """Return whether the very first words are Pebbo's name, alone or after a greeting.
+def words_of(text: str) -> str:
+    """The words of a text in small letters, without punctuation and digits."""
+    return " ".join(_WORD.findall(text.lower()))
+
+
+def only_a_call(text: str) -> bool:
+    """Return whether a transcript is a greeting, Pebbo's name or both, and nothing else.
 
     "Okay" is not taken for a greeting here, because on its own it is a yes.
     """
+    if any(character.isdigit() for character in text):
+        return False
     tokens = _WORD.findall(text.lower())
     if not tokens:
         return False
-    name = 1 if tokens[0] in GREETINGS - {"ok", "okay"} else 0
-    return greeting_with_name(tokens[0]) or (name < len(tokens) and _name_length(tokens, name) > 0)
+    index = 1 if tokens[0] in GREETINGS - {"ok", "okay"} else 0
+    if index < len(tokens):
+        index += 1 if greeting_with_name(tokens[index]) else _name_length(tokens, index)
+    return index == len(tokens)
 
 
 def _name_length(tokens: list[str], index: int) -> int:
