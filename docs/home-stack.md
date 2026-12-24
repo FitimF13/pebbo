@@ -4,7 +4,7 @@ The home stack is a Home Assistant with Music Assistant that Pebbo installs and 
 
 An owner who already runs Home Assistant or Music Assistant keeps using it: connect it as described in [smart home and music](smart-home.md). Nothing here is needed for that.
 
-**State (2026-12-24).** The module `pebbo.homestack` and its files are complete and tested against fixtures. Docker validated the compose file (`docker compose config`, Compose 2.39.1). The containers have **not been started yet**: the first start with the real images is described under [Trial run](#trial-run-with-the-real-images) and still has to be recorded. `pebbo setup` does not use the stack yet; until it does, the same steps are available as `python -m pebbo.homestack`. The owner's browser is not protected yet, see [The browser is outside the sealed stack](#the-browser-is-outside-the-sealed-stack).
+**State (2026-12-24).** The module `pebbo.homestack` and its files are complete and tested against fixtures. Docker validated the compose file (`docker compose config`, Compose 2.39.1). The containers have **not been started yet**: the first start with the real images is described under [Trial run](#trial-run-with-the-real-images) and still has to be recorded. `pebbo setup` does not use the stack yet; until it does, the same steps are available as `python -m pebbo.homestack`. In a browser the two services are used through Pebbo's own [local page](#the-local-page-in-the-browser), which keeps their pages from loading anything from elsewhere. That was measured in one headless Chromium with the web pages of both versions, for Music Assistant without a complete control, and not yet with the real containers or another browser. Until the trial run is recorded, do the [first steps in a browser](#first-sign-in) without a network connection.
 
 ## What runs
 
@@ -13,7 +13,7 @@ An owner who already runs Home Assistant or Music Assistant keeps using it: conn
 | `sandbox` | Home Assistant image, Pebbo's `netcheck.py` | Owns the network the two services share. Checks on every start, and every few seconds while it runs, that this network has no route out, and ends when it has one | `sealed` |
 | `homeassistant` | Home Assistant | Smart home hub with its MCP server | Shares `sandbox` |
 | `music-assistant` | Music Assistant | Music server | Shares `sandbox` |
-| `gateway` | Home Assistant image, Pebbo's `forward.py` | Passes `127.0.0.1:8123` and `127.0.0.1:8095` of the computer on to the two services, byte for byte | `edge` and `sealed` |
+| `gateway` | Home Assistant image, Pebbo's `gateway.py` | Answers on `127.0.0.1:8123` and `127.0.0.1:8095` of the computer for the two services and limits what their pages may request. Serves the [local page](#the-local-page-in-the-browser) on `127.0.0.1:8124` | `edge` and `sealed` |
 | `snapshot` | Home Assistant image, Pebbo's `snapshot.py` | Runs only for a snapshot or a restore | none |
 
 Only two images are used. Pebbo's three scripts use nothing but Python's standard library and run with the Python of the audited Home Assistant image, so no third image needs an audit.
@@ -44,7 +44,7 @@ The pins live in `core/src/pebbo/homestack/images.py`. A test fails when a pin i
 
 Home Assistant loads a fixed set of integrations on every start (`DEFAULT_INTEGRATIONS` in `homeassistant/bootstrap.py`), whatever the configuration says. Several of them call out, and **no setting switches them off**. That is why the home stack relies on a network without a way out and treats configuration only as the second line.
 
-The table names **who asks**. The sealed network stops what a container asks. It does not stop what the owner's browser asks.
+The table names **who asks**. The sealed network stops what a container asks. What the owner's browser asks is stopped by the [local page](#the-local-page-in-the-browser).
 
 | Part | Who asks | Would contact | Switched off by | Stopped by the sealed network |
 | --- | --- | --- | --- | --- |
@@ -59,7 +59,7 @@ The table names **who asks**. The sealed network stops what a container asks. It
 | Music Assistant metadata | Music Assistant's container | Online lookups for covers and artist data, on by default | Not changed in its settings | Yes |
 | Music Assistant remote access | Music Assistant's container | `signaling.music-assistant.io` | Off by default | Yes |
 | Music Assistant player providers (AirPlay, Chromecast, DLNA, Sonos and others, set up by default) | Music Assistant's container | Scans of the home network | Not changed in its settings | Yes |
-| Whatever else a page of Home Assistant or Music Assistant makes a browser load: pictures, links, embedded pages, cards an owner adds | **The owner's browser** | The hosts that page names | Not by the home stack | **No** |
+| Whatever else a page of Home Assistant or Music Assistant makes a browser load: pictures, links, embedded pages, cards an owner adds | **The owner's browser** | The hosts that page names, see [the audit of the web pages](#audit-of-the-two-web-pages) | The policy of the [local page](#the-local-page-in-the-browser) | **No**, but by that policy |
 
 Music Assistant's dependencies contain no telemetry library. Home Assistant's error reporting to Sentry is an integration that only an owner can add. Neither service updates itself: an image changes only when Pebbo's pin changes.
 
@@ -67,20 +67,89 @@ Blocked calls show up as errors in the logs of both services. That is expected.
 
 **Not covered.** Docker itself is the owner's program. Docker Desktop has its own usage statistics and update checks, which Pebbo neither reads nor changes. If the owner gave the Docker engine a proxy, the image downloads of `install` go through it. Pebbo never changes Docker's settings, the firewall, the router or the host.
 
-### The browser is outside the sealed stack
+## The local page in the browser
 
-The two web pages are opened in the owner's browser. A browser is a program on the computer, not a container of the stack: the gateway passes its requests in, but nothing of the stack stands between the browser and the internet. The home stack therefore gives **no guarantee for what a browser requests**.
+A browser is a program on the computer, not a container of the stack. The sealed network cannot stop what it requests, and the web pages of both services do request things from the internet. The home stack is therefore looked after on a page of Pebbo's own, **`http://127.0.0.1:8124`**. It shows Home Assistant and Music Assistant in frames, in German or English, with a button for each, and lists the hosts it stopped. No browser extension, no DNS setting and no change to a firewall or router is needed.
 
-- **Read in the sources:** in the web page that Home Assistant 2026.12.2 ships (frontend 20261125.5), map tiles and brand icons are asked from Home Assistant itself, which fetches them and is stopped by the sealed network. Only the project's public demo build asks those hosts from the browser.
-- **Not read:** the rest of Home Assistant's web page, the web page of Music Assistant, and whatever dashboards, cards or media an owner adds later.
+### How it works
 
-Protecting the browser side is a task of its own and comes before `pebbo setup` offers the home stack. Until then:
+The gateway is the only way to the two services, so everything a browser gets from them passes through it.
 
-1. `install` and every other command of Pebbo talk to Home Assistant's local API and never open a browser. Setting the stack up causes no request of a browser.
-2. Do the browser steps of this page, [first sign-in](#first-sign-in) and [Music Assistant](#music-assistant-and-media-players), only while the computer has no connection to the home network and the internet: cable unplugged and Wi-Fi off. `127.0.0.1` keeps working without a network.
-3. Do not open the two pages with a connection to see what happens, and do not sign in to a music service or any other provider for a test.
+| Layer | What it does | What it covers |
+| --- | --- | --- |
+| Policy on every answer of the two services (`Content-Security-Policy`) | A page may load from and connect to its own address only, plus pictures, sound and frames of the other service | Scripts, styles, fonts, pictures, sound, video, `fetch`, WebSockets, server-sent events, beacons, pings, workers, embedded pages, forms, prefetching, and each step of a redirect |
+| Policy of the local page | A frame may only ever show the two services | A page that leads its own frame elsewhere: links, scripts, forms, `refresh`, redirects |
+| Sandbox of the frames | No new windows, no leading the whole window elsewhere | `window.open`, links for a new window |
+| Only in the frame | A browser that opens `127.0.0.1:8123` or `:8095` by itself is sent to the local page, at the same place. A browser that does not say what a page is for (`Sec-Fetch-Dest`) is treated the same way and shows nothing | Bookmarks, typed addresses, links from elsewhere |
+| Gateway | Stops redirects to other addresses, removes headers that make a browser contact a host (`Link`, `Report-To`, `NEL`, `Alt-Svc`) and the report addresses in a policy of the service, answers only as `127.0.0.1` (the local page leads `localhost` there), refuses service workers, denies position, camera and microphone | The same once more, before the browser sees it |
+| Pebbo's script in front of each page (`guard.js`) | Takes WebRTC away, passes links to the other service on to the local page, names links that lead outside instead of following them, reports the host of each stopped request | WebRTC, which **no policy covers in Chromium**, and the explanations |
 
-To learn what a page would ask, keep the computer offline, open the browser's developer tools on the network panel and do the steps. Every request to a host other than `127.0.0.1` shows up there as failed. That list belongs in the record of the [trial run](#trial-run-with-the-real-images).
+The policy limits **where** a page's requests go, not which code runs in it: both services need inline scripts and compile code. The first four layers do not depend on the script; the tests run without it as well.
+
+Programs are not affected. Pebbo's own requests to Home Assistant's API pass through unchanged, except for the added headers. A program has to ask for `127.0.0.1` or `localhost`; the gateway refuses every other name. The gateway is no proxy: it accepts paths only, never an address, and connects to nothing but the two services. It writes no addresses to its log, because they can contain sign-in codes.
+
+A Home Assistant or Music Assistant the owner runs outside the home stack has none of this. Nothing about it is changed.
+
+### Audit of the two web pages
+
+Read on 2026-12-24 in the sources and in the built files of the versions the two images install: `home-assistant-frontend` 20261125.5 (SHA-256 `a926b043...6d1b74`, Apache-2.0) and `music-assistant-frontend` 2.17.297.post4 (SHA-256 `45dba1eb...ea08c0e`, Apache-2.0), and in the web server of Music Assistant 2.10.16. Neither contains usage statistics that a page sends by itself. **Measured** means seen in a browser without the gateway or stopped with it, see [What was measured](#what-was-measured); **source** means read, not triggered.
+
+| Part of the page | Would contact | Found by | Stopped by |
+| --- | --- | --- | --- |
+| Home Assistant: any script error. `stacktrace-js` in `resources/log-message.ts` fetches the source files named in the source maps | `raw.githubusercontent.com` | Measured | `connect-src` |
+| Home Assistant: a Cast row on a dashboard loads Google's Cast script | `www.gstatic.com` | Measured | `script-src` |
+| Home Assistant: covers of players that name a public address, picture cards, pictures in Markdown | The host in the address | Measured | `img-src` |
+| Home Assistant: webpage card and panel | The embedded page | Measured | `frame-src` |
+| Home Assistant: example pictures of new picture cards | `demo.home-assistant.io` | Source | `img-src` |
+| Home Assistant: address search in a location field | `nominatim.openstreetmap.org`, with what was typed or the position | Source | `connect-src` |
+| Home Assistant: "detect my location" in the first run | The location service of the browser's maker | Source. That step never runs | `Permissions-Policy`, frame |
+| Home Assistant: live camera picture. Home Assistant hands the page its default STUN servers | `stun.home-assistant.io` | Source | `guard.js`. The camera falls back to its other ways |
+| Home Assistant: icons of its component library, unless a page brings its own | `ka-f.fontawesome.com` | Source (built files) | `connect-src` |
+| Home Assistant: maps and brand icons | Home Assistant itself, which the sealed network stops | Measured for the map, source for icons | Not needed. They stay empty |
+| Music Assistant: placeholder for an item without a picture | `ui-avatars.com`, **with the name of the item** | Source | `img-src` |
+| Music Assistant: covers that name a public address | The host in the address | Source | `img-src` |
+| Music Assistant: `/api-docs/swagger` | `unpkg.com` | Measured | `script-src`, `style-src`. The page stays empty |
+| Music Assistant: connecting by remote ID | `signaling.music-assistant.io`, STUN servers of Google and Cloudflare | Source | `connect-src`, `guard.js` |
+| Music Assistant: QR scanner | `fastly.jsdelivr.net` | Source (built files) | `connect-src` |
+| Both: links to manuals, forums, app stores and release notes; sign-in windows of cloud integrations | The linked host | Source | Sandbox, `frame-src`, `guard.js`. The local page names the host |
+| Both: service workers and update notices | Only their own address. Home Assistant registers a worker only over HTTPS or on `localhost`, Music Assistant only for remote access | Source | The gateway refuses workers |
+
+### What was measured
+
+On 2026-12-24, on Windows with `chrome-headless-shell` 159.0.8154.6, an empty profile, no name resolution, and a stand-in as proxy that notes and refuses every request for another host. Nothing could leave the computer.
+
+- **Stand-in pages** (`core/tests/test_homestack_browser.py`, repeatable): 35 ways to contact another host. All 35 reached the stand-in without the gateway. With it none did and no connection was opened, in frames of both services, with and without `guard.js`. Sign-in links between the two services, WebSockets, uploads, modules, workers, covers of the other service, sound and stored sign-ins worked.
+- **The real web pages** of both versions behind the real gateway, with invented answers of the services: Home Assistant's sign-in, overview, a dashboard with map, player, picture, webpage, Cast and Markdown cards, settings, general settings, integrations and security page; Music Assistant's first account, sign-in, start page and library. All of them loaded and could be used as far as the invented answers went, both services signed in over their own API and WebSocket, and no connection to another host was opened. The local page listed exactly the hosts of the cards, `www.gstatic.com`, `unpkg.com` and, while the invented answers still made the page fail, `raw.githubusercontent.com`. Without the gateway the same dashboard asked for all of the cards' hosts and `www.gstatic.com`, and Music Assistant's `/api-docs/swagger` for `unpkg.com`. For the rest of Music Assistant, its first account, sign-in, start page and library, there was **no control**: that no request was seen there does not show that the gateway stopped one. The script for this run is not part of the repository. It ran before the gateway began to remove report addresses and to refuse other names; the stand-in pages were measured again afterwards.
+- **Not measured:** the real services and containers, linking the two for real, playing music from Music Assistant in the browser, Firefox, Safari, Edge and other versions of Chromium.
+
+### What it does not cover
+
+- **WebRTC through a detour.** `guard.js` takes WebRTC out of each page. A page that builds an empty frame and takes it from there gets it back; measured with a STUN server on loopback. Neither service does that. A card or integration from elsewhere could.
+- **Hints to connect early.** `preconnect` and `dns-prefetch` in a page are not subject to a policy. Neither web page contains them. The test browser ignored them, so nothing is known about others.
+- **Code of others.** The layers keep the two audited versions and ordinary cards local. They are not made to hold a card that wants to get out.
+- **What the owner does with the browser itself,** such as copying a link to the address bar or opening it from the context menu.
+- **The browser's own traffic:** updates, synchronisation, spelling and address suggestions, extensions.
+- **Other programs of this computer.** They reach the two services without the local page, see [Limits](#limits).
+
+### Verify it
+
+1. `uv run python -m pebbo.homestack check` asks the three ports the way a browser would and compares the policies. `home_stack_browser` must be `ok`. This shows that the policies arrive, not that a browser follows them.
+2. For a browser on this computer, open its developer tools on the network panel and use the local page. Requests to other hosts show up as blocked (`csp`) and in the list **Verhinderte Abrufe** ("Stopped requests"), once per host and page. Do it the first time with the computer offline, as in the [trial run](#trial-run-with-the-real-images).
+3. The tests with a real browser run when `PEBBO_TEST_BROWSER` names a Chromium program, see [development](development.md#browser-tests-of-the-home-stack).
+
+### When something fails
+
+| What you see | What it means |
+| --- | --- |
+| `check` reports `home_stack_browser` | The gateway runs, but does not answer a browser as this version does or does not send its policies. Do not open the services in a browser. Run `install` again. If that does not help, the container still runs an earlier script, see [Limits](#limits) |
+| `check` reports `home_stack_services` | A container is not running or not ready, which can be the gateway. The policies are not checked then |
+| The local page does not load | The gateway is not running, and with it no other way to the services. `start` the stack |
+| A frame is empty or says that a service does not answer | That service is not ready. Wait, then use **Zur Startseite des Dienstes** ("Back to its start page") |
+| "Pebbo answers here only as" and an address | The browser or program used another name for this computer. Use the address that is shown |
+| "This page came in a form Pebbo cannot check" | The service sent a page the gateway cannot read, so it is not shown |
+| A picture or card stays empty and its host is in the list | It was to come from the internet. That is intended |
+| A link does nothing and the page names its host | It leads to the internet. Open it yourself in another window if you want to |
+| A cloud integration cannot be set up | Its sign-in is on the internet, which the sealed stack does not reach either |
 
 ## How the stack is sealed
 
@@ -90,7 +159,7 @@ To learn what a page would ask, keep the computer offline, open the browser's de
 4. **Checked again while it runs.** `sandbox` repeats the same check every 5 seconds and ends with an error at the first one that fails. See [When the seal is checked](#when-the-seal-is-checked) for what that does and does not achieve.
 5. **Checked from outside, and stopped.** In `install`, `start`, `restart` and `restore`, and in every `check`, Pebbo asks Docker itself: the network must be `Internal`, `sandbox` must have passed its check and be attached to that network alone with the loopback resolver, both services must share exactly that container's network and have no proxy in their environment, no container may be privileged, only `gateway` may publish ports, and only on `127.0.0.1`. What Docker does not report counts as a fault. If any of this is not shown, both services are stopped, whether they were started a moment ago or ran before. That holds for every way these commands can fail once they work on the stack: a service that does not become ready, an image that is gone, a configuration with errors, a refused restart, a failed download or files that cannot be written.
 6. **No proxy handed on.** Docker's client copies the proxy settings of its own configuration (`proxies` in `config.json`) into the environment of every container it creates, unless the service sets the variable itself (read in Compose 2.39.1, `pkg/compose/create.go`, and Docker CLI 28.3.2, `ParseProxyConfig`). Every service of the stack therefore sets `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `FTP_PROXY` and `ALL_PROXY`, in both spellings, to nothing, and the two services' health checks ask their own port without any proxy.
-7. **Local-only access.** `gateway` is the only container with published ports. It is the only one on a network with a way out, runs Pebbo's forwarder as an unprivileged user on a read-only file system, and connects to nothing but the two services.
+7. **Local-only access.** `gateway` is the only container with published ports. It is the only one on a network with a way out, runs `gateway.py` as an unprivileged user on a read-only file system, and connects to nothing but the two services.
 8. **Least privileges.** Every container drops all capabilities and forbids new privileges. Home Assistant gets back `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID` and `SETUID` for its init system, Music Assistant `CHOWN`, `DAC_OVERRIDE` and `FOWNER`, the snapshot tool `DAC_OVERRIDE`. Nothing is privileged, nothing uses the host's network, no device and no Docker socket is passed in.
 9. **No silent download.** Every service has `pull_policy: never` and Pebbo starts with `--pull never`. Images are downloaded only by `install`, one explicit `docker pull` per pinned digest, from `ghcr.io` and `pkg-containers.githubusercontent.com`.
 
@@ -135,7 +204,7 @@ Everything lives in `<data directory>/home-stack/`, in plain folders:
 
 | Path | Content | Owner |
 | --- | --- | --- |
-| `compose.yaml`, `tools/` | The compose project and Pebbo's three scripts | Pebbo. Rewritten when they differ from this version |
+| `compose.yaml`, `tools/` | The compose project, Pebbo's three scripts and the files of the local page | Pebbo. Rewritten when they differ from this version |
 | `homeassistant/` | Home Assistant's configuration and data | The owner, from the first start on |
 | `music-assistant/` | Music Assistant's data | The owner |
 | `backups/` | Snapshots | The owner |
@@ -148,7 +217,7 @@ Pebbo deletes nothing. It never runs `docker compose down`, removes no volume, i
 
 **Replacing Pebbo's files.** Each new file is first written completely next to the one in use. Only then is the earlier version copied to `replaced/<time>/` and the new one put in its place in one step, the compose file last. A file in use is never missing or half written, also when the disk fills up on the way.
 
-**Access rights.** The stack's folder and `secrets/`, `backups/` and `replaced/` are created for the owner's account only (mode 0700), every file in `secrets/` and every snapshot with mode 0600. `install` closes these folders again if they were opened, and `check` reports `home_stack_privacy` when another account could enter one. The containers are not affected, because Docker mounts each folder and file by itself.
+**Access rights.** The stack's folder and `secrets/`, `backups/` and `replaced/` are created for the owner's account only (mode 0700), every file in `secrets/` and every snapshot with mode 0600. `install` closes these folders again if they were opened, and `check` reports `home_stack_privacy` when another account could enter one. The containers are not affected, because Docker mounts each folder and file by itself. For that, `tools/browser` and the files in it, which hold nothing private, are readable for every account (modes 0755 and 0644) whatever the umask is. The closed folder above keeps other accounts of the computer out.
 
 - With Docker Engine on Linux, what a container writes belongs to root: Home Assistant's data, the snapshots and what a restore moved aside. Copying a snapshot elsewhere needs `sudo`.
 - On Windows Pebbo changes no access rights and skips the check. The folder has the rights of the data directory, so keep the data directory inside your own user profile.
@@ -174,13 +243,13 @@ uv run python -m pebbo.homestack snapshots
 uv run python -m pebbo.homestack restore <name>
 ```
 
-`--data-dir` chooses another data directory, `--port` another port for Home Assistant, `--timezone` and `--language` the region of a new Home Assistant. No command prints a password or a token.
+`--data-dir` chooses another data directory, `--port` another port for Home Assistant, `--page-port` another one for the local page, `--timezone` and `--language` the region of a new Home Assistant. No command prints a password or a token.
 
 `plan` reads the stack's files and Docker's client settings, and asks the stack on this computer's loopback address whether it answers and still accepts Pebbo's token. It runs no Docker command. Like every request of Pebbo to the stack, these use no proxy and follow no redirect: a redirect counts as no answer, and the token is not sent anywhere else. Because it does not ask the engine which images it has, it names a download whenever one is possible, with the words "unless Docker has it already".
 
 `install` is safe to repeat: it completes what is missing, keeps data and changes, and returns the same connection. It works in this order and stops at the first step that fails:
 
-1. Docker: an engine on this computer, running, with the versions above. Then that no snapshot or restore is at work on the data and none was left unfinished, see [Restart, update and recovery](#restart-update-and-recovery). Then the ports 8123 and 8095, unless the stack itself holds them.
+1. Docker: an engine on this computer, running, with the versions above. Then that no snapshot or restore is at work on the data and none was left unfinished, see [Restart, update and recovery](#restart-update-and-recovery). Then each of the ports 8123, 8095 and 8124, or those chosen instead, that Docker does not hold open for the stack's own gateway at that moment. An update from a version without the local page therefore finds a port 8124 in use before it changes anything.
 2. Download the pinned images Docker does not have. Up to here nothing is written, stopped or started, so a failed download leaves a running stack exactly as it is. Afterwards Pebbo looks once more for a snapshot or restore at work.
 3. For an update only: a snapshot, see [Restart, update and recovery](#restart-update-and-recovery).
 4. Write Pebbo's files and start the stack.
@@ -203,9 +272,9 @@ The location and analytics steps never run, so Home Assistant adds no weather se
 
 ### First sign-in
 
-These are browser steps. Read [The browser is outside the sealed stack](#the-browser-is-outside-the-sealed-stack) first.
+**Do these steps, and those for [Music Assistant](#music-assistant-and-media-players), without a network connection** until steps 15 to 17 of the [trial run](#trial-run-with-the-real-images) are recorded: cable unplugged and Wi-Fi off. `127.0.0.1` keeps working. The policies were measured in one headless Chromium only, not in Firefox, Safari or Edge, and not with the real containers or a real link between the two services. Do not sign in to a music service or another provider to try it out.
 
-1. Open `http://127.0.0.1:8123` in a browser on the same computer.
+1. Make sure that `check` reports `home_stack_browser` as `ok`, then open [the local page](#the-local-page-in-the-browser) `http://127.0.0.1:8124` in a browser on the same computer.
 2. Sign in with the name and password from `secrets/home-assistant-first-login.txt`.
 3. Change the password under your profile > **Security**, then delete the file. Pebbo does not need it again.
 4. Set the country under **Settings > System > General**. Pebbo leaves it open.
@@ -221,10 +290,10 @@ Pebbo's token belongs to this account and can be revoked on its own under profil
 
 ## Music Assistant and media players
 
-These steps need a browser on the same computer and are not automated. Read [The browser is outside the sealed stack](#the-browser-is-outside-the-sealed-stack) first.
+These steps are done on [the local page](#the-local-page-in-the-browser) and are not automated. Until the trial run is recorded, do them without a network connection, as described under [First sign-in](#first-sign-in).
 
-1. Open `http://127.0.0.1:8095` and create Music Assistant's own first account. Do this right after `install`: until that account exists, every program and account on this computer that opens the address can create it.
-2. In Home Assistant open **Settings > Devices & services > Add integration**, choose **Music Assistant** and enter `http://127.0.0.1:8095`. Home Assistant sends the browser to Music Assistant to confirm and receives its own access token.
+1. Choose **Music Assistant** on `http://127.0.0.1:8124` and create Music Assistant's own first account. Do this right after `install`: until that account exists, every program and account on this computer that opens the address can create it.
+2. In Home Assistant open **Settings > Devices & services > Add integration**, choose **Music Assistant** and enter `http://127.0.0.1:8095`. Home Assistant sends the browser to Music Assistant to confirm: the local page switches there and back by itself. Home Assistant receives its own access token.
 3. Every Music Assistant player becomes a media player in Home Assistant. Expose the ones Pebbo may use to Assist, then choose **Neu verbinden** for Home Assistant in Pebbo's control centre.
 
 Both services share one network, so `http://127.0.0.1:8095` means the same Music Assistant in the browser and inside Home Assistant. That is why this port is fixed.
@@ -289,11 +358,13 @@ Messages never contain a password or a token, and `Connection` hides the token i
 **What they show**
 
 - the compose project: pinned digests, loopback-only ports, the internal network, capabilities, no download on start, and that the YAML Pebbo writes reads back as the same data,
-- the three container scripts on loopback and temporary folders: relaying, the isolation verdicts, a probe that ends when the network it holds gets a route or another resolver, snapshots and restores, including archives that reach outside or end early, a restore that fails halfway and one that cannot be undone,
+- the container scripts on loopback and temporary folders: the isolation verdicts, a probe that ends when the network it holds gets a route or another resolver, snapshots and restores, including archives that reach outside or end early, a restore that fails halfway and one that cannot be undone,
 - writing the stack's files: a write that fails for any file, and a swap that fails in the middle, leave every file present and complete,
 - the choice of engine: every form of `DOCKER_HOST`, `DOCKER_CONTEXT` and client configuration that is accepted or refused, that every command line carries `--host`, that a command inherits no setting for another engine, and that with a remote engine set not a single Docker command runs,
 - the lifecycle of `HomeStack`: plan without any Docker command, install, repeat, an engine that is too old, a first run that is not the prepared one, an interrupted install, a lost or revoked token next to tokens with similar names, an unsealed network, a seal that is lost while the stack runs (stopped by `start`, `install` and `restart`, reported by `check`), the same faults together with a service that is not ready, an image that is gone, a configuration with errors, a refused restart, a failed download and files that cannot be written, services that are restarting, paused or in an unknown state, services that cannot be stopped, a Docker that does not answer at the start, after a stop or after a start, a damaged or missing `compose.yaml`, containers of another folder, a snapshot tool that is still at work before `install`, `start`, `restart`, `snapshot` and `restore`, alone and on an open stack, `install` after every single step of a restore that swaps the folders and of one that puts them back, `install` with an unfinished restore, with a damaged `compose.yaml` and before an update, services that do not run again after a snapshot, an image that is gone, a proxy setting handed on by Docker, an update with a failing download, a failing snapshot or files that cannot be written, a restore that may have left half the data, stop, start, restart, snapshot, restore and the command line,
 - Home Assistant's local API: against a listener on loopback that answers every request with a redirect to a second one, no request arrives at the second, for every call Pebbo makes and for `plan` with a stored token; and proxy variables in the environment are ignored,
+- the gateway (`test_homestack_gateway.py`): the exact policies on every kind of answer, the way to the local page, WebSockets and uploads, and that it refuses redirects to other addresses, service workers, pages it cannot read, addresses instead of paths and requests with an unclear length,
+- what a browser does with that (`test_homestack_browser.py`), only where one is named, see [What was measured](#what-was-measured),
 - access rights of folders, sign-ins and snapshots, on systems with POSIX rights. These three tests are skipped on Windows.
 
 **What they cannot show**
@@ -306,7 +377,7 @@ Messages never contain a password or a token, and `Connection` hides the token i
 - that Compose leaves the empty proxy variables in place. That was read in its source, not run,
 - that Home Assistant accepts the prepared first run and adds its MCP server with the empty form Pebbo sends. The stand-in follows the audited source of Home Assistant 2026.12.2, including its refusal of a second token with the same name, but it is not Home Assistant,
 - that a pin is old enough at any later time. That test compares the dates recorded at the audit,
-- anything about a browser.
+- that a browser other than the measured one follows the policies, and how the two real services behave behind the gateway, see [What was measured](#what-was-measured).
 
 ## Trial run with the real images
 
@@ -333,7 +404,7 @@ Record, with the Docker and Compose versions and the platform:
 5. that Home Assistant reports the prepared first run, that Pebbo lists Home Assistant's tools, and that a second `install` after deleting `secrets/home-assistant-token` replaces only Pebbo's own token,
 6. that the stack comes back after Docker restarts, with `start` at the latest,
 7. on a Linux host with SELinux, whether the folders mount without a label option,
-8. from another computer on the same network, that neither port answers,
+8. from another computer on the same network, that none of the three ports answers,
 9. from inside `sandbox`, whether a test listener of the computer on every address answers on the address of the stack's own network,
 10. with a Docker client configuration in a temporary `DOCKER_CONFIG` folder that names a proxy at a documentation address: that `docker inspect` shows the proxy variables of all four containers empty and that every check is still `ok`,
 11. that `check` finds the containers as its own, in particular on Windows and with a data directory behind a link; and that `stop` ends a service that was paused (`docker pause`) and one that keeps restarting.
@@ -344,10 +415,11 @@ Then, **with the computer offline** (cable unplugged, Wi-Fi off), the loss of th
 13. what `check` reports, and that `start` stops both services and names the route,
 14. after `docker network disconnect bridge <container of sandbox>`, that `start` brings the stack back and every check is `ok`.
 
-Then the browser steps, also **with the computer offline**, as described under [The browser is outside the sealed stack](#the-browser-is-outside-the-sealed-stack):
+Then the browser steps, also **with the computer offline**, on [the local page](#the-local-page-in-the-browser):
 
-15. that signing in works with the first password, and that linking Music Assistant in Home Assistant works with `http://127.0.0.1:8095`,
-16. the list of requests to other hosts that the network panel shows as failed, for each page that was opened.
+15. that signing in works with the first password, and that linking Music Assistant in Home Assistant works with `http://127.0.0.1:8095` and the local page switches there and back,
+16. the requests to other hosts that the network panel shows, for each page that was opened: each one has to be blocked by a policy, not failed for want of a network, and has to be in the local page's list,
+17. that music plays in the browser with Music Assistant's own web player.
 
 ## Limits
 
@@ -358,10 +430,10 @@ Not started and not measured yet:
 
 By design, for now:
 
-- **No protection of the browser.** The stack seals containers. What a browser requests while it shows the two pages is outside it, see [The browser is outside the sealed stack](#the-browser-is-outside-the-sealed-stack).
-- **A changed script needs new containers.** `compose.yaml` mounts Pebbo's scripts as single files. On Linux a container that runs keeps the earlier version when `install` replaces one, and Compose does not create the container anew while `compose.yaml` stays the same. This must be solved before Pebbo first changes a script of a stack in use.
+- **The local page has limits of its own,** see [What it does not cover](#what-it-does-not-cover). Voice input through the browser does not work on it, because the frames get no microphone.
+- **A changed script needs new containers.** `compose.yaml` mounts Pebbo's scripts as single files. On Linux a container that runs keeps the earlier version when `install` replaces one, and Compose does not create the container anew while `compose.yaml` stays the same. The files of the local page are mounted as a folder, but the gateway reads them only when it starts. This must be solved before Pebbo first changes a script of a stack in use.
 - **Nothing of Pebbo watches a running stack.** Pebbo checks the seal when one of its commands runs, not in between.
-- **Everything on this computer reaches the two ports.** Loopback keeps other computers out, not other accounts or programs on the same one. Home Assistant asks for a sign-in; Music Assistant is open until its first account exists.
+- **Everything on this computer reaches the three ports.** Loopback keeps other computers out, not other accounts or programs on the same one. Home Assistant asks for a sign-in; Music Assistant is open until its first account exists.
 - **Pebbo cannot tell who answers on the port.** A program on this computer that took Home Assistant's port while the stack was stopped would receive what Pebbo sends there, its token included. It goes to that loopback port and no further.
 - **The computer itself may be reachable from the containers.** An internal Docker network has no route out, but its containers can still address the computer on that network's own bridge. A service of the computer that listens on every address may answer there. Pebbo does not change the firewall to prevent it.
 - **A local socket that leads elsewhere.** Pebbo accepts a local socket or pipe as this computer's Docker. It cannot see whether another program passes that socket on to another computer.
@@ -378,6 +450,6 @@ By design, for now:
 
 1. Choose a version that has been public for at least seven days and has no correction right after it.
 2. Read what changed since the pinned version in `homeassistant/bootstrap.py` (`DEFAULT_INTEGRATIONS`), the manifests of `default_config`, `frontend`, `onboarding`, `analytics`, `mcp_server` and `music_assistant`, the image's Dockerfile, and Music Assistant's default providers, metadata and remote access settings. Add new outbound parts to the table above, each with who asks.
-3. Read the steps of the first run (`homeassistant/components/onboarding`), the rule for token names (`homeassistant/auth`) and, in the frontend version the release names, where the page asks for map tiles and brand icons. Adjust `FIRST_RUN_STEPS` in `stack.py` and the section on the browser if they changed.
+3. Read the steps of the first run (`homeassistant/components/onboarding`), the rule for token names (`homeassistant/auth`) and, in the frontend version the release names, which hosts the built pages of both web frontends name and which part asks for them. Look for WebRTC, `preconnect` and `dns-prefetch`. Adjust `FIRST_RUN_STEPS` in `stack.py` and [the audit of the web pages](#audit-of-the-two-web-pages) if they changed, and run the browser tests.
 4. Fetch the digest of the image index from the registry and compare it with the registry's own header. Only the descriptions are needed for that, not the image.
 5. Change `images.py`, including the audit day, run `uv run python -m pebbo.homestack render ../deploy/home-stack` and the checks, then repeat the trial run.

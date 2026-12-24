@@ -98,7 +98,7 @@ Repeat `doctor` and follow each **Fix** line until no error is left. Warnings do
 
 ## Reading the results
 
-`setup`, `doctor` and `secrets` accept `--json` and print one JSON object to standard output.
+`setup`, `doctor`, `secrets` and `backup` accept `--json` and print one JSON object to standard output.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -121,7 +121,8 @@ Reports hide tokens, credentials in addresses, the location and the home directo
 ## Several instances and updates
 
 - `--data-dir <directory>` selects another instance for every command. Each instance has its own settings, see [two Pebbos](office.md).
-- To update: stop Pebbo, let the owner back up the data directory, run `git pull`, repeat step 2, then run `pebbo setup` and `pebbo doctor`.
-- A backup of the data directory must include its `keys` directory. It holds the key for the stored access tokens, see [stored credentials](running.md#stored-credentials-and-their-key). Never open, print or copy `keys/keyring.json` into a chat or a report.
+- To update: stop Pebbo, let the owner make a backup, run `git pull`, repeat step 2, then run `pebbo setup` and `pebbo doctor`.
+- For a backup, ask the owner for a place outside the data directory and let them run `uv run pebbo backup create <file>` in their own terminal, so the password is typed where you do not see it. If they prefer a password file, they create and delete it, and you pass its path with `--password-file`. Never ask for the password or open that file. `pebbo backup verify <file>` checks a backup. There is no restore command yet, so tell the owner, and before an update let them also copy the whole data directory while Pebbo is stopped. That copy is not encrypted and belongs on this computer only. See [encrypted backups](backup.md).
+- A copy of the data directory must include its `keys` directory. It holds the key for the stored access tokens, see [stored credentials](running.md#stored-credentials-and-their-key). Never open, print or copy `keys/keyring.json` into a chat or a report.
 - If `doctor` reports credentials that are not encrypted yet, they come from an earlier version. Ask the owner, then run `uv run pebbo secrets migrate --dry-run` and `uv run pebbo secrets migrate`. The command makes a copy of the database in `backups` first. That copy still holds the credentials unencrypted, so ask the owner to delete it once Pebbo works. If the report contains a failed `cleanup` item, the credentials are encrypted but the database file was not rewritten yet: free disk space, stop Pebbo and run the command again. If `doctor` or a preview says that a change to the database was interrupted, run the interrupted command again or start Pebbo. Never delete, move or replace `pebbo.sqlite3-journal` or `pebbo.sqlite3` alone. To go back to the copy, follow [going back](running.md#going-back) exactly. If `doctor` names copies that hold credentials or an unfinished copy, tell the owner and delete them only when the owner agrees. Tell the owner what the command cannot clean up, see [after updating](running.md#after-updating-from-an-earlier-version).
 - If `doctor` reports credentials that cannot be read, do not delete or replace anything in `keys`. Let the owner restore that directory from their backup, or remove and add the affected entries in the control centre.
