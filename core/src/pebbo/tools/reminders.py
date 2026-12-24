@@ -7,8 +7,18 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from pebbo import clock
-from pebbo.tools.memory import overlap, similarity
-from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, speaker, text_argument
+from pebbo.store import Reminder
+from pebbo.tools.memory import similarity
+from pebbo.tools.registry import (
+    TOOL_CHANGED,
+    VOICE_UNSURE,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+    speaker,
+    text_argument,
+)
 
 # How alike two reminder tasks must be to count as the same (0 to 1).
 SAME_TASK = 0.75
@@ -78,14 +88,46 @@ async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolR
 
 
 async def cancel_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+    if context.unsure:
+        return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
     person = speaker(context)
-    what = text_argument(arguments, "what")
-    reminders = context.store.reminders(person.id)
-    best = max(reminders, key=lambda r: (overlap(r.text, what), similarity(r.text, what)), default=None)
-    if best is None or (overlap(best.text, what) == 0 and len(reminders) > 1):
+    what = arguments.get("what")
+    clarify = "Welche Erinnerung meinst du? Nenne bitte die Aufgabe, den Tag und die Uhrzeit."
+    if not isinstance(what, str) or not any(c.isalnum() for c in what):
+        return ToolResult(clarify, ok=False, outcome="empty")
+    if arguments.keys() - {"what", "day", "time"}:
+        return ToolResult(clarify, ok=False, outcome="invalid")
+    phrase = " ".join(what.casefold().split())
+    zone = clock.timezone()
+
+    def matches(reminder: Reminder) -> bool:
+        # Require the entire phrase, never just a shared word or part of a word.
+        if reminder.person_id != person.id or f" {phrase} " not in f" {reminder.text.casefold()} ":
+            return False
+        due = datetime.fromtimestamp(reminder.due_at, zone)
+        return ("day" not in arguments or arguments["day"] == due.date().isoformat()) and (
+            "time" not in arguments or arguments["time"] == due.strftime("%H:%M")
+        )
+
+    pending = context.pending_reminders
+    if pending is None:
+        pending = context.store.reminders(person.id)
+    found = [r for r in pending if matches(r)]
+    if not found:
         return ToolResult("Diese Erinnerung habe ich nicht gefunden.", ok=False, outcome="missing")
-    context.store.cancel_reminder(best.id)
-    return ToolResult(f"Erinnerung gelöscht: {best.text}.", outcome="deleted", data={"text": best.text})
+    if len(found) > 1:
+        return ToolResult(clarify, ok=False, outcome="ambiguous")
+    if context.still_stands is not None and (stopped := context.still_stands()) is not None:
+        return stopped
+    selected = found[0]
+    pairing = context.pairing if context.origin.startswith("phone:") else None
+    if not context.store.cancel_selected_reminder(
+        selected, matches, pairing=pairing, by_voice=context.origin == "voice"
+    ):
+        return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+    return ToolResult(
+        f"Erinnerung gelöscht: {selected.text}.", outcome="deleted", data={"text": selected.text}
+    )
 
 
 def register_reminder_tools(registry: ToolRegistry) -> None:
@@ -121,12 +163,21 @@ def register_reminder_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="cancel_reminder",
-            description="Sagt eine offene Erinnerung der Person ab, wenn sie das möchte.",
+            description=(
+                "Sagt eine eigene offene Erinnerung auf ausdrücklichen Wunsch ab. Nur die genannten "
+                "Angaben übernehmen, auch Tag und Uhrzeit, nie selbst eine Erinnerung auswählen."
+            ),
             parameters={
                 "type": "object",
-                "properties": {"what": {"type": "string", "description": "Woran sie erinnern sollte"}},
+                "properties": {
+                    "what": {"type": "string", "description": "Genannte Aufgabe, sonst leer"},
+                    "day": {"type": "string", "description": "Genannter Tag, lokal als JJJJ-MM-TT"},
+                    "time": {"type": "string", "description": "Genannte Uhrzeit, lokal als HH:MM"},
+                },
                 "required": ["what"],
+                "additionalProperties": False,
             },
+            consent=True,
             run=cancel_reminder,
         )
     )

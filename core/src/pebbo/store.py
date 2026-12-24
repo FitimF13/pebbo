@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -441,13 +442,47 @@ class Store:
 
     def cancel_reminder(self, reminder_id: int) -> bool:
         with self._lock, self._db:
-            return (
-                self._db.execute(
-                    "UPDATE reminders SET status = 'cancelled' WHERE id = ? AND status = 'pending'",
-                    (reminder_id,),
-                ).rowcount
-                > 0
+            return self._cancel_reminder(reminder_id)
+
+    def cancel_selected_reminder(
+        self, selected: Reminder, matches: Callable[[Reminder], bool], *, pairing: str | None, by_voice: bool
+    ) -> bool:
+        """Cancel only if the same reminder still matches alone and the channel still has access.
+
+        A number can be reused after a person is removed. Check the whole record and the
+        selection under the write lock. The predicate must not call back into the store.
+        """
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            if (
+                by_voice
+                and not self._db.execute(
+                    "SELECT 1 FROM people WHERE id = ? AND voice_enabled = 1", (selected.person_id,)
+                ).fetchone()
+            ):
+                return False
+            if (
+                pairing is not None
+                and not self._db.execute(
+                    "SELECT 1 FROM phones WHERE person_id = ? AND token_hash = ?",
+                    (selected.person_id, pairing),
+                ).fetchone()
+            ):
+                return False
+            rows = self._db.execute(
+                "SELECT * FROM reminders WHERE person_id = ? AND status = 'pending'", (selected.person_id,)
             )
+            current = (self._reminder(row) for row in rows)
+            return [r for r in current if matches(r)] == [selected] and self._cancel_reminder(selected.id)
+
+    def _cancel_reminder(self, reminder_id: int) -> bool:
+        return (
+            self._db.execute(
+                "UPDATE reminders SET status = 'cancelled' WHERE id = ? AND status = 'pending'",
+                (reminder_id,),
+            ).rowcount
+            > 0
+        )
 
     @staticmethod
     def _reminder(row: sqlite3.Row) -> Reminder:

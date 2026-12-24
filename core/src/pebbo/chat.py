@@ -10,7 +10,8 @@ A conversation belongs to one pairing, named by the hash of the phone's token (d
 The database is asked whether that pairing still stands before a message is thought about,
 before each tool runs and before the answer goes out.
 
-What the routine tools say is the whole answer, because the model wrote its own before they ran.
+What the routine tools and reminder cancellation say is the whole answer, because the model
+wrote its own before they ran.
 When the action agent fails or leaves something out, the reply says that nothing was done, and
 as long as a routine waits for a yes, the reply says that it is not saved.
 """
@@ -134,7 +135,11 @@ def _answers(name: str, result: ToolResult) -> bool:
     """Whether a tool's sentence is the answer itself, so the model's own answer is dropped."""
     if not result.say:
         return False
-    return name in ROUTINE_TOOLS or (result.ok and result.outcome in ANSWERING_OUTCOMES)
+    return (
+        name in ROUTINE_TOOLS
+        or name == "cancel_reminder"
+        or (result.ok and result.outcome in ANSWERING_OUTCOMES)
+    )
 
 
 def _open_note(state: ConversationState, person: Person) -> str:

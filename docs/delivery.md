@@ -19,6 +19,14 @@ Only a fresh, clean, confirmed voice lets Pebbo speak. Every other signal can on
 
 When in doubt, Pebbo stays silent and uses the phone. A reminder that went to the phone before a word of it was said is still said once if the rule allows it later while it is unacknowledged. A reminder that Pebbo began to say is never started again.
 
+## Cancelling a pending reminder
+
+In speech or chat, name the task. If two reminders match, repeat the request with the day or time, for example “Cancel my parcel reminder for January 14 at eight in the morning” or “Sag die Erinnerung ans Paket am 14. Januar um acht Uhr morgens ab.” Only the person's own pending reminders count. Guests and uncertain voices cannot cancel one.
+
+The `cancel_reminder` tool takes `what` (a whole phrase from the task, ignoring case and extra spaces) and, when given, `day` (`YYYY-MM-DD`) and `time` (`HH:MM`) in the household's time zone. All of them must match the same record. An empty task, an unknown field or a wrong day or time leaves everything open. If the task and local minute still match twice, for example when the clocks go back, select the entry in the phone's reminder list by ID.
+
+Pebbo checks the request a second time for consent. The selected reminder must still be the only match when the core writes the change (decision 135). If it was delivered in the meantime, Pebbo cannot cancel it or substitute another one. In chat the tool's answer replaces any guess the model made before the check.
+
 ## Where a person is
 
 Pebbo tells four places apart:

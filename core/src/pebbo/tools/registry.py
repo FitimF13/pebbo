@@ -33,6 +33,7 @@ from pebbo.store import Person, Store
 
 if TYPE_CHECKING:
     from pebbo.routines.storage import Routine
+    from pebbo.store import Reminder
 
 # everyone: also guests. household: recognised household members. owner: only the owner.
 Permission = Literal["everyone", "household", "owner"]
@@ -132,6 +133,8 @@ class ToolContext:
     cuts: int | None = None
     # How often speech had never been understood when the turn began (``floor.lost``), likewise.
     lost: int | None = None
+    # The pending reminders the action agent saw in this turn, before it took time to decide.
+    pending_reminders: list[Reminder] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if self.lost is None and self.floor is not None:

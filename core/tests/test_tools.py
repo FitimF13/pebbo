@@ -114,10 +114,14 @@ def test_reminders_are_validated_deduplicated_and_cancelled(store: Store) -> Non
     assert planned.outcome == "planned" and planned.say.endswith(": Paket mitnehmen.")
     assert runner.call("set_reminder", text="Paket mitnehmen", due=in_days(2, 1)).outcome == "known"
     assert runner.call("set_reminder", text="Paket mitnehmen", due=in_days(3)).outcome == "planned"
-    assert len(store.reminders()) == 2
-    assert runner.call("cancel_reminder", what="Paket").outcome == "deleted"
-    assert runner.call("cancel_reminder", what="Zahnarzt").outcome == "deleted"
+    first, second = store.reminders()
+    assert runner.call("cancel_reminder", what="Paket").outcome == "ambiguous"
+    assert store.reminders() == [first, second]
+    assert runner.call("cancel_reminder", what="Paket", day=in_days(3)[:10]).outcome == "deleted"
     assert runner.call("cancel_reminder", what="Zahnarzt").outcome == "missing"
+    assert store.reminders() == [first]
+    assert runner.call("cancel_reminder", what="Paket mitnehmen").outcome == "deleted"
+    assert store.reminders() == []
 
 
 def test_introductions_claim_the_voice_after_enough_speech(store: Store) -> None:

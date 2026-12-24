@@ -608,7 +608,7 @@ class ActionAgent:
         word_missing: bool,
     ) -> list[tuple[str, ToolResult]]:
         talk: RoutineTalk = context.talk
-        calls = await self._decide(person, messages, talk, unsure=context.unsure)
+        calls = await self._decide(person, messages, context)
         if calls is None:
             return [("decision", UNDECIDED)]
         if word_missing:
@@ -659,18 +659,18 @@ class ActionAgent:
         self,
         person: Person | None,
         messages: list[dict[str, Any]],
-        talk: RoutineTalk,
-        *,
-        unsure: bool = False,
+        context: ToolContext,
     ) -> list[tuple[str, dict[str, Any]]] | None:
         """The tools to use, or ``None`` if the model failed."""
         store = self._state.store
         facts = known_facts(store, person.id)[:_MAX_FACTS] if person else []
-        reminders = [r.text for r in store.reminders(person.id)] if person else []
+        context.pending_reminders = store.reminders(person.id) if person else []
+        reminders = [r.text for r in context.pending_reminders]
         # The device names and rooms, so the agent switches the right device. Never for guests.
         devices = await self.source_context(person)
+        talk: RoutineTalk = context.talk
         question = talk.decision_block(person.name, person.id) if person else ""
-        if person is None and unsure:
+        if person is None and context.unsure:
             # That a question is open, so a yes gets its honest answer. Not what it is about.
             question = talk.unsure_block()
         started = time.monotonic()
