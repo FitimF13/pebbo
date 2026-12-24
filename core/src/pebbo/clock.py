@@ -80,15 +80,27 @@ def parse_due(value: str, reference: datetime | None = None) -> datetime:
 
 def _only_instant(local: datetime) -> datetime:
     """A local time that happens exactly once. Raises ``ValueError`` for any other."""
-    # The two readings of a local time (PEP 495) have the same offset unless the clocks change there.
-    first, second = (local.replace(fold=fold).utcoffset() or timedelta(0) for fold in (0, 1))
-    if first == second:
+    change = _fold_offset_change(local)
+    if not change:
         return local
-    happens = "nicht, weil die Uhr vorgestellt" if first < second else "zweimal, weil die Uhr zurückgestellt"
+    happens = (
+        "nicht, weil die Uhr vorgestellt" if change > timedelta(0) else "zweimal, weil die Uhr zurückgestellt"
+    )
     raise ValueError(
         f"{local:%H:%M} Uhr gibt es an diesem Tag {happens} wird. "
         "Nenn mir eine andere Uhrzeit oder sag, in wie vielen Stunden."
     )
+
+
+def is_repeated_time(local: datetime) -> bool:
+    """Whether this local clock reading occurs twice when the clocks go back."""
+    return _fold_offset_change(local) < timedelta(0)
+
+
+def _fold_offset_change(local: datetime) -> timedelta:
+    # PEP 495 gives both offsets in a gap or a fold. Else the offsets are equal.
+    first, second = (local.replace(fold=fold).utcoffset() or timedelta(0) for fold in (0, 1))
+    return second - first
 
 
 def parse_clock_time(value: str) -> tuple[int, int]:

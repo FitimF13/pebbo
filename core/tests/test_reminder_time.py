@@ -63,14 +63,44 @@ class Household:
         (ZURICH, "2027-03-28T01:55+01:00", 5, "2027-03-28T03:00+02:00", "heute um 03:00"),
         (ZURICH, "2027-03-27T23:30+01:00", 24 * 60, "2027-03-29T00:30+02:00", "übermorgen um 00:30"),
         # The hour from 02:00 to 03:00 happens twice.
-        (ZURICH, "2027-10-31T01:55+02:00", 75, "2027-10-31T02:10+01:00", "heute um 02:10"),
-        (ZURICH, "2027-10-31T02:10+02:00", 5, "2027-10-31T02:15+02:00", "heute um 02:15"),
-        (ZURICH, "2027-10-31T02:50+02:00", 30, "2027-10-31T02:20+01:00", "heute um 02:20"),
-        (ZURICH, "2027-10-31T02:10+01:00", 5, "2027-10-31T02:15+01:00", "heute um 02:15"),
+        (
+            ZURICH,
+            "2027-10-31T01:55+02:00",
+            75,
+            "2027-10-31T02:10+01:00",
+            "heute um 02:10 nach der Zeitumstellung",
+        ),
+        (
+            ZURICH,
+            "2027-10-31T02:10+02:00",
+            5,
+            "2027-10-31T02:15+02:00",
+            "heute um 02:15 vor der Zeitumstellung",
+        ),
+        (
+            ZURICH,
+            "2027-10-31T02:50+02:00",
+            30,
+            "2027-10-31T02:20+01:00",
+            "heute um 02:20 nach der Zeitumstellung",
+        ),
+        (
+            ZURICH,
+            "2027-10-31T02:10+01:00",
+            5,
+            "2027-10-31T02:15+01:00",
+            "heute um 02:15 nach der Zeitumstellung",
+        ),
         (ZURICH, "2027-10-31T00:30+02:00", 24 * 60, "2027-10-31T23:30+01:00", "heute um 23:30"),
         # Half an hour is left out, or happens twice.
         (LORD_HOWE, "2027-10-03T01:50+10:30", 20, "2027-10-03T02:40+11:00", "heute um 02:40"),
-        (LORD_HOWE, "2027-04-04T01:50+11:00", 20, "2027-04-04T01:40+10:30", "heute um 01:40"),
+        (
+            LORD_HOWE,
+            "2027-04-04T01:50+11:00",
+            20,
+            "2027-04-04T01:40+10:30",
+            "heute um 01:40 nach der Zeitumstellung",
+        ),
         # Days without a change.
         (ZURICH, "2027-11-02T12:10+01:00", 5, "2027-11-02T12:15+01:00", "heute um 12:15"),
         (ZURICH, "2027-11-02T23:50+01:00", "20", "2027-11-03T00:10+01:00", "morgen um 00:10"),
@@ -94,9 +124,10 @@ def test_a_delay_is_real_time_and_is_delivered_once_after_a_restart(
     assert planned.outcome == "planned" and planned.say == f"Ich erinnere dich {said}: Tee."
     assert planned.data["due"] == datetime.fromisoformat(due).isoformat()
     assert house.due() == [house.time() + delay] == [datetime.fromisoformat(due).timestamp()]
-    assert house.remind(in_minutes=minutes).outcome == "known"
-
     house.restart()
+    known = house.remind(in_minutes=minutes)
+    assert known.outcome == "known" and known.say == f"Die Erinnerung habe ich schon: {said}."
+
     house.time.advance(delay - 1)
     assert house.home.run() == [] and house.home.outbox(house.home.sara) == []
     house.time.advance(1)
@@ -160,11 +191,11 @@ def test_a_local_time_that_names_no_single_instant_is_not_planned(
     [
         ("2027-10-31T01:59", "2027-10-31T01:59+02:00", "morgen um 01:59"),
         ("2027-10-31T03:00", "2027-10-31T03:00+01:00", "morgen um 03:00"),
-        ("2027-10-31T02:30+02:00", "2027-10-31T02:30+02:00", "morgen um 02:30"),
-        ("2027-10-31T02:30+01:00", "2027-10-31T02:30+01:00", "morgen um 02:30"),
-        ("2027-10-31T01:30Z", "2027-10-31T02:30+01:00", "morgen um 02:30"),
+        ("2027-10-31T02:30+02:00", "2027-10-31T02:30+02:00", "morgen um 02:30 vor der Zeitumstellung"),
+        ("2027-10-31T02:30+01:00", "2027-10-31T02:30+01:00", "morgen um 02:30 nach der Zeitumstellung"),
+        ("2027-10-31T01:30Z", "2027-10-31T02:30+01:00", "morgen um 02:30 nach der Zeitumstellung"),
         # Another offset names an instant too. It is shown and confirmed in the household's time.
-        ("2027-10-31T07:15+05:45", "2027-10-31T02:30+01:00", "morgen um 02:30"),
+        ("2027-10-31T07:15+05:45", "2027-10-31T02:30+01:00", "morgen um 02:30 nach der Zeitumstellung"),
         ("2027-10-30T23:30-04:00", "2027-10-31T04:30+01:00", "morgen um 04:30"),
     ],
 )
@@ -178,6 +209,8 @@ def test_an_unambiguous_time_or_an_offset_is_kept(
     assert planned.say == f"Ich erinnere dich {said}: Tee."
     assert planned.data["due"] == datetime.fromisoformat(local).isoformat()
     house.restart()
+    known = house.remind(due=due)
+    assert known.outcome == "known" and known.say == f"Die Erinnerung habe ich schon: {said}."
     assert house.due() == [datetime.fromisoformat(local).timestamp()]
 
 
@@ -198,6 +231,25 @@ def test_both_occurrences_of_a_time_are_two_reminders(
         assert len(house.home.run()) == 1
         assert house.home.run() == []
     assert house.home.outbox(house.home.sara) == ["Tee", "Tee"]
+
+
+def test_reminders_on_either_side_of_the_clock_change_are_not_duplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    house = Household(tmp_path, monkeypatch, "2027-04-04T01:50+11:00", LORD_HOWE)
+    first, second = "2027-04-04T01:57+11:00", "2027-04-04T01:32+10:30"
+
+    # Five minutes apart, within the usual duplicate window.
+    assert house.remind(due=first).outcome == "planned"
+    assert house.remind(due=second).outcome == "planned"
+    house.restart()
+    known_first = house.remind(in_minutes=7)
+    assert known_first.outcome == "known"
+    assert known_first.say == "Die Erinnerung habe ich schon: heute um 01:57 vor der Zeitumstellung."
+    known_second = house.remind(in_minutes=13)
+    assert known_second.outcome == "known"
+    assert known_second.say == "Die Erinnerung habe ich schon: heute um 01:32 nach der Zeitumstellung."
+    assert house.due() == [datetime.fromisoformat(due).timestamp() for due in (first, second)]
 
 
 @pytest.mark.parametrize(

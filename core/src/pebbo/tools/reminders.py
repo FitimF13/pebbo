@@ -27,8 +27,16 @@ def reminder_task(text: str) -> str:
     return task[:1].upper() + task[1:] if task else text.strip()
 
 
-def spoken(timestamp: float) -> str:
-    return clock.spoken_datetime(datetime.fromtimestamp(timestamp, clock.timezone()))
+def _spoken_due(moment: datetime) -> str:
+    wording = clock.spoken_datetime(moment)
+    if clock.is_repeated_time(moment):
+        side = "nach" if moment.fold else "vor"
+        return f"{wording} {side} der Zeitumstellung"
+    return wording
+
+
+def _different_occurrences(first: datetime, second: datetime) -> bool:
+    return first.fold != second.fold and clock.is_repeated_time(first) and clock.is_repeated_time(second)
 
 
 def due_moment(arguments: dict[str, Any]) -> datetime:
@@ -63,20 +71,23 @@ async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     if not task:
         return ToolResult(ok=False, outcome="empty")
     store = context.store
+    due_at = moment.timestamp()
     same = next(
         (
             r
             for r in store.reminders(person.id)
-            if abs(r.due_at - moment.timestamp()) <= SAME_REMINDER_SECONDS
+            if abs(r.due_at - due_at) <= SAME_REMINDER_SECONDS
             and similarity(r.text, task) >= SAME_TASK
+            and not _different_occurrences(moment, datetime.fromtimestamp(r.due_at, moment.tzinfo))
         ),
         None,
     )
     if same is not None:
-        return ToolResult(f"Die Erinnerung habe ich schon: {spoken(same.due_at)}.", outcome="known")
-    store.add_reminder(person.id, task, moment.timestamp())
+        existing = datetime.fromtimestamp(same.due_at, moment.tzinfo)
+        return ToolResult(f"Die Erinnerung habe ich schon: {_spoken_due(existing)}.", outcome="known")
+    store.add_reminder(person.id, task, due_at)
     return ToolResult(
-        f"Ich erinnere dich {clock.spoken_datetime(moment)}: {task}.",
+        f"Ich erinnere dich {_spoken_due(moment)}: {task}.",
         outcome="planned",
         data={"text": task, "due": moment.isoformat()},
     )
