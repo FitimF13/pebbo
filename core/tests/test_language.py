@@ -36,11 +36,11 @@ from pocket_tts.models import tts_model
 from pocket_tts.utils import utils
 from pocket_tts.utils.utils import _ORIGINS_OF_PREDEFINED_VOICES, download_if_necessary, get_predefined_voice
 
-from pebbo import netguard
+from pebbo import archive, netguard
 from pebbo.__main__ import main
 from pebbo.config import VoiceConfig
 from pebbo.languages import DEFAULT_VOICE, LANGUAGES, SpeechLanguage
-from pebbo.setup import doctor, speech
+from pebbo.setup import backup, doctor, speech
 from pebbo.setup.report import Item
 from pebbo.store import Store
 from pebbo.tools.registry import ToolRegistry
@@ -84,19 +84,23 @@ def data_dir(tmp_path: Path) -> Path:
     return tmp_path / "instance"
 
 
-Pebbo = Callable[..., tuple[int, dict[str, Any]]]
+Pebbo = Callable[..., tuple[int, Any]]
 
 
 @pytest.fixture
 def pebbo(data_dir: Path, capsys: pytest.CaptureFixture[str]) -> Pebbo:
     """Runs a command as a process of its own would, and returns its exit code and report."""
 
-    def run(*arguments: str) -> tuple[int, dict[str, Any]]:
+    def run(*arguments: str | Path, at: Path | None = data_dir) -> tuple[int, Any]:
         before = dict(os.environ)
-        code = main([*arguments, "--json", "--data-dir", str(data_dir)])
+        where = [] if at is None else ["--data-dir", str(at)]
+        # Serving and downloading print what they do. Every other command reports as JSON.
+        plain = arguments[0] in ("serve", "download-models")
+        code = main([*map(str, arguments), *([] if plain else ["--json"]), *where])
         os.environ.clear()
         os.environ.update(before)
-        return code, json.loads(capsys.readouterr().out)
+        printed = capsys.readouterr()
+        return code, printed.out + printed.err if plain else json.loads(printed.out)
 
     return run
 
@@ -425,7 +429,12 @@ def loaded(served: list[Any], monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """The same with stand-ins for loading and downloading the speech models."""
     monkeypatch.setattr(models, "preload", lambda *arguments: served.append(("load", *arguments)))
     monkeypatch.setattr(models, "warm_up", lambda *arguments: served.append(("warm up", *arguments)))
-    monkeypatch.setattr("pebbo.runtime.download", lambda _url, target: target.write_bytes(b"synthetic"))
+
+    def download(_url: str, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)  # As the real one does.
+        target.write_bytes(b"synthetic")
+
+    monkeypatch.setattr("pebbo.runtime.download", download)
     monkeypatch.setattr("pebbo.setup.models.prepare_language_model", lambda *_arguments: "Kept.")
     return served
 
@@ -584,6 +593,214 @@ def test_a_whisper_model_that_cannot_work_is_named(
     # Neither the connection nor the doctor, which cannot see it, would help.
     assert "internet" not in text and "doctor" not in text
     assert fake.calls == served == []
+
+
+# Backup and restore -------------------------------------------------------
+
+
+def by_id(report: dict[str, Any]) -> dict[str, dict[str, str]]:
+    return {item["id"]: item for item in report["items"]}
+
+
+@pytest.fixture
+def restored_copy(
+    pebbo: Pebbo, data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., Path]:
+    """Back up a synthetic instance with these settings and restore it. It waits for its review."""
+    monkeypatch.setattr(archive, "MEMORY_KIB", 64)  # The cost of a password guess is tested elsewhere.
+    monkeypatch.setattr(backup, "at_terminal", lambda _stream: True)
+    password = tmp_path / "password.txt"
+    password.write_text("synthetic password for a test\n", encoding="utf-8")
+
+    def make(**chosen: str) -> Path:
+        changes = [part for name, value in chosen.items() for part in ("--set", f"{name}={value}")]
+        assert pebbo("setup", *changes)[0] == 0
+        store = Store(data_dir / "pebbo.sqlite3")
+        store.add_person("Sara", "owner")
+        store.close()
+        file, into = tmp_path / "pebbo.backup", tmp_path / "restored"
+        assert pebbo("backup", "create", file, "--password-file", password)[0] == 0
+        assert pebbo("backup", "restore", file, "--into", into, "--password-file", password, at=None)[0] == 0
+        return into
+
+    return make
+
+
+def released(pebbo: Pebbo, into: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Review and release as the owner does. Returns both reports."""
+    code, review = pebbo("backup", "review", at=into)
+    assert code == 0, review
+    reviewed = review["next"][0].split("--reviewed ")[1].split()[0]
+    code, release = pebbo("backup", "release", "--reviewed", reviewed, at=into)
+    assert code == 0, release
+    return review, release
+
+
+def no_real_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whatever gets past the stand-ins and asks for a real model fails the test."""
+
+    def asked(*_arguments: Any, **_options: Any) -> None:
+        raise AssertionError("A real model was asked for.")
+
+    for name in ("whisper_model", "_pocket_tts_model", "load_tts"):
+        monkeypatch.setattr(models, name, asked)
+    monkeypatch.setattr(tts_files, "hf_hub_download", asked)
+    monkeypatch.setattr(utils, "hf_hub_download", asked)
+    monkeypatch.setattr("pebbo.local_http.request", asked)
+    # The speaker model of these tests is a few synthetic bytes. Nothing reads them as a model.
+    monkeypatch.setattr("pebbo.people.speaker.SpeakerRecognizer", lambda _store, _model: object())
+
+
+def test_language_and_voice_come_back_with_a_restore_and_wait_for_the_release(
+    pebbo: Pebbo,
+    restored_copy: Callable[..., Path],
+    cache: Path,
+    loaded: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    no_real_model(monkeypatch)
+    into = restored_copy(language="en", tts_voice="alba")
+    chosen = {"language": "en", "tts_voice": "alba"}
+    assert json.loads((into / "settings.json").read_text("utf-8"))["settings"] == chosen
+
+    # Held back: the language is named, but no model is looked for, loaded or advised.
+    code, report = pebbo("doctor", at=into)
+    found = by_id(report)
+    assert code == 1 and report["items"][0]["id"] == "restore"
+    assert "backup review" in found["restore"]["fix"] and found["language"]["status"] == "warning"
+    assert not {"speech_models", "speaker_model", "language_model", "graphics_card"} & set(found)
+    assert "download" not in json.dumps(report)
+    for refused in ("download-models", "serve"):
+        code, printed = pebbo(refused, at=into)
+        assert code == 2 and "backup review" in printed and "download" not in printed.split(": ", 1)[1]
+    code, report = pebbo("setup", "--download-models", at=into)
+    assert code == 2 and "backup review" in report["errors"][0] and "download" not in report["errors"][0]
+    assert loaded == [] and not cache.exists()
+
+    # The owner sees the choice. A voice that Pocket TTS brings is no file of the earlier computer.
+    review, release = released(pebbo, into)
+    assert not [name for name in by_id(review) if name.startswith("setting-")]
+    assert "language=en, tts_voice=alba" in by_id(review)["settings"]["message"]
+    assert "before you download models" not in " ".join(release["notes"])
+
+    # On this computer the English models are still missing, and only the download fetches them.
+    found = by_id(pebbo("doctor", at=into)[1])
+    assert found["speech_models"]["message"] == (
+        "Not downloaded yet: Whisper small, the English Pocket TTS model, the voice alba for English."
+    )
+    assert "--download-models" in found["speech_models"]["fix"] and loaded == []
+    assert pebbo("download-models", at=into)[0] == 0
+    assert loaded == [("load", CPU, ENGLISH, "alba")]
+
+    # Every start loads the restored choice.
+    fake_model_cache(cache, "english")
+    add_voice(cache, "english", "alba")
+    assert by_id(pebbo("doctor", at=into)[1])["speech_models"]["status"] == "ok"
+    for _start in range(2):
+        loaded.clear()
+        assert pebbo("serve", at=into)[0] == 0
+        assert loaded == [("load", CPU, ENGLISH, "alba"), ("warm up", CPU, ENGLISH, "alba"), "served"]
+    assert json.loads((into / "settings.json").read_text("utf-8"))["settings"] == chosen
+
+
+@pytest.mark.parametrize(
+    "voice",
+    [
+        "Vera",
+        "myvoice",
+        "voice.safetensors",
+        "/home/synthetic/voice.wav",
+        r"C:\Users\Synthetic\voice.safetensors",
+    ],
+)
+def test_a_voice_file_of_the_earlier_computer_is_named_and_starts_no_download(
+    pebbo: Pebbo,
+    restored_copy: Callable[..., Path],
+    cache: Path,
+    loaded: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    voice: str,
+) -> None:
+    no_real_model(monkeypatch)
+    into = restored_copy(language="en", tts_voice=voice)
+
+    review, release = released(pebbo, into)
+    entry = by_id(review)["setting-tts_voice"]
+    assert entry["status"] == "warning" and "file of the earlier computer" in entry["message"]
+    assert "setup --unset tts_voice" in entry["fix"] and "language=en" in by_id(review)["settings"]["message"]
+    assert "Look at tts_voice before you download models" in " ".join(release["notes"])
+
+    # Afterwards nothing sends the owner to a download that cannot bring this file.
+    speech_models = by_id(pebbo("doctor", at=into)[1])["speech_models"]
+    assert speech_models["status"] == "error" and "nor a file on this computer" in speech_models["message"]
+    assert "--set tts_voice=vera" in speech_models["fix"] and "download" not in speech_models["fix"]
+    code, printed = pebbo("download-models", at=into)
+    assert code == 2 and "Nothing was downloaded" in printed and "tts_voice=vera" in printed
+    assert loaded == [] and not cache.exists()
+
+    # The default voice instead, in the restored language.
+    assert pebbo("setup", "--unset", "tts_voice", at=into)[0] == 0
+    assert pebbo("download-models", at=into)[0] == 0
+    assert loaded == [("load", CPU, ENGLISH, "vera")]
+
+
+def test_every_voice_of_pocket_tts_is_a_name_in_the_review(
+    pebbo: Pebbo, restored_copy: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    into = restored_copy(language="en")
+    for voice in sorted(speech.catalogue()):
+        content: dict[str, Any] = {"version": 1, "settings": {"language": "en", "tts_voice": voice}}
+        (into / "settings.json").write_text(json.dumps(content), encoding="utf-8")
+        found = by_id(pebbo("backup", "review", at=into)[1])
+        assert "setting-tts_voice" not in found and f"tts_voice={voice}" in found["settings"]["message"]
+
+    # If the installed Pocket TTS cannot be read, the text of the value decides, as for a model.
+    monkeypatch.setattr(speech, "_package_file", lambda *_parts: (_ for _ in ()).throw(OSError()))
+    assert "setting-tts_voice" not in by_id(pebbo("backup", "review", at=into)[1])
+    content["settings"]["tts_voice"] = "/home/synthetic/voice.wav"
+    (into / "settings.json").write_text(json.dumps(content), encoding="utf-8")
+    assert "not a plain name" in by_id(pebbo("backup", "review", at=into)[1])["setting-tts_voice"]["message"]
+
+
+@pytest.mark.parametrize("how", ["damaged", "cut off"])
+def test_an_instance_that_cannot_be_read_gets_no_models_and_no_advice_to_download(
+    pebbo: Pebbo, data_dir: Path, cache: Path, loaded: list[Any], how: str
+) -> None:
+    assert pebbo("setup", "--set", "language=en")[0] == 0
+    database = data_dir / "pebbo.sqlite3"
+    if how == "damaged":
+        database.write_bytes(b"damaged " * 200)
+    else:
+        # As a killed process leaves it: SQLite cannot read the database without undoing the change.
+        Path(f"{database}-journal").write_bytes(b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7" + b"\0" * 504)
+        database.write_bytes(database.read_bytes()[:1024])
+
+    code, report = pebbo("doctor")
+    found = by_id(report)
+    assert code == 1 and found["restore"]["status"] == "error"
+    assert not {"speech_models", "speaker_model", "language_model"} & set(found)
+    assert "download" not in json.dumps(report)
+    for command, refusal in (("download-models", 2), ("serve", 1)):
+        code, printed = pebbo(command)
+        assert code == refusal and "backup review" not in printed
+        assert "download" not in printed.split(": ", 1)[1]
+    assert loaded == [] and not cache.exists()
+
+
+def test_a_whisper_folder_of_the_earlier_computer_is_not_asked_of_the_internet(
+    data_dir: Path, tmp_path: Path, loaded: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    for gone in ("/home/synthetic/whisper", r"C:\Synthetic\whisper", str(tmp_path / "gone"), "whisper-gone"):
+        os.environ["PEBBO_WHISPER_CPU_MODEL"] = gone
+        item = speech_check()
+        assert item.status == "error" and "nor a folder on this computer" in item.message
+        assert "--set whisper_cpu_model=small" in item.fix and "download" not in item.fix
+        assert gone not in item.message
+        assert main(["download-models", "--data-dir", str(data_dir)]) == 2
+        assert "Nothing was downloaded" in capsys.readouterr().err and loaded == []
+    # What the library can fetch stays possible: its own names and a repository.
+    for known in ("small", "large-v3-turbo", "Systran/faster-whisper-small"):
+        assert speech.mismatch(GERMAN, (known, "cpu", "int8"), "vera") is None
 
 
 def test_the_start_stops_when_only_the_voice_is_missing(

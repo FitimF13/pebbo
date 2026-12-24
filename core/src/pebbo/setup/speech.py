@@ -103,7 +103,17 @@ def mismatch(language: SpeechLanguage, speech: tuple[str, str, str], voice: str)
 
     ``speech`` is the Whisper model, device and precision for this computer.
     """
-    if speech[0].endswith(".en") and language.code != "en":
+    from faster_whisper.utils import _MODELS
+
+    name = speech[0]
+    # What the library takes: a folder, one of its own names, or a repository as owner/name.
+    if not Path(name).is_dir() and name not in _MODELS and not re.fullmatch(r"[\w.-]+/[\w.-]+", name):
+        message = (
+            "The Whisper model is neither a model that can be downloaded by its name nor a folder on this "
+            "computer."
+        )
+        return message, multilingual_setting(speech)
+    if name.endswith(".en") and language.code != "en":
         message = f"The Whisper model only understands English, but the language is {language.name}."
         return message, multilingual_setting(speech)
     if voice in catalogue():

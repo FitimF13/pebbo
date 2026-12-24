@@ -1981,12 +1981,14 @@ def test_a_model_from_the_earlier_computer_is_named_and_not_looked_for(
 
     assert code == 0
     for name in names:
-        assert (items(review).get(f"setting-{name}") == "warning") == is_path
-        shown = message(review, f"setting-{name}" if is_path else "settings")
-        assert f"{name}={value}" in shown and ("has not looked for it" in shown) == is_path
+        # A voice is a file unless Pocket TTS brings it, whatever its name looks like.
+        named = is_path or (name == "tts_voice" and value != "vera")
+        assert (items(review).get(f"setting-{name}") == "warning") == named
+        shown = message(review, f"setting-{name}" if named else "settings")
+        assert f"{name}={value}" in shown and ("has not looked for it" in shown) == named
     code, report = release(cli, into)
     notes = " ".join(report["notes"])
-    assert code == 0 and ("before you download models" in notes) == is_path
+    assert code == 0 and ("before you download models" in notes) == (value != "vera")
     assert not [path for path in looked if value in path or Path(value).name == Path(path).name]
     assert (into / "settings.json").read_text("utf-8") == content  # The choice of a voice comes back.
 
