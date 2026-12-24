@@ -233,7 +233,7 @@ class RoutineBook:
 
     def record_run(
         self,
-        routine_id: int,
+        routine: Routine,
         trigger: str,
         conditions: list[dict[str, Any]],
         actions: list[dict[str, Any]],
@@ -241,31 +241,39 @@ class RoutineBook:
         *,
         started_at: float | None = None,
         dry_run: bool = False,
-    ) -> RoutineRun:
+    ) -> RoutineRun | None:
+        """Log a run of this routine, which also counts for its cooldown and its daily limit.
+
+        The routine may have been changed or paused since. If it is gone, nothing is logged and the
+        result is ``None``. Another routine that got its number is not touched.
+        """
         started_at = time.time() if started_at is None else started_at
         with self._lock, self._db:
             cursor = self._db.execute(
                 "INSERT INTO routine_runs (routine_id, started_at, trigger, conditions, actions, result, "
-                "dry_run) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "dry_run) SELECT id, ?, ?, ?, ?, ?, ? FROM routines WHERE id = ? AND uid = ?",
                 (
-                    routine_id,
                     started_at,
                     trigger,
                     json.dumps(conditions, ensure_ascii=False),
                     json.dumps(actions, ensure_ascii=False),
                     result,
                     int(dry_run),
+                    routine.id,
+                    routine.uid,
                 ),
             )
+            if cursor.rowcount == 0:
+                return None
             if result in EXECUTED:
-                self._db.execute("UPDATE routines SET last_run_at = ? WHERE id = ?", (started_at, routine_id))
+                self._db.execute("UPDATE routines SET last_run_at = ? WHERE id = ?", (started_at, routine.id))
             self._db.execute(
                 "DELETE FROM routine_runs WHERE routine_id = ? AND id NOT IN (SELECT id FROM routine_runs "
                 "WHERE routine_id = ? ORDER BY started_at DESC, id DESC LIMIT ?)",
-                (routine_id, routine_id, KEEP_RUNS),
+                (routine.id, routine.id, KEEP_RUNS),
             )
         return RoutineRun(
-            int(cursor.lastrowid or 0), routine_id, started_at, trigger, conditions, actions, result, dry_run
+            int(cursor.lastrowid or 0), routine.id, started_at, trigger, conditions, actions, result, dry_run
         )
 
     def runs(self, routine_id: int | None = None, limit: int = 50) -> list[RoutineRun]:

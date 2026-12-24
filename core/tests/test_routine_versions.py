@@ -157,7 +157,7 @@ def test_a_run_does_not_make_a_view_old(store: Store, sara: Person, mia: Person)
     client = local_client(create_app(store=store))
     routine = put(store, mia, "active")
     [view] = views(client)
-    routine_book(store).record_run(routine.id, "", [], [], "done")
+    routine_book(store).record_run(routine, "", [], [], "done")
 
     assert decide(client, view, "pause").json()["status"] == "paused"
 
@@ -695,3 +695,74 @@ def test_a_running_routine_does_not_use_the_approval_of_the_one_with_its_number(
     assert waiting.origin == f"routine:{old.id}"
     home.at("16:00", day=2)
     assert home.switched == [("Haustür", "unlocked")]
+
+
+# The run log ----------------------------------------------------------------------------
+
+
+async def deleted(home: Home, _owner: Person, old: Routine) -> None:
+    drop(home.store, old.id)
+
+
+async def replaced_by_a_greeting(home: Home, owner: Person, old: Routine) -> None:
+    drop(home.store, old.id)
+    say, trigger = {"type": "say", "text": "Neu"}, {"type": "time", "at": "16:05", "weekdays": []}
+    new = home.book.add(
+        owner.id, "Neu", "", trigger, [], [say], status="active", cooldown_minutes=15, daily_limit=1
+    )
+    assert new.id == old.id
+
+
+async def paused(home: Home, _owner: Person, old: Routine) -> None:
+    assert home.book.set_status(old, "paused")
+
+
+def test_a_routine_deleted_during_its_run_does_not_stop_the_others(home: Home, sara: Person) -> None:
+    last = put(home.store, sara, "active", "Danach", trigger=FOUR)
+    first = put(home.store, sara, "active", "Weg", trigger=FOUR)
+    # The one that goes has to run first.
+    sql(home.store, "UPDATE routines SET id = 99 WHERE id = ?", last.id)
+    while_speaking(home, lambda: deleted(home, sara, first))
+
+    home.at("16:00")
+
+    assert home.spoken == ["Weg", "Danach"]
+    assert [(run.routine_id, run.result) for run in home.book.runs()] == [(99, "done")]
+
+
+def test_a_run_leaves_nothing_to_the_routine_that_got_the_number(home: Home, sara: Person) -> None:
+    old = put(home.store, sara, "active", trigger=FOUR)
+    while_speaking(home, lambda: replaced_by_a_greeting(home, sara, old))
+
+    home.at("16:00")
+
+    assert home.book.runs() == [] and home.only().last_run_at is None
+    # Neither the gap between runs nor the limit for the day is used up.
+    home.at("16:05")
+    assert home.spoken == ["Alt", "Neu"] and [run.result for run in home.book.runs()] == ["done"]
+
+
+def test_a_routine_paused_during_its_run_keeps_the_run(home: Home, sara: Person) -> None:
+    routine = put(home.store, sara, "active", trigger=FOUR)
+    while_speaking(home, lambda: paused(home, sara, routine))
+
+    home.at("16:00")
+
+    assert home.statuses() == ["paused"] and home.only().last_run_at is not None
+    assert [run.result for run in home.book.runs(routine.id)] == ["done"]
+
+
+@pytest.mark.parametrize("change", [deleted, replaced_by_a_greeting])
+def test_a_dry_run_of_a_routine_that_is_gone_is_not_shown(home: Home, sara: Person, change: Change) -> None:
+    old = asyncio.run(approved_unlock(home, sara, "Alt"))
+    context, waiting = home.registry.context, [change]
+
+    async def slow(asked: ToolContext) -> list[str]:
+        if waiting:
+            await waiting.pop()(home, sara, old)
+        return await context(asked)
+
+    home.registry.context = slow  # type: ignore[method-assign, assignment]
+
+    assert home.client.post(f"/api/control/routines/{old.id}/test").status_code == 404
+    assert not waiting and home.book.runs() == []

@@ -1443,7 +1443,7 @@ def test_an_approval_for_a_routine_a_voice_starts_is_none_for_one_the_clock_star
 
     # Approved again as it is now, it runs.
     assert world.approve_routine(routine, sara)
-    routine_book(world.store).record_run(routine, "", [], [], "done", started_at=0)
+    routine_book(world.store).record_run(world.routine(routine), "", [], [], "done", started_at=0)
     live(world, nothing)
     assert world.home.calls == [(ON, LOCK)]
 

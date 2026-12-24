@@ -46,6 +46,8 @@ A page of the control centre or a question in the chat can be older than the rou
 - **One step.** A change happens in one database statement that expects the version, so of two decisions at the same moment only one counts. An approval reads the devices first, which can take a while, and until then the routine stays as it was. After that Pebbo checks the version, the words, the owner and, in the chat, the pairing of the phone again. Then it activates the routine and stores what the approval covers together, or neither if something changed or cannot be stored.
 - **Runs.** A start belongs to the version whose time came. Pebbo compares it right before the first action, after waiting for earlier routines and after reading the devices. If the routine was changed, approved again or replaced by then, this start is dropped, also when the new one has the same number and time. The next date is not affected. A running routine never rests on the approval of another version either, see [approvals](approvals.md#routines).
 
+- **The run log.** A run is logged for the routine that ran, also if it was paused meanwhile. If the routine was deleted during its run, the run is not logged, and the other routines that are due still run. A routine that got its number inherits neither the log entry nor the gap between runs or the daily limit.
+
 Trying a routine out ("Testen") changes nothing and always shows the routine as it is now.
 
 ## Safety rules

@@ -178,10 +178,10 @@ class RoutineEngine:
             return None
         routine = current
         if routine.last_run_at is not None and stamp - routine.last_run_at < routine.cooldown_minutes * 60:
-            return self.book.record_run(routine.id, firing.text, [], [], "cooldown", started_at=stamp)
+            return self.book.record_run(routine, firing.text, [], [], "cooldown", started_at=stamp)
         midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
         if self.book.executed_since(routine.id, midnight.timestamp()) >= routine.daily_limit:
-            return self.book.record_run(routine.id, firing.text, [], [], "limit", started_at=stamp)
+            return self.book.record_run(routine, firing.text, [], [], "limit", started_at=stamp)
         return await self.run(routine, firing, moment)
 
     def _unchanged(self, routine: Routine) -> Routine | None:
@@ -195,7 +195,8 @@ class RoutineEngine:
         """Check the conditions and act, or with ``dry_run`` only show what would happen.
 
         Returns ``None`` if the routine was changed, deleted or replaced during the checks. Then
-        it does nothing.
+        it does nothing. Also if it was deleted or replaced while it acted: its run is then not
+        logged, and neither is it for the routine that has its number now.
         """
         moment = moment or clock.now()
         names = Names(self.store, self.store.person(routine.person_id))
@@ -228,7 +229,7 @@ class RoutineEngine:
             failures = sum(1 for action in outcome.actions if not action["ok"])
             result = "done" if failures == 0 else "failed" if failures == len(outcome.actions) else "partial"
         run = self.book.record_run(
-            routine.id,
+            routine,
             firing.text,
             outcome.conditions,
             outcome.actions,
