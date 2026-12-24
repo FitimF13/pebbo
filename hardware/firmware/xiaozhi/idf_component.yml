@@ -1,0 +1,36 @@
+# The components of Pebbo's body firmware, in place of xiaozhi-esp32's own list. That list
+# serves some 200 boards with loose version ranges; this one has only what the BOX-3 needs,
+# at exact versions that were public for at least a week when they were chosen. Components
+# that others pull in are named too, so nothing is picked at build time. Checksums are in
+# dependencies.lock, licences in docs/third-party.md.
+dependencies:
+  idf: '>=6.1.0,<6.2.0'
+
+  # Wi-Fi setup, HTTP and WebSocket
+  78/esp-wifi-connect: ==3.3.3
+  78/esp-ml307: ==3.8.3
+  78/uart-uhci: ==0.4.1
+  espressif/mqtt: ==1.1.0
+  espressif/cjson: ==1.7.19~2
+
+  # Sound
+  espressif/esp-sr: ==2.4.7
+  espressif/esp-dsp: ==1.8.0
+  espressif/dl_fft: ==0.8.0
+  espressif/esp_audio_codec: ==2.5.0
+  espressif/esp_audio_effects: ==1.3.0~1
+  espressif/gmf_fft: ==1.0.0
+  espressif/esp_codec_dev: ==1.6.2
+
+  # Display
+  lvgl/lvgl: ==9.5.0
+  espressif/esp_lvgl_port: ==2.9.3
+  espressif/esp_lcd_ili9341: ==2.1.0
+  espressif/esp_new_jpeg: ==1.0.2
+  espressif/esp_image_effects: ==1.1.0
+  78/xiaozhi-fonts: ==2.0.0
+
+  # Button and lights
+  espressif/button: ==4.2.3
+  espressif/led_strip: ==3.0.3
+  espressif/cmake_utilities: ==0.5.3

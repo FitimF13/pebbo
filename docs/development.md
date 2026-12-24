@@ -9,6 +9,7 @@
 | `apps/mobile/` | Native iOS and Android app (Expo, React Native), see [phone app](phone.md) |
 | `packages/contracts/` | TypeScript types for the core's API, shared by the apps |
 | `hardware/` | Bill of materials, CAD sources and print files, from phase 7 |
+| `deploy/home-stack/` | The container setup of the [home stack](home-stack.md) as `pebbo.homestack` writes it, kept for review |
 | `docs/` | Project documentation |
 
 ## Requirements
@@ -43,6 +44,14 @@ pnpm typecheck
 pnpm test
 pnpm build
 ```
+
+The body firmware is not part of `pnpm check`, because it needs ESP-IDF and downloads. The tests cover the rules of its build script, and the network check of the board code, with fakes below it, if a C++23 compiler is found (`c++`, `g++` or the command in `PEBBO_CXX`). After a change in `hardware/firmware/`, build it with a core on 127.0.0.1, see [building the firmware](devices.md#building-the-firmware):
+
+```sh
+python hardware/firmware/build_firmware.py --core http://127.0.0.1:8100
+```
+
+To update a component, change its version in `hardware/firmware/xiaozhi/idf_component.yml`, delete `dependencies.lock` in the build folder, let `idf.py reconfigure` write a new one and copy it back. Take only versions that have been public for at least 7 days, and check licence and network code again.
 
 ## Run locally
 
@@ -95,6 +104,7 @@ Known gap: on Windows, asyncio's default Proactor event loop opens TCP connectio
 - Lock files (`pnpm-lock.yaml`, `core/uv.lock`) are committed. Dependabot proposes updates with the same 7-day cooldown.
 - `core/uv.lock` must resolve for both Windows and Linux on x86-64 (`required-environments` in `core/pyproject.toml`), because the CI runs only on Linux. An update that ships wheels for one of them only fails to lock.
 - Check the licence and the outbound behaviour of every new dependency before adding it.
+- Container images follow the same rules: `core/src/pebbo/homestack/images.py` pins each one by digest with its audit day, and a test fails for a version younger than 7 days. Starting the home stack never downloads anything. See [updating a pin](home-stack.md#updating-a-pin).
 
 ## Agent skills
 

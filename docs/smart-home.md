@@ -6,6 +6,8 @@ Everything stays in the home network: Pebbo connects only to MCP servers on priv
 
 Menu names are given in English with the German Home Assistant labels in brackets. They can differ slightly between Home Assistant versions.
 
+The steps below connect a Home Assistant you already run. Without one, Pebbo can install its own, together with Music Assistant, sealed from the internet and prepared with an account, a token and the MCP server: see [home stack](home-stack.md). Steps 2 and 4 then still apply.
+
 ## 1. Enable Home Assistant's MCP server
 
 1. In Home Assistant open **Settings > Devices & services** (Einstellungen > Geräte & Dienste) and choose **Add integration** (Integration hinzufügen).
