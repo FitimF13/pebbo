@@ -349,6 +349,9 @@ describe('settings and signing out', () => {
     expect(await screen.findByLabelText('Status: Verbunden')).toBeDefined();
     expect(screen.getByLabelText('Version: 9.8.7')).toBeDefined();
     expect(screen.getByLabelText('Person: Sara (Erwachsen)')).toBeDefined();
+    // react-native-web takes a press only once the effects after the last render ran. Until then
+    // the button already looks free but still ignores a tap.
+    await act(async () => undefined);
     pebbo.offline = true;
     fireEvent.click(button('Verbindung prüfen'));
     expect(await screen.findByLabelText('Status: Nicht verbunden')).toBeDefined();
