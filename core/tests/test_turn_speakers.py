@@ -100,7 +100,8 @@ class Voices:
         embedding[levels] = amounts / len(samples)
         if level in self.unclear:
             return Identification(None, 0.5, embedding)
-        stranger = level in (GUEST, OTHER_GUEST)
+        # Two voices of equal length sound like neither, not like a person whose number lies between.
+        stranger = level in (GUEST, OTHER_GUEST) or level not in levels
         return Identification(None if stranger else level, 0.2 if stranger else 0.9, embedding)
 
     def learn(self, person: Person, embedding: np.ndarray) -> None:
@@ -486,14 +487,87 @@ def test_mixed_audio_is_nobodys_turn() -> None:
         await room.speak(room.sara.id, 5.0)
         room.write(TEA)
         await room.handle()
-        # Pebbo stays quiet, so the next voice is identified together with Sara's audio.
+        # Pebbo stays quiet, so the next voice is also identified together with Sara's audio. Alone
+        # it is clearly Alex, whom Pebbo now takes to be speaking, but the audio holds more than that voice.
         await room.speak(room.alex.id, 1.0)
         room.write(TENNIS)
         await room.handle()
-        assert room.state.person == room.sara
+        assert room.state.person == room.alex and not room.state.surely(room.alex.id)
         room.end()
 
     only_coffee(scene(play))
+
+
+@pytest.mark.parametrize("call", [[], [(0.7, "Hey Pebbo.")]], ids=["at once", "after a call"])
+@pytest.mark.parametrize("order", ["Pebbo first", "the person first"])
+@pytest.mark.parametrize("other", ["guest", "alex"])
+def test_a_clear_sentence_is_hers_after_the_dropped_words_of_someone_else(
+    decisions: Decisions, other: str, order: str, call: list[tuple[float, str]]
+) -> None:
+    """Whether Pebbo began to speak before or after the voice whose words are dropped."""
+
+    async def play(room: Room) -> None:
+        who = GUEST if other == "guest" else room.alex.id
+        await room.ask(room.sara.id, "Hallo Pebbo", [])
+        if order == "Pebbo first":
+            await room.begin_answer()
+            await room.start_speaking()
+        else:
+            await room.start_speaking()
+            await room.begin_answer()
+        await room.audio(who, 4.0)
+        await room.stop_speaking()
+        room.state.words_arrived("Mhm", True)
+        room.state.words_dropped(True)
+        await room.state.settled()
+        decisions.next = [("unlock_door", {})]
+        await room.say(*((room.sara.id, *each) for each in [*call, (2.0, "Mach bitte die Tür auf")]))
+        await room.handle()
+        assert room.state.person == room.sara and await room.acted() == ["Die Tür ist offen."]
+        # Learned from her sentence alone, never from the audio of both.
+        for person_id, embedding in room.voices.learned:
+            assert np.flatnonzero(embedding).tolist() == [person_id]
+
+    assert scene(play, decisions).unlocked == ["Sara"]
+
+
+@pytest.mark.parametrize(
+    ("stretches", "guess"),
+    [
+        # Nobody's words were dropped here, so all of them are in the turn.
+        ([("guest", 4.0), ("sara", 2.0)], "sara"),
+        ([("alex", 4.0), ("sara", 2.0)], "sara"),
+        ([("sara", 2.0), ("alex", 4.0)], "alex"),
+        ([("sara", 2.0), ("guest", 4.0)], None),
+        # Alone the last stretch says nothing for sure. Then what all of it sounds like counts.
+        ([("guest", 4.0), ("sara", 0.6)], None),
+        ([("guest", 4.0), ("unclear", 2.0)], None),
+        ([("sara", 4.0), ("unclear", 2.0)], "sara"),
+        ([("sara", 4.0), ("guest", 2.0)], "sara"),
+    ],
+)
+def test_a_guess_at_who_speaks_never_makes_a_turn_of_two_voices_anyones(
+    decisions: Decisions, stretches: list[tuple[str, float]], guess: str | None
+) -> None:
+    async def play(room: Room) -> None:
+        room.voices.unclear.add(OTHER_GUEST)
+        await sara_and_pebbo_talk(room)
+        decisions.next = [("unlock_door", {}), ("forget", {"what": "Zahnarzt"})]
+        who = {"sara": room.sara.id, "alex": room.alex.id, "guest": GUEST, "unclear": OTHER_GUEST}
+        text = await room.say(*((who[name], seconds, "Mach die Tür auf") for name, seconds in stretches))
+        await room.handle()
+        person = room.state.person
+        assert (person.name.lower() if person else None) == guess
+        assert not any(room.state.surely(each.id) for each in (room.sara, room.alex))
+        assert await room.acted() == ([VOICE_UNSURE] if guess else [GUEST_UNKNOWN])
+        nothing_personal(room)
+        if guess:
+            stands_alone(room, text)
+
+    room = scene(play, decisions)
+    assert room.unlocked == [] and room.facts(room.sara) == [DENTIST]
+    for person_id, embedding in room.voices.learned:
+        assert np.flatnonzero(embedding).tolist() == [person_id]
 
 
 def test_an_older_identification_does_not_replace_a_newer_one() -> None:
