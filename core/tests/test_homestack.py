@@ -56,6 +56,7 @@ NOT_CONFIRMED = (
 URGENT = (30, ["homeassistant", "music-assistant"])
 GENTLE = (None, ["homeassistant", "music-assistant"])
 ENDPOINT = "unix:///run/synthetic/docker.sock"
+ENGINE_ID = ["docker", "info", "--format", "{{.ID}}"]
 REQUIREMENTS = "Docker Engine 28.3.3 or newer with Docker Compose 2.20 or newer"
 OWN_NAME = re.compile(r"Pebbo [0-9a-f]{8}")
 
@@ -335,6 +336,12 @@ class Docker:
         self.silent = 0
         # The same, but only once a command such as "up" or "stop" ran.
         self.silent_after: dict[str, int] = {}
+        # How many of the next questions for the engine's ID get no answer. -1: every one.
+        self.unreadable = 0
+        # The same, but only once "up", "start", "restart", "stop" or the snapshot tool ran.
+        self.unreadable_after: dict[str, int] = {}
+        # The ID of the daemon that answers once those questions are over, if it is another one.
+        self.replaced_by: str | None = None
         # What the engine says when it cannot be used.
         self.excuse = "Cannot connect to the Docker daemon."
         # What ``docker compose restart`` and ``start`` answer.
@@ -427,6 +434,11 @@ class Docker:
         if line[1] == "version":
             return Completed(0, self.engine_version + "\n")
         if line[1:] == ["info", "--format", "{{.ID}}"]:
+            if self.unreadable:
+                self.unreadable -= 1
+                if not self.unreadable and self.replaced_by is not None:
+                    self.engine_id = self.replaced_by
+                return Completed(1, "", "Error response from daemon: synthetic")
             return Completed(0, self.engine_id + "\n")
         if line[1:3] == ["image", "inspect"]:
             has = line[-1] in self.images
@@ -450,6 +462,7 @@ class Docker:
             return self._exec(line[2].removeprefix("id-"), line[3:])
         if line[1] == "stop":
             self.silent = self.silent_after.pop("stop", self.silent)
+            self.unreadable = self.unreadable_after.pop("stop", self.unreadable)
             return self._stop([word.removeprefix("id-") for word in line[4 if line[2] == "-t" else 2 :]])
         assert line[1:8] == [
             "compose",
@@ -525,6 +538,8 @@ class Docker:
 
     def _compose(self, rest: list[str], cwd: Path) -> Completed:
         command, names = rest[0], rest[1:]
+        after = "tool" if command == "--profile" else command
+        self.unreadable = self.unreadable_after.pop(after, self.unreadable)
         if command == "up":
             assert names[names.index("--pull") + 1] == "never"
             self.folder = str(cwd)
@@ -675,6 +690,22 @@ def test_plan_names_every_step_and_download_and_changes_nothing(
     assert list(tmp_path.iterdir()) == []
     assert docker.calls == []
     assert home.account == {} and home.client_ids == set()
+
+
+def test_plan_refuses_a_target_inside_a_home_stack_as_install_does(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    nested = tmp_path / "home-stack" / "homeassistant"
+    before, asked = tree(tmp_path), len(docker.calls)
+
+    steps = stack.plan(nested)
+
+    assert steps == ["Choose a data directory outside the existing home stack."]
+    with pytest.raises(HomeStackError, match=re.escape(steps[0])):
+        stack.install(nested)
+    assert tree(tmp_path) == before and len(docker.calls) == asked
 
 
 def test_plan_runs_no_docker_command_and_names_every_possible_download(
@@ -1678,6 +1709,126 @@ def test_a_start_whose_outcome_is_unknown_is_not_reported_as_stopped(
     with pytest.raises(HomeStackError, match=f"{BOTH} were stopped"):
         stack.start(tmp_path)
     assert docker.stops() == [URGENT] and states(docker) == ["exited"] * 2
+
+
+def since_last_change(docker: Docker) -> list[list[str]]:
+    """Every command line after the last one that was not a mere question."""
+    last = len(docker.calls) - 1 - docker.calls[::-1].index(docker.changes()[-1])
+    return docker.calls[last + 1 :]
+
+
+def test_an_engine_id_that_is_unreadable_once_after_a_start_is_asked_for_again(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    stack.stop(tmp_path)
+    ups = len(docker.compose("up"))
+
+    # Sealed: the start succeeds, and nothing that changes something is sent a second time.
+    docker.unreadable_after = {"up": 1}
+    stack.start(tmp_path)
+    assert len(docker.compose("up")) == ups + 1 and states(docker) == ["running"] * 2
+
+    # Not sealed: the engine is the original one after all, so it is asked to stop the two services.
+    message = open_up(docker, "external")
+    docker.unreadable_after = {"up": 1}
+    with pytest.raises(HomeStackError, match=f"{BOTH} were stopped") as raised:
+        stack.start(tmp_path)
+    assert message in str(raised.value) and NOT_CONFIRMED not in str(raised.value)
+    assert docker.stops()[-1] == URGENT and states(docker) == ["exited"] * 2
+    assert len(docker.compose("up")) == ups + 2
+
+
+@pytest.mark.parametrize(
+    ("action", "command"),
+    [("install", "up"), ("start", "up"), ("restart", "restart"), ("restore", "up"), ("snapshot", "start")],
+)
+def test_an_engine_id_that_stays_unreadable_after_a_start_is_not_reported_as_stopped(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, action: str, command: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    name = stack.snapshot(tmp_path)
+    if command == "up":
+        open_up(docker, "external")  # The original engine would be asked to stop the two services.
+    sent = len(docker.compose(command))
+    docker.unreadable_after = {command: -1}
+
+    with pytest.raises(HomeStackError) as raised:
+        stack.restore(tmp_path, name) if action == "restore" else getattr(stack, action)(tmp_path)
+
+    shown = str(raised.value)
+    assert "did not provide a usable ID" in shown and "may have taken effect" in shown
+    assert shown.endswith(NOT_CONFIRMED)
+    assert "were stopped" not in shown and "not started" not in shown and "both engines" not in shown
+    assert ("The snapshot" in shown) == (action == "snapshot")
+    # The command went out once. After it, the engine was only asked who it is, a few times.
+    assert len(docker.compose(command)) == sent + 1
+    assert since_last_change(docker) == [ENGINE_ID] * (1 + engine.IDENTITY_RETRIES)
+    assert states(docker) == ["running"] * 2  # Nothing was sent to an engine that may be another one.
+
+
+@pytest.mark.parametrize("unanswered", [1, engine.IDENTITY_RETRIES])
+def test_an_unreadable_engine_id_that_turns_into_another_one_ends_all_contact(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, unanswered: int
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    open_up(docker, "external")
+    docker.unreadable_after, docker.replaced_by = {"up": unanswered}, "replacement"
+
+    with pytest.raises(HomeStackError, match=r"Docker engine has changed.*may have taken effect") as raised:
+        stack.start(tmp_path)
+
+    assert "replacement" not in str(raised.value)
+    assert since_last_change(docker) == [ENGINE_ID] * (unanswered + 1)
+    assert states(docker) == ["running"] * 2
+
+
+@pytest.mark.parametrize("action", ["snapshot", "restore"])
+def test_an_unreadable_engine_id_after_the_snapshot_tool_starts_nothing_again(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, action: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    name = stack.snapshot(tmp_path)
+    starts, ups = len(docker.compose("start")), len(docker.compose("up"))
+    docker.unreadable_after = {"tool": -1}
+
+    with pytest.raises(HomeStackError) as raised:
+        stack.restore(tmp_path, name) if action == "restore" else stack.snapshot(tmp_path)
+
+    shown = str(raised.value)
+    assert "did not provide a usable ID" in shown and "may have taken effect" in shown
+    assert "Leave the data and permits in place." in shown and shown.endswith(NOT_CONFIRMED)
+    assert since_last_change(docker) == [ENGINE_ID] * (1 + engine.IDENTITY_RETRIES)
+    assert (len(docker.compose("start")), len(docker.compose("up"))) == (starts, ups)
+    assert states(docker) == ["exited"] * 2
+
+    # Once the engine answers as the original one again, a start brings the services back.
+    docker.unreadable = 0
+    stack.start(tmp_path)
+    assert states(docker) == ["running"] * 2
+
+
+def test_an_engine_id_that_stays_unreadable_while_stopping_is_not_reported_as_stopped(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    open_up(docker, "external")
+    docker.stuck = {HOME_ASSISTANT}
+    docker.unreadable_after = {"stop": -1}
+
+    with pytest.raises(HomeStackError) as raised:
+        stack.start(tmp_path)
+
+    shown = str(raised.value)
+    assert NOT_CONFIRMED in shown and "did not provide a usable ID" in shown and "were stopped" not in shown
+    # One stop went to the confirmed original engine, and none after its ID became unreadable.
+    assert docker.stops() == [URGENT]
+    assert since_last_change(docker) == [ENGINE_ID] * (1 + engine.IDENTITY_RETRIES)
 
 
 def test_a_damaged_or_missing_compose_file_hides_no_running_service(

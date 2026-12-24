@@ -82,6 +82,7 @@ _CHECK_CONFIGURATION = (
 # Seconds a command waits for another one that works on the same stack.
 PATIENCE = 30.0
 _NOT_INSTALLED = "The home stack is not installed here."
+_NESTED = "Choose a data directory outside the existing home stack."
 _UNBOUND = (
     "The original Docker engine is not recorded. Run install only on the original engine with "
     "both service containers already running and no snapshot or restore in progress. "
@@ -361,6 +362,8 @@ class HomeStack:
         does not ask the engine which images it has, it names a download whenever one is possible.
         """
         directory = layout.stack_directory(data_dir)
+        if layout.inside_stack(directory):
+            return [_NESTED]  # What install refuses, before it creates a folder or a lock.
         if work := self.at_work(data_dir):
             return [f"Wait. {work}"]
         if self._interrupted(directory):
@@ -694,7 +697,7 @@ class HomeStack:
         path = lock.path_for(directory)
         try:
             if layout.inside_stack(directory):
-                raise HomeStackError("Choose a data directory outside the existing home stack.")
+                raise HomeStackError(_NESTED)
             if command == "install":
                 path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             held = lock.acquire(path, command, self._patience)
@@ -710,6 +713,9 @@ class HomeStack:
             ) from None
         try:
             yield held.keep
+        except engine.Unidentified as error:
+            # The engine may be the original one, with the two services running on it.
+            raise HomeStackError(f"{error} {_NOT_CONFIRMED}") from None
         except (engine.StateUnknown, engine.WrongEngine) as error:
             raise HomeStackError(str(error)) from None
         finally:
@@ -724,7 +730,7 @@ class HomeStack:
             endpoint = self._endpoint()
         except engine.NotLocal as error:
             raise HomeStackError(str(error)) from None
-        docker = engine.Docker(directory, self.settings.project, endpoint, self._runner, keep)
+        docker = engine.Docker(directory, self.settings.project, endpoint, self._runner, keep, self._sleep)
         try:
             docker.identifier = layout.bound_engine(directory, docker.project, endpoint)
         except ValueError as error:
@@ -958,7 +964,17 @@ class HomeStack:
         return HomeStackError(" ".join([message, *about, *([advice] if advice else [])]))
 
     def _secure(self, docker: engine.Docker) -> _Seal:
-        """Ask Docker whether the stack is sealed, and stop the two services if that is not shown."""
+        """Ask Docker whether the stack is sealed, and stop the two services if that is not shown.
+
+        Only the engine confirmed as the original one is asked to stop them. One that gives no
+        usable ID any more is not: then the services are not confirmed to be stopped.
+        """
+        try:
+            return self._sealed_or_stopped(docker)
+        except engine.Unidentified as error:
+            return _Seal([str(error)], [str(error)], _NOT_CONFIRMED)
+
+    def _sealed_or_stopped(self, docker: engine.Docker) -> _Seal:
         if SANDBOX in self._not_ready(docker):
             # Nothing shows that the network is sealed. Stopping comes before the reason.
             outcome = self._contain(docker)
@@ -1017,6 +1033,12 @@ class HomeStack:
         """Start again what Pebbo stopped. Returns what to say if it does not run again."""
         if not names:
             return []
+        try:
+            return self._start_again(docker, names)
+        except engine.Unidentified as error:
+            return [str(error), _NOT_CONFIRMED]
+
+    def _start_again(self, docker: engine.Docker, names: list[str]) -> list[str]:
         again = f"{_names(names)} {_verb(names, 'was', 'were')} not started again."
         seal = self._secure(docker)
         if not seal.holds:

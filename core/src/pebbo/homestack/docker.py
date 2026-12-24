@@ -15,7 +15,8 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -29,6 +30,10 @@ MINIMUM_ENGINE = (28, 3, 3)
 # Settings that would make the Docker client talk to another engine than the one named, or
 # talk to a local socket or pipe the way it talks to an engine on another computer.
 _ENDPOINT_VARIABLES = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")
+# How often an engine that gave no usable ID is asked for it again, and the seconds in between.
+# Asking changes nothing. No other command is repeated for it.
+IDENTITY_RETRIES = 3
+IDENTITY_PAUSE = 2.0
 NOT_RUNNING = "Docker is not running."
 NOT_ALLOWED = "This account may not use Docker on this computer."
 NO_ANSWER = "Docker does not answer on this computer."
@@ -66,6 +71,10 @@ class Foreign(StateUnknown):
 
 class WrongEngine(Exception):
     """The original daemon could not be confirmed. Never retry as for a missing container."""
+
+
+class Unidentified(WrongEngine):
+    """The daemon gave no usable ID, also when asked again. It may still be the original one."""
 
 
 def _refuse(source: str) -> NotLocal:
@@ -269,26 +278,47 @@ class Docker:
         endpoint: str,
         runner: Runner = run,
         keep: int | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.directory = directory
         self.project = project
         self.endpoint = endpoint
         self._runner = runner
         self._keep = keep
+        self._sleep = sleep
         self.identifier: str | None = None
+        # Why this engine gets no further command, once its identity is lost.
+        self._lost: WrongEngine | None = None
 
     def identify(self) -> str:
-        """An endpoint alone is insufficient: a different daemon can reuse the same socket."""
-        answer = self._run("info", "--format", "{{.ID}}")
-        current = answer.output.strip()
-        if not answer.ok or not re.fullmatch(r"[a-zA-Z0-9:_-]{1,128}", current):
-            raise WrongEngine("The Docker engine did not provide a usable ID. Nothing can be confirmed.")
+        """An endpoint alone is insufficient: a different daemon can reuse the same socket.
+
+        An engine that gives no usable ID is asked for it again a few times, which changes
+        nothing. One that gives another ID is another daemon. Either way this engine gets no
+        further command once its identity is lost.
+        """
+        current = ""
+        for look in range(1 + IDENTITY_RETRIES):
+            if look:
+                self._sleep(IDENTITY_PAUSE)
+            answer = self._run("info", "--format", "{{.ID}}")
+            current = answer.output.strip()
+            if answer.ok and re.fullmatch(r"[a-zA-Z0-9:_-]{1,128}", current):
+                break
+        else:
+            self._lost = Unidentified(
+                "The Docker engine did not provide a usable ID. Nothing can be confirmed."
+            )
+            raise self._lost
         if self.identifier is not None and self.identifier != current:
-            raise WrongEngine("The Docker engine has changed. Return to the original Docker engine.")
+            self._lost = WrongEngine("The Docker engine has changed. Return to the original Docker engine.")
+            raise self._lost
         self.identifier = current
         return current
 
     def _run(self, *arguments: str, timeout: float = 30, cwd: Path | None = None) -> Completed:
+        if self._lost is not None:
+            raise type(self._lost)(*self._lost.args)
         return self._runner(["docker", "--host", self.endpoint, *arguments], cwd, timeout, self._keep)
 
     def _docker(
@@ -298,6 +328,7 @@ class Docker:
 
         Separate CLI calls cannot reserve the daemon behind a socket. A failed check after
         a command leaves the outcome unknown, even if the command itself reported success.
+        The command itself is never sent a second time.
         """
         if changing and self.identifier is not None:
             self.identify()
@@ -308,8 +339,9 @@ class Docker:
             except WrongEngine as error:
                 if not changing:
                     raise
-                raise WrongEngine(
-                    f"{error} The last command may have taken effect. Check both engines for running "
+                where = "Docker" if isinstance(error, Unidentified) else "both engines"
+                raise type(error)(
+                    f"{error} The last command may have taken effect. Check {where} for running "
                     "services and helpers before retrying. Leave the data and permits in place."
                 ) from None
         return answer

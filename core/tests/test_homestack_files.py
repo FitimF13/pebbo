@@ -1062,6 +1062,47 @@ def test_every_docker_command_names_its_engine(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize("later", ["", "replacement"])
+def test_an_engine_whose_identity_is_lost_gets_no_further_command(tmp_path: Path, later: str) -> None:
+    seen: list[list[str]] = []
+    pauses: list[float] = []
+    reported = ["original"]
+
+    def runner(
+        arguments: Sequence[str], cwd: Path | None, timeout: float, keep: int | None = None
+    ) -> engine.Completed:
+        seen.append(list(arguments[3:]))
+        if arguments[3] == "info":
+            return engine.Completed(0 if reported[0] else 1, reported[0] + "\n")
+        return engine.Completed(0, "")
+
+    docker = engine.Docker(tmp_path, "pebbo-home", SOCKET, runner, sleep=pauses.append)
+    assert docker.identify() == "original" and pauses == []
+    reported[0] = later
+    kind = engine.WrongEngine if later else engine.Unidentified
+
+    with pytest.raises(engine.WrongEngine) as lost:
+        docker.stop(["synthetic"])
+
+    # The stop was not sent. An unreadable ID was asked for again, another one was not.
+    looks = 1 if later else 1 + engine.IDENTITY_RETRIES
+    assert type(lost.value) is kind and "may have taken effect" not in str(lost.value)
+    assert seen[1:] == [["info", "--format", "{{.ID}}"]] * looks
+    assert pauses == [engine.IDENTITY_PAUSE] * (looks - 1)
+    assert "replacement" not in str(lost.value)
+
+    # Nothing more goes to this engine, even if it answers as the original one again.
+    reported[0] = "original"
+    asked = len(seen)
+    for again in (docker.identify, docker.services, docker.up, docker.engine_problem):
+        with pytest.raises(engine.WrongEngine) as refused:
+            again()
+        assert type(refused.value) is kind
+    with pytest.raises(engine.WrongEngine):
+        docker.stop(["synthetic"])
+    assert len(seen) == asked
+
+
 def _described(folder: Path, name: str, **changed: Any) -> dict[str, Any]:
     labels = {
         "com.docker.compose.project": "pebbo-home",
