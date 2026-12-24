@@ -91,7 +91,7 @@ A reminder is said to one person, and whoever speaks next may be someone else. S
 - It is not shown as a caption in the PC app and not kept as something Pebbo said in the conversation.
 - It is not written to the log. Speech synthesis names the text it works on in its own log lines, also in warnings when it produces no audio. For 15 minutes from the start of an announcement, the core replaces the whole text, in every form it takes on the way to the voice, with `[private]` in every log line and in errors attached to one, whoever writes the line. To do that it keeps the text in memory, until the first log line or announcement after those 15 minutes.
 - A part of the text cannot be recognised that way. So whatever is being said, warnings of the speech library keep their numbers but no piece of text, and errors of speech synthesis show only their type and their place in the code, at every log level.
-- When speech synthesis fails, the connected PC app is told "Speech synthesis failed" and the type of the error, never its message.
+- When speech synthesis fails, the connected PC app is told "Speech synthesis failed" and, where it is known, the type of the error, never its message.
 
 ### Restarts and failures
 
