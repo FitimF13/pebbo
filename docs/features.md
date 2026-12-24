@@ -31,7 +31,7 @@ Pebbo keeps listening while it speaks and distinguishes:
 
 ## Reminders and delivery
 
-A person can ask Pebbo to become active later: "Hey Pebbo, erinnere mich morgen früh, das Paket mitzunehmen" (remind me tomorrow morning to take the parcel). Pebbo confirms the exact time ("Morgen um 7:30?") and acts on its own at that moment. Vague times such as "tomorrow morning" map to a per-person default.
+A person can ask Pebbo to become active later: "Hey Pebbo, erinnere mich morgen früh, das Paket mitzunehmen" (remind me tomorrow morning to take the parcel). Pebbo confirms the exact time ("Morgen um 7:30?") and acts on its own at that moment. Vague times such as "tomorrow morning" map to a per-person default. A delay is real elapsed time, and a time that the change of the clocks leaves out or repeats is asked about instead of guessed ([when a reminder is due](delivery.md#when-a-reminder-is-due)).
 
 When the reminder is due, Pebbo picks the delivery:
 
