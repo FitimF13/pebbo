@@ -17,6 +17,7 @@ import math
 import re
 import time
 from collections import deque
+from collections.abc import Callable
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -274,6 +275,9 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
 
     ``ends_speech`` is for a conversation without the wake phrase:
     the wake strategy, which otherwise interrupts Pebbo on "Stopp", is not there.
+
+    ``on_words`` runs for every transcript with its text, and ``on_dropped`` when its words are
+    ignored. Both get whether it is of the latest speech, or someone has spoken again since.
     """
 
     def __init__(
@@ -283,6 +287,8 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         reply_wait_seconds: float = 8.0,
         floor: Floor | None = None,
         ends_speech: bool = False,
+        on_words: Callable[[str, bool], None] | None = None,
+        on_dropped: Callable[[bool], None] | None = None,
         **kwargs: object,
     ) -> None:
         super().__init__(**kwargs)  # type: ignore[arg-type]
@@ -292,6 +298,9 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         self._reply_wait = reply_wait_seconds
         self._bot_speaking = False
         self._awaiting_reply_until = 0.0
+        self._on_words = on_words
+        self._on_dropped = on_dropped
+        self._latest = False
         # Whether a turn is open, and whether something the person said in it is kept.
         self._turn_open = self._turn_has_words = False
         # Whether a single word was dropped that may belong to what is said next, and when the
@@ -334,7 +343,10 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             self._speech_ended = time.monotonic()
             self._floor.speech_stopped()
         elif isinstance(frame, TranscriptionFrame) and not isinstance(frame, InterimTranscriptionFrame):
+            self._latest = frame.finalized
             try:
+                if self._on_words is not None:
+                    self._on_words(frame.text, self._latest)
                 await self._handle_transcription(frame.text)
             finally:
                 # Only now: whoever waits for these words goes on as soon as they are understood.
@@ -345,6 +357,11 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
     def overheard(self, text: str) -> Overheard | None:
         """What a transcript is that holds words of the private announcement someone spoke over."""
         return self._spoken.overheard(text) if self._over_private else None
+
+    async def _drop(self) -> None:
+        await self.trigger_reset_aggregation()
+        if self._on_dropped is not None:
+            self._on_dropped(self._latest)
 
     async def _handle_transcription(self, text: str) -> None:
         overheard = self.overheard(text)
@@ -377,7 +394,7 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         elif not self._turn_has_words:
             if kind is Utterance.BACKCHANNEL and not BACKCHANNELS.union(spoken).issuperset(words(text)):
                 self._word_dropped = True
-            await self.trigger_reset_aggregation()
+            await self._drop()
 
     async def _drop_overheard(self, overheard: Overheard) -> None:
         """Drop a transcript with words of a private announcement, and do what else it asks for."""
@@ -386,7 +403,7 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             # Whatever else the turn held goes with it, so what follows may lack its beginning.
             self._word_dropped = self._word_dropped or self._turn_has_words
             self._turn_has_words = False
-            await self.trigger_reset_aggregation()
+            await self._drop()
             return
         self._floor.cut(stop=overheard is Overheard.STOP)
         await self.broadcast_frame(InterruptionFrame)
@@ -406,4 +423,4 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         self._turn_has_words = self._word_dropped = False
         if self._turn_open:
             self._floor.word_missing = False
-        await self.trigger_reset_aggregation()
+        await self._drop()

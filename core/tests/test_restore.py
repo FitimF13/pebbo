@@ -78,7 +78,7 @@ from pebbo.store import Store
 from pebbo.tools import mcp
 from pebbo.tools.memory import introduce
 from pebbo.tools.registry import ToolContext
-from pebbo.voice.session import ConversationState
+from pebbo.voice.session import ConversationState, SpokenTurn, Voice
 
 # The fixtures of the backup tests.
 __all__ = ["clean_process", "data_dir", "database", "password_file", "services", "target"]
@@ -237,6 +237,7 @@ def lived_in(database: Path, services: Services) -> SimpleNamespace:
             now=now,
             expires_at=now + 9000,
             max_open=5,
+            voice_epoch=None,
         )
         assert approval is not None
         return approval.id
@@ -529,6 +530,12 @@ def introduced(store: Store, name: str, spoken: np.ndarray) -> int:
     """Someone Pebbo does not know says their name. Returns the question that waits for a yes."""
     state = heard(store, spoken)
     state.last_utterance = f"Ich bin {name}"
+    # A name is only stored with the voice that said it in that very turn.
+    own = Ears(store).identify(np.resize(spoken, SAMPLE_RATE * 4))
+    assert own is not None and own.person_id is None
+    revision, _epochs = store.voice_snapshot()
+    voice = Voice(1, fresh=True, done=True, unknown_print=own.embedding, people_revision=revision)
+    state.turns = [SpokenTurn({"role": "user"}, [voice])]
     said = asyncio.run(introduce(ToolContext(store, state.person, state), {"name": name}))
     assert said.outcome == "claimed"
     return store.voice_claims()[-1].id

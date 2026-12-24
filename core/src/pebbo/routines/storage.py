@@ -128,6 +128,7 @@ class RoutineBook:
     """
 
     def __init__(self, store: Store) -> None:
+        self._store: Store = weakref.proxy(store)
         self._db, self._lock = store.extension(SCHEMA)
         with self._lock, self._db:
             add_missing_columns(self._db)
@@ -156,8 +157,10 @@ class RoutineBook:
         cooldown_minutes: int,
         daily_limit: int,
         status: RoutineStatus = "draft",
+        epoch: int | None = None,
     ) -> Routine:
         with self._lock, self._db:
+            self._store.check_voice_epoch_locked(person_id, epoch)
             now = time.time()
             cursor = self._db.execute(
                 "INSERT INTO routines (person_id, name, text, trigger, conditions, actions, report, status, "
@@ -181,7 +184,9 @@ class RoutineBook:
                     now,
                 ),
             )
-        routine = self.routine(int(cursor.lastrowid or 0))
+            # Read back under the same lock. A removed person's routine number can be reused too.
+            row = self._db.execute("SELECT * FROM routines WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        routine = _routine(row) if row else None
         if routine is None:
             raise RuntimeError("The new routine could not be read back.")
         return routine

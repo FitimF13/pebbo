@@ -29,6 +29,7 @@ from pebbo import speech_sources
 from pebbo.hardware import speech_model as speech_model  # Re-exported for the pipeline.
 from pebbo.languages import SpeechLanguage
 from pebbo.setup.speech import VOICE_ELSEWHERE, is_recording, multilingual_setting, whisper_source
+from pebbo.voice.speech_order import SpeechOrder
 from pebbo.voice.tts_files import load_tts
 from pebbo.voice.wake import addresses_pebbo
 
@@ -112,7 +113,7 @@ def wake_gpu(model: WhisperModel) -> None:
     model.encode(np.zeros((model.model.n_mels, _ENCODER_FRAMES), dtype=np.float32))
 
 
-class SharedWhisperSTTService(WhisperSTTService):
+class SharedWhisperSTTService(SpeechOrder, WhisperSTTService):
     """Whisper speech recognition that reuses an already loaded model.
 
     The name "Pebbo" is passed to Whisper as a hotword, which helps in most sentences. When

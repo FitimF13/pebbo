@@ -57,14 +57,14 @@ class Model:
             return "[neutral] Gern."
 
         def choose_actions(
-            _base_url: str, _model: str, _tools: Any, *_known: Any, timeout: float = 30.0
+            _base_url: str, _model: str, _tools: Any, *_known: Any, timeout: float = 30.0, **_options: Any
         ) -> Actions:
             if self.deciding is not None:
                 self.deciding()
             actions, self.actions = self.actions, []
             return actions
 
-        def check_consent(*_asked: Any) -> str:
+        def check_consent(*_asked: Any, **_options: Any) -> str:
             return "given"
 
         def unexpected(*_request: Any, **_options: Any) -> bytes:
