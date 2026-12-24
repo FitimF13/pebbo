@@ -20,6 +20,13 @@ Prepared and not in use: nothing in Pebbo listens with it, hands it out or reads
   missing or damaged one: :func:`load` reports it, and the instance stays without. A new identity
   needs :func:`request_change` and then :func:`confirm_change` with the code that only the request
   returned, for exactly the state the request saw. Every phone must be paired again after it.
+- **One change at a time.** Requesting and confirming hold the write lock of the instance's
+  database, as every change to its key file does (decision 109). So two of them happen one after
+  the other, also from two processes, and what a change checked is still true when it replaces
+  the file. Nothing is written to the database.
+- **A failure says what it left.** :class:`ChangeRefused` and other errors of a change mean that
+  the identity is as it was. Only :class:`ChangeUnclear` means that the new one is in place and
+  the disk did not confirm it. Files that a failed step began are removed again.
 
 Messages of :class:`IdentityError` are safe to show and to share. No function here logs, prints or
 puts a key, a certificate, a name or a path into an error.
@@ -35,11 +42,12 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import ssl
 import sys
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -50,7 +58,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from pebbo import vault
+from pebbo import netguard, vault
 
 IDENTITY_DIR = "identity"
 IDENTITY_FILE = "identity.json"
@@ -68,6 +76,10 @@ RENEW_BEFORE = timedelta(days=10)
 BACKDATED = timedelta(days=1)
 # How long the code of a requested change can be used, in seconds.
 CHANGE_VALID = 600.0
+# How long a change waits for the write lock of the database, in seconds.
+WAIT_SECONDS = 10.0
+# Files that exist only while a change holds that lock. One found at its start is left over.
+_OWN_UNFINISHED = (".change-", ".claimed-", ".identity-")
 
 _LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 
@@ -95,6 +107,23 @@ class ChangeRefused(IdentityError):
     """A change of the identity was not carried out. Nothing was changed."""
 
 
+class ChangeUnclear(IdentityError):
+    """The new identity is in place, but the disk did not confirm that it stays.
+
+    Unlike every other error of a change, this one does not mean that the identity is as it was.
+    The earlier one is no longer in its place. After a power failure either can be there, so
+    :func:`load` has to say which one it is before a phone is paired.
+    """
+
+    def __init__(self, fingerprint: str) -> None:
+        super().__init__(
+            "The new identity was put in place, but the disk did not confirm it. Check which identity "
+            "the instance has before you pair a phone."
+        )
+        # Of the identity that was put in place.
+        self.fingerprint = fingerprint
+
+
 @dataclass(frozen=True)
 class ServerCredentials:
     """A server certificate below an instance's anchor, with its key. Lives in memory only."""
@@ -109,7 +138,7 @@ class ServerCredentials:
     _key: ec.EllipticCurvePrivateKey = field(repr=False, compare=False)
 
     def due(self, now: float | None = None) -> bool:
-        """Whether it is time to issue the next certificate."""
+        """Whether it is time for the next certificate, if a later one can still be issued."""
         moment = time.time() if now is None else now
         return moment >= self.not_after - RENEW_BEFORE.total_seconds()
 
@@ -141,8 +170,7 @@ class ServerCredentials:
             raise IdentityError("The server certificate could not be loaded.") from None
         finally:
             if path is not None:
-                with contextlib.suppress(OSError):
-                    path.unlink()
+                _discard(path)
         return context
 
 
@@ -231,8 +259,10 @@ class Identity:
     def issue(self, names: Iterable[str], now: float | None = None) -> ServerCredentials:
         """A new server certificate with a new key for these names and addresses.
 
-        Names are host names without wildcards. Addresses are those of a home network, a private
-        VPN or this computer, never public ones.
+        Names are host names without wildcards. Addresses are those a computer at home can have
+        (``netguard.is_home_address``, the list of decision 152): this computer, the private and
+        link-local ranges and the range of private VPNs. Nothing else, also no reserved,
+        documentation or multicast address.
 
         Raises:
             IdentityExpired: The anchor has ended. Nothing below it would be accepted.
@@ -286,11 +316,20 @@ class Identity:
 
         The held ones, as long as this identity issued them, they are for exactly these names and
         it is not time for the next ones. Otherwise new ones, as :meth:`issue` makes them.
+
+        Held ones that last until the anchor ends are kept until then: nothing later can be
+        issued, so in the anchor's last days there is one certificate and not a new one per call.
+
+        Raises:
+            IdentityExpired: The anchor has ended.
         """
+        moment = time.time() if now is None else now
         wanted = tuple(name for name, _entry in _alternative_names(names))
-        if held is not None and held.anchor == self.anchor and held.names == wanted and not held.due(now):
-            return held
-        return self.issue(wanted, now)
+        if held is not None and held.anchor == self.anchor and held.names == wanted:
+            last = held.not_after >= self.not_after and moment < self.not_after
+            if last or not held.due(moment):
+                return held
+        return self.issue(wanted, moment)
 
 
 def client_context(anchor: bytes) -> ssl.SSLContext:
@@ -379,7 +418,7 @@ def _alternative_names(names: Iterable[str]) -> list[tuple[str, x509.GeneralName
             listed[name] = x509.DNSName(name)
         else:
             scoped = isinstance(address, ipaddress.IPv6Address) and address.scope_id is not None
-            if address.is_global or address.is_multicast or address.is_unspecified or scoped:
+            if scoped or not netguard.is_home_address(str(address)):
                 raise ValueError("An address is not one of a home network.")
             listed[str(address)] = x509.IPAddress(address)
     if not listed:
@@ -455,76 +494,135 @@ class Change:
     expires_at: float
 
 
-def request_change(directory: Path, now: float | None = None) -> Change:
+def request_change(database: Path, directory: Path | None = None, now: float | None = None) -> Change:
     """Prepare a new identity for the owner to confirm. The identity itself stays as it is.
 
     The request is for what is in place now: no identity, a damaged one, or the present one. An
-    earlier request ends with this one.
+    earlier request ends with this one. ``database`` is the instance's database, whose write lock
+    is held meanwhile. The identity directory is ``identity`` next to it.
 
     Raises:
-        IdentityError: The request could not be stored for this user only.
+        IdentityError: The database is in use or missing, or the request could not be stored for
+            this user only. No request is open then, and the identity is as it was.
     """
     moment = time.time() if now is None else now
-    _private(directory)
-    seen = _seen(directory)
-    code = f"{secrets.token_hex(2)}-{secrets.token_hex(2)}-{secrets.token_hex(2)}"
-    content = {"version": VERSION, "code": _hashed(code), "seen": seen, "expires_at": moment + CHANGE_VALID}
-    temporary = _temporary(directory, ".change-", (json.dumps(content) + "\n").encode("utf-8"))
-    try:
-        os.replace(temporary, directory / CHANGE_FILE)
-        vault.sync_directory(directory)
-    except OSError:
-        with contextlib.suppress(OSError):
-            temporary.unlink()
-        raise IdentityError("The request could not be stored in the data directory.") from None
+    directory = directory or default_directory(database.parent)
+    with _write_lock(database):
+        _private(directory)
+        _sweep(directory)
+        seen = _seen(directory)
+        code = f"{secrets.token_hex(2)}-{secrets.token_hex(2)}-{secrets.token_hex(2)}"
+        content = {
+            "version": VERSION,
+            "code": _hashed(code),
+            "seen": seen,
+            "expires_at": moment + CHANGE_VALID,
+        }
+        temporary = _temporary(directory, ".change-", (json.dumps(content) + "\n").encode("utf-8"))
+        target = directory / CHANGE_FILE
+        try:
+            os.replace(temporary, target)
+        except OSError:
+            _discard(temporary)
+            raise IdentityError("The request could not be stored in the data directory.") from None
+        try:
+            vault.sync_directory(directory)
+        except OSError:
+            _discard(target)  # Nobody has its code, so it could only stand in the way.
+            raise IdentityError("The request could not be stored in the data directory.") from None
     return Change(code, seen.partition(":")[0], moment + CHANGE_VALID)
 
 
-def confirm_change(directory: Path, code: str, now: float | None = None) -> Identity:
+def confirm_change(
+    database: Path, code: str, directory: Path | None = None, now: float | None = None
+) -> Identity:
     """Give the instance a new identity, if ``code`` is the one of the request that is open.
 
     The request is used up by the attempt, whatever its result. The identity of before, also a
     damaged one, is replaced in one step and not kept. Phones that trusted it must be paired again.
+    The write lock of ``database`` is held from reading the request until the new identity is in
+    place, so what was checked cannot change in between.
 
     Raises:
         ChangeRefused: No request is open, the code is not its code, it is too old, or the
             identity is no longer what the request saw. Nothing was changed.
-        IdentityError: The new identity could not be stored for this user only. Nothing was changed.
+        ChangeUnclear: The new identity is in place, but the disk did not confirm it.
+        IdentityError: The database is in use or missing, or the new identity could not be stored
+            for this user only. The identity is as it was.
     """
     moment = time.time() if now is None else now
-    request = _claim(directory)
-    try:
-        expected, seen, expires_at = str(request["code"]), str(request["seen"]), float(request["expires_at"])
-        if request["version"] != VERSION:
-            raise ValueError
-    except (KeyError, TypeError, ValueError):
-        raise ChangeRefused("The request cannot be read. Request the change again.") from None
-    if not hmac.compare_digest(_hashed(code), expected):
-        raise ChangeRefused("This is not the code of the request. Request the change again.")
-    if moment >= expires_at:
-        raise ChangeRefused("The request is too old. Request the change again.")
-    if _seen(directory) != seen:
-        raise ChangeRefused("The identity changed after the request. Request the change again.")
-    _private(directory)
-    identity = Identity.generate(moment)
-    temporary = _temporary(directory, ".identity-", identity.document())
-    target = directory / IDENTITY_FILE
-    try:
-        if seen != "none":
-            os.replace(temporary, target)
-        elif sys.platform == "win32":
-            os.rename(temporary, target)  # Fails on Windows if the target exists.
-        else:
-            os.link(temporary, target)  # A rename would silently replace the target here.
-        vault.sync_directory(directory)
-    except FileExistsError:
-        raise ChangeRefused("The identity changed after the request. Request the change again.") from None
-    except OSError:
-        raise IdentityError("The new identity could not be stored in the data directory.") from None
-    finally:
-        with contextlib.suppress(OSError):
-            temporary.unlink()
+    directory = directory or default_directory(database.parent)
+    with _write_lock(database):
+        request = _claim(directory)
+        _sweep(directory)
+        try:
+            expected, seen = str(request["code"]), str(request["seen"])
+            expires_at = float(request["expires_at"])
+            if request["version"] != VERSION:
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            raise ChangeRefused("The request cannot be read. Request the change again.") from None
+        if not hmac.compare_digest(_hashed(code), expected):
+            raise ChangeRefused("This is not the code of the request. Request the change again.")
+        if moment >= expires_at:
+            raise ChangeRefused("The request is too old. Request the change again.")
+        if _seen(directory) != seen:
+            raise ChangeRefused("The identity changed after the request. Request the change again.")
+        _private(directory)
+        identity = Identity.generate(moment)
+        temporary = _temporary(directory, ".identity-", identity.document())
+        target = directory / IDENTITY_FILE
+        try:
+            if seen != "none":
+                os.replace(temporary, target)
+            elif sys.platform == "win32":
+                os.rename(temporary, target)  # Fails on Windows if the target exists.
+            else:
+                os.link(temporary, target)  # A rename would silently replace the target here.
+        except FileExistsError:
+            raise ChangeRefused("The identity changed after the request. Request the change again.") from None
+        except OSError:
+            raise IdentityError(
+                "The new identity could not be stored in the data directory. The identity is as it was."
+            ) from None
+        finally:
+            _discard(temporary)  # Still there after a failure, and as a second name after a link.
+        # From here on the new identity is the one in place: a failure no longer means "as it was".
+        try:
+            vault.sync_directory(directory)
+        except OSError:
+            raise ChangeUnclear(identity.fingerprint) from None
     return identity
+
+
+@contextlib.contextmanager
+def _write_lock(database: Path) -> Iterator[None]:
+    """Hold the write lock of the instance's database without changing it. It is never created.
+
+    The lock every change to the instance's key file takes as well, instead of one of our own.
+
+    Raises:
+        IdentityError: There is no such database, or it stayed locked for too long.
+    """
+    try:
+        uri = f"{database.absolute().as_uri()}?mode=rw"
+        db = sqlite3.connect(uri, uri=True, timeout=WAIT_SECONDS, isolation_level=None)
+    except (sqlite3.Error, OSError, ValueError):
+        raise IdentityError("The database of this instance cannot be opened. Nothing was changed.") from None
+    try:
+        try:
+            db.execute("BEGIN IMMEDIATE")
+        except sqlite3.Error:
+            raise IdentityError(
+                "The database of this instance is in use or cannot be opened. Nothing was changed."
+            ) from None
+        try:
+            yield
+        finally:
+            with contextlib.suppress(sqlite3.Error):
+                db.execute("ROLLBACK")
+    finally:
+        db.close()
 
 
 def _hashed(code: str) -> str:
@@ -545,8 +643,7 @@ def _claim(directory: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         pass
     finally:
-        with contextlib.suppress(OSError):
-            claimed.unlink()
+        _discard(claimed)
     return content if isinstance(content, dict) else {}
 
 
@@ -563,14 +660,46 @@ def _private(directory: Path) -> None:
         raise IdentityError("Other users of this computer can read the identity directory.")
 
 
+def _sweep(directory: Path) -> None:
+    """Remove what an earlier change left when it was killed. Only while holding the write lock.
+
+    Such a file can hold the key of an identity that never was in place. The files a server
+    certificate is loaded from are not touched: they are written without the lock.
+    """
+    with contextlib.suppress(OSError):
+        for path in directory.iterdir():
+            if path.name.startswith(_OWN_UNFINISHED):
+                _discard(path)
+
+
+def _discard(path: Path) -> bool:
+    """Remove one of this module's own files. Returns whether it is gone."""
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
 def _temporary(directory: Path, prefix: str, content: bytes) -> Path:
-    """Write a complete file under a new name in the identity directory, for its owner only."""
+    """Write a complete file under a new name in the identity directory, for its owner only.
+
+    Raises:
+        IdentityError: It could not be written completely. What was begun is removed again, and
+            the message says so if that failed as well.
+    """
     try:
         handle, name = tempfile.mkstemp(prefix=prefix, dir=directory)
+    except OSError:
+        raise IdentityError("A file could not be written in the identity directory.") from None
+    try:
         with os.fdopen(handle, "wb") as file:
             file.write(content)
             file.flush()
             os.fsync(file.fileno())
     except OSError:
-        raise IdentityError("A file could not be written in the identity directory.") from None
+        left = "" if _discard(Path(name)) else " An unfinished file was left there and can be deleted."
+        raise IdentityError(f"A file could not be written in the identity directory.{left}") from None
     return Path(name)

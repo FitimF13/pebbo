@@ -8,14 +8,20 @@ are made with an earlier time.
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
+import sqlite3
 import ssl
 import sys
+import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from cryptography import x509
@@ -40,16 +46,27 @@ UNKNOWN_ISSUER = (19, 20)  # A self-signed certificate in the chain, or no issue
 OTHER_NAME, OTHER_ADDRESS = 62, 64
 
 
-def give_identity(directory: Path, now: float | None = None) -> identity.Identity:
+def new_instance(data_dir: Path) -> Path:
+    """A made-up instance that has run once. Returns its database."""
+    database = data_dir / "pebbo.sqlite3"
+    Store(database).close()
+    return database
+
+
+def give_identity(database: Path, now: float | None = None) -> identity.Identity:
     """What the owner does: request a new identity and confirm it with the code."""
-    change = identity.request_change(directory, now)
-    return identity.confirm_change(directory, change.code, now)
+    change = identity.request_change(database, now=now)
+    return identity.confirm_change(database, change.code, now=now)
 
 
 @dataclass(frozen=True)
 class Instance:
-    directory: Path
+    database: Path
     identity: identity.Identity
+
+    @property
+    def directory(self) -> Path:
+        return identity.default_directory(self.database.parent)
 
     def serve(self, *names: str, now: float | None = None) -> ssl.SSLContext:
         return self.identity.issue(names or (ADDRESS,), now).server_context(self.directory)
@@ -61,14 +78,14 @@ class Instance:
 
 @pytest.fixture
 def home(tmp_path: Path) -> Instance:
-    directory = identity.default_directory(tmp_path / "Pebbo Zuhause")
-    return Instance(directory, give_identity(directory))
+    database = new_instance(tmp_path / "Pebbo Zuhause")
+    return Instance(database, give_identity(database))
 
 
 @pytest.fixture
 def office(tmp_path: Path) -> Instance:
-    directory = identity.default_directory(tmp_path / "Pebbo Büro")
-    return Instance(directory, give_identity(directory))
+    database = new_instance(tmp_path / "Pebbo Büro")
+    return Instance(database, give_identity(database))
 
 
 @dataclass(frozen=True)
@@ -283,6 +300,53 @@ def test_a_certificate_is_only_issued_for_host_names_and_addresses_at_home(
     assert not any(name and name in str(refused.value) for name in names)
 
 
+AT_HOME = [
+    "127.0.0.1",
+    "10.1.2.3",
+    "172.16.0.1",
+    "172.31.255.254",
+    "192.168.1.20",
+    "169.254.10.10",
+    "100.64.0.1",
+    "100.127.255.254",
+    "::1",
+    "fd00::20",
+    "fe80::1",
+]
+NOT_AT_HOME = [
+    "203.0.113.5",  # Documentation ranges are nobody's home network.
+    "192.0.2.1",
+    "198.51.100.7",
+    "2001:db8::1",
+    "240.0.0.1",  # Reserved.
+    "224.0.0.251",  # Multicast.
+    "ff02::1",
+    "255.255.255.255",
+    "::",
+    "11.0.0.1",  # Right next to the private ranges.
+    "172.32.0.1",
+    "192.169.0.1",
+    "100.128.0.1",
+    "2606:4700::1",
+    "fe80::1%eth0",  # A certificate cannot say which network interface.
+]
+
+
+@pytest.mark.parametrize("address", AT_HOME)
+def test_a_certificate_is_issued_for_an_address_a_computer_at_home_can_have(
+    home: Instance, address: str
+) -> None:
+    assert home.identity.issue([address]).names == (address,)
+
+
+@pytest.mark.parametrize("address", NOT_AT_HOME)
+def test_no_certificate_is_issued_for_any_other_address(home: Instance, address: str) -> None:
+    with pytest.raises(ValueError, match="not one of a home network") as refused:
+        home.identity.issue([ADDRESS, address])
+
+    assert address not in str(refused.value)
+
+
 def test_names_are_listed_once_and_in_one_order(home: Instance) -> None:
     credentials = home.identity.issue([HOME_ROUTE.upper(), ADDRESS, f" {HOME_ROUTE} ", "fd00::20"])
 
@@ -294,8 +358,9 @@ def test_names_are_listed_once_and_in_one_order(home: Instance) -> None:
 
 def test_a_renewed_server_certificate_keeps_the_phone_connected(tmp_path: Path) -> None:
     now = time.time()
-    directory = tmp_path / "identity"
-    own = give_identity(directory, now - 25 * DAY)
+    database = new_instance(tmp_path / "Pebbo Zuhause")
+    directory = identity.default_directory(database.parent)
+    own = give_identity(database, now - 25 * DAY)
     phone = identity.client_context(own.anchor)
     first = own.issue([ADDRESS], now - 21 * DAY)
 
@@ -326,8 +391,9 @@ def test_other_names_or_another_identity_get_new_credentials(home: Instance, off
 
 def test_an_expired_server_certificate_is_refused(tmp_path: Path) -> None:
     now = time.time()
-    directory = tmp_path / "identity"
-    own = give_identity(directory, now - 60 * DAY)
+    database = new_instance(tmp_path / "Pebbo Zuhause")
+    directory = identity.default_directory(database.parent)
+    own = give_identity(database, now - 60 * DAY)
     old = own.issue([ADDRESS], now - 31 * DAY)
 
     assert old.due(now)
@@ -346,9 +412,10 @@ def test_a_server_certificate_from_a_clock_that_is_ahead_is_refused(home: Instan
 
 def test_nothing_is_issued_past_the_end_of_the_anchor(tmp_path: Path) -> None:
     now = time.time()
-    directory = tmp_path / "identity"
+    database = new_instance(tmp_path / "Pebbo Zuhause")
+    directory = identity.default_directory(database.parent)
     lifetime = identity.ANCHOR_LIFETIME.total_seconds()
-    ending = give_identity(directory, now - lifetime + 5 * DAY)
+    ending = give_identity(database, now - lifetime + 5 * DAY)
 
     last = ending.issue([ADDRESS], now)
 
@@ -363,10 +430,48 @@ def test_nothing_is_issued_past_the_end_of_the_anchor(tmp_path: Path) -> None:
         ending.issue([ADDRESS], now - lifetime)
 
 
+def test_the_last_days_of_an_anchor_have_one_certificate_and_not_a_new_one_per_call(tmp_path: Path) -> None:
+    now = time.time()
+    database = new_instance(tmp_path / "Pebbo Zuhause")
+    directory = identity.default_directory(database.parent)
+    lifetime = identity.ANCHOR_LIFETIME.total_seconds()
+    ending = give_identity(database, now - lifetime + 5 * DAY)
+
+    last = ending.current(None, [ADDRESS], now)
+
+    assert last.not_after == ending.not_after
+    assert last.due(now)
+    assert ending.current(last, [ADDRESS], now) is last
+    assert ending.current(last, [ADDRESS], now + 4 * DAY) is last
+    assert (
+        talk(last.server_context(directory), identity.client_context(ending.anchor), ADDRESS).arrived == TOKEN
+    )
+    # Other names still get their own certificate, and the end of the anchor is the end.
+    assert ending.current(last, [ADDRESS, HOME_ROUTE], now).names == (ADDRESS, HOME_ROUTE)
+    with pytest.raises(identity.IdentityExpired):
+        ending.current(last, [ADDRESS], now + 5 * DAY)
+
+
+def test_a_certificate_that_ends_before_its_anchor_is_still_renewed_near_that_end(tmp_path: Path) -> None:
+    now = time.time()
+    database = new_instance(tmp_path / "Pebbo Zuhause")
+    lifetime = identity.ANCHOR_LIFETIME.total_seconds()
+    ending = give_identity(database, now - lifetime + 15 * DAY)
+    earlier = ending.issue([ADDRESS], now - 25 * DAY)
+    assert earlier.not_after < ending.not_after
+
+    renewed = ending.current(earlier, [ADDRESS], now)
+
+    assert renewed is not earlier
+    assert renewed.not_after == ending.not_after
+    assert ending.current(renewed, [ADDRESS], now + 14 * DAY) is renewed
+
+
 def test_an_expired_anchor_is_refused(tmp_path: Path) -> None:
     now = time.time()
-    directory = tmp_path / "identity"
-    ended = give_identity(directory, now - identity.ANCHOR_LIFETIME.total_seconds() - 2 * DAY)
+    database = new_instance(tmp_path / "Pebbo Zuhause")
+    directory = identity.default_directory(database.parent)
+    ended = give_identity(database, now - identity.ANCHOR_LIFETIME.total_seconds() - 2 * DAY)
     last = ended.issue([ADDRESS], now - 3 * DAY)
 
     assert (
@@ -413,42 +518,44 @@ def test_a_server_key_touches_the_disk_only_encrypted_and_only_while_it_is_loade
 
 
 def test_an_instance_has_no_identity_until_the_owner_gives_it_one(tmp_path: Path) -> None:
-    directory = identity.default_directory(tmp_path / "Pebbo Zuhause")
+    database = new_instance(tmp_path / "Pebbo Zuhause")
+    directory = identity.default_directory(database.parent)
 
     with pytest.raises(identity.IdentityMissing):
         identity.load(directory)
     with pytest.raises(identity.ChangeRefused):
-        identity.confirm_change(directory, "0000-0000-0000")
+        identity.confirm_change(database, "0000-0000-0000")
 
     assert not directory.exists()
 
 
 def test_the_owners_code_gives_the_instance_its_identity_once(tmp_path: Path) -> None:
-    directory = identity.default_directory(tmp_path / "Pebbo Zuhause")
-    change = identity.request_change(directory)
+    database = new_instance(tmp_path / "Pebbo Zuhause")
+    directory = identity.default_directory(database.parent)
+    change = identity.request_change(database)
     assert change.replaces == "none"
     with pytest.raises(identity.IdentityMissing):
         identity.load(directory)
 
-    own = identity.confirm_change(directory, f" {change.code.upper()} ")
+    own = identity.confirm_change(database, f" {change.code.upper()} ")
 
     assert identity.load(directory) == own
     assert files(directory) == [identity.IDENTITY_FILE]
     assert not vault.others_have_access(directory)
     assert not vault.others_have_access(directory / identity.IDENTITY_FILE)
     with pytest.raises(identity.ChangeRefused, match="No change"):
-        identity.confirm_change(directory, change.code)
+        identity.confirm_change(database, change.code)
     assert identity.load(directory) == own
 
 
 def test_a_wrong_code_changes_nothing_and_ends_the_request(home: Instance) -> None:
-    change = identity.request_change(home.directory)
+    change = identity.request_change(home.database)
     assert change.replaces == home.identity.fingerprint
 
     with pytest.raises(identity.ChangeRefused, match="not the code"):
-        identity.confirm_change(home.directory, "0000-0000-0000")
+        identity.confirm_change(home.database, "0000-0000-0000")
     with pytest.raises(identity.ChangeRefused, match="No change"):
-        identity.confirm_change(home.directory, change.code)
+        identity.confirm_change(home.database, change.code)
 
     assert identity.load(home.directory) == home.identity
     assert files(home.directory) == [identity.IDENTITY_FILE]
@@ -456,32 +563,33 @@ def test_a_wrong_code_changes_nothing_and_ends_the_request(home: Instance) -> No
 
 def test_a_request_lasts_ten_minutes_and_ends_with_the_next_one(home: Instance) -> None:
     now = time.time()
-    late = identity.request_change(home.directory, now)
+    late = identity.request_change(home.database, now=now)
     with pytest.raises(identity.ChangeRefused, match="too old"):
-        identity.confirm_change(home.directory, late.code, now + identity.CHANGE_VALID)
+        identity.confirm_change(home.database, late.code, now=now + identity.CHANGE_VALID)
 
-    earlier = identity.request_change(home.directory, now)
-    later = identity.request_change(home.directory, now)
+    earlier = identity.request_change(home.database, now=now)
+    later = identity.request_change(home.database, now=now)
     assert earlier.code != later.code
     with pytest.raises(identity.ChangeRefused, match="not the code"):
-        identity.confirm_change(home.directory, earlier.code, now)
+        identity.confirm_change(home.database, earlier.code, now=now)
 
     assert identity.load(home.directory) == home.identity
 
 
 def test_a_request_is_only_for_the_identity_it_saw(tmp_path: Path, home: Instance) -> None:
-    directory = identity.default_directory(tmp_path / "Pebbo Büro")
-    for_none = identity.request_change(directory)
+    database = new_instance(tmp_path / "Pebbo Büro")
+    directory = identity.default_directory(database.parent)
+    for_none = identity.request_change(database)
     placed = identity.Identity.generate()
     (directory / identity.IDENTITY_FILE).write_bytes(placed.document())
     with pytest.raises(identity.ChangeRefused, match="changed after"):
-        identity.confirm_change(directory, for_none.code)
+        identity.confirm_change(database, for_none.code)
     assert identity.load(directory) == placed
 
-    for_home = identity.request_change(home.directory)
+    for_home = identity.request_change(home.database)
     (home.directory / identity.IDENTITY_FILE).write_bytes(placed.document())
     with pytest.raises(identity.ChangeRefused, match="changed after"):
-        identity.confirm_change(home.directory, for_home.code)
+        identity.confirm_change(home.database, for_home.code)
     assert identity.load(home.directory) == placed
 
 
@@ -529,10 +637,10 @@ def test_a_damaged_identity_is_reported_and_only_the_owner_replaces_it(home: Ins
         identity.load(home.directory)
     assert path.read_bytes() == broken
 
-    change = identity.request_change(home.directory)
+    change = identity.request_change(home.database)
     assert change.replaces == "damaged"
     assert path.read_bytes() == broken
-    own = identity.confirm_change(home.directory, change.code)
+    own = identity.confirm_change(home.database, change.code)
 
     assert identity.load(home.directory) == own
     assert own.fingerprint != home.identity.fingerprint
@@ -542,11 +650,11 @@ def test_a_damaged_identity_is_reported_and_only_the_owner_replaces_it(home: Ins
 def test_a_request_for_a_damaged_identity_is_not_for_another_one(home: Instance) -> None:
     path = home.directory / identity.IDENTITY_FILE
     path.write_bytes(b"damaged")
-    change = identity.request_change(home.directory)
+    change = identity.request_change(home.database)
     path.write_bytes(b"damaged otherwise")
 
     with pytest.raises(identity.ChangeRefused, match="changed after"):
-        identity.confirm_change(home.directory, change.code)
+        identity.confirm_change(home.database, change.code)
 
     assert path.read_bytes() == b"damaged otherwise"
 
@@ -559,8 +667,8 @@ def test_a_changed_identity_ends_the_trust_of_before(home: Instance) -> None:
     kept_copy = home.serve()
     earlier_key = key_material((home.directory / identity.IDENTITY_FILE).read_bytes())
 
-    after = give_identity(home.directory)
-    changed = Instance(home.directory, after)
+    after = give_identity(home.database)
+    changed = Instance(home.database, after)
 
     assert after.fingerprint != before.fingerprint
     assert identity.load(home.directory) == after
@@ -574,8 +682,8 @@ def test_a_changed_identity_ends_the_trust_of_before(home: Instance) -> None:
 
 
 def test_a_link_in_the_place_of_the_identity_is_not_followed(tmp_path: Path, home: Instance) -> None:
-    elsewhere = identity.default_directory(tmp_path / "Pebbo Büro")
-    elsewhere.parent.mkdir()
+    other = new_instance(tmp_path / "Pebbo Büro")
+    elsewhere = identity.default_directory(other.parent)
     if sys.platform == "win32":
         import _winapi
 
@@ -586,7 +694,7 @@ def test_a_link_in_the_place_of_the_identity_is_not_followed(tmp_path: Path, hom
     with pytest.raises(identity.IdentityDamaged):
         identity.load(elsewhere)
     with pytest.raises(identity.IdentityError, match="link"):
-        identity.request_change(elsewhere)
+        identity.request_change(other)
 
     assert files(home.directory) == [identity.IDENTITY_FILE]
     assert identity.load(home.directory) == home.identity
@@ -594,14 +702,265 @@ def test_a_link_in_the_place_of_the_identity_is_not_followed(tmp_path: Path, hom
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Access rights by mode exist on POSIX only.")
 def test_a_directory_others_can_read_gets_no_identity(tmp_path: Path) -> None:
-    directory = identity.default_directory(tmp_path / "Pebbo Zuhause")
-    directory.mkdir(parents=True)
+    database = new_instance(tmp_path / "Pebbo Zuhause")
+    directory = identity.default_directory(database.parent)
+    directory.mkdir()
     os.chmod(directory, 0o755)  # noqa: S103 (the unsafe rights are what is tested)
 
     with pytest.raises(identity.IdentityError, match="Other users"):
-        identity.request_change(directory)
+        identity.request_change(database)
 
     assert files(directory) == []
+
+
+# One change at a time -------------------------------------------------------
+
+
+@contextmanager
+def write_lock(database: Path) -> Iterator[None]:
+    """What another process does while it changes the instance: it holds the database's write lock."""
+    with closing(sqlite3.connect(database, isolation_level=None)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        finally:
+            db.execute("ROLLBACK")
+
+
+def in_background(work: Callable[[], Any]) -> tuple[threading.Thread, list[Any]]:
+    """Run ``work`` in a thread. The list gets its result, or the error it raised."""
+    outcome: list[Any] = []
+
+    def run() -> None:
+        try:
+            outcome.append(work())
+        except Exception as error:
+            outcome.append(error)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    return thread, outcome
+
+
+def test_a_change_waits_for_the_write_lock_of_the_database(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(identity, "WAIT_SECONDS", 0.2)
+    with write_lock(home.database), pytest.raises(identity.IdentityError, match="in use"):
+        identity.request_change(home.database)
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+
+    change = identity.request_change(home.database)
+    with write_lock(home.database), pytest.raises(identity.IdentityError, match="in use"):
+        identity.confirm_change(home.database, change.code)
+
+    # Nothing was changed: the identity is in place, and so is the request, which still works.
+    assert identity.load(home.directory) == home.identity
+    assert files(home.directory) == [identity.CHANGE_FILE, identity.IDENTITY_FILE]
+    assert identity.confirm_change(home.database, change.code).fingerprint != home.identity.fingerprint
+
+
+def test_a_request_during_a_change_sees_its_result_and_not_the_identity_of_before(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise both would replace the same identity, and each would report its own as the one."""
+    first = identity.request_change(home.database)
+    generate = identity.Identity.generate
+    replacing, go_on = threading.Event(), threading.Event()
+
+    def paused(now: float | None = None) -> identity.Identity:
+        if not replacing.is_set():
+            replacing.set()  # The first change has taken its request and checked the identity.
+            assert go_on.wait(30)
+        return generate(now)
+
+    monkeypatch.setattr(identity.Identity, "generate", paused)
+    confirming, confirmed = in_background(lambda: identity.confirm_change(home.database, first.code))
+    assert replacing.wait(30)
+
+    requesting, requested = in_background(lambda: identity.request_change(home.database))
+    requesting.join(0.3)
+    assert requesting.is_alive(), "The request did not wait for the change."
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+    go_on.set()
+    confirming.join(30)
+    requesting.join(30)
+
+    [after_first], [second] = confirmed, requested
+    assert isinstance(after_first, identity.Identity)
+    assert isinstance(second, identity.Change)
+    assert second.replaces == after_first.fingerprint
+    assert identity.load(home.directory) == after_first
+    after_second = identity.confirm_change(home.database, second.code)
+    assert identity.load(home.directory) == after_second
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+
+
+def test_one_code_gives_one_identity_also_when_it_is_used_twice_at_once(home: Instance) -> None:
+    change = identity.request_change(home.database)
+    together = threading.Barrier(2)
+
+    def confirm() -> identity.Identity:
+        together.wait(30)
+        return identity.confirm_change(home.database, change.code)
+
+    attempts = [in_background(confirm) for _attempt in range(2)]
+    for thread, _outcome in attempts:
+        thread.join(30)
+
+    outcomes = [outcome[0] for _thread, outcome in attempts]
+    [given] = [outcome for outcome in outcomes if isinstance(outcome, identity.Identity)]
+    [refused] = [outcome for outcome in outcomes if not isinstance(outcome, identity.Identity)]
+    assert isinstance(refused, identity.ChangeRefused)
+    assert identity.load(home.directory) == given
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+
+
+def test_a_change_needs_the_database_of_the_instance_and_writes_nothing_to_it(
+    tmp_path: Path, home: Instance
+) -> None:
+    nowhere = tmp_path / "Pebbo Nirgends" / "pebbo.sqlite3"
+    with pytest.raises(identity.IdentityError, match="cannot be opened"):
+        identity.request_change(nowhere)
+    with pytest.raises(identity.IdentityError, match="cannot be opened"):
+        identity.confirm_change(nowhere, "0000-0000-0000")
+    assert not nowhere.parent.exists()
+
+    before = home.database.read_bytes()
+    give_identity(home.database)
+
+    assert home.database.read_bytes() == before
+    assert files(home.database.parent) == [identity.IDENTITY_DIR, "pebbo.sqlite3"]
+
+
+# Failures while writing ------------------------------------------------------
+
+
+def disk_full(*_arguments: Any, **_options: Any) -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def drive_gone(*_arguments: Any, **_options: Any) -> None:
+    raise OSError(errno.EIO, "Input/output error")
+
+
+def test_a_new_identity_that_could_not_be_written_leaves_no_key_behind(
+    tmp_path: Path, home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fresh = new_instance(tmp_path / "Pebbo Büro")
+    first, change = identity.request_change(fresh), identity.request_change(home.database)
+    monkeypatch.setattr(os, "fsync", disk_full)
+
+    with pytest.raises(identity.IdentityError, match="could not be written") as failed:
+        identity.confirm_change(fresh, first.code)
+    assert "left there" not in str(failed.value)
+    with pytest.raises(identity.IdentityError, match="could not be written"):
+        identity.confirm_change(home.database, change.code)
+
+    assert files(identity.default_directory(fresh.parent)) == []
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+    assert identity.load(home.directory) == home.identity
+
+
+def test_a_request_or_a_server_certificate_that_could_not_be_written_leaves_nothing_behind(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    credentials = home.identity.issue([ADDRESS])
+    monkeypatch.setattr(os, "fsync", disk_full)
+
+    with pytest.raises(identity.IdentityError, match="could not be written"):
+        identity.request_change(home.database)
+    with pytest.raises(identity.IdentityError, match="could not be written"):
+        credentials.server_context(home.directory)
+
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+    with pytest.raises(identity.ChangeRefused, match="No change"):
+        identity.confirm_change(home.database, "0000-0000-0000")
+
+
+def test_a_file_that_could_not_be_removed_either_is_named_as_left_behind(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(os, "fsync", disk_full)
+    monkeypatch.setattr(identity, "_discard", lambda _path: False)
+
+    with pytest.raises(identity.IdentityError, match="left there and can be deleted"):
+        identity.request_change(home.database)
+
+
+def test_an_identity_that_could_not_take_its_place_leaves_the_one_of_before(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    change = identity.request_change(home.database)
+
+    def in_use(_source: Any, _target: Any) -> None:
+        raise PermissionError(errno.EACCES, "The file is in use")
+
+    monkeypatch.setattr(os, "replace", in_use)
+
+    with pytest.raises(identity.IdentityError, match="as it was") as failed:
+        identity.confirm_change(home.database, change.code)
+
+    assert not isinstance(failed.value, identity.ChangeUnclear | identity.ChangeRefused)
+    assert identity.load(home.directory) == home.identity
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+
+
+@pytest.mark.parametrize("had_one", [True, False])
+def test_an_unconfirmed_disk_after_the_change_is_not_reported_as_nothing_changed(
+    tmp_path: Path, had_one: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The earlier identity is gone by then. Saying "as it was" would keep phones on one that is not."""
+    database = new_instance(tmp_path / "Pebbo Zuhause")
+    directory = identity.default_directory(database.parent)
+    before = give_identity(database) if had_one else None
+    change = identity.request_change(database)
+    monkeypatch.setattr(vault, "sync_directory", drive_gone)
+
+    with pytest.raises(identity.ChangeUnclear, match="did not confirm") as unclear:
+        identity.confirm_change(database, change.code)
+
+    assert not isinstance(unclear.value, identity.ChangeRefused)
+    assert "as it was" not in str(unclear.value)
+    in_place = identity.load(directory)
+    assert in_place.fingerprint == unclear.value.fingerprint
+    assert before is None or in_place.fingerprint != before.fingerprint
+    assert files(directory) == [identity.IDENTITY_FILE]
+    # The identity that is in place works, and the one of before does not come back.
+    monkeypatch.undo()
+    served = in_place.issue([ADDRESS]).server_context(directory)
+    assert talk(served, identity.client_context(in_place.anchor), ADDRESS).arrived == TOKEN
+    if before is not None:
+        assert reason(talk(served, identity.client_context(before.anchor), ADDRESS)) in UNKNOWN_ISSUER
+
+
+def test_a_request_the_disk_did_not_confirm_is_not_left_open(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(vault, "sync_directory", drive_gone)
+
+    with pytest.raises(identity.IdentityError, match="request could not be stored") as failed:
+        identity.request_change(home.database)
+
+    assert not isinstance(failed.value, identity.ChangeUnclear)
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+    assert identity.load(home.directory) == home.identity
+
+
+def test_what_a_killed_change_left_is_removed_by_the_next_one(home: Instance) -> None:
+    never_in_place = identity.Identity.generate().document()
+    (home.directory / ".identity-killed").write_bytes(never_in_place)
+    (home.directory / ".change-killed").write_bytes(b"{}")
+    (home.directory / ".claimed-killed").write_bytes(b"{}")
+    # Written without the lock, by a core that may be loading it right now.
+    (home.directory / ".server-loading").write_bytes(b"synthetic")
+
+    change = identity.request_change(home.database)
+
+    assert files(home.directory) == [".server-loading", identity.CHANGE_FILE, identity.IDENTITY_FILE]
+    (home.directory / ".identity-killed").write_bytes(never_in_place)
+    identity.confirm_change(home.database, change.code)
+    assert files(home.directory) == [".server-loading", identity.IDENTITY_FILE]
 
 
 # What is shown, logged and copied --------------------------------------------
@@ -611,16 +970,17 @@ def test_no_key_and_no_code_is_shown_or_logged(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    directory = identity.default_directory(tmp_path / "Pebbo Zuhause")
-    change = identity.request_change(directory)
+    database = new_instance(tmp_path / "Pebbo Zuhause")
+    directory = identity.default_directory(database.parent)
+    change = identity.request_change(database)
     request_file = (directory / identity.CHANGE_FILE).read_bytes()
-    own = identity.confirm_change(directory, change.code)
+    own = identity.confirm_change(database, change.code)
     credentials = own.issue([ADDRESS, HOME_ROUTE])
     credentials.server_context(directory)
     identity.check_handshake(credentials, directory)
     errors = [identity.IdentityMissing(), identity.IdentityDamaged(), identity.IdentityExpired()]
     with pytest.raises(identity.ChangeRefused) as refused:
-        identity.confirm_change(directory, change.code)
+        identity.confirm_change(database, change.code)
 
     shown = "\n".join(
         [
@@ -642,8 +1002,7 @@ def test_no_key_and_no_code_is_shown_or_logged(
 
 def test_a_backup_holds_no_identity_and_a_copy_made_from_it_has_none(tmp_path: Path, home: Instance) -> None:
     """What ``pebbo backup`` writes is all a restore builds a new data directory from."""
-    data_dir = home.directory.parent
-    Store(data_dir / "pebbo.sqlite3").close()
+    data_dir = home.database.parent
     (data_dir / settings.FILE_NAME).write_text('{"name": "Pebbo Zuhause"}\n', encoding="utf-8")
     password_file, target = tmp_path / "password.txt", tmp_path / "usb" / "pebbo.backup"
     password_file.write_text(PASSWORD + "\n", encoding="utf-8")

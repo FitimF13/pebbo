@@ -113,14 +113,16 @@ An instance's identity is a certificate of its own, the anchor. A paired phone t
 | Part | Lasts | Renewed |
 | --- | --- | --- |
 | Anchor | 10 years | Only by the owner, with a code. Every phone is paired again. |
-| Server certificate | 30 days, starting a day early for clocks that differ, never longer than the anchor | By the core, from 10 days before its end or when its addresses and names change, each time with a new key. Phones notice nothing. |
+| Server certificate | 30 days, starting a day early for clocks that differ, never longer than the anchor | By the core, from 10 days before its end or when its addresses and names change, each time with a new key. Phones notice nothing. The last one of an anchor is kept until the anchor ends. |
 | Code for a new identity | 10 minutes and one attempt | By requesting the change again. |
 
 - **Where it is.** In `identity/` of the data directory, for the instance's user only. The place is fixed, and no setting names another. A server certificate's key is never stored: it reaches the disk only encrypted, for the moment in which the TLS library loads it.
 - **Not in a backup.** `pebbo backup` does not contain the identity, so an instance built from a backup has none and its phones are paired again. Whoever copies the data directory itself copies the identity with it, like the key for the stored credentials.
 - **Never on its own.** The core creates no identity by itself and replaces none, also not a missing or damaged one: it reports that and stays without. A new identity needs a request, which returns a code for exactly what is in place then, and the code.
+- **One change at a time.** A request and its confirmation hold the write lock of the instance's database, as a change of the key for the stored credentials does. Two changes therefore happen one after the other, and nothing is written to the database. An instance that has never run has no database and gets no identity.
+- **What a failure leaves.** A change that fails says so: the identity is as it was. Only if the new identity is already in place and the disk did not confirm it, the message says exactly that, and which identity the instance has must be checked before a phone is paired. Files that a failed or killed step began are removed.
 - **Withdrawing.** There is no list of withdrawn certificates and no service to ask, because checking a certificate must not send a request anywhere. To withdraw an identity, change it. A copied server certificate is accepted by phones for 31 days at most, and by no phone that was paired after the change.
-- **Addresses and names.** A server certificate is issued for addresses of a home network, a private VPN or this computer, and for host names without wildcards.
+- **Addresses and names.** A server certificate is issued for addresses a computer at home can have, by the same list as requests to services at home (decision 152): this computer, the private and link-local ranges and the range of private VPNs. No other address gets one, and host names only without wildcards.
 
 Still to come, each as a step of its own: the command for the owner, a listener, the anchor in the pairing link, the check in the app on iOS and Android, which has to be proved on devices, and the relay.
 
