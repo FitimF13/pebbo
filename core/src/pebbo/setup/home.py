@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -122,6 +122,17 @@ def saved_servers(database: Path) -> list[McpServer]:
     return [mcp_server(row, *vault.read_value(row["token"], keyring)) for row in rows]
 
 
+def saved_homes(database: Path) -> dict[int, str]:
+    """The servers the owner named as the home's Home Assistant, with what each word is tied to."""
+    if not database.exists():
+        return {}
+    with closing(read_only(database)) as connection:
+        if not has_table(connection, "approval_homes"):
+            return {}
+        rows = connection.execute("SELECT server_id, anchor FROM approval_homes").fetchall()
+    return {int(row["server_id"]): str(row["anchor"]) for row in rows}
+
+
 def _origin(url: str) -> tuple[str, str]:
     parts = urlsplit(url)
     return parts.scheme, parts.netloc.lower()
@@ -164,13 +175,18 @@ def check_local(url: str) -> None:
 
 
 def connect(
-    servers: list[McpServer], url: str, token: str | None
+    servers: list[McpServer], url: str, token: str | None, homes: Mapping[int, str] | None = None
 ) -> tuple[str, str, Callable[[Store], None] | None]:
     """Decide how to store a connection.
 
     Returns the resulting status, a message and the change to make, if any. Name, permission and
-    the on/off switch of an existing entry are the owner's and stay as they are.
+    the on/off switch of an existing entry are the owner's and stay as they are. Whoever runs
+    this says that the address is the home's Home Assistant, so the entry is named as such
+    (``homes`` are the entries named so far, see :func:`saved_homes`). Pebbo then judges its
+    device tools by the devices they reach instead of holding each call for an approval.
     """
+    from pebbo.tools.mcp import home_anchor
+
     entry = existing_entry(servers, url)
     if entry is None:
         if token is None:
@@ -186,16 +202,31 @@ def connect(
         # Never send a stored token to a different host.
         raise SetupError("A different Home Assistant address needs its own --home-assistant-token-file.")
     if not moved and token in (None, entry.token):
-        return "unchanged", f"{NAME} at {url} is already connected.", None
+        if (homes or {}).get(entry.id) == home_anchor(entry):
+            return "unchanged", f"{NAME} at {url} is already connected.", None
+        return (
+            "changed",
+            f"Name the entry for {url} as the home's {NAME}, so its devices are judged one by one.",
+            lambda store: _name_home(store, entry.id),
+        )
     what = f"Use {url} for the existing entry" if moved else f"Replace the access token for {url}"
-    return (
-        "changed",
-        f"{what}. Its name, permission and on/off switch stay.",
-        lambda store: store.update_mcp_server(
+
+    def change(store: Store) -> None:
+        store.update_mcp_server(
             entry.id, url=url if moved else None, token=token, allow_public=False if moved else None
-        ),
-    )
+        )
+        _name_home(store, entry.id)
+
+    return "changed", f"{what}. Its name, permission and on/off switch stay.", change
 
 
 def _add(store: Store, url: str, token: str) -> None:
-    store.add_mcp_server(NAME, url, token)
+    _name_home(store, store.add_mcp_server(NAME, url, token).id)
+
+
+def _name_home(store: Store, server_id: int) -> None:
+    from pebbo.tools.mcp import set_home
+
+    server = store.mcp_server(server_id)
+    if server is not None:
+        set_home(store, server, True)

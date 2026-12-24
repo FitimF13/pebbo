@@ -46,6 +46,7 @@ if __name__ == "__main__":
     logger.add(sys.stderr, level="WARNING")
 
 from pebbo import clock
+from pebbo.approvals.policy import ToolInfo
 from pebbo.chat import NOTHING_DONE, TRY_AGAIN, ChatModel, ChatUnavailable, TextChat, complete
 from pebbo.routines.engine import RoutineScheduler
 from pebbo.routines.storage import Routine, routine_book
@@ -100,6 +101,15 @@ class SimulatedHome:
             for name, device in self.devices.items()
         ]
         return "\n".join(["Live Context: An overview of the devices in this smart home:", *blocks])
+
+    def describe(self, tool: str) -> ToolInfo | None:
+        """What this home knows about one of its tools, for ``pebbo.approvals``."""
+        prefix = tool_name(SERVER, "")
+        return ToolInfo(tool[len(prefix) :].lower(), SERVER, True) if tool.startswith(prefix) else None
+
+    async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
+        """The devices of this home as an approval sees them."""
+        return live_devices(self.live()) if source == f"mcp:{SERVER}" else None
 
     def targets(self, arguments: dict[str, Any]) -> list[str]:
         """The devices a call reaches."""

@@ -96,6 +96,11 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
             onClick={() => void run(() => integrationsApi.update(id, { enabled: !integration.enabled }), t.common.saved)}
           />
           <ActionButton
+            label={integration.home_assistant ? t.integrations.notHome : t.integrations.nameHome}
+            item={name}
+            onClick={() => void run(() => integrationsApi.update(id, { home_assistant: !integration.home_assistant }), t.common.saved)}
+          />
+          <ActionButton
             label={token === undefined ? t.integrations.changeToken : t.common.cancel}
             item={name}
             expanded={token !== undefined}
@@ -115,6 +120,7 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
         {integration.url} · {integration.has_token ? t.integrations.hasToken : t.integrations.noToken}
       </p>
       {integration.public_host && <p className="entry-meta">{t.integrations.publicHost(integration.public_host)}</p>}
+      <p className="entry-meta">{integration.home_assistant ? t.integrations.isHome : t.integrations.isNotHome}</p>
       {token !== undefined && (
         <form className="inline-form" onSubmit={(event) => void saveToken(event)}>
           <input
@@ -141,6 +147,7 @@ function AddIntegration({ run }: { run: Run }) {
   const [token, setToken] = useState('');
   const [permission, setPermission] = useState<IntegrationPermission>('household');
   const [allowPublic, setAllowPublic] = useState(false);
+  const [home, setHome] = useState(false);
 
   return (
     <FormCard
@@ -149,7 +156,7 @@ function AddIntegration({ run }: { run: Run }) {
       ready={name.trim() !== '' && /^https?:\/\/\S+$/.test(url.trim())}
       onSubmit={() =>
         run(
-          () => integrationsApi.add({ name: name.trim(), url: url.trim(), token: token.trim(), permission, allow_public: allowPublic }),
+          () => integrationsApi.add({ name: name.trim(), url: url.trim(), token: token.trim(), permission, allow_public: allowPublic, home_assistant: home }),
           (added) => (isConnected(added) ? t.integrations.added(added.name) : t.integrations.addedOnly(added.name)),
         )
       }
@@ -184,6 +191,7 @@ function AddIntegration({ run }: { run: Run }) {
       <Field label={t.integrations.permission}>
         <PermissionSelect value={permission} onChange={setPermission} />
       </Field>
+      <Switch label={t.integrations.home} hint={t.integrations.homeHint} checked={home} onChange={setHome} />
       <Switch label={t.integrations.allowPublic} hint={t.integrations.allowPublicHint} checked={allowPublic} onChange={setAllowPublic} />
     </FormCard>
   );
