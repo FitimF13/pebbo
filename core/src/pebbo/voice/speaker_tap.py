@@ -38,8 +38,9 @@ class SpeakerTap(FrameProcessor):
     A turn often arrives in several short segments ("Hey Pebbo" ... "ich bin Sara"). Short
     segments give weak voice fingerprints, so all segments since Pebbo last spoke are
     identified together, as long as no longer silence lies between them. Audio that was too
-    short to identify is kept for the next turn. A segment that follows others is also
-    identified on its own, so a second voice is not taken for the first.
+    short to identify is kept for the next turn. That is a guess at who is speaking. A segment
+    that follows others is also identified on its own, and only that counts as evidence, so a
+    second voice is not taken for the first (decision 160).
 
     Only speech that was heard completely shows who spoke (decision 151). A segment is never
     identified by a part of it: when Pebbo begins to speak in the middle of one, all of it is
@@ -71,16 +72,22 @@ class SpeakerTap(FrameProcessor):
         # Whether the collected audio holds earlier stretches of speech, and when the last one ended.
         self._joined = False
         self._stopped_at = 0.0
+        # Whether a long silence lies before the newest stretch.
+        self._after_silence = False
         # Whether the start of the collected audio or of the newest stretch was dropped, and
         # how many pieces of audio arrived while the newest stretch was spoken.
         self._cut = False
         self._stretch_cut = False
         self._stretch_pieces = 0
+        # How much of the newest stretch is speech, in samples, without the audio before its start.
+        self._stretch_spoken = 0
         # Pebbo began to speak while someone was speaking.
         self._answered = False
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            self._state.newest_speech = frame.id
         if isinstance(frame, BotStartedSpeakingFrame):
             if self._collecting:
                 # Dropping what was said so far would leave only the end of this stretch of
@@ -91,12 +98,15 @@ class SpeakerTap(FrameProcessor):
         elif isinstance(frame, VADUserStartedSpeakingFrame) and not self._collecting:
             self._collecting = True
             self._ticket = self._state.speech_began()
-            if self._chunks and self._clock() - self._stopped_at > JOIN_SECONDS:
+            # Measured, not taken from the collected audio: that is also emptied when Pebbo speaks.
+            self._after_silence = self._clock() - self._stopped_at > JOIN_SECONDS
+            if self._after_silence:
                 self._chunks = []
             self._joined = bool(self._chunks)
             if not self._chunks:
                 self._since, self._cut = self._state.turn_count, False
             self._stretch_since, self._stretch_cut, self._stretch_pieces = self._state.turn_count, False, 0
+            self._stretch_spoken = 0
             self._stretch = list(self._pre_roll)
             self._chunks.extend(self._pre_roll)
             self._pre_roll.clear()
@@ -110,6 +120,8 @@ class SpeakerTap(FrameProcessor):
                 fresh=not self._cut and self._since == turn,
                 alone=self._samples(self._stretch) if self._joined else None,
                 whole=bool(self._stretch_pieces) and not self._stretch_cut and self._stretch_since == turn,
+                seconds=self._stretch_spoken / self._rate,
+                after_silence=self._after_silence,
                 ticket=ticket,
             )
             self._stretch = []
@@ -143,6 +155,7 @@ class SpeakerTap(FrameProcessor):
     def _add(self, chunk: np.ndarray) -> None:
         if self._collecting:
             self._stretch_pieces += 1
+            self._stretch_spoken += len(chunk)
             self._chunks.append(chunk)
             self._stretch.append(chunk)
             # What no longer fits is dropped from the start, and then the audio is no longer

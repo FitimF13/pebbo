@@ -14,8 +14,7 @@ nothing. Nothing unencrypted is written anywhere, nothing in the instance is cha
 existing file is never replaced.
 
 ``verify`` opens a backup in memory and checks that it is complete. It does not look at the
-instance and writes nothing. There is no command for restoring yet: ``pebbo.archive.read`` is the
-interface for it.
+instance and writes nothing. Restoring is in :mod:`pebbo.setup.restore`.
 
 Both commands contact nothing and never print a password, a credential or a key.
 """
@@ -34,6 +33,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import TextIO
 
 from pebbo import archive, settings, vault
 from pebbo.setup import credentials
@@ -65,7 +65,7 @@ def create(
         report.items.append(Item("database", "failed", f"There is no database yet. {_NOTHING}", fix))
         return report
     try:
-        password = "" if dry_run and password_file is None else _password(password_file, new=True)
+        password = "" if dry_run and password_file is None else read_password(password_file, new=True)
         _create(database, target, password, environ, report)
     except (Exception, KeyboardInterrupt) as error:
         if _made(report):
@@ -90,7 +90,7 @@ def verify(data_dir: Path, file: Path, password_file: Path | None = None) -> Rep
     """
     report = Report("backup verify", data_dir)
     try:
-        contents = archive.read(file.expanduser(), _password(password_file, new=False))
+        contents = archive.read(file.expanduser(), read_password(password_file, new=False))
     except (archive.ArchiveError, vault.VaultError) as error:
         report.items.append(Item("backup", "failed", str(error)))
     except OSError as error:
@@ -100,7 +100,7 @@ def verify(data_dir: Path, file: Path, password_file: Path | None = None) -> Rep
     else:
         made = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(contents.created_at))
         message = f"Complete. Made by Pebbo {contents.pebbo} on {made}."
-        report.items += [Item("backup", "ok", message), *_describe(contents, data_dir)]
+        report.items += [Item("backup", "ok", message), *describe(contents, data_dir)]
     return report
 
 
@@ -131,7 +131,7 @@ def _create(database: Path, target: Path, password: str, environ: Mapping[str, s
         return
     contents = _write(target, content, keyring, stored_settings, password, report)
     _notes(state, environ, report)
-    report.items += _describe(contents, report.data_dir)
+    report.items += describe(contents, report.data_dir)
 
 
 def _made(report: Report) -> bool:
@@ -166,7 +166,7 @@ def _notes(state: vault.Protection, environ: Mapping[str, str], report: Report) 
         report.notes.append(f"Set in the environment and not in the backup: {', '.join(used)}.")
 
 
-def _describe(contents: archive.Contents, data_dir: Path) -> list[Item]:
+def describe(contents: archive.Contents, data_dir: Path) -> list[Item]:
     count = f"{contents.sealed + contents.plain} stored credential(s) can be read"
     kept = f", {contents.plain} of them not encrypted by the instance." if contents.plain else "."
     items = [Item("credentials", "ok", count + kept)]
@@ -177,7 +177,8 @@ def _describe(contents: archive.Contents, data_dir: Path) -> list[Item]:
     except settings.SettingsError as error:
         # Kept as it is: paths and time zones can be right on one computer and wrong on another.
         message = f"The backup holds the settings, but they do not work on this computer: {error}"
-        fix = "Correct them with pebbo setup before Pebbo uses them."
+        # Setup reads the file before it changes it, so it cannot repair one that is not valid.
+        fix = f"Correct {settings.FILE_NAME} in the restored directory by hand before Pebbo uses it."
         return [*items, Item("settings", "warning", message, fix)]
     return [*items, Item("settings", "ok", "The settings can be used on this computer.")]
 
@@ -242,7 +243,7 @@ def _target(file: Path, data_dir: Path) -> Path:
     return target
 
 
-def _password(file: Path | None, *, new: bool) -> str:
+def read_password(file: Path | None, *, new: bool) -> str:
     """The password from a file or typed in, never from an argument or a variable."""
     if file is not None:
         try:
@@ -254,7 +255,7 @@ def _password(file: Path | None, *, new: bool) -> str:
         if len(lines) != 1:
             raise SetupError("The password file must contain the password as its only line.")
         password = lines[0]
-    elif not _at_terminal():
+    elif not at_terminal(sys.stdin):
         raise SetupError("Run this command in a terminal to type the password, or use --password-file.")
     else:
         password = getpass.getpass("Password for the new backup: " if new else "Password of the backup: ")
@@ -268,9 +269,9 @@ def _password(file: Path | None, *, new: bool) -> str:
     return password
 
 
-def _at_terminal() -> bool:
-    """Whether someone can type a password. Otherwise asking for it would wait forever."""
-    if sys.stdin is None or not sys.stdin.isatty():
+def at_terminal(stream: TextIO | None) -> bool:
+    """Whether a password can be typed or a private review shown on this stream."""
+    if stream is None or not stream.isatty():
         return False
     if sys.platform != "win32":
         return True
@@ -280,7 +281,7 @@ def _at_terminal() -> bool:
 
     read = ctypes.WinDLL("kernel32").GetConsoleMode
     read.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
-    return bool(read(msvcrt.get_osfhandle(sys.stdin.fileno()), ctypes.byref(wintypes.DWORD())))
+    return bool(read(msvcrt.get_osfhandle(stream.fileno()), ctypes.byref(wintypes.DWORD())))
 
 
 def _write(
@@ -342,7 +343,7 @@ def _give_name(unfinished: Path, target: Path) -> bool:
     Returns whether the file still has its first name as well.
     """
     if sys.platform == "win32":
-        os.rename(unfinished, target)  # Never replaces a file on Windows.
+        rename_new(unfinished, target)
         return False
     return _link(unfinished, target)
 
@@ -364,8 +365,16 @@ def _renameat2() -> Callable[..., int] | None:
     return getattr(libc, "renameat2", None)
 
 
+def rename_new(unfinished: Path, target: Path) -> None:
+    """Publish a directory or a file without hard links. Never replace even an empty directory."""
+    if sys.platform == "win32":
+        os.rename(unfinished, target)
+        return
+    _rename_without_links(unfinished, target)
+
+
 def _rename_without_links(unfinished: Path, target: Path) -> None:
-    """For file systems without hard links, as on most USB drives: Linux can rename without replacing."""
+    """Linux can rename without replacing, even on drives without hard links."""
     rename = _renameat2()
     code = errno.ENOSYS
     if rename is not None:

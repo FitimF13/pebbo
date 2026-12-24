@@ -60,6 +60,7 @@ from pebbo.voice.models import SharedWhisperSTTService, speech_model
 from pebbo.voice.pitch import PitchShifter
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
+from pebbo.voice.speech_order import check_order
 from pebbo.voice.speech_text import StageNoteFilter, speech_transform
 from pebbo.voice.summary import keep_summary
 from pebbo.voice.timer_stop import TimerStop
@@ -277,6 +278,8 @@ async def run_conversation(
         floor=floor,
         ends_speech=not config.require_wake_phrase,
         on_stop=timer_stop.heard,
+        on_words=state.words_arrived,
+        on_dropped=state.words_dropped,
     )
     start_strategies: list[object] = [interruptions]
     if config.require_wake_phrase:
@@ -285,6 +288,7 @@ async def run_conversation(
             own_voice=lambda text: interruptions.overheard(text) is Overheard.ECHO,
             on_stop=timer_stop.heard,
             on_stop_again=timer_stop.again,
+            on_dropped=state.words_dropped,
         )
         stt.asleep = lambda: wake.asleep
 
@@ -320,6 +324,7 @@ async def run_conversation(
             user_turn_strategies_params=UserTurnStrategiesParams(start_mode=StrategyMode.ALL),
         ),
     )
+    check_order(user_aggregator, state)
 
     personal = PersonalContext(
         state,

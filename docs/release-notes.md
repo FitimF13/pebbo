@@ -8,6 +8,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - "Hey Pebbo" or "Pebbo" wakes it. After that the conversation flows without the wake word until Pebbo says goodbye or it goes quiet.
 - Speech recognition with Whisper large-v3-turbo on an NVIDIA GPU (Whisper `small` on the CPU without one), answers from Ministral 3 8B through Ollama, a German voice from Pocket TTS.
+- The speech models can be set to English per core with `pebbo setup --set language=en`. This is a first step: Pebbo still thinks and answers in German, and English was not tested with real models, see [speech language](running.md#speech-language). A Whisper model from a repository of your own is now written as `https://huggingface.co/<owner>/<name>`; `owner/name` alone is no longer downloaded, and network paths are refused for speech models and voices.
 - Pebbo answers while it decides on actions and starts speaking at the first clause of its answer. In a first short series of 7 turns on the reference PC its first word came 2.21 s after the end of a sentence (median); the target of 1.5 s is not reached, and the state as released has not been measured. What it did is said right after the answer. If you say "Stopp" or something new before a device action was sent, it is not started, and Pebbo waits for words you have already begun. "Mhm" or "danke" does not cancel it. What was already sent to a device is not taken back.
 - Pebbo aims for one or two short sentences, longer when you ask for more, and leaves out closing phrases.
 - Interruptions work, "mhm" and "ja" do not stop Pebbo, "stopp" does.
@@ -15,7 +16,8 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 ### Remember
 
 - Memories per person, told apart by voice (CAM++), with guest mode for unknown voices.
-- Personal answers and actions need your voice in that very sentence. When Pebbo is not sure who spoke, it answers that sentence on its own, without the conversation before it, and asks you to say a request again.
+- Personal answers and actions need your voice in every part of that very sentence. When Pebbo is not sure who spoke, it answers that sentence on its own, without the conversation before it, and asks you to say a request again.
+- Removing a person or their voice also ends their part of a running conversation. Nobody who joins later inherits it.
 - Conversation summaries quote what the person clearly said, so a mistake in an answer does not come back later. After "Vergiss das" earlier quotes are no longer used. Older summaries stay visible but unused.
 - Reminders in natural language ("in zwei Minuten", "morgen um acht"). Pebbo says a due reminder only to the person it just recognised and when no other or unclear voice was heard, one reminder at a time, without a caption, and it stops when someone starts to speak. Otherwise and during quiet hours it waits in that person's phone app, and a reminder Pebbo said follows there after a few minutes, until it is acknowledged on the phone. See [delivering reminders](delivery.md).
 - Pebbo never claims to have done something it has not done: spoken confirmations come from the tools that ran.
@@ -48,7 +50,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 ### More than one computer
 
-- A second instance for the office with its own data. Handoffs between the two instances need an approval. See [office](office.md).
+- A second instance for the office with its own data. Handoffs between the two instances need an approval and reach only the person who asked, as a private reminder. Update Pebbo on both sides, disconnect the old pairing at both ends and pair them again: an earlier pairing stays listed but sends and receives no handoffs. See [office](office.md#upgrading-both-cores).
 - Compute devices: Pebbo thinks on the best reachable computer and falls back to the always-on box. See [compute](compute.md).
 
 ### Setup
@@ -60,7 +62,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - A network guard blocks every outbound connection in tests. Third-party software is audited for telemetry, see [third-party software](third-party.md).
 - Access tokens of integrations, private calendar addresses and the token for a second instance are stored encrypted with a key that each instance keeps outside its database. `pebbo secrets migrate` encrypts what an earlier version stored, after a backup, and rewrites the database file so that it no longer holds the earlier values. `pebbo secrets rotate` changes the key. See [stored credentials](running.md#stored-credentials-and-their-key).
-- `pebbo backup create` writes the database, its key and the settings into one file encrypted with a password, also while Pebbo runs, and `pebbo backup verify` checks such a file. See [encrypted backups](backup.md).
+- `pebbo backup create` writes the database, its key and the settings into one file encrypted with a password, also while Pebbo runs, and `pebbo backup verify` checks such a file. `pebbo backup restore` puts it into a new directory. The restored instance starts only after you have reviewed its rules, services and settings and released it. Phones, bodies and other instances are paired again, routines are paused until you resume them, and voices are not restored: each person agrees again and introduces themselves anew. See [encrypted backups](backup.md).
 - Requests to the language model and to another instance use no proxy, follow no redirect and connect only to addresses at home that were checked for that request. This holds for spoken answers, the app chat, decisions and handoffs.
 - The control centre answers only on this computer and refuses requests from foreign web pages and requests with forwarding headers. A reverse proxy in front of the core is not supported: one that adds no such headers is not recognised. Validation errors do not repeat what was submitted, and an error attached to a log line shows only its type and code location. Bodies, phones and instances pair with single-use codes; guessing a code withdraws it. On Windows the network guard also covers asyncio connections.
 
@@ -70,8 +72,8 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 - The PC app was tested in jsdom and in a browser with a synthetic core and microphone, not yet with a real screen reader. A screen reader on loudspeakers can wake Pebbo and be taken for a person in an open conversation, so use headphones.
 - The token of a Pebbo body is stored in the database as it was issued, not encrypted or hashed. Protecting it is part of the privacy review in [issue 41](https://github.com/FitimF13/pebbo/issues/41).
 - The key for the stored credentials is protected by the access rights of its file only. `pebbo secrets migrate` cannot remove earlier values from backups made before it, or from places of the disk the database once used, and it does not look for remains of credentials that were all removed before it ran, see [stored credentials](running.md#after-updating-from-an-earlier-version).
-- A backup can be made and checked, but not restored with a command yet. Models, other services such as Home Assistant and `PEBBO_*` variables are not in it.
-- A handoff that was not delivered cannot be sent again. An invitation code for another instance is no longer shown after leaving the section.
+- A backup is restored on the command line only, and moving an instance to another computer this way has been tested with made-up instances only. Models, other services such as Home Assistant and `PEBBO_*` variables are not in it.
+- A handoff that was not confirmed cannot be sent again. An invitation code for another instance is no longer shown after leaving the section.
 - The iOS app store submission follows later. The phone app works only on the home network and has no push notifications yet. Its native tab bar, headers and buttons are not yet checked on a device, and Pebbo's own answers are German in both languages of the app.
 - Approvals can be decided only through the API so far. The control centre and the phone app have no screens for them, and nobody is notified about a waiting request, so a held action does not run in daily use.
 - Pebbo cannot see what a Home Assistant script or a tool of another server does. A rule for such a tool holds for its name, description and parameters, not for its content. A relay listed as a switch counts as a switch, whatever is wired to it.
