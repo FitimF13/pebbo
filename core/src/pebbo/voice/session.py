@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -85,6 +85,11 @@ class Voice:
         return self.done and self.whole
 
 
+def _words_left_over(voices: Iterable[Voice]) -> bool:
+    """Whether words from before the last conversation ended may belong to these voices."""
+    return any(voice.leftover and voice.worded is not False for voice in voices)
+
+
 @dataclass(eq=False)
 class SpokenTurn:
     """A turn Pebbo handled, with the voices heard since the turn before."""
@@ -97,6 +102,9 @@ class SpokenTurn:
     forgets: bool = False
     # Whom the turn was from when Pebbo handled it, see :meth:`settle`.
     settled: bool = False
+    # Whether it held words from before the last conversation ended when Pebbo handled it. Then it
+    # counts for nothing that is kept about anyone, also if it asks to forget something.
+    leftovers: bool = False
     acts_for: int | None = None
     surely_from: int | None = None
 
@@ -136,6 +144,10 @@ class SpokenTurn:
     def holds_leftovers(self) -> bool:
         """Whether words from before the last conversation ended may be in this turn."""
         return any(voice.leftover and self._may_hold(voice) for voice in (*self.late, *self.voices))
+
+    def follows_leftovers(self) -> bool:
+        """Whether words from before the last conversation ended may have come before this turn."""
+        return _words_left_over((*self.late, *self.voices))
 
     def _recognised(self, speech: list[Voice], person_id: int) -> bool:
         """Whether each stretch of speech matched the person on its own.
@@ -185,7 +197,7 @@ class SpokenTurn:
         """
         if self.settled:
             return
-        self.settled = True
+        self.settled, self.leftovers = True, self.holds_leftovers()
         if person_id is not None and self.confirms(person_id):
             self.acts_for = person_id
             self.surely_from = person_id if self.spoken_by(person_id) else None
@@ -394,17 +406,29 @@ class ConversationState:
             self.turns[-1].forgets = True
 
     def with_speakers(self, messages: Sequence[dict[str, Any]], person_id: int) -> list[dict[str, Any]]:
-        """Copies of context messages. User turns say whether the person surely spoke them."""
+        """Copies of context messages. User turns say whether the person surely spoke them.
+
+        Words from before the last conversation ended are left out. They are someone else's, so a
+        correction or a request to forget in them is not about what this person said.
+        """
         turns = {id(turn.message): turn for turn in self.turns}
+        given = {id(message) for message in messages}
+        later = [turn for turn in self.turns if id(turn.message) not in given]
+        # Whether a sentence without a turn of its own may be such words. Its voice is with the next turn.
+        old = _words_left_over((*self._late, *self._voices)) or any(t.follows_leftovers() for t in later)
         marked = []
-        for message in messages:
+        for message in reversed(messages):
             copy = dict(message)
             if message.get("role") == "user":
                 turn = turns.get(id(message))
+                if turn is not None:
+                    old = turn.follows_leftovers()
+                if turn.leftovers if turn is not None else old:
+                    continue
                 copy["confirmed"] = turn is not None and turn.spoken_by(person_id)
                 copy["forgets"] = turn is not None and turn.forgets
             marked.append(copy)
-        return marked
+        return marked[::-1]
 
     def speech_dropped(self, ticket: int) -> None:
         """Nobody will learn whose speech it was: the conversation ended in the middle of it."""

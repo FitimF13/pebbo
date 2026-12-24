@@ -43,7 +43,7 @@ from pebbo.tools.registry import (
     ToolResult,
 )
 from pebbo.voice import assistant
-from pebbo.voice.assistant import ActionGate, PersonalContext, user_texts
+from pebbo.voice.assistant import ActionGate, PersonalContext, user_messages, user_texts
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
 from pebbo.voice.summary import keep_summary
@@ -1323,3 +1323,19 @@ def test_a_late_confirmation_stays_in_the_conversation_of_whom_it_was_for(decisi
         assert room.conversation() == ["Wer bist du?"] and decisions.seen[-1] == ["Wer bist du?"]
 
     scene(play, decisions)
+
+
+@pytest.mark.parametrize("words", ["Vergiss das bitte", "Nein, das stimmt nicht"])
+@pytest.mark.parametrize("old", [True, False])
+def test_a_sentence_without_a_turn_from_before_the_end_changes_no_quote(words: str, old: bool) -> None:
+    async def play(room: Room) -> None:
+        if old:
+            await room.speak(room.sara.id)  # Transcribed only after the conversation has ended.
+        room.end()
+        # A second sentence arrives before Pebbo has handled the first.
+        room.write(words)
+        await room.turn(room.alex.id, TENNIS)
+        marked = room.state.with_speakers(user_messages(room.context), room.alex.id)
+        assert [m["content"] for m in marked] == ([TENNIS] if old else [words, TENNIS])
+
+    scene(play)

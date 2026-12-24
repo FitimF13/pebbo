@@ -38,9 +38,11 @@ from pipecat.services.settings import STTSettings
 from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.turns.user_turn_strategies import StrategyMode, UserTurnStrategies, UserTurnStrategiesParams
 from pipecat.workers.runner import WorkerRunner
-from test_turn_speakers import DENTIST, GUEST, OTHER_GUEST, Decisions, Room, decisions
+from test_turn_speakers import DENTIST, GUEST, OTHER_GUEST, SEASIDE, TENNIS, Decisions, Room, decisions
 
 from pebbo.people.speaker import SAMPLE_RATE
+from pebbo.store import QUOTED_SUMMARY
+from pebbo.voice import turn_end
 from pebbo.voice.assistant import PersonalContext
 from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, SpokenTextMemory
 from pebbo.voice.floor import Floor
@@ -131,7 +133,12 @@ class LiveRoom(Room):
         self.done: list[list[str]] = []
         floor = Floor()
         self.personal = PersonalContext(
-            self.state, "http://127.0.0.1:1", "test", registry=self._tools(), floor=floor
+            self.state,
+            "http://127.0.0.1:1",
+            "test",
+            registry=self._tools(),
+            on_history_dropped=self._keep,
+            floor=floor,
         )
         self.wake = PebboWakeStrategy(timeout=60, on_dropped=self.state.words_dropped)
 
@@ -462,8 +469,17 @@ def test_the_real_order_of_speech_recognition(decisions: Decisions, first: str) 
 # The end of a conversation ----------------------------------------------------
 
 CALLED = "Hey Pebbo, mach die Tür auf"
+FORGET_IT = "Hey Pebbo, vergiss das bitte"
+CLIMBING = "Klettert gern in der Halle"
+EARLIER = "Alex sagte: «Ich fahre im Herbst nach Oslo.»"
 # What the language model is told when the voice of a turn is not certain.
 UNSURE = "hast die Stimme in diesem Satz aber nicht sicher erkannt"
+
+
+@pytest.fixture
+def patient(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unfinished sentence stays open until someone goes on, however slow the test runs."""
+    monkeypatch.setattr(turn_end, "UNFINISHED_PAUSE_SECONDS", 20.0)
 
 
 async def goodbye(room: LiveRoom, before_the_end: Callable[[], Coroutine[Any, Any, None]]) -> None:
@@ -499,6 +515,7 @@ async def goes_on_normally(room: LiveRoom) -> None:
     assert room.model.sent[-1][1:] == ["Mach bitte die Tür auf"]
 
 
+@pytest.mark.usefixtures("patient")
 @pytest.mark.parametrize("pause", [0, 6])
 @pytest.mark.parametrize("first", ["the text", "sara"])
 def test_words_from_before_the_end_do_not_pass_with_the_next_voice(
@@ -529,6 +546,7 @@ def test_words_from_before_the_end_do_not_pass_with_the_next_voice(
     assert not any(HERS in quote or CALLED in quote for quote in room.quotes(room.sara))
 
 
+@pytest.mark.usefixtures("patient")
 @pytest.mark.parametrize("first", ["the text", "sara"])
 def test_the_real_order_of_speech_recognition_at_the_end(decisions: Decisions, first: str) -> None:
     async def talk(room: LiveRoom) -> None:
@@ -559,6 +577,7 @@ def test_the_real_order_of_speech_recognition_at_the_end(decisions: Decisions, f
     assert live(decisions, talk, Recognition).unlocked == []
 
 
+@pytest.mark.usefixtures("patient")
 def test_words_that_are_known_when_the_conversation_ends_are_not_the_next_voices(
     decisions: Decisions,
 ) -> None:
@@ -581,24 +600,29 @@ def test_words_that_are_known_when_the_conversation_ends_are_not_the_next_voices
     live(decisions, talk)
 
 
+async def ends(room: LiveRoom, how: str, who: int) -> None:
+    """The conversation ends before the last words, which are ``who``'s, were transcribed."""
+    if how == "stop":
+        await room.hear(room.sara.id, 2.0)
+    await room.hear(who, 2.0)
+    if how == "stop":
+        await room.understand("Stopp", latest=False)
+    elif how == "sleep":
+        room.wake.go_to_sleep()
+    else:
+        room.wake._timeout = 0.01  # Nobody speaks for a while.
+        room.wake._timeout_event.set()
+    await room.calm()
+    room.wake._timeout = 60
+    assert room.wake.asleep and room.state.conversation == 1
+
+
 @pytest.mark.parametrize("how", ["stop", "sleep", "silence"])
 def test_every_way_to_end_a_conversation_keeps_late_words_apart(decisions: Decisions, how: str) -> None:
     async def talk(room: LiveRoom) -> None:
         await room.worker.queue_frames([STTMetadataFrame("speech", ttfs_p99_latency=WINDOW)])
         await room.says(room.sara.id, "Hey Pebbo, wie geht es dir?")
-        if how == "stop":
-            await room.hear(room.sara.id, 2.0)
-        await room.hear(GUEST, 2.0)
-        if how == "stop":
-            await room.understand("Stopp", latest=False)
-        elif how == "sleep":
-            room.wake.go_to_sleep()
-        else:
-            room.wake._timeout = 0.01  # Nobody speaks for a while.
-            room.wake._timeout_event.set()
-        await room.calm()
-        room.wake._timeout = 60
-        assert room.wake.asleep and room.state.conversation == 1
+        await ends(room, how, GUEST)
         decisions.next = list(UNLOCK)
         await room.hear(room.sara.id, 2.0)
         await room.understand(CALLED, latest=False)
@@ -606,6 +630,57 @@ def test_every_way_to_end_a_conversation_keeps_late_words_apart(decisions: Decis
         asks_again(room, f"{CALLED} {HERS}")
         assert room.unlocked == []
         await goes_on_normally(room)
+
+    live(decisions, talk)
+
+
+@pytest.mark.usefixtures("patient")
+@pytest.mark.parametrize("how", ["stop", "sleep", "silence"])
+@pytest.mark.parametrize("first", ["a turn of its own", "an open sentence", "the next voice"])
+def test_a_late_request_to_forget_takes_nothing_from_whoever_speaks_next(
+    decisions: Decisions, how: str, first: str
+) -> None:
+    async def talk(room: LiveRoom) -> None:
+        room.store.add_memory(room.alex.id, "fact", CLIMBING)
+        room.store.add_memory(room.alex.id, "summary", EARLIER, source=QUOTED_SUMMARY)
+        await room.worker.queue_frames([STTMetadataFrame("speech", ttfs_p99_latency=WINDOW)])
+        await room.says(room.sara.id, "Hey Pebbo, wie geht es dir?")
+        room.turns.complete = first != "an open sentence"
+        await ends(room, how, room.sara.id)
+        facts = room.facts(room.sara), room.facts(room.alex)
+        decisions.next = [("forget", {"what": CLIMBING})]
+        if first == "the next voice":
+            await room.hear(room.alex.id, 2.0)
+            await room.understand(FORGET_IT, latest=False)
+            await room.understand("Sag mal")
+            asks_again(room, f"{FORGET_IT} Sag mal")
+        else:
+            await room.understand(FORGET_IT)
+            room.turns.complete = True
+            if first == "an open sentence":
+                await room.hear(room.alex.id, 2.0)
+                await room.understand("Sag mal")
+            asks_again(room, FORGET_IT if first == "a turn of its own" else f"{FORGET_IT} Sag mal")
+        decisions.next = []
+        await room.says(room.alex.id, TENNIS, 3.0)
+        assert decisions.told[-1][0] == "Alex" and room.model.sent[-1][1:] == [TENNIS]
+        assert EARLIER in room.model.sent[-1][0], "Pebbo still uses what Alex said before"
+        room.end()
+        assert (room.facts(room.sara), room.facts(room.alex)) == facts
+
+    room = live(decisions, talk)
+    assert sorted(room.quotes(room.alex)) == sorted([EARLIER, f"Alex sagte: «{TENNIS}»"])
+    assert room.quotes(room.sara) == [SEASIDE], "nothing is ascribed to the voice before either"
+
+
+def test_a_request_to_forget_by_an_unsure_voice_still_counts_in_its_own_conversation(
+    decisions: Decisions,
+) -> None:
+    async def talk(room: LiveRoom) -> None:
+        await room.says(room.sara.id, "Hey Pebbo, wie geht es dir?")
+        await room.says(room.sara.id, "Vergiss das bitte", 0.6)
+        asks_again(room, "Vergiss das bitte")
+        assert room.quotes(room.sara) == []
 
     live(decisions, talk)
 

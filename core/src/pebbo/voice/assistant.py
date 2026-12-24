@@ -849,7 +849,7 @@ class PersonalContext(FrameProcessor):
             # was told and did: Pebbo has asked to hear it again by then.
             self._speaker = confirmed(person, spoken)
             # Words from before the last conversation ended are not a guest's in this one either.
-            leftovers = spoken is not None and spoken.holds_leftovers()
+            leftovers = spoken is not None and spoken.leftovers
             self._unsure = self._speaker is None and (person is not None or leftovers)
             if self._unsure:
                 logger.info("The voice of this turn is not surely the person's, nothing personal is used")
@@ -860,7 +860,7 @@ class PersonalContext(FrameProcessor):
             self._restore_interrupted_answer(context)
             self._keep_history_private(context)
             self._file_turn(context)
-            if self._turn is not None:
+            if self._turn is not None and not leftovers:
                 # Also when the voice was unclear: not using a quote any more is the safe side.
                 withdraw_if_asked(self._state.store, person, self._turn["content"])
             self._busy = True
