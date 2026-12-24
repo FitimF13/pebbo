@@ -31,6 +31,7 @@ from functools import partial
 from itertools import combinations
 from pathlib import Path
 
+import motion
 import numpy as np
 from case_source import Source, Unreadable
 from meshes import (
@@ -66,6 +67,8 @@ SIZE_TOLERANCE = 0.35  # mm; curved outlines and the triangles of the export dif
 GAP_TOLERANCE = 0.08  # mm; both parts of a pair are approximated by triangles
 OVERLAP_ALLOWED = 0.1  # mm3
 COARSE = 0.5  # mm between the rays that look at whole parts
+PLACES = (2, 50)  # how many places a way in the source may have
+FARTHEST = 1000.0  # mm; a place beyond this is an error in the source
 HOLD_AREA = 10.0  # mm2 on each side that have to stand close to the BOX-3 to hold it in the head
 PIECES = {"wing_glow_left": 2, "wing_glow_right": 2}  # one inlay for each slot, all others are one piece
 SIDES = ("left", "right")
@@ -533,7 +536,8 @@ ANY_WAY = [(axis, sign) for axis in (X, Y, Z) for sign in (-1, 1)]
 
 
 def paths(case: Case) -> Iterator[tuple[str, Callable[[], Iterable[Result]]]]:
-    """Each part must leave its place in a straight line, which is how it gets there.
+    """Each part must leave its place in a straight line, which is how it gets there. Only the bracket may
+    come along another way, see check_bracket_path.
 
     The order is the one in the README: the head goes on before the wings, whose way out is therefore
     checked against the head, and not the other way round.
@@ -578,14 +582,58 @@ def check_path(
 
 
 def check_bracket_path(case: Case) -> Iterator[Result]:
+    """Along the way in the source if it gives one. Otherwise only straight ways are tried."""
     torso = case.solid("torso")
+    if case.source.has("BRACKET_WAY"):
+        yield check_bracket_way(case, torso)
+        return
     above, below = (obstruction(case.bracket, torso, Z, sign) for sign in (1, -1))
     if min(above, below) >= 1:
         text = (
-            f"straight from above {above:.0f} mm2 of the torso are in the way, from below {below:.0f} mm2; "
+            f"straight from above {above:.0f} mm2 of the torso are in the way, from below {below:.0f} mm2, "
         )
-        raise NotCheckable(text + "whether it goes in tilted is only an estimate, and all else builds on it")
+        raise NotCheckable(text + "and the source gives no other way as BRACKET_WAY")
     yield result(True, "path:bracket/torso", "a straight way is free")
+
+
+def check_bracket_way(case: Case, torso: Mesh) -> Result:
+    """The whole way of the bracket from outside to its place, against the mesh of the torso."""
+    s, key = case.source, "path:bracket/torso"
+    size = (s["BRACKET_W"], s["BRACKET_D"], s["BRACKET_H"])
+    if min(size) < 1:
+        raise ValueError(f"a bracket of {' x '.join(f'{one:g}' for one in size)} mm")
+    way = s.places("BRACKET_WAY")
+    if not PLACES[0] <= len(way) <= PLACES[1]:
+        return result(False, key, f"BRACKET_WAY has {len(way)} places instead of {PLACES[0]} to {PLACES[1]}")
+    if any(max(map(abs, place[:3])) > FARTHEST or abs(place[3]) > 360 for place in way):
+        text = f"BRACKET_WAY goes further than {FARTHEST:.0f} mm or turns more than 360 degrees"
+        return result(False, key, text)
+    around, (low, high) = motion.half_extent(size, way[0][3]), bounds(torso)
+    first = np.array(way[0][:3])
+    if max((low - first - around).max(), (first - around - high).max()) < 0:
+        return result(False, key, "BRACKET_WAY does not start outside the torso")
+    mounted = (0.0, case.box_y, case.bracket_top - size[Z] / 2, 0.0)
+    off = max(abs(a - b) for a, b in zip(way[-1][:3], mounted[:3], strict=True))
+    if off > GAP_TOLERANCE or abs(way[-1][3]) > 0.01:
+        text = f"BRACKET_WAY ends {off:.2f} mm and {abs(way[-1][3]):.2f} degrees off the bracket's place"
+        return result(False, key, text)
+    try:  # the last bit, from the end in the source to the place all other checks use, counts as well
+        found = motion.follow(torso, size, [*way, mounted])
+    except motion.TooMuchWork as error:
+        raise NotCheckable("BRACKET_WAY takes too long to follow") from error
+    what = f"a plain box of {' x '.join(f'{one:g}' for one in size)} mm without plugs"
+    if found.hit:
+        x, y, z, tilt = found.hit.place
+        text = f"{what} hits the torso between places {found.hit.stretch + 1} and {found.hit.stretch + 2} of "
+        text += (
+            f"BRACKET_WAY, {found.hit.depth:.2f} mm deep at ({x:.1f}, {y:.1f}, {z:.1f}), {tilt:.1f} degrees"
+        )
+        return result(False, key, text)
+    room = ", ".join(f"{math.floor(air * 100) / 100:.2f}" for air in found.air[: len(way) - 1])
+    text = (
+        f"{what} gets in along BRACKET_WAY, with at least {room} mm of room on its {len(way) - 1} stretches "
+    )
+    return result(True, key, text + f"(counted up to {motion.PLENTY:.0f} mm, the last one ends on the shelf)")
 
 
 def check_driver(case: Case, name: str) -> Iterator[Result]:

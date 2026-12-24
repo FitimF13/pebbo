@@ -145,6 +145,14 @@ class Source:
         pairs = [self._numbers(name, point, 2) for point in value]
         return [(x, y) for x, y in pairs]
 
+    def places(self, name: str) -> list[tuple[float, float, float, float]]:
+        """A list of rows with x, y, z and an angle in degrees."""
+        value = self.value(name)
+        if not isinstance(value, list | tuple):
+            raise Unreadable(f"{name} in {self.name} is no list of places")
+        rows = [self._numbers(name, place, 4) for place in value]
+        return [(x, y, z, angle) for x, y, z, angle in rows]
+
     def _numbers(self, name: str, value: Any, length: int | None) -> list[float]:
         good = isinstance(value, list | tuple) and all(
             isinstance(item, int | float) and not isinstance(item, bool) and math.isfinite(item)

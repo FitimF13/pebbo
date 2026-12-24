@@ -43,7 +43,7 @@ These are no passes. Each one needs what the last column says.
 | `origin` | Nothing next to the files says which state of the source they were exported from. A correction made only in the source would go unnoticed | `source.sha256` written with the export |
 | `pieces:wing_cover_right`, `overlap:wing_cover_right`, `gap:wing_cover_right/wing_right`, `path:wing_cover_right/wing_right`, `print:wing_cover_right` | A mesh that is not closed has no inside to measure. A mirrored left cover would fit, but would not go in either | A closed file |
 | `gap:mute_plunger/head_front`, `gap:cap/mute_plunger` | Measured 0.35 and 0.15 mm on each side. The source has these clearances only as differences of radii inside its functions, so there is nothing to compare them with | `PLUNGER_GUIDE_GAP` and `PLUNGER_CAP_GAP` in the source |
-| `path:bracket/torso` | The bracket goes in neither straight from above (414 mm² in the way) nor straight from below. Lying flat it does not pass the opening in the floor either: 74.0 mm across its corners against 72.4 mm. Tilted it may go in, but that is an estimate, and the whole assembly builds on it | A wider opening, or a tilted way shown in the CAD |
+| `path:bracket/torso` | The bracket goes in neither straight from above (414 mm² in the way) nor straight from below. Lying flat it does not pass the opening in the floor either: 74.0 mm across its corners against 72.4 mm. The source gives no tilted way, so none was checked | `BRACKET_WAY` in the source, see [below](#for-a-new-export), or a wider opening |
 
 ## Parts
 
@@ -128,6 +128,7 @@ These need the real parts. Until then, the numbers in the source are assumptions
 | `head_split_y()`, `torso_head_screws()`, `dowels()`, `mute_xy()`, `cap_center()`, `visor_front()`, `mic_z()`, `wing_root()`, `box_y()`, built from arithmetic and `box_front_y()` only | places of screws, dowels and openings. `box_front_y()` itself is read off the back of the visor | `open` |
 | `PLUNGER_GUIDE_GAP`, `PLUNGER_CAP_GAP` | clearance on each side in mm | `open` |
 | `source.sha256` next to the STL files | SHA-256 of the source as UTF-8 with `\n` line ends, in hexadecimal, as the first word | `open` |
+| `BRACKET_WAY = ((x, y, z, tilt), ...)` | the way of the bracket into the torso: its middle in mm and its tilt in degrees, right-handed around y | only straight ways are tried; `open` if none is free |
 | `CAP_PIN_GAP` | clearance on each side in mm | half of `FIT` is taken |
 | `PART_PIECES = {"name": 2}` | parts that consist of several pieces on purpose | the two wing inlays count as 2, all others as 1 |
 | `PRINT_ROTATION = {"name": [("X", 180)]}` | how a part lies on the bed, turned from its place in the assembly | the table above is taken; `open` for a new part |
@@ -138,13 +139,15 @@ What the check expects of the shape:
 - The head screws are still put in from below, with a free way of 6 mm for the screwdriver, and grip at least 3 mm.
 - Each dowel stands across the split face and has a hole for half its length in both halves.
 - On each side, at least 10 mm² that belong to the head or the visor stand within `FIT` + 0.1 mm of the BOX-3, more than 3 mm above the floor of the head.
+- `BRACKET_WAY` has 2 to 50 places, none further than 1000 mm away or turned by more than 360 degrees. In the first one the bracket is wholly outside the box around the torso. The last one is its mounted place, level and within 0.08 mm. Between two places it moves in a straight line and tilts evenly. A way that breaks these rules or hits the torso is a `FAIL`, even if a straight way is free. One that cannot be read or takes too long to follow is `open`.
 - The front half goes on from above, the back half from behind, wing inlays and covers from behind, and each piece of the cap can be parted from the light in a straight line.
 
 ## Limits of the check
 
 - It compares the files with the source and with simple stand-ins for the bought parts. It does not know their connectors, buttons, cables or rounded edges.
 - Rays 0.1 to 0.5 mm apart look for overlaps, folds and gaps. Smaller details between them can be missed. Gaps are measured along the axes, for the wings along the wing.
-- It tries straight ways only. A blocked part may still go in tilted, except where it is closed in on all sides. A free way says nothing about hands, tools and wires.
+- For the bracket it follows the whole way in `BRACKET_WAY`, not only its places: `ok` means that a box 0.01 mm smaller on each side touches the torso's triangles nowhere between start and end. The rooms it prints are lower bounds, the real ones can be larger. The bracket is a plain box of the size in the source, without its plugs, cables, buttons or a hand that holds it, and only the torso is there. The triangles themselves are up to the tolerance of the export away from the CAD surfaces.
+- For all other parts it tries straight ways only. A blocked part may still go in tilted, except where it is closed in on all sides. A free way says nothing about hands, tools and wires.
 - "499 edges" and the like describe the file. How many places have to be repaired does not follow from them.
 - It says nothing about strength, warping, shrinking, glue, heat, light or sound, and it is no electrical check.
 - The STL files were compared with the numbers of the source, not with a new export of the CAD model. `check_fit.py`, which needs the CAD library, has not been run since its exit code was corrected.

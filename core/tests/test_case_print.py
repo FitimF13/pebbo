@@ -15,6 +15,7 @@ from typing import Any
 
 import check_print
 import meshes
+import motion
 import numpy as np
 import pytest
 from case_source import Source, Unreadable
@@ -440,6 +441,167 @@ def test_a_part_of_another_shape_fails_instead_of_stopping_the_check(changed: Ch
             key in ("gap:mute_plunger/head_front", "gap:cap/head_back", "gap:torso/BOX-3")
         ):
             assert {found.status for found in check_print.guarded(key, check)} == {"FAIL"}, key
+
+
+# The way of the bracket ----------------------------------------------------
+def line(x: float, z: float) -> Any:
+    """A triangle without any width: a line along y from -5 to 5."""
+    return np.array([[(x, -5.0, z), (x, 5.0, z), (x, 0.0, z)]])
+
+
+def test_a_turning_box_is_followed_to_a_hundredth_of_a_millimetre() -> None:
+    """Its corners move on a circle, and the obstacle stands where neither end nor the middle is close."""
+    size, quarter = (60.0, 4.0, 20.0), [(0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, -90.0)]
+    direction = np.array([np.cos(np.radians(37.3)), np.sin(np.radians(37.3))])
+    outside = motion.follow(line(*(np.hypot(30, 10) + 0.001) * direction), size, quarter)
+    assert outside.hit is None and outside.air == [pytest.approx(0.0, abs=0.002)]
+    inside = motion.follow(line(*np.hypot(30 - 0.02, 10 - 0.02) * direction), size, quarter).hit
+    assert inside is not None and 0.01 < inside.depth < 0.021
+    # Right-handed around y, so the other sense does not come near.
+    other_way = [quarter[0], (0.0, 0.0, 0.0, 90.0)]
+    assert motion.follow(line(*np.hypot(30 - 0.02, 10 - 0.02) * direction), size, other_way).air == [1.0]
+
+
+def test_nothing_is_too_thin_to_be_found_between_two_places() -> None:
+    foil = meshes.box((0, 0, 37.3), (50, 50, 0.001))
+    size, way = (10.0, 10.0, 0.01), [(0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 50.0, 0.0), (0.0, 0.0, 99.0, 0.0)]
+    for place in way:
+        assert motion.follow(foil, size, [place, place]) == motion.Way([1.0], None)
+    hit = motion.follow(foil, (10.0, 10.0, 0.1), way).hit
+    assert hit is not None and hit.stretch == 0 and hit.place[2] == pytest.approx(37.3, abs=0.06)
+    beside = motion.follow(foil, size, [(x + 30.4, y, z, tilt) for x, y, z, tilt in way])
+    assert beside.hit is None and beside.air == pytest.approx([0.4, 1.0])
+
+
+def cut(triangle: Any, size: Any, place: Any) -> bool:
+    """Whether a part of the triangle is inside the box, by cutting off what is beyond each side."""
+    corners = list((triangle - np.array(place[:3])) @ meshes.rotation(1, place[3]))
+    for axis in range(3):
+        for sign in (-1, 1):
+            beyond = [sign * corner[axis] - size[axis] / 2 for corner in corners]
+            kept = []
+            for index, (corner, over) in enumerate(zip(corners, beyond, strict=True)):
+                before, over_before = corners[index - 1], beyond[index - 1]
+                if (over > 0) != (over_before > 0):
+                    kept.append(before + (corner - before) * over_before / (over_before - over))
+                if over <= 0:
+                    kept.append(corner)
+            corners = kept
+    return bool(corners)
+
+
+def test_random_ways_agree_with_cutting_the_triangles() -> None:
+    random = np.random.default_rng(52)
+    free = 0
+    for _ in range(120):
+        size = random.uniform(2, 20, 3)
+        start, end = (np.append(random.uniform(-25, 25, 3), random.uniform(-90, 90)) for _ in range(2))
+        mesh = random.uniform(-15, 15, (1, 1, 3)) + random.uniform(-8, 8, (3, 3, 3))
+        way = [tuple(start.tolist()), tuple(end.tolist())]
+        hit = motion.follow(mesh, tuple(size.tolist()), way).hit
+        if hit:
+            assert any(cut(triangle, size, hit.place) for triangle in mesh)
+            continue
+        free += 1
+        for part in np.linspace(0, 1, 60):
+            place = start + (end - start) * part
+            assert not any(cut(triangle, size - 2 * motion.CONTACT, place) for triangle in mesh)
+    assert 20 < free < 100
+
+
+# Behind the shelf, one end first, level above the floor, then forward onto the shelf.
+WAY = [
+    "(0.0, 1.4, Z_TORSO - 46.0, 0.0)",
+    "(3.0, 1.4, Z_TORSO, 26.0)",
+    "(-6.0, 1.4, Z_TORSO + 10.0, 26.0)",
+    "(0.0, 1.4, 69.95, 0.0)",
+    "(0.0, -24.85, 69.95, 0.0)",
+    "(0.0, -24.85, 69.75, 0.0)",
+]
+
+
+def given(places: list[str]) -> str:
+    return f"BRACKET_WAY = [{', '.join(places)}]"
+
+
+def bracket(case: Case) -> Result:
+    return run(case, "path:bracket/torso")["path:bracket/torso"]
+
+
+def test_the_bracket_is_followed_along_its_way(changed: Changed) -> None:
+    found = bracket(changed(more=given(WAY)))
+    assert found.status == "ok"
+    assert "without plugs" in found.text and "at least 0.30, 0.75, 0.75, 0.20, 0.00 mm" in found.text
+
+
+@pytest.mark.parametrize(
+    ("places", "reason"),
+    [
+        ([place.replace("26.0)", "0.0)") for place in WAY], "between places 1 and 2"),
+        ([place.replace("26.0)", "-26.0)") for place in WAY], "between places 1 and 2"),
+        ([WAY[0], WAY[-1]], "between places 1 and 2"),
+        ([*WAY[:3], *WAY[4:]], "between places 3 and 4"),
+        (WAY[1:], "does not start outside"),
+        (WAY[-1:] * 2, "does not start outside"),
+        (WAY[:-1], "ends 0.20 mm and 0.00 degrees off"),
+        ([*WAY[:-1], WAY[-1].replace(" 0.0)", " 180.0)")], "ends 0.00 mm and 180.00 degrees off"),
+        ([*WAY[:-1], WAY[-1].replace("69.75", "69.70")], "between places 5 and 6"),
+        (WAY[::-1], "does not start outside"),
+        ([], "has 0 places"),
+        (WAY[:1], "has 1 places"),
+        (WAY[:1] * 45 + WAY, "has 51 places"),
+        (["(0.0, 0.0, -1e9, 0.0)", *WAY], "goes further than 1000 mm"),
+        (["(0.0, 0.0, -100.0, 1e6)", *WAY], "turns more than 360 degrees"),
+    ],
+)
+def test_a_bad_way_of_the_bracket_fails(changed: Changed, places: list[str], reason: str) -> None:
+    found = bracket(changed(more=given(places)))
+    assert found.status == "FAIL" and reason in found.text
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "None",
+        "'free'",
+        "[1, 2, 3, 4]",
+        "[(0, 0, 0), (0, 0, 0)]",
+        "[(0, 0, -100, 1e999), (0, 0, 0, 0)]",
+        "[(0, 0, True, 0), (0, 0, 0, 0)]",
+        "way_of(torso())",
+        "BRACKET_WAY",
+        "[Pos(0, 0, 0)]",
+    ],
+)
+def test_a_way_that_cannot_be_read_stays_open(changed: Changed, value: str) -> None:
+    assert bracket(changed(more=f"BRACKET_WAY = {value}")).status == "open"
+
+
+def test_a_thin_obstacle_between_two_places_stops_the_bracket(changed: Changed) -> None:
+    wire = meshes.box((0, 1.4, 10.0), (100, 0.02, 0.02))
+    torso = np.concatenate([SUPPLIED["torso"], wire])
+    case = changed({"torso": torso}, more=given(WAY))
+    size = (70.5, 22.5, 18.8)
+    for place in case.source.places("BRACKET_WAY"):
+        assert motion.follow(torso, size, [place, place]).hit is None
+    found = bracket(case)
+    assert found.status == "FAIL" and "between places 1 and 2" in found.text
+
+
+def test_a_way_is_open_if_it_cannot_be_followed(changed: Changed, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = changed(more=given(WAY))
+    case.closed.discard("torso")
+    assert bracket(case).status == "open"
+    case.closed.add("torso")
+    monkeypatch.setattr(motion, "WORK", 100_000)
+    assert bracket(case).status == "open"
+
+
+def test_a_bracket_without_a_size_does_not_pass(changed: Changed) -> None:
+    edits = {
+        "BRACKET_W, BRACKET_D, BRACKET_H = 70.5, 22.5, 18.8": "BRACKET_W, BRACKET_D, BRACKET_H = 0, 0, 0"
+    }
+    assert bracket(changed(edits=edits, more=given(WAY))).status == "FAIL"
 
 
 # The supplied files --------------------------------------------------------
