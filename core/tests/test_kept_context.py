@@ -140,6 +140,86 @@ def test_a_wrongly_chosen_forget_tool_does_not_cost_the_context(chat: Chat, text
     assert FOOTBALL not in chat.write("Danke")
 
 
+DENTIST = "Hat Angst vor dem Zahnarzt"
+DENTIST_REMINDER: Call = ("forget", {"what": "Erinnerung an den Zahnarzt"})
+
+
+@pytest.mark.parametrize(
+    ("text", "what"),
+    [
+        ("Sag die Erinnerung an den Zahnarzt ab.", "Erinnerung an den Zahnarzt"),
+        ("Nein, sag bitte die Erinnerung ab.", "Angst vor dem Zahnarzt"),
+        ("Lösch die Erinnerung, ich war schon beim Zahnarzt.", "Zahnarzt"),
+        ("Lösch den Kalendereintrag beim Zahnarzt.", "Zahnarzt"),
+        ("Vergiss nicht, dass ich Angst vor dem Zahnarzt habe!", "Hat Angst vor dem Zahnarzt"),
+        ("Lösch nichts!", "Angst vor dem Zahnarzt"),
+        ("Du darfst nicht alles vergessen.", "Hat Angst vor dem Zahnarzt"),
+        ("Cancel the reminder about the Zahnarzt, please.", "Angst vor dem Zahnarzt"),
+        ("Please don't forget that I am afraid of the dentist.", "Hat Angst vor dem Zahnarzt"),
+        ("Don't delete anything!", "Hat Angst vor dem Zahnarzt"),
+    ],
+)
+def test_a_wrongly_chosen_forget_tool_deletes_no_fact(chat: Chat, text: str, what: str) -> None:
+    for person in (chat.sara, chat.alex):
+        chat.store.add_memory(person.id, "fact", DENTIST)
+    assert FOOTBALL in chat.write(text, ("forget", {"what": what}))
+    context = chat.write("Danke")
+    assert FOOTBALL in context and DENTIST in context and withdrawn(chat.store, chat.sara) == ""
+    assert [m.text for m in chat.store.facts(chat.sara.id)] == [DENTIST]
+    assert [m.text for m in chat.store.facts(chat.alex.id)] == [DENTIST]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Lösch die Erinnerung an den Zahnarzt und vergiss das mit dem Kaffee.",
+        "Vergiss das mit dem Kaffee, aber nicht das mit dem Zahnarzt.",
+        "Delete the reminder about the Zahnarzt and forget what I said about the Kaffee.",
+    ],
+)
+def test_of_two_requests_only_the_one_to_forget_deletes_a_fact(chat: Chat, text: str) -> None:
+    coffee = "Trinkt Kaffee mit Zucker"
+    for person in (chat.sara, chat.alex):
+        chat.store.add_memory(person.id, "fact", DENTIST)
+        chat.store.add_memory(person.id, "fact", coffee)
+    chat.write(text, DENTIST_REMINDER, ("forget", {"what": "das mit dem Kaffee"}))
+    assert [m.text for m in chat.store.facts(chat.sara.id)] == [DENTIST]
+    assert {m.text for m in chat.store.facts(chat.alex.id)} == {DENTIST, coffee}
+    assert used(chat.store, chat.sara) == "" and FOOTBALL in used(chat.store, chat.alex)
+
+
+@pytest.mark.parametrize(
+    ("text", "what", "fact"),
+    [
+        ("Lösch den Timer, die Erinnerung und alles über mich.", "Zahnarzt", DENTIST),
+        ("Lösch die Erinnerung und die Adresse von Tom.", "Adresse von Tom", "Tom hat die Adresse Seeweg 1"),
+        ("Vergiss meine Abneigung gegen laute Musik.", "laute Musik", "Mag keine laute Musik"),
+        ("Forget my alarm code.", "alarm code", "The alarm code is on the fridge"),
+        ("Vergiss, dass ich Angst vor dem Zahnarzt habe.", "Angst vor dem Zahnarzt", DENTIST),
+    ],
+)
+def test_an_explicit_request_to_forget_still_deletes_the_fact(
+    chat: Chat, text: str, what: str, fact: str
+) -> None:
+    for person in (chat.sara, chat.alex):
+        chat.store.add_memory(person.id, "fact", fact)
+    assert FOOTBALL not in chat.write(text, ("forget", {"what": what}))
+    assert chat.store.facts(chat.sara.id) == []
+    assert [m.text for m in chat.store.facts(chat.alex.id)] == [fact]
+    # The quotes are only marked, and no longer used, also without the tool.
+    assert FOOTBALL in withdrawn(chat.store, chat.sara) and FOOTBALL in used(chat.store, chat.alex)
+
+
+@pytest.mark.parametrize(
+    "text", ["Nein, mach das Licht aus.", "No, turn off the lamp.", "Nein, lösch Milch vom Einkaufszettel."]
+)
+def test_an_everyday_no_after_an_answer_keeps_what_was_said(text: str) -> None:
+    answer = {"role": "assistant", "content": "Soll ich noch etwas tun?"}
+    said = [user(FOOTBALL), user(COFFEE), answer]
+    assert summarize([*said, user(text)], "Sara") == f"Sara sagte: «{FOOTBALL}» «{COFFEE}»"
+    assert summarize([*said, user("Nein, mit der Lampe meinte ich Leon.")], "Sara") is None
+
+
 def test_a_corrected_fact_replaces_what_older_quotes_say(chat: Chat) -> None:
     store, sara, alex = chat.store, chat.sara, chat.alex
     store.add_memory(sara.id, "fact", "Trinkt Kaffee mit Zucker")
@@ -158,7 +238,7 @@ def test_a_corrected_fact_replaces_what_older_quotes_say(chat: Chat) -> None:
     assert COFFEE in withdrawn(store, sara) and COFFEE in used(store, alex)
 
 
-def test_correcting_a_fact_in_the_control_centre_also_replaces_old_quotes(chat: Chat) -> None:
+def test_correcting_a_fact_through_the_control_api_also_replaces_old_quotes(chat: Chat) -> None:
     store, sara = chat.store, chat.sara
     fact = store.add_memory(sara.id, "fact", "Trinkt Kaffee mit Zucker")
     household = store.add_memory(None, "fact", "Der Kaffee steht im Schrank")

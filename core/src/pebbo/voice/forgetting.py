@@ -1,7 +1,8 @@
 """Whether a sentence asks Pebbo to forget what the person said (decisions 101 and 111).
 
-This only decides which quotes from conversations Pebbo keeps using. It never starts, stops or
-chooses an action: that is up to the action agent (``pebbo.voice.actions``).
+This decides which quotes from conversations Pebbo keeps using. It never starts or chooses an
+action: that is up to the action agent (``pebbo.voice.actions``). Only the ``forget`` tool, once
+chosen, asks :func:`read_request` whether the sentence speaks against deleting a fact.
 
 "Lösch die Erinnerung" and "Lösch das wieder" use the same verb, so what matters is what is to be
 forgotten or deleted. A reminder, a light or an entry of a list is an ordinary request. Anything
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Literal
 
 # How strongly a verb points to a memory. "streichen" (to paint, to spread) and "remove" need an
@@ -28,18 +30,22 @@ _TOKEN = re.compile(r"[^\W_]+(?:['-][^\W_]+)*|[.,!?;:]")
 _ENDS = frozenset(".!?;:")
 _FILLERS = _words(
     "äh ähm öh öhm ehm hm hmm also mal bitte doch einfach halt eben ja naja ach oh okay ok hey pebbo jetzt "
-    "wieder gleich sofort lieber besser auch dann schnell endlich kurz gar überhaupt um uh uhm well so "
+    "wieder gleich sofort lieber besser auch dann schnell endlich kurz gar überhaupt bloss um uh uhm well so "
     "please just kindly actually now"
 )
 _AND = _words("und oder sowie aber and or but")
 _PREPOSITIONS = _words(
     "mit von vom über an am im in auf aus für bei beim zu zum zur um wegen nach vor ohne unter neben with "
-    "about from of on at for to by near without under"
+    "about from of on at for to by near without under gegen gegenüber zwischen durch seit während trotz "
+    "statt hinter against between through since into behind"
 )
 _ARTICLES = _words(
     "der die das den dem des ein eine einen diese diesen dieses diese dies alle alles mein meine meinen "
     "meinem meiner dein deine deinen unser unsere unseren the a an this that these those all my your our"
 )
+# "die Farbe der Lampe" is about the colour. What is to be deleted never has one of these articles.
+_GENITIVE = _words("der dem des meiner meines deiner deines unserer unseres seiner ihrer einer eines dieser")
+_ENGLISH_ARTICLES = _words("the my your our his her their this that these those a an")
 # After these words a sentence tells something. "dass ich das Licht mag" is not about a light.
 _TELLING = _words(
     "dass was ob wo wer wie wenn weil ich wir what how who when where why whether i we i'm i've"
@@ -47,21 +53,25 @@ _TELLING = _words(
 _GERMAN_THING = re.compile(
     r"\w*erinnerung(?:en)?|\w*timers?|\w*weckers?|\w*alarme?s?|\w*routinen?"
     r"|\w*(?<!pf)(?<!sch)licht(?:er|ern|s|es)?|\w*(?<!sch)lampen?|\w*leuchten?|kerzen?|musik|lied(?:er)?|songs?"
-    r"|playlists?|radio|heizung|fernseher|(?:einkaufs|aufgaben|pack|to-?do-?)?listen?"
+    r"|\w*zettel|playlists?|radio|heizung|fernseher|(?:einkaufs|aufgaben|pack|to-?do-?)?listen?"
 )
 _ENGLISH_THING = re.compile(
     r"reminders?|timers?|alarms?|routines?|lights?|lamps?|bulbs?|candles?|music|songs?|playlists?|radio|heating"
     r"|tv|lists?"
 )
 # Deleting an appointment is a request about the calendar. Forgetting one may be about what was said.
-_ENTRY = re.compile(r"\w*termine?s?|kalendereinträge?|besprechung|appointments?|meetings?|events?")
+_ENTRY = re.compile(
+    r"\w*termin(?:e|en|s)?|kalendereintr(?:ag|ags|äge|ägen)|besprechung(?:en)?|verabredung(?:en)?"
+    r"|appointments?|meetings?|events?"
+)
 # "my light allergy" is not a light: in English the thing must not describe another noun.
 _AFTER_THING = _PREPOSITIONS | _words(
-    "that which i we you it it's i'll i'm because since tomorrow today tonight off again too then"
+    "that which i we you it it's i'll i'm because since tomorrow today tonight off again too then "
+    "called named set saying instead first immediately right as if when before after until while"
 )
 _LIST = re.compile(
-    r"\b(?:von|aus|auf|from|off)\s+(?:der|dem|meiner|meinem|unserer|the|my|our)\s+(?:\w+\s+)?"
-    r"(?:\w*listen?|kalender|playlist|warteschlange|calendar|queue|list)\b"
+    r"\b(?:(?:von|aus|auf|from|off) (?:der|dem|meiner|meinem|unserer|unserem|the|my|our)|vom|im|am)"
+    r" (?:\w+ )?(?:\w*listen?|\w*zettel|kalender|playlist|warteschlange|calendar|queue|list)\b"
 )
 # These stand for something named before, unlike "das" and "es".
 _REFERRING = _words("sie ihn die den them")
@@ -73,6 +83,7 @@ _YOU_CAN = re.compile(
     r"\b(?:kannst|könntest|sollst|solltest|musst|darfst|willst|würdest|magst) du\b"
     r"|\bdu (?:kannst|könntest|sollst|solltest|musst|darfst)\b"
 )
+_CONTRACTED = _words("it let that what there here he she who how where mach geht gib ist")
 _IMPERATIVES: dict[str, _Verb] = {
     "vergiss": "forget", "vergesst": "forget", "lösch": "delete", "lösche": "delete", "streich": "remove",
     "streiche": "remove", "forget": "forget", "delete": "delete", "erase": "delete", "remove": "remove",
@@ -89,7 +100,7 @@ _HAVE_AFTER = re.compile(rf"{_HAVE}|worden|wurde|wird|werden|ist")
 _NOT_ASKED = re.compile(
     r"(?:^|\s)(?:i|we|he|she|they|people|who|me|him|her|us|them|not|never|ever|always|often|sometimes|to"
     r"|(?:i|we|he|she|they|people|who)(?: \w+)|\w+n't|(?:i|we|he|she|they)'\w+|cannot"
-    r"|(?:did|do|does|if|when|had|have|don't|didn't|because|that) you)$"
+    r"|(?:did|do|does|if|when|had|have|don't|didn't|because|that) you|dare)$"
 )
 _ASKED_TO = re.compile(
     r"(?:\byou (?:need |have |ought |are )?to|(?:^|\byou )try to)$|\b(?:ca|wo|could)n't you$"
@@ -97,6 +108,12 @@ _ASKED_TO = re.compile(
 _MYSELF = re.compile(r"(?:es|it) (?:, )?(?:ich|i'll|i) .*\b(?:selbst|selber|myself)\b")
 
 _NEVER = _words("nicht nie niemals")
+_NOTHING = re.compile(r"nichts|kein\w*|nothing|none")
+# In front of an English verb: "don't", "you must not", "I don't want you to".
+_DO_NOT = re.compile(r"(?:n't|\bnot|\bnever|\bcannot)(?: \w+){0,3}$")
+_NOT_WANTED = re.compile(r"(?:n't|\bnot|\bnever) (?:want|like|need|ask|asking) you to$")
+_LEST = re.compile(r"\bnicht (?:vergesse|vergesst|vergisst|löschst|lösche)\b")
+_PLEASE_NOT = re.compile(r"\bbitte (?:ja |mal |doch )?nicht\b", re.IGNORECASE)
 _KEEPING = _words(
     "merken speichern abspeichern aufschreiben notieren behalten weitersagen weitererzählen verraten"
 )
@@ -147,15 +164,48 @@ _PASS_ON = re.compile(
     r"\b(?:nicht|niemande[mn]|keinem) (?:(?:das|davon|es) )?"
     r"(?:weitersagen|weitererzählen|verraten|sagen|erzählen)\b"
 )
-_QUESTION_END = re.compile(r"(?:es|das) nicht$")
 
 _REQUEST = re.compile(
     r"^(?:(?:nein|no|und|and|danke|thanks|gut|good) (?:, )?)*(?:(?:kannst|könntest|würdest|willst) du"
     r"|du kannst|(?:can|could|would|will) you|you can)?\b.*"
     r"\b(?:lösch\w*|streich\w*|vergiss|vergessen|mach|mache|machen|schalt\w*|dreh\w*|stell|stelle"
-    r"|stellen|dimm\w*|stopp\w*|beende\w*|pausier\w*|sag|sage|absagen|brich|abbrechen|stornier\w*|ausschalten|anschalten"
-    r"|einschalten|ausmachen|anmachen|spiel|spiele|forget|delete|erase|remove|cancel|turn|switch"
+    r"|stellen|dimm\w*|stopp\w*|beende\w*|pausier\w*|sag|sage|absagen|brich|abbrechen|stornier\w*"
+    r"|ausschalten|anschalten|einschalten|ausmachen|anmachen|spiel|spiele|forget|delete|erase|remove|cancel|turn|switch|set"
     r"|dim|stop|pause|play)\b"
+)
+_SWITCH = re.compile(
+    r"\b(?:mach|mache|machen|schalt|schalte|dreh|drehe|stell|stelle|sag|sage|brich)\b.*"
+    r" (?:an|aus|ein|ab|auf|zu|leiser|lauter|heller|dunkler|wärmer|kälter)$"
+    r"|\b(?:an|aus|ein|ab)(?:machen|schalten|stellen|drehen)$|\b(?:absagen|abbrechen|stornieren)$"
+    r"|\b(?:turn|switch)\b.* (?:on|off|up|down)\b|\b(?:turn|switch) (?:on|off|up|down)\b"
+    r"|\bcancel (?!(?:that|this|it|everything|what)\b)"
+    r"|\berinnere? mich (?!nicht\b)|\bremind me\b"
+)
+_NOT_NEEDED = re.compile(
+    r"\bbrauch\w* (?:ich|wir)\b.*\bnicht\b|\b(?:ich|wir) brauch\w*\b.*\bnicht\b"
+    r"|\b(?:i|we) (?:don't|no longer) need\b"
+)
+_TOLD_THING = re.compile(
+    r"\b(?:das|die sache|that|the thing) (?:mit|was|about|with|thing)\b|\b(?:was ich|what i)\b"
+)
+_COURTESY = _words(
+    "nein nee nö no nope danke thanks thank you gut good super yes genau merci bis später tschüss bye mir dir"
+)
+_KEEP_IT = re.compile(
+    r"^(?:(?:behalte?|keep)\b(?!.*\b(?:für dich|unter uns|yourself|between)\b)"
+    r"|(?:lass|leave) (?!(?:uns|mich|me|us)\b)(?!.*\b(?:weg|raus|out|sein|fallen|verschwinden)\b))"
+)
+_GONE = re.compile(r"\b(?:weg|raus|gone)\b")
+# "ich war schon beim Zahnarzt" explains a request. With one of these words it may be one itself.
+_MAY_ASK = re.compile(
+    r"\b(?:nicht|kein\w*|nie|weg|raus|will|möchte|hätte|want|like|not|no|never|gone|away|anymore|soll|kann|should|can|stimmt|falsch|gelogen|wrong)\b|n't\b"
+)
+_EXCEPT = _words("ausser except nicht not")
+# With one of these a phrase is a sentence of its own: "..., das reicht".
+_FINITE = _words(
+    "ist sind war waren stimmt reicht genügt passt geht kommt kommen macht machen hat haben habe brauche "
+    "braucht bin wird werden soll kann muss darf will steht läuft nervt schläft klar gut egal is are was "
+    "were has have can will should must works does do needs"
 )
 _ASKS_FIRST = re.compile(r"\b(?:ich|wir|i|we|er|he|she|they)\b")
 
@@ -174,15 +224,23 @@ _FUNCTION_WORDS = (
 _ENDING = re.compile(r"(?:en|er|es|em|st|e|t|n|s)$")
 
 
+_BY_NO_MEANS = re.compile(r"\bauf (?:gar )?keinen fall\b|\bunter keinen umständen\b|\bkeinesfalls\b")
+_NOTHING_BUT = re.compile(r"\bnichts (?:ausser|bis auf)\b|\bnothing (?:except|but)\b")
+_AGAIN = {"vergessen": "vergiss", "löschen": "lösch", "streichen": "streich"}
+_ASKING = frozenset(_IMPERATIVES) | frozenset(_INFINITIVES)
+
+
 def _tokens(text: str) -> list[str]:
     """The words and punctuation marks, lower case and without filler words."""
     text = text.lower().replace("’", "'").replace("ß", "ss").replace("…", " ").replace("loesch", "lösch")
-    text = re.sub(r"\bdo not\b", "don't", re.sub(r"\.{2,}", " ", text))
+    text = re.sub(r"\bdo not\b|\bunder no circumstances\b", "don't", re.sub(r"\.{2,}", " ", text))
+    text = _BY_NO_MEANS.sub("nicht", _NOTHING_BUT.sub(" ", text))
     text = re.sub(r"\bmind (forget|delet|remov)(?:t?ing)\b", lambda m: _MIND[m[1]], text)
     tokens: list[str] = []
     joining = False
     for found in _TOKEN.findall(text):
-        if found in _FILLERS:
+        # "um" is a filler in English and "at" in "den Wecker um acht".
+        if found in _FILLERS and (found != "um" or not tokens or not tokens[-1][-1].isalnum()):
             # "Kannst du, äh, das": the commas belong to the filler.
             joining = joining or (bool(tokens) and tokens[-1] == ",")
             continue
@@ -191,17 +249,51 @@ def _tokens(text: str) -> list[str]:
             joining = False
             continue
         joining = False
+        if found == "sondern":
+            # "Lösch nicht die Erinnerung, sondern meine Adresse" asks for the address.
+            verb = next((_AGAIN.get(word, word) for word in reversed(tokens) if word in _ASKING), None)
+            if verb is not None:
+                tokens += [".", verb]
+                continue
         if found in ",.!?;:" and (not tokens or tokens[-1] == found):
             continue
         tokens.append(found)
-    return tokens
+    return _join_entries(tokens)
+
+
+def _join_entries(tokens: list[str]) -> list[str]:
+    """Take "Brot, Milch und Käse von der Einkaufsliste" as one object."""
+    found = _LIST.search(" ".join(tokens))
+    if found is None:
+        return tokens
+    joined = list(tokens)
+    index = len(" ".join(tokens)[: found.start()].split()) - 1
+    entry = 0
+    stops = _ASKING | {"du", "you"}
+    while index >= 0 and joined[index] not in stops and joined[index] not in _ENDS:
+        if joined[index] == "," or joined[index] in _AND:
+            del joined[index]
+            entry = 0
+        else:
+            entry += 1
+            other = _OWN | _PREPOSITIONS | _FINITE
+            if entry > 3 or joined[index] in other:
+                return tokens
+        index -= 1
+    return joined if index >= 0 and joined[index] in stops else tokens
+
+
+def _is_english(before: Sequence[str]) -> bool:
+    return any(word in _ENGLISH_ARTICLES or word in _ENGLISH or word.endswith("'s") for word in before)
 
 
 def _is_thing(words: Sequence[str], verb: _Verb) -> bool:
     """Whether these words name a reminder, a device or an entry, not something that was told."""
     for index, word in enumerate(words):
         english = _ENGLISH_THING.fullmatch(word)
-        entry = verb != "forget" and _ENTRY.fullmatch(word)
+        entry = verb != "forget" and (
+            _ENTRY.fullmatch(word) or (word in ("entry", "entries") and words[index - 1] == "calendar")
+        )
         if not (english or entry or _GERMAN_THING.fullmatch(word)):
             continue
         before, after = words[:index], words[index + 1 :]
@@ -209,7 +301,8 @@ def _is_thing(words: Sequence[str], verb: _Verb) -> bool:
             return False
         if _follows_preposition(before):
             continue
-        if english and not _GERMAN_THING.fullmatch(word) and after and after[0] not in _AFTER_THING | _ENDS:
+        german = _GERMAN_THING.fullmatch(word) and not _is_english(before)
+        if english and not german and after and after[0] not in _AFTER_THING | _ENDS:
             continue
         if word.startswith("erinnerung") and (
             any(w.startswith("dein") for w in before)
@@ -228,7 +321,7 @@ def _follows_preposition(before: Sequence[str]) -> bool:
         if before[index] in _PREPOSITIONS:
             return True
         if before[index] in _ARTICLES:
-            return index > 0 and before[index - 1] in _PREPOSITIONS
+            return index > 0 and (before[index] in _GENITIVE or before[index - 1] in _PREPOSITIONS)
     return False
 
 
@@ -241,26 +334,71 @@ def _is_told(words: Sequence[str]) -> bool:
     return words[0] in _OWN
 
 
+def _is_item(words: Sequence[str], after_and: bool = True) -> bool:
+    """Whether these words go on with a list of what is to be deleted: "die Adresse von Tom".
+
+    After a comma another sentence may follow instead: "Lösch die Erinnerung, das reicht".
+    """
+    if not words or _is_thing(words, "delete"):
+        return False
+    first, rest = words[0], words[1:]
+    if first in ("was", "what"):
+        return rest[:1] in (["ich"], ["i"], ["we"], ["wir"])
+    if any(
+        word in _FINITE or word in _GERMAN_SUBJECTS or word == "i"
+        for word in words[: 1 if "was" in words else None]
+    ):
+        return False
+    if first in _PRONOUNS and (not rest or rest[0] in _AFTER_PRONOUN):
+        return after_and or bool(rest)
+    if first in ("alles", "everything"):
+        return not rest or rest[0] in _AFTER_PRONOUN or rest[0] in ("andere", "else")
+    if first in ("der", "die", "den", "the") and rest and (rest[0] in _PREPOSITIONS or rest[0] == "one"):
+        return False  # "den Wecker um sieben und den um acht"
+    if first in _ARTICLES:
+        # "das Fenster schliessen" is something to do.
+        to_do = len(words) == 3 and words[2].endswith("en") and not words[1].endswith(("e", "en"))
+        return bool(rest) and not to_do and (after_and or first not in _PRONOUNS)
+    # "Toms Adresse", "Tom's address"
+    owner = first.endswith("s") and len(first) > 3 and first not in _IMPERATIVES and first not in _COURTESY
+    contraction = first.endswith("'s") and first[:-2] in _CONTRACTED
+    return (
+        after_and
+        and owner
+        and not contraction
+        and bool(rest)
+        and ("'" in first or not rest[1:] or rest[1] in _PREPOSITIONS)
+    )
+
+
 def _parts(words: Sequence[str]) -> list[list[str]]:
-    """The words up to the end of the clause, split at "und"."""
-    parts: list[list[str]] = [[]]
+    """What a verb is about: its first object, and further ones that are not a reminder or a device."""
+    clauses: list[tuple[bool, list[str]]] = [(True, [])]
     for word in words:
-        if word == "," and parts == [[]]:
+        if word == "," and len(clauses) == 1 and not clauses[0][1]:
             continue
-        if word == "," or word in _ENDS:
+        if word in _ENDS:
             break
-        if word in _AND:
-            parts.append([])
+        if word == "," or word in _AND:
+            clauses.append((word != ",", []))
         else:
-            parts[-1].append(word)
+            clauses[-1][1].append(word)
+    first = clauses[0][1]
+    listed = _LIST.search(" ".join(first)) is not None
+    parts = [first]
+    for after_and, clause in clauses[1:]:
+        if (_is_told(clause) and after_and) or (not listed and _is_item(clause, after_and)):
+            parts.append(clause)
+        elif not (after_and or not clause or _is_thing(clause, "delete") or _goes_on(clause)):
+            break
     return parts
 
 
 def _means_memory(parts: Sequence[Sequence[str]], verb: _Verb) -> bool:
     """Whether what is to be forgotten or deleted is something Pebbo was told."""
-    if any(_is_told(part) for part in parts[1:]):
-        return True
     first = parts[0]
+    if any(_is_told(part) or verb != "remove" for part in parts[1:]):
+        return True
     if verb == "forget":
         return not _is_thing(first, verb)
     if not first or _LIST.search(" ".join(first)):
@@ -271,30 +409,35 @@ def _means_memory(parts: Sequence[Sequence[str]], verb: _Verb) -> bool:
 def _is_negated(words: Sequence[str]) -> bool:
     """Whether "vergiss ..." goes on with a "nicht" that belongs to it."""
     index = next((i for i, word in enumerate(words) if word in _NEVER), None)
+    if words and _NOTHING.fullmatch(words[0]):
+        index = 0
     if index is None or (words[index + 1 : index + 2] and words[index + 1] in _NOT_NEGATED):
         return False
     # Without punctuation another sentence may follow: "vergiss das mit dem Kaffee das stimmt nicht".
     return not any(word in ("das", "es", "ich", "er", "sie", "wir", "du") for word in words[1:index])
 
 
-def _imperative(words: Sequence[str], index: int, verb: _Verb) -> bool:
+def _imperative(words: Sequence[str], index: int, verb: _Verb) -> bool | None:
+    """Whether "vergiss ..." asks to forget something the person told. ``None`` if it says not to."""
     before, after = words[:index], words[index + 1 :]
     parts = _parts(after)
     if words[index] in _ENGLISH:
         start = max((i + 1 for i, word in enumerate(before) if word in _ENDS or word == ","), default=0)
         lead = " ".join(before[start:])
+        if _NOT_WANTED.search(lead):
+            return None
         if _NOT_ASKED.search(lead) and not _ASKED_TO.search(lead):
-            return False
+            return None if _DO_NOT.search(lead) else False
+        if parts[0] and _NOTHING.fullmatch(parts[0][0]):
+            return None
         if parts[0][:1] == ["to"]:
             return False
         if parts[0][:1] == ["about"]:
             parts[0] = parts[0][1:]
-    elif (
-        (before and before[-1] in _GERMAN_SUBJECTS)
-        or (after and after[0] in _GERMAN_SUBJECTS - {"sie"})
-        or _is_negated(parts[0])
-    ):
+    elif (before and before[-1] in _GERMAN_SUBJECTS) or (after and after[0] in _GERMAN_SUBJECTS - {"sie"}):
         return False
+    elif _is_negated(parts[0]):
+        return None
     if verb == "forget" and _MYSELF.match(" ".join(after)):
         return False
     if len(parts[0]) == 1 and parts[0][0] in _REFERRING and verb != "forget":
@@ -307,11 +450,11 @@ def _refers_to_told(before: Sequence[str]) -> bool:
 
     After "Soll ich die Erinnerung löschen?" it is the reminder. Only the action agent sees that.
     """
-    return any(_is_told(part) for part in _split(["," if word in _ENDS else word for word in before]))
+    return any(_is_told(part) or _is_item(part) for part in _clauses(before))
 
 
-def _infinitive(words: Sequence[str], index: int, verb: _Verb) -> bool:
-    """ "Kannst du das wieder vergessen?" and "Das bitte vergessen!"."""
+def _infinitive(words: Sequence[str], index: int, verb: _Verb, please_not: bool = False) -> bool | None:
+    """Like :func:`_imperative` for "Kannst du das wieder vergessen?" and "Das bitte vergessen!"."""
     if index + 1 < len(words) and _HAVE_AFTER.fullmatch(words[index + 1]):
         return False
     start = max((i + 1 for i, word in enumerate(words[:index]) if word in _ENDS), default=0)
@@ -327,25 +470,32 @@ def _infinitive(words: Sequence[str], index: int, verb: _Verb) -> bool:
     if _FORGOTTEN.search(clause):
         return False
     if clause.endswith(" zu") or clause == "zu":
-        if clause.endswith("nicht zu") or not re.search(r"\bversuch\w*|\bich dich\b", sentence):
+        if clause.endswith("nicht zu"):
+            return None
+        if not re.search(r"\bversuch\w*|\bich dich\b", sentence):
             return False
         lead = None
         clause = clause.removesuffix("zu").strip()
         return _means_memory(_parts(clause.split()), verb)
-    if clause.split()[-1:] and clause.split()[-1] in _NEVER:
+    if _is_told_not_to(clause, sentence):
         # "Kannst du das nicht vergessen?" asks for it, "Du darfst das nicht vergessen" does not.
         asks = lead is not None and lead.group() in ("kannst du", "könntest du", "willst du", "würdest du")
         ends = index + 1 == len(words) or words[index + 1] in _ENDS
-        if not (asks and ends and _QUESTION_END.search(clause)):
-            return False
-        sentence = sentence.removesuffix("nicht").strip()
+        if not (asks and ends and not please_not and re.search(r"\b(?:es|das) nicht$|\bnicht \w+", clause)):
+            return None
+        sentence = re.sub(r"\bnicht ?(?!.*\bnicht\b)", "", sentence).strip()
     if lead is None:
         first = sentence.split()[:1]
         plain = first and (first[0] in _PRONOUNS or first[0] in _OWN) and not _ASKS_FIRST.search(sentence)
         return bool(plain) and _means_memory(_parts(sentence.split()), verb)
     between = sentence[lead.end() :].replace("?", ",").split()
-    fronted = sentence[: lead.start()].replace(",", " ").split()
+    named = [part for part in _split(sentence[: lead.start()].split()) if part]
+    fronted = [word for part in named for word in part]
     if not between:
+        if any(_is_told(part) or (verb != "remove" and _is_item(part)) for part in named):
+            return True
+        if len(named) > 1 and any(_is_thing(part, verb) for part in named):
+            return False
         # "Das mit dem Kaffee kannst du vergessen" and "Kannst du vergessen, was ich gesagt habe?"
         return _means_memory([fronted] if fronted else _parts(words[index + 1 :]), verb)
     if len(between) == 1 and between[0] in _REFERRING and verb != "forget":
@@ -357,9 +507,25 @@ def _infinitive(words: Sequence[str], index: int, verb: _Verb) -> bool:
             parts[-1] += part  # "das Licht in der Küche und im Flur löschen"
         else:
             parts.append(part)
-    if any(_is_told(part) for part in parts[:-1]):
+    if any(_is_told(part) or (verb != "remove" and _is_item(part)) for part in parts[:-1]):
         return True
     return _means_memory([_without_person(parts[-1])] if parts else [[]], verb)
+
+
+def _is_told_not_to(clause: str, sentence: str) -> bool:
+    """Whether a "nicht", "nichts" or "keine" belongs to the verb at the end of the clause."""
+    lead = _last(_YOU_CAN, clause)
+    fronted = (clause[: lead.start()] if lead else "").split()
+    parts = [part for part in _split((clause[lead.end() :] if lead else clause).split()) if part]
+    if fronted and (_NOTHING.fullmatch(fronted[0]) or fronted[0] in _NEVER):
+        return True
+    if len(parts) > 1 and parts[-2][-1].endswith("en"):
+        parts = parts[-1:]  # "Du sollst nicht streiten und das vergessen"
+    for part in parts:
+        for index, word in enumerate(part):
+            if (word in _NEVER or _NOTHING.fullmatch(word)) and not any(w in _TELLING for w in part[:index]):
+                return True
+    return False
 
 
 def _without_person(words: list[str]) -> list[str]:
@@ -376,13 +542,17 @@ def _split(words: Sequence[str]) -> list[list[str]]:
     return parts
 
 
+def _clauses(words: Sequence[str]) -> list[list[str]]:
+    return _split(["," if word in _ENDS else word for word in words])
+
+
 def _last(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
     return next(reversed(list(pattern.finditer(text))), None)
 
 
 def _asks_not_to_keep(words: Sequence[str]) -> bool:
     """ "Merk dir das nicht", "Das musst du nicht aufschreiben", not "Ich kann mir das nicht merken"."""
-    for part in _split(["," if word in _ENDS else word for word in words]):
+    for part in _clauses(words):
         clause = " ".join(part)
         others = "du" not in part and (
             _OTHERS_CAN.search(clause) is not None
@@ -408,18 +578,32 @@ def _asks_not_to_keep(words: Sequence[str]) -> bool:
     return False
 
 
-def _wishes(text: str) -> bool:
-    """ "Ich will nicht, dass du dir das merkst" and "Ich möchte, dass du das vergisst"."""
+def _wishes(text: str) -> bool | None:
+    """Like :func:`_imperative` for "Ich will, dass du das vergisst" and "..., dass du das nicht merkst"."""
+    found: bool | None = False
     for wish in _WISH.finditer(text):
         what = wish["what"].split()
         negated = bool(wish["no"]) != any(word in ("nicht", "nichts") for word in what)
         if wish["forget"]:
             verb: _Verb = "forget" if wish["forget"] == "vergisst" else "delete"
-            if not negated and _means_memory(_parts(what), verb):
+            if negated:
+                found = None
+            elif _means_memory(_parts(what), verb):
                 return True
         elif negated:
             return True
-    return False
+    return found
+
+
+def _verbs(words: Sequence[str], please_not: bool = False) -> set[bool | None]:
+    """What each "vergiss", "lösch" or "forget" in these words says, see :func:`_imperative`."""
+    found: set[bool | None] = set()
+    for index, word in enumerate(words):
+        if word in _IMPERATIVES:
+            found.add(_imperative(words, index, _IMPERATIVES[word]))
+        elif word in _INFINITIVES:
+            found.add(_infinitive(words, index, _INFINITIVES[word], please_not))
+    return found
 
 
 def asks_to_forget(text: str) -> bool:
@@ -432,20 +616,155 @@ def asks_to_forget(text: str) -> bool:
         _FOR_SOMEONE.search(joined) or re.search(r"\b(?:ich|wir|er)\b", joined)
     ):
         return True
-    return any(
-        (word in _IMPERATIVES and _imperative(words, index, _IMPERATIVES[word]))
-        or (word in _INFINITIVES and _infinitive(words, index, _INFINITIVES[word]))
-        for index, word in enumerate(words)
+    return True in _verbs(words, _PLEASE_NOT.search(text) is not None)
+
+
+@dataclass(frozen=True)
+class Request:
+    """What a sentence says about forgetting and deleting."""
+
+    # Something the person told Pebbo is to be forgotten.
+    forgets: bool
+    # Something is explicitly not to be forgotten or deleted: "Vergiss nicht, dass ...".
+    keeps: bool
+    # Nothing but a request about a reminder, a device or an entry of a list.
+    everyday: bool
+    # The content words that are only in such a request, or only in what is to be kept.
+    spared: frozenset[str]
+    # Next to an everyday request there is something that may ask for more, in another wording.
+    open: bool
+
+    def allows_deleting(self, what: str) -> bool:
+        """Whether a fact described by ``what`` may be deleted after this sentence.
+
+        The action agent decides that something is to be forgotten, in any wording. This only
+        stops it where the sentence speaks against it: "Sag die Erinnerung an den Zahnarzt ab" is
+        no reason to delete that someone is afraid of the dentist.
+        """
+        named = content_words(what)
+        if self.forgets:
+            return not named or bool(named - self.spared)
+        if self.keeps or self.everyday:
+            return False
+        return not self.spared or (self.open and bool(named) and not named & self.spared)
+
+    def is_about_something_else(self, what: str) -> bool:
+        """Whether it is clear that nothing the person told is meant, so quotes stay in use as well."""
+        if self.forgets:
+            return False
+        if self.keeps or self.everyday:
+            return True
+        return bool(self.spared) and (not self.open or bool(content_words(what) & self.spared))
+
+
+def read_request(text: str) -> Request:
+    """Tell apart, clause by clause, what is to be forgotten and what is not."""
+    words = _tokens(text)
+    joined = " ".join(words)
+    forgets = asks_to_forget(text)
+    keeps = (
+        None in _verbs(words, _PLEASE_NOT.search(text) is not None)
+        or _wishes(joined) is None
+        or _LEST.search(joined) is not None
+    )
+    spared: set[str] = set()
+    told: set[str] = set()
+    asked, only, more = False, True, False
+    previous: bool | None = None
+    for clause in _requests(joined):
+        text = " ".join(clause)
+        kept = _KEEP_IT.search(text) is not None
+        keeps = keeps or kept
+        kept = kept or clause[0] in _EXCEPT or _is_left_out(clause)
+        is_spared = kept or _is_spared(clause, previous, forgets)
+        (spared if is_spared else told).update(content_words(text))
+        asked = asked or (is_spared and not kept)
+        only = only and is_spared
+        more = more or not (is_spared or _explains(clause))
+        previous = is_spared
+    everyday = asked and only and not (forgets or keeps)
+    return Request(forgets, keeps, everyday, frozenset(spared - told), more)
+
+
+def _explains(clause: list[str]) -> bool:
+    """Whether a clause only says why: "ich war schon beim Zahnarzt", "die Nudeln sind fertig"."""
+    text = " ".join(clause)
+    tells = _ASKS_FIRST.search(text) is not None or any(word in _FINITE for word in clause)
+    return tells and not (_MAY_ASK.search(text) or _TOLD_THING.search(text))
+
+
+def _is_left_out(clause: list[str]) -> bool:
+    """ "..., aber die Adresse nicht" """
+    if (clause[-1] not in _NEVER and clause[-1] != "not") or _asks_not_to_keep(clause):
+        return False
+    return not any(word in _FINITE or word in _ASKING or _ASKS_FIRST.fullmatch(word) for word in clause)
+
+
+def _requests(text: str) -> list[list[str]]:
+    """The clauses of a sentence, without "nein" and "danke". "im Flur und in der Küche" stays together."""
+    words = re.sub(r"\bbis auf\b", "ausser", text).split()
+    clauses: list[list[str]] = [[]]
+    for index, word in enumerate(words):
+        if word in ("ausser", "except"):
+            clauses.append(["ausser"])
+        elif word in _ENDS or word == ",":
+            clauses.append([])
+        elif word in _AND:
+            if words[index + 1 : index + 2] and words[index + 1] not in _PREPOSITIONS:
+                clauses.append([])
+        else:
+            clauses[-1].append(word)
+    for index in range(len(clauses) - 1, 0, -1):
+        if clauses[index] in (["nicht"], ["not"]):  # "die Adresse aber nicht"
+            clauses[index - 1] += clauses.pop(index)
+    return [clause for clause in clauses if not all(word in _COURTESY for word in clause)]
+
+
+def _is_spared(clause: list[str], previous: bool | None, forgets: bool) -> bool:
+    """Whether a clause is about a reminder or a device, or about what is not to be forgotten.
+
+    ``previous`` says the same of the clause before, which this one may go on with.
+    """
+    text = " ".join(clause)
+    verbs = _verbs(clause)
+    if None in verbs:
+        return True
+    if True in verbs:
+        return False
+    if _GONE.search(text):
+        return _is_thing(clause, "delete")
+    if previous is not None and not verbs and _goes_on(clause):
+        return previous
+    if previous and not forgets and _is_item(clause) and not _is_told(clause):
+        return True  # "in the kitchen and the hallway"
+    thing = _is_thing(clause, "delete") or _LIST.search(text) is not None
+    if _NOT_NEEDED.search(text):
+        return thing
+    if _TOLD_THING.search(text) or _ASKS_FIRST.search(text):
+        return False
+    if _SWITCH.search(text) or (thing and (_REQUEST.search(text) or _YOU_CAN.search(text) or previous)):
+        return True
+    # "..., du kannst sie löschen" after a reminder
+    return bool(verbs) and previous is True and any(word in _REFERRING for word in clause)
+
+
+def _goes_on(clause: Sequence[str]) -> bool:
+    """Whether a clause belongs to the one before: "dass ich ...", "die ich dir ...", "im Flur"."""
+    first, second = clause[0], clause[1] if len(clause) > 1 else ""
+    return (
+        first in _PREPOSITIONS
+        or first in _TELLING - _words("ich wir i we i'm i've")
+        or first == "that"
+        or (
+            first in ("der", "die", "das", "den")
+            and (second in _PREPOSITIONS or second in ("ich", "du", "wir"))
+        )
     )
 
 
 def is_everyday_request(text: str) -> bool:
     """Whether a sentence only asks for something with a reminder, a device or an entry of a list."""
-    words = _tokens(text)
-    joined = re.sub(r"\b(turn|switch) (?:on|off|out)\b", r"\1", " ".join(words))
-    if asks_to_forget(text) or _ASKS_FIRST.search(joined) or not _REQUEST.search(joined):
-        return False
-    return bool(_LIST.search(joined)) or any(_is_thing(part, "delete") for part in _split(joined.split()))
+    return read_request(text).everyday
 
 
 def content_words(text: str) -> set[str]:

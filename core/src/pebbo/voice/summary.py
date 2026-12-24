@@ -97,7 +97,10 @@ def _quoted(summary: str) -> str:
 
 
 def _corrects(text: str) -> bool:
-    return bool(_CORRECTION.search(text)) and not set(_WORD.findall(text.lower())) <= _DECLINE
+    """Whether a sentence may take something back. "Nein, mach das Licht aus" only asks for the light."""
+    if not _CORRECTION.search(text) or set(_WORD.findall(text.lower())) <= _DECLINE:
+        return False
+    return not is_everyday_request(text)
 
 
 def _statements(messages: Sequence[dict[str, Any]]) -> list[_Statement]:

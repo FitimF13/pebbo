@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from pebbo.voice.forgetting import asks_to_forget, is_everyday_request, is_outdated
+from pebbo.voice.forgetting import asks_to_forget, is_everyday_request, is_outdated, read_request
 
 GERMAN_FORGET = """
 Vergiss das wieder.
@@ -315,18 +315,409 @@ Don't save me a seat.
 Is there a difference between us and them?
 Did you delete the reminder?
 """
+# Lists, negations, words of both languages and more than one request in a sentence.
+MORE_FORGET = """
+Lösch den Timer, die Erinnerung und alles über mich.
+Lösch die Erinnerung und die Adresse von Tom.
+Vergiss meine Abneigung gegen laute Musik.
+Forget my alarm code.
+Forget my radio interview.
+Lösch die Erinnerung, die Adresse von Tom und den Timer.
+Lösch den Timer und Toms Adresse.
+Delete the reminder and Tom's address.
+Delete the timer, the reminder and everything about me.
+Delete my alarm code.
+Vergiss die Farbe der Lampe.
+Lösch die Farbe meiner Lampe.
+Kannst du die Adresse von Tom und die Erinnerung löschen?
+Kannst du den Timer und die Adresse von Tom löschen?
+Lösch die Erinnerung an den Zahnarzt und vergiss das mit dem Kaffee.
+Vergiss nicht den Müll, aber vergiss das mit dem Kaffee.
+Vergiss das mit dem Kaffee, aber nicht meine Adresse.
+Forget the coffee thing, but not my address.
+Lösch alles ausser meiner Adresse.
+Delete everything except my address.
+Vergiss meine Liebe zu Musik.
+Forget my love of music.
+Vergiss den Streit zwischen mir und Tom.
+Lösch die Erinnerung, das mit dem Arzt und den Wecker.
+Cancel the alarm and forget what I said about Tom.
+Nein, vergiss das mit dem Licht.
+Mach das Licht aus, und meine Adresse kannst du löschen.
+Lösch bitte den Termin und was ich über Tom gesagt habe.
+Vergiss den Kaffee und die Milch.
+Lösch den Wecker, meine Adresse und den Timer.
+Turn off the lamp and delete my address.
+Forget my music taste.
+Vergiss alles, nur nicht meine Adresse.
+Kannst du bitte alles löschen, nur nicht meine Adresse?
+Lösch nicht die Erinnerung, sondern meine Adresse.
+Vergiss nichts ausser meiner Adresse.
+Vergiss nicht den Müll. Und vergiss das mit dem Arzt.
+Don't delete the reminder, delete my address.
+Forget the name of my radio station.
+Vergiss das Lied, das ich dir vorgesungen habe, und meine Adresse.
+Lösch den Wecker, das Licht und die Sache mit Tom.
+Lösch bitte die Erinnerung und die Telefonnummer meiner Mutter.
+Streich den Timer und alles über meine Arbeit.
+Vergiss meine Angst durch laute Musik.
+Vergiss seit gestern alles über Tom.
+Forget my alarm phobia.
+Forget our playlist argument.
+Delete my address and the reminder.
+Can you delete the reminder and my address?
+Can you delete the reminder and Tom's phone number?
+Könntest du die Erinnerung und Toms Telefonnummer löschen?
+Die Erinnerung und meine Adresse kannst du löschen.
+Mach das Licht aus und lösch die Adresse von Tom.
+Sag die Erinnerung ab, und vergiss bitte, was ich über den Arzt gesagt habe.
+Turn off the light, and you can forget what I said.
+Nein, lösch meine Adresse.
+Nein, vergiss den Zahnarzt.
+Lösch das mit dem Zahnarzt und die Erinnerung daran.
+Lösch meine Adresse, nicht die Erinnerung.
+Delete my address, not the reminder.
+Vergiss nicht die Milch, aber lösch meine Adresse.
+Don't forget the milk, but do forget my address.
+Du sollst das vergessen.
+Du sollst nicht die Erinnerung löschen, sondern meine Adresse.
+Vergiss, dass ich nichts mag.
+Vergiss, dass ich kein Fleisch esse.
+Forget that I don't like tea.
+Kannst du vergessen, dass ich keinen Kaffee mag?
+Lösch meine Vorliebe für Listen.
+Lösch den Hinweis über meine Lampen.
+Vergiss das mit dem Kaffee, das ist nicht mehr so.
+Lösch alles über Tom, aber lass die Erinnerung.
+Delete everything I said, but keep the reminder.
+Vergiss den Geburtstag von Tom.
+Lösch den Geburtstag von Tom.
+Lösch die Erinnerung, den Wecker und die Notiz über meine Schwester.
+Vergiss meinen Streit mit dem Nachbarn wegen der Musik.
+Lösch bitte alle Infos zu meiner Gesundheit und den Timer.
+Delete the alarm, my address and the light.
+Forget my secret, please, and turn off the light.
+Kannst du den Wecker ausmachen und das mit Leon vergessen?
+Kannst du bitte das Gespräch von vorhin löschen?
+Lösch die letzte Nachricht über Tom.
+Vergiss die Geschichte mit dem Auto.
+Bitte vergiss die Nummer meiner Bank.
+Lösch die Nummer von Anna und die von Tom.
+Forget the story about the car.
+Please erase my phone number and Leon's birthday.
+Ach, lass das Licht an und vergiss, was ich gesagt habe.
+Nein, nicht das Licht, vergiss meine Adresse.
+Ich habe mich geirrt, vergiss das mit Leon.
+I was wrong, forget the thing about Leon.
+Lösch meine Adresse und Milch von der Einkaufsliste.
+"""
+MORE_KEEP = """
+Lösch den Kalendereintrag am Montag.
+Lösch Milch vom Einkaufszettel.
+Lösch die Milch vom Einkaufszettel.
+Vergiss nichts!
+Lösch nichts!
+Du darfst nicht alles vergessen.
+Du sollst nichts vergessen.
+Bitte lösch nichts von mir.
+Bitte nicht löschen!
+Bitte nichts vergessen.
+Vergiss keinen meiner Termine.
+Lösch keine Erinnerung.
+Du sollst meine Adresse nicht löschen.
+Du darfst das mit dem Kaffee nicht vergessen.
+Don't forget anything.
+Don't delete anything.
+Please don't delete my address.
+Forget nothing.
+Delete nothing, please.
+You must not forget everything.
+Don't you dare forget that.
+Never delete my address.
+I don't want you to forget my address.
+Ich will nicht, dass du meine Adresse löschst.
+Ich möchte, dass du nichts vergisst.
+Lösch die Erinnerung, das reicht.
+Lösch die Erinnerung und das Licht im Flur.
+Lösch die Erinnerung und mach das Licht aus.
+Kannst du das Fenster schliessen und die Erinnerung löschen?
+Delete the reminder and the timer.
+Delete the timer called pasta.
+Delete the alarm set for seven.
+Lösch die Verabredung mit Tom.
+Lösch den Termin beim Zahnarzt.
+Delete the calendar entry on Monday.
+Take milk off the shopping list.
+Delete milk from the grocery list.
+Lösch die Erinnerung und den Wecker, danke.
+Vergiss nicht, was ich gesagt habe.
+Don't forget what I said.
+Vergiss auf keinen Fall meine Adresse.
+Lösch auf keinen Fall meine Adresse.
+Vergiss niemals meinen Namen.
+Lösch ja nichts.
+Lösch die Termine am Montag und am Dienstag.
+Lösch die Einträge vom Einkaufszettel.
+Lösch Brot, Milch und Käse von der Einkaufsliste.
+Remove bread, milk and cheese from the shopping list.
+Streich die Eier vom Zettel.
+Vergiss bloss nichts!
+Bitte vergiss nichts davon.
+Bitte vergiss mich nicht.
+Du sollst nicht alles löschen.
+Du musst nichts löschen.
+Kannst du bitte nichts löschen?
+Lösch bitte nicht meine Adresse.
+Lösch bitte nicht alles.
+Don't delete it.
+Please never forget my birthday.
+Don't erase everything.
+You shouldn't delete that.
+I didn't ask you to forget that.
+Ich habe nicht gesagt, dass du das löschen sollst.
+Lösch den Wecker, ich brauche ihn nicht mehr.
+Lösch den Timer, das Essen ist fertig.
+Lösch den Timer, die Nudeln sind fertig.
+Delete the timer, the pasta is ready.
+Delete the reminder, I already called.
+Kannst du die Lampe im Flur und die Lampe in der Küche löschen?
+Lösch die Erinnerung und sag mir, wie spät es ist.
+Lösch die Erinnerung und ruf Tom an.
+Delete the reminder and call Tom.
+Lösch die Erinnerung und spiel meine Lieblingslieder.
+Delete my alarm for tomorrow.
+Delete my morning alarm.
+Forget my reminder.
+Lösch meinen Timer.
+Lösch die Erinnerung mit dem Müll.
+Lösch die Erinnerung und mach meine Musik leiser.
+Lösch den Wecker und erinnere mich um acht.
+Nicht löschen!
+Das nicht löschen bitte.
+Das bitte nicht vergessen.
+Lösch die Milch und den Käse von der Liste.
+Lösch den Eintrag im Kalender.
+Vergiss bitte bitte nicht den Müll.
+Pass auf, dass du nichts vergisst.
+Du hast nichts vergessen, oder?
+Hast du etwas gelöscht?
+Warum hast du die Adresse gelöscht?
+Lösch auf gar keinen Fall etwas.
+Don't ever delete my notes.
+Did you delete my address?
+Why did you delete that?
+Lösch den Wecker um sieben und den um acht.
+Delete the alarm at seven and the one at eight.
+Remove eggs and bread from my grocery list.
+Kannst du Brot und Eier von der Liste streichen?
+Ich möchte nicht, dass du das löschst.
+Cancel the meeting with Anna and the call with Tom.
+Lösch alle Wecker ausser dem um sieben.
+Delete all alarms except the one at seven.
+"""
+EVERYDAY = """
+Sag die Erinnerung an den Zahnarzt ab.
+Nein, mach das Licht aus.
+No, turn off the lamp.
+Mach die Musik leiser.
+Nein danke, mach das Licht aus.
+Brich den Timer ab.
+Stell den Wecker aus.
+Lösch den Kalendereintrag am Montag.
+Lösch die Erinnerung an den Zahnarzt.
+Cancel the dentist reminder.
+Kannst du die Erinnerung an den Zahnarzt absagen?
+Lösch Milch vom Einkaufszettel.
+Mach das Licht aus und die Musik leiser.
+Turn the heating down, please.
+Schalt den Fernseher ein.
+Mach die Tür zu.
+Ja, sag die Erinnerung ab.
+No, cancel the alarm.
+Danke, lösch den Timer.
+Mach bitte im Flur und in der Küche das Licht aus.
+Turn off the lights in the kitchen and the hallway.
+Stopp die Musik.
+Spiel Musik.
+Erinnere mich morgen an den Zahnarzt.
+Remind me tomorrow about the dentist.
+Stell einen Timer auf zehn Minuten.
+Set a timer for ten minutes.
+Nein, sag die Erinnerung ab.
+Nein, mach die Heizung wärmer.
+No, turn it off.
+No, turn the music down.
+Nein, stell den Timer auf fünf Minuten.
+Nein, dimm das Licht.
+Nein, lösch den Timer.
+Lösch die Termine am Montag und am Dienstag.
+Lösch Brot, Milch und Käse von der Einkaufsliste.
+Mach das Licht aus und den Fernseher an.
+Kannst du die Lampe im Flur und die Lampe in der Küche ausschalten?
+Pause the music.
+Lösch den Timer, danke.
+Mach es bitte heller.
+Mach mal lauter.
+Delete the reminder for the dentist in Bern.
+Nein, lösch den Wecker um sieben.
+No thanks, just turn off the light.
+Nein, schalt bitte die Lampe im Flur aus.
+Lösch alle Wecker ausser dem um sieben.
+Nein, spiel lieber Musik.
+Kannst du Brot und Eier von der Liste streichen?
+Delete all alarms except the one at seven.
+Mach das Licht aus, aber nicht im Flur.
+Lösch die Milch und den Käse von der Liste.
+"""
+NOT_EVERYDAY = """
+Nein, am Samstag.
+No, on Saturday.
+Nein, ich wohne in Basel.
+Nein, das Licht mag ich nicht.
+Mach das Licht aus, ich trinke keinen Kaffee mehr.
+Meine Lampe ist kaputt.
+Nein, nicht das Licht.
+Ich mache das Licht immer um zehn aus.
+Das stimmt nicht mehr, nimm das weg.
+Das von meinem Bruder soll weg.
+No, I live in Basel.
+Nein, meine Schwester heisst Anna, mach das Licht aus.
+Nein, der Hund heisst Rex.
+Nein, Leon ist mein Cousin.
+No, he is my cousin.
+Nein, am Samstag, und mach das Licht aus.
+Nein, das war die Lampe im Flur.
+Nein, der Timer war für die Nudeln.
+No, the light was blue.
+Nein, meine Playlist heisst Sommer.
+Nein, ich habe die Lampe ausgemacht.
+Nein, ohne Zucker.
+Nein, mit der Lampe meinte ich Leon.
+Mein Wecker geht um sieben an.
+Leon macht immer das Licht aus.
+Meine Schwester macht die Musik leiser.
+Nein, das Kino ist zu.
+Nein, Anna kommt um acht.
+Nein, sie heisst Anna.
+No, not Friday.
+Nein, das Lied heisst Sommer.
+Nein, ich spiele Klavier.
+Nein, meine Tochter mag die Musik.
+No, I play the piano.
+Nein, er spielt Gitarre und macht Musik.
+"""
+# A sentence, what the agent wants to forget, whether a fact about it may be deleted, and whether the
+# quotes stay in use because it is clear that nothing the person told is meant.
+REQUESTS = [
+    ("Sag die Erinnerung an den Zahnarzt ab", "Erinnerung an den Zahnarzt", False, True),
+    ("Sag die Erinnerung an den Zahnarzt ab", "Angst vor dem Zahnarzt", False, True),
+    ("Lösch bitte den Termin beim Zahnarzt in Bern", "Zahnarzt in Bern", False, True),
+    ("Vergiss nicht, dass ich Angst vor dem Zahnarzt habe", "Hat Angst vor dem Zahnarzt", False, True),
+    ("Don't forget that I am afraid of the dentist", "afraid of the dentist", False, True),
+    ("Lösch nichts!", "Angst vor dem Zahnarzt", False, True),
+    ("Du darfst nicht alles vergessen", "alles", False, True),
+    ("Bitte lösch meine Adresse nicht", "Adresse", False, True),
+    (
+        "Lösch die Erinnerung an den Zahnarzt und vergiss das mit dem Kaffee",
+        "Erinnerung an den Zahnarzt",
+        False,
+        False,
+    ),
+    ("Lösch die Erinnerung an den Zahnarzt und vergiss das mit dem Kaffee", "Kaffee", True, False),
+    ("Vergiss das mit dem Kaffee, aber nicht meine Adresse", "Adresse", False, False),
+    ("Vergiss das mit dem Kaffee, aber nicht meine Adresse", "Kaffee", True, False),
+    ("Forget the coffee, but not my address", "address", False, False),
+    ("Forget the coffee, but not my address", "coffee", True, False),
+    ("Delete everything except my address", "address", False, False),
+    ("Lösch alles ausser meiner Adresse", "Adresse", False, False),
+    ("Lösch die Erinnerung, ich war schon beim Zahnarzt", "Zahnarzt", False, True),
+    ("Mach das Licht aus, ich trinke keinen Kaffee mehr", "Kaffee", True, False),
+    ("Das von meinem Bruder soll weg", "Bruder", True, False),
+    ("Vergiss, dass ich Angst vor dem Zahnarzt habe", "Angst vor dem Zahnarzt", True, False),
+    ("Lösch den Timer, die Erinnerung und alles über mich.", "alles", True, False),
+    (
+        "Vergiss meine Angst vor dem Zahnarzt und sag die Erinnerung an den Zahnarzt ab",
+        "Zahnarzt",
+        True,
+        False,
+    ),
+    ("Turn off the light and cancel the dentist reminder", "dentist", False, True),
+    ("Delete the dentist reminder and forget what I said about coffee", "dentist", False, False),
+    ("Delete the dentist reminder and forget what I said about coffee", "coffee", True, False),
+    ("Vergiss nicht den Müll, aber vergiss das mit dem Kaffee", "Müll", False, False),
+    ("Vergiss nicht den Müll, aber vergiss das mit dem Kaffee", "Kaffee", True, False),
+    ("Don't delete my address, delete my phone number", "address", False, False),
+    ("Don't delete my address, delete my phone number", "phone number", True, False),
+    ("Lösch meine Adresse nicht, sondern die Telefonnummer", "Adresse", False, False),
+    ("Lösch meine Adresse nicht, sondern die Telefonnummer", "Telefonnummer", True, False),
+    ("", "Zahnarzt", True, False),
+    ("Ja", "Zahnarzt", True, False),
+    ("Ja, bitte", "Adresse", True, False),
+    ("Lösch sie bitte", "Adresse", True, False),
+    ("Nimm die Adresse raus", "Adresse", True, False),
+    ("Vergiss es, sag die Erinnerung an den Zahnarzt ab", "Zahnarzt", False, False),
+    ("Cancel my subscription to the newsletter", "newsletter", False, True),
+    ("Mach die Heizung an und vergiss meine Allergie gegen Nüsse", "Allergie gegen Nüsse", True, False),
+    ("Lösch auf keinen Fall meine Adresse", "Adresse", False, True),
+    ("Behalte meine Adresse, vergiss nur das mit dem Kaffee", "Kaffee", True, False),
+    ("Behalte meine Adresse, aber vergiss das mit dem Kaffee", "Adresse", False, False),
+    ("Keep my address, but forget the coffee", "address", False, False),
+    ("Vergiss Tom, aber behalte die Adresse", "Adresse", False, False),
+    ("Erinnere mich an den Zahnarzt", "Zahnarzt", False, True),
+    ("Remind me about the dentist tomorrow", "dentist", False, True),
+    ("Lösch den Wecker, ich bin schon beim Zahnarzt in Bern", "Zahnarzt in Bern", False, True),
+    ("Lösch den Timer, die Nudeln sind fertig", "Nudeln", False, True),
+    ("Delete the timer, the pasta is ready", "pasta", False, True),
+    ("Kannst du bitte nichts löschen, was mit Tom zu tun hat?", "Tom", False, True),
+    (
+        "Vergiss nicht, dass Tom eine Allergie gegen Nüsse hat",
+        "Tom hat eine Allergie gegen Nüsse",
+        False,
+        True,
+    ),
+    ("Vergiss nicht, dass Tom eine Allergie hat und keine Nüsse isst", "Allergie Nüsse", False, True),
+    ("Please don't forget that Tom and Anna are allergic to nuts", "Anna nuts", False, True),
+    ("Lösch alles über Tom, aber lass die Adresse", "Adresse", False, False),
+    ("Lösch alles über Tom, aber lass die Adresse", "Tom", True, False),
+    ("Delete everything about Tom but leave the address", "address", False, False),
+    ("Lösch meine Adresse, nicht die Telefonnummer", "Telefonnummer", False, False),
+    ("Lösch meine Adresse, nicht die Telefonnummer", "Adresse", True, False),
+    ("Lösch Milch und Käse von der Einkaufsliste", "Mag Milch und Käse", False, True),
+    ("Lösch den Termin mit Tom und Anna", "Tom und Anna", False, True),
+    ("Sag die Erinnerung ab. Und vergiss das mit dem Zahnarzt.", "Zahnarzt", True, False),
+    ("Sag den Zahnarzt ab", "Zahnarzt", False, True),
+    ("Nein, sag den Termin beim Zahnarzt ab", "Zahnarzt", False, True),
+    ("Die Adresse stimmt nicht mehr, die kann weg", "Adresse", True, False),
+    ("Get rid of my address", "address", True, False),
+    ("Das mit dem Kaffee war gelogen", "Kaffee", True, False),
+    ("Mach das Licht aus und das von meinem Bruder soll weg", "Bruder", True, False),
+    ("Mach das Licht aus und das von meinem Bruder soll weg", "Licht", False, True),
+    ("Ich will nicht, dass du meine Adresse vergisst", "Adresse", False, True),
+    ("Ich will nicht, dass du meine Adresse behältst", "Adresse", True, False),
+    ("Du sollst meine Adresse nicht mehr wissen", "Adresse", True, False),
+    ("Merk dir meine Adresse nicht", "Adresse", True, False),
+    ("Merk dir meine Adresse nicht mehr und mach das Licht aus", "Adresse", True, False),
+    ("Bitte nicht löschen: meine Adresse", "Adresse", False, True),
+    ("Vergiss nicht die Milch, aber lösch meine Adresse", "Milch", False, False),
+    ("Vergiss nicht die Milch, aber lösch meine Adresse", "Adresse", True, False),
+    ("Kannst du das mit dem Kaffee löschen, aber die Adresse nicht?", "Adresse", False, False),
+    ("Kannst du das mit dem Kaffee löschen, aber die Adresse nicht?", "Kaffee", True, False),
+    ("Vergiss das mit dem Kaffee, die Adresse aber nicht", "Adresse", False, False),
+    ("Vergiss, dass ich keinen Kaffee mag", "Mag keinen Kaffee", True, False),
+    ("Vergiss, dass ich nicht in Bern wohne", "Bern", True, False),
+]
 
 
 def lines(*texts: str) -> list[str]:
     return [line for text in texts for line in text.strip().splitlines()]
 
 
-@pytest.mark.parametrize("text", lines(GERMAN_FORGET, ENGLISH_FORGET))
+@pytest.mark.parametrize("text", lines(GERMAN_FORGET, ENGLISH_FORGET, MORE_FORGET))
 def test_requests_to_forget_are_recognised(text: str) -> None:
     assert asks_to_forget(text)
 
 
-@pytest.mark.parametrize("text", lines(GERMAN_KEEP, ENGLISH_KEEP))
+@pytest.mark.parametrize("text", lines(GERMAN_KEEP, ENGLISH_KEEP, MORE_KEEP))
 def test_other_sentences_are_not_taken_for_one(text: str) -> None:
     assert not asks_to_forget(text)
 
@@ -350,6 +741,35 @@ def test_everyday_requests_concern_a_thing_and_nothing_else() -> None:
         assert not is_everyday_request(text), text
 
 
+@pytest.mark.parametrize("text", lines(EVERYDAY))
+def test_an_everyday_request_never_allows_deleting_a_fact(text: str) -> None:
+    request = read_request(text)
+    assert request.everyday
+    for what in (text, "Angst vor dem Zahnarzt", "alles", "das"):
+        assert not request.allows_deleting(what) and request.is_about_something_else(what)
+
+
+@pytest.mark.parametrize("text", lines(NOT_EVERYDAY))
+def test_other_sentences_are_no_everyday_requests(text: str) -> None:
+    assert not is_everyday_request(text)
+
+
+@pytest.mark.parametrize("text", lines(GERMAN_FORGET, ENGLISH_FORGET, MORE_FORGET))
+def test_a_request_to_forget_is_never_blocked_as_a_whole(text: str) -> None:
+    request = read_request(text)
+    assert request.forgets and not request.everyday
+    for what in ("das", "etwas ganz anderes"):
+        assert request.allows_deleting(what) and not request.is_about_something_else(what)
+
+
+@pytest.mark.parametrize(("text", "what", "deletes", "keeps_quotes"), REQUESTS)
+def test_what_may_be_deleted_follows_from_the_sentence(
+    text: str, what: str, deletes: bool, keeps_quotes: bool
+) -> None:
+    request = read_request(text)
+    assert (request.allows_deleting(what), request.is_about_something_else(what)) == (deletes, keeps_quotes)
+
+
 def test_a_quote_is_outdated_only_if_it_is_about_what_was_corrected() -> None:
     sugar = ("Trinkt Kaffee mit Zucker", "Trinkt Kaffee ohne Zucker")
     assert is_outdated("Ich trinke meinen Kaffee mit viel Zucker.", *sugar)
@@ -359,8 +779,12 @@ def test_a_quote_is_outdated_only_if_it_is_about_what_was_corrected() -> None:
     assert is_outdated("I drink my coffee with sugar.", "Drinks coffee with sugar", "Drinks coffee black")
 
 
-@pytest.mark.parametrize("text", ["darf niemand ", "behalte es ", "ich will dass du ", "vergiss das und "])
+@pytest.mark.parametrize(
+    "text",
+    ["darf niemand ", "behalte es ", "ich will dass du ", "vergiss das und ", "von der liste, ", "löschen "],
+)
 def test_a_long_text_is_checked_quickly(text: str) -> None:
     started = time.perf_counter()
     asks_to_forget(text * 600)
+    read_request(text * 600)
     assert time.perf_counter() - started < 5

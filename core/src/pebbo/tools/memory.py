@@ -10,13 +10,15 @@ from loguru import logger
 
 from pebbo.store import Memory, Store
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, passive, speaker, text_argument
-from pebbo.voice.forgetting import content_words, is_everyday_request
+from pebbo.voice.forgetting import content_words, read_request
 from pebbo.voice.summary import withdraw_outdated
 
 # How alike two facts must be to count as the same (0 to 1).
 SAME_FACT = 0.92
 # A stored fact this alike, starting with the same word, is the same topic and gets updated.
 SAME_TOPIC = 0.8
+# Said when the action agent wanted to forget something that nobody asked for.
+NOTHING_FORGOTTEN = "Aus deinem Gedächtnis habe ich nichts gelöscht."
 _WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
 _MEMORY_SUBJECT = re.compile(
     r"^\s*(?:die person|der nutzer|die nutzerin|der benutzer|die benutzerin|der user|die userin)\s+",
@@ -134,24 +136,28 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     person = speaker(context)
     what = text_argument(arguments, "what")
     store = context.store
+    request = read_request(context.state.last_utterance if context.state is not None else "")
+    if not request.is_about_something_else(what):
+        # A quote from a conversation could still hold what is to be forgotten, in any wording.
+        store.withdraw_summaries(person.id)
+        if context.state is not None:
+            context.state.note_forget()
+    if not request.allows_deleting(what):
+        # The agent took "Sag die Erinnerung ab" or "Vergiss das nicht" for this tool. A deleted fact
+        # is gone, so the sentence itself has the last word.
+        return ToolResult(NOTHING_FORGOTTEN, ok=False, outcome="missing")
     candidates = store.facts(person.id)
     created = context.state.created_memories if context.state is not None else []
     target = None
     if what.lower() in _LAST and created:
         target = next((m for m in candidates if m.id == created[-1]), None)
     if target is None and candidates:
-        # Words such as "das" or "mit" say nothing about which fact is meant.
-        meant = content_words(what)
+        # Words such as "das" or "mit" say nothing about which fact is meant, and neither do those
+        # of another request in the same sentence.
+        meant = content_words(what) - request.spared
         best = max(candidates, key=lambda m: (len(content_words(m.text) & meant), similarity(m.text, what)))
         same = similarity(best.text, what) >= SAME_FACT
         target = best if same or content_words(best.text) & meant else None
-    said = context.state.last_utterance if context.state is not None else ""
-    if target is not None or not is_everyday_request(said):
-        # A quote from a conversation could still hold what is to be forgotten, in any wording. Only
-        # when the action agent took "Sag die Erinnerung ab" for this tool, nobody asked for that.
-        store.withdraw_summaries(person.id)
-        if context.state is not None:
-            context.state.note_forget()
     if target is None:
         return ToolResult("Dazu hatte ich nichts gespeichert.", ok=False, outcome="missing")
     store.delete_memory(target.id)
