@@ -180,6 +180,11 @@ def home_anchor(server: McpServer) -> str:
     return json.dumps([server.id, server.url.rstrip("/"), server.created_at])
 
 
+# In the approvals book in place of the owner's word: it was taken back, or no longer counts,
+# for an entry at the address for every entity.
+WITHDRAWN = "withdrawn:"
+
+
 def held_anchor(server: McpServer) -> str:
     """What stays of the owner's word when it is taken back at the address for every entity.
 
@@ -187,7 +192,29 @@ def held_anchor(server: McpServer) -> str:
     into one. It stays tied to this entry at this address like the word itself, and is never
     read as the word.
     """
-    return f"withdrawn:{home_anchor(server)}"
+    return f"{WITHDRAWN}{home_anchor(server)}"
+
+
+def refusal_of(word: str, server: McpServer) -> str:
+    """What stays in the approvals book of a word for a server that does not count, or no longer.
+
+    Usually nothing. If it was said for this very entry at an address that reaches every entity,
+    or is what was left of such a word, the refusal for that address stays (:func:`held_anchor`),
+    also while the entry has another address. It can never allow anything: it only keeps Pebbo
+    from asking the entry for every entity should it get that address back.
+    """
+    return f"{WITHDRAWN}{word.removeprefix(WITHDRAWN)}" if _refused_address(word, server) else ""
+
+
+def _refused_address(word: str, server: McpServer) -> str:
+    """The address for every entity that a word, or what is left of one, was said for this entry at."""
+    try:
+        number, url, created_at = json.loads(word.removeprefix(WITHDRAWN))
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(url, str) or [number, created_at] != [server.id, server.created_at]:
+        return ""
+    return url if every_entity(url) else ""
 
 
 def is_home(store: Store, server: McpServer) -> bool:
@@ -199,20 +226,22 @@ def refused_word(word: str, server: McpServer) -> bool:
     """Whether a server with this entry in the approvals book is one Pebbo does not connect to.
 
     It is the home's Home Assistant, or was until the owner took the word back, and has the
-    address that reaches every entity.
+    address that reaches every entity. That address is the same one however it is written, so
+    an entry that comes back to it in another spelling is refused as well. The same path on
+    another host or port is a server the word was never said for.
     """
-    return every_entity(server.url) and word in (home_anchor(server), held_anchor(server))
+    if not every_entity(server.url):
+        return False
+    if word == home_anchor(server):
+        return True
+    earlier = _refused_address(word, server)
+    return bool(earlier) and _host_of(earlier) == _host_of(server.url)
 
 
 def set_home(store: Store, server: McpServer, home: bool) -> None:
     """Remember the owner's word for a server, or that it was taken back."""
-    if home:
-        anchor = home_anchor(server)
-    elif beyond_assist(store, server):
-        anchor = held_anchor(server)
-    else:
-        anchor = ""
-    approval_book(store).set_home(server.id, anchor)
+    book = approval_book(store)
+    book.set_home(server.id, home_anchor(server) if home else refusal_of(book.home(server.id), server))
 
 
 def forget_home(store: Store, server_id: int) -> None:
@@ -228,6 +257,12 @@ def _server_of(url: str) -> tuple[str, str | None, str | None, str | None, int |
     except ValueError:
         return None
     return parts.scheme, parts.username, parts.password, parts.hostname, port
+
+
+def _host_of(url: str) -> tuple[str | None, int | None] | None:
+    """The host and the port a request to an address goes to."""
+    server = _server_of(url)
+    return server[3:] if server is not None else None
 
 
 def assist_on_the_same_server(before: str, after: str) -> bool:
