@@ -86,8 +86,8 @@ During Wi-Fi setup the body runs an open hotspot with a web page. Someone within
 
 | Part | Bytes | SHA-256 |
 | --- | --- | --- |
-| Program | 2,691,584 | `a69b7de6d6552d5bb2a921be3964d3f23ff2a29268f808143bc3e8da2c7c8e3a` |
+| Program | 2,691,312 | `35385af04fcd3a7ce2a5d0b4b06624824c8e75e74a99478ed1f2d91e6b5be44d` |
 | Faces and font | 1,430,237 | `cfc66f53b19e5a11d5f4028b19aeb4d8d4d12bef2bcbe2aad14e6ac162575853` |
-| Image | 9,818,845 | `50741668215b30989f4f13cfa02b5d2c1ee9edbd67d164b39d0f7ff0c9e34afb` |
+| Image | 9,818,845 | `e3d659f395171ec19cb48f7eddc3e3ca30ce02002c97add0e220005e5565f5bd` |
 
-A second build in another new folder gave exactly the same image, byte for byte. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.
+A second build in another new folder on the same computer gave exactly the same image, byte for byte. Other computers and systems were not compared. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.
