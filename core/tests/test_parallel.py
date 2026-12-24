@@ -252,7 +252,8 @@ def test_project_configuration_checks_paths_before_dispatch(
     (tests / "test_one.py").write_text(
         "from pathlib import Path\ndef test_one(): Path('ran').touch()", "utf-8"
     )
-    code, output = pytest_in(core, "-c", "pyproject.toml", "-n", "2", *arguments)
+    basetemp = f"--basetemp={tmp_path / 'temp'}"  # Next to core, not in the user's shared directory.
+    code, output = pytest_in(core, basetemp, "-c", "pyproject.toml", "-n", "2", *arguments)
     if ".." in arguments:
         assert code == pytest.ExitCode.USAGE_ERROR and "test processes" in output.lower(), output
         assert "created:" not in output and not (core / "ran").exists()
