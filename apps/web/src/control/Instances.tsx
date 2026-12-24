@@ -37,7 +37,7 @@ export function Instances() {
                 ))}
               </ul>
               {overview.handoffs.some(({ status, direction }) => status === 'failed' && direction === 'out') && (
-                <p className="hint">{t.instances.neverSent}</p>
+                <p className="hint">{t.instances.unconfirmed}</p>
               )}
             </section>
           )}

@@ -64,10 +64,11 @@ test.each([
 });
 
 test.each([
-  ['de', /«Empfang nicht bestätigt» steht auch bei Entwürfen.* nie gesendet\.$/],
-  ['en', /^“Not confirmed” also marks drafts.* never sent\.$/],
-] as const)('explains in %s that an unconfirmed handoff may never have been sent', async (language, hint) => {
-  // An earlier draft that an update closed keeps its text and person.
+  ['de', /^«Empfang nicht bestätigt» heisst nicht, dass nichts ankam\. .*Update.*Wiederherstellung.* schon zugestellt sein\. Prüfe/],
+  ['en', /^“Not confirmed” does not mean that nothing arrived\. .*update.*restore.* already have been delivered\. Check/],
+] as const)('says in %s that an unconfirmed handoff may have arrived', async (language, hint) => {
+  // Nothing here shows whether a draft closed by an update (with its text) or by a restore (without) was
+  // sent: an earlier core could stop before it noted that, and a backup can be older than the approval.
   const earlier = { ...overview.handoffs[0]!, status: 'failed' };
   mockCore({ '/instances': { ...overview, handoffs: [earlier, { ...earlier, id: 5, person: '', content: '' }] } });
   renderPanel(<Instances />, language);
@@ -75,6 +76,7 @@ test.each([
   const entry = (await screen.findByText('Offerte nachfassen')).closest('li')!;
   expect(entry.querySelector('.entry-meta')!.textContent).toMatch(/ · Alex · /);
   expect(screen.getAllByText(hint)).toHaveLength(1);
+  expect(document.body.textContent).not.toMatch(/nie gesendet|never sent/);
 });
 
 test('does not explain an unconfirmed handoff where there is none', async () => {
@@ -84,7 +86,7 @@ test('does not explain an unconfirmed handoff where there is none', async () => 
   renderPanel(<Instances />);
 
   expect(await screen.findByText('Offerte nachfassen')).toBeDefined();
-  expect(screen.queryByText(/steht auch bei Entwürfen/)).toBeNull();
+  expect(screen.queryByText(/heisst nicht, dass nichts ankam/)).toBeNull();
 });
 
 test('a double click approves only the handoff that was read', async () => {
