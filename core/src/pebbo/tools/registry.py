@@ -11,6 +11,9 @@ after Pebbo's answer, so Pebbo never has to claim an action itself.
 Tools that act on the home set ``consent``: before one runs in a conversation, the person's
 sentence is read a second time to check that they want exactly this now. A question about a
 lamp is no wish to switch it, whatever the action agent picked. If in doubt, nothing happens.
+Such a tool is also not started once the person has spoken again or the conversation has ended
+since their sentence. If someone is speaking when it is about to start, Pebbo first waits for what
+they say and then checks everything again. What was already sent to a device stays done.
 
 The registry is where a call is carried out, so the checks sit here: it reads the person again,
 checks the tool's permission and asks its :class:`Guard` whether the call needs an approval
@@ -51,6 +54,11 @@ NOT_CHECKED = (
     "Getan habe ich nichts, weil ich gerade nicht prüfen konnte, ob du das möchtest. Versuch es bitte noch "
     "einmal."
 )
+NOT_HEARD = "Getan habe ich nichts, weil ich dich gerade nicht verstanden habe. Sag es mir bitte noch einmal."
+# The outcome of a tool that was not started because the person spoke again or left.
+CUT_OFF = "cut off"
+# How often a call may start over because someone began to speak while it was being checked.
+_ATTEMPTS = 3
 
 # What a person's sentence means for something Pebbo is about to do. Only "given" lets it happen.
 # question: they want to know something. change: they want it differently. refused: they do not
@@ -59,6 +67,21 @@ NOT_CHECKED = (
 Consent = Literal["given", "question", "change", "refused", "unclear", "failed"]
 # Reads the person's last sentence again for an action, described in German. Never raises.
 ConsentCheck = Callable[[str], Awaitable[Consent]]
+
+
+class Listening(Protocol):
+    """Whether someone said something Pebbo has not understood yet (``pebbo.voice.floor.Floor``)."""
+
+    @property
+    def open(self) -> bool: ...
+
+    @property
+    def lost(self) -> int:
+        """How often speech was never understood so far."""
+
+    async def understood(self, since: int | None = None) -> bool:
+        """Wait for it. False if that took too long, or if speech was lost after ``since``.
+        Returns at once when there is nothing."""
 
 
 @dataclass
@@ -78,6 +101,14 @@ class ToolContext:
     # right to, for example a phone that was unpaired, or a person whose profile or voice was
     # removed, while the model decided. Then nothing runs.
     allowed: Callable[[], bool] | None = None
+    # Whether someone is speaking right now, in a voice conversation.
+    floor: Listening | None = None
+    # Pebbo waited for someone's words, and the devices may have changed meanwhile. The approvals
+    # then read them once instead of relying on a recent reading, and clear this.
+    look_again: bool = False
+    # Set by the registry while it runs a tool: whether the call may still be sent, checked as
+    # right before the run and without waiting. For a tool that takes a moment before it sends.
+    still_stands: Callable[[], ToolResult | None] | None = None
     # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
     # carries the call out sets it, never a model or a client. It names the channel in approvals
     # and their log. For a routine it also says which routine's approval the call may rest on,
@@ -97,6 +128,11 @@ class ToolContext:
     # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
     # turn: it may end while a tool still runs, and its question must not reach the next conversation.
     talk: Any = field(init=False)
+    # How often Pebbo had been cut off in this conversation when the turn began (``talk.cuts``).
+    # Left out, it is taken when the context is made.
+    cuts: int | None = None
+    # How often speech had never been understood when the turn began (``floor.lost``), likewise.
+    lost: int | None = None
     # The fingerprint of the unknown voice that spoke this turn, if it was surely a single one. Kept
     # from the start of the turn, because someone else may speak while a tool is decided on.
     voice: Any = field(init=False)
@@ -104,10 +140,14 @@ class ToolContext:
     _turn: int = field(init=False)
 
     def __post_init__(self) -> None:
+        if self.lost is None and self.floor is not None:
+            self.lost = self.floor.lost
         self.talk = getattr(self.state, "routines", None)
         self.voice = self.state.unknown_voice() if self.state is not None else None
         self._conversation = getattr(self.state, "conversation", 0)
         self._turn = getattr(self.state, "turn_count", 0)
+        if self.cuts is None:
+            self.cuts = self._cuts_now()
 
     def same_conversation(self) -> bool:
         """Whether the conversation the tool was asked for in still goes on. What the state
@@ -122,6 +162,48 @@ class ToolContext:
         """Whether whoever asked still may. Ask again after every wait, right before acting."""
         return self.allowed is None or self.allowed()
 
+    def _cuts_now(self) -> int:
+        return int(getattr(self.talk, "cuts", 0))
+
+    def cut_off(self) -> bool:
+        """Whether someone spoke again, or the conversation ended, since this turn began."""
+        return self._cuts_now() != self.cuts
+
+    def interrupted(self) -> ToolResult | None:
+        """Why something the person agreed to must not be sent or saved at this very moment, or
+        ``None``. Waits for nothing, so what was checked before still holds afterwards.
+
+        :data:`LISTEN_FIRST` means that someone is speaking, who may be saying stop, or that what
+        was said since the turn began was never understood. Whoever gets it does nothing and hands
+        it back. The registry starts over once the words are understood, or gives the turn up.
+        """
+        if self.cut_off():
+            return ToolResult(ok=False, outcome=CUT_OFF)
+        if not self.stands():
+            return ToolResult(ok=False, outcome="revoked")
+        if self.floor is not None and (self.floor.open or self.floor.lost != self.lost):
+            return LISTEN_FIRST
+        return None
+
+    async def halted(self) -> ToolResult | None:
+        """Like :meth:`interrupted`, but hears out whoever is speaking first.
+
+        Nobody knows whether they said stop before their words are understood. If they never are,
+        nothing is done. Returns without waiting when nobody is speaking.
+        """
+        if self.floor is not None and not self.cut_off():
+            self.look_again = self.look_again or self.floor.open
+            if not await self.floor.understood(self.lost):
+                return self.interrupted() if self.cut_off() else self.not_heard()
+        stopped = self.interrupted()
+        return self.not_heard() if stopped is LISTEN_FIRST else stopped
+
+    def not_heard(self) -> ToolResult:
+        """Give the turn up: nothing else it wanted is started either."""
+        if self.talk is not None:
+            self.talk.cut_off()
+        return ToolResult(NOT_HEARD, ok=False, outcome="not heard")
+
 
 @dataclass
 class ToolResult:
@@ -132,6 +214,10 @@ class ToolResult:
     # A short machine-readable outcome, for example "stored", "deleted" or "denied".
     outcome: str = ""
     data: dict[str, Any] = field(default_factory=dict)
+
+
+# Not done yet: someone began to speak in the last moment. Never leaves the registry.
+LISTEN_FIRST = ToolResult(ok=False, outcome="listen first")
 
 
 @dataclass(frozen=True)
@@ -278,14 +364,22 @@ class ToolRegistry:
     async def _without_consent(
         self, tool: Tool, arguments: dict[str, Any], context: ToolContext
     ) -> ToolResult | None:
-        """The result of not running a tool because the person did not ask for it, else ``None``."""
+        """The result of not running a tool because the person did not ask for it, else ``None``.
+
+        The person also does not want it any more if they spoke again, said stop or left since.
+        :meth:`_carry_out` checks that once more right before the tool runs.
+        """
         if not tool.consent or context.consent is None:
             return None
+        if context.cut_off():
+            return ToolResult(ok=False, outcome=CUT_OFF)
         plan = self.preview(tool.name, arguments).text
         if not plan:
             details = "".join(f", {key}: {value}" for key, value in arguments.items())
             plan = f"das Werkzeug «{tool.description.split('. ', 1)[0]}» benutzen{details}"
         consent = await context.consent(plan)
+        if context.cut_off():
+            return ToolResult(ok=False, outcome=CUT_OFF)
         if consent == "given":
             return None
         if consent == "failed":
@@ -293,10 +387,44 @@ class ToolRegistry:
         # A question gets its answer from the conversation model, so there is nothing to add.
         return ToolResult("" if consent == "question" else NOT_WANTED, ok=False, outcome="unwanted")
 
+    async def _carry_out(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+        """Ask the guard and run the tool, or :data:`LISTEN_FIRST` if someone began to speak before
+        anything was sent. The guard judges the devices as they are now, so after waiting for
+        what was said it is asked again.
+        """
+        # Last of all, so a request for approval is only made for what the person asked for.
+        held = await self.guard.check(tool, arguments, context) if self.guard is not None else None
+        if held is not None:
+            return held
+        # The checks took a moment.
+        context.still_stands = lambda: self._withdrawn(tool, arguments, context)
+        withdrawn = context.still_stands()
+        return withdrawn if withdrawn is not None else await tool.run(context, arguments)
+
+    def _withdrawn(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult | None:
+        """Why a call that was checked may not be sent any more, or ``None``. Waits for nothing.
+
+        What is sent must be what was checked, for who the person is now: a source may have
+        registered the tool again, with another meaning.
+        """
+        if self._tools.get(tool.name) is not tool:
+            return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+        if not context.stands():
+            return ToolResult(ok=False, outcome="revoked")
+        if context.person is not None:
+            context.person = context.store.person(context.person.id)
+        denied = self.denial(tool, context)
+        if denied is not None:
+            return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
+        return context.interrupted() if tool.consent else None
+
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         """Run a tool after checking that the context still stands, the permission, in a
-        conversation the consent, and the guard. After these waits everything is
-        checked once more, right before the tool runs. Never raises."""
+        conversation the consent, and the guard. Never raises.
+
+        A tool that needs consent is not started once the person spoke again, said stop or left.
+        A call that is already on its way cannot be taken back.
+        """
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(ok=False, outcome="unknown")
@@ -314,22 +442,13 @@ class ToolRegistry:
             unwanted = await self._without_consent(tool, arguments, context)
             if unwanted is not None:
                 return unwanted
-            # Last of all, so a request for approval is only made for what the person asked for.
-            held = await self.guard.check(tool, arguments, context) if self.guard is not None else None
-            if held is not None:
-                return held
-            # The checks took a moment. What runs must be what was checked, for who the person
-            # is now: a source may have registered the tool again, with another meaning.
-            if self._tools.get(name) is not tool:
-                return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
-            if not context.stands():
-                return ToolResult(ok=False, outcome="revoked")
-            if context.person is not None:
-                context.person = context.store.person(context.person.id)
-            denied = self.denial(tool, context)
-            if denied is not None:
-                return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
-            return await tool.run(context, arguments)
+            for _attempt in range(_ATTEMPTS):
+                if tool.consent and (halted := await context.halted()) is not None:
+                    return halted
+                result = await self._carry_out(tool, arguments, context)
+                if result is not LISTEN_FIRST:
+                    return result
+            return context.not_heard()
         except Exception as error:
             logger.exception("Tool {} failed", name)
             return ToolResult(

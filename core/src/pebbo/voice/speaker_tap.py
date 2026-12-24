@@ -29,7 +29,7 @@ _MAX_SECONDS = 20
 _PRE_ROLL_SECONDS = 1.0
 # Speech after a longer silence is a new utterance. Without this limit, what a person said a
 # while ago would be identified together with what someone else says now, and sound like them.
-_JOIN_SECONDS = 5.0
+JOIN_SECONDS = 5.0
 
 
 class SpeakerTap(FrameProcessor):
@@ -97,7 +97,7 @@ class SpeakerTap(FrameProcessor):
             self._collecting = True
             self._ticket = self._state.speech_began()
             # Measured, not taken from the collected audio: that is also emptied when Pebbo speaks.
-            self._after_silence = self._clock() - self._stopped_at > _JOIN_SECONDS
+            self._after_silence = self._clock() - self._stopped_at > JOIN_SECONDS
             if self._after_silence:
                 self._chunks = []
             self._joined = bool(self._chunks)

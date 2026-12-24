@@ -44,6 +44,10 @@ class VoiceConfig:
     # Model that decides after each sentence what to remember or plan. Empty means llm_model.
     decision_model: str = field(default_factory=lambda: _env("DECISION_MODEL", ""))
     conversation_timeout: float = field(default_factory=lambda: float(_env("CONVERSATION_TIMEOUT", "20")))
+    # Speak the first clause of an answer before its sentence is complete (pebbo.voice.first_words).
+    speak_first_clause: bool = field(default_factory=lambda: _env("SPEAK_FIRST_CLAUSE", "1") == "1")
+    # Keep the GPU at speed while someone speaks to Pebbo in a conversation (pebbo.voice.models).
+    keep_gpu_awake: bool = field(default_factory=lambda: _env("KEEP_GPU_AWAKE", "0") == "1")
     require_wake_phrase: bool = field(default_factory=lambda: _env("REQUIRE_WAKE_PHRASE", "1") == "1")
 
 

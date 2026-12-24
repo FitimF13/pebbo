@@ -175,6 +175,8 @@ SETTINGS = {
         Setting("tts_pitch", _number(0.5, 2)),
         Setting("conversation_timeout", _number(1, 600)),
         Setting("require_wake_phrase", _switch),
+        Setting("speak_first_clause", _switch),
+        Setting("keep_gpu_awake", _switch),
         Setting("log_level", _one_of("TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL")),
     )
 }

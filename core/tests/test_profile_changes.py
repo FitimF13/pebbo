@@ -13,6 +13,16 @@ from typing import Any
 import numpy as np
 import pytest
 from clients import local_client
+from pipecat.frames.frames import (
+    Frame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+    TTSSpeakFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
+)
+from pipecat.processors.frame_processor import FrameDirection
 from test_routine_chat import TEACH, YES, light
 from test_routine_voice import VoiceRoom, play
 from test_turn_speakers import (
@@ -33,7 +43,7 @@ from pebbo.people.speaker import SpeakerRecognizer
 from pebbo.routines.tools import NOTHING_OPEN
 from pebbo.store import Person, Store
 from pebbo.tools.registry import GUEST_UNKNOWN, ContextSource, Tool, ToolContext, ToolRegistry, ToolResult
-from pebbo.voice import summary
+from pebbo.voice import assistant, summary
 from pebbo.voice.summary import keep_summary
 
 __all__ = ["decisions", "play"]  # Fixtures.
@@ -289,6 +299,39 @@ def test_removing_the_person_while_their_yes_is_checked(play: Play, how: str, co
         assert room.statuses() == ([] if how in ("replaced", "removed") else before)
 
     play(talk)
+
+
+@pytest.mark.parametrize("how", ["nothing", *WAYS])
+def test_a_confirmation_that_waits_for_a_pause_ends_with_the_voice(
+    decisions: Decisions, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    monkeypatch.setattr(assistant, "_CONFIRMATION_PAUSE_SECONDS", 0.0)
+
+    async def talk(room: Room) -> None:
+        async def gate(*frames: Frame) -> None:
+            for frame in frames:
+                await room.gate.process_frame(frame, FrameDirection.DOWNSTREAM)
+
+        deciding = decisions.hold()
+        decisions.next = list(REMEMBER)
+        await room.speak(room.alex.id)
+        room.write(TENNIS)
+        await room.handle()
+        await gate(LLMFullResponseStartFrame(), LLMTextFrame("Gern!"), LLMFullResponseEndFrame())
+        # Someone makes a sound, so Pebbo does not say yet what it did.
+        await gate(VADUserStartedSpeakingFrame())
+        deciding.set()
+        await room.personal.wait_for_decisions()
+        assert room.facts(room.alex) and room.gate.owes
+        if how != "nothing":
+            end(room.store, room.alex, how)
+        await gate(VADUserStoppedSpeakingFrame())
+        await asyncio.sleep(0.05)
+        said = [frame.text for frame in room.frames if isinstance(frame, TTSSpeakFrame)]
+        assert said == (["Hab ich mir gemerkt: Trinkt gern Pfefferminztee."] if how == "nothing" else [])
+        assert room.gate.owes == (how == "nothing")
+
+    scene(talk, decisions)
 
 
 def test_a_deleted_voice_can_be_introduced_again_in_the_same_conversation(decisions: Decisions) -> None:

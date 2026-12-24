@@ -206,6 +206,9 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
     While awake, "Stopp" or "Ruhe" ends the conversation at once without an answer, and a
     goodbye ends it after Pebbo has said goodbye.
 
+    ``own_voice`` tells whether a transcript is only Pebbo's own voice, whose words count for
+    nothing of this.
+
     ``on_dropped`` runs when speech is ignored because Pebbo sleeps, with whether its transcript
     is of the latest speech.
     """
@@ -215,9 +218,11 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         *,
         timeout: float,
         fragment_seconds: float = 4.0,
+        own_voice: Callable[[str], bool] = lambda _text: False,
         on_dropped: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__(phrases=["hey pebbo"], timeout=timeout)
+        self._own_voice = own_voice
         self._on_dropped = on_dropped
         self._fragment = ""
         self._fragment_at = 0.0
@@ -228,13 +233,16 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
 
     async def process_frame(self, frame: Frame) -> ProcessFrameResult | None:
         if self.state == _WakeState.AWAKE:
-            if isinstance(frame, TranscriptionFrame) and is_sleep_command(frame.text):
+            said = frame.text if isinstance(frame, TranscriptionFrame) else ""
+            if self._own_voice(said):
+                said = ""
+            if is_sleep_command(said):
                 logger.info("Sleep command heard")
                 await self.broadcast_frame(InterruptionFrame)
                 await self.trigger_reset_aggregation()
                 self.go_to_sleep()
                 return None
-            if isinstance(frame, TranscriptionFrame) and is_farewell(frame.text):
+            if is_farewell(said):
                 self._farewell, self._farewell_at = "heard", time.monotonic()
             elif isinstance(frame, BotStartedSpeakingFrame) and self._farewell == "heard":
                 self._farewell = "replying"
@@ -266,6 +274,8 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
             self._transition_to_idle()
 
     def _check_wake_phrase(self, text: str) -> bool:
+        if self._own_voice(text):
+            return False
         now = time.monotonic()
         recent = self._fragment if now - self._fragment_at <= self._fragment_seconds else ""
         candidate = f"{recent} {text}".strip()

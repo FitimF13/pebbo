@@ -4,7 +4,7 @@
 
 | Path | Content |
 | --- | --- |
-| `core/` | Core service in Python: FastAPI, the Pipecat voice pipeline, the network guard, and in `tools/` the [end-to-end voice script and the model probes](running.md#testing-without-a-microphone) |
+| `core/` | Core service in Python: FastAPI, the Pipecat voice pipeline, the network guard, and in `tools/` the [end-to-end voice script, the latency measurement and the model probes](running.md#testing-without-a-microphone) |
 | `apps/web/` | PC app with face and voice client, and web settings (React, Vite) |
 | `apps/mobile/` | Native iOS and Android app (Expo, React Native), see [phone app](phone.md) |
 | `packages/contracts/` | TypeScript types for the core's API, shared by the apps |

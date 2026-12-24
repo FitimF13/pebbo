@@ -81,7 +81,7 @@ flowchart LR
 ```
 
 - The pipeline is built on a voice agent framework (candidate: Pipecat) with local services: openWakeWord, Silero VAD, a turn detection model, faster-whisper on the GPU, and a German speech synthesis model.
-- Speech recognition keeps running while Pebbo speaks. Short backchannels are ignored, stop words and real content interrupt.
+- Speech recognition keeps running while Pebbo speaks. Short backchannels are ignored, stop words and real content interrupt. The same holds while an action or its confirmation is still to come; what was begun to be said and is not understood yet is kept in one place (`pebbo.voice.floor`), and nothing is sent to a device before it is.
 - Each stage sits behind an interface, so a future full-duplex speech model can replace recognition, model and synthesis in one step.
 
 ## Data and separation

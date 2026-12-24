@@ -22,6 +22,8 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     LLMTextFrame,
     TTSSpeakFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from routine_probe import TURN_OFF, SimulatedHome
@@ -117,6 +119,7 @@ class VoiceRoom(Room):
         await self._everywhere(BotStartedSpeakingFrame())
         if to_the_end:
             await self._everywhere(BotStoppedSpeakingFrame())
+            self.gate.heard(self.gate._turn)
         return " ".join(self.spoken)
 
     async def says(self, who: int, text: str, *calls: Call, **more: Any) -> str:
@@ -246,6 +249,53 @@ def test_a_yes_cut_off_during_the_second_look_saves_nothing(play: Callable[[Scen
         assert room.statuses() == ["draft"]
         said = await room.says(room.sara.id, "Ja, bitte", YES)
         assert said.startswith(AGAIN) if how == "speaks again" else said == NOTHING_OPEN
+        assert room.statuses() == ["draft"]
+
+    play(scene)
+
+
+async def _answer_spoken(room: VoiceRoom) -> None:
+    """Pebbo has said its answer. It is not held back, so the tools can still be running."""
+    for frame in (BotStartedSpeakingFrame(), BotStoppedSpeakingFrame()):
+        await room._everywhere(frame)
+
+
+def test_a_yes_cut_off_after_the_answer_was_spoken_saves_nothing(play: Callable[[Scene], None]) -> None:
+    async def scene(room: VoiceRoom) -> None:
+        await room.teach()
+        done = room.meanwhile["consent"] = threading.Event()
+        await room.hear(room.sara.id, "Ja, bitte", YES)
+        await _answer_spoken(room)
+        # Pebbo is silent again, but still takes the second look when the person speaks.
+        await room.while_thinking("consent", room.interrupt)
+        done.set()
+        await room.personal.wait_for_decisions()
+        assert room.statuses() == ["draft"]
+        assert (await room.says(room.sara.id, "Ja, bitte", YES)).startswith(AGAIN)
+        assert room.statuses() == ["draft"]
+
+    play(scene)
+
+
+def test_a_question_that_waited_for_a_pause_and_was_dropped_cannot_be_answered(
+    play: Callable[[Scene], None],
+) -> None:
+    async def scene(room: VoiceRoom) -> None:
+        async def murmur() -> None:
+            # "Mhm" does not interrupt Pebbo, but Pebbo does not start a sentence into it either.
+            await room.gate.process_frame(VADUserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+
+        done = room.meanwhile["structure"] = threading.Event()
+        await room.hear(room.sara.id, "Mach jeden Morgen Licht", TEACH, routine=light())
+        await _answer_spoken(room)
+        await room.while_thinking("structure", murmur)
+        done.set()
+        await room.personal.wait_for_decisions()
+        assert room.spoken == [] and room.statuses() == ["draft"]
+        # The murmur becomes a sentence: the question that waited is never spoken.
+        await room.interrupt()
+        await room.gate.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        assert (await room.says(room.sara.id, "Ja, bitte", YES)).startswith(AGAIN)
         assert room.statuses() == ["draft"]
 
     play(scene)

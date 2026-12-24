@@ -43,6 +43,7 @@ from test_turn_speakers import DENTIST, GUEST, OTHER_GUEST, Decisions, Room, dec
 from pebbo.people.speaker import SAMPLE_RATE
 from pebbo.voice.assistant import PersonalContext
 from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, SpokenTextMemory
+from pebbo.voice.floor import Floor
 from pebbo.voice.speaker_tap import SpeakerTap
 from pebbo.voice.turn_end import TranscriptTurnStopStrategy
 from pebbo.voice.wake import PebboWakeStrategy
@@ -128,7 +129,10 @@ class LiveRoom(Room):
         self.turns = Finished()
         self.model = Model()
         self.done: list[list[str]] = []
-        self.personal = PersonalContext(self.state, "http://127.0.0.1:1", "test", registry=self._tools())
+        floor = Floor()
+        self.personal = PersonalContext(
+            self.state, "http://127.0.0.1:1", "test", registry=self._tools(), floor=floor
+        )
         self.wake = PebboWakeStrategy(timeout=60, on_dropped=self.state.words_dropped)
 
         async def on_sleep(_strategy: object) -> None:
@@ -143,6 +147,7 @@ class LiveRoom(Room):
                         self.wake,
                         BackchannelAwareTurnStartStrategy(
                             spoken=SpokenTextMemory(),
+                            floor=floor,
                             on_words=self.state.words_arrived,
                             on_dropped=self.state.words_dropped,
                         ),
