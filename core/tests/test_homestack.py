@@ -39,7 +39,18 @@ BOTH = "Home Assistant and Music Assistant"
 UNSEALED = "The home stack's network is not shown to be sealed off from the internet."
 LOGS = "See: docker compose logs sandbox"
 STOP_NOW = "Stop the stack now: uv run python -m pebbo.homestack stop"
-URGENT = ["--timeout", "30", "homeassistant", "music-assistant"]
+INSIDE = "The check inside the sealed network did not pass."
+UNKNOWN = (
+    "Docker did not say which containers of the home stack run. They may be running, and nothing "
+    "shows that they are sealed."
+)
+NOT_CONFIRMED = (
+    f"{BOTH} are not confirmed to be stopped and may still run with a way out. Stop them in Docker "
+    "yourself, or stop Docker."
+)
+# A stop that gives 30 seconds, and one that gives each service its own time.
+URGENT = (30, ["homeassistant", "music-assistant"])
+GENTLE = (None, ["homeassistant", "music-assistant"])
 ENDPOINT = "unix:///run/synthetic/docker.sock"
 REQUIREMENTS = "Docker Engine 28.3.3 or newer with Docker Compose 2.20 or newer"
 OWN_NAME = re.compile(r"Pebbo [0-9a-f]{8}")
@@ -311,12 +322,27 @@ class Docker:
         self.unhealthy: set[str] = set()
         # The sandbox ends as soon as it starts, and Docker keeps starting it again.
         self.ending = False
-        # Docker cannot stop a container.
-        self.stuck = False
+        # Containers that Docker cannot stop.
+        self.stuck: set[str] = set()
+        # Services that are not ready, or do not even run, after a start.
+        self.crashing: set[str] = set()
+        # How many of the next questions for the stack's containers fail. -1: every one.
+        self.silent = 0
+        # The same, but only once a command such as "up" or "stop" ran.
+        self.silent_after: dict[str, int] = {}
+        # What the engine says when it cannot be used.
+        self.excuse = "Cannot connect to the Docker daemon."
+        # What ``docker compose restart`` and ``start`` answer.
+        self.refuses: set[str] = set()
+        # The folder the containers belong to, which Compose notes on each of them.
+        self.folder = ""
+        self.sandbox_ports: dict[str, Any] = {}
         # What Docker itself added to the environment of a container.
         self.environment: dict[str, list[str]] = {}
         # Instead of running the snapshot tool: what it printed before it ended with an error.
         self.tool_printed: str | None = None
+        # Its container works on although the command ended.
+        self.leaves_tool = False
         self.internal = True
         self.shared = True
         self.host_ip = "127.0.0.1"
@@ -336,11 +362,25 @@ class Docker:
                 found.append(rest[1:])
         return found
 
+    def stops(self) -> list[tuple[int | None, list[str]]]:
+        """Every ``docker stop``: the seconds it gives, and the containers."""
+        found: list[tuple[int | None, list[str]]] = []
+        for line in self.calls:
+            if line[1] == "stop":
+                timed = line[2] == "--timeout"
+                names = [word.removeprefix("id-") for word in line[4 if timed else 2 :]]
+                found.append((int(line[3]) if timed else None, names))
+        return found
+
+    def tools(self) -> list[str]:
+        """What the snapshot tool was asked to do, in order."""
+        return [rest[8] for rest in (line[8:] for line in self.calls) if rest[:2] == ["--profile", "tools"]]
+
     def changes(self) -> list[list[str]]:
         """Every recorded command line that is not a mere question."""
         questions = (["compose", "version"], ["version", "--format"], ["image", "inspect"])
         asked = [line for line in self.calls if line[1:3] not in questions and line[2] != "inspect"]
-        return [line for line in asked if line[8:9] not in (["ps"], ["exec"])]
+        return [line for line in asked if line[1] not in ("ps", "exec")]
 
     def _started(self) -> str:
         self._tick += 1
@@ -350,6 +390,8 @@ class Docker:
         if self.containers.get(name, {}).get("State") != "running":
             self.containers[name] = {"State": "running", "Health": "healthy", "StartedAt": self._started()}
         self.containers[name]["Health"] = "unhealthy" if name in self.unhealthy else "healthy"
+        if name in self.crashing:
+            self.containers[name].update(State="restarting", Health="")
 
     def restart_alone(self, name: str) -> None:
         self.containers[name]["StartedAt"] = self._started()
@@ -365,19 +407,32 @@ class Docker:
         if line[1:3] == ["compose", "version"]:
             return Completed(0, self.compose_version + "\n")
         if not self.engine:
-            return Completed(1, "", "Cannot connect to the Docker daemon.")
+            return Completed(1, "", self.excuse)
         if line[1] == "version":
             return Completed(0, self.engine_version + "\n")
         if line[1:3] == ["image", "inspect"]:
-            return Completed(0 if line[-1] in self.images else 1, "")
+            has = line[-1] in self.images
+            return Completed(0, "") if has else Completed(1, "", f"Error: No such image: {line[-1]}")
         if line[1] == "pull":
             if self.registry:
                 self.images.add(line[-1])
             return Completed(0 if self.registry else 1, "")
         if line[1:3] == ["network", "inspect"]:
             return Completed(0, json.dumps([{"Name": line[3], "Internal": self.internal}]))
+        if line[1] == "ps":
+            label = f"label=com.docker.compose.project={PROJECT}"
+            assert line[2:] == ["--all", "--quiet", "--no-trunc", "--filter", label]
+            if self.silent:
+                self.silent -= 1
+                return Completed(1, "", "Error response from daemon: synthetic")
+            return Completed(0, "".join(f"id-{name}\n" for name in self.containers))
         if line[1:3] == ["container", "inspect"]:
-            return self._container(line[3].removeprefix("id-"))
+            return Completed(0, json.dumps([self._container(word.removeprefix("id-")) for word in line[3:]]))
+        if line[1] == "exec":
+            return self._exec(line[2].removeprefix("id-"), line[3:])
+        if line[1] == "stop":
+            self.silent = self.silent_after.pop("stop", self.silent)
+            return self._stop([word.removeprefix("id-") for word in line[4 if "--timeout" in line else 2 :]])
         assert line[1:8] == [
             "compose",
             "--project-name",
@@ -390,11 +445,25 @@ class Docker:
         assert cwd is not None
         if not (cwd / "compose.yaml").is_file():
             return Completed(1, "", "no configuration file provided")
+        if "broken" in (cwd / "compose.yaml").read_text(encoding="utf-8"):
+            return Completed(15, "", "yaml: synthetic")
         return self._compose(line[8:], cwd)
 
-    def _container(self, name: str) -> Completed:
-        if name not in self.containers:
-            return Completed(1, "[]", "no such container")
+    def _exec(self, name: str, command: list[str]) -> Completed:
+        if self.containers.get(name, {}).get("State") != "running":
+            return Completed(1, "", "container is not running")
+        if name == SANDBOX:
+            return Completed(0 if self.report["sealed"] else 1, json.dumps(self.report) + "\n")
+        assert name == HOME_ASSISTANT and "check_config" in command
+        return Completed(0 if self.configuration_valid else 1, "")
+
+    def _stop(self, names: list[str]) -> Completed:
+        for name in names:
+            if name not in self.stuck:
+                self.containers[name].update(State="exited", Health="")
+        return Completed(1 if self.stuck & set(names) else 0, "")
+
+    def _container(self, name: str) -> dict[str, Any]:
         published = {
             "8123/tcp": [{"HostIp": self.host_ip, "HostPort": "8123"}],
             "8095/tcp": [{"HostIp": self.host_ip, "HostPort": "8095"}],
@@ -402,37 +471,42 @@ class Docker:
         joined = name in (HOME_ASSISTANT, MUSIC_ASSISTANT)
         networks = {SANDBOX: [SEALED], GATEWAY: [f"{PROJECT}_edge", SEALED]}.get(name, [])
         both = [name for variable in layout.PROXY_VARIABLES for name in (variable, variable.lower())]
-        described = {
-            "Id": f"full-{name}",
-            "State": {"StartedAt": self.containers[name]["StartedAt"]},
+        container = self.containers[name]
+        described: dict[str, Any] = {
+            "Id": f"id-{name}",
+            "State": {
+                "Status": container["State"],
+                "StartedAt": container["StartedAt"],
+                **({"Health": {"Status": container["Health"]}} if container["Health"] else {}),
+            },
             # As the compose file sets them: every proxy variable is there and empty.
-            "Config": {"Env": ["PATH=/usr/local/bin", *(f"{entry}=" for entry in both)]},
+            "Config": {
+                "Image": REFERENCES[1] if name == MUSIC_ASSISTANT else REFERENCES[0],
+                "Env": ["PATH=/usr/local/bin", *(f"{entry}=" for entry in both)],
+                "Labels": {
+                    "com.docker.compose.project": PROJECT,
+                    "com.docker.compose.service": name,
+                    "com.docker.compose.project.working_dir": self.folder,
+                    "com.docker.compose.oneoff": "True" if name == "snapshot" else "False",
+                },
+            },
             "HostConfig": {
-                "NetworkMode": "container:full-sandbox" if joined and self.shared else "bridge",
+                "NetworkMode": "container:id-sandbox" if joined and self.shared else "bridge",
                 "Privileged": False,
-                "PortBindings": published if name == GATEWAY else {},
+                "PortBindings": {GATEWAY: published, SANDBOX: self.sandbox_ports}.get(name, {}),
                 "Dns": [] if joined else ["127.0.0.1"],
             },
             "NetworkSettings": {"Networks": {network: {} for network in networks}},
         }
-        described["Config"]["Env"] += self.environment.get(name, [])  # type: ignore[index]
-        return Completed(0, json.dumps([described]))
+        described["Config"]["Env"] += self.environment.get(name, [])
+        return described
 
     def _compose(self, rest: list[str], cwd: Path) -> Completed:
         command, names = rest[0], rest[1:]
-        if command == "ps":
-            listed = [
-                {
-                    "Service": name,
-                    "ID": f"id-{name}",
-                    "State": container["State"],
-                    "Health": container["Health"],
-                }
-                for name, container in self.containers.items()
-            ]
-            return Completed(0, "\n".join(json.dumps(item) for item in listed))
         if command == "up":
             assert names[names.index("--pull") + 1] == "never"
+            self.folder = str(cwd)
+            self.silent = self.silent_after.pop("up", self.silent)
             # Pebbo's own containers run in the image of Home Assistant.
             if images.HOME_ASSISTANT.reference not in self.images:
                 return Completed(1, "", "No such image")
@@ -451,28 +525,15 @@ class Docker:
             (cwd / "homeassistant" / ".HA_VERSION").write_text(
                 images.HOME_ASSISTANT.version, encoding="utf-8"
             )
-            return Completed(1 if self.unhealthy or len(wanted) < 3 else 0, "")
-        if command == "stop":
-            names = names[2:] if names[:1] == ["--timeout"] else names
-            if self.stuck:
-                return Completed(1, "", "cannot stop container")
-            for name in names or list(self.containers):
-                self.containers[name].update(State="exited", Health="")
-            return Completed(0, "")
+            return Completed(1 if self.unhealthy or self.crashing or len(wanted) < 3 else 0, "")
+        if command in self.refuses:
+            return Completed(1, "", "synthetic")
         if command in ("start", "restart"):
             for name in names:
                 if command == "restart":
                     self.containers[name]["State"] = "exited"
                 self._run(name)
             return Completed(0, "")
-        if command == "exec":
-            assert names[0] == "--no-TTY"
-            if self.containers.get(names[1], {}).get("State") != "running":
-                return Completed(1, "", "service is not running")
-            if names[1] == SANDBOX:
-                return Completed(0 if self.report["sealed"] else 1, json.dumps(self.report) + "\n")
-            assert "check_config" in names
-            return Completed(0 if self.configuration_valid else 1, "")
         assert rest[:7] == ["--profile", "tools", "run", "--rm", "--no-deps", "--no-TTY", "snapshot"]
         self.warm.append(
             [
@@ -481,6 +542,8 @@ class Docker:
                 if self.containers.get(name, {}).get("State") == "running"
             ]
         )
+        if self.leaves_tool:
+            self.containers["snapshot"] = {"State": "running", "Health": "", "StartedAt": "synthetic"}
         if self.tool_printed is not None:
             return Completed(1, self.tool_printed)
         printed = io.StringIO()
@@ -814,7 +877,7 @@ def test_install_stops_when_an_image_cannot_be_downloaded(
     tmp_path: Path, docker: Docker, home: HomeAssistant
 ) -> None:
     docker.registry = False
-    with pytest.raises(HomeStackError, match=r"could not be downloaded from ghcr\.io\. Nothing was changed"):
+    with pytest.raises(HomeStackError, match=r"could not be downloaded from ghcr\.io\. Nothing was updated"):
         make(docker, home).install(tmp_path)
     assert list(tmp_path.iterdir()) == []
     assert docker.compose("up") == []
@@ -919,7 +982,7 @@ def test_the_services_never_start_on_a_network_that_is_not_sealed(
     inside = "The check inside the sealed network did not pass."
     assert str(raised.value) == f"{UNSEALED} {BOTH} were not started. {inside} {LOGS}"
     assert HOME_ASSISTANT not in docker.containers and MUSIC_ASSISTANT not in docker.containers
-    assert docker.compose("stop") == [] and home.account == {}
+    assert docker.stops() == [] and home.account == {}
 
 
 @pytest.mark.parametrize(
@@ -950,9 +1013,12 @@ def test_a_stack_that_is_not_sealed_is_stopped_before_it_gets_an_account(
         make(docker, home).install(tmp_path)
 
     shown = str(raised.value)
-    assert shown.startswith(f"The home stack is not sealed. {BOTH} were stopped. ") and message in shown
+    lost = (
+        "The home stack is not shown to be open to this computer only." if fault == "published" else UNSEALED
+    )
+    assert shown.startswith(f"{lost} {BOTH} were stopped. ") and message in shown
     assert "192.0.2.7" not in shown
-    assert docker.compose("stop") == [URGENT]
+    assert docker.stops() == [URGENT]
     assert docker.containers[HOME_ASSISTANT]["State"] == "exited"
     assert docker.containers[MUSIC_ASSISTANT]["State"] == "exited"
     assert home.account == {}
@@ -976,15 +1042,15 @@ def test_a_stack_that_loses_its_seal_while_it_runs_is_stopped(
     assert found["home_stack_services"].fix == ""  # starting is not what helps here
     assert (found["home_stack_network"].status, found["home_stack_network"].fix) == ("error", STOP_NOW)
     assert found["home_stack_network"].message == (
-        f"{BOTH} run although the network is not shown to be sealed. {ROUTE}"
+        f"{BOTH} are not stopped although the network is not shown to be sealed. {ROUTE}"
     )
-    assert docker.compose("stop") == []  # a check changes nothing
+    assert docker.stops() == []  # a check changes nothing
 
     with pytest.raises(HomeStackError) as raised:
         getattr(stack, action)(tmp_path)
 
     assert str(raised.value) == f"{UNSEALED} {BOTH} were stopped. {ROUTE} {LOGS}"
-    assert docker.compose("stop") == [URGENT]
+    assert docker.stops() == [URGENT]
     assert docker.compose("restart") == []  # nothing is restarted on such a network either
     assert [docker.containers[name]["State"] for name in (HOME_ASSISTANT, MUSIC_ASSISTANT)] == ["exited"] * 2
     assert set(home.long_lived) == token and len(home.revoked) == 1  # nobody signed in again
@@ -1013,14 +1079,14 @@ def test_a_sandbox_that_ended_because_it_lost_its_seal_is_no_reason_to_keep_runn
 
     found = {check.id: check for check in stack.check(tmp_path)}
     assert found["home_stack_network"].message == (
-        f"{BOTH} run although the network is not shown to be sealed. {inside}"
+        f"{BOTH} are not stopped although the network is not shown to be sealed. {inside}"
     )
     assert found["home_stack_network"].fix == STOP_NOW
 
     with pytest.raises(HomeStackError) as raised:
         stack.start(tmp_path)
     assert str(raised.value) == f"{UNSEALED} {BOTH} were stopped. {inside} {LOGS}"
-    assert docker.compose("stop") == [URGENT]
+    assert docker.stops() == [URGENT]
 
 
 def test_services_that_cannot_be_stopped_are_not_reported_as_stopped(
@@ -1030,14 +1096,13 @@ def test_services_that_cannot_be_stopped_are_not_reported_as_stopped(
     stack.install(tmp_path)
     docker.unhealthy = {SANDBOX}
     docker.containers[SANDBOX]["Health"] = "unhealthy"
-    docker.stuck = True
+    docker.stuck = {HOME_ASSISTANT}
 
     with pytest.raises(HomeStackError) as raised:
         stack.start(tmp_path)
 
     shown = str(raised.value)
-    assert f"{BOTH} could not be stopped and may still run with a way out." in shown
-    assert "Stop them in Docker yourself, or stop Docker." in shown
+    assert NOT_CONFIRMED in shown
     assert "were stopped" not in shown and "were not started" not in shown
     assert docker.containers[HOME_ASSISTANT]["State"] == "running"
 
@@ -1045,7 +1110,7 @@ def test_services_that_cannot_be_stopped_are_not_reported_as_stopped(
     docker.unhealthy = set()
     docker.containers[SANDBOX]["Health"] = "healthy"
     docker.internal = False
-    with pytest.raises(HomeStackError, match="could not be stopped and may still run with a way out"):
+    with pytest.raises(HomeStackError, match="not confirmed to be stopped and may still run with a way out"):
         stack.start(tmp_path)
 
 
@@ -1082,11 +1147,482 @@ def test_starting_names_an_image_that_is_gone_and_downloads_nothing(
         "The image of Music Assistant is not on this computer any more, so the stack cannot start "
         f"completely. {advice}"
     )
-    assert docker.containers[HOME_ASSISTANT]["State"] == "running" and docker.compose("stop") == [[]]
+    assert docker.containers[HOME_ASSISTANT]["State"] == "running" and docker.stops() == [
+        GENTLE,
+        (None, [SANDBOX, GATEWAY]),
+    ]
 
     assert len([line for line in docker.calls if line[1] == "pull"]) == 2  # those of the installation
     assert stack.install(tmp_path) == first
     assert all(container["State"] == "running" for container in docker.containers.values())
+
+
+# --- something fails while the two services may be running ---
+
+
+def open_up(docker: Docker, fault: str) -> str:
+    """Let Docker report the stack as open in one way. Returns what must be said about it."""
+    if fault == "external":
+        docker.internal = False
+        return "Docker does not report the stack's network as internal."
+    if fault == "proxy":
+        docker.environment = {HOME_ASSISTANT: ["HTTPS_PROXY=http://192.0.2.7:3128"]}
+        return "Docker handed a proxy setting on to Home Assistant."
+    if fault == "published":
+        docker.host_ip = "0.0.0.0"  # noqa: S104
+        return "Port 8123/tcp is reachable from other computers."
+    assert fault == "sandbox port"
+    docker.sandbox_ports = {"8123/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18123"}]}
+    return "The sealed network publishes a port of its own."
+
+
+FAULTS = ["external", "proxy", "published", "sandbox port"]
+
+
+def states(docker: Docker) -> list[str]:
+    return [docker.containers[name]["State"] for name in (HOME_ASSISTANT, MUSIC_ASSISTANT)]
+
+
+@pytest.mark.parametrize("fault", FAULTS)
+@pytest.mark.parametrize("cause", ["unhealthy", "crashing", "image gone"])
+def test_an_open_stack_is_stopped_although_a_service_is_not_ready(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, cause: str, fault: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    said = "Not ready either: Music Assistant."
+    if cause == "image gone":
+        docker.images.discard(images.MUSIC_ASSISTANT.reference)
+        docker.containers.pop(MUSIC_ASSISTANT)
+        said = "The image of Music Assistant is not on this computer any more"
+    else:
+        getattr(docker, cause).add(MUSIC_ASSISTANT)
+    message = open_up(docker, fault)
+    docker.containers.get(MUSIC_ASSISTANT, {}).update(State="restarting", Health="")
+
+    found = {check.id: check for check in stack.check(tmp_path)}
+    assert found["home_stack_services"].status == "error" and found["home_stack_services"].fix == ""
+    reported = found["home_stack_network" if fault in ("external", "proxy") else "home_stack_access"]
+    assert (reported.status, reported.fix) == ("error", STOP_NOW) and message in reported.message
+    assert docker.stops() == []
+
+    with pytest.raises(HomeStackError) as raised:
+        stack.start(tmp_path)
+
+    shown = str(raised.value)
+    assert message in shown and said in shown and "192.0.2.7" not in shown
+    stopped = [name for name in (HOME_ASSISTANT, MUSIC_ASSISTANT) if name in docker.containers]
+    assert docker.stops() == [(30, stopped)]
+    assert ("Home Assistant was stopped." if cause == "image gone" else f"{BOTH} were stopped.") in shown
+    assert all(docker.containers[name]["State"] == "exited" for name in stopped)
+
+
+@pytest.mark.parametrize("cause", ["unhealthy", "crashing"])
+def test_a_sealed_stack_keeps_running_although_a_service_is_not_ready(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, cause: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    getattr(docker, cause).add(MUSIC_ASSISTANT)
+
+    with pytest.raises(HomeStackError, match=r"^Not ready after starting: Music Assistant\."):
+        stack.start(tmp_path)
+
+    assert docker.stops() == [] and docker.containers[HOME_ASSISTANT]["State"] == "running"
+    found = {check.id: check.status for check in stack.check(tmp_path)}
+    assert (found["home_stack_network"], found["home_stack_access"]) == ("ok", "ok")
+
+
+@pytest.mark.parametrize("fault", [*FAULTS, "sandbox", ""])
+@pytest.mark.parametrize("failing", ["configuration", "restart"])
+def test_a_restart_that_fails_leaves_nothing_running_on_an_open_stack(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, failing: str, fault: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    if failing == "configuration":
+        docker.configuration_valid = False
+    else:
+        docker.refuses = {"restart"}
+    message = ""
+    if fault == "sandbox":
+        docker.unhealthy, message = {SANDBOX}, INSIDE
+        docker.containers[SANDBOX]["Health"] = "unhealthy"
+    elif fault:
+        message = open_up(docker, fault)
+
+    with pytest.raises(HomeStackError) as raised:
+        stack.restart(tmp_path)
+
+    assert message in str(raised.value)
+    if failing == "configuration":
+        assert "it was not restarted. Correct configuration.yaml" in str(raised.value)
+    if fault:
+        assert f"{BOTH} were stopped." in str(raised.value)
+        assert docker.stops() == [URGENT] and states(docker) == ["exited"] * 2
+        assert docker.compose("restart") == []  # never restarted on an open network
+    else:
+        assert docker.stops() == [] and states(docker) == ["running"] * 2
+
+
+def test_a_failed_reconnection_leaves_nothing_running_on_an_open_stack(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    docker.restart_alone(SANDBOX)
+    docker.refuses = {"restart"}
+    message = open_up(docker, "external")
+    with pytest.raises(HomeStackError, match="could not be restarted") as raised:
+        stack.start(tmp_path)
+    assert message in str(raised.value) and docker.stops() == [URGENT]
+
+
+@pytest.mark.parametrize("fault", ["external", ""])
+@pytest.mark.parametrize("failing", ["download", "files", "restore", "tool"])
+def test_an_action_that_is_refused_early_still_stops_an_open_stack(
+    tmp_path: Path,
+    docker: Docker,
+    home: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    failing: str,
+    fault: str,
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+    ups = len(docker.compose("up"))
+    if failing == "download":
+        docker.images.discard(images.MUSIC_ASSISTANT.reference)
+        docker.registry, expected = False, "Music Assistant could not be downloaded"
+    elif failing == "files":
+
+        def full(path: Path, text: str, mode: int) -> Path:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        (directory / "tools" / "forward.py").write_text("# changed\n", encoding="utf-8")
+        monkeypatch.setattr(layout, "_prepare", full)
+        expected = "files cannot be written"
+    elif failing == "restore":
+        (directory / ".restore-synthetic").mkdir()
+        docker.containers[MUSIC_ASSISTANT].update(State="exited", Health="")
+        expected = "A restore did not finish"
+    else:
+        docker.containers["snapshot"] = {"State": "running", "Health": "", "StartedAt": "synthetic"}
+        expected = "A snapshot or a restore still runs in Docker."
+    message = open_up(docker, fault) if fault else ""
+    before = states(docker)
+
+    with pytest.raises(HomeStackError, match=expected) as raised:
+        stack.install(tmp_path)
+
+    assert message in str(raised.value) and len(docker.compose("up")) == ups
+    if fault:
+        stopped = [
+            name
+            for name, state in zip((HOME_ASSISTANT, MUSIC_ASSISTANT), before, strict=True)
+            if state != "exited"
+        ]
+        assert docker.stops() == [(30, stopped)] and states(docker) == ["exited"] * 2
+    else:
+        assert docker.stops() == [] and states(docker) == before
+    assert docker.containers.get("snapshot", {"State": "running"})["State"] == "running"
+
+
+# --- states that are not plainly running, or not known ---
+
+ALIVE = ["restarting", "paused", "removing", "a state of a later Docker"]
+
+
+@pytest.mark.parametrize("state", ALIVE)
+def test_only_a_service_that_has_ended_counts_as_stopped(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, state: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    docker.containers[HOME_ASSISTANT].update(State=state, Health="")
+    docker.containers[MUSIC_ASSISTANT].update(State="exited", Health="")
+    docker.containers[SANDBOX]["Health"] = "unhealthy"
+    docker.unhealthy = {SANDBOX}
+
+    (check,) = [check for check in stack.check(tmp_path) if check.id == "home_stack_network"]
+    assert check.message.startswith("Home Assistant is not stopped although") and check.fix == STOP_NOW
+
+    with pytest.raises(HomeStackError, match=r"Home Assistant was stopped\."):
+        stack.start(tmp_path)
+    assert docker.stops() == [(30, [HOME_ASSISTANT])] and states(docker) == ["exited"] * 2
+
+    docker.containers[HOME_ASSISTANT].update(State=state, Health="")
+    docker.stuck = {HOME_ASSISTANT}
+    with pytest.raises(HomeStackError, match="not confirmed to be stopped"):
+        stack.start(tmp_path)
+    with pytest.raises(HomeStackError, match=r"could not be stopped\. Still running: Home Assistant\."):
+        stack.stop(tmp_path)
+
+
+@pytest.mark.parametrize("state", ["running", *ALIVE])
+@pytest.mark.parametrize("action", ["snapshot", "restore", "update"])
+def test_data_is_only_touched_once_both_services_have_ended(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, action: str, state: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+    name = stack.snapshot(tmp_path)
+    if action == "update":
+        outdated(directory, docker)
+        docker.images.add(images.HOME_ASSISTANT.reference)
+
+    def act() -> None:
+        if action == "restore":
+            stack.restore(tmp_path, name)
+        else:
+            (stack.snapshot if action == "snapshot" else stack.install)(tmp_path)
+
+    # A service that Docker keeps starting, and that cannot be stopped: the data stays untouched.
+    docker.containers[HOME_ASSISTANT].update(State=state, Health="")
+    docker.stuck = {HOME_ASSISTANT}
+    before, stops, tools = tree(directory), len(docker.stops()), len(docker.tools())
+    with pytest.raises(HomeStackError) as raised:
+        act()
+    assert "Home Assistant could not be stopped, so the data was not touched." in str(raised.value)
+    assert docker.stops()[stops] == GENTLE
+    assert len(docker.tools()) == tools and tree(directory) == before
+    # What could be stopped runs again, because the stack is sealed.
+    assert docker.containers[MUSIC_ASSISTANT]["State"] == "running"
+
+    # Once it can be stopped, it is, before the tool starts.
+    docker.stuck, docker.warm = set(), []
+    act()
+    assert docker.warm == [[]] and len(docker.tools()) == tools + 1
+    assert states(docker) == ["running"] * 2
+
+
+@pytest.mark.parametrize("action", ["install", "start", "stop", "restart", "status", "snapshot", "restore"])
+def test_an_unanswered_question_for_the_containers_is_never_taken_for_none(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, action: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    name = stack.snapshot(tmp_path)
+    before, changes = tree(tmp_path), len(docker.changes())
+    docker.silent = -1
+
+    with pytest.raises(HomeStackError, match=re.escape(UNKNOWN)):
+        stack.restore(tmp_path, name) if action == "restore" else getattr(stack, action)(tmp_path)
+
+    assert len(docker.changes()) == changes and tree(tmp_path) == before
+    last = stack.check(tmp_path)[-1]
+    assert (last.id, last.status, last.message) == ("home_stack_services", "error", UNKNOWN)
+
+    docker.silent = 2  # A question that fails twice is asked again.
+    assert [service.state for service in stack.status(tmp_path)] == ["running"] * 4
+
+
+@pytest.mark.parametrize("action", ["snapshot", "restore"])
+def test_no_archive_and_no_restore_when_the_stop_cannot_be_confirmed(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, action: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    name = stack.snapshot(tmp_path)
+    before, tools, starts = tree(tmp_path), docker.tools(), len(docker.compose("start"))
+    docker.silent_after = {"stop": -1}
+
+    with pytest.raises(HomeStackError) as raised:
+        stack.restore(tmp_path, name) if action == "restore" else stack.snapshot(tmp_path)
+
+    shown = str(raised.value)
+    assert f"{UNKNOWN} The data was not touched." in shown and NOT_CONFIRMED in shown
+    assert docker.tools() == tools and tree(tmp_path) == before
+    assert len(docker.compose("start")) == starts
+
+
+def test_a_start_whose_outcome_is_unknown_is_not_reported_as_stopped(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    docker.silent_after = {"up": -1}
+    with pytest.raises(HomeStackError) as raised:
+        stack.start(tmp_path)
+    assert NOT_CONFIRMED in str(raised.value) and "were stopped" not in str(raised.value)
+    assert "were not started" not in str(raised.value)
+
+    # Docker answers again after a while: the services are stopped, because nothing showed the seal.
+    docker.silent, docker.silent_after = 0, {"up": 7}
+    with pytest.raises(HomeStackError, match=f"{BOTH} were stopped"):
+        stack.start(tmp_path)
+    assert docker.stops() == [URGENT] and states(docker) == ["exited"] * 2
+
+
+def test_a_damaged_or_missing_compose_file_hides_no_running_service(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    first = stack.install(tmp_path)
+    compose = tmp_path / "home-stack" / "compose.yaml"
+
+    compose.write_text("broken: [\n", encoding="utf-8")
+    with pytest.raises(HomeStackError, match="Not ready after starting: the stack"):
+        stack.start(tmp_path)
+    assert docker.stops() == [] and states(docker) == ["running"] * 2  # sealed all the same
+    message = open_up(docker, "external")
+    with pytest.raises(HomeStackError, match=re.escape(message)):
+        stack.start(tmp_path)
+    assert docker.stops() == [URGENT] and states(docker) == ["exited"] * 2
+
+    docker.internal = True
+    assert stack.install(tmp_path) == first
+    assert docker.tools() == []  # the containers show that no version changes
+    compose.unlink()
+    found = {check.id: check for check in stack.check(tmp_path)}
+    assert "compose.yaml" in found["home_stack_files"].message
+    assert found["home_stack_network"].status == "ok"
+    with pytest.raises(HomeStackError, match=r"compose\.yaml is missing"):
+        stack.start(tmp_path)
+    assert states(docker) == ["running"] * 2
+    stack.stop(tmp_path)
+    assert {container["State"] for container in docker.containers.values()} == {"exited"}
+
+
+def test_containers_of_another_folder_are_never_touched(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    make(docker, home).install(tmp_path / "other")
+    changes, containers = len(docker.changes()), json.dumps(docker.containers)
+    stack = make(docker, home)
+    with pytest.raises(HomeStackError, match="containers of another folder under the project name"):
+        stack.install(tmp_path / "own")
+    assert not (tmp_path / "own").exists()
+
+    layout.write(tmp_path / "own" / "home-stack", stack.settings, "20270101T000001Z")
+    (tmp_path / "own" / "home-stack" / "backups" / "any.tar.gz").write_bytes(b"")
+    for action in ("install", "start", "stop", "restart", "status", "snapshot"):
+        with pytest.raises(HomeStackError, match="Pebbo does not touch them"):
+            getattr(stack, action)(tmp_path / "own")
+    with pytest.raises(HomeStackError, match="Pebbo does not touch them"):
+        stack.restore(tmp_path / "own", "any")
+    last = stack.check(tmp_path / "own")[-1]
+    assert (last.id, last.status) == ("home_stack_services", "error")
+    assert len(docker.changes()) == changes and json.dumps(docker.containers) == containers
+
+
+@pytest.mark.parametrize(
+    ("excuse", "said"),
+    [
+        ("permission denied while trying to connect to the Docker daemon socket", "may not use Docker"),
+        ("open //./pipe/docker_engine: Access is denied.", "may not use Docker"),
+        ("synthetic", "Docker does not answer on this computer."),
+    ],
+)
+def test_an_engine_that_cannot_be_asked_is_not_reported_as_stopped(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, excuse: str, said: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    docker.engine, docker.excuse = False, excuse
+    last = stack.check(tmp_path)[-1]
+    assert last.id == "home_stack_docker" and said in last.message
+    assert "Pebbo cannot see whether the home stack runs" in last.message and excuse not in last.message
+    with pytest.raises(HomeStackError, match=re.escape(said)) as raised:
+        stack.start(tmp_path)
+    assert "not running" not in str(raised.value) and excuse not in str(raised.value)
+
+
+# --- running again after a snapshot or a failure ---
+
+
+@pytest.mark.parametrize("trouble", ["refused", "unhealthy", "crashing"])
+def test_services_that_do_not_run_again_are_reported(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch, trouble: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+    (directory / "backups" / "damaged.tar.gz").write_bytes(b"not an archive")
+
+    def break_down() -> str:
+        if trouble == "refused":
+            docker.refuses = {"start"}
+            return f"{BOTH} are not ready again."
+        getattr(docker, trouble).add(HOME_ASSISTANT)
+        return "Home Assistant is not ready again."
+
+    said = break_down()
+    with pytest.raises(HomeStackError) as raised:
+        stack.snapshot(tmp_path)
+    (name,) = [name for name in stack.snapshots(tmp_path) if name != "damaged"]
+    assert str(raised.value) == f"The snapshot {name} was made. {said} Run pebbo doctor for details."
+
+    def recover() -> None:
+        docker.refuses, docker.unhealthy, docker.crashing = set(), set(), set()
+        stack.start(tmp_path)
+
+    recover()
+    break_down()
+    with pytest.raises(HomeStackError, match=f"The snapshot cannot be read .*{re.escape(said)}"):
+        stack.restore(tmp_path, "damaged")
+
+    recover()
+    outdated(directory, docker)
+    docker.images.add(images.HOME_ASSISTANT.reference)
+
+    def full(path: Path, text: str, mode: int) -> Path:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(layout, "_prepare", full)
+    break_down()
+    with pytest.raises(HomeStackError, match=f"files cannot be written .*{re.escape(said)}"):
+        stack.install(tmp_path)
+
+
+@pytest.mark.parametrize("fault", [*FAULTS, "sandbox"])
+def test_nothing_is_started_again_on_an_open_stack(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, fault: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    if fault == "sandbox":
+        docker.containers[SANDBOX]["Health"], message = "unhealthy", INSIDE
+    else:
+        message = open_up(docker, fault)
+
+    with pytest.raises(HomeStackError) as raised:
+        stack.snapshot(tmp_path)
+
+    (name,) = stack.snapshots(tmp_path)
+    shown = str(raised.value)
+    assert shown.startswith(f"The snapshot {name} was made. {BOTH} were not started again. ")
+    assert message in shown and docker.compose("start") == [] and states(docker) == ["exited"] * 2
+
+
+def test_a_tool_that_is_still_at_work_keeps_the_services_stopped(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    name = stack.snapshot(tmp_path)
+    docker.containers["snapshot"] = {"State": "running", "Health": "", "StartedAt": "synthetic"}
+    tools, starts = docker.tools(), len(docker.compose("start"))
+    for act in (lambda: stack.snapshot(tmp_path), lambda: stack.restore(tmp_path, name)):
+        with pytest.raises(HomeStackError, match="still runs in Docker"):
+            act()
+    assert docker.tools() == tools and states(docker) == ["running"] * 2
+
+    # The command gave up waiting, but its container works on: nothing writes next to it.
+    docker.containers.pop("snapshot")
+    docker.tool_printed, docker.leaves_tool = "", True
+    with pytest.raises(HomeStackError, match=r"were not started again\. A snapshot or a restore still"):
+        stack.snapshot(tmp_path)
+    assert states(docker) == ["exited"] * 2 and len(docker.compose("start")) == starts
+    with pytest.raises(HomeStackError, match="still runs in Docker"):
+        stack.start(tmp_path)
+
+    docker.containers["snapshot"]["State"] = "exited"
+    stack.start(tmp_path)
+    assert states(docker) == ["running"] * 2
+    assert [service.name for service in stack.status(tmp_path)] == list(layout.SERVICES)
 
 
 # --- the first run of Home Assistant ---
@@ -1261,8 +1797,8 @@ def test_a_new_version_gets_a_snapshot_first_and_keeps_the_old_file(
     assert images.HOME_ASSISTANT.digest in (directory / "compose.yaml").read_text(encoding="utf-8")
     assert all(container["State"] == "running" for container in docker.containers.values())
     # The download came first, then the snapshot, then the new file and the start.
-    order = [line[1] if line[1] == "pull" else line[8:11] for line in docker.changes()[-4:]]
-    assert order[0] == "pull" and order[1] == ["stop", HOME_ASSISTANT, MUSIC_ASSISTANT]
+    order = [line[1] if line[1] == "pull" else (line[8:11] or line[1:2]) for line in docker.changes()[-4:]]
+    assert order[0] == "pull" and order[1] == ["stop"]
     assert order[2][:2] == ["--profile", "tools"] and order[3][:1] == ["up"]
 
 
@@ -1331,7 +1867,8 @@ def test_check_names_what_is_wrong_and_how_to_correct_it(
         "Port 8123/tcp is reachable from other computers. Port 8095/tcp is reachable from other computers.",
     )
     docker.report = {"sealed": False, "problems": [ROUTE]}
-    assert found("home_stack_network")[:2] == ("error", ROUTE)
+    open_network = f"{BOTH} are not stopped although the network is not shown to be sealed. {ROUTE}"
+    assert found("home_stack_network") == ("error", open_network, STOP_NOW)
 
     with (directory / "homeassistant" / "configuration.yaml").open("a", encoding="utf-8") as file:
         file.write("default_config:\nmy:\n")
@@ -1346,13 +1883,18 @@ def test_check_names_what_is_wrong_and_how_to_correct_it(
     docker.containers[HOME_ASSISTANT]["Health"] = "unhealthy"
     status, message, fix = found("home_stack_services")
     assert (status, message) == ("error", "Not running or not ready: Home Assistant.")
-    assert fix == "Start the stack: uv run python -m pebbo.homestack start"
-    assert stack.check(tmp_path)[-1].id == "home_stack_services"  # nothing is asked of a stopped stack
+    assert fix == ""  # Starting does not help while the stack is open.
+    # The isolation is reported although one service is not ready.
+    assert found("home_stack_network") == ("error", open_network, STOP_NOW)
+    assert found("home_stack_access")[0] == "error" and found("home_stack_access")[2] == STOP_NOW
+    docker.host_ip, docker.report = "127.0.0.1", {"sealed": True, "problems": []}
+    assert found("home_stack_services")[2] == "Start the stack: uv run python -m pebbo.homestack start"
+    assert found("home_stack_network")[0] == found("home_stack_access")[0] == "ok"
 
     docker.engine = False
     assert found("home_stack_docker") == (
         "error",
-        "Docker is not running, so the home stack is stopped.",
+        "Docker is not running. Pebbo cannot see whether the home stack runs and whether it is sealed.",
         "Start Docker.",
     )
 
@@ -1426,7 +1968,10 @@ def test_stop_keeps_everything_and_start_brings_it_back(
     before = tree(tmp_path)
 
     stack.stop(tmp_path)
-    assert docker.compose("stop") == [[]]
+    assert docker.stops() == [
+        GENTLE,
+        (None, [SANDBOX, GATEWAY]),
+    ]
     assert [service.state for service in stack.status(tmp_path)] == ["exited"] * 4
     assert tree(tmp_path) == before and set(REFERENCES) <= docker.images
 
@@ -1471,8 +2016,8 @@ def test_restart_refuses_a_configuration_with_errors(
     docker.configuration_valid = True
     stack.restart(tmp_path)
     assert docker.compose("restart") == [[HOME_ASSISTANT, MUSIC_ASSISTANT]]
-    (check,) = [arguments for arguments in docker.compose("exec") if "check_config" in arguments][-1:]
-    assert check[:2] == ["--no-TTY", HOME_ASSISTANT]
+    (asked,) = [line for line in docker.calls if "check_config" in line][-1:]
+    assert asked[1:3] == ["exec", f"id-{HOME_ASSISTANT}"]
 
 
 @pytest.mark.parametrize("action", ["start", "stop", "restart", "snapshot"])

@@ -17,7 +17,7 @@ import shutil
 import socket
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -65,6 +65,18 @@ _REQUIREMENTS = "Docker Engine 28.3.3 or newer with Docker Compose 2.20 or newer
 _BOTH = "Home Assistant and Music Assistant"
 # Seconds the two services get to end when the stack is not sealed, instead of their usual time.
 URGENT_STOP_SECONDS = 30
+# How often Docker is asked to stop the two services when they must not run, and how often Pebbo
+# looks whether services it started again are ready. Two seconds lie between two attempts.
+STOP_ATTEMPTS = 3
+RESUME_LOOKS = 150
+_NOT_STARTED = f"{_BOTH} were not started."
+_NOT_CONFIRMED = (
+    f"{_BOTH} are not confirmed to be stopped and may still run with a way out. Stop them in Docker "
+    "yourself, or stop Docker."
+)
+_INSIDE = "The check inside the sealed network did not pass."
+_REPEAT = "Run setup with the managed home stack again."
+_ASK_DOCKER = "Make sure that Docker runs and that this account may use it, then check again."
 _STOP_NOW = "Stop the stack now: uv run python -m pebbo.homestack stop"
 _FINISH = (
     "Restore a snapshot, or put the data in order yourself and move every folder whose name starts "
@@ -193,8 +205,52 @@ def outbound_entries(configuration: str) -> list[str]:
     return [entry for entry in OUTBOUND_ENTRIES if entry in top_level]
 
 
-# Stands for a container that Docker does not list.
-_GONE = engine.Service("", "", "", "")
+@dataclass(frozen=True)
+class _Seal:
+    """What Docker shows about the stack's isolation, and what was done about it."""
+
+    network: list[str]
+    access: list[str]
+    # What became of the two services, once something was done.
+    outcome: str = ""
+
+    @property
+    def holds(self) -> bool:
+        return not (self.network or self.access or self.outcome)
+
+    @property
+    def sentences(self) -> list[str]:
+        if self.holds:
+            return []
+        lost = (
+            "The home stack's network is not shown to be sealed off from the internet."
+            if self.network
+            else "The home stack is not shown to be open to this computer only."
+        )
+        logs = ["See: docker compose logs sandbox"] if self.network else []
+        return [lost, *([self.outcome] if self.outcome else []), *self.network, *self.access, *logs]
+
+
+def _names(services: list[str]) -> str:
+    return " and ".join(_LABELS[name] for name in SERVICES if name in services)
+
+
+def _verb(services: list[str], one: str, more: str) -> str:
+    return more if len(set(services)) > 1 else one
+
+
+def _ready(found: list[engine.Service], name: str) -> bool:
+    own = [service for service in found if service.name == name and not service.one_off]
+    return bool(own) and all(service.ready for service in own)
+
+
+def _active(found: list[engine.Service]) -> list[engine.Service]:
+    """The containers of the two services that are not certain to have ended."""
+    return [
+        service
+        for service in found
+        if service.name in (HOME_ASSISTANT, MUSIC_ASSISTANT) and not service.ended
+    ]
 
 
 class HomeStack:
@@ -292,34 +348,33 @@ class HomeStack:
         directory = layout.stack_directory(data_dir)
         docker = self._docker(data_dir)
         self._require_docker(docker)
-        published = any(
-            service.name == GATEWAY and service.state == "running" for service in docker.services()
-        )
+        published = any(service.name == GATEWAY and not service.ended for service in self._services(docker))
         if not published:
             for port in (self.settings.port, MUSIC_ASSISTANT_PORT):
                 if not self._port_free(port):
-                    raise HomeStackError(
+                    raise self._failure(
+                        docker,
                         f"Port {port} on this computer is in use. If a Home Assistant or Music Assistant "
-                        "runs here already, connect that one instead of installing a managed one."
+                        "runs here already, connect that one instead of installing a managed one.",
                     )
         for image in images.IMAGES:
             if not docker.has_image(image.reference) and not docker.pull(image.reference).ok:
-                raise HomeStackError(
+                raise self._failure(
+                    docker,
                     f"{image.name} could not be downloaded from {images.REGISTRY_HOSTS[0]}. Nothing was "
-                    "changed. Check the internet connection and run setup again."
+                    "updated. Check the internet connection and run setup again.",
                 )
         stamp = self._stamp()
         stopped = []
-        if self._images_change(directory):
+        if self._images_change(docker):
             stopped = self._snapshot(docker, f"{stamp}-before-update", resume=False)
         try:
             layout.write(directory, self.settings, stamp)
         except OSError as error:
+            message = f"The home stack's files cannot be written to {directory} ({type(error).__name__})."
             if stopped:
-                docker.compose("start", *stopped, timeout=300)
-            raise HomeStackError(
-                f"The home stack's files cannot be written to {directory} ({type(error).__name__})."
-            ) from None
+                raise HomeStackError(" ".join([message, *self._resume(docker, stopped)])) from None
+            raise self._failure(docker, message) from None
         self._up(docker)
         try:
             token = self._token(directory)
@@ -334,9 +389,9 @@ class HomeStack:
     def check(self, data_dir: Path) -> list[Check]:
         """Checks for ``pebbo doctor``. Read-only. Empty when the stack is not installed."""
         directory = layout.stack_directory(data_dir)
-        if not (directory / layout.COMPOSE_FILE).is_file():
+        if not self._is_there(directory):
             return []
-        repeat = "Run setup with the managed home stack again."
+        repeat = _REPEAT
         managed, _ = layout.pending(directory, self.settings)
         items = [
             Check(
@@ -367,33 +422,31 @@ class HomeStack:
         except HomeStackError as error:
             return [*items, Check("home_stack_docker", "error", str(error))]
         problem = docker.client_problem() or docker.engine_problem()
-        if problem == engine.NOT_RUNNING:
-            message, fix = "Docker is not running, so the home stack is stopped.", "Start Docker."
+        if problem in (engine.NOT_RUNNING, engine.NOT_ALLOWED, engine.NO_ANSWER):
+            message = f"{problem} Pebbo cannot see whether the home stack runs and whether it is sealed."
+            fix = "Start Docker." if problem == engine.NOT_RUNNING else _ASK_DOCKER
             return [*items, Check("home_stack_docker", "error", message, fix)]
         if problem is not None:
             return [*items, Check("home_stack_docker", "error", problem, f"Install {_REQUIREMENTS}.")]
-        found = {service.name: service for service in docker.services()}
-        waiting = [name for name in SERVICES if name not in found or not found[name].ready]
+        try:
+            found = docker.services()
+        except engine.Foreign as error:
+            return [*items, Check("home_stack_services", "error", str(error))]
+        except engine.StateUnknown as error:
+            return [*items, Check("home_stack_services", "error", str(error), _ASK_DOCKER)]
+        waiting = [name for name in SERVICES if not _ready(found, name)]
+        seal = self._seal_checks(docker, found)
         if waiting:
             message = f"Not running or not ready: {', '.join(_LABELS[name] for name in waiting)}."
-            doubts = self._doubts(docker, found) if SANDBOX in waiting else []
-            fix = "" if doubts else self._start_fix()
+            fix = self._start_fix() if (directory / layout.COMPOSE_FILE).is_file() else repeat
             if missing := self._missing_images(docker):
                 message += f" The image of {' and of '.join(missing)} is not on this computer any more."
-                fix = "" if doubts else repeat
-            return [*items, Check("home_stack_services", "error", message, fix), *doubts]
+                fix = repeat
+            if any(check.status == "error" for check in seal):
+                fix = ""  # Starting is not what helps here.
+            return [*items, Check("home_stack_services", "error", message, fix), *seal]
         items.append(Check("home_stack_services", "ok", "Home Assistant and Music Assistant are running."))
-        network, access = self._problems(docker)
-        items.append(
-            Check("home_stack_network", "error", " ".join(network), repeat)
-            if network
-            else Check("home_stack_network", "ok", "The home stack's containers have no route out.")
-        )
-        items.append(
-            Check("home_stack_access", "error", " ".join(access), repeat)
-            if access
-            else Check("home_stack_access", "ok", "The home stack's ports are open to this computer only.")
-        )
+        items += seal
         return [*items, self._home_assistant_check(directory), self._music_assistant_check()]
 
     # --- running the stack ---
@@ -405,40 +458,53 @@ class HomeStack:
     def stop(self, data_dir: Path) -> None:
         """Stop the stack. Containers, data and images stay."""
         docker = self._installed(data_dir, starts=False)
-        if not docker.compose("stop", timeout=600).ok:
-            raise HomeStackError("The home stack could not be stopped.")
+        # First the two services, with the time they need to end, then what they run in.
+        for names in ((HOME_ASSISTANT, MUSIC_ASSISTANT), (GATEWAY, SANDBOX)):
+            wanted = [s.container for s in self._services(docker) if s.name in names and not s.ended]
+            if wanted:
+                docker.stop(wanted)
+        left = [s.name for s in self._services(docker) if s.name in SERVICES and not s.ended]
+        if left:
+            listed = ", ".join(dict.fromkeys(_LABELS[name] for name in left))
+            raise HomeStackError(f"The home stack could not be stopped. Still running: {listed}.")
 
     def restart(self, data_dir: Path) -> None:
         """Restart both services, unless Home Assistant's configuration has errors."""
         docker = self._installed(data_dir)
         self._require_complete_data(docker)
-        waiting = self._not_ready(docker)
-        if HOME_ASSISTANT not in waiting:
+        found = self._services(docker)
+        if _ready(found, HOME_ASSISTANT):
+            (container, *_) = [s.container for s in found if s.name == HOME_ASSISTANT and s.ready]
             verdict = docker.exec(
-                HOME_ASSISTANT,
+                container,
                 *("python3", "-P", "-m", "homeassistant", "--script", "check_config", "--config", "/config"),
                 timeout=300,
             )
             if not verdict.ok:
-                raise HomeStackError(
-                    "Home Assistant's configuration has errors, so it was not restarted. Correct "
-                    "configuration.yaml, or restore a snapshot, and try again."
+                raise self._failure(
+                    docker,
+                    "Home Assistant's configuration did not pass Home Assistant's own check, so it was not "
+                    "restarted. Correct configuration.yaml, or restore a snapshot, and try again.",
                 )
         # Without a sandbox that passed its check, nothing is restarted: starting the stack
         # below then either brings up all of it or stops the two services.
-        if (
-            SANDBOX not in waiting
-            and not docker.compose("restart", HOME_ASSISTANT, MUSIC_ASSISTANT, timeout=900).ok
-        ):
-            raise HomeStackError("The home stack could not be restarted.")
+        if _ready(self._services(docker), SANDBOX):
+            seal = self._secure(docker)
+            if not seal.holds:
+                raise HomeStackError(" ".join(["Nothing was restarted.", *seal.sentences]))
+            if not docker.compose("restart", HOME_ASSISTANT, MUSIC_ASSISTANT, timeout=900).ok:
+                raise self._failure(docker, "The home stack could not be restarted.")
         self._up(docker)
 
     def status(self, data_dir: Path) -> list[engine.Service]:
         """The stack's containers as Docker reports them."""
-        return self._docker(data_dir).services()
+        return [service for service in self._services(self._docker(data_dir)) if not service.one_off]
 
     def snapshot(self, data_dir: Path, label: str = "manual") -> str:
-        """Stop both services, archive their data and start them again. Returns the name."""
+        """Stop both services, archive their data and start again what ran. Returns the name.
+
+        Raises an error that names the snapshot if it was made but a service does not run again.
+        """
         docker = self._installed(data_dir)
         name = f"{self._stamp()}-{label}"
         self._snapshot(docker, name, resume=True)
@@ -453,7 +519,7 @@ class HomeStack:
         docker = self._installed(data_dir)
         if name not in self.snapshots(data_dir):
             raise HomeStackError(f"There is no snapshot named {name}.")
-        stopped = self._stop_services(docker)
+        stopped = self._halt(docker)
         done = docker.tool(SNAPSHOT, "restore", name, "--stamp", self._stamp())
         result = _last_json(done.output)
         if not done.ok or "restored" not in result:
@@ -465,9 +531,7 @@ class HomeStack:
                     f"complete. What was replaced is in replaced/. {_FINISH}"
                 )
             # The data is as it was, so what ran before runs again.
-            if stopped:
-                docker.compose("start", *stopped, timeout=300)
-            raise HomeStackError(message)
+            raise HomeStackError(" ".join([message, *self._resume(docker, stopped)]))
         self._up(docker)
 
     # --- parts ---
@@ -489,22 +553,44 @@ class HomeStack:
         problem = docker.engine_problem()
         if problem == engine.NOT_RUNNING:
             raise HomeStackError(f"{problem} Start it and try again; Pebbo does not start Docker.")
+        if problem in (engine.NOT_ALLOWED, engine.NO_ANSWER):
+            raise HomeStackError(f"{problem} Pebbo cannot see whether the home stack runs. {_ASK_DOCKER}")
         if problem is not None and starts:
             raise HomeStackError(f"{problem} Pebbo started nothing. Install {_REQUIREMENTS} first.")
 
     def _installed(self, data_dir: Path, *, starts: bool = True) -> engine.Docker:
-        if not (layout.stack_directory(data_dir) / layout.COMPOSE_FILE).is_file():
+        directory = layout.stack_directory(data_dir)
+        if not self._is_there(directory):
             raise HomeStackError("The home stack is not installed here.")
         docker = self._docker(data_dir)
         self._require_docker(docker, starts=starts)
+        self._services(docker)  # Nothing is done to a stack whose state is unknown or not its own.
+        if starts and not (directory / layout.COMPOSE_FILE).is_file():
+            raise self._failure(docker, f"The home stack's {layout.COMPOSE_FILE} is missing. {_REPEAT}")
         return docker
 
     def _start_fix(self) -> str:
         return "Start the stack: uv run python -m pebbo.homestack start"
 
+    def _is_there(self, directory: Path) -> bool:
+        """Whether a stack is installed, or was and may still run without its compose file."""
+        return (directory / layout.COMPOSE_FILE).is_file() or (
+            directory / HOME_ASSISTANT / ".HA_VERSION"
+        ).exists()
+
+    def _services(self, docker: engine.Docker) -> list[engine.Service]:
+        """The stack's containers. An unknown state is an error, never an empty list."""
+        try:
+            return docker.services()
+        except engine.StateUnknown as error:
+            raise HomeStackError(str(error)) from None
+
     def _not_ready(self, docker: engine.Docker) -> list[str]:
-        found = {service.name: service for service in docker.services()}
-        return [name for name in SERVICES if name not in found or not found[name].ready]
+        try:
+            found = docker.services()
+        except engine.StateUnknown:
+            return list(SERVICES)
+        return [name for name in SERVICES if not _ready(found, name)]
 
     def _accepted(self, token: str) -> bool:
         """Whether Home Assistant takes the stored token. No answer counts as yes."""
@@ -513,92 +599,187 @@ class HomeStack:
         except HomeAssistantError:
             return True
 
-    def _images_change(self, directory: Path) -> bool:
-        """Whether an installation with data is about to get other image versions."""
-        try:
-            deployed = (directory / layout.COMPOSE_FILE).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            return False
-        started = (directory / HOME_ASSISTANT / ".HA_VERSION").exists()
-        return started and any(image.reference not in deployed for image in images.IMAGES)
+    def _images_change(self, docker: engine.Docker) -> bool:
+        """Whether an installation with data is about to get other image versions.
 
-    def _running(self, docker: engine.Docker) -> list[str]:
-        return [
-            service.name
-            for service in docker.services()
-            if service.name in (HOME_ASSISTANT, MUSIC_ASSISTANT) and service.state == "running"
-        ]
-
-    def _stop_services(self, docker: engine.Docker, *, urgent: bool = False) -> list[str]:
-        """Stop the two services that run and return their names.
-
-        ``urgent`` gives them seconds instead of their usual minutes: on a network that is not
-        sealed, ending quickly matters more than ending gently.
+        A compose file that is damaged or gone does not say what ran. Then the containers do, and
+        without them the version Home Assistant noted in its folder.
         """
-        running = self._running(docker)
-        limit = ["--timeout", str(URGENT_STOP_SECONDS)] if urgent else []
-        if running and not docker.compose("stop", *limit, *running, timeout=600).ok:
-            raise HomeStackError(f"{_BOTH} could not be stopped.")
-        return running
+        noted = _read_text(docker.directory / HOME_ASSISTANT / ".HA_VERSION")
+        if noted is None:
+            return False
+        named = self._named_images(docker)
+        if not named:
+            services = (HOME_ASSISTANT, MUSIC_ASSISTANT)
+            found = [service for service in self._services(docker) if service.name in services]
+            named = [str(_dig(service.details, "Config", "Image")) for service in found]
+        if not named:
+            return noted != images.HOME_ASSISTANT.version
+        return any(image.reference not in named for image in images.IMAGES)
+
+    def _named_images(self, docker: engine.Docker) -> list[str]:
+        """The images the installed compose file names."""
+        text = _read_text(docker.directory / layout.COMPOSE_FILE) or ""
+        return list(dict.fromkeys(re.findall(r'^\s+image: "([^"\s]+)"$', text, re.MULTILINE)))
+
+    def _failure(self, docker: engine.Docker, message: str, advice: str = "") -> HomeStackError:
+        """The error to raise when something failed while the two services may be running.
+
+        Every way out of an action goes through here or through :meth:`_secure`: whatever went
+        wrong, the services only keep running if the stack is shown to be sealed.
+        """
+        seal = self._secure(docker)
+        about = [] if seal.outcome == _NOT_STARTED else seal.sentences
+        return HomeStackError(" ".join([message, *about, *([advice] if advice else [])]))
+
+    def _secure(self, docker: engine.Docker) -> _Seal:
+        """Ask Docker whether the stack is sealed, and stop the two services if that is not shown."""
+        if SANDBOX in self._not_ready(docker):
+            # Nothing shows that the network is sealed. Stopping comes before the reason.
+            outcome = self._contain(docker)
+            seal = self._seal(docker)
+            return replace(seal, network=seal.network or [_INSIDE], outcome=outcome)
+        seal = self._seal(docker)
+        return seal if seal.holds else replace(seal, outcome=self._contain(docker))
 
     def _contain(self, docker: engine.Docker) -> str:
-        """Stop the two services because the stack is not sealed, and say what became of them."""
+        """Stop the two services because the stack is not sealed, and say what became of them.
+
+        Only what Docker lists afterwards counts, not what a stop command returned.
+        """
+        stopped: list[str] = []
+        for attempt in range(STOP_ATTEMPTS + 1):
+            if attempt:
+                self._sleep(2)
+            try:
+                active = _active(docker.services())
+            except engine.StateUnknown:
+                continue
+            if not active:
+                verb = _verb(stopped, "was", "were")
+                return f"{_names(stopped)} {verb} stopped." if stopped else _NOT_STARTED
+            if attempt < STOP_ATTEMPTS:
+                stopped += [service.name for service in active]
+                docker.stop([service.container for service in active], URGENT_STOP_SECONDS)
+        return _NOT_CONFIRMED
+
+    def _halt(self, docker: engine.Docker) -> list[str]:
+        """Stop the two services before their data is archived or replaced, and return which ran.
+
+        Returns only when Docker reports both as ended and no other snapshot or restore at work.
+        """
+        self._require_no_tool(docker)
+        active = _active(self._services(docker))
+        names = list(dict.fromkeys(service.name for service in active))
+        if not active:
+            return []
+        docker.stop([service.container for service in active])
         try:
-            stopped: list[str] | None = self._stop_services(docker, urgent=True)
-        except HomeStackError:
-            stopped = None
-        if stopped is None or self._running(docker):
-            return (
-                f"{_BOTH} could not be stopped and may still run with a way out. Stop them in Docker "
-                "yourself, or stop Docker."
+            left = [service.name for service in _active(docker.services())]
+            message = f"{_names(left)} could not be stopped, so the data was not touched."
+        except engine.StateUnknown as error:
+            left = []
+            message = f"{error} The data was not touched."
+        else:
+            if not left:
+                return names
+        again = self._resume(docker, [name for name in names if name not in left])
+        raise self._failure(docker, " ".join([message, *again]))
+
+    def _resume(self, docker: engine.Docker, names: list[str]) -> list[str]:
+        """Start again what Pebbo stopped. Returns what to say if it does not run again."""
+        if not names:
+            return []
+        again = f"{_names(names)} {_verb(names, 'was', 'were')} not started again."
+        try:
+            self._require_no_tool(docker)
+        except HomeStackError as error:
+            return [again, str(error)]
+        seal = self._secure(docker)
+        if not seal.holds:
+            return [
+                again,
+                *replace(seal, outcome="" if seal.outcome == _NOT_STARTED else seal.outcome).sentences,
+            ]
+        docker.compose("start", *names, timeout=300)
+        seal = self._secure(docker)
+        if not seal.holds:
+            return seal.sentences
+        waiting = names
+        for look in range(RESUME_LOOKS):
+            if look:
+                self._sleep(2)
+            try:
+                found = docker.services()
+            except engine.StateUnknown:
+                break
+            waiting = [name for name in names if not _ready(found, name)]
+            own = [service for service in found if service.name in waiting]
+            if not waiting or any(service.ended or service.health == "unhealthy" for service in own):
+                break
+        # Once more, because waiting takes minutes.
+        sentences = self._secure(docker).sentences
+        if waiting and not sentences:
+            verb = _verb(waiting, "is", "are")
+            return [f"{_names(waiting)} {verb} not ready again. Run pebbo doctor for details."]
+        return sentences
+
+    def _require_no_tool(self, docker: engine.Docker) -> None:
+        """Refuse while an earlier snapshot or restore may still be at work on the data."""
+        if any(service.name == SNAPSHOT and not service.ended for service in self._services(docker)):
+            raise HomeStackError(
+                "A snapshot or a restore still runs in Docker. Wait until it has ended, then try again."
             )
-        return f"{_BOTH} were stopped." if stopped else f"{_BOTH} were not started."
 
     def _missing_images(self, docker: engine.Docker) -> list[str]:
-        """The images the installed compose file names that this computer no longer has."""
-        text = _read_text(docker.directory / layout.COMPOSE_FILE) or ""
-        wanted = dict.fromkeys(re.findall(r'^\s+image: "([^"\s]+)"$', text, re.MULTILINE))
+        """The images the installed compose file names and Docker says it does not have."""
         names = {image.reference: image.name for image in images.IMAGES}
         return [
             names.get(reference, reference.split("@")[0])
-            for reference in wanted
-            if not docker.has_image(reference)
+            for reference in self._named_images(docker)
+            if docker.lacks_image(reference)
         ]
 
-    def _doubts(self, docker: engine.Docker, found: dict[str, engine.Service]) -> list[Check]:
-        """What ``check`` says about the network while the sandbox is not ready.
+    def _seal_checks(self, docker: engine.Docker, found: list[engine.Service]) -> list[Check]:
+        """What ``check`` says about the isolation, whether or not every service is ready.
 
-        Nothing, if the whole stack is stopped. Otherwise the same questions as for a running
-        stack, and plainly whether the two services run without a network that is shown to be
-        sealed.
+        Nothing, if the whole stack is stopped or the sandbox is still at its first check and
+        nothing else runs.
         """
-        running = [
-            name for name in (HOME_ASSISTANT, MUSIC_ASSISTANT) if found.get(name, _GONE).state == "running"
-        ]
-        sandbox = found.get(SANDBOX, _GONE)
-        if not running and sandbox.state != "running":
+        active = [service.name for service in _active(found)]
+        sandbox = [service for service in found if service.name == SANDBOX and not service.ended]
+        if not active and (not sandbox or all(service.health == "starting" for service in sandbox)):
             return []
-        network, access = self._problems(docker)
-        if not network and sandbox.health != "unhealthy":
-            return []  # Still starting, and nothing is wrong so far.
-        details = " ".join(network) or "The check inside the sealed network did not pass."
-        repeat = "Run setup with the managed home stack again."
-        if running:
-            names = " and ".join(_LABELS[name] for name in running)
-            verb = "run" if len(running) > 1 else "runs"
-            message = f"{names} {verb} although the network is not shown to be sealed. {details}"
-            items = [Check("home_stack_network", "error", message, _STOP_NOW)]
+        seal = self._seal(docker)
+        checks = []
+        fix = _STOP_NOW if active else _REPEAT
+        if seal.network:
+            message = " ".join(seal.network)
+            if active:
+                verb = _verb(active, "is", "are")
+                message = (
+                    f"{_names(active)} {verb} not stopped although the network is not shown to be "
+                    f"sealed. {message}"
+                )
+            checks.append(Check("home_stack_network", "error", message, fix))
         else:
-            items = [Check("home_stack_network", "error", details, repeat)]
-        if access:
-            items.append(Check("home_stack_access", "error", " ".join(access), repeat))
-        return items
+            message = "The home stack's containers have no route out."
+            checks.append(Check("home_stack_network", "ok", message))
+        if seal.access:
+            checks.append(Check("home_stack_access", "error", " ".join(seal.access), fix))
+        else:
+            message = "The home stack's ports are open to this computer only."
+            checks.append(Check("home_stack_access", "ok", message))
+        return checks
 
     def _require_complete_data(self, docker: engine.Docker) -> None:
         """Refuse to start a service while a restore is unfinished: its data may be half in place."""
         left = unfinished_restores(docker.directory)
-        if left and len(self._running(docker)) < 2:
-            raise HomeStackError(f"{_unfinished(left)} Nothing was started. {_FINISH}")
+        if not left:
+            return
+        running = {service.name for service in self._services(docker) if service.state == "running"}
+        if not {HOME_ASSISTANT, MUSIC_ASSISTANT} <= running:
+            raise self._failure(docker, f"{_unfinished(left)} Nothing was started. {_FINISH}")
 
     def _rejoin(self, docker: engine.Docker) -> bool:
         """Restart a service that still holds on to the network of a sandbox that restarted since,
@@ -606,26 +787,28 @@ class HomeStack:
 
         Such a service runs, but is cut off from everything, the gateway included.
         """
-        found = {service.name: service for service in docker.services()}
+        try:
+            found = [service for service in docker.services() if service.state == "running"]
+        except engine.StateUnknown:
+            return False  # What is unknown is settled by _secure.
 
-        def started(name: str) -> datetime | None:
-            described = docker.inspect("container", found[name].container)
+        def started(service: engine.Service) -> datetime | None:
             try:
-                return datetime.fromisoformat(str(_dig(described, "State", "StartedAt")))
+                return datetime.fromisoformat(str(_dig(service.details, "State", "StartedAt")))
             except ValueError:
                 return None
 
-        sandbox = started(SANDBOX) if SANDBOX in found and found[SANDBOX].state == "running" else None
+        since = [started(service) for service in found if service.name == SANDBOX]
+        sandbox = max((moment for moment in since if moment is not None), default=None)
         if sandbox is None:
             return False
-        cut_off = []
-        for name in (HOME_ASSISTANT, MUSIC_ASSISTANT):
-            if name in found and found[name].state == "running":
-                since = started(name)
-                if since is not None and since < sandbox:
-                    cut_off.append(name)
+        cut_off = [
+            service.name
+            for service in _active(found)
+            if (moment := started(service)) is not None and moment < sandbox
+        ]
         if cut_off and not docker.compose("restart", *cut_off, timeout=900).ok:
-            raise HomeStackError(f"{_BOTH} could not be restarted.")
+            raise self._failure(docker, f"{_names(cut_off)} could not be restarted.")
         return bool(cut_off)
 
     def _snapshot(self, docker: engine.Docker, name: str, *, resume: bool) -> list[str]:
@@ -634,14 +817,20 @@ class HomeStack:
         They start again if ``resume`` says so, and always when no snapshot was made: a failure
         must not leave a stack stopped that ran before.
         """
-        stopped = self._stop_services(docker)
+        stopped = self._halt(docker)
         done = docker.tool(SNAPSHOT, "create", name)
         result = _last_json(done.output)
         made = done.ok and "snapshot" in result
-        if stopped and (resume or not made):
-            docker.compose("start", *stopped, timeout=300)
+        again = self._resume(docker, stopped) if resume or not made else []
         if not made:
-            raise HomeStackError(str(result.get("error") or "The snapshot could not be made."))
+            message = str(
+                result.get("error")
+                or "The snapshot could not be made. If compose.yaml is damaged, put the last one from "
+                "replaced/ back first."
+            )
+            raise HomeStackError(" ".join([message, *again]))
+        if again:
+            raise HomeStackError(" ".join([f"The snapshot {name} was made.", *again]))
         return stopped
 
     def _up(self, docker: engine.Docker) -> None:
@@ -652,86 +841,94 @@ class HomeStack:
         then is the reason looked for. Nothing starts while a restore is unfinished.
         """
         self._require_complete_data(docker)
+        try:
+            self._require_no_tool(docker)
+        except HomeStackError as error:
+            raise self._failure(docker, f"{error} Nothing was started.") from None
         started = docker.up()
         waiting = self._not_ready(docker)
         if SANDBOX not in waiting and self._rejoin(docker):
             # They were restarted, so this waits for them once more.
             started = docker.up()
             waiting = self._not_ready(docker)
-        # Without a sandbox that passed its check, nothing shows that the network is sealed.
-        outcome = [self._contain(docker)] if SANDBOX in waiting else []
-        if (waiting or not started.ok) and (missing := self._missing_images(docker)):
+        # Before anything else is said: whatever failed, the services may be running by now.
+        seal = self._secure(docker)
+        failed = bool(waiting) or not started.ok
+        if failed and (missing := self._missing_images(docker)):
             sentences = [
                 f"The image of {' and of '.join(missing)} is not on this computer any more, so the "
                 "stack cannot start completely.",
-                *outcome,
+                *([_NOT_STARTED] if seal.outcome == _NOT_STARTED else seal.sentences),
                 "Starting never downloads anything: run setup with the managed home stack again, "
                 "which downloads what is missing.",
             ]
             raise HomeStackError(" ".join(sentences))
-        if SANDBOX in waiting:
-            network, _ = self._problems(docker)
-            sentences = [
-                "The home stack's network is not shown to be sealed off from the internet.",
-                *outcome,
-                *(network or ["The check inside the sealed network did not pass."]),
-                "See: docker compose logs sandbox",
-            ]
-            raise HomeStackError(" ".join(sentences))
-        if waiting or not started.ok:
-            names = ", ".join(_LABELS[name] for name in waiting) or "the stack"
-            raise HomeStackError(f"Not ready after starting: {names}. Run pebbo doctor for details.")
-        network, access = self._problems(docker)
-        if network or access:
-            sentences = ["The home stack is not sealed.", self._contain(docker), *network, *access]
-            raise HomeStackError(" ".join(sentences))
+        names = ", ".join(_LABELS[name] for name in waiting)
+        if not seal.holds:
+            also = [f"Not ready either: {names}."] if waiting and SANDBOX not in waiting else []
+            raise HomeStackError(" ".join([*seal.sentences, *also]))
+        if failed:
+            raise HomeStackError(
+                f"Not ready after starting: {names or 'the stack'}. Run pebbo doctor for details."
+            )
 
-    def _problems(self, docker: engine.Docker) -> tuple[list[str], list[str]]:
-        """What Docker itself reports against the sealed network and the loopback-only access."""
-        found = {service.name: service for service in docker.services()}
+    def _seal(self, docker: engine.Docker) -> _Seal:
+        """What speaks against the sealed network and the loopback-only access, as Docker reports it.
 
-        def container(name: str) -> dict[str, Any]:
-            return docker.inspect("container", found[name].container) if name in found else {}
-
+        What Docker does not report counts as a finding.
+        """
         network, access = [], []
+        try:
+            found = docker.services()
+        except engine.StateUnknown as error:
+            return _Seal([str(error)], [])
         sealed = f"{self.settings.project}_{SEALED_NETWORK}"
         if docker.inspect("network", sealed).get("Internal") is not True:
             network.append("Docker does not report the stack's network as internal.")
-        sandbox = container(SANDBOX)
-        if set(_dig(sandbox, "NetworkSettings", "Networks") or {}) != {sealed}:
-            network.append("The sandbox is attached to another network than the sealed one.")
-        if _dig(sandbox, "HostConfig", "Dns") != [LOOPBACK]:
-            network.append("Names from outside the stack would be passed on to a resolver.")
-        for name in (HOME_ASSISTANT, MUSIC_ASSISTANT):
-            if name not in found:
-                continue  # Not created, so there is nothing that could be open.
-            described = container(name)
-            if (
-                not sandbox.get("Id")
-                or _dig(described, "HostConfig", "NetworkMode") != f"container:{sandbox['Id']}"
-            ):
-                network.append(f"{_LABELS[name]} does not use the sealed network.")
-            if _dig(described, "HostConfig", "Privileged") is not False:
-                access.append(f"{_LABELS[name]} does not run without privileges.")
-            if _dig(described, "HostConfig", "PortBindings"):
-                access.append(f"{_LABELS[name]} publishes a port of its own.")
-            if _proxies(described):
-                network.append(f"Docker handed a proxy setting on to {_LABELS[name]}.")
-        bindings = _dig(container(GATEWAY), "HostConfig", "PortBindings") or {}
-        if GATEWAY in found and not bindings:
-            access.append("The gateway publishes no port.")
-        for port, targets in bindings.items():
-            if any(_dig(target, "HostIp") != LOOPBACK for target in targets or [{}]):
-                access.append(f"Port {port} is reachable from other computers.")
-        inside = _last_json(docker.exec(SANDBOX, "python3", "-P", "/opt/pebbo/netcheck.py").output)
-        if inside.get("sealed") is not True:
-            reported = inside.get("problems")
-            network += (
-                reported
-                if isinstance(reported, list) and reported
-                else ["The check inside the sealed network did not pass."]
-            )
-        return [str(problem) for problem in network], access
+        sandboxes = [service for service in found if service.name == SANDBOX]
+        for sandbox in sandboxes:
+            if set(_dig(sandbox.details, "NetworkSettings", "Networks") or {}) != {sealed}:
+                network.append("The sandbox is attached to another network than the sealed one.")
+            if _dig(sandbox.details, "HostConfig", "Dns") != [LOOPBACK]:
+                network.append("Names from outside the stack would be passed on to a resolver.")
+        shared = {f"container:{sandbox.container}" for sandbox in sandboxes}
+        for service in found:
+            label = _LABELS.get(service.name)
+            if label is None:
+                continue
+            label = label[0].upper() + label[1:]
+            if service.name in (HOME_ASSISTANT, MUSIC_ASSISTANT):
+                if _dig(service.details, "HostConfig", "NetworkMode") not in shared:
+                    network.append(f"{label} does not use the sealed network.")
+                if _proxies(service.details):
+                    network.append(f"Docker handed a proxy setting on to {label}.")
+            if _dig(service.details, "HostConfig", "Privileged") is not False:
+                access.append(f"{label} does not run without privileges.")
+            if _dig(service.details, "HostConfig", "PublishAllPorts"):
+                access.append(f"{label} publishes ports to other computers.")
+            bindings = _dig(service.details, "HostConfig", "PortBindings") or {}
+            if service.name != GATEWAY:
+                # The sandbox included: its network is the one the two services listen on.
+                if bindings:
+                    access.append(f"{label} publishes a port of its own.")
+                continue
+            if not bindings:
+                access.append("The gateway publishes no port.")
+            for port, targets in bindings.items():
+                if any(_dig(target, "HostIp") != LOOPBACK for target in targets or [{}]):
+                    access.append(f"Port {port} is reachable from other computers.")
+        running = [sandbox for sandbox in sandboxes if not sandbox.ended]
+        inside = [
+            _last_json(docker.exec(sandbox.container, "python3", "-P", "/opt/pebbo/netcheck.py").output)
+            for sandbox in running
+        ]
+        for report in inside:
+            reported = report.get("problems")
+            if report.get("sealed") is not True:
+                network += reported if isinstance(reported, list) and reported else [_INSIDE]
+        if not network and not _ready(found, SANDBOX):
+            network.append(_INSIDE)
+        return _Seal([str(problem) for problem in network], access)
 
     def _login(self, directory: Path) -> tuple[str, str] | None:
         text = _read_text(directory / SECRETS / LOGIN_FILE) or ""

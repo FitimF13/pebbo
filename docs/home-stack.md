@@ -88,7 +88,7 @@ To learn what a page would ask, keep the computer offline, open the browser's de
 2. **No resolver.** `sandbox` runs with `dns: 127.0.0.1`. Docker's own resolver still answers the names of the stack's containers, but has nowhere to pass other names on to, so a name cannot leave through the computer's DNS either.
 3. **Checked before anything starts.** `sandbox` runs `netcheck.py`, which asks the kernel for a route to four addresses reserved for documentation (RFC 5737 and RFC 3849) and reads Docker's resolver file. Asking for a route sends no packet. If a route or an outside resolver exists, `sandbox` exits, never becomes healthy, and Compose does not start the two services (`depends_on: service_healthy`).
 4. **Checked again while it runs.** `sandbox` repeats the same check every 5 seconds and ends with an error at the first one that fails. See [When the seal is checked](#when-the-seal-is-checked) for what that does and does not achieve.
-5. **Checked from outside, and stopped.** In `install`, `start`, `restart` and `restore`, and in every `check`, Pebbo asks Docker itself: the network must be `Internal`, `sandbox` must have passed its check and be attached to that network alone with the loopback resolver, both services must share exactly that container's network, run unprivileged, publish no port and have no proxy in their environment, and `gateway` must publish on `127.0.0.1` only. If any of this is not shown, the four commands first stop both services, whether they were started a moment ago or ran before, and only then look for the reason and report it.
+5. **Checked from outside, and stopped.** In `install`, `start`, `restart` and `restore`, and in every `check`, Pebbo asks Docker itself: the network must be `Internal`, `sandbox` must have passed its check and be attached to that network alone with the loopback resolver, both services must share exactly that container's network and have no proxy in their environment, no container may be privileged, only `gateway` may publish ports, and only on `127.0.0.1`. What Docker does not report counts as a fault. If any of this is not shown, both services are stopped, whether they were started a moment ago or ran before. That holds for every way these commands can fail once they work on the stack: a service that does not become ready, an image that is gone, a configuration with errors, a refused restart, a failed download or files that cannot be written.
 6. **No proxy handed on.** Docker's client copies the proxy settings of its own configuration (`proxies` in `config.json`) into the environment of every container it creates, unless the service sets the variable itself (read in Compose 2.39.1, `pkg/compose/create.go`, and Docker CLI 28.3.2, `ParseProxyConfig`). Every service of the stack therefore sets `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `FTP_PROXY` and `ALL_PROXY`, in both spellings, to nothing, and the two services' health checks ask their own port without any proxy.
 7. **Local-only access.** `gateway` is the only container with published ports. It is the only one on a network with a way out, runs Pebbo's forwarder as an unprivileged user on a read-only file system, and connects to nothing but the two services.
 8. **Least privileges.** Every container drops all capabilities and forbids new privileges. Home Assistant gets back `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID` and `SETUID` for its init system, Music Assistant `CHOWN`, `DAC_OVERRIDE` and `FOWNER`, the snapshot tool `DAC_OVERRIDE`. Nothing is privileged, nothing uses the host's network, no device and no Docker socket is passed in.
@@ -103,15 +103,19 @@ A seal that held at the start can be lost later, for example when someone attach
 | Every start of `sandbox` | `netcheck.py` inside | `sandbox` ends. Compose does not start the two services | Tests of the script with routes and resolver files the test supplies. On a real engine: trial run |
 | Every 5 seconds while `sandbox` runs | `netcheck.py` inside | `sandbox` ends with an error. Docker starts it again, and it ends again as long as the fault remains | The same tests. **Not shown: what this does to the two services**, see below |
 | Every 10 seconds | Docker's health check, the same script | After three failures Docker marks `sandbox` unhealthy. Docker stops nothing because of that | Read in the compose file |
-| `install`, `start`, `restart`, `restore` | Pebbo, from outside | Both services are stopped with 30 seconds to end instead of their usual minutes. Then the reason is reported. `restart` restarts nothing on such a network | Tests with a recorded Docker |
-| `check`, which `pebbo doctor` will show | Pebbo, from outside | Changes nothing. Reports `home_stack_network`; if the two services run, it says so and names `stop` as the next step | Tests with a recorded Docker |
+| `install`, `start`, `restart`, `restore`, after the start and before every error they report about the stack | Pebbo, from outside | Both services are stopped with 30 seconds to end instead of their usual minutes, and the reason is reported. `restart` restarts nothing on such a network | Tests with a recorded Docker |
+| Before and after `snapshot`, a failed update or a failed restore starts the services again | Pebbo, from outside | They are not started, or stopped again | Tests with a recorded Docker |
+| `check`, which `pebbo doctor` will show | Pebbo, from outside | Changes nothing. Reports `home_stack_network` and `home_stack_access`, also while a service is not ready. If a service is not stopped, it says so and names `stop` as the next step | Tests with a recorded Docker |
 
 What is and is not promised:
 
 - **Between two of its own commands, nothing of Pebbo watches the stack.** Pebbo has no process that follows a running stack. Whether a fault is noticed in between rests on `sandbox` alone.
 - **What the end of `sandbox` does to the two services is expected, not shown.** The shared network belongs to `sandbox`. When that container ends, Docker takes its network connections away, and containers that joined it keep running without any connection until they are restarted; `start` does that once the network is sealed again. This follows from how Docker shares a container's network, but no test here runs a real engine, so it is part of the [trial run](#trial-run-with-the-real-images). Until it is recorded, count on a seal lost while the stack runs being ended for certain only by Pebbo's next `install`, `start`, `restart` or `restore`.
+- **Only the stack of this folder.** Containers that carry the same project name but belong to another folder are neither stopped nor changed: every command refuses and says so.
 - **Up to the next check, a lost seal is open.** That is about 5 seconds plus the time the check takes inside the container, and until the next command when only Pebbo's outside check applies.
-- **If stopping fails,** the message says that the services could not be stopped and may still run with a way out. It never says "stopped" without having asked Docker again.
+- **Only an ended container counts as stopped.** Docker's states `created`, `exited` and `dead` do. `running`, `restarting`, `paused`, `removing` and any state Pebbo does not know count as running. After a stop Pebbo asks Docker again, tries up to three times, and otherwise says that the services are not confirmed to be stopped and may still run with a way out.
+- **No answer is not "nothing runs".** Pebbo finds the stack's containers by the marks Compose puts on them, not through `compose.yaml`, so a damaged or missing file hides nothing and `stop` still works. If Docker does not answer completely, Pebbo reports the state as unknown, and takes no snapshot and restores nothing.
+- **While a start is under way, only `sandbox` guards.** Pebbo's outside check comes when `docker compose up` has ended. That can take up to 15 minutes if a service does not become ready.
 - **Who may use Docker on this computer can undo all of it.** The stack defends against services that call out, not against an account with access to Docker.
 
 ### Only this computer's own Docker
@@ -238,7 +242,10 @@ In the sealed stack Music Assistant finds no speakers and reaches no music servi
 | `start` says an image is not on this computer any more | Someone removed it in Docker. `start` never downloads; `install` downloads what is missing |
 | `check` reports `home_stack_files` | A file of Pebbo's was changed. `install` writes it again and keeps the changed one in `replaced/` |
 | `check` reports `home_stack_privacy` | Another account can enter a folder with sign-ins or snapshots. `install` closes it again |
-| `check` reports `home_stack_docker` | Docker is not running, is older than required, or is set to an engine on another computer. The message says which |
+| `check` reports `home_stack_docker` | Docker is not running, does not answer, does not let this account use it, is older than required, or is set to an engine on another computer. The message says which. Pebbo then does not know whether the stack runs |
+| `check` says that Docker did not say which containers run | Nothing is known about the stack until Docker answers. Commands that would change something refuse |
+| Docker has containers of another folder under the project name | A second data directory, or one that was moved. Use the other one, or remove the left-over containers in Docker; they hold no data |
+| `compose.yaml` is damaged or gone | `install` writes it again. `check` and `stop` work without it |
 | Something went wrong after a change | `snapshots`, then `restore <name>`. The current data moves to `replaced/<time>/` first |
 | Pebbo's token was revoked or its file is gone | `plan` names it and `install` signs in with the first password and replaces the token, or asks for a token of yours |
 | A new version of Pebbo pins newer images | `install` downloads them first. Then it takes a snapshot named `<time>-before-update` while both services are stopped, and starts the new versions. Home Assistant upgrades its own data on start; to go back, install the earlier Pebbo and `restore` that snapshot |
@@ -246,7 +253,10 @@ In the sealed stack Music Assistant finds no speakers and reaches no music servi
 What a failure leaves behind:
 
 - **A download fails:** nothing was changed. A stack that ran keeps running with the versions it had.
+- **A service does not end before a snapshot, an update or a restore,** or Docker does not confirm it: the data is not touched. What was stopped starts again if the stack is sealed.
 - **The snapshot before an update fails:** the two services start again, the files stay as they were, and nothing is updated.
+- **The services do not run again** after a snapshot, a failed update or a failed restore: Pebbo waits up to about five minutes and then says so as an error. If the snapshot itself was made, the message names it.
+- **The command for a snapshot or restore ended, but its container still works:** the services stay stopped, and nothing starts until that container has ended.
 - **The new versions do not come up:** `install` names the service that is not ready and changes nothing further. The snapshot and the previous `compose.yaml` in `replaced/<time>/` are there; going back is the manual step named in the table.
 - **Pebbo's new files cannot be written,** for example because the disk is full after the snapshot: every file stays as it was, the two services start again with the versions they had, and `install` reports it.
 - **The stack is not shown to be sealed after a start:** both services are stopped, see [When the seal is checked](#when-the-seal-is-checked).
@@ -282,7 +292,7 @@ Messages never contain a password or a token, and `Connection` hides the token i
 - the three container scripts on loopback and temporary folders: relaying, the isolation verdicts, a probe that ends when the network it holds gets a route or another resolver, snapshots and restores, including archives that reach outside or end early, a restore that fails halfway and one that cannot be undone,
 - writing the stack's files: a write that fails for any file, and a swap that fails in the middle, leave every file present and complete,
 - the choice of engine: every form of `DOCKER_HOST`, `DOCKER_CONTEXT` and client configuration that is accepted or refused, that every command line carries `--host`, that a command inherits no setting for another engine, and that with a remote engine set not a single Docker command runs,
-- the lifecycle of `HomeStack`: plan without any Docker command, install, repeat, an engine that is too old, a first run that is not the prepared one, an interrupted install, a lost or revoked token next to tokens with similar names, an unsealed network, a seal that is lost while the stack runs (stopped by `start`, `install` and `restart`, reported by `check`), services that cannot be stopped, an image that is gone, a proxy setting handed on by Docker, an update with a failing download, a failing snapshot or files that cannot be written, a restore that may have left half the data, stop, start, restart, snapshot, restore and the command line,
+- the lifecycle of `HomeStack`: plan without any Docker command, install, repeat, an engine that is too old, a first run that is not the prepared one, an interrupted install, a lost or revoked token next to tokens with similar names, an unsealed network, a seal that is lost while the stack runs (stopped by `start`, `install` and `restart`, reported by `check`), the same faults together with a service that is not ready, an image that is gone, a configuration with errors, a refused restart, a failed download and files that cannot be written, services that are restarting, paused or in an unknown state, services that cannot be stopped, a Docker that does not answer at the start, after a stop or after a start, a damaged or missing `compose.yaml`, containers of another folder, services that do not run again after a snapshot, an image that is gone, a proxy setting handed on by Docker, an update with a failing download, a failing snapshot or files that cannot be written, a restore that may have left half the data, stop, start, restart, snapshot, restore and the command line,
 - Home Assistant's local API: against a listener on loopback that answers every request with a redirect to a second one, no request arrives at the second, for every call Pebbo makes and for `plan` with a stored token; and proxy variables in the environment are ignored,
 - access rights of folders, sign-ins and snapshots, on systems with POSIX rights. These three tests are skipped on Windows.
 
@@ -292,6 +302,7 @@ Messages never contain a password or a token, and `Connection` hides the token i
 - that the network is sealed on a real engine. The route probe is tested with routes that the test supplies and against the loopback address; only the trial run proves it inside the sealed network,
 - that Docker reports a shared network in the form Pebbo compares (`container:<id>`),
 - that the two services lose their network when `sandbox` ends, and how fast Docker stops them when Pebbo asks,
+- that `docker stop` ends a restarting or paused container, and that Compose notes the project's folder on each container in the form Pebbo compares. Both were read in the sources (Docker Engine 28.3.3, Compose 2.39.1), not run,
 - that Compose leaves the empty proxy variables in place. That was read in its source, not run,
 - that Home Assistant accepts the prepared first run and adds its MCP server with the empty form Pebbo sends. The stand-in follows the audited source of Home Assistant 2026.12.2, including its refusal of a second token with the same name, but it is not Home Assistant,
 - that a pin is old enough at any later time. That test compares the dates recorded at the audit,
@@ -324,18 +335,19 @@ Record, with the Docker and Compose versions and the platform:
 7. on a Linux host with SELinux, whether the folders mount without a label option,
 8. from another computer on the same network, that neither port answers,
 9. from inside `sandbox`, whether a test listener of the computer on every address answers on the address of the stack's own network,
-10. with a Docker client configuration in a temporary `DOCKER_CONFIG` folder that names a proxy at a documentation address: that `docker inspect` shows the proxy variables of all four containers empty and that every check is still `ok`.
+10. with a Docker client configuration in a temporary `DOCKER_CONFIG` folder that names a proxy at a documentation address: that `docker inspect` shows the proxy variables of all four containers empty and that every check is still `ok`,
+11. that `check` finds the containers as its own, in particular on Windows and with a data directory behind a link; and that `stop` ends a service that was paused (`docker pause`) and one that keeps restarting.
 
 Then, **with the computer offline** (cable unplugged, Wi-Fi off), the loss of the seal while the stack runs. Attach `sandbox` to Docker's default network by hand (`docker network connect bridge <container of sandbox>`) and record:
 
-11. how long it takes until `sandbox` ends, and whether the two services then have no network connection left: neither port answers on `127.0.0.1`,
-12. what `check` reports, and that `start` stops both services and names the route,
-13. after `docker network disconnect bridge <container of sandbox>`, that `start` brings the stack back and every check is `ok`.
+12. how long it takes until `sandbox` ends, and whether the two services then have no network connection left: neither port answers on `127.0.0.1`,
+13. what `check` reports, and that `start` stops both services and names the route,
+14. after `docker network disconnect bridge <container of sandbox>`, that `start` brings the stack back and every check is `ok`.
 
 Then the browser steps, also **with the computer offline**, as described under [The browser is outside the sealed stack](#the-browser-is-outside-the-sealed-stack):
 
-14. that signing in works with the first password, and that linking Music Assistant in Home Assistant works with `http://127.0.0.1:8095`,
-15. the list of requests to other hosts that the network panel shows as failed, for each page that was opened.
+15. that signing in works with the first password, and that linking Music Assistant in Home Assistant works with `http://127.0.0.1:8095`,
+16. the list of requests to other hosts that the network panel shows as failed, for each page that was opened.
 
 ## Limits
 
@@ -347,6 +359,7 @@ Not started and not measured yet:
 By design, for now:
 
 - **No protection of the browser.** The stack seals containers. What a browser requests while it shows the two pages is outside it, see [The browser is outside the sealed stack](#the-browser-is-outside-the-sealed-stack).
+- **A changed script needs new containers.** `compose.yaml` mounts Pebbo's scripts as single files. On Linux a container that runs keeps the earlier version when `install` replaces one, and Compose does not create the container anew while `compose.yaml` stays the same. This must be solved before Pebbo first changes a script of a stack in use.
 - **Nothing of Pebbo watches a running stack.** Pebbo checks the seal when one of its commands runs, not in between.
 - **Everything on this computer reaches the two ports.** Loopback keeps other computers out, not other accounts or programs on the same one. Home Assistant asks for a sign-in; Music Assistant is open until its first account exists.
 - **Pebbo cannot tell who answers on the port.** A program on this computer that took Home Assistant's port while the stack was stopped would receive what Pebbo sends there, its token included. It goes to that loopback port and no further.

@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -30,6 +30,19 @@ MINIMUM_ENGINE = (28, 3, 3)
 # talk to a local socket or pipe the way it talks to an engine on another computer.
 _ENDPOINT_VARIABLES = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")
 NOT_RUNNING = "Docker is not running."
+NOT_ALLOWED = "This account may not use Docker on this computer."
+NO_ANSWER = "Docker does not answer on this computer."
+# How Compose marks a container: its project, its service, the folder of the project and
+# whether it was started for a single command.
+_PROJECT, _SERVICE, _FOLDER, _ONE_OFF = (
+    "com.docker.compose.project",
+    "com.docker.compose.service",
+    "com.docker.compose.project.working_dir",
+    "com.docker.compose.oneoff",
+)
+# The only states in which nothing of a container runs.
+# Any other one counts as running: "restarting" and "paused", and whatever Docker adds later.
+_ENDED = frozenset({"created", "exited", "dead"})
 _DEFAULT_CONTEXT = "default"
 _LOCAL_SOCKET = re.compile(r"unix://(/[^\s\x00]+)")
 # Only the pipe server "." is this computer. Any other name is another one.
@@ -38,6 +51,17 @@ _LOCAL_PIPE = re.compile(r"npipe:////\./pipe/[A-Za-z0-9_.-]+")
 
 class NotLocal(Exception):
     """Docker is set to an engine that is not provably on this computer. Safe to show."""
+
+
+class StateUnknown(Exception):
+    """Docker did not say which containers of the stack there are and what they do.
+
+    They may be running. Safe to show.
+    """
+
+
+class Foreign(StateUnknown):
+    """Containers under the stack's project name belong to another folder. Safe to show."""
 
 
 def _refuse(source: str) -> NotLocal:
@@ -183,10 +207,34 @@ class Service:
     container: str
     state: str
     health: str
+    # Started for a single command, such as the snapshot tool.
+    one_off: bool = False
+    # Docker's whole description. Never shown: it contains the environment.
+    details: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def ready(self) -> bool:
         return self.state == "running" and self.health in ("", "healthy")
+
+    @property
+    def ended(self) -> bool:
+        """Whether Docker reports a state in which nothing of the container runs."""
+        return self.state in _ENDED
+
+
+def _part(document: Any, *keys: str) -> Any:
+    for key in keys:
+        document = document.get(key) if isinstance(document, dict) else None
+    return document
+
+
+def _same_folder(reported: str, folder: Path) -> bool:
+    if not reported:
+        return False
+    try:
+        return os.path.samefile(reported, folder)
+    except (OSError, ValueError):  # One of the two does not exist, so only the names are left.
+        return os.path.normcase(os.path.realpath(reported)) == os.path.normcase(os.path.realpath(folder))
 
 
 class Docker:
@@ -232,7 +280,11 @@ class Docker:
         """
         answer = self._docker("version", "--format", "{{.Server.Version}}")
         if not answer.ok:
-            return NOT_RUNNING
+            # Docker's words decide what is said, but they are not repeated: they contain paths.
+            said = answer.errors.lower()
+            if "permission denied" in said or "access is denied" in said:
+                return NOT_ALLOWED
+            return NOT_RUNNING if "cannot connect" in said else NO_ANSWER
         version = _version(answer.output)
         if version is None:
             return "The version of the Docker engine cannot be read."
@@ -247,6 +299,11 @@ class Docker:
     def has_image(self, reference: str) -> bool:
         return self._docker("image", "inspect", "--format", "{{.Id}}", reference).ok
 
+    def lacks_image(self, reference: str) -> bool:
+        """Whether Docker says that it does not have an image. No answer is not a no."""
+        asked = self._docker("image", "inspect", "--format", "{{.Id}}", reference)
+        return not asked.ok and "no such image" in asked.errors.lower()
+
     def pull(self, reference: str) -> Completed:
         """Download one pinned image. The only command that contacts a host."""
         return self._docker("pull", "--quiet", reference, timeout=3600)
@@ -258,24 +315,71 @@ class Docker:
         )
 
     def services(self) -> list[Service]:
-        listed = self.compose("ps", "--all", "--format", "json")
-        return [
-            Service(
-                str(item.get("Service", "")),
-                str(item.get("ID", "")),
-                str(item.get("State", "")),
-                str(item.get("Health", "")),
+        """The containers of this stack, one-off ones included, as Docker reports them now.
+
+        Docker is asked by the marks Compose puts on every container, not through the compose
+        file: a file that is damaged or gone must not hide containers that run.
+
+        Raises:
+            Foreign: Containers under this project name belong to another folder.
+            StateUnknown: Docker gave no complete answer. That is never taken for "none".
+        """
+        for _ in range(3):  # A container can disappear between the two questions.
+            named = f"label={_PROJECT}={self.project}"
+            listed = self._docker("ps", "--all", "--quiet", "--no-trunc", "--filter", named)
+            identifiers = listed.output.split()
+            if listed.ok and not identifiers:
+                return []
+            if not listed.ok:
+                continue
+            described = self._docker("container", "inspect", *identifiers)
+            documents = _documents(described.output)
+            if described.ok and len(documents) == len(identifiers):
+                return [self._service(document) for document in documents]
+        raise StateUnknown(
+            "Docker did not say which containers of the home stack run. They may be running, and "
+            "nothing shows that they are sealed."
+        )
+
+    def _service(self, document: dict[str, Any]) -> Service:
+        labels = _part(document, "Config", "Labels")
+        if not _same_folder(str(_part(labels, _FOLDER) or ""), self.directory):
+            raise Foreign(
+                f"Docker has containers of another folder under the project name {self.project}. Pebbo "
+                "does not touch them. Use the home stack of that folder, or remove these containers in "
+                "Docker if they are left over from a folder that was moved; they hold no data."
             )
-            for item in _documents(listed.output)
-        ]
+        name, identifier = _part(labels, _SERVICE), _part(document, "Id")
+        state = _part(document, "State", "Status")
+        if not name or not identifier or not state:
+            raise StateUnknown("Docker describes a container of the home stack in a way Pebbo cannot read.")
+        health = str(_part(document, "State", "Health", "Status") or "")
+        return Service(
+            str(name),
+            str(identifier),
+            str(state),
+            "" if health == "none" else health,
+            str(_part(labels, _ONE_OFF)).lower() == "true",
+            document,
+        )
 
     def inspect(self, kind: str, name: str) -> dict[str, Any]:
-        """Docker's description of a container or network, empty if there is none."""
+        """Docker's description of a network or another object, empty if there is none."""
         found = _documents(self._docker(kind, "inspect", name).output)
         return found[0] if found else {}
 
-    def exec(self, service: str, *command: str, timeout: float = 60) -> Completed:
-        return self.compose("exec", "--no-TTY", service, *command, timeout=timeout)
+    def exec(self, container: str, *command: str, timeout: float = 60) -> Completed:
+        """Run a command in a running container, given by its id."""
+        return self._docker("exec", container, *command, timeout=timeout)
+
+    def stop(self, containers: Sequence[str], seconds: int | None = None) -> Completed:
+        """Stop containers, given by their ids, whatever the compose file says.
+
+        Works on restarting and paused ones too. ``seconds`` replaces the time each of them has
+        to end by itself. Only :meth:`services` shows afterwards whether they ended.
+        """
+        limit = [] if seconds is None else ["--timeout", str(seconds)]
+        return self._docker("stop", *limit, *containers, timeout=600 if seconds is None else seconds + 60)
 
     def tool(self, service: str, *command: str, timeout: float = 3600) -> Completed:
         """Run a one-off service that is not part of the running stack."""

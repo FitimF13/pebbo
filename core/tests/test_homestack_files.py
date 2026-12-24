@@ -868,17 +868,98 @@ def test_every_docker_command_names_its_engine(tmp_path: Path) -> None:
     docker.pull("synthetic")
     docker.inspect("container", "synthetic")
     docker.up()
-    docker.services()
-    docker.exec(SANDBOX, "true")
     docker.tool(SNAPSHOT, "list")
-    docker.compose("stop")
+    docker.compose("start")
+    docker.services()
+    docker.exec("synthetic", "true")
+    docker.stop(["synthetic"])
+    docker.stop(["one", "two"], 30)
+    docker.lacks_image("synthetic")
 
-    assert len(seen) == 10
+    assert len(seen) == 13
     for line, _ in seen:
         assert line[:3] == ["docker", "--host", SOCKET]
         assert line.count("--host") == 1 and "--context" not in line
     project = ["compose", "--project-name", "pebbo-home", "--file", "compose.yaml", "--ansi", "never"]
-    assert [line[3:10] == project and cwd == tmp_path for line, cwd in seen[5:]] == [True] * 5
+    assert [line[3:10] == project and cwd == tmp_path for line, cwd in seen[5:8]] == [True] * 3
+    assert [line[3:] for line, _ in seen[8:12]] == [
+        ["ps", "--all", "--quiet", "--no-trunc", "--filter", "label=com.docker.compose.project=pebbo-home"],
+        ["exec", "synthetic", "true"],
+        ["stop", "synthetic"],
+        ["stop", "--timeout", "30", "one", "two"],
+    ]
+
+
+def _described(folder: Path, name: str, **changed: Any) -> dict[str, Any]:
+    labels = {
+        "com.docker.compose.project": "pebbo-home",
+        "com.docker.compose.service": name,
+        "com.docker.compose.project.working_dir": str(folder),
+        "com.docker.compose.oneoff": "True" if name == SNAPSHOT else "False",
+    }
+    state = {"Status": "running", "Health": {"Status": "healthy"}}
+    return {"Id": f"id-{name}", "State": state, "Config": {"Labels": labels}} | changed
+
+
+def _asked(folder: Path, *answers: tuple[engine.Completed, engine.Completed]) -> engine.Docker:
+    """A Docker that answers each round of the two questions for the stack's containers."""
+    rounds = iter(answers)
+    current: list[tuple[engine.Completed, engine.Completed]] = []
+
+    def runner(arguments: Sequence[str], cwd: Path | None, timeout: float) -> engine.Completed:
+        if arguments[3] == "ps":
+            current[:] = [next(rounds)]
+            return current[0][0]
+        return current[0][1]
+
+    return engine.Docker(folder, "pebbo-home", SOCKET, runner)
+
+
+def test_the_containers_are_read_with_their_marks_and_states(tmp_path: Path) -> None:
+    documents = [
+        _described(tmp_path, SANDBOX),
+        _described(tmp_path / "." / "..", HOME_ASSISTANT, State={"Status": "paused"}),
+        _described(tmp_path, SNAPSHOT, State={"Status": "exited", "Health": {"Status": "none"}}),
+    ]
+    folder = tmp_path / ".." / tmp_path.name  # another way to write the same folder
+    documents[1] = _described(folder, HOME_ASSISTANT, State={"Status": "paused"})
+    listed = engine.Completed(0, "id-1\nid-2\nid-3\n")
+    found = _asked(tmp_path, (listed, engine.Completed(0, json.dumps(documents)))).services()
+    assert found == [
+        engine.Service(SANDBOX, f"id-{SANDBOX}", "running", "healthy"),
+        engine.Service(HOME_ASSISTANT, f"id-{HOME_ASSISTANT}", "paused", ""),
+        engine.Service(SNAPSHOT, f"id-{SNAPSHOT}", "exited", "", one_off=True),
+    ]
+    assert [service.ended for service in found] == [False, False, True]
+    assert "Labels" not in repr(found)
+    states = ["created", "exited", "dead", "running", "paused", "restarting", "removing", "", "later"]
+    ended = [engine.Service("synthetic", "id", state, "").ended for state in states]
+    assert ended == [True] * 3 + [False] * 6
+
+
+def test_an_incomplete_answer_about_the_containers_is_unknown_and_not_empty(tmp_path: Path) -> None:
+    listed, failed = engine.Completed(0, "id-1\nid-2\n"), engine.Completed(1, "", "synthetic")
+    one = engine.Completed(0, json.dumps([_described(tmp_path, SANDBOX)]))
+    both = engine.Completed(0, json.dumps([_described(tmp_path, SANDBOX), _described(tmp_path, GATEWAY)]))
+
+    for answer in (failed, one, engine.Completed(0, "[{"), engine.Completed(1, both.output)):
+        with pytest.raises(engine.StateUnknown, match="They may be running"):
+            _asked(tmp_path, *[(listed, answer)] * 3).services()
+        # One that disappeared between the two questions: asked again.
+        assert len(_asked(tmp_path, (listed, answer), (listed, both)).services()) == 2
+    with pytest.raises(engine.StateUnknown):
+        _asked(tmp_path, *[(failed, failed)] * 3).services()
+    assert _asked(tmp_path, (engine.Completed(0, ""), failed)).services() == []
+
+    changes: list[dict[str, Any]] = [{"State": {}}, {"Id": ""}, {"Config": {"Labels": {}}}, {"Config": None}]
+    for changed in changes:
+        odd = engine.Completed(0, json.dumps([_described(tmp_path, SANDBOX, **changed)]))
+        with pytest.raises(engine.StateUnknown):
+            _asked(tmp_path, (engine.Completed(0, "id-1\n"), odd)).services()
+    foreign = engine.Completed(0, json.dumps([_described(tmp_path / "elsewhere", SANDBOX)]))
+    with pytest.raises(engine.Foreign, match="Pebbo does not touch them") as raised:
+        _asked(tmp_path, (engine.Completed(0, "id-1\n"), foreign)).services()
+    assert "elsewhere" not in str(raised.value)
 
 
 def test_a_command_inherits_no_setting_for_another_engine(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -900,6 +981,9 @@ def test_a_command_inherits_no_setting_for_another_engine(monkeypatch: pytest.Mo
     ("answer", "problem"),
     [
         (engine.Completed(1, "", "Cannot connect"), "Docker is not running."),
+        (engine.Completed(1, "", "permission denied while"), "This account may not use Docker"),
+        (engine.Completed(1, "", "something else"), "Docker does not answer on this computer."),
+        (engine.Completed(124, "", "timed out"), "Docker does not answer on this computer."),
         (engine.Completed(0, "\n"), "The version of the Docker engine cannot be read."),
         (engine.Completed(0, "27.5.1\n"), "Docker Engine 27.5.1 is older than 28.3.3."),
         (engine.Completed(0, "28.3.2\n"), "Docker Engine 28.3.2 is older than 28.3.3."),
