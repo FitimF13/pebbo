@@ -18,6 +18,10 @@ SAME_FACT = 0.92
 SAME_TOPIC = 0.8
 # How alike the agent's words for the fact it replaces must be to a stored fact to name it.
 NAMED_FACT = 0.6
+# Said when something changed but no stored fact could be taken for the one that no longer holds.
+UNCLEAR_OLD_FACT = (
+    "Welcher bisherige Eintrag damit nicht mehr stimmt, war mir nicht klar. Geändert habe ich keinen."
+)
 _WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
 _MEMORY_SUBJECT = re.compile(
     r"^\s*(?:die person|der nutzer|die nutzerin|der benutzer|die benutzerin|der user|die userin)\s+",
@@ -93,21 +97,33 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     named = _named(facts, given)
     settled = settle(fact, near, named, given) if near else None
     quiet = passive(arguments)
-    if settled is not None and settled.duplicate:
-        # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
-        return ToolResult(outcome="known")
     if settled is not None:
-        replaced = settled.corrected
+        if settled.duplicate and settled.corrected is None:
+            # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
+            return ToolResult(outcome="known")
+        replaced, unclear = settled.corrected, settled.unclear
     else:
         # Words for the old fact that fit two facts equally well name neither. Nothing is removed.
-        replaced = None if len(named) > 1 else _replaced(store, person.id, old, fact)
+        unclear = len(named) > 1
+        replaced = None if unclear else _replaced(store, person.id, old, fact)
     if replaced is not None:
-        store.delete_memory(replaced.id)
+        # The same text may be stored more than once. No entry of it stays among the person's facts.
+        for memory in facts:
+            if same_text(memory.text, replaced.text):
+                store.delete_memory(memory.id)
+    if settled is not None and settled.duplicate:
+        # The new fact was stored already. Only the fact named as no longer true had to go.
+        return ToolResult(f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact})
     memory = store.add_memory(person.id, "fact", fact, source="learned" if quiet else "said")
     if context.state is not None:
         context.state.created_memories.append(memory.id)
     if replaced is not None:
         return ToolResult(f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact})
+    if unclear:
+        # Said also for a fact heard in passing: the person may take the old fact for corrected.
+        return ToolResult(
+            f"Hab ich mir gemerkt: {memory.text}. {UNCLEAR_OLD_FACT}", outcome="stored", data={"text": fact}
+        )
     return ToolResult(
         "" if quiet else f"Hab ich mir gemerkt: {memory.text}.", outcome="stored", data={"text": fact}
     )
