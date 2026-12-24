@@ -50,7 +50,7 @@ This follows the [guide for the owner's agent](owner-agent.md) and is finished b
 
   The app is then at `http://127.0.0.1:<free-port>`. Every command needs the same `--data-dir`. Without it, the command works on the normal instance.
 - **From then on the owner works alone.** The agent does not open the control centre, call Pebbo's API, or read the directory, database, logs or screenshots of the test instance. It learns only "ready" or "not ready" and the result sheet.
-- **Never start a newer version on existing data for a check**, and do not migrate or copy an existing instance. A [backup](backup.md) can be made and verified, but there is no command to restore one yet, so it is no way back from a failed check.
+- **Never start a newer version on existing data for a check**, and do not migrate, copy or restore an existing instance for one. A [backup](backup.md#restore-a-backup) does not replace the separate test instance. It is restored only into a new directory, and Pebbo does not start there until the owner has reviewed and released it. Phones must then be paired and voices learned again, and every routine stays paused until the owner resumes it.
 - **Models:** follow every **Fix** line of `doctor`. A new directory has no speaker recognition model, and without it everyone is a guest, so card 1 cannot be done. Downloads need the internet and the owner's agreement beforehand.
 - **One Pebbo at a time:** two running instances share the graphics memory and may hear the same voice. The normal one is stopped only if the owner agrees. Until it is started again, its reminders and routines do not run.
 - **Keep transcripts out of the logs:** `PEBBO_LOG_TRANSCRIPTS` and `DEBUG` stay off.
