@@ -87,7 +87,7 @@ Pebbo stores routines in its own JSON format. The action agent fills it in; the 
 
 | Part | Type | Fields | Example sentence |
 | --- | --- | --- | --- |
-| Trigger | `time` | `at` (HH:MM), `weekdays` (empty means every day) | "jeden Werktag um sieben" |
+| Trigger | `time` | `at` (HH:MM, see [times in a draft](#times-in-a-draft)), `weekdays` (empty means every day) | "jeden Werktag um sieben" |
 | Trigger | `sunrise`, `sunset` | `offset_minutes`, `weekdays` | "eine Viertelstunde vor Sonnenuntergang" |
 | Trigger | `arrive`, `leave` | `who`: a person, `anyone`, `first` (arrive) or `last` (leave) | "wenn die letzte Person geht" |
 | Trigger | `device` | `entity`, optional `to` | "wenn die Haustür aufgeht" |
@@ -109,19 +109,48 @@ When teaching or correcting a routine, use `weekdays` on a time, sunrise or suns
 
 No other trigger or condition can hold days. To limit an `arrive`, `leave` or `device` trigger, add a separate `weekday` condition. If `days` or `weekdays` on such a trigger, or on a condition like `time_window`, names a day or is invalid, Pebbo asks which days you mean, even if the day itself is valid. It neither drops the limit nor moves it elsewhere. There, `[]` or a single daily expression restricts nothing and is ignored. On a time, sunrise or sunset trigger, `days` prompts the question unless it is blank or only repeats `weekdays`.
 
-Before anything is left out, the core checks everything the model filled in for the routine. A day that nothing reads there prompts the question about the days, whatever the field is called and also within a sentence, a list or an object: `"weekday": ["Mo"]`, `"repeat": "jeden Montag"`, `"on": {"Mo": true}`, `"from": "Mo", "to": "Fr"` on a time trigger, or `weekdays` beside the trigger or among the arguments of a tool that takes none. A day in an argument the tool does take belongs to the tool, such as `day` of `list_events`. Names, spoken texts and devices may contain a day. A field named exactly `day`, `days`, `weekday` or `weekdays` may repeat the days the routine is already limited to. Outside triggers and conditions a text may do so too, if it consists of nothing but days, "jeden", "am", "und" and a time, such as "Jeden Montag um zwei".
+Before anything is left out, the core checks everything the model filled in for the routine. A day that nothing reads there prompts the question about the days, whatever the field is called and also within a sentence, a list or an object: `"weekday": ["Mo"]`, `"repeat": "jeden Montag"`, `"on": {"Mo": true}`, `"from": "Mo", "to": "Fr"` on a time trigger, a day inside a time such as `"at": "montags 14:00"`, or `weekdays` beside the trigger or among the arguments of a tool that takes none. A day in an argument the tool does take belongs to the tool, such as `day` of `list_events`. Names, spoken texts and devices may contain a day. A field named exactly `day`, `days`, `weekday` or `weekdays` may repeat the days the routine is already limited to. Outside triggers and conditions a text may do so too, if it consists of nothing but days, "jeden", "am", "und" and a time, such as "Jeden Montag um zwei".
 
 The `arguments` of a tool must be an object. A text or a list there is refused, because taken for no arguments it would lose the device as well, and the tool would reach every device. Only `null`, `""`, `[]` and `{}` count as blank, never `0` or `false`. A blank field that nothing reads is passed over everywhere. After such a question the next attempt tells the model what Pebbo had to ask.
 
 Triggers and conditions are stricter, because everything in them says when the routine may run. Any other field that is not blank is refused there, such as `date`, `"every": 2` or `"repeat": "daily"`, and Pebbo asks when the routine should run. For a condition, and for a condition inside the trigger, it says that it did not understand a condition.
 
-Four limits remain. A day inside the time itself, such as `"at": "montags 14:00"`, is still dropped, and the routine is read back as daily. That belongs to the time formats in [#44](https://github.com/FitimF13/pebbo/issues/44). The action agent only passes on the person's words as `text`. Day fields it adds next to `text` are not read, because the routine is filled in from the words. A field that belongs to another kind of trigger or condition is ignored if it names no day, for example `at` on an `arrive` trigger or `to` on a time trigger. Models fill in such fields without a meaning. So "when I come home at two" has to become a `time_window` condition, otherwise the time is missing when Pebbo reads the routine back. A limit without the name of a day, such as `"every": "2 weeks"`, `"interval_weeks": 2` or `"except": "Feiertage"`, is dropped beside the trigger, on an action and among the arguments of a tool. Models add harmless fields there, too, and the core cannot tell them apart. The person only hears the days when Pebbo reads the routine back, so they have to notice that the rest is missing.
+Three limits remain. The action agent only passes on the person's words as `text`. Day fields it adds next to `text` are not read, because the routine is filled in from the words. A field that belongs to another kind of trigger or condition is ignored if it names no day, for example `at` on an `arrive` trigger or `to` on a time trigger. Models fill in such fields without a meaning. So "when I come home at two" has to become a `time_window` condition, otherwise the time is missing when Pebbo reads the routine back. A limit without the name of a day, such as `"every": "2 weeks"`, `"interval_weeks": 2` or `"except": "Feiertage"`, is dropped beside the trigger, on an action and among the arguments of a tool. Models add harmless fields there, too, and the core cannot tell them apart. The person only hears the days when Pebbo reads the routine back, so they have to notice that the rest is missing.
 
 The core accepts whole German and English day names and abbreviations, including `["Mo", "Fr"]` and `["Mondays", "Fri."]`. Groups include `werktags` or `weekdays` (Monday through Friday) and `Wochenende` or `weekend` (Saturday and Sunday). Integers and digit strings use the same numbering. Both `1` and `"1"` mean Monday. Both `7` and `"7"` mean Sunday. The stored format still counts from Monday at 0 to Sunday at 6, with `[]` for all seven days. A draft sent back to the model for a correction uses abbreviations so copying it keeps the same days. Existing routines and approvals stay as stored.
 
 Pebbo asks which days you mean if any item is invalid, including a boolean, a number outside 1 to 7, a blank, `null`, a longer word like `Monster` or an exclusion like `täglich ausser Sonntag`. List the days to include instead. A daily expression must stand alone. Weekday conditions must have a day in common with each other and with any days on the trigger. A sun trigger with an offset is compared only at run time because the offset may cross midnight. An invalid selection creates no draft and replaces none. After a failed correction, a yes only gets the previous draft read back again, and a no discards it. Saving still takes a separate yes to that question.
 
 The paired chat tests in `core/tests/test_routine_weekdays.py` compare the read-back and the days stored after confirmation with the days the scheduler switches a simulated lamp over a week. The model responses are scripted. How often a model chooses those inputs is unmeasured.
+
+### Times in a draft
+
+`at` of a time trigger and `from` and `to` of a `time_window` hold one time of day. The core reads the whole field or asks (decision 149). It stores HH:MM, and that is what Pebbo reads back, saves after your yes and schedules.
+
+| Form | Examples | Read as |
+| --- | --- | --- |
+| Digits, counted in 24 hours | `7:30`, `07:30`, `07:30:00`, `7.30`, `7h30`, `7:30 Uhr` | 07:30 |
+| Hours in German | `14 Uhr`, `14 Uhr 30`, `14h`, `14` | 14:00, 14:30, 14:00, 14:00 |
+| With am or pm, counted in 12 hours | `7:30 PM`, `2 p.m.`, `12 am`, `12 pm` | 19:30, 14:00, 00:00, 12:00 |
+| Noon | `noon`, `Mittag` | 12:00 |
+| Midnight | `midnight`, `Mitternacht`, `24:00`, `24 Uhr` | 00:00 |
+
+A leading `um` or `at` is fine. `2 Uhr` is two at night, as in any 24-hour time, and the read-back says so ("um 02:00").
+
+Everything else prompts a question that names a form Pebbo reads ("Sag es bitte so: um 14 Uhr 30."):
+
+- **Not a time or a contradiction:** `25:00`, `19:30:71`, `1430`, `19:30 pm`.
+- **Not exactly one time:** `not at 19:30`, `gegen 14:30`, `14:00-16:00`, `14:00 oder 15:00`.
+- **Two readings:** `um zwei`, `halb drei`, `viertel nach zwei`, `7 o'clock`.
+- **More than a time of day:** a part of the day (`7 Uhr abends`), a date (`2027-02-03T07:30`), `morgen um 7` or a time zone (`14:00Z`). A day of the week prompts the question about the days, also if `weekdays` names the same one.
+
+Midnight on certain days could be the start or the end of the day. So with days on the trigger or a `weekday` condition, `24:00` or `Mitternacht` as `at` or `from` prompts the question which one you mean. `00:00`, `0 Uhr` and `12 am` are always the start of the day. A window that begins and ends at the same time would never be open, so Pebbo asks for that, too.
+
+As with days, such a question creates no draft and replaces none. Routines that are already stored stay as they are. This is only about what the core does with the fields. Turning "halb drei am Nachmittag" into `14:30` is the model's part, and how often it gets that right is unmeasured. If it fills in a valid but wrong time, only the read-back shows it.
+
+A routine keeps its local time when the clocks change, see [when a routine is due](#when-a-routine-is-due). The settings for quiet hours are read separately and keep their format, `HH:MM-HH:MM`.
+
+`core/tests/test_routine_times.py` follows each form through the phone chat to the minute a simulated lamp switches, and checks both clock changes in Zurich. The model responses are scripted.
 
 ## Presence
 

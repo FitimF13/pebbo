@@ -88,6 +88,15 @@ _WORKDAYS = (
 _WEEKEND = ("wochenende", "wochenenden", "wochenends", "am wochenende", "weekend", "weekends", "sa-so")
 _EVERY_DAY = ("täglich", "taeglich", "jeden tag", "daily", "every day", "alle tage", "immer")
 _ASK_DAYS = "An welchen Wochentagen soll die Routine laufen?"
+_ASK_TIME = (
+    "Die Uhrzeit habe ich nicht verstanden. Wann genau soll die Routine laufen? "
+    "Sag es bitte so: um 14 Uhr 30."
+)
+_ASK_WINDOW = "Von wann bis wann soll das gelten? Sag es bitte so: von 14 Uhr 30 bis 18 Uhr."
+_ASK_MIDNIGHT = (
+    "Meinst du Mitternacht am Anfang oder am Ende des Tages? "
+    "Sag mir bitte den Tag mit 0 Uhr, zum Beispiel: Samstag um 0 Uhr."
+)
 _UNCLEAR_CONDITION = "Eine Bedingung habe ich nicht verstanden."
 _UNCLEAR_TRIGGER = "Eine Angabe zum Start habe ich nicht verstanden. Wann soll die Routine laufen?"
 _UNCLEAR_ACTION = "Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal."
@@ -124,6 +133,12 @@ READ_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
         "tool": ("tool", "arguments", "spoken"),
     },
 }
+# The fields that hold a time of day.
+_TIME_FIELDS = {"time": ("at",), "time_window": ("from", "to")}
+# The forms parse_time_of_day knows. Digits count 24 hours, with am or pm they count twelve.
+_CLOCK_24 = re.compile(r"([0-9]{1,2})(?:[:.h]([0-9]{2})(?::00)?(?: ?uhr)?| ?h| ?uhr(?: ([0-9]{1,2}))?)?")
+_CLOCK_12 = re.compile(r"(0?[1-9]|1[0-2])(?:[:.]([0-9]{2})(?::00)?)? ?([ap])\.?m\.?")
+_NAMED_TIMES = {"noon": (12, 0), "mittag": (12, 0), "midnight": (24, 0), "mitternacht": (24, 0)}
 # The names parse_weekdays knows, found within longer words and sentences. The short ones have to be
 # words of their own.
 _NAMED_DAYS = {
@@ -217,9 +232,34 @@ def _with_details(spoken: str, tool: str, arguments: dict[str, Any]) -> str:
     return f"{spoken} ({', '.join(details)})"
 
 
-def _clock_text(value: Any) -> str:
-    hour, minute = clock.parse_clock_time(_text(value))
-    return f"{hour:02d}:{minute:02d}"
+def _read_time(value: Any) -> tuple[int, int] | None:
+    """The hour, up to 24, and the minute a time field names, or ``None`` if that is not certain."""
+    if isinstance(value, list) and len(value) == 1:
+        value = value[0]
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    text = re.sub(r"^(?:um|at) ", "", " ".join(str(value).lower().split()))
+    if text in _NAMED_TIMES:
+        return _NAMED_TIMES[text]
+    if match := _CLOCK_12.fullmatch(text):
+        hour, minute = int(match[1]) % 12 + (12 if match[3] == "p" else 0), int(match[2] or 0)
+    elif match := _CLOCK_24.fullmatch(text):
+        hour, minute = int(match[1]), int(match[2] or match[3] or 0)
+    else:
+        return None
+    return (hour, minute) if minute < 60 and (hour < 24 or (hour, minute) == (24, 0)) else None
+
+
+def parse_time_of_day(value: Any, question: str = _ASK_TIME) -> str:
+    """Convert a time in teaching input to the stored HH:MM. Raises ``question`` for anything unclear.
+
+    The whole value has to be one time. Picking the digits out of it would lose what else it says,
+    such as "pm", "not", a second time or a date.
+    """
+    found = _read_time(value)
+    if found is None:
+        raise RoutineError(question)
+    return f"{found[0] % 24:02d}:{found[1]:02d}"
 
 
 def parse_weekdays(value: Any) -> list[int]:
@@ -351,6 +391,8 @@ def refuse_lost_limits(routine: dict[str, Any], tool_fields: ToolFields) -> None
             kind = _action_kind(part)
             if kind not in kinds:
                 continue  # normalise refuses the part.
+            if any(_names_a_day(part.get(field)) for field in _TIME_FIELDS.get(kind, ())):
+                raise RoutineError(_ASK_DAYS)
             _refuse_lost_in(place, part, {"type", *kinds[kind]}, understood)
             arguments = part.get("arguments")
             if kind != "tool" or _blank(arguments):
@@ -424,10 +466,7 @@ def normalise_trigger(raw: Any, store: Store, person: Person) -> dict[str, Any]:
     if kind == "time":
         if not raw.get("at"):
             raise RoutineError("Um welche Uhrzeit soll das passieren?")
-        try:
-            at = _clock_text(raw["at"])
-        except ValueError as error:
-            raise RoutineError(str(error)) from error
+        at = parse_time_of_day(raw["at"])
         return {"type": "time", "at": at, "weekdays": parse_weekdays(raw.get("weekdays", []))}
     if kind in ("sunrise", "sunset"):
         if not sun_configured():
@@ -463,10 +502,9 @@ def normalise_condition(raw: Any, store: Store, person: Person) -> dict[str, Any
             raise RoutineError(_ASK_DAYS)
         return {"type": kind, "days": days}
     if kind == "time_window":
-        try:
-            start, end = _clock_text(raw.get("from")), _clock_text(raw.get("to"))
-        except ValueError as error:
-            raise RoutineError("Von wann bis wann soll das gelten?") from error
+        start, end = (parse_time_of_day(raw.get(field), _ASK_WINDOW) for field in ("from", "to"))
+        if start == end:
+            raise RoutineError(_ASK_WINDOW)  # Such a window is never open.
         return {"type": kind, "from": start, "to": end}
     if kind in ("person_home", "person_away"):
         return {"type": kind, "who": _who(raw.get("who"), store, person, ())}
@@ -543,6 +581,9 @@ def normalise(
             possible.intersection_update(condition["days"])
     if not possible:
         raise RoutineError(_ASK_DAYS)
+    on_certain_days = clean_trigger.get("weekdays") or any(c["type"] == "weekday" for c in clean_conditions)
+    if on_certain_days and _starts_at_24(routine):
+        raise RoutineError(_ASK_MIDNIGHT)
     raw_actions = actions if isinstance(actions, list) else [actions] if actions else []
     if not raw_actions:
         raise RoutineError("Was soll ich dann tun?")
@@ -550,6 +591,15 @@ def normalise(
         raise RoutineError(f"Eine Routine kann höchstens {MAX_ACTIONS} Dinge tun.")
     clean_actions = [normalise_action(a, preview) for a in raw_actions]
     return clean_trigger, clean_conditions, clean_actions
+
+
+def _starts_at_24(routine: dict[str, Any]) -> bool:
+    """Whether a start is given as 24:00 or midnight, which on a certain day can be either end of it."""
+    starts = [part.get("at") for part in _parts_of(routine, "trigger") if _action_kind(part) == "time"]
+    starts += [
+        part.get("from") for part in _parts_of(routine, "conditions") if _action_kind(part) == "time_window"
+    ]
+    return any(_read_time(start) == (24, 0) for start in starts)
 
 
 def _int(value: Any, default: int, low: int, high: int) -> int:
