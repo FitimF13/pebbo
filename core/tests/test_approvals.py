@@ -7,9 +7,14 @@ tools that only write down that they were called.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,8 +22,9 @@ from clients import local_client
 from fastapi.testclient import TestClient
 from loguru import logger
 
-from pebbo import phones
+from pebbo import clock, phones
 from pebbo.app import create_app
+from pebbo.approvals import storage
 from pebbo.approvals.policy import ToolInfo
 from pebbo.approvals.service import (
     APPROVAL_SECONDS,
@@ -36,7 +42,9 @@ from pebbo.approvals.service import (
     Approvals,
 )
 from pebbo.approvals.storage import Approval, Policy
-from pebbo.routines.storage import routine_book
+from pebbo.presence import PresenceService
+from pebbo.routines.engine import Firing, RoutineScheduler, StateChange
+from pebbo.routines.storage import RoutineRun, routine_book
 from pebbo.store import Person, Store
 from pebbo.tools.mcp import device_preview
 from pebbo.tools.registry import (
@@ -160,9 +168,17 @@ class World:
         requester: Person | None = None,
         pairing: str = "",
         allowed: Callable[[], bool] | None = None,
+        by_clock: bool | None = None,
     ) -> ToolResult:
         context = ToolContext(
-            self.store, person, origin=origin, requester=requester, pairing=pairing, allowed=allowed
+            self.store,
+            person,
+            origin=origin,
+            requester=requester,
+            pairing=pairing,
+            allowed=allowed,
+            # A routine is started by the clock here, unless a test says otherwise.
+            by_clock=origin.startswith("routine:") if by_clock is None else by_clock,
         )
         return asyncio.run(self.registry.call(tool, arguments or {}, context))
 
@@ -594,6 +610,98 @@ def test_an_approval_ends_with_the_people_it_names(world: World, sara: Person, j
     assert world.home.calls == []
 
 
+def stale(world: World, approval: int, sara: Person) -> None:
+    """A yes to a request that is gone reaches nothing, wherever it comes from."""
+    for by in (sara, None):
+        assert world.refused(approval, by=by) in ("missing", "closed")
+        assert world.refused(approval, approve=False, by=by) in ("missing", "closed")
+
+
+def test_a_late_yes_never_reaches_a_later_request(world: World, sara: Person, jonas: Person) -> None:
+    shown = held(world.call(ON, {"name": "Garagentor"}, person=jonas))
+    # The person who asked is removed while the owner looks at the request, and their profile is
+    # set up again. The next request is another one.
+    world.store.remove_person(jonas.id)
+    again = world.store.add_person("Jonas", "adult")
+    new = held(world.call(ON, LOCK, person=again))
+
+    assert new != shown
+    stale(world, shown, sara)
+    assert world.home.calls == [] and world.status(new) == "pending"
+
+
+def test_a_late_yes_never_reaches_a_request_after_a_restore(
+    world: World, sara: Person, jonas: Person, tmp_path: Path
+) -> None:
+    world.pairing(sara)
+    backup = tmp_path / "backup.sqlite3"
+    db, lock = world.store.extension("")
+    with lock, contextlib.closing(sqlite3.connect(backup)) as copy:
+        db.backup(copy)
+    # After the backup a request is shown on the owner's phone. Then the backup is restored, which
+    # knows nothing of it, and someone asks for something else.
+    shown = held(world.call(ON, {"name": "Garagentor"}, person=jonas))
+    restored = restart(world, Store(backup))
+    new = held(restored.call(ON, LOCK, person=jonas))
+
+    assert new != shown
+    stale(restored, shown, sara)
+    assert restored.home.calls == [] and restored.status(new) == "pending"
+
+
+def restart(world: World, store: Store) -> World:
+    """The core after a new start on a database, with the same home."""
+    after = World(store, world.registry, world.home, approvals=None, clock=world.clock)  # type: ignore[arg-type]
+    after.approvals = world.registry.guard = Approvals(
+        store, world.registry, world.home, now=lambda: world.clock[0]
+    )
+    return after
+
+
+def test_no_request_outlives_the_core_that_made_it(world: World, sara: Person, jonas: Person) -> None:
+    # A database that is started again may be a backup in which a request still waits that was
+    # denied, withdrawn or used since. So none of them counts after a start.
+    waiting = held(world.call(ON, {**LOCK, "code": SECRET}, person=jonas))
+
+    after = restart(world, world.store)
+
+    stored = after.approvals.book.approval(waiting)
+    assert stored is not None and (stored.status, stored.outcome) == ("invalid", "restart")
+    assert SECRET not in after.stored()
+    stale(after, waiting, sara)
+    assert after.home.calls == [] and after.log()[-1] == ("invalid", "restart")
+    assert held(after.call(ON, LOCK, person=jonas)) != waiting
+
+
+def test_a_late_removal_never_reaches_a_later_rule(world: World, sara: Person, jonas: Person) -> None:
+    world.rule("allow", device="Küchenlicht")
+    [old] = world.approvals.book.rules()
+    # Removed and made anew, or replaced: a rule somebody still sees is not the one that holds now.
+    assert world.approvals.remove_rule(old.id)
+    world.rule("confirm", device="Küchenlicht")
+    [second] = world.approvals.book.rules()
+    world.rule("refuse", device="Küchenlicht")
+    [third] = world.approvals.book.rules()
+
+    assert len({old.id, second.id, third.id}) == 3
+    assert not world.approvals.remove_rule(old.id) and not world.approvals.remove_rule(second.id)
+    assert world.call(ON, {"name": "Küchenlicht"}, person=jonas).say == REFUSED
+
+
+def test_requests_are_listed_newest_first_and_only_the_oldest_are_dropped(
+    world: World, sara: Person, jonas: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(storage, "KEEP_CLOSED", 3)
+    made = []
+    for number in range(5):
+        made.append(held(world.call(ON, {**LOCK, "note": number}, person=jonas)))
+        world.decide(made[-1], approve=False, by=sara)
+
+    assert [approval.id for approval in world.approvals.visible(None)] == made[:1:-1]
+    # A client written in JavaScript reads every number exactly.
+    assert all(0 < number < 2**53 for number in made)
+
+
 def test_a_call_that_fails_is_not_tried_again(world: World, sara: Person, jonas: Person) -> None:
     messages: list[str] = []
     sink = logger.add(lambda message: messages.append(str(message)), level="DEBUG")
@@ -809,6 +917,53 @@ def test_home_assistants_names_and_a_device_list_earn_a_source_nothing(
     assert world.call(STATE, {"name": "Küchenlicht"}, person=jonas).ok
 
 
+NEW_INTENT = "zuhause_HassUnlockEverything"
+
+
+@pytest.mark.parametrize("policy", ["allow", "confirm"])
+@pytest.mark.parametrize("without", ["name", "overview", "description"])
+def test_no_rule_lets_a_device_action_act_without_knowing_the_devices(
+    world: World, sara: Person, jonas: Person, policy: Policy, without: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    give_phone(world.store, jonas)
+    if without == "name":
+        # Not named as the home's Home Assistant, as every integration from before.
+        world.home.judged = False
+    elif without == "overview":
+        world.home.reachable = False
+    else:
+        monkeypatch.setattr(world.home, "describe", lambda _tool: None)
+    for tool in (ON, OFF, DIM):
+        world.rule(policy, tool=tool)
+    world.rule(policy, device="Haustür")
+
+    for tool, arguments in [(OFF, LOCK), (ON, LOCK), (OFF, {}), (DIM, {"name": "Haustür"})]:
+        for person in (sara, jonas):
+            approval = world.approvals.book.approval(held(world.call(tool, arguments, person=person)))
+            assert approval is not None
+            assert (approval.policy, approval.approver_id, approval.targets) == ("owner", sara.id, [])
+            world.decide(approval.id, approve=False, by=sara)
+
+    assert world.home.calls == []
+
+
+def test_a_device_action_pebbo_has_no_name_for_is_not_allowed_by_a_rule(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    # A later Home Assistant may bring actions whose devices Pebbo cannot work out.
+    world.home.offer(NEW_INTENT)
+    world.rule("allow", tool=NEW_INTENT)
+    # A script and a message are the owner's to allow: neither says that it moves a device.
+    world.home.offer("zuhause_HassBroadcast")
+    world.rule("allow", tool="zuhause_HassBroadcast")
+    world.rule("allow", tool=SCRIPT)
+
+    held(world.call(NEW_INTENT, {}, person=jonas))
+
+    assert world.home.calls == []
+    assert world.call("zuhause_HassBroadcast", {}, person=jonas).ok and world.call(SCRIPT, person=jonas).ok
+
+
 def test_no_rule_lets_a_voice_alone_open_the_home(world: World, sara: Person, jonas: Person) -> None:
     world.rule("allow", device="Haustür")
     world.rule("allow", tool=ON, device="Garagentor")
@@ -851,6 +1006,8 @@ def test_rules_are_named_by_tool_or_device(world: World, sara: Person) -> None:
 def routine_with(world: World, creator: Person, approver: Person | None, tool: str = ON, **step: Any) -> int:
     """A routine with one device step, as it is stored after teaching, and the owner's approval."""
     arguments = step.pop("arguments", LOCK)
+    trigger = step.pop("trigger", {"type": "time", "at": "18:00"})
+    conditions = step.pop("conditions", [])
     action = {
         "type": "tool",
         "tool": tool,
@@ -865,8 +1022,8 @@ def routine_with(world: World, creator: Person, approver: Person | None, tool: s
         creator.id,
         "Abends aufschliessen",
         "Schliess abends die Haustür auf",
-        {"type": "time", "at": "18:00"},
-        [],
+        trigger,
+        conditions,
         [action],
         needs_owner=True,
         cooldown_minutes=1,
@@ -1104,6 +1261,186 @@ def test_a_routine_approved_again_is_remembered_as_it_is_then(
     asyncio.run(world.approvals.approve_routine(routine))
     set_role(world.store, sara, "owner")
     held(world.call(OFF, hall, person=sara, origin=f"routine:{routine}", requester=mia))
+
+
+class Sensors:
+    """A source of device states, as a Home Assistant connection will be one."""
+
+    def __init__(self) -> None:
+        self.states = {"light.flur": "off"}
+        self.listener: Callable[[StateChange], None] = lambda _change: None
+
+    async def get_state(self, entity: str) -> str | None:
+        return self.states.get(entity)
+
+    def subscribe(self, listener: Callable[[StateChange], None]) -> None:
+        self.listener = listener
+
+    def switch(self, entity: str, state: str) -> None:
+        old, self.states[entity] = self.states[entity], state
+        self.listener(StateChange(entity, old, state))
+
+
+def live(world: World, happens: Callable[[PresenceService, Sensors], object]) -> list[RoutineRun]:
+    """Let the real scheduler see an evening from 17:59 to 18:00, in which something happens."""
+    presence, sensors = PresenceService(away_after=60), Sensors()
+    scheduler = RoutineScheduler(world.store, world.registry, presence=presence)
+    scheduler.add_state_source(sensors)
+    evening = clock.now().replace(hour=18, minute=0, second=0, microsecond=0)
+
+    async def pass_by() -> list[RoutineRun]:
+        await scheduler.tick(evening - timedelta(minutes=1))
+        happens(presence, sensors)
+        return await scheduler.tick(evening)
+
+    try:
+        return asyncio.run(pass_by())
+    finally:
+        scheduler.engine.sources.remove(sensors)
+
+
+def nothing(_presence: PresenceService, _sensors: Sensors) -> None:
+    pass
+
+
+def heard(person_id: int, ago: float = 0) -> Callable[[PresenceService, Sensors], None]:
+    evening = clock.now().replace(hour=18, minute=0, second=0, microsecond=0)
+    return lambda presence, _sensors: presence.heard(person_id, evening.timestamp() - ago)
+
+
+def test_a_routine_the_clock_starts_runs_the_step_the_owner_approved(
+    world: World, sara: Person, mia: Person
+) -> None:
+    # The same step as below, so what is held there is held for how the routine starts.
+    window = [{"type": "weekday", "days": []}, {"type": "time_window", "from": "17:00", "to": "19:00"}]
+    routine_with(world, mia, sara, conditions=window)
+
+    [run] = live(world, nothing)
+
+    assert run.result == "done" and world.home.calls == [(ON, LOCK)] and world.waiting() == []
+
+
+@pytest.mark.parametrize("who", ["person", "anyone", "first"])
+def test_someone_who_is_heard_arriving_never_opens_the_door(
+    world: World, sara: Person, mia: Person, jonas: Person, who: str
+) -> None:
+    trigger = {"type": "arrive", "who": jonas.id if who == "person" else who}
+    routine = routine_with(world, mia, sara, trigger=trigger)
+
+    # Presence comes from a recognised voice, and a recording of it is one too.
+    [run] = live(world, heard(jonas.id))
+
+    assert world.home.calls == [] and run.actions[0]["outcome"] == "held"
+    [approval] = world.waiting()
+    assert (approval.origin, approval.approver_id) == (f"routine:{routine}", sara.id)
+    # The owner's yes to this one call still runs it, once.
+    assert world.decide(approval.id, by=sara).status == "done" and world.home.calls == [(ON, LOCK)]
+
+
+@pytest.mark.parametrize("who", ["person", "anyone", "last"])
+def test_someone_who_is_no_longer_heard_never_opens_the_door(
+    world: World, sara: Person, mia: Person, jonas: Person, who: str
+) -> None:
+    routine_with(world, mia, sara, trigger={"type": "leave", "who": jonas.id if who == "person" else who})
+
+    [run] = live(world, heard(jonas.id, ago=3600))
+
+    assert world.home.calls == [] and run.actions[0]["outcome"] == "held"
+
+
+def test_a_device_someone_can_switch_by_voice_never_opens_the_door(
+    world: World, sara: Person, mia: Person
+) -> None:
+    routine_with(world, mia, sara, trigger={"type": "device", "entity": "light.flur", "to": "on"})
+
+    [run] = live(world, lambda _presence, sensors: sensors.switch("light.flur", "on"))
+
+    assert world.home.calls == [] and run.actions[0]["outcome"] == "held"
+
+
+@pytest.mark.parametrize(
+    "kind", ["person_home", "person_away", "someone_home", "nobody_home", "device_state"]
+)
+def test_a_condition_a_voice_can_meet_leaves_the_step_waiting(
+    world: World, sara: Person, mia: Person, jonas: Person, kind: str
+) -> None:
+    condition: dict[str, Any] = {"type": kind}
+    if kind.startswith("person"):
+        condition["who"] = jonas.id
+    if kind == "device_state":
+        condition |= {"entity": "light.flur", "state": "off"}
+    routine_with(world, mia, sara, conditions=[condition])
+
+    [run] = live(world, heard(jonas.id) if kind in ("person_home", "someone_home") else nothing)
+
+    assert run.conditions[0]["ok"] and run.actions[0]["outcome"] == "held"
+    assert world.home.calls == []
+
+
+def test_presence_still_starts_what_needs_no_approval(
+    world: World, sara: Person, mia: Person, jonas: Person
+) -> None:
+    lamp = {"name": "Flurlicht"}
+    routine_with(world, mia, sara, arguments=lamp, trigger={"type": "arrive", "who": "anyone"})
+
+    [run] = live(world, heard(jonas.id))
+
+    assert run.result == "done" and world.home.calls == [(ON, lamp)]
+
+
+def rewrite(world: World, routine: int, **columns: Any) -> None:
+    db, lock = world.store.extension("")
+    with lock, db:
+        for column, value in columns.items():
+            db.execute(f"UPDATE routines SET {column} = ? WHERE id = ?", (json.dumps(value), routine))  # noqa: S608
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"trigger": {"type": "time", "at": "18:00", "weekdays": [0, 1, 2, 3, 4, 5, 6]}},
+        {"conditions": [{"type": "weekday", "days": []}]},
+    ],
+)
+def test_a_routine_that_starts_differently_than_approved_is_held(
+    world: World, sara: Person, mia: Person, change: dict[str, Any]
+) -> None:
+    routine = routine_with(world, mia, sara)
+
+    rewrite(world, routine, **change)
+    live(world, nothing)
+
+    assert world.home.calls == [] and len(world.waiting()) == 1
+
+
+def test_an_approval_for_a_routine_a_voice_starts_is_none_for_one_the_clock_starts(
+    world: World, sara: Person, mia: Person
+) -> None:
+    routine = routine_with(world, mia, sara, trigger={"type": "arrive", "who": "anyone"})
+
+    rewrite(world, routine, trigger={"type": "time", "at": "18:00"})
+    live(world, nothing)
+    assert world.home.calls == [] and len(world.waiting()) == 1
+    assert world.decide(world.waiting()[0].id, approve=False, by=sara).status == "denied"
+
+    # Approved again as it is now, it runs.
+    asyncio.run(world.approvals.approve_routine(routine))
+    routine_book(world.store).record_run(routine, "", [], [], "done", started_at=0)
+    live(world, nothing)
+    assert world.home.calls == [(ON, LOCK)]
+
+
+def test_a_routine_started_by_hand_does_not_rest_on_its_approval(
+    world: World, sara: Person, mia: Person
+) -> None:
+    number = routine_with(world, mia, sara)
+    routine = routine_book(world.store).routine(number)
+    assert routine is not None
+
+    engine = RoutineScheduler(world.store, world.registry, presence=PresenceService()).engine
+    run = asyncio.run(engine.run(routine, Firing("Von Hand")))
+
+    assert run.actions[0]["outcome"] == "held" and world.home.calls == []
 
 
 # What happens while Pebbo waits ---------------------------------------------------
@@ -1532,3 +1869,17 @@ def test_the_owner_sets_rules_in_the_control_centre(served: Served, sara: Person
     assert control.delete(f"/api/control/approvals/rules/{rule['id']}").status_code == 204
     assert control.delete(f"/api/control/approvals/rules/{rule['id']}").status_code == 404
     assert control.get("/api/control/approvals/rules").json()["rules"] == []
+
+
+@pytest.mark.parametrize("number", ["0", "-1", str(2**63), str(10**30), "x"])
+def test_a_number_the_database_cannot_hold_names_nothing(served: Served, sara: Person, number: str) -> None:
+    phone = served.phone(sara)
+    decision = {"approve": True}
+
+    assert served.control.post(f"/api/control/approvals/{number}", json=decision).status_code == 422
+    assert served.control.delete(f"/api/control/approvals/rules/{number}").status_code == 422
+    decided = served.control.post(f"/api/app/approvals/{number}", json=decision, headers=phone)
+    assert decided.status_code == 422
+    largest = 2**63 - 1
+    assert served.control.post(f"/api/control/approvals/{largest}", json=decision).status_code == 404
+    assert served.control.delete(f"/api/control/approvals/rules/{largest}").status_code == 404

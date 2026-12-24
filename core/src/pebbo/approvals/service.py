@@ -15,8 +15,12 @@ step and the stored call runs once, at that moment.
 When the owner approves a routine, Pebbo remembers each step it spelled out together with the
 devices the step reaches, what they need and the rules that apply at that moment. A run is
 covered only while all of that is unchanged. A new device in the room, a changed rule or a
-changed tool means the step is held again, like anything else a routine calls. Approving a
-routine never hands out the owner's rights.
+changed tool means the step is held again, like anything else a routine calls. Only a run that
+the clock alone starts is covered: presence comes from recognised voices and a device may be
+switched by one, and a voice never approves anything. Approving a routine never hands out the
+owner's rights.
+
+An open request ends when the core stops, so a restored backup never brings one back.
 
 The log keeps who asked, who decided and what happened, with the tool and the names of the
 devices. It never holds arguments, and an approval's own arguments are removed when it closes.
@@ -49,6 +53,7 @@ from pebbo.approvals.policy import (
     tool_default,
 )
 from pebbo.approvals.storage import Approval, ApprovalBook, AuditEntry, Policy, Rule, Status, approval_book
+from pebbo.routines.model import CLOCK_CONDITIONS, CLOCK_TRIGGERS
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import Person, Store
 from pebbo.tools.registry import TOOL_CHANGED, Tool, ToolContext, ToolRegistry, ToolResult, passive
@@ -108,10 +113,10 @@ class Approvals:
         self._sources: list[ToolSource] = [source] if source is not None else []
         self._now = now
         self._lifetime = lifetime
-        for approval in self.book.interrupted():
-            # The core stopped while this call ran. Whether it took effect is unknown, so it is
-            # never repeated.
-            self._log("failed", approval, detail="interrupted")
+        for approval in self.book.end_open(self._now()):
+            # Either the core stopped while this call ran and nobody knows whether it took effect,
+            # or it was still waiting, perhaps in a backup older than its decision.
+            self._log(approval.status, approval, detail=approval.outcome)
 
     def add_source(self, source: ToolSource) -> None:
         """Use another source of tools that knows its tools and devices."""
@@ -137,7 +142,7 @@ class Approvals:
         verdict = self._verdict(tool, arguments, devices)
         if verdict.policy == "allow":
             return None
-        if verdict.policy != "refuse" and self._routine_covers(tool, arguments, verdict, context.origin):
+        if verdict.policy != "refuse" and self._routine_covers(tool, arguments, verdict, context):
             return None
         if passive(arguments):
             # Something the agent chose on its own is not worth a request or a refusal.
@@ -186,20 +191,24 @@ class Approvals:
             say = ASK_OWNER_YOURSELF if requester.role == "owner" else ASK_YOURSELF
         return ToolResult(say, ok=False, outcome="held", data={"approval_id": approval.id})
 
-    def _routine_covers(self, tool: Tool, arguments: dict[str, Any], verdict: Verdict, origin: str) -> bool:
+    def _routine_covers(
+        self, tool: Tool, arguments: dict[str, Any], verdict: Verdict, context: ToolContext
+    ) -> bool:
         """Whether the owner approved exactly this call as a step of the routine it comes from.
 
         The routine must still be active and approved by someone who is the owner now, and the
         step must be what was remembered at that approval (:meth:`approve_routine`): the same
         tool as it is defined now, the same arguments, exactly the same devices of a current
         overview, the same need and the same rules. A script, a tool Pebbo cannot look into and
-        a call without an overview are never covered.
+        a call without an overview are never covered. Neither is a run that something else than the
+        clock started, or that a presence or device condition let through.
         """
+        origin = context.origin
         kind, _, number = origin.partition(":")
-        if kind != "routine" or not number.isdigit() or not verdict.targets:
+        if kind != "routine" or not number.isdigit() or not context.by_clock or not verdict.targets:
             return False
         routine, approver = self._approved_routine(int(number))
-        if routine is None or approver is None:
+        if routine is None or approver is None or not _only_by_clock(routine):
             return False
         step = self._step(routine, tool, arguments, verdict)
         covered = step in self.book.granted(routine.id, approver.id)
@@ -228,6 +237,7 @@ class Approvals:
         rules = applying(tool.name, verdict.targets, self.book.rules())
         bound = {
             "routine": [routine.id, routine.created_at, routine.approved_by],
+            "starts": [routine.trigger, routine.conditions],
             "tool": tool.name,
             "source": tool.source,
             "definition": definition(tool, self._info(tool)),
@@ -243,8 +253,9 @@ class Approvals:
         """Remember what the owner just approved with a routine. Replaces what was remembered before.
 
         Only the steps Pebbo spelled out itself are remembered, each with the devices it reaches
-        in a device list read now. A step whose read-back no longer fits, a script and a step
-        without a device list are left out, so they are held when the routine runs.
+        in a device list read now. A step whose read-back no longer fits, a script, a step
+        without a device list and every step of a routine that not only the clock starts are left
+        out, so they are held when the routine runs.
         """
         routine = routine_book(self.store).routine(routine_id)
         overviews: dict[str, list[dict[str, str]] | None] = {}
@@ -264,6 +275,7 @@ class Approvals:
             spelled_out = bool(plan.text) and not plan.problem and action.get("spoken") == plan.text
             verdict = self._verdict(tool, arguments, overviews[tool.source])
             held = verdict.policy in ("confirm", "owner") and bool(verdict.targets)
+            held = held and _only_by_clock(routine)
             if action.get("guarded") is True and spelled_out and held:
                 steps.add(self._step(routine, tool, arguments, verdict))
         self.book.grant(routine_id, steps, approver.id if approver is not None else None, self._now())
@@ -602,6 +614,13 @@ class Approvals:
             detail=detail,
             now=self._now(),
         )
+
+
+def _only_by_clock(routine: Routine) -> bool:
+    """Whether the clock alone decides that a routine runs. Every other kind counts as a voice."""
+    return routine.trigger.get("type") in CLOCK_TRIGGERS and all(
+        condition.get("type") in CLOCK_CONDITIONS for condition in routine.conditions
+    )
 
 
 def _names(targets: list[dict[str, str]]) -> str:

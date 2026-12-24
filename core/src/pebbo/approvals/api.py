@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from pebbo.approvals.policy import made_for, names
 from pebbo.approvals.service import ApprovalError, Approvals
 from pebbo.approvals.storage import Approval, Policy, Rule, Status
+from pebbo.phones import RowId
 from pebbo.store import Person, Phone, Store
 
 _ERRORS = {
@@ -238,12 +239,12 @@ def approval_control_router(store: Store, approvals: Approvals) -> APIRouter:
         return rule_out(rule, {tool.name: definition for tool, _d, _r, definition in tools}, devices)
 
     @router.delete("/rules/{rule_id}", status_code=204)
-    def remove_rule(rule_id: int) -> None:
+    def remove_rule(rule_id: RowId) -> None:
         if not approvals.remove_rule(rule_id):
             raise HTTPException(404, "Diese Regel gibt es nicht.")
 
     @router.post("/{approval_id}")
-    async def decide(approval_id: int, body: DecisionIn) -> ApprovalOut:
+    async def decide(approval_id: RowId, body: DecisionIn) -> ApprovalOut:
         try:
             approval = await approvals.decide(approval_id, body.approve, by=None, via="control centre")
         except ApprovalError as error:
@@ -266,7 +267,7 @@ def add_app_routes(
         ]
 
     @router.post("/approvals/{approval_id}")
-    async def decide(approval_id: int, body: DecisionIn, current: Session) -> ApprovalOut:
+    async def decide(approval_id: RowId, body: DecisionIn, current: Session) -> ApprovalOut:
         try:
             approval = await approvals.decide(
                 approval_id,

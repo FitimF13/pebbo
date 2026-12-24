@@ -9,9 +9,10 @@ names, the devices its arguments reach in the source's own device overview, and 
   harmless kind runs, and so does a known read, list or timer tool. Everything else needs the
   owner: a script, a tool Pebbo does not know, and every tool of another source, whatever it is
   called and whatever it lists.
-- A device action without a current overview needs the owner, and one whose device is not in the
-  overview is refused. Locks, alarms, covers that do not just shade a room, valves and devices of
-  an unknown kind need the owner.
+- A device action without a current overview, or of a source the owner did not name, needs the
+  owner whatever the rules say, and one whose device is not in the overview is refused. Locks,
+  alarms, covers that do not just shade a room, valves and devices of an unknown kind need the
+  owner.
 - A rule can make anything stricter. It relaxes only the one thing it was made for: the same
   definition of the tool, and one device of the same source, kind and room that is the only one
   with its name. A lamp's rule never opens a lock that took its name or shares it.
@@ -74,6 +75,10 @@ DEVICE_INTENTS: dict[str, frozenset[str] | None] = {
     "hasshumidifiersetpoint": frozenset({"humidifier"}),
     "hasshumidifiermode": frozenset({"humidifier"}),
 }
+# Home Assistant's own actions carry this prefix, scripts carry the name the household gave them.
+_INTENT_PREFIX = "hass"
+# Says something on the speakers. It needs the owner without a rule, but moves no device.
+_BROADCAST = "hassbroadcast"
 # Home Assistant's tools that switch no device and reach nobody else: reads, lists and timers.
 QUIET_TOOLS = frozenset(
     {
@@ -296,6 +301,19 @@ def by_device(info: ToolInfo | None) -> bool:
     return info is not None and info.judged and info.intent in DEVICE_INTENTS
 
 
+def moves_devices(tool: Tool, info: ToolInfo | None) -> bool:
+    """Whether a tool may act on devices of a home, going by its name at its source.
+
+    Home Assistant's own actions do, also one this version of Pebbo has no name for. So does a tool
+    of an integration that nobody describes any more, because then nothing about it is known.
+    """
+    if info is None:
+        return tool.source != "pebbo"
+    return info.intent in DEVICE_INTENTS or (
+        info.intent.startswith(_INTENT_PREFIX) and info.intent not in QUIET_TOOLS | {_BROADCAST}
+    )
+
+
 def classify(
     tool: Tool,
     info: ToolInfo | None,
@@ -310,7 +328,10 @@ def classify(
         default, reason = tool_default(tool, info)
         if own is None:
             return Verdict(default, reason)
-        return Verdict(own.policy if own.definition == current else stricter(own.policy, default), "rule")
+        # Which devices the call reaches is not known here, so a lock may be among them, and a rule
+        # for one device cannot be applied. A rule for the tool then relaxes nothing.
+        relaxes = own.definition == current and not moves_devices(tool, info)
+        return Verdict(own.policy if relaxes else stricter(own.policy, default), "rule")
     base: Policy = own.policy if own is not None else "allow"
     if devices is None:
         return Verdict(stricter(base, "owner"), "no overview")

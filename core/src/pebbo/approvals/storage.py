@@ -3,11 +3,16 @@
 An approval moves from ``pending`` to exactly one end state. Every change of state is a single
 statement that names the state it expects, so two decisions at the same moment cannot both win,
 and an approval that was used, withdrawn or has expired can never run.
+
+A decision names an approval by its number, and a client may send one long after it showed the
+request. So a number is never given out again, neither after a person or a rule was removed nor
+after a backup was restored that does not know it: numbers are drawn at random (:func:`new_id`).
 """
 
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import threading
 import time
@@ -33,7 +38,9 @@ KEEP_AUDIT = 5000
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS approval_rules (
-    id INTEGER PRIMARY KEY,
+    -- The order in the table. Only ``id`` leaves the core, see new_id().
+    seq INTEGER PRIMARY KEY,
+    id INTEGER NOT NULL UNIQUE,
     tool TEXT NOT NULL DEFAULT '',
     device TEXT NOT NULL DEFAULT '',
     policy TEXT NOT NULL CHECK (policy IN ('allow', 'confirm', 'owner', 'refuse')),
@@ -45,7 +52,8 @@ CREATE TABLE IF NOT EXISTS approval_rules (
     UNIQUE (tool, device)
 );
 CREATE TABLE IF NOT EXISTS approvals (
-    id INTEGER PRIMARY KEY,
+    seq INTEGER PRIMARY KEY,
+    id INTEGER NOT NULL UNIQUE,
     tool TEXT NOT NULL,
     source TEXT NOT NULL,
     arguments TEXT NOT NULL,
@@ -96,6 +104,16 @@ CREATE TABLE IF NOT EXISTS approval_audit (
     detail TEXT NOT NULL DEFAULT ''
 );
 """
+
+
+def new_id() -> int:
+    """A number no earlier request or rule had, also none that a restored database forgot.
+
+    Counting on would repeat numbers: SQLite gives the highest one out again once its row is
+    gone, and a restored backup counts on from an older state. One of 2^53 is drawn instead,
+    which JavaScript still reads exactly.
+    """
+    return secrets.randbelow(2**53 - 1) + 1
 
 
 @dataclass(frozen=True)
@@ -175,20 +193,22 @@ class ApprovalBook:
 
     def rules(self) -> list[Rule]:
         with self._lock:
-            rows = self._db.execute("SELECT * FROM approval_rules ORDER BY id").fetchall()
+            rows = self._db.execute("SELECT * FROM approval_rules ORDER BY seq").fetchall()
         return [_rule(row) for row in rows]
 
     def set_rule(
         self, tool: str, device: str, policy: Policy, domain: str, definition: str, source: str
     ) -> Rule:
-        """Add the rule for this tool and device, or replace it."""
+        """Add the rule for this tool and device, or replace it.
+
+        A replaced rule gets a new number, so removing the old one cannot take the new one away.
+        """
         with self._lock, self._db:
+            self._db.execute("DELETE FROM approval_rules WHERE tool = ? AND device = ?", (tool, device))
             self._db.execute(
-                "INSERT INTO approval_rules (tool, device, policy, domain, definition, source, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (tool, device) DO UPDATE SET "
-                "policy = excluded.policy, domain = excluded.domain, definition = excluded.definition, "
-                "source = excluded.source, updated_at = excluded.updated_at",
-                (tool, device, policy, domain, definition, source, time.time()),
+                "INSERT INTO approval_rules (id, tool, device, policy, domain, definition, source, "
+                "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (new_id(), tool, device, policy, domain, definition, source, time.time()),
             )
             row = self._db.execute(
                 "SELECT * FROM approval_rules WHERE tool = ? AND device = ?", (tool, device)
@@ -284,11 +304,13 @@ class ApprovalBook:
             ).fetchone()
             if int(waiting[0]) >= max_open:
                 return None, False
-            cursor = self._db.execute(
-                "INSERT INTO approvals (tool, source, arguments, targets, policy, reason, origin, pairing, "
-                "actor_id, requester_id, approver_id, digest, status, created_at, expires_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+            number = new_id()
+            self._db.execute(
+                "INSERT INTO approvals (id, tool, source, arguments, targets, policy, reason, origin, "
+                "pairing, actor_id, requester_id, approver_id, digest, status, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
                 (
+                    number,
                     tool,
                     source,
                     json.dumps(arguments, ensure_ascii=False),
@@ -305,7 +327,7 @@ class ApprovalBook:
                     expires_at,
                 ),
             )
-            row = self._db.execute("SELECT * FROM approvals WHERE id = ?", (cursor.lastrowid,)).fetchone()
+            row = self._db.execute("SELECT * FROM approvals WHERE id = ?", (number,)).fetchone()
         return _approval(row), True
 
     def approval(self, approval_id: int) -> Approval | None:
@@ -319,7 +341,7 @@ class ApprovalBook:
             rows = self._db.execute(
                 "SELECT * FROM approvals WHERE status IN ('pending', 'executing') "
                 "OR COALESCE(decided_at, created_at) >= ? "
-                "ORDER BY status IN ('pending', 'executing') DESC, id DESC LIMIT ?",
+                "ORDER BY status IN ('pending', 'executing') DESC, seq DESC LIMIT ?",
                 (since, limit),
             ).fetchall()
         return [_approval(row) for row in rows]
@@ -372,22 +394,37 @@ class ApprovalBook:
                     (now, now),
                 )
             self._db.execute(
-                "DELETE FROM approvals WHERE status NOT IN ('pending', 'executing') AND id NOT IN "
-                "(SELECT id FROM approvals WHERE status NOT IN ('pending', 'executing') "
-                "ORDER BY id DESC LIMIT ?)",
+                "DELETE FROM approvals WHERE status NOT IN ('pending', 'executing') AND seq NOT IN "
+                "(SELECT seq FROM approvals WHERE status NOT IN ('pending', 'executing') "
+                "ORDER BY seq DESC LIMIT ?)",
                 (KEEP_CLOSED,),
             )
         return [_approval(row) for row in rows]
 
-    def interrupted(self) -> list[Approval]:
-        """Close the approvals that were running when the core stopped. They are never run again."""
+    def end_open(self, now: float) -> list[Approval]:
+        """Close every approval that is still open when the core starts, and return them as closed.
+
+        One that was running is never run again. One that was waiting is void: the database may be
+        a restored backup, and what is waiting in it may have been denied or used since.
+        """
         with self._lock, self._db:
-            rows = self._db.execute("SELECT * FROM approvals WHERE status = 'executing'").fetchall()
+            rows = self._db.execute(
+                "SELECT id FROM approvals WHERE status IN ('pending', 'executing') ORDER BY seq"
+            ).fetchall()
             self._db.execute(
                 "UPDATE approvals SET status = 'failed', outcome = 'interrupted', arguments = '{}' "
                 "WHERE status = 'executing'"
             )
-        return [_approval(row) for row in rows]
+            self._db.execute(
+                "UPDATE approvals SET status = 'invalid', outcome = 'restart', arguments = '{}', "
+                "decided_at = ? WHERE status = 'pending'",
+                (now,),
+            )
+            closed = [
+                self._db.execute("SELECT * FROM approvals WHERE id = ?", (row["id"],)).fetchone()
+                for row in rows
+            ]
+        return [_approval(row) for row in closed]
 
     # Audit ----------------------------------------------------------------
 

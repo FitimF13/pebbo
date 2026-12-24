@@ -87,6 +87,9 @@ class Firing:
 
     text: str
     person_id: int | None = None
+    # Whether the clock alone started it: a time, sunrise or sunset. An owner's approval of a
+    # routine covers only such runs, see ``Approvals._routine_covers``.
+    by_clock: bool = False
 
 
 @dataclass
@@ -207,7 +210,7 @@ class RoutineEngine:
         elif not met:
             result = "skipped"
         else:
-            await self._act(routine, moment, outcome)
+            await self._act(routine, firing, moment, outcome)
             failures = sum(1 for action in outcome.actions if not action["ok"])
             result = "done" if failures == 0 else "failed" if failures == len(outcome.actions) else "partial"
         run = self.book.record_run(
@@ -239,7 +242,7 @@ class RoutineEngine:
         # The person who approved it may no longer be the owner.
         return "" if approved(self.store, routine) else NOT_APPROVED
 
-    async def _act(self, routine: Routine, moment: datetime, outcome: _Outcome) -> None:
+    async def _act(self, routine: Routine, firing: Firing, moment: datetime, outcome: _Outcome) -> None:
         person = self.runner(routine)
         reports: list[str] = []
         for action in routine.actions:
@@ -263,6 +266,7 @@ class RoutineEngine:
                     None,
                     origin=f"routine:{routine.id}",
                     requester=self.store.person(routine.person_id),
+                    by_clock=firing.by_clock,
                 )
                 result = await self.registry.call(action["tool"], dict(action.get("arguments", {})), context)
                 entry.update(ok=result.ok, outcome=result.outcome or ("done" if result.ok else "failed"))
@@ -393,7 +397,8 @@ class RoutineScheduler:
                     moment = due_between(routine, after, now)
                     if moment is not None:
                         text = describe_trigger(routine.trigger, Names(self.engine.store, None))[0]
-                        runs.append(await self.engine.fire(routine, Firing(text[:1].upper() + text[1:]), now))
+                        firing = Firing(text[:1].upper() + text[1:], by_clock=True)
+                        runs.append(await self.engine.fire(routine, firing, now))
         return [run for run in runs if run is not None]
 
     def _matches(self, routine: Routine, event: PresenceEvent | StateChange) -> Firing | None:

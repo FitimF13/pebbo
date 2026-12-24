@@ -82,6 +82,9 @@ class ToolContext:
     # Who asked for the call when that is not the person whose permissions it uses, for example
     # the person who taught a routine that runs with the owner's approval.
     requester: Person | None = None
+    # Whether a routine was started by the clock alone. Only the scheduler sets it. Without it, for
+    # example after somebody was heard arriving, no approval of a routine covers its calls.
+    by_clock: bool = False
     # The hash of the token of the phone the call comes from, if it comes from one. An approval
     # asked for through a phone is void once that pairing ends.
     pairing: str = ""
