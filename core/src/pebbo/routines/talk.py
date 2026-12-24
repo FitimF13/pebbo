@@ -64,6 +64,10 @@ class RoutineTalk:
     def cut_off(self) -> None:
         """Someone spoke, or the conversation ended, before Pebbo had finished thinking and speaking."""
         self.cuts += 1
+        self.unheard()
+
+    def unheard(self) -> None:
+        """What Pebbo was about to say was never spoken. A bare yes does not answer its question."""
         if self.question is not None:
             self.question.direct = False
 

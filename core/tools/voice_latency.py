@@ -1,20 +1,23 @@
 """Measure the time from the end of a spoken sentence to Pebbo's first audible word.
 
-Talks to a running ``pebbo serve`` over WebRTC like the PC app, with sentences spoken by
-synthetic voices (Pocket TTS, other voices than Pebbo's own). For every turn it takes the
-moment the last spoken sample left the scripted microphone and the moment the first audible
-audio of Pebbo's answer arrived, both on this script's clock, plus the phases in between
-from Pebbo's RTVI messages. It also plays an interruption, a backchannel, a change of
-speaker and a stop command and reports what Pebbo did.
+Two steps, so the measuring process loads no speech synthesis:
 
-Everything is synthetic: the script creates an owner called Sara in the core it talks to,
-so point it only at a core with a fresh ``PEBBO_DATA_DIR``. It refuses a core that already
-knows other people, only talks to a core on this computer and contacts no STUN server
-(see local_client.py).
+    uv run python tools/voice_latency.py prepare --clips DIR
+    uv run python tools/voice_latency.py run --clips DIR --out NEW_DIR --speaker-model FILE
+        [--rounds 3] [--record]
 
-Usage:
-    uv run python tools/voice_latency.py --work DIR [--url http://127.0.0.1:8100]
-        [--rounds 3] [--json report.json] [--record replies.wav]
+``prepare`` speaks the script's sentences with synthetic voices (Pocket TTS, other voices than
+Pebbo's own) into DIR. It never replaces a file that is already there.
+
+``run`` takes no address. It starts a core of its own in NEW_DIR, a folder that must not exist
+yet, and proves that the core is that one and fresh before it creates the synthetic owner
+(see own_core.py). A core that was already running is never used, whatever its port and
+whoever it knows. The run talks to its core over WebRTC like the PC app. For every turn it
+takes the moment the last spoken sample left the scripted microphone and the moment the first
+audible audio of Pebbo's answer arrived, both on this script's clock, plus the phases in
+between from Pebbo's RTVI messages. It also plays an interruption, a backchannel, a change of
+speaker and a stop command. The report, the core's log and, with ``--record``, Pebbo's audio
+are written into NEW_DIR, and the core is stopped at the end.
 
 See docs/running.md for how to read the report and what it does not measure.
 """
@@ -23,10 +26,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import bisect
 import fractions
 import hashlib
 import json
 import math
+import os
 import statistics
 import time
 import uuid
@@ -37,7 +42,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from local_client import install_guard, local_url, peer_connection, request_json
+from local_client import install_guard, peer_connection, request_json
+from own_core import OwnCore, fresh_folder, named, prove, ready, start, stop
 
 RATE = 48_000
 FRAME = 960  # 20 ms
@@ -50,6 +56,10 @@ REPLY_TIMEOUT_SECONDS = 12.0
 # After a sentence that makes Pebbo act, its confirmation can follow the answer a moment later.
 SETTLE_SECONDS = 1.2
 SETTLE_AFTER_ACTION_SECONDS = 3.0
+# This much of Pebbo's voice during a sentence means the turn measures something else.
+OVERLAP_SECONDS = 0.3
+# The old answer must have been silent this long before the answer to an interruption.
+STOPPED_SECONDS = 0.2
 # The first turns after a connection load caches and are reported apart from the series.
 WARM_UP_KINDS = frozenset({"setup"})
 
@@ -87,15 +97,16 @@ PLAIN = [
     "Was ist dein liebstes Geräusch?",
     "Wie stellst du dir das Meer vor?",
 ]
+# No reminder is due within two days: one that becomes due during a long series speaks into it.
 ACTION = [
     "Merk dir, dass ich Tee mit Honig mag.",
-    "Erinnere mich in zwanzig Minuten an die Wäsche.",
+    "Erinnere mich übermorgen an die Wäsche.",
     "Merk dir, dass mein Fahrrad im Keller steht.",
-    "Erinnere mich morgen früh ans Training.",
+    "Erinnere mich übermorgen früh ans Training.",
     "Merk dir, dass ich donnerstags schwimmen gehe.",
-    "Erinnere mich in einer Stunde an den Kuchen im Ofen.",
+    "Erinnere mich in drei Tagen an den Kuchen für Alex.",
     "Merk dir, dass meine Lieblingsfarbe Grün ist.",
-    "Erinnere mich heute Abend an die Blumen.",
+    "Erinnere mich nächste Woche an die Blumen.",
 ]
 KNOWN = [
     "Weisst du, wer ich bin?",
@@ -131,42 +142,70 @@ class Turn:
     first_audio: float | None = None
     phases: dict[str, float] = field(default_factory=dict)
     note: str = ""
+    # Why this turn measures something else and is left out of the numbers, if it does.
+    invalid: str = ""
 
 
-def synthesise(texts: Sequence[tuple[str, str]], work: Path) -> dict[tuple[str, str], Clip]:
-    """Speak every ``(voice, text)`` with Pocket TTS, reusing clips already in ``work``."""
+def wanted() -> list[tuple[str, str]]:
+    """Every ``(voice, sentence)`` of the script."""
+    texts = [(OWNER_VOICE, text) for text in [*SETUP, *WAKE, *PLAIN, *ACTION, *KNOWN]]
+    texts += [(OWNER_VOICE, text) for text in (LONG_ANSWER, INTERRUPTION, BACKCHANNEL, STOP)]
+    return [*texts, (GUEST_VOICE, GUEST_QUESTION)]
+
+
+def clip_path(folder: Path, voice: str, text: str) -> Path:
+    name = hashlib.sha256(f"{voice}\n{text}".encode()).hexdigest()[:16]
+    return folder / f"clip-{name}-48k.wav"
+
+
+def prepare(texts: Sequence[tuple[str, str]], folder: Path) -> int:
+    """Speak every sentence that has no clip in ``folder`` yet. Returns how many were made.
+
+    A clip is stored as the microphone plays it: 48 kHz, without silence at either end. A file
+    that exists is never replaced.
+    """
+    if any(voice in PEBBO_VOICES for voice, _ in texts):
+        raise ValueError("The speakers must not use Pebbo's own voice.")
+    folder.mkdir(parents=True, exist_ok=True)
+    missing = [(voice, text) for voice, text in texts if not clip_path(folder, voice, text).exists()]
+    if not missing:
+        return 0
+    import torch
+    from pocket_tts import TTSModel
     from scipy.signal import resample_poly
 
-    work.mkdir(parents=True, exist_ok=True)
-    clips: dict[tuple[str, str], Clip] = {}
-    model: Any = None
+    model = TTSModel.load_model(language="german")
     states: dict[str, Any] = {}
-    for voice, text in texts:
-        if voice in PEBBO_VOICES:
-            raise ValueError("The speakers must not use Pebbo's own voice.")
-        name = hashlib.sha256(f"{voice}\n{text}".encode()).hexdigest()[:16]
-        path = work / f"clip-{name}.wav"
-        if not path.exists():
-            import torch
-            from pocket_tts import TTSModel
+    for voice, text in missing:
+        target = clip_path(folder, voice, text)
+        if voice not in states:
+            states[voice] = model.get_state_for_audio_prompt(voice)
+        # The same seed per sentence gives the same clip on every run.
+        torch.manual_seed(int(target.stem.split("-")[1], 16) % 2**31)
+        audio = model.generate_audio(states[voice], text).clamp(-1.0, 1.0).numpy()
+        samples = trim_silence(resample_poly(audio * 32767, RATE, model.sample_rate).astype(np.int16))
+        with target.open("xb") as file, wave.open(file, "wb") as clip:
+            clip.setnchannels(1)
+            clip.setsampwidth(2)
+            clip.setframerate(RATE)
+            clip.writeframes(samples.tobytes())
+    return len(missing)
 
-            if model is None:
-                model = TTSModel.load_model(language="german")
-            if voice not in states:
-                states[voice] = model.get_state_for_audio_prompt(voice)
-            # The same seed per sentence gives the same clip on every run.
-            torch.manual_seed(int(name, 16) % 2**31)
-            audio = model.generate_audio(states[voice], text).clamp(-1.0, 1.0).numpy()
-            with wave.open(str(path), "wb") as file:
-                file.setnchannels(1)
-                file.setsampwidth(2)
-                file.setframerate(model.sample_rate)
-                file.writeframes((audio * 32767).astype(np.int16).tobytes())
-        with wave.open(str(path)) as file:
-            samples = np.frombuffer(file.readframes(file.getnframes()), dtype=np.int16).astype(np.float32)
-            rate = file.getframerate()
-        resampled = resample_poly(samples, RATE, rate).astype(np.int16)
-        clips[(voice, text)] = Clip(text, voice, trim_silence(resampled))
+
+def load_clips(texts: Sequence[tuple[str, str]], folder: Path) -> dict[tuple[str, str], Clip]:
+    """Read the prepared clips. Loads no speech synthesis, and fails if one is missing."""
+    missing = [key for key in texts if not clip_path(folder, *key).is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"{len(missing)} of {len(texts)} clips are missing in {folder}. Run 'prepare' first."
+        )
+    clips: dict[tuple[str, str], Clip] = {}
+    for voice, text in texts:
+        with wave.open(str(clip_path(folder, voice, text))) as file:
+            if (file.getframerate(), file.getnchannels(), file.getsampwidth()) != (RATE, 1, 2):
+                raise ValueError(f"A clip in {folder} is not one this tool prepared.")
+            samples = np.frombuffer(file.readframes(file.getnframes()), dtype=np.int16).copy()
+        clips[(voice, text)] = Clip(text, voice, samples)
     return clips
 
 
@@ -204,8 +243,9 @@ class Hearing:
     def first_audible(self, after: float) -> float | None:
         """When the first of ``AUDIBLE_RUN`` audible frames in a row arrived after ``after``."""
         run = 0
-        for index, (at, level) in enumerate(self.frames):
-            if at < after or level < AUDIBLE_RMS:
+        # The frames are in the order they arrived, so the earlier ones need no look.
+        for index in range(bisect.bisect_left(self.frames, (after, 0.0)), len(self.frames)):
+            if self.frames[index][1] < AUDIBLE_RMS:
                 run = 0
                 continue
             run += 1
@@ -358,13 +398,17 @@ class Conversation:
                 return kind == "bot-started-speaking"
         return False
 
-    async def quiet(self, seconds: float = 1.2, timeout: float = 40.0) -> None:
-        """Wait until Pebbo has finished speaking, including a confirmation after the answer."""
+    async def quiet(self, seconds: float = 1.2, timeout: float = 40.0) -> bool:
+        """Wait until Pebbo has finished speaking, including a confirmation after the answer.
+
+        False if Pebbo was still speaking when the wait ran out.
+        """
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if not self.speaking() and self.hearing.quiet_for() >= seconds:
-                return
+                return True
             await asyncio.sleep(0.05)
+        return False
 
     async def first_audible(self, after: float, timeout: float) -> float | None:
         deadline = after + timeout
@@ -404,12 +448,16 @@ class Conversation:
     def count(self, kind: str, start: float, end: float | None = None) -> int:
         return sum(1 for at, k, _ in self.events if k == kind and at >= start and (end is None or at < end))
 
-    def phases(self, clip_start: float, speech_end: float, until: float) -> dict[str, float]:
-        """When each phase was first reported between the start of the clip and ``until``."""
+    def phases(self, speech_end: float, until: float) -> dict[str, float]:
+        """When each phase was first reported between the end of the speech and ``until``.
+
+        A pause inside the sentence can end a part of it early. Messages from before the end of
+        the speech belong to such a part and are not this answer's phases.
+        """
         found: dict[str, float] = {}
         for at, kind, data in self.events:
             name = PHASES.get(kind)
-            if name is None or name in found or not clip_start <= at <= until:
+            if name is None or name in found or not speech_end <= at <= until:
                 continue
             if kind == "user-transcription" and not data.get("final"):
                 continue
@@ -434,10 +482,14 @@ class Conversation:
         settle: float = SETTLE_SECONDS,
     ) -> Turn:
         """Speak one sentence once Pebbo is quiet and take the times of the answer."""
-        await self.quiet()
+        silent = await self.quiet()
         started = time.monotonic()
         speech_end = await self.microphone.play(clip.samples)
         turn = Turn(kind=kind, voice=clip.voice, said=clip.text)
+        if not silent:
+            turn.invalid = "Pebbo was still speaking when the sentence began"
+        elif self.hearing.audible_seconds(started, speech_end) >= OVERLAP_SECONDS:
+            turn.invalid = "Pebbo spoke during the sentence"
         timeout = REPLY_TIMEOUT_SECONDS if expect_reply else 4.0
         # The answer cannot be older than Pebbo's work on this sentence. Anything audible
         # before that is the end of what Pebbo said before, and is not counted as the answer.
@@ -453,31 +505,40 @@ class Conversation:
             spoke = self.hearing.audible_seconds(speech_end + 1.0, speech_end + timeout)
             turn.note = f"Pebbo went on speaking for {spoke:.1f} s" if spoke >= 0.3 else ""
         end = time.monotonic()
-        turn.phases = self.phases(started, speech_end, first if first is not None else end)
+        turn.phases = self.phases(speech_end, first if first is not None else end)
         turn.heard = self.heard(started, end)
         turn.reply = self.texts(("bot-tts-text",), speech_end, end) if first is not None else ""
         return turn
 
 
-async def become_owner(url: str) -> int:
-    """Create the synthetic owner, or find it on a second run."""
-    people = await request_json(url, "/api/control/people")
-    for person in people:
-        if person["name"] == OWNER:
-            return int(person["id"])
-    if people:
-        raise RuntimeError("This core already has people. Use a core with a fresh PEBBO_DATA_DIR.")
-    created = await request_json(url, "/api/control/people", "POST", {"name": OWNER, "role": "owner"})
+async def become_owner(core: OwnCore) -> int:
+    """Create the synthetic owner in the core this tool started, and nowhere else.
+
+    This is the first change the tool makes. The core must prove right before it that it is the
+    one started for this run and that nobody has used it (see own_core.py).
+    """
+    await prove(core)
+    created = await request_json(core.url, "/api/control/people", "POST", {"name": OWNER, "role": "owner"})
     return int(created["id"])
 
 
-async def confirm_voice(url: str, person: int) -> bool:
-    """Confirm the voice request Pebbo made for the synthetic owner, like the control centre does."""
-    claims = await request_json(url, "/api/control/voice-claims")
-    for claim in claims:
+async def confirm_voice(core: OwnCore, person: int) -> bool:
+    """Confirm the voice request the synthetic owner's own introduction made, like the control centre.
+
+    The core was fresh, so a request under the owner's name comes from this run. Any other
+    request is left alone.
+    """
+    await named(core)
+    confirmed = False
+    for claim in await request_json(core.url, "/api/control/voice-claims"):
+        if str(claim.get("claimed_name", "")).casefold() != OWNER.casefold():
+            continue
+        if claim.get("person_id") not in (None, person):
+            continue
         path = f"/api/control/voice-claims/{int(claim['id'])}/confirm"
-        await request_json(url, path, "POST", {"person_id": person})
-    return bool(claims)
+        await request_json(core.url, path, "POST", {"person_id": person})
+        confirmed = True
+    return confirmed
 
 
 def percentile(values: Sequence[float], share: float) -> float:
@@ -486,10 +547,8 @@ def percentile(values: Sequence[float], share: float) -> float:
     return ordered[min(len(ordered) - 1, max(0, math.ceil(share * len(ordered)) - 1))]
 
 
-def summary(turns: Sequence[Turn]) -> dict[str, Any]:
-    """Median, tail and missing answers of the turns that expected an answer."""
-    times = [turn.first_audio for turn in turns if turn.first_audio is not None]
-    result: dict[str, Any] = {"turns": len(turns), "missing": len(turns) - len(times)}
+def distribution(times: Sequence[float]) -> dict[str, Any]:
+    result: dict[str, Any] = {"turns": len(times)}
     if times:
         result |= {
             "median": round(statistics.median(times), 3),
@@ -497,8 +556,28 @@ def summary(turns: Sequence[Turn]) -> dict[str, Any]:
             "max": round(max(times), 3),
             "min": round(min(times), 3),
         }
+    return result
+
+
+def summary(turns: Sequence[Turn]) -> dict[str, Any]:
+    """The turns that expected an answer, read in two ways.
+
+    ``answered`` is the distribution of the turns that got an answer. It says nothing about the
+    others. ``with_timeout`` counts every missing answer as the time the tool waited for it, so
+    a Pebbo that stays silent cannot look faster. Invalid turns are in neither.
+    """
+    counted = [turn for turn in turns if not turn.invalid]
+    times = [turn.first_audio for turn in counted if turn.first_audio is not None]
+    result: dict[str, Any] = {
+        "turns": len(turns),
+        "invalid": len(turns) - len(counted),
+        "missing": len(counted) - len(times),
+        "answered": distribution(times),
+        "with_timeout": distribution([*times, *[REPLY_TIMEOUT_SECONDS] * (len(counted) - len(times))])
+        | {"missing_counted_as": REPLY_TIMEOUT_SECONDS},
+    }
     phases: dict[str, list[float]] = {}
-    for turn in turns:
+    for turn in counted:
         for name, value in turn.phases.items():
             phases.setdefault(name, []).append(value)
     result["phase_medians"] = {
@@ -507,19 +586,26 @@ def summary(turns: Sequence[Turn]) -> dict[str, Any]:
     return result
 
 
-async def measure(url: str, work: Path, rounds: int, record: str | None) -> dict[str, Any]:
-    """Run the whole script and return the report."""
-    wanted = [(OWNER_VOICE, text) for text in [*SETUP, *WAKE, *PLAIN, *ACTION, *KNOWN]]
-    wanted += [(OWNER_VOICE, text) for text in (LONG_ANSWER, INTERRUPTION, BACKCHANNEL, STOP)]
-    wanted += [(GUEST_VOICE, GUEST_QUESTION)]
-    print(f"Synthesising {len(wanted)} sentences (reused from {work} when already there) ...")
-    clips = await asyncio.to_thread(synthesise, wanted, work)
+def guest_check(before: Turn, guest: Turn) -> dict[str, Any]:
+    """Whether a guest heard the owner's fact. It only counts if Pebbo knew the fact at all."""
+    if OWNER_FACT_WORD in guest.reply.lower():
+        return {"passed": False, "conclusive": True, "note": "the guest heard the owner's fact"}
+    if before.invalid or guest.invalid or OWNER_FACT_WORD not in before.reply.lower():
+        note = "Pebbo did not tell the owner the fact right before, so the guest's answer shows nothing"
+        return {"passed": None, "conclusive": False, "note": note}
+    return {"passed": True, "conclusive": True}
+
+
+async def measure(
+    core: OwnCore, clips: dict[tuple[str, str], Clip], rounds: int, record: Path | None
+) -> dict[str, Any]:
+    """Run the whole script against the core this tool started and return the report."""
 
     def clip(text: str, voice: str = OWNER_VOICE) -> Clip:
         return clips[(voice, text)]
 
-    owner = await become_owner(url)
-    talk = Conversation(url, record=record is not None)
+    owner = await become_owner(core)
+    talk = Conversation(core.url, record=record is not None)
     await talk.connect()
     turns: list[Turn] = []
     checks: dict[str, Any] = {}
@@ -528,7 +614,7 @@ async def measure(url: str, work: Path, rounds: int, record: str | None) -> dict
         turn = await talk.say(clip(text, voice), kind, **options)
         turns.append(turn)
         took = "no answer" if turn.first_audio is None else f"{turn.first_audio:5.2f} s"
-        print(f"  {kind:<12} {took}  {text}")
+        print(f"  {kind:<12} {took}  {text}" + (f"  [not counted: {turn.invalid}]" if turn.invalid else ""))
         return turn
 
     try:
@@ -536,7 +622,7 @@ async def measure(url: str, work: Path, rounds: int, record: str | None) -> dict
         recognised = False
         for text in SETUP:
             await say(text, "setup", settle=SETTLE_AFTER_ACTION_SECONDS)
-            recognised = await confirm_voice(url, owner) or recognised
+            recognised = await confirm_voice(core, owner) or recognised
         checks["voice_request_confirmed"] = recognised
 
         for index in range(rounds):
@@ -554,22 +640,25 @@ async def measure(url: str, work: Path, rounds: int, record: str | None) -> dict
         await say(WAKE[rounds % len(WAKE)], "wake")
         checks["interruption"] = await interruption(talk, clip(LONG_ANSWER), clip(INTERRUPTION), turns)
         checks["backchannel"] = await backchannel(talk, clip(LONG_ANSWER), clip(BACKCHANNEL), turns)
+        before = await say(KNOWN[1], "owner_before")
         guest = await say(GUEST_QUESTION, "guest", GUEST_VOICE)
-        checks["guest_hears_owner_fact"] = OWNER_FACT_WORD in guest.reply.lower()
+        checks["guest_does_not_hear_owner_fact"] = guest_check(before, guest)
         back = await say(KNOWN[1], "owner_again")
         checks["owner_recognised_again"] = OWNER_FACT_WORD in back.reply.lower()
         await say(STOP, "stop", expect_reply=False)
     finally:
         await talk.close()
     if record is not None and talk.hearing.audio:
-        with wave.open(record, "wb") as file:
+        with record.open("xb") as output, wave.open(output, "wb") as file:
             file.setnchannels(talk.hearing.channels)
             file.setsampwidth(2)
             file.setframerate(RATE)
             file.writeframes(np.concatenate(talk.hearing.audio).astype(np.int16).tobytes())
 
-    stops = [turn for turn in turns if turn.kind == "stop"]
-    checks["stop_stays_silent"] = all(turn.first_audio is None and not turn.note for turn in stops)
+    stops = [turn for turn in turns if turn.kind == "stop" and not turn.invalid]
+    checks["stop_stays_silent"] = (
+        all(turn.first_audio is None and not turn.note for turn in stops) if stops else None
+    )
     series = [turn for turn in turns if turn.kind in ("plain", "action", "known", "wake")]
     report: dict[str, Any] = {
         "series": summary(series),
@@ -578,8 +667,19 @@ async def measure(url: str, work: Path, rounds: int, record: str | None) -> dict
             for kind in ("plain", "action", "known", "wake")
         },
         "warm_up": summary([turn for turn in turns if turn.kind in WARM_UP_KINDS]),
-        "other": summary([turn for turn in turns if turn.kind in ("guest", "owner_again", "interrupting")]),
+        "other": summary(
+            [turn for turn in turns if turn.kind in ("owner_before", "guest", "owner_again", "interrupting")]
+        ),
         "checks": checks,
+        "conditions": {
+            "rounds": rounds,
+            "reply_timeout": REPLY_TIMEOUT_SECONDS,
+            # The switches under test, as the core was started with them.
+            "settings": {
+                name: os.environ.get(f"PEBBO_{name}", "default")
+                for name in ("SPEAK_FIRST_CLAUSE", "KEEP_GPU_AWAKE")
+            },
+        },
         "turns": [asdict(turn) for turn in turns],
         "messages": sorted({kind for _, kind, _ in talk.events}),
     }
@@ -611,15 +711,18 @@ async def interruption(talk: Conversation, prompt: Clip, sentence: Clip, turns: 
         turn.first_audio = round(first - speech_end, 3)
         await talk.quiet()
     end = time.monotonic()
-    turn.phases = talk.phases(started, speech_end, first if first is not None else end)
+    turn.phases = talk.phases(speech_end, first if first is not None else end)
     turn.heard = talk.heard(started, end)
     turn.reply = "" if answering is None else talk.texts(("bot-tts-text",), answering, end)
     turns.append(turn)
     stopped_after = None if last_old is None else round(last_old - speech_end, 3)
     print(f"  interrupting {turn.first_audio} s, old answer last heard {stopped_after} s after the sentence")
+    # Without a silence between them, the old answer simply went on and was taken for the new one.
+    old_ended = first is not None and (last_old is None or first - last_old >= STOPPED_SECONDS)
     return {
-        "passed": bool(was_speaking and first is not None),
+        "passed": bool(was_speaking and first is not None and old_ended),
         "pebbo_was_speaking": was_speaking,
+        "old_answer_ended": old_ended,
         "old_answer_last_heard_after_sentence_end": stopped_after,
         "new_answer_after_sentence_end": turn.first_audio,
     }
@@ -650,13 +753,18 @@ async def backchannel(talk: Conversation, prompt: Clip, sound: Clip, turns: list
 
 def print_report(report: dict[str, Any]) -> None:
     def line(name: str, part: dict[str, Any]) -> None:
-        if "median" not in part:
-            print(f"{name:<22} {part['turns']} turns, {part['missing']} without an answer")
+        answered, strict = part["answered"], part["with_timeout"]
+        counts = f"{part['turns']} turns, {part['missing']} without an answer, {part['invalid']} not counted"
+        if "median" not in answered:
+            print(f"{name:<24} {counts}")
             return
         print(
-            f"{name:<22} median {part['median']:.2f} s, 90 % under {part['p90']:.2f} s, "
-            f"slowest {part['max']:.2f} s, fastest {part['min']:.2f} s, "
-            f"{part['turns']} turns, {part['missing']} without an answer"
+            f"{name:<24} answered: median {answered['median']:.2f} s, 90 % under {answered['p90']:.2f} s, "
+            f"slowest {answered['max']:.2f} s, fastest {answered['min']:.2f} s ({answered['turns']} turns)"
+        )
+        print(
+            f"{'':<24} every turn, silence as {strict['missing_counted_as']:.0f} s: "
+            f"median {strict['median']:.2f} s, 90 % under {strict['p90']:.2f} s. {counts}"
         )
 
     print("\nEnd of the spoken sentence to Pebbo's first audible word")
@@ -673,21 +781,61 @@ def print_report(report: dict[str, Any]) -> None:
         print(f"  {name}: {json.dumps(value, ensure_ascii=False)}")
 
 
+async def run(
+    run_dir: Path,
+    clips: dict[tuple[str, str], Clip],
+    speaker_model: Path | None,
+    rounds: int,
+    record: bool,
+    command: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Start a core for this run, measure, and stop the core again whatever happens."""
+    core = start(run_dir, speaker_model, command)
+    try:
+        print(f"Starting a core for this run in {run_dir} (its log is {core.log.name}) ...")
+        await ready(core)
+        return await measure(core, clips, rounds, run_dir / "replies.wav" if record else None)
+    finally:
+        stop(core)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
-    parser.add_argument("--url", default="http://127.0.0.1:8100")
-    parser.add_argument("--work", required=True, help="Folder for the synthetic clips, outside the repo")
-    parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--json", dest="report", help="Write the full report, with every turn, to this file")
-    parser.add_argument("--record", help="Record Pebbo's audio to this WAV file")
+    commands = parser.add_subparsers(dest="command", required=True)
+    preparing = commands.add_parser("prepare", help="Speak the script's sentences with synthetic voices")
+    preparing.add_argument("--clips", required=True, type=Path, help="Folder for the clips, outside the repo")
+    running = commands.add_parser("run", help="Start a core for this run and measure it")
+    running.add_argument("--clips", required=True, type=Path, help="The folder 'prepare' filled")
+    running.add_argument(
+        "--out",
+        required=True,
+        type=Path,
+        help="A folder that does not exist yet, for this run's core and report",
+    )
+    running.add_argument(
+        "--speaker-model",
+        required=True,
+        type=Path,
+        help="The speaker model file, which is copied for the run",
+    )
+    running.add_argument("--rounds", type=int, default=3)
+    running.add_argument("--record", action="store_true", help="Also keep Pebbo's audio as replies.wav")
     arguments = parser.parse_args()
 
-    url = local_url(arguments.url)
     install_guard()
-    report = asyncio.run(measure(url, Path(arguments.work), arguments.rounds, arguments.record))
+    if arguments.command == "prepare":
+        made = prepare(wanted(), arguments.clips)
+        print(f"Spoke {made} sentences into {arguments.clips}, {len(wanted()) - made} were already there.")
+        return
+    if arguments.rounds < 1:
+        parser.error("--rounds must be at least 1")
+    clips = load_clips(wanted(), arguments.clips)
+    run_dir = fresh_folder(arguments.out)
+    report = asyncio.run(run(run_dir, clips, arguments.speaker_model, arguments.rounds, arguments.record))
     print_report(report)
-    if arguments.report:
-        Path(arguments.report).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    with (run_dir / "report.json").open("x", encoding="utf-8") as file:
+        json.dump(report, file, ensure_ascii=False, indent=2)
+    print(f"\nThe full report is in {run_dir / 'report.json'}.")
 
 
 if __name__ == "__main__":

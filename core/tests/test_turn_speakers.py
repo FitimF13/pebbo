@@ -18,6 +18,7 @@ from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     Frame,
     InputAudioRawFrame,
+    InterruptionFrame,
     LLMContextFrame,
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
@@ -977,3 +978,181 @@ def test_a_sentence_that_got_no_turn_of_its_own_is_not_taken_for_the_next_speake
         assert room.conversation() == hers and decisions.seen[-1] == hers
 
     assert scene(play, decisions).unlocked == []
+
+
+SWITCH: Actions = [("switch_light", {})]
+
+
+async def _spoken_into(room: Room) -> None:
+    await room.personal.process_frame(InterruptionFrame(), FrameDirection.DOWNSTREAM)
+
+
+async def _ended(room: Room) -> None:
+    room.end()
+
+
+@pytest.mark.parametrize("stopped_by", [_spoken_into, _ended])
+@pytest.mark.parametrize("during", ["the decision", "the second look"])
+def test_a_device_is_not_switched_once_the_person_spoke_again_before_it_started(
+    decisions: Decisions,
+    monkeypatch: pytest.MonkeyPatch,
+    stopped_by: Callable[[Room], Coroutine[Any, Any, None]],
+    during: str,
+) -> None:
+    looking, look = threading.Event(), threading.Event()
+
+    def look_again(*_request: Any) -> str:
+        looking.set()
+        assert look.wait(10)
+        return "given"
+
+    async def play(room: Room) -> None:
+        deciding = decisions.hold()
+        if during == "the second look":
+            monkeypatch.setattr(assistant, "check_consent", look_again)
+            deciding.set()
+        decisions.next = list(SWITCH)
+        await room.speak(room.sara.id)
+        room.write("Mach das Licht an")
+        await room.handle()
+        # Pebbo's answer is not held back, so the person can speak again while Pebbo still
+        # thinks about what to do. "Stopp" is such a sentence, and so is leaving.
+        started = looking if during == "the second look" else None
+        while not (decisions.seen if started is None else started.is_set()):
+            await asyncio.sleep(0.01)
+        await stopped_by(room)
+        deciding.set()
+        look.set()
+
+        assert await room.acted() == []
+        assert room.switched == [], "nothing may start after the person spoke again"
+
+    scene(play, decisions)
+
+
+def test_a_device_that_was_already_switched_stays_switched(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        assert await room.ask(room.sara.id, "Mach das Licht an", SWITCH) == ["Das Licht ist an."]
+        # What was sent to the device cannot be taken back by speaking again.
+        await _spoken_into(room)
+        assert room.switched == ["Sara"]
+        # And the turn after an interruption acts as usual: it is not the one that was cut off.
+        assert await room.ask(room.sara.id, "Und nochmal bitte", SWITCH) == ["Das Licht ist an."]
+        assert room.switched == ["Sara", "Sara"]
+
+    scene(play, decisions)
+
+
+def test_an_earlier_turn_that_ends_late_does_not_stop_the_next_ones_action(
+    decisions: Decisions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looking, look = threading.Event(), threading.Event()
+
+    def look_again(*_request: Any) -> str:
+        looking.set()
+        assert look.wait(10)
+        return "given"
+
+    async def play(room: Room) -> None:
+        monkeypatch.setattr(assistant, "check_consent", look_again)
+        deciding = decisions.hold()
+        await room.speak(room.sara.id)
+        room.write("Wie spät ist es?")
+        await room.handle()
+        while not decisions.seen:
+            await asyncio.sleep(0.01)
+        # Sara speaks again while Pebbo still thinks about her first sentence.
+        decisions.waiting = None
+        decisions.next = list(SWITCH)
+        await room.speak(room.sara.id)
+        room.write("Mach das Licht an")
+        await room.handle()
+        while not looking.is_set():
+            await asyncio.sleep(0.01)
+        # The thinking about the first sentence ends only now, in the middle of the second
+        # look at the next one. Nobody hears what came of it, and nobody spoke again.
+        deciding.set()
+        while len(room.personal._background) > 1:
+            await asyncio.sleep(0.01)
+        look.set()
+
+        assert await room.acted() == ["Das Licht ist an."]
+        assert room.switched == ["Sara"]
+
+    scene(play, decisions)
+
+
+WISH = "Merk dir, ich trinke gern Pfefferminztee"
+REMEMBERED = "Hab ich mir gemerkt: Trinkt gern Pfefferminztee."
+
+
+async def _answered_early(room: Room, text: str = "Gern!") -> None:
+    """Pebbo says its answer to the end while the action agent still decides: it is not held back."""
+    for frame in (LLMFullResponseStartFrame(), LLMTextFrame(text), LLMFullResponseEndFrame()):
+        await room.gate.process_frame(frame, FrameDirection.DOWNSTREAM)
+    await room.answer(text)
+
+
+def _confirmations(room: Room) -> list[str]:
+    return [frame.text for frame in room.frames if isinstance(frame, TTSSpeakFrame)]
+
+
+def test_a_late_confirmation_is_not_spoken_to_whoever_speaks_next(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        deciding = decisions.hold()
+        await room.speak(room.sara.id)
+        room.write(WISH)
+        await room.handle()
+        await _answered_early(room)
+        while not decisions.seen:
+            await asyncio.sleep(0.01)
+
+        # A guest speaks before Pebbo has decided what to do for Sara.
+        decisions.waiting = None
+        await room.speak(GUEST, 3.0)
+        room.write("Was gibt es Neues?")
+        await room.handle()
+        while len(room.personal._background) > 1:
+            await asyncio.sleep(0.01)
+        await _answered_early(room, "Nicht viel.")
+        decisions.next = list(REMEMBER)
+        deciding.set()
+        await room.personal.wait_for_decisions()
+
+        # What Sara asked for is done for her, but the guest does not hear what it was ...
+        assert room.facts(room.sara)[0] == "Trinkt gern Pfefferminztee"
+        assert _confirmations(room) == []
+        # ... and the guest's turns are answered from the guest's own words alone.
+        assert room.conversation() == ["Was gibt es Neues?"]
+        await room.ask(GUEST, "Und sonst?", [], seconds=3.0)
+        theirs = ["Was gibt es Neues?", "Nicht viel.", "Und sonst?"]
+        assert room.conversation() == theirs and decisions.seen[-1] == theirs
+        assert decisions.told[-1] == ("Gast", [])
+        assert not any(marker in room.told() for marker in ("Pfefferminztee", *PERSONAL))
+
+    scene(play, decisions)
+
+
+def test_a_late_confirmation_stays_in_the_conversation_of_whom_it_was_for(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        deciding = decisions.hold()
+        decisions.next = list(REMEMBER)
+        await room.speak(room.sara.id)
+        room.write(WISH)
+        await room.handle()
+        await _answered_early(room)
+        # The answer is over. Only now Pebbo has decided, acts and says what it did.
+        deciding.set()
+        decisions.waiting = None
+        await room.personal.wait_for_decisions()
+        assert _confirmations(room) == [REMEMBERED]
+        room.frames.clear()
+        await room.answer(REMEMBERED)
+
+        await room.ask(room.sara.id, "Danke dir", [])
+        assert room.conversation() == [WISH, "Gern!", REMEMBERED, "Danke dir"]
+        # Someone else gets neither the answer nor the confirmation that came after it.
+        await room.ask(GUEST, "Wer bist du?", [], seconds=3.0)
+        assert room.conversation() == ["Wer bist du?"] and decisions.seen[-1] == ["Wer bist du?"]
+
+    scene(play, decisions)

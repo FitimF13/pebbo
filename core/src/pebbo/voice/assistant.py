@@ -369,7 +369,12 @@ class ActionAgent:
             return []
 
     async def act(
-        self, person: Person | None, messages: list[dict[str, Any]], *, unsure: bool = False
+        self,
+        person: Person | None,
+        messages: list[dict[str, Any]],
+        *,
+        unsure: bool = False,
+        cuts: int | None = None,
     ) -> list[tuple[str, ToolResult]]:
         """Decide what to do after a sentence and do it.
 
@@ -378,12 +383,16 @@ class ActionAgent:
         turn in a known person's conversation without their voice is ``unsure``: it is handled
         for nobody, as a guest's turn is, and what is refused says why.
 
+        ``cuts`` is how often Pebbo had been cut off when the sentence was taken up. A tool that
+        asks for consent is not started if the person has spoken again since (see
+        :meth:`ToolContext.cut_off`).
+
         When the decision fails, nothing is done and the results hold :data:`UNDECIDED`. A
         sentence about a routine only does that (see :func:`pebbo.routines.tools.one_step`);
         anything else the agent picked is left out, noted as :data:`LEFT_OUT`.
         """
         tool_context = ToolContext(
-            self._state.store, person, self._state, unsure=unsure, allowed=self._allowed
+            self._state.store, person, self._state, unsure=unsure, allowed=self._allowed, cuts=cuts
         )
         last = messages[-1] if messages else {}
         if last.get("role") == "user" and isinstance(last.get("content"), str):
@@ -636,7 +645,11 @@ class PersonalContext(FrameProcessor):
             if self._speech is not None:
                 self._speech.allow_claims(False)
             said = [dict(m) for m in self._view(context) if isinstance(m, dict)]
-            task = asyncio.create_task(self._act_and_confirm(turn, self._speaker, said, unsure=self._unsure))
+            # Taken here, not when the task starts: whoever speaks from now on cuts this turn off.
+            cuts = self._state.routines.cuts
+            task = asyncio.create_task(
+                self._act_and_confirm(turn, self._speaker, said, unsure=self._unsure, cuts=cuts)
+            )
             self._acting = task
             self._background.add(task)
             task.add_done_callback(self._background.discard)
@@ -795,17 +808,19 @@ class PersonalContext(FrameProcessor):
         return True
 
     async def _act_and_confirm(
-        self, turn: int, speaker: Person | None, messages: list[dict[str, Any]], *, unsure: bool
+        self, turn: int, speaker: Person | None, messages: list[dict[str, Any]], *, unsure: bool, cuts: int
     ) -> None:
         say, talk = "", self._state.routines
         try:
-            say = confirmation(await self._agent.act(speaker, messages, unsure=unsure))
+            say = confirmation(await self._agent.act(speaker, messages, unsure=unsure, cuts=cuts))
         finally:
             if say and self._speech is not None:
                 self._speech.allow(say)
             if self._gate is not None:
                 if not await self._gate.confirm(turn, say):
-                    talk.cut_off()  # Nobody hears what was just asked.
+                    # Nobody hears what was just asked. Whoever spoke into it was counted as a
+                    # cut when they did, so the turn they began is not cut off by this.
+                    talk.unheard()
                 elif say:
                     self._busy = True  # Until it has been spoken.
 

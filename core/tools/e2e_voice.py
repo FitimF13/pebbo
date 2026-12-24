@@ -4,12 +4,15 @@ Plays a script of spoken clips into Pebbo over WebRTC, like a browser would, rec
 Pebbo says and logs the events it sends. Used to test conversations without a microphone.
 
 Usage:
-    uv run python tools/e2e_voice.py SCRIPT.json [--url http://127.0.0.1:8100] [--out reply.wav]
+    uv run python tools/e2e_voice.py SCRIPT.json --url http://127.0.0.1:PORT --out NEW.wav
 
 SCRIPT.json is a list of steps: {"at": seconds, "clip": "path.wav"} or {"at": seconds, "end": true}.
 
-The tool only talks to a core on this computer and contacts no STUN server (see local_client.py).
-Use clips of synthetic voices only.
+The tool speaks to the core it is given, and what is said there can be remembered. So there is
+no address it uses by itself: start a core with a fresh ``PEBBO_DATA_DIR`` on a port of its own
+for it, never your own Pebbo. It only talks to a core on this computer, contacts no STUN server
+(see local_client.py) and does not replace a recording that exists. Use clips of synthetic
+voices only.
 """
 
 from __future__ import annotations
@@ -151,7 +154,7 @@ async def run(script: list[dict[str, object]], url: str, out: str) -> None:
     await pc.close()
     if received:
         audio = np.concatenate(received).astype(np.int16)
-        with wave.open(out, "wb") as recording:
+        with open(out, "xb") as file, wave.open(file, "wb") as recording:
             recording.setnchannels(channels[0])
             recording.setsampwidth(2)
             recording.setframerate(RATE)
@@ -162,10 +165,14 @@ async def run(script: list[dict[str, object]], url: str, out: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("script")
-    parser.add_argument("--url", default="http://127.0.0.1:8100")
-    parser.add_argument("--out", default="pebbo-reply.wav")
+    parser.add_argument("--url", required=True, help="The test core, started for this with fresh data")
+    parser.add_argument(
+        "--out", required=True, help="Where to record Pebbo's audio, a file that does not exist"
+    )
     arguments = parser.parse_args()
     url = local_url(arguments.url)
+    if Path(arguments.out).exists():
+        parser.error(f"{arguments.out} already exists.")
     install_guard()
     asyncio.run(run(json.loads(Path(arguments.script).read_text(encoding="utf-8")), url, arguments.out))
 

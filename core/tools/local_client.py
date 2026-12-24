@@ -16,6 +16,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 
+class Unreachable(RuntimeError):
+    """Nothing answered at the address."""
+
+
 def local_url(url: str) -> str:
     """The base address of a core on this computer, such as ``http://127.0.0.1:8100``.
 
@@ -64,14 +68,21 @@ async def request_json(url: str, path: str, method: str = "GET", body: dict[str,
     """Call the core at ``url`` and return its JSON answer, ``None`` for an empty one.
 
     Redirects are refused and proxies from the environment are ignored.
+
+    Raises:
+        Unreachable: Nothing answered.
+        RuntimeError: The core answered with an error or a redirect.
     """
     import aiohttp
 
     address = f"{local_url(url)}{path}"
-    async with (
-        aiohttp.ClientSession(trust_env=False) as session,
-        session.request(method, address, json=body, allow_redirects=False) as response,
-    ):
-        if response.status >= 300:
-            raise RuntimeError(f"{method} {path}: the core answered {response.status}")
-        return None if response.status == 204 else await response.json()
+    try:
+        async with (
+            aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=60)) as session,
+            session.request(method, address, json=body, allow_redirects=False) as response,
+        ):
+            if response.status >= 300:
+                raise RuntimeError(f"{method} {path}: the core answered {response.status}")
+            return None if response.status == 204 else await response.json()
+    except (aiohttp.ClientConnectionError, TimeoutError) as error:
+        raise Unreachable(f"{method} {path}: no answer ({type(error).__name__})") from None

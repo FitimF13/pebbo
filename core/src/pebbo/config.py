@@ -47,7 +47,7 @@ class VoiceConfig:
     # Speak the first clause of an answer before its sentence is complete (pebbo.voice.first_words).
     speak_first_clause: bool = field(default_factory=lambda: _env("SPEAK_FIRST_CLAUSE", "1") == "1")
     # Keep the GPU at speed while someone speaks to Pebbo in a conversation (pebbo.voice.models).
-    keep_gpu_awake: bool = field(default_factory=lambda: _env("KEEP_GPU_AWAKE", "1") == "1")
+    keep_gpu_awake: bool = field(default_factory=lambda: _env("KEEP_GPU_AWAKE", "0") == "1")
     require_wake_phrase: bool = field(default_factory=lambda: _env("REQUIRE_WAKE_PHRASE", "1") == "1")
 
 

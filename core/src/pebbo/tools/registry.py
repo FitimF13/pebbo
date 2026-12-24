@@ -11,6 +11,8 @@ after Pebbo's answer, so Pebbo never has to claim an action itself.
 Tools that act on the home set ``consent``: before one runs in a conversation, the person's
 sentence is read a second time to check that they want exactly this now. A question about a
 lamp is no wish to switch it, whatever the action agent picked. If in doubt, nothing happens.
+Such a tool is also not started once the person has spoken again or the conversation has ended
+since their sentence. What was already sent to a device stays done.
 """
 
 from __future__ import annotations
@@ -72,9 +74,21 @@ class ToolContext:
     # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
     # turn: it may end while a tool still runs, and its question must not reach the next conversation.
     talk: Any = field(init=False)
+    # How often Pebbo had been cut off in this conversation when the turn began (``talk.cuts``).
+    # Left out, it is taken when the context is made.
+    cuts: int | None = None
 
     def __post_init__(self) -> None:
         self.talk = getattr(self.state, "routines", None)
+        if self.cuts is None:
+            self.cuts = self._cuts_now()
+
+    def _cuts_now(self) -> int:
+        return int(getattr(self.talk, "cuts", 0))
+
+    def cut_off(self) -> bool:
+        """Whether someone spoke again, or the conversation ended, since this turn began."""
+        return self._cuts_now() != self.cuts
 
 
 @dataclass
@@ -217,14 +231,24 @@ class ToolRegistry:
     async def _without_consent(
         self, tool: Tool, arguments: dict[str, Any], context: ToolContext
     ) -> ToolResult | None:
-        """The result of not running a tool because the person did not ask for it, else ``None``."""
+        """The result of not running a tool because the person did not ask for it, else ``None``.
+
+        The person also does not want it any more if they spoke again, said stop or left before
+        the tool started: then it is not started. A call that is already on its way cannot be
+        taken back, so this is checked last, right before the tool runs.
+        """
         if not tool.consent or context.consent is None:
             return None
+        stopped = ToolResult(ok=False, outcome="cut off")
+        if context.cut_off():
+            return stopped
         plan = self.preview(tool.name, arguments).text
         if not plan:
             details = "".join(f", {key}: {value}" for key, value in arguments.items())
             plan = f"das Werkzeug «{tool.description.split('. ', 1)[0]}» benutzen{details}"
         consent = await context.consent(plan)
+        if context.cut_off():
+            return stopped
         if consent == "given":
             return None
         if consent == "failed":

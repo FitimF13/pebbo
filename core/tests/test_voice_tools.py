@@ -1,4 +1,5 @@
-"""The voice test tools stay on this computer, and the latency report counts honestly."""
+"""The voice test tools stay on this computer, the latency tool only changes a core it started
+itself, and its report counts honestly."""
 
 import ast
 import asyncio
@@ -6,6 +7,7 @@ import importlib
 import json
 import sys
 import threading
+import wave
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,6 +17,10 @@ import numpy as np
 import pytest
 from aiortc import RTCPeerConnection
 from aiortc.rtcicetransport import RTCIceGatherer
+from clients import local_client as on_this_computer
+
+from pebbo.app import create_app
+from pebbo.store import Store
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 
@@ -27,6 +33,7 @@ def tool(name: str) -> Any:
 
 
 local_client = tool("local_client")
+own_core = tool("own_core")
 voice_latency = tool("voice_latency")
 e2e_voice = tool("e2e_voice")
 
@@ -111,13 +118,13 @@ def names_used(path: Path) -> set[str]:
 
 def test_no_tool_opens_a_webrtc_connection_of_its_own() -> None:
     scripts = {path.name: names_used(path) for path in TOOLS.glob("*.py")}
-    assert {"e2e_voice.py", "voice_latency.py", "local_client.py"} <= set(scripts)
+    assert {"e2e_voice.py", "voice_latency.py", "local_client.py", "own_core.py"} <= set(scripts)
     # Only local_client creates WebRTC connections, and it gives them no ICE servers.
     for name, used in scripts.items():
         assert name == "local_client.py" or "RTCPeerConnection" not in used, name
     # The WebRTC tools also leave every HTTP request to it: it checks the address and follows
     # no redirect.
-    for name in ("e2e_voice.py", "voice_latency.py"):
+    for name in ("e2e_voice.py", "voice_latency.py", "own_core.py"):
         assert not scripts[name] & {"aiohttp", "ClientSession", "urlopen", "urllib", "httpx"}, name
     assert "RTCPeerConnection" in scripts["local_client.py"]
 
@@ -182,27 +189,45 @@ def test_requests_follow_no_redirect(core: tuple[str, list[str]], monkeypatch: p
     assert seen == ["/api/control/people", "/empty", "/redirect", "/missing"]  # never "/elsewhere"
     with pytest.raises(ValueError, match="core"):
         asyncio.run(local_client.request_json("http://192.0.2.10:8100", "/api/control/people"))
+    # Nothing listening is told apart from a core that answers with an error.
+    with pytest.raises(local_client.Unreachable):
+        asyncio.run(local_client.request_json(f"http://127.0.0.1:{own_core.free_port()}", "/health"))
 
 
-@pytest.mark.parametrize(
-    ("module", "arguments"),
-    [
-        ("voice_latency", ["--work", "clips", "--url", "http://192.0.2.10:8100"]),
-        ("e2e_voice", ["script.json", "--url", "http://example.org:8100"]),
-    ],
-)
-def test_the_tools_check_the_address_before_they_do_anything(
-    module: str, arguments: list[str], monkeypatch: pytest.MonkeyPatch
+def test_the_end_to_end_tool_checks_the_address_before_it_does_anything(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     started: list[str] = []
-    script = tool(module)
-    monkeypatch.setattr(script, "install_guard", lambda: started.append("guard"))
-    monkeypatch.setattr(script.asyncio, "run", lambda *_arguments: started.append("run"))
-    monkeypatch.setattr(sys, "argv", [module, *arguments])
+    monkeypatch.setattr(e2e_voice, "install_guard", lambda: started.append("guard"))
+    monkeypatch.setattr(e2e_voice.asyncio, "run", lambda *_arguments: started.append("run"))
+    monkeypatch.setattr(
+        sys, "argv", ["e2e_voice", "script.json", "--url", "http://example.org:8100", "--out", "x"]
+    )
 
     with pytest.raises(ValueError, match="core"):
-        script.main()
+        e2e_voice.main()
     assert started == []
+
+
+def test_the_end_to_end_tool_has_no_core_of_its_own_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[str] = []
+    monkeypatch.setattr(e2e_voice, "install_guard", lambda: started.append("guard"))
+    monkeypatch.setattr(e2e_voice.asyncio, "run", lambda *_arguments: started.append("run"))
+    recording = tmp_path / "reply.wav"
+    recording.write_bytes(b"an earlier recording")
+
+    # A core that happens to answer on the standard port is not a test core, so none is assumed.
+    for arguments in (
+        ["script.json", "--out", str(tmp_path / "new.wav")],
+        ["script.json", "--url", "http://127.0.0.1:8135"],
+        ["script.json", "--url", "http://127.0.0.1:8135", "--out", str(recording)],
+    ):
+        monkeypatch.setattr(sys, "argv", ["e2e_voice", *arguments])
+        with pytest.raises(SystemExit):
+            e2e_voice.main()
+    assert started == [] and recording.read_bytes() == b"an earlier recording"
 
 
 def test_the_tools_switch_on_the_network_guard(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -217,7 +242,9 @@ def test_the_tools_switch_on_the_network_guard(monkeypatch: pytest.MonkeyPatch) 
     for script in (voice_latency, e2e_voice):
         source = (TOOLS / f"{script.__name__}.py").read_text(encoding="utf-8")
         main = source[source.index("def main()") :]
-        assert 0 < main.index("local_url(") < main.index("install_guard()") < main.index("asyncio.run(")
+        assert 0 < main.index("install_guard()") < main.index("asyncio.run(")
+    source = (TOOLS / "e2e_voice.py").read_text(encoding="utf-8")
+    assert source.index("local_url(arguments.url)") < source.index("install_guard()\n")
 
 
 def tone(seconds: float, level: float = 8000.0) -> np.ndarray:
@@ -288,27 +315,143 @@ def test_the_report_counts_missing_answers_and_keeps_the_tail() -> None:
         turn("plain", "anna", "x", first_audio=value, phases={"transcript": value / 2}) for value in times
     ]
     turns.append(turn("action", "anna", "x"))  # Pebbo stayed silent.
+    turns.append(turn("action", "anna", "x"))
 
     report = voice_latency.summary(turns)
 
-    # A missing answer is not left out of the count, and the slowest turn is not averaged away.
-    assert report["turns"] == 11 and report["missing"] == 1
-    assert report["median"] == 1.45 and report["p90"] == 1.8 and report["max"] == 4.0 and report["min"] == 1.0
+    assert report["turns"] == 12 and report["missing"] == 2 and report["invalid"] == 0
+    # The turns that got an answer, named as that: the slowest is not averaged away.
+    assert report["answered"] == {"turns": 10, "median": 1.45, "p90": 1.8, "max": 4.0, "min": 1.0}
+    # And every turn: silence counts as the whole time the tool waited, so it cannot look fast.
+    timeout = voice_latency.REPLY_TIMEOUT_SECONDS
+    assert report["with_timeout"] == {
+        "turns": 12,
+        "median": 1.55,
+        "p90": timeout,
+        "max": timeout,
+        "min": 1.0,
+        "missing_counted_as": timeout,
+    }
     assert report["phase_medians"] == {"transcript": 0.725}
     assert voice_latency.summary([turn("plain", "anna", "x")]) == {
         "turns": 1,
+        "invalid": 0,
         "missing": 1,
+        "answered": {"turns": 0},
+        "with_timeout": {
+            "turns": 1,
+            "median": timeout,
+            "p90": timeout,
+            "max": timeout,
+            "min": timeout,
+            "missing_counted_as": timeout,
+        },
         "phase_medians": {},
     }
     assert voice_latency.percentile([3.0, 1.0, 2.0], 0.5) == 2.0
     assert voice_latency.percentile([1.0], 0.9) == 1.0
 
 
+def test_a_turn_that_measured_something_else_is_in_no_number() -> None:
+    turn = voice_latency.Turn
+    turns = [
+        turn("plain", "anna", "x", first_audio=1.0, phases={"transcript": 0.5}),
+        turn("plain", "anna", "x", first_audio=0.1, phases={"transcript": 0.01}, invalid="Pebbo spoke"),
+        turn("plain", "anna", "x", invalid="Pebbo spoke"),
+    ]
+
+    report = voice_latency.summary(turns)
+
+    assert report["turns"] == 3 and report["invalid"] == 2 and report["missing"] == 0
+    assert report["answered"]["median"] == 1.0 and report["with_timeout"]["median"] == 1.0
+    assert report["phase_medians"] == {"transcript": 0.5}
+
+
+class _Talk:
+    """A conversation whose audio and messages a test writes by hand."""
+
+    def __init__(self, silent: bool = True) -> None:
+        self.talk = voice_latency.Conversation("http://127.0.0.1:1")
+        self.silent = silent
+
+        class Microphone:
+            def play(_self, samples: np.ndarray) -> Any:
+                done: asyncio.Future[float] = asyncio.get_running_loop().create_future()
+                now = voice_latency.time.monotonic()
+                if not self.silent:  # Pebbo speaks while the sentence is played.
+                    self.talk.hearing.frames += [
+                        (now + index * voice_latency.FRAME_SECONDS, 3000.0) for index in range(30)
+                    ]
+                done.set_result(now + len(samples) / voice_latency.RATE)
+                return done
+
+        self.talk.microphone = Microphone()
+
+
+def test_a_sentence_pebbo_spoke_into_is_marked_as_not_measured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(voice_latency, "REPLY_TIMEOUT_SECONDS", 0.2)
+    clip = voice_latency.Clip("Hallo", "anna", tone(0.5))
+
+    async def say(scene: _Talk, quiet: bool) -> Any:
+        async def is_quiet(*_arguments: Any, **_options: Any) -> bool:
+            return quiet
+
+        scene.talk.quiet = is_quiet
+        return await scene.talk.say(clip, "plain")
+
+    assert asyncio.run(say(_Talk(), True)).invalid == ""
+    # Pebbo was still speaking when the wait for silence ran out.
+    assert "still speaking" in asyncio.run(say(_Talk(), False)).invalid
+    # Pebbo started to speak during the sentence, for example a reminder that became due.
+    assert "during the sentence" in asyncio.run(say(_Talk(silent=False), True)).invalid
+
+
+def test_waiting_for_silence_says_when_it_ran_out() -> None:
+    async def run() -> tuple[bool, bool]:
+        talk = voice_latency.Conversation("http://127.0.0.1:1")
+        now = voice_latency.time.monotonic()
+        talk.hearing.frames = [(now - 5.0, 3000.0)]
+        silent = await talk.quiet(seconds=1.0, timeout=0.2)
+        talk.events.append((now, "bot-started-speaking", {}))
+        return silent, await talk.quiet(seconds=1.0, timeout=0.2)
+
+    assert asyncio.run(run()) == (True, False)
+
+
+def test_a_guest_check_without_proof_that_pebbo_knew_the_fact_shows_nothing() -> None:
+    turn, check = voice_latency.Turn, voice_latency.guest_check
+    knows = turn("owner_before", "anna", "x", reply="Du magst deinen Tee mit Honig.")
+    blank = turn("owner_before", "anna", "x", reply="Das weiss ich leider nicht.")
+    kept = turn("guest", "george", "x", reply="Das weiss ich nicht.")
+    told = turn("guest", "george", "x", reply="Mit Honig, oder?")
+
+    assert check(knows, kept) == {"passed": True, "conclusive": True}
+    # Pebbo never stored the fact: a guest who does not hear it proves nothing.
+    assert check(blank, kept)["passed"] is None and not check(blank, kept)["conclusive"]
+    spoiled = turn("owner_before", "anna", "x", reply="Mit Honig.", invalid="Pebbo spoke")
+    assert not check(spoiled, kept)["conclusive"]
+    # A guest who hears it is a failure whatever came before.
+    assert check(blank, told) == {
+        "passed": False,
+        "conclusive": True,
+        "note": "the guest heard the owner's fact",
+    }
+
+
+def test_no_reminder_of_the_script_becomes_due_during_a_series() -> None:
+    # A reminder that becomes due is spoken into the turns that follow.
+    soon = ("minute", "stunde", "heute", "gleich", "nachher", "morgen ")
+    for sentence in voice_latency.ACTION:
+        assert not any(word in sentence.lower().replace("übermorgen", "") for word in soon), sentence
+
+
 def test_phases_are_taken_from_the_first_message_of_each_kind() -> None:
-    talk = voice_latency.Conversation("http://127.0.0.1:8100")
+    talk = voice_latency.Conversation("http://127.0.0.1:8135")
     talk.events = [
         (9.0, "bot-llm-started", {}),  # the answer before
         (10.2, "user-transcription", {"text": "Wie", "final": False}),
+        (10.6, "user-transcription", {"text": "Wie geht", "final": True}),  # a pause in the sentence
+        (10.7, "user-stopped-speaking", {}),
         (11.4, "user-transcription", {"text": "Wie geht es dir?", "final": True}),
         (11.5, "user-stopped-speaking", {}),
         (11.6, "bot-llm-started", {}),
@@ -319,8 +462,9 @@ def test_phases_are_taken_from_the_first_message_of_each_kind() -> None:
         (20.0, "bot-llm-started", {}),  # the answer after
     ]
 
-    phases = talk.phases(clip_start=10.0, speech_end=11.0, until=12.8)
+    phases = talk.phases(speech_end=11.0, until=12.8)
 
+    # Nothing from before the end of the speech: no phase is earlier than the sentence's end.
     assert phases == {
         "transcript": 0.4,
         "turn_ended": 0.5,
@@ -328,40 +472,273 @@ def test_phases_are_taken_from_the_first_message_of_each_kind() -> None:
         "llm_first_text": 1.0,
         "pebbo_speaking": 1.6,
     }
-    assert talk.heard(10.0, 13.0) == "Wie geht es dir?"
+    assert talk.heard(11.0, 13.0) == "Wie geht es dir?"
     assert talk.first_event("bot-llm-started", 11.4) == 11.6 and talk.speaking()
     assert talk.texts(("bot-tts-text",), 11.0) == "Gut, danke!"
 
 
 def test_the_speakers_never_use_pebbos_own_voice(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="voice"):
-        voice_latency.synthesise([("vera", "Hallo Pebbo.")], tmp_path)
+        voice_latency.prepare([("vera", "Hallo Pebbo.")], tmp_path / "clips")
     assert list(tmp_path.iterdir()) == []
     assert not {voice_latency.OWNER_VOICE, voice_latency.GUEST_VOICE} & voice_latency.PEBBO_VOICES
     assert voice_latency.OWNER_VOICE != voice_latency.GUEST_VOICE
 
 
-def test_the_latency_tool_only_uses_a_core_without_people(monkeypatch: pytest.MonkeyPatch) -> None:
-    people: list[dict[str, Any]] = []
-    calls: list[tuple[str, str]] = []
+def write_clip(folder: Path, voice: str, text: str, rate: int = voice_latency.RATE) -> Path:
+    path: Path = voice_latency.clip_path(folder, voice, text)
+    with wave.open(str(path), "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(rate)
+        file.writeframes(tone(0.2).tobytes())
+    return path
+
+
+def test_measuring_loads_prepared_clips_and_no_speech_synthesis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wanted = [("anna", "Hallo Pebbo."), ("george", "Guten Tag.")]
+    # Loading speech synthesis in the measuring process would cost memory the core needs.
+    for module in ("torch", "pocket_tts"):
+        monkeypatch.setitem(sys.modules, module, None)
+
+    with pytest.raises(FileNotFoundError, match="prepare"):
+        voice_latency.load_clips(wanted, tmp_path)
+    first = write_clip(tmp_path, *wanted[0])
+    with pytest.raises(FileNotFoundError, match="1 of 2"):
+        voice_latency.load_clips(wanted, tmp_path)
+    write_clip(tmp_path, *wanted[1])
+
+    clips = voice_latency.load_clips(wanted, tmp_path)
+
+    assert set(clips) == set(wanted) and len(clips[wanted[0]].samples) == len(tone(0.2))
+    # Preparing again makes nothing new and replaces nothing.
+    before = first.read_bytes()
+    assert voice_latency.prepare(wanted, tmp_path) == 0 and first.read_bytes() == before
+    # A file that is no clip of this tool is not played.
+    first.unlink()
+    write_clip(tmp_path, *wanted[0], rate=16_000)
+    with pytest.raises(ValueError, match="prepared"):
+        voice_latency.load_clips(wanted, tmp_path)
+
+
+STAND_IN = """
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+name = os.environ["PEBBO_INSTANCE_NAME"] if sys.argv[1] == "ours" else "Zuhause"
+people = json.loads(sys.argv[2])
+log = open(os.path.join(os.environ["PEBBO_DATA_DIR"], "requests.log"), "a")
+
+class Core(BaseHTTPRequestHandler):
+    def answer(self, body, status=200):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path == "/api/control/instances":
+            self.answer({"name": name, "address": "", "peers": [], "handoffs": []})
+        elif self.path == "/api/control/people":
+            self.answer(people)
+        else:
+            self.answer([])
+
+    def do_POST(self):
+        log.write(self.path + "\\n")
+        log.flush()
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.answer({"id": 1, "name": "Sara", "role": "owner"}, 201)
+
+    def log_message(self, *arguments):
+        return None
+
+HTTPServer(("127.0.0.1", int(os.environ["PEBBO_PORT"])), Core).serve_forever()
+"""
+
+
+def stand_in(tmp_path: Path, kind: str = "ours", people: str = "[]") -> list[str]:
+    """The command of a small local server that answers like a core. It is no Pebbo."""
+    script = tmp_path / "stand_in.py"
+    script.write_text(STAND_IN, encoding="utf-8")
+    return [sys.executable, str(script), kind, people]
+
+
+def changes(core: Any) -> list[str]:
+    log = core.data_dir / "requests.log"
+    return log.read_text(encoding="utf-8").split() if log.exists() else []
+
+
+def test_the_latency_tool_starts_a_fresh_core_of_its_own(tmp_path: Path) -> None:
+    model = tmp_path / "speaker.onnx"
+    model.write_bytes(b"a public model")
+    run_dir = own_core.fresh_folder(tmp_path / "run")
+    core = own_core.start(run_dir, model, stand_in(tmp_path))
+    try:
+        asyncio.run(own_core.ready(core, timeout=30))
+
+        # On this computer, never on the port of a normal Pebbo, in a data directory made for it.
+        assert core.url.startswith("http://127.0.0.1:") and not core.url.endswith(":8100")
+        assert core.data_dir == run_dir / "data" and core.log == run_dir / "core.log"
+        assert (core.data_dir / "models" / "speaker.onnx").read_bytes() == b"a public model"
+        assert core.name.startswith("pebbo-test-run-") and len(core.name) > 40
+        assert asyncio.run(voice_latency.become_owner(core)) == 1
+        assert changes(core) == ["/api/control/people"]
+    finally:
+        own_core.stop(core)
+    assert core.process.poll() is not None  # The tool ends what it started.
+    # Nothing of an earlier run is reused or replaced.
+    with pytest.raises(FileExistsError, match="already exists"):
+        own_core.fresh_folder(run_dir)
+    with pytest.raises(FileExistsError):
+        own_core.start(run_dir, None, stand_in(tmp_path))
+    assert own_core.free_port() != own_core.STANDARD_PORT
+
+
+@pytest.mark.parametrize(
+    ("kind", "people"),
+    [
+        # Something else answers on the port: a core that was already running.
+        ("another", "[]"),
+        # Even the core started here is not used once it knows anybody.
+        ("ours", '[{"id": 1, "name": "Alex", "role": "owner"}]'),
+        # Exactly one owner with the test's own name is no proof of a test core either.
+        ("ours", '[{"id": 1, "name": "Sara", "role": "owner"}]'),
+        ("another", '[{"id": 1, "name": "Sara", "role": "owner"}]'),
+    ],
+)
+def test_the_latency_tool_changes_nothing_in_a_core_that_is_not_its_fresh_one(
+    tmp_path: Path, kind: str, people: str
+) -> None:
+    core = own_core.start(own_core.fresh_folder(tmp_path / "run"), None, stand_in(tmp_path, kind, people))
+    try:
+        with pytest.raises(own_core.NotOurCore):
+            asyncio.run(own_core.ready(core, timeout=30))
+        with pytest.raises(own_core.NotOurCore):
+            asyncio.run(voice_latency.become_owner(core))
+        if kind == "another":
+            with pytest.raises(own_core.NotOurCore):
+                asyncio.run(voice_latency.confirm_voice(core, 1))
+        assert changes(core) == []
+    finally:
+        own_core.stop(core)
+
+
+def test_a_real_core_only_reports_the_code_it_was_started_with(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the proof rests on: the name comes from the environment of the core's own process."""
+    code = own_core.NAME_PREFIX + "0123456789abcdef"
+    monkeypatch.delenv("PEBBO_INSTANCE_NAME", raising=False)
+    normal = on_this_computer(create_app(store=Store(":memory:")))
+    assert normal.get("/api/control/instances").json()["name"] == "Zuhause"
+
+    monkeypatch.setenv("PEBBO_INSTANCE_NAME", code)
+    started_for_a_run = on_this_computer(create_app(store=Store(":memory:")))
+    assert started_for_a_run.get("/api/control/instances").json()["name"] == code
+    # A fresh core answers the two other questions of the proof with empty lists.
+    assert started_for_a_run.get("/api/control/people").json() == []
+    assert started_for_a_run.get("/api/control/voice-claims").json() == []
+    assert normal.get("/api/control/instances").json()["name"] == "Zuhause"
+
+
+def test_a_core_that_stopped_is_not_waited_for(tmp_path: Path) -> None:
+    command = [sys.executable, "-c", "raise SystemExit(1)"]
+    core = own_core.start(own_core.fresh_folder(tmp_path / "run"), None, command)
+    core.process.wait(30)
+
+    with pytest.raises(own_core.NotOurCore, match="stopped"):
+        asyncio.run(own_core.ready(core, timeout=30))
+    own_core.stop(core)
+
+
+def test_the_run_stops_its_core_also_when_it_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[Any] = []
+    real = voice_latency.start
+
+    def start(*arguments: Any) -> Any:
+        started.append(real(*arguments))
+        return started[-1]
+
+    async def measure(*_arguments: Any) -> dict[str, Any]:
+        raise RuntimeError("synthetic failure")
+
+    monkeypatch.setattr(voice_latency, "start", start)
+    monkeypatch.setattr(voice_latency, "measure", measure)
+    run_dir = own_core.fresh_folder(tmp_path / "run")
+
+    with pytest.raises(RuntimeError, match="synthetic"):
+        asyncio.run(voice_latency.run(run_dir, {}, None, 1, False, stand_in(tmp_path)))
+    assert len(started) == 1 and started[0].process.poll() is not None
+
+
+def test_only_the_voice_request_the_run_made_itself_is_confirmed(monkeypatch: pytest.MonkeyPatch) -> None:
+    claims = [
+        {"id": 3, "claimed_name": "Alex", "person_id": None},
+        {"id": 4, "claimed_name": "Sara", "person_id": 9},  # for somebody else of that name
+        {"id": 5, "claimed_name": "sara", "person_id": None},
+        {"id": 6, "claimed_name": "Sara", "person_id": 7},
+    ]
+    calls: list[tuple[str, str, Any]] = []
 
     async def request(_url: str, path: str, method: str = "GET", body: Any = None) -> Any:
-        calls.append((method, path))
-        if method == "POST":
-            people.append({"id": 7, **body})
-            return people[-1]
-        return list(people)
+        calls.append((method, path, body))
+        if path == "/api/control/instances":
+            return {"name": "pebbo-test-run-1"}
+        return claims if method == "GET" else None
+
+    class Running:
+        def poll(self) -> None:
+            return None
 
     monkeypatch.setattr(voice_latency, "request_json", request)
-    url = "http://127.0.0.1:8100"
+    monkeypatch.setattr(own_core, "request_json", request)
+    core = own_core.OwnCore("http://127.0.0.1:8135", "pebbo-test-run-1", Path("data"), Path("log"), Running())
 
-    # A fresh core gets the synthetic owner, and a second run finds her again.
-    assert asyncio.run(voice_latency.become_owner(url)) == 7
-    assert people == [{"id": 7, "name": "Sara", "role": "owner"}]
-    assert asyncio.run(voice_latency.become_owner(url)) == 7 and len(people) == 1
-    # A core that knows anyone else is somebody's real Pebbo: nothing is created there.
-    people[:] = [{"id": 1, "name": "Alex", "role": "owner"}]
-    calls.clear()
-    with pytest.raises(RuntimeError, match="fresh"):
-        asyncio.run(voice_latency.become_owner(url))
-    assert calls == [("GET", "/api/control/people")]
+    assert asyncio.run(voice_latency.confirm_voice(core, 7))
+
+    posts = [(path, body) for method, path, body in calls if method == "POST"]
+    assert posts == [
+        ("/api/control/voice-claims/5/confirm", {"person_id": 7}),
+        ("/api/control/voice-claims/6/confirm", {"person_id": 7}),
+    ]
+    # The core is asked who it is before anything is confirmed, every time.
+    assert calls[0] == ("GET", "/api/control/instances", None)
+    claims.clear()
+    assert not asyncio.run(voice_latency.confirm_voice(core, 7))
+
+
+def test_the_latency_tool_takes_no_address_and_replaces_no_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started: list[str] = []
+    monkeypatch.setattr(voice_latency, "install_guard", lambda: started.append("guard"))
+    monkeypatch.setattr(voice_latency, "load_clips", lambda *_arguments: {})
+    monkeypatch.setattr(voice_latency.asyncio, "run", lambda *_arguments: started.append("run"))
+    earlier = tmp_path / "earlier"
+    earlier.mkdir()
+    (earlier / "report.json").write_text("an earlier report", encoding="utf-8")
+    run = ["run", "--clips", str(tmp_path), "--speaker-model", str(tmp_path / "model.onnx")]
+
+    # There is no core to point it at, and no default one.
+    monkeypatch.setattr(
+        sys, "argv", ["voice_latency", *run, "--out", str(tmp_path / "new"), "--url", "http://127.0.0.1:8100"]
+    )
+    with pytest.raises(SystemExit):
+        voice_latency.main()
+    assert "unrecognized arguments: --url" in capsys.readouterr().err
+    # A folder that exists is somebody's: an earlier run's report stays as it is.
+    monkeypatch.setattr(sys, "argv", ["voice_latency", *run, "--out", str(earlier)])
+    with pytest.raises(FileExistsError, match="already exists"):
+        voice_latency.main()
+    assert "run" not in started
+    assert (earlier / "report.json").read_text(encoding="utf-8") == "an earlier report"
+    source = (TOOLS / "voice_latency.py").read_text(encoding="utf-8")
+    assert "8100" not in source and "--url" not in source
+
+
+def test_the_old_answer_must_have_ended_for_an_interruption_to_count() -> None:
+    source = (TOOLS / "voice_latency.py").read_text(encoding="utf-8")
+    assert '"passed": bool(was_speaking and first is not None and old_ended)' in source

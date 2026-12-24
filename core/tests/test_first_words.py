@@ -224,7 +224,10 @@ def test_the_gpu_is_kept_awake_while_someone_speaks_in_a_conversation(
         assert len(encoder.passes) - before == during  # No new pass after the person stopped.
         return during
 
+    # Off unless the owner turns it on: its gain is not yet shown in a complete series.
     monkeypatch.delenv("PEBBO_KEEP_GPU_AWAKE", raising=False)
+    assert not services("cuda").stt().keep_gpu_awake
+    monkeypatch.setenv("PEBBO_KEEP_GPU_AWAKE", "1")
     on_gpu = services("cuda").stt()
     assert on_gpu.keep_gpu_awake
     # While Pebbo sleeps, talk in the room costs nothing extra.
@@ -232,7 +235,7 @@ def test_the_gpu_is_kept_awake_while_someone_speaks_in_a_conversation(
     asleep[0] = False
     assert asyncio.run(speak(on_gpu, 0.2)) >= 2
     assert set(encoder.passes) == {(128, 3000)}  # A whole window: a shorter pass does not wake the GPU.
-    # Without a GPU there is nothing to keep awake, and the owner can turn it off.
+    # Without a GPU there is nothing to keep awake, and the owner can turn it off again.
     on_cpu = services("cpu").stt()
     assert not on_cpu.keep_gpu_awake and asyncio.run(speak(on_cpu, 0.1)) == 0
     monkeypatch.setenv("PEBBO_KEEP_GPU_AWAKE", "0")
