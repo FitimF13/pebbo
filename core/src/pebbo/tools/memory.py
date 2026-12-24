@@ -92,25 +92,29 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     replaced = _replaced(facts, old, fact)
     view = context.facts_in_view()
     if view is not None:
-        # The model often leaves out "replaces". What it meant is found among the facts it knew.
+        # What the decision knew to stand, and what the conversation removed itself since.
         seen, gone = view
-        meant = _replaced([*seen, *gone], old, fact)
-        if meant is None or meant not in gone:
+        named = _named([*seen, *gone], old, fact)
+        if named is not None and named in gone:
+            if replaced is not None and replaced not in seen:
+                # The same words now find a fact of someone else.
+                return ToolResult(ok=False, outcome="changed")
+            # Only a name leads from a fact the conversation replaced to what took its place,
+            # exactly as the conversation stored it. A fact it only forgot has no successor.
+            replaced = context.successor(named)
+            if replaced is not None and replaced not in facts:
+                return ToolResult(ok=False, outcome="changed")
+        else:
+            # The model often leaves out "replaces". Then only a fact that stands can be meant.
+            meant = named or _variant(seen, fact)
             if meant != replaced:
                 # Someone else stored, edited or deleted it during the wait, or its number was reused.
                 return ToolResult(ok=False, outcome="changed")
-        elif replaced is not None and replaced not in seen:
-            # The conversation removed it itself, and the same words now find a fact of someone else.
-            return ToolResult(ok=False, outcome="changed")
-        else:
-            # A fact the conversation replaced is corrected in what took its place, exactly as the
-            # conversation stored it. One it only forgot has no successor, and no similar fact
-            # takes its place.
-            replaced = context.successor(meant)
-            # Without a name, the new fact must not resemble another preference as well.
-            unclear = not old and any(m != replaced for m in _variants(seen, fact))
-            if replaced is not None and (replaced not in facts or unclear):
-                return ToolResult(ok=False, outcome="changed")
+            closest = _variant([*seen, *gone], fact)
+            if named is None and closest in gone and context.successor(closest) != meant:
+                # The new fact is closest to one that is gone. Unless what replaced that one is a
+                # variant itself, it is a fact of its own: "Kaffee ohne Zucker, aber Tee mit Zucker".
+                replaced = None
     if (old or replaced is not None) and context.state is not None and not context.same_conversation():
         return ToolResult(ok=False, outcome="changed")
     try:
@@ -142,21 +146,26 @@ def _replaced(facts: list[Memory], old: str, new: str) -> Memory | None:
     thing ("Trinkt Kaffee mit Zucker" and "Trinkt Kaffee ohne Zucker"), which small models
     often do not mark as a change.
     """
-    if old:
-        named = max(facts, key=lambda m: similarity(m.text, old), default=None)
-        if named is not None and similarity(named.text, old) >= 0.6 and overlap(named.text, new) > 0:
-            return named
-    return max(_variants(facts, new), key=lambda m: similarity(m.text, new), default=None)
+    return _named(facts, old, new) or _variant(facts, new)
 
 
-def _variants(facts: list[Memory], new: str) -> list[Memory]:
-    """The stored facts a new fact is a close variant of (decision 51)."""
+def _named(facts: list[Memory], old: str, new: str) -> Memory | None:
+    """The fact the agent names as replaced, if the new fact is about the same thing."""
+    named = max(facts, key=lambda m: similarity(m.text, old), default=None) if old else None
+    if named is not None and similarity(named.text, old) >= 0.6 and overlap(named.text, new) > 0:
+        return named
+    return None
+
+
+def _variant(facts: list[Memory], new: str) -> Memory | None:
+    """The fact a new fact is the closest variant of (decision 51). Of two equally close, the first."""
     first = _WORD.findall(new.lower())[:1]
-    return [
+    variants = [
         m
         for m in facts
         if similarity(m.text, new) >= SAME_TOPIC and _WORD.findall(m.text.lower())[:1] == first
     ]
+    return max(variants, key=lambda m: similarity(m.text, new), default=None)
 
 
 async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
