@@ -1,0 +1,662 @@
+"""``pebbo backup restore``, ``review`` and ``release``: from a backup file to a usable instance.
+
+``restore`` opens and checks the whole backup in memory first (:func:`pebbo.archive.read`). Still in
+memory it takes everything out of the database that must not come back: pairings, open codes,
+waiting requests, approvals and open questions. Only then does it create the directory, which must
+not exist, for this user only, and writes the instance into it. Nothing unencrypted is written
+anywhere else, and no file is written that was there before. If it fails or is stopped, it removes
+what it wrote. If its process is killed, what is left says itself that it is not complete.
+
+The result is held back: :class:`pebbo.store.Store` refuses to open it, so it cannot start (see
+:mod:`pebbo.restored`). ``review`` shows what the owner has to look at and a code that is made of
+exactly that. ``release`` wants this code, so it cannot be given for something nobody was shown, or
+that changed since. It leaves out the entries the owner names and lets the instance go in one
+transaction.
+
+None of the three contacts anything, starts anything or prints a credential, a key or a password.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from pebbo import __version__, archive, restored, settings, vault
+from pebbo.setup import backup, credentials, models
+from pebbo.setup.home import MCP_PATH, SetupError
+from pebbo.setup.install import DATABASE
+from pebbo.setup.report import Item, Report, command, shell_path
+
+_NOTHING = "Nothing was restored."
+_NOT_RELEASED = "Nothing was changed, and the instance is still held back."
+# What a restore writes, in the order in which it is removed again. Never anything else.
+_FILES = tuple(f"{DATABASE}{ending}" for ending in ("", credentials.UNFINISHED, "-journal", "-wal", "-shm"))
+# Settings that describe the computer or the network the backup comes from.
+_OF_THE_COMPUTER = {
+    "host": "decides from where Pebbo can be reached",
+    "app_address": "is where phones look for Pebbo",
+    "public_url": "is where another instance looks for Pebbo",
+    "web_dist": "is a directory of that computer",
+    "llm_base_url": "is where everything people say is sent to be understood",
+}
+_LOOPBACK = "It is on this computer: on another computer than before that can be another program."
+
+
+# Restoring ----------------------------------------------------------------------
+
+
+def restore(file: Path, into: Path, password_file: Path | None = None, *, dry_run: bool = False) -> Report:
+    """Restore the backup ``file`` into the new directory ``into``, held back for its review.
+
+    Raises:
+        SetupError: The directory or the password cannot be used. Nothing was done.
+    """
+    target = _new_place(into)
+    report = Report("backup restore", target, dry_run=dry_run)
+    try:
+        contents = archive.read(file.expanduser(), backup.read_password(password_file, new=False))
+        prepared, ended = _prepared(contents, time.time())
+        made = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(contents.created_at))
+        if not dry_run:
+            _write(target, prepared, contents, report)
+    except (Exception, KeyboardInterrupt) as error:
+        problem = _problem(error)
+        if problem is None:
+            raise
+        report.items.append(problem)
+        return report
+    message = f"Complete. Made by Pebbo {contents.pebbo} on {made}."
+    report.items += [Item("backup", "ok", message), *backup.describe(contents, target), *ended]
+    where = f"the new directory {target}. It is held back until you have reviewed and released it."
+    report.items.append(
+        Item("instance", "planned", f"Restore into {where}")
+        if dry_run
+        else Item("instance", "created", f"Restored into {where}")
+    )
+    report.notes += [
+        f"This is the state of {made}. What was forbidden, removed or changed since then is not in it, "
+        "and what was deleted since then is back.",
+        "Never run this instance and the one the backup was made of at the same time.",
+    ]
+    if dry_run:
+        report.next.append("Run the same command without --dry-run to apply it.")
+    else:
+        report.next.append(command("backup review", target))
+    return report
+
+
+def _new_place(into: Path) -> Path:
+    """The path of a directory that does not exist yet, in one that does, outside every instance."""
+    try:
+        into = into.expanduser().absolute()
+        target = into.parent.resolve(strict=True) / into.name
+        usable = into.name not in ("", "..") and target.parent.is_dir()
+    except (OSError, RuntimeError):
+        usable = False
+    if not usable or (sys.platform == "win32" and ":" in target.name):
+        raise SetupError("Give a new directory in a directory that exists.")
+    if os.path.lexists(target):
+        raise SetupError(
+            "This place exists already. A backup is only restored into a new directory and never over "
+            "anything. Choose another name. If an earlier restore left it unfinished, delete it first."
+        )
+    marks = (Path(DATABASE), Path(vault.KEY_DIR) / vault.KEY_FILE)
+    if any(os.path.lexists(above / mark) for above in target.parents for mark in marks):
+        raise SetupError("This place is inside another instance. Choose one outside of it.")
+    return target
+
+
+def _problem(error: BaseException) -> Item | None:
+    """Why nothing was restored, or ``None`` for an error that nobody expected."""
+    if isinstance(error, archive.ArchiveError | vault.VaultError):
+        return Item("backup", "failed", f"{error} {_NOTHING}")
+    if isinstance(error, FileExistsError):
+        message = f"Something else took this place in the meantime. It was not changed. {_NOTHING}"
+        return Item("instance", "failed", message, "Run the command again with another directory.")
+    if isinstance(error, OSError | sqlite3.Error):
+        message = f"A file could not be read or written ({type(error).__name__}). {_NOTHING}"
+        return Item("instance", "failed", message)
+    if isinstance(error, KeyboardInterrupt | EOFError):
+        return Item("stopped", "failed", f"The command was stopped. {_NOTHING}")
+    return None
+
+
+# Preparing the database, in memory --------------------------------------------------
+
+
+def _bring_up_to_date(db: sqlite3.Connection) -> None:
+    """Give a database every table and column this Pebbo uses, as starting the core does."""
+    from pebbo import briefing, models_router, store
+    from pebbo.approvals import storage as approvals
+    from pebbo.calendars import storage as calendars
+    from pebbo.delivery import book as delivery
+    from pebbo.instances import peers
+    from pebbo.routines import storage as routines
+
+    for schema in (
+        store.SCHEMA,
+        store.INTEGRATIONS_SCHEMA,
+        store.PHONE_SCHEMA,
+        routines.SCHEMA,
+        calendars.SCHEMA,
+        approvals.SCHEMA,
+        delivery.SCHEMA,
+        peers.SCHEMA,
+        models_router.SCHEMA,
+        briefing.SCHEMA,
+        restored.SCHEMA,
+    ):
+        db.executescript(schema)
+    routines.add_missing_columns(db)
+
+
+def _tables(db: sqlite3.Connection) -> dict[str, set[str]]:
+    names = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+    return {
+        name: {row[0] for row in db.execute("SELECT name FROM pragma_table_info(?)", (name,))}
+        for name in names
+        if not name.startswith("sqlite_")
+    }
+
+
+def _check_schema(db: sqlite3.Connection) -> None:
+    """Refuse what this Pebbo does not know: it could neither be reviewed nor taken out."""
+    with closing(sqlite3.connect(":memory:")) as empty:
+        empty.row_factory = sqlite3.Row
+        _bring_up_to_date(empty)
+        known = _tables(empty)
+    known[vault.RESIDUE_TABLE] = {"since"}
+    if any(not columns <= known.get(name, set()) for name, columns in _tables(db).items()):
+        raise archive.Unsupported
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type NOT IN ('table', 'index')").fetchone():
+        # Pebbo has none. One could change what is written after it was reviewed.
+        raise archive.ArchiveError("The database in this backup holds parts that are not Pebbo's.")
+    _bring_up_to_date(db)
+    present = _tables(db)
+    if any(not columns <= present[name] for name, columns in known.items() if name != vault.RESIDUE_TABLE):
+        raise archive.ArchiveError("The database in this backup is not one this Pebbo can use.")
+
+
+def _release_of(version: str) -> tuple[int, ...]:
+    found = re.match(r"\d+(\.\d+)*", version)
+    if found is None:
+        raise archive.Damaged
+    return tuple(int(number) for number in found[0].split("."))
+
+
+def _prepared(contents: archive.Contents, now: float) -> tuple[bytes, list[Item]]:
+    """The database as it may come back, and what was taken out of it. Works in memory only."""
+    if _release_of(contents.pebbo) > _release_of(__version__):
+        raise archive.Unsupported
+    try:
+        with closing(archive.open_database(contents.database)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA temp_store = MEMORY")  # Rewriting it below must not use a file.
+            db.execute("PRAGMA foreign_keys = ON")
+            _check_schema(db)
+            with db:
+                ended = _take_out(db, contents.created_at, now)
+            # What was removed is still in unused parts until the database is built again.
+            db.execute("VACUUM")
+            db.execute(f"DROP TABLE IF EXISTS {vault.RESIDUE_TABLE}")
+            if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise archive.Damaged
+            return db.serialize(), ended
+    except (sqlite3.Error, ValueError, KeyError, TypeError):
+        raise archive.Damaged from None
+
+
+def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item]:
+    """Remove what must not have an effect any more. What people told Pebbo stays."""
+    from pebbo.approvals.storage import void_in
+    from pebbo.delivery.book import adopt_earlier_in
+    from pebbo.routines.storage import stop_all_in
+
+    def ended(statement: str) -> int:
+        return db.execute(statement).rowcount
+
+    adopt_earlier_in(db)  # Looks at the paired phones one last time.
+    phones, bodies = ended("DELETE FROM phones"), ended("DELETE FROM devices WHERE status = 'paired'")
+    instances = ended("DELETE FROM peers")
+    codes = sum(
+        ended(statement)
+        for statement in (
+            "DELETE FROM phone_pairings",
+            "DELETE FROM devices",
+            "DELETE FROM peer_invites",
+        )
+    )
+    handoffs = db.execute(
+        "UPDATE handoffs SET status = 'failed', decided_at = ? WHERE status = 'pending'", (now,)
+    ).rowcount
+    voices = ended("DELETE FROM voice_claims")
+    requests = void_in(db, now)
+    routines = stop_all_in(db, now)
+    restored.mark_in(db, backup_at, now)
+    return [
+        Item(
+            "pairings",
+            "ok",
+            f"Ended: {phones} phone(s), {bodies} body or bodies, {instances} other instance(s) and "
+            f"{codes} pairing(s) that had only begun. Their tokens are not restored, pair them again.",
+        ),
+        Item(
+            "decisions",
+            "ok",
+            f"Closed without an effect: {requests} request(s) or call(s), {handoffs} handoff(s) and "
+            f"{voices} question(s) about a voice.",
+        ),
+        Item(
+            "routines",
+            "ok",
+            f"Paused: {routines} routine(s) that were active or waited for the owner. What was approved "
+            "with a routine is gone. Resume each in the control centre, which approves it as it is then.",
+        ),
+    ]
+
+
+# Writing it ---------------------------------------------------------------------
+
+
+def _write(target: Path, database: bytes, contents: archive.Contents, report: Report) -> None:
+    """Create ``target`` with the whole instance in it, or leave nothing there."""
+    vault.new_private_directory(target)  # Fails if anything has this name, so all in it is ours.
+    try:
+        if not vault.is_private_directory(target):
+            raise archive.ArchiveError(
+                "This place does not keep files private, as is usual for USB drives. Choose a directory "
+                "on a drive of this computer that knows access rights."
+            )
+        vault.sync_directory(target.parent)
+        # The database goes first. It says that the instance is not complete, so whatever is cut off
+        # from here on cannot start.
+        unfinished = target / f"{DATABASE}{credentials.UNFINISHED}"
+        _new_file(unfinished, database)
+        os.rename(unfinished, target / DATABASE)
+        vault.sync_directory(target)
+        if contents.keyring is not None:
+            vault.install_keyring(target / vault.KEY_DIR, contents.keyring)
+        if contents.settings is not None:
+            _new_file(target / settings.FILE_NAME, contents.settings)
+        vault.sync_directory(target)
+        _check_written(target, database, contents)
+        with closing(sqlite3.connect(f"{(target / DATABASE).as_uri()}?mode=rw", uri=True)) as db, db:
+            restored.set_state(db, "review")
+    except BaseException:
+        if not _removed(target):
+            message = f"Delete what is left of it, it can hold credentials and memories: {target}"
+            report.items.append(Item("unfinished", "failed", message))
+        raise
+
+
+def _new_file(path: Path, content: bytes) -> None:
+    """Write a file for this user only that does not exist yet, also not as a link."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags, 0o600), "wb") as file:
+        file.write(content)
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def _check_written(target: Path, database: bytes, contents: archive.Contents) -> None:
+    """Compare what is on the disk with what was checked, and who can read it."""
+    path, keys, stored = target / DATABASE, target / vault.KEY_DIR, target / settings.FILE_NAME
+    keyring = vault.Keyring.parse(contents.keyring).document() if contents.keyring is not None else None
+    same = (
+        path.read_bytes() == database
+        and vault.export_keyring(keys) == keyring
+        and (stored.read_bytes() if stored.exists() else None) == contents.settings
+        and vault.inspect(path).usable
+    )
+    if not same:
+        raise archive.ArchiveError("What was written could not be read back as it was.")
+    written = [found for found in (target, path, keys, keys / vault.KEY_FILE, stored) if found.exists()]
+    if any(vault.others_have_access(found) for found in written):
+        raise archive.ArchiveError("Other users of this computer could read what was written.")
+
+
+def _removed(target: Path) -> bool:
+    """Remove what a restore wrote, and only that. Whether nothing is left."""
+    keys = target / vault.KEY_DIR
+    with contextlib.suppress(OSError, KeyboardInterrupt):
+        for path in (*(target / name for name in _FILES), target / settings.FILE_NAME, keys / vault.KEY_FILE):
+            path.unlink(missing_ok=True)
+        if keys.is_dir():
+            keys.rmdir()
+        target.rmdir()  # Fails if someone else put something in it.
+    return not os.path.lexists(target)
+
+
+# Reviewing ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Entry:
+    """Something the owner looks at, and what leaves it out if they do not want it back."""
+
+    item: Item
+    without: tuple[tuple[str, tuple[object, ...]], ...] = ()
+
+
+@dataclass(frozen=True)
+class _Review:
+    entries: list[_Entry]
+    # Made of everything that was shown and of this one restore. Not a secret.
+    code: str
+
+
+def review(data_dir: Path, environ: Mapping[str, str]) -> Report:
+    """Show what the owner has to look at before a restored instance may be used. Changes nothing."""
+    report = Report("backup review", data_dir)
+
+    def look() -> None:
+        with closing(vault.read_only(data_dir / DATABASE)) as db:
+            db.row_factory = sqlite3.Row
+            found = _waiting(db, data_dir, report)
+            if found is None:
+                return
+            seen = _review(db, data_dir, found.mark)
+        report.items += [entry.item for entry in seen.entries]
+        made = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(found.backup_at))
+        report.notes += [
+            f"All of this is the state of {made}. What was forbidden, removed or changed since then is "
+            "missing here.",
+            "Leave out what should not come back with --without <entry>, for example --without rule-1. It "
+            "can be repeated. Entries for people are changed in the control centre afterwards.",
+            "This report names people, devices and addresses of the household. Do not share it.",
+        ]
+        if used := [item.variable for item in settings.SETTINGS.values() if item.variable in environ]:
+            report.notes.append(f"Set in the environment, which wins over the settings: {', '.join(used)}.")
+        report.next.append(command(f"backup release --reviewed {seen.code}", data_dir))
+
+    _guarded(look, data_dir, report)
+    return report
+
+
+def release(data_dir: Path, reviewed: str, without: Sequence[str] = ()) -> Report:
+    """Let a restored instance be used, if ``reviewed`` is the code of what is in it now.
+
+    Raises:
+        SetupError: ``without`` names an entry that cannot be left out. Nothing was changed.
+    """
+    report = Report("backup release", data_dir)
+
+    def let_go() -> None:
+        from pebbo.delivery.book import keep_silent_in
+
+        now = time.time()
+        with credentials.session(data_dir / DATABASE, False) as db:
+            db.row_factory = sqlite3.Row
+            found = _waiting(db, data_dir, report)
+            if found is None:
+                return
+            seen = _review(db, data_dir, found.mark)
+            if reviewed.strip().lower() != seen.code:
+                message = f"This code does not belong to what is in the instance now. {_NOT_RELEASED}"
+                report.items.append(Item("review", "failed", message, command("backup review", data_dir)))
+                return
+            left_out = {entry.item.id: entry.without for entry in seen.entries if entry.without}
+            if unknown := [name for name in without if name not in left_out]:
+                raise SetupError(
+                    f"Cannot leave out {', '.join(map(_shown, unknown))}. Use the names in the review of "
+                    f"rules, integrations, homes, calendars and computers. {_NOT_RELEASED}"
+                )
+            for name in dict.fromkeys(without):
+                for statement, values in left_out[name]:
+                    db.execute(statement, values)
+            silent = keep_silent_in(db, now)
+            restored.set_state(db, "released", now)
+        report.items += [Item(name, "changed", "Left out.") for name in dict.fromkeys(without)]
+        if silent:
+            message = (
+                f"{silent} reminder(s) were already due. Pebbo may have said them since the backup, so it "
+                "does not say them again. They wait for the phone of their person."
+            )
+            report.items.append(Item("reminders", "changed", message))
+        report.items.append(Item("release", "done", "The instance can be used now."))
+        report.notes += [
+            "Never run it and the instance the backup was made of at the same time.",
+            "Reload pages of the control centre that are still open. Pebbo refuses their changes.",
+            "Pair phones, bodies and other instances again, and resume the routines you still want.",
+        ]
+        report.next += [command("doctor", data_dir), command("serve", data_dir)]
+
+    _guarded(let_go, data_dir, report)
+    return report
+
+
+def _guarded(work: Callable[[], None], data_dir: Path, report: Report) -> None:
+    database = data_dir / DATABASE
+    if not database.exists():
+        report.items.append(Item("database", "failed", "There is no instance in this directory."))
+        return
+    try:
+        work()
+    except settings.SettingsError as error:
+        message = f"The settings cannot be used, so they cannot be reviewed: {error} {_NOT_RELEASED}"
+        fix = f"Correct {data_dir / settings.FILE_NAME}."
+        report.items.append(Item("settings", "failed", message, fix))
+    except sqlite3.Error as error:
+        if vault.was_interrupted(error):
+            message = f"An earlier release was cut off. {_NOT_RELEASED}"
+            fix = (
+                "Repeat the release command with the code you have, which undoes the unfinished change first."
+            )
+        else:
+            message, fix = f"The database could not be used. {_NOT_RELEASED}", command("doctor", data_dir)
+        report.items.append(Item("database", "failed", message, fix))
+    except KeyboardInterrupt:
+        message = "The command was stopped. The review says whether the instance is still held back."
+        report.items.append(Item("stopped", "failed", message, command("backup review", data_dir)))
+
+
+def _waiting(db: sqlite3.Connection, data_dir: Path, report: Report) -> restored.Restored | None:
+    """The restore that waits for its review, or ``None`` after saying why there is nothing to do."""
+    found = restored.found_in(db)
+    if found is None or found.state == "released":
+        report.items.append(Item("review", "unchanged", "This instance is not held back."))
+        return None
+    if found.state == "unfinished":
+        message = "The restore was cut off, so this instance is not complete. It cannot be released."
+        fix = f"Delete {shell_path(data_dir)} and restore the backup again."
+        report.items.append(Item("instance", "failed", message, fix))
+        return None
+    key_dir = vault.default_key_dir(data_dir / DATABASE)
+    if problem := credentials.blocked(vault.survey(db, key_dir), key_dir):
+        fix = "Restore the backup again into another new directory."
+        report.items.append(Item("credentials", "failed", f"{problem.message} {_NOT_RELEASED}", fix))
+        return None
+    return found
+
+
+# What the code is made of. Credentials are not part of it: a changed key seals them anew.
+_REVIEWED = (
+    "people",
+    "approval_rules",
+    "approval_homes",
+    "mcp_servers",
+    "calendar_sources",
+    "compute_devices",
+)
+
+
+def _review(db: sqlite3.Connection, data_dir: Path, mark: str) -> _Review:
+    path = data_dir / settings.FILE_NAME
+    content = path.read_bytes() if path.exists() else None
+    entries = [
+        *_people(db),
+        *_rules(db),
+        *_integrations(db),
+        *_calendars(db),
+        *_computers(db),
+        *_settings(path, content, data_dir),
+    ]
+    secret = set(vault.SECRET_COLUMNS)
+    rows = {
+        table: [
+            {column: row[column] for column in row.keys() if (table, column) not in secret}  # noqa: SIM118
+            for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")  # noqa: S608 (fixed names)
+        ]
+        for table in _REVIEWED
+    }
+    shown = [[entry.item.id, entry.item.status, entry.item.message] for entry in entries]
+    text = json.dumps([mark, shown, rows, content.hex() if content is not None else None], default=str)
+    digest = hashlib.sha256(text.encode("utf-8", "backslashreplace")).hexdigest()
+    return _Review(entries, "-".join((digest[:4], digest[4:8], digest[8:12])))
+
+
+def _shown(text: Any) -> str:
+    """Text from the backup for a terminal. It cannot move the cursor or hide what stands next to it."""
+    return "".join(
+        character if character.isprintable() else "\N{REPLACEMENT CHARACTER}" for character in str(text)
+    )
+
+
+def _address(url: str) -> tuple[str, bool]:
+    """An address without parts that can be secret, and whether it is on this computer."""
+    where = _shown(models.address(url))
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return where, False
+    if parts.path.rstrip("/") == MCP_PATH and not parts.query:
+        where += MCP_PATH
+    elif parts.path.strip("/") or parts.query or parts.fragment:
+        where += " (and a path that is not shown, because it can hold a secret)"
+    return where, (parts.hostname or "") in models.LOOPBACK
+
+
+def _people(db: sqlite3.Connection) -> list[_Entry]:
+    rows = db.execute(
+        "SELECT name, role, voice_enabled AND id IN (SELECT person_id FROM voiceprints) AS voice "
+        "FROM people ORDER BY id"
+    ).fetchall()
+    if not rows:
+        return [_Entry(Item("people", "ok", "Nobody is stored."))]
+    return [
+        _Entry(
+            Item(
+                f"person-{number}",
+                "ok",
+                f"{_shown(row['name'])}, role {row['role']}"
+                + (", recognised by voice." if row["voice"] else ", not recognised by voice."),
+            )
+        )
+        for number, row in enumerate(rows, 1)
+    ]
+
+
+def _rules(db: sqlite3.Connection) -> list[_Entry]:
+    rows = db.execute("SELECT * FROM approval_rules ORDER BY seq").fetchall()
+    if not rows:
+        message = "There are no rules of the owner. What needs an approval is decided by Pebbo's defaults."
+        return [_Entry(Item("rules", "ok", message))]
+    meaning = {
+        "allow": "runs without asking",
+        "confirm": "is confirmed by whoever asked",
+        "owner": "needs the owner",
+        "refuse": "never runs",
+    }
+    entries = []
+    for number, row in enumerate(rows, 1):
+        tool = f'the tool "{_shown(row["tool"])}"' if row["tool"] else "every tool"
+        device = f' on the device "{_shown(row["device"])}"' if row["device"] else ""
+        message = f"{tool}{device} {meaning[row['policy']]}."
+        status = "warning" if row["policy"] in ("allow", "confirm") else "ok"
+        delete = ("DELETE FROM approval_rules WHERE seq = ?", (row["seq"],))
+        entries.append(_Entry(Item(f"rule-{number}", status, message[0].upper() + message[1:]), (delete,)))
+    return entries
+
+
+def _integrations(db: sqlite3.Connection) -> list[_Entry]:
+    from pebbo.store import mcp_server
+    from pebbo.tools.mcp import home_anchor
+
+    homes = {row["server_id"]: row["anchor"] for row in db.execute("SELECT * FROM approval_homes")}
+    servers = [mcp_server(row, "", False) for row in db.execute("SELECT * FROM mcp_servers ORDER BY id")]
+    used_by = {"everyone": "everyone, also guests", "household": "the household", "owner": "the owner"}
+    entries, named = [], []
+    for number, server in enumerate(servers, 1):
+        where, here = _address(server.url)
+        message = f'"{_shown(server.name)}" at {where}, for {used_by[server.permission]}.'
+        if not server.enabled:
+            message += " It is switched off."
+        if server.allow_public:
+            message += " It may be outside the home network."
+        if here:
+            message += f" {_LOOPBACK}"
+        forget = ("DELETE FROM approval_homes WHERE server_id = ?", (server.id,))
+        remove = ("DELETE FROM mcp_servers WHERE id = ?", (server.id,))
+        status = "warning" if server.enabled and (here or server.allow_public) else "ok"
+        entries.append(_Entry(Item(f"integration-{number}", status, message), (forget, remove)))
+        if homes.get(server.id) == home_anchor(server):
+            message = (
+                f'"{_shown(server.name)}" at {where} counts as the home\'s Home Assistant: its lights, '
+                "switches and other harmless devices are used without an approval."
+            )
+            named.append(_Entry(Item(f"home-{number}", "warning", message), (forget,)))
+    if not named:
+        message = "No server is named as the home's Home Assistant, so every device action needs the owner."
+        named.append(_Entry(Item("home", "ok", message)))
+    if not entries:
+        entries.append(_Entry(Item("integrations", "ok", "There are none.")))
+    return [*named, *entries]
+
+
+def _calendars(db: sqlite3.Connection) -> list[_Entry]:
+    entries = []
+    for number, row in enumerate(db.execute("SELECT * FROM calendar_sources ORDER BY id").fetchall(), 1):
+        message = f'"{_shown(row["name"])}" is read from {_shown(row["host"])}.'
+        if row["external"]:
+            allowed = "The owner allowed" if row["allow_external"] else "Nobody allowed"
+            message += f" {allowed} this host outside the home network."
+        remove = (
+            ("DELETE FROM calendar_events WHERE source_id = ?", (row["id"],)),
+            ("DELETE FROM calendar_sources WHERE id = ?", (row["id"],)),
+        )
+        status = "warning" if row["external"] and row["allow_external"] else "ok"
+        entries.append(_Entry(Item(f"calendar-{number}", status, message), remove))
+    return entries or [_Entry(Item("calendars", "ok", "No calendar is subscribed."))]
+
+
+def _computers(db: sqlite3.Connection) -> list[_Entry]:
+    entries = []
+    rows = db.execute("SELECT * FROM compute_devices ORDER BY position, id").fetchall()
+    for number, row in enumerate(rows, 1):
+        where, here = _address(row["base_url"])
+        message = f'"{_shown(row["name"])}" at {where} thinks for Pebbo and gets what people say.'
+        message += f" {_LOOPBACK}" if here else ""
+        remove = ("DELETE FROM compute_devices WHERE id = ?", (row["id"],))
+        entries.append(_Entry(Item(f"computer-{number}", "warning", message), (remove,)))
+    return entries or [_Entry(Item("computers", "ok", "No other computer thinks for Pebbo."))]
+
+
+def _settings(path: Path, content: bytes | None, data_dir: Path) -> list[_Entry]:
+    if content is None:
+        return [_Entry(Item("settings", "ok", "There is no settings file, so the defaults apply."))]
+    stored = settings.parse(path, content)
+    entries, others = [], []
+    for name, value in stored.values.items():
+        if name in _OF_THE_COMPUTER:
+            message = f"{name}={_shown(value)} comes from the earlier computer. It {_OF_THE_COMPUTER[name]}."
+            fix = f"If it is not right here: {command(f'setup --unset {name}', data_dir)}, then review again."
+            entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix)))
+        else:
+            private = settings.SETTINGS[name].private
+            others.append(f"{name}=<hidden>" if private else f"{name}={_shown(value)}")
+    message = f"{', '.join(others)}." if others else "Nothing else is set."
+    if stored.unknown:
+        message += f" Not known to this Pebbo and ignored: {', '.join(map(_shown, stored.unknown))}."
+    return [*entries, _Entry(Item("settings", "ok", message))]

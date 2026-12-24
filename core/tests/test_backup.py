@@ -212,7 +212,7 @@ def linked_instance(database: Path, services: Services) -> None:
 
 
 def rebuilt(contents: archive.Contents, directory: Path) -> Path:
-    """What a restore does with the checked content, in a new directory. Nothing is started."""
+    """The files of a backup exactly as they are, in a new directory. See also test_restore.py."""
     directory.mkdir(mode=0o700)
     if contents.keyring is not None:
         vault.install_keyring(directory / "keys", contents.keyring)
@@ -292,7 +292,7 @@ def test_a_routine_comes_back_as_itself_but_with_a_version_nobody_was_shown(
         assert (routine.uid, routine.changed_at, routine.status) == (shown.uid, shown.changed_at, "active")
         # What someone saw before the restore decides nothing any more.
         assert routine.version != shown.version and book.set_status(shown, "paused") is None
-        # The approval comes along. Removing it is up to the restore, see docs/approvals.md.
+        # The approval comes along in the file. Restoring removes it, see test_restore.py.
         assert approvals.granted(routine.id, alex.id) == {"synthetic-digest"}
     finally:
         restored.close()
@@ -1074,7 +1074,7 @@ def test_what_goes_wrong_after_the_disk_confirmed_the_backup_never_takes_it_away
         if moment == "confirmed":
             broken.setattr(Path, "unlink", fail_once)
         else:
-            broken.setattr(backup, "_describe", fail)
+            broken.setattr(backup, "describe", fail)
         code, report = run("create")
 
     assert code == 0 and items(report) == {"backup": "created", "after_backup": "warning"}

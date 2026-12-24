@@ -43,6 +43,7 @@ def _serve() -> int:
     from pebbo.models_router import ComputeDevice, ModelRouter
     from pebbo.people.speaker import MODEL_FILE, SpeakerRecognizer
     from pebbo.reminders import ReminderScheduler
+    from pebbo.restored import NotReleased
     from pebbo.runtime import disable_onnxruntime_telemetry
     from pebbo.setup.report import redact
     from pebbo.store import Store, default_data_dir
@@ -59,6 +60,9 @@ def _serve() -> int:
     data_dir = default_data_dir()
     try:
         store = Store(data_dir / "pebbo.sqlite3")
+    except NotReleased as error:
+        logger.error("{}", error)
+        return 1
     except (OSError, sqlite3.Error) as error:
         logger.error("Pebbo cannot open its database ({}). Run 'pebbo doctor'.", type(error).__name__)
         return 1
@@ -201,16 +205,44 @@ def _secrets(arguments: argparse.Namespace, data_dir: Path) -> int:
 
 def _backup(arguments: argparse.Namespace, data_dir: Path) -> int:
     _local_only()
-    from pebbo.setup import backup
+    from pebbo.setup import backup, restore
 
-    if arguments.action == "create":
-        report = backup.create(
-            data_dir, arguments.file, os.environ, arguments.password_file, dry_run=arguments.dry_run
-        )
+    action, file = arguments.action, arguments.file
+    _check_backup_arguments(arguments)
+    if action == "create":
+        report = backup.create(data_dir, file, os.environ, arguments.password_file, dry_run=arguments.dry_run)
+    elif action == "verify":
+        report = backup.verify(data_dir, file, arguments.password_file)
+    elif action == "restore":
+        report = restore.restore(file, arguments.into, arguments.password_file, dry_run=arguments.dry_run)
+    elif action == "review":
+        report = restore.review(data_dir, os.environ)
     else:
-        report = backup.verify(data_dir, arguments.file, arguments.password_file)
+        report = restore.release(data_dir, arguments.reviewed, arguments.without)
     print(report.as_json() if arguments.json else report.as_text())
     return 0 if report.ok else 1
+
+
+def _check_backup_arguments(arguments: argparse.Namespace) -> None:
+    """Refuse an option that the action would ignore, and name the one it needs."""
+    from pebbo.setup.home import SetupError
+
+    action = arguments.action
+    on_file = action in ("create", "verify", "restore")
+    if on_file and arguments.file is None:
+        raise SetupError(f"{action} needs the backup file.")
+    if not on_file and arguments.file is not None:
+        raise SetupError(f"{action} takes no file. Name the restored directory with --data-dir.")
+    if action == "restore" and (arguments.into is None or arguments.data_dir is not None):
+        raise SetupError("restore needs --into with a new directory, and never writes to --data-dir.")
+    if action == "release" and arguments.reviewed is None:
+        raise SetupError("release needs --reviewed with the code that 'pebbo backup review' shows.")
+    if action != "restore" and arguments.into is not None:
+        raise SetupError("--into belongs to restore.")
+    if action != "release" and (arguments.reviewed is not None or arguments.without):
+        raise SetupError("--reviewed and --without belong to release.")
+    if not on_file and (arguments.password_file is not None or arguments.dry_run):
+        raise SetupError(f"{action} takes neither --password-file nor --dry-run.")
 
 
 def _check_configuration() -> None:
@@ -294,17 +326,28 @@ def _parser() -> argparse.ArgumentParser:
         help="migrate: back up, then encrypt credentials stored by an earlier version. rotate: use a new key",
     )
     secrets.add_argument("--dry-run", action="store_true", help="Show what would change and stop")
-    backup = commands.add_parser("backup", help="Make an encrypted backup of this instance or check one")
+    backup = commands.add_parser("backup", help="Make, check or restore an encrypted backup")
     backup.add_argument(
         "action",
-        choices=("create", "verify"),
-        help="create: write a new backup file. verify: check a backup file and change nothing",
+        choices=("create", "verify", "restore", "review", "release"),
+        help="create: write a new backup file. verify: check a backup file and change nothing. "
+        "restore: put a backup into a new directory. review: show what to look at in a restored "
+        "instance. release: let it be used after the review",
     )
-    backup.add_argument("file", type=Path, metavar="FILE", help="The backup file")
+    backup.add_argument(
+        "file", type=Path, nargs="?", metavar="FILE", help="The backup file (create, verify, restore)"
+    )
+    backup.add_argument("--into", type=Path, metavar="DIR", help="New directory for restore")
+    backup.add_argument("--reviewed", metavar="CODE", help="The code that review shows, for release")
+    backup.add_argument(
+        "--without", action="append", default=[], metavar="ENTRY", help="Entry of the review to leave out"
+    )
     backup.add_argument(
         "--password-file", type=Path, metavar="FILE", help="File with the password, instead of typing it"
     )
-    backup.add_argument("--dry-run", action="store_true", help="Show what create would do and stop")
+    backup.add_argument(
+        "--dry-run", action="store_true", help="Show what create or restore would do and stop"
+    )
     serve = commands.add_parser("serve", help="Run the core with the voice pipeline")
     download = commands.add_parser("download-models", help="Download speech models once (needs internet)")
     for command in (setup, doctor, secrets, backup):
@@ -319,7 +362,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # A Windows console may not know every character of an instance name.
         sys.stdout.reconfigure(errors="backslashreplace")
     arguments = _parser().parse_args(argv)
-    from pebbo import settings
+    from pebbo import restored, settings
     from pebbo.setup.home import SetupError
     from pebbo.setup.report import redact
     from pebbo.store import default_data_dir
@@ -334,6 +377,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _secrets(arguments, data_dir)
         if arguments.command == "backup":
             return _backup(arguments, data_dir)
+        if restored.held(data_dir / "pebbo.sqlite3"):
+            raise SetupError(str(restored.NotReleased()))
         os.environ["PEBBO_DATA_DIR"] = str(data_dir)
         settings.apply(settings.load(data_dir).values, os.environ)
         _check_configuration()

@@ -317,13 +317,35 @@ def private_directory(path: Path) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(FileExistsError):
-            if sys.platform == "win32":
-                _create_private_directory(path)
-            else:
-                os.mkdir(path, 0o700)
+            new_private_directory(path)
         sync_directory(path.parent)
     except OSError:
         raise VaultError("A private directory could not be created in the data directory.") from None
+
+
+def new_private_directory(path: Path) -> None:
+    """Create a directory for this user only, or fail if anything has that name, also a link.
+
+    Raises:
+        FileExistsError: The name is taken. Nothing was changed.
+        OSError: The directory could not be created.
+    """
+    if sys.platform == "win32":
+        _create_private_directory(path)
+    else:
+        os.mkdir(path, 0o700)
+
+
+def is_private_directory(path: Path) -> bool:
+    """Whether the file system really keeps a directory made by :func:`new_private_directory` private.
+
+    Some know no access rights, such as FAT on a USB drive, and accept the request without a word.
+    """
+    if sys.platform == "win32":
+        # "P": nothing is taken over from above. A file system without rights has no list at all.
+        return _access_list(path).startswith("D:P") and not others_have_access(path)
+    found = path.lstat()
+    return stat.S_ISDIR(found.st_mode) and found.st_uid == os.geteuid() and not others_have_access(path)
 
 
 def sync_directory(path: Path) -> None:

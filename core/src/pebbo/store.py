@@ -18,6 +18,7 @@ from typing import Literal
 
 import numpy as np
 
+from pebbo import restored
 from pebbo.vault import Vault, default_key_dir
 
 # How alike a misheard name must be to a household member's name (0 to 1).
@@ -162,11 +163,25 @@ class Store:
     """Thread-safe access to the instance database."""
 
     def __init__(self, path: Path | str, key_dir: Path | None = None) -> None:
-        """Open or create the database. Its keys live in ``key_dir``, by default ``keys`` next to it."""
+        """Open or create the database. Its keys live in ``key_dir``, by default ``keys`` next to it.
+
+        Raises:
+            NotReleased: The database was restored and waits for its review (``pebbo.restored``).
+                Nothing was changed.
+        """
         memory = str(path) == ":memory:"
         if not memory:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), check_same_thread=False)
+        try:
+            found = restored.found_in(self._db)
+            if found is not None and found.state != "released":
+                raise restored.NotReleased
+        except BaseException:
+            self._db.close()
+            raise
+        # Names the restore this database comes from, "" if it never was restored.
+        self.restored_mark = found.mark if found is not None else ""
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         with self._lock:

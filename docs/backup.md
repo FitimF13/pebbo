@@ -1,8 +1,6 @@
 # Encrypted backups
 
-`pebbo backup` writes one encrypted file that holds what an instance needs to exist again on this or another computer, and checks such a file. It contacts nothing and changes nothing in the instance.
-
-**There is no command for restoring yet.** It follows in its own step, because a restored instance must not act before the owner has looked at its rules and pairings, see [what a restore has to do](#what-a-restore-has-to-do). Until then a backup keeps your data safe, and the [file format](#file-format) and the [interface for restoring](#interface-for-restoring) are documented and tested.
+`pebbo backup` writes one encrypted file that holds what an instance needs to exist again on this or another computer, checks such a file, and [restores](#restore-a-backup) it into a new directory. It contacts nothing. Making and checking a backup changes nothing in the instance, and restoring one never touches an instance that exists.
 
 ## Make and check a backup
 
@@ -20,9 +18,78 @@ uv run pebbo backup verify /media/usb/pebbo-2026-12-24.backup
 - **Links in the data directory are refused.** If the database, the `keys` directory, the key file or `settings.json` is a symbolic link or a junction, there is no backup, because it only reads the instance's own files. The data directory as a whole may be reached through a link.
 - **The preview checks the instance as `create` does:** the database, the key, the credentials and the size. It writes nothing, and it announces a backup only if the instance passes.
 - **`create` checks its own work:** it writes the file under a name ending in `.unfinished`, reads it back from the disk, opens it with the password, gives it its name and has the disk confirm the name. From then on the backup counts, and only then does `create` remove the unfinished name if the file still has it. If the command is stopped or something fails after that, the file stays, and the report names it with a warning.
-- **`verify` only reads the backup file.** It works on any computer with Pebbo and does not need the instance. It tells a damaged file from a wrong password, and warns if the settings in it would not work on this computer. Check a backup after you copied it.
+- **`verify` only reads the backup file.** It works on any computer with Pebbo and does not need the instance. It tells a damaged file from a wrong password, and warns if the settings in it would not work on this computer. Check a backup after you copied it. `restore --dry-run` also checks that this Pebbo can restore it.
 
-Both accept `--json`. Exit codes are those of the [other commands](owner-agent.md#reading-the-results).
+All `backup` commands accept `--json`. Exit codes are those of the [other commands](owner-agent.md#reading-the-results).
+
+## Restore a backup
+
+A restored instance must not act before its owner has looked at it. The backup knows nothing of what was forbidden, removed or changed since, and a new computer can have another program at an address the old one trusted. So restoring takes three steps, and Pebbo does not start before the last one:
+
+```sh
+uv run pebbo backup restore /media/usb/pebbo-2026-12-24.backup --into ~/pebbo-restored --dry-run   # shows what would happen
+uv run pebbo backup restore /media/usb/pebbo-2026-12-24.backup --into ~/pebbo-restored
+uv run pebbo backup review --data-dir ~/pebbo-restored                      # shows what to look at, and a code
+uv run pebbo backup release --data-dir ~/pebbo-restored --reviewed <code>   # with --without <entry> for what should not come back
+```
+
+None of the steps contacts or starts anything. Stop the Pebbo the backup was made of before you start the restored one, and **never run both**: they hold the same reminders and the same access tokens.
+
+### 1. Restore into a new directory
+
+- **Only a new directory.** `--into` names a directory that does not exist yet, in one that does. Anything that has this name already is refused, also an empty directory and a link, and so is a place inside another instance. The backup, the instance it was made of and every other file stay as they are. There is no way to restore over an instance.
+- **Checked before anything is written.** The whole backup is opened and checked in memory, and what must not come back is taken out there. A wrong password, a damaged file, a backup from a newer Pebbo and a database with parts this Pebbo does not know leave nothing behind. A backup from an earlier Pebbo is brought up to date.
+- **For your user only.** The directory and the files in it are created with access for your user only, on Windows also for the system and administrators. A drive that keeps no access rights, as most USB drives, is refused. Nothing unencrypted is written anywhere else. As with `create`, the operating system can move memory to its swap file.
+- **If it fails or you stop it,** the command removes what it wrote, and only that. If something is left, for example because another program put a file there, the report names the directory.
+- **If its process is killed or the power fails,** the directory can stay. It is marked as not complete: it cannot be reviewed, released or started. It can hold credentials and memories, so delete it and restore again.
+- **The disk has to confirm the names** of the new directory and its files, so a finished restore survives a power failure. A file system that never confirms names, as on some network drives, makes every restore there fail, and everything written is removed again: choose a directory on another drive. Windows has no such confirmation for names. There the command relies on the file system, as `create` does, and does not fail for this reason. If the power fails right after a restore on Windows, run `review`. If it finds no instance or says that it is not complete, restore again.
+
+What does not come back:
+
+| In the backup | After the restore |
+| --- | --- |
+| Paired phones and Pebbo bodies, the connection to another instance | Ended, and their tokens are not in the restored files. Pair them again. The other instance still lists the connection: disconnect it there. |
+| Codes for pairing that were open | Gone |
+| Waiting approvals, calls that were running | Closed and logged. Nothing that was interrupted runs again. |
+| Handoffs that waited for a yes, open questions about an unknown voice | Handoffs are kept as failed, the questions are removed |
+| Routines | Kept, but every one is paused, and what the owner approved with it is gone. Resuming a routine in the control centre decides about it as it is then. A draft without its person's yes is removed. |
+| Reminders that are due before the release | Not said aloud, because the earlier Pebbo has probably said them. They wait in the phone app of their person once a phone is paired. |
+
+People, voice fingerprints, memories, later reminders, calendars, integrations with their credentials, compute devices, approval rules with new numbers, the log and the settings come back as they were.
+
+### 2. Review
+
+`review` changes nothing. It lists the people and their roles, every rule of the owner, which server counts as the home's Home Assistant, every integration, calendar and compute device with its address, and the settings. A `warning` marks what makes Pebbo act without asking, reach outside the home network or send what people say to another computer, and settings that belong to the earlier computer: `host`, `app_address`, `public_url`, `web_dist` and `llm_base_url`. Addresses are shown without parts that can be secret.
+
+Look for what you would not set up like this today:
+
+- a rule that is more generous than the one you have now,
+- a person who no longer belongs to the household, or has another role,
+- an address on this computer or in your network that belongs to something else now.
+
+Change settings with `pebbo setup --data-dir <directory> --set <name>=<value>` or `--unset <name>`, then review again. Rules, homes, integrations, calendars and compute devices can be left out in the next step. People are changed in the control centre afterwards.
+
+The last line is the release command with a **code**. It is made of this one restore and everything the review covers. If anything of that changes, or the code is from another restore, `release` refuses it. So nobody can say yes to something the review did not show. The code is no secret and no password. An agent that sees the output can use it, so an agent must [show the review to the owner](owner-agent.md#several-instances-and-updates) and wait for their word.
+
+### 3. Release
+
+`release --reviewed <code>` lets the instance be used. `--without <entry>` leaves out an entry of the review, such as `--without rule-1 --without integration-2`. Everything happens in one step or not at all.
+
+Until then nothing opens this database: `serve`, `download-models` and adding a service with `setup` are refused, and `doctor` contacts nothing and says why. The mark is in the database, so a copy of the directory and a backup of it are held back as well.
+
+Afterwards:
+
+1. Start it with `--data-dir <directory>`, or move the directory to the [place of an ordinary instance](running.md#memory-and-reminders) while no Pebbo runs, if nothing is there. Moving on the same drive keeps the access rights. `pebbo doctor` warns if others can read the key.
+2. Reload every page of the control centre that was open. Pebbo refuses changes from a page of before the restore, see below.
+3. Download the models, pair the phones, bodies and the other instance, and resume the routines you still want.
+4. Replace credentials at their services if someone may have had them since the backup. A restore brings back the key and the credentials of that time.
+5. Keep the earlier data directory until the restored instance works, then delete it.
+
+### Old answers at the same address
+
+The restored Pebbo usually has the address of the earlier one, so answers from before can still arrive. Tokens of phones, bodies and the other instance are unknown to it. Numbers of requests and rules are random and new, and a routine has a new version.
+
+The control centre has no sign-in and names people and other entries by their number, which can mean someone else in the restored database. So every restore draws a random mark. Every answer below `/api/control/` carries it in the header `X-Pebbo-Restored`, and a change needs it: a request other than `GET` with another mark or without one gets 409 and changes nothing. The control centre does this by itself and asks for a reload. A script of your own reads the header with a `GET` first and sends it back. An instance that was never restored has no mark, and nothing changes for it.
 
 ## What is in it
 
@@ -93,17 +160,12 @@ The token contains a ZIP archive with `manifest.json` (the Pebbo version and the
 
 `pebbo.archive.read(path, password)` opens a backup in memory and returns its `Contents`: `database`, `keyring` and `settings` as bytes, the Pebbo version and time, and how many credentials are stored encrypted and unencrypted. It returns them only if the file is genuine and complete, SQLite finds the database intact, and every stored credential opens with the keyring. Otherwise it raises `ArchiveError` (such as `Unsupported`, `Damaged` and `WrongPassword`) or `VaultError`, whose messages are safe to show. It never writes, takes no path from the file and starts nothing.
 
-A new directory is filled in this order: create it for this user only, `vault.install_keyring()`, `settings.json`, the database with mode 600, then check it with `vault.inspect()`. The tests do exactly this and let the clients of the rebuilt instance connect to fakes on the same computer.
+`pebbo.setup.restore` builds the instance from it, in this order: prepare the database in memory, create the directory, write the database with the state `unfinished`, `vault.install_keyring()`, `settings.json`, read everything back, and set the state to `review`. `pebbo.restored` holds the state and the mark, and `Store` refuses a database that is not released. A new table must be added to `_bring_up_to_date`, and a test asks what becomes of it after a restore.
 
-### What a restore has to do
+`core/tests/test_restore.py` runs offline with made-up instances: the whole way with fakes on the same computer, backups from before and after a key change, old requests at the same address, taken places and links, damaged and foreign files, a failure at each step, killed processes and releases that must be refused. The access rights are checked on the system the tests run on. A real move to another computer and a power failure were not tested.
 
-A valid backup is not a reason to go live. These steps are not built yet and belong to the restore ([issue 48](https://github.com/FitimF13/pebbo/issues/48)):
+## What is still open
 
-- Write only into a new directory, and never over an instance.
-- Refuse a backup from a newer Pebbo that this one cannot run. The version is in `Contents.pebbo`.
-- Meet the conditions in [approvals](approvals.md#after-restoring-a-backup): delete the grants of routines, and let the owner check the rules, the server named as Home Assistant and the pairings before Pebbo starts.
-- End codes for pairing that were open when the backup was made.
-- Point out settings that belong to the old computer, such as `host`, `app_address`, `public_url`, `web_dist` and the address of the language model.
-- Never let the original and the restored instance run at the same time: both hold the same tokens and reminders.
-
-An update with one command, with a backup before it and a way back, builds on this and follows as well.
+- An update with one command, with a backup before it and a way back, builds on this and follows ([issue 48](https://github.com/FitimF13/pebbo/issues/48)).
+- The review is on the command line only.
+- The managed [home stack](home-stack.md#restart-update-and-recovery) has its own snapshots and is not restored with Pebbo.

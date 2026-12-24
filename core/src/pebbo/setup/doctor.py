@@ -2,7 +2,8 @@
 
 The doctor changes nothing. It contacts only what this instance already uses: Pebbo itself and
 Ollama at their configured addresses, and the MCP servers the owner added. A server with an
-allowed public address is reported but not contacted.
+allowed public address is reported but not contacted. In a restored instance that the owner has not
+released yet it contacts nothing, because its addresses are not reviewed.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from contextlib import closing
 from importlib import metadata, util
 from pathlib import Path
 
-from pebbo import settings, vault
+from pebbo import restored, settings, vault
 from pebbo.access import REFUSAL
 from pebbo.config import ServerConfig, VoiceConfig
 from pebbo.local_http import NotLocalError, request
@@ -68,7 +69,13 @@ def run_doctor(
         ("web_app", lambda: _web_app(server)),
         ("home_assistant", lambda: _servers(database, report)),
     ]
-    if stack is not None:
+    if held := restored.held(database):
+        asks = ("language_model", "port", "home_assistant")
+        checks = [check for check in checks if check[0] not in asks]
+        message = "This instance was restored from a backup and is held back until you release it."
+        fix = command("backup review", data_dir)
+        report.items.append(Item("restore", "error", message, fix))
+    if stack is not None and not held:
         checks.append(("managed_home", lambda: stack.check(data_dir)))
     for name, check in checks:
         try:
@@ -132,7 +139,11 @@ def _database(database: Path, data_dir: Path) -> list[Item]:
     except sqlite3.DatabaseError:
         healthy, owner = False, None
     if not healthy:
-        fix = f"To restore your last backup, {credentials.going_back(database)} Keep the damaged files."
+        fix = (
+            "Restore an encrypted backup into a new directory with uv run pebbo backup restore, see "
+            "docs/backup.md. To use a copy of the database instead, "
+            f"{credentials.going_back(database)} Keep the damaged files."
+        )
         return [Item("database", "error", "The database is damaged.", fix)]
     items = [Item("database", "ok", "The database is healthy.")]
     if sys.platform != "win32" and database.stat().st_mode & 0o077:
