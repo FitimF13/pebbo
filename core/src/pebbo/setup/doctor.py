@@ -23,8 +23,9 @@ from importlib import metadata, util
 from pathlib import Path
 
 from pebbo import settings
+from pebbo.access import REFUSAL
 from pebbo.config import ServerConfig, VoiceConfig
-from pebbo.local_http import NotLocalError, fetch
+from pebbo.local_http import NotLocalError, request
 from pebbo.models_router import has_model, listed_models
 from pebbo.setup import home, models
 from pebbo.setup.home import HomeStack
@@ -318,8 +319,7 @@ def _port(server: ServerConfig, data_dir: Path) -> list[Item]:
         return [Item("port", "error", "The host setting is not an address of this computer.", fix)]
     authority = f"[{target}]" if ":" in target else target
     try:
-        health = json.loads(fetch(f"http://{authority}:{server.port}/health", timeout=_TIMEOUT))
-        running = isinstance(health, dict) and health.get("status") == "ok" and "version" in health
+        running = _is_pebbo(*request(f"http://{authority}:{server.port}/health", timeout=_TIMEOUT))
     except (OSError, ValueError):
         running = False
     if running:
@@ -327,6 +327,16 @@ def _port(server: ServerConfig, data_dir: Path) -> list[Item]:
     fix = f"Stop the other program or run {command('setup --set port=8101', data_dir)}"
     message = f"Another program uses port {server.port}, or the system reserves it."
     return [Item("port", "error", message, fix)]
+
+
+def _is_pebbo(status: int, answer: bytes) -> bool:
+    """Whether a Pebbo core gave this answer to a request for ``/health``."""
+    if status == 403:
+        # A core that listens on a network address sees doctor's request come from that address
+        # and refuses it, like every request to the control centre from the home network.
+        return answer == REFUSAL
+    health = json.loads(answer) if status == 200 else None
+    return isinstance(health, dict) and health.get("status") == "ok" and "version" in health
 
 
 def _bind_problem(host: str, port: int) -> int | None:

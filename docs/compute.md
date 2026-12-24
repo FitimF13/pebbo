@@ -15,6 +15,8 @@ Pebbo's language model can run on several computers. The owner lists them in the
 
 Computers must be on the home network or a private VPN. Ollama has no sign-in, so it must never be reachable from the internet.
 
+The address of a compute device is `localhost` or an IP address at home: `127.x.x.x`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `192.168.x.x`, `169.254.x.x`, the VPN range `100.64.0.0/10`, or IPv6 `::1`, `fc00::/7` and `fe80::/10`. It starts with `http://` or `https://` and has no user name, password, `?` or `#`. Pebbo sends what people say straight to that address: it uses no proxy and follows no redirect, for the spoken answers, the app chat and the decisions alike.
+
 ## What changes on the box alone
 
 - Answers come from the small model: shorter and less nuanced. Memory, reminders, routines, devices and the app work the same, because they run in the core.
