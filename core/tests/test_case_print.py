@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 from collections.abc import Callable
+from functools import partial
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
@@ -19,7 +20,7 @@ import motion
 import numpy as np
 import pytest
 from case_source import Source, Unreadable
-from check_print import Case, Result
+from check_print import Case, Result, Seat
 
 HARDWARE = Path(__file__).parents[2] / "hardware"
 CASE = HARDWARE / "case"
@@ -159,15 +160,30 @@ def test_the_depth_of_a_hole_ends_where_its_wall_does() -> None:
     assert meshes.bore_depth(floor, (0, 0, 0.45), 2, -1, 4) == pytest.approx(0.95, abs=0.11)
 
 
+def in_a_slot(tongue: Any, walls: tuple[int, ...] = (-1, 1)) -> str:
+    """A tongue in a slot of 10 mm, which should have 0.3 mm on each side."""
+    slot = np.concatenate([meshes.box((side * 10, 0, 0), (10, 20, 20)) for side in walls])
+    (found,) = check_print.check_fit("gap", [Seat(tongue)], slot, (0,), 0.3, "test")
+    return found.status
+
+
 @pytest.mark.parametrize(
     ("thickness", "good"), [(9.4, True), (9.2, False), (9.7, False), (8.0, False), (5.0, False)]
 )
 def test_a_joint_may_be_neither_tight_nor_loose(thickness: float, good: bool) -> None:
-    """A slot of 10 mm with a tongue in it that should have 0.3 mm on each side."""
-    slot = np.concatenate([meshes.box((side * 10, 0, 0), (10, 20, 20)) for side in (-1, 1)])
-    tongue = meshes.box((0, 0, 0), (thickness, 10, 10))
-    found = list(check_print.check_fit("gap", tongue, slot, (0,), 0.3, "test"))
-    assert [one.status for one in found] == ["ok" if good else "FAIL"]
+    assert in_a_slot(meshes.box((0, 0, 0), (thickness, 10, 10))) == ("ok" if good else "FAIL")
+
+
+def test_each_side_of_a_joint_counts_by_itself() -> None:
+    for sign in (-1, 1):  # 0.3 mm on one side, 0.6 mm or no wall at all on the other
+        assert in_a_slot(meshes.box((sign * 0.15, 0, 0), (9.1, 10, 10))) == "FAIL"
+        assert in_a_slot(meshes.box((0, 0, 0), (9.4, 10, 10)), (sign,)) == "FAIL"
+
+
+def test_a_single_point_is_no_seat() -> None:
+    loose = meshes.box((0, 0, 0), (9.0, 10, 10))
+    spikes = [meshes.box((side * 4.6, 0, 0), (0.2, 0.6, 0.6)) for side in (-1, 1)]
+    assert in_a_slot(np.concatenate([loose, *spikes])) == "FAIL"
 
 
 # The source ----------------------------------------------------------------
@@ -270,13 +286,47 @@ def test_a_wrong_scale_is_found_in_every_part(changed: Changed, scale: float) ->
     assert failed(list(run(case, *sizes).values())) == set(sizes)
 
 
+def inlay(case: Case, side: str, slot: int, shift: float = 0.0) -> Any:
+    """What the source draws for one of the two slots of a wing: 0.3 mm smaller all around, 2 mm deep."""
+    x, z, length, width, angle = ((18.0, 7.0, 15.0, 3.6, -8.0), (16.0, -2.8, 10.0, 3.2, 10.0))[slot]
+    radius, straight = width * 0.625 - 0.3, (length - width) * 0.625
+    turn = np.radians(np.arange(0, 360, 7.5) + 3.75)
+    rim = np.stack([radius * np.cos(turn), np.zeros(48), radius * np.sin(turn)], axis=1)
+    rim[:, 0] += np.sign(rim[:, 0]) * straight
+    rim = rim @ meshes.rotation(1, angle).T + np.array([x * 1.625 + shift, -4.45, z * 1.625])
+    front, back = rim - np.array([0, 1, 0]), rim + np.array([0, 1, 0])
+    triangles = [(front, np.roll(front, -1, 0), np.roll(back, -1, 0)), (front, np.roll(back, -1, 0), back)]
+    triangles += [(front.mean(0) + 0 * front, np.roll(front, -1, 0), front)]
+    triangles += [(back.mean(0) + 0 * back, back, np.roll(back, -1, 0))]
+    mesh = np.concatenate([np.stack(corners, axis=1) for corners in triangles])
+    mesh = meshes.turned(mesh if meshes.volume(mesh) > 0 else mesh[:, ::-1], case.wing_frame)
+    mesh = mesh + case.wing_frame @ case.wing_root
+    return meshes.mirrored_x(mesh) if side == "left" else mesh
+
+
 @pytest.mark.parametrize("name", ["cap_light", "wing_cover_left", "wing_glow_left", "wing_glow_right"])
 def test_a_wrong_scale_of_an_inner_part_is_found_by_its_fit(changed: Changed, name: str) -> None:
-    middle = np.mean(meshes.bounds(SUPPLIED[name]), axis=0)
-    key = {"cap_light": "size:cap_light"}.get(name, f"gap:{name}/wing_{name.rsplit('_')[-1]}")
-    assert status(changed(), key) == "ok"
+    part, side = SUPPLIED[name], name.rsplit("_")[-1]
+    if name.startswith("wing_glow"):  # the supplied ones are wrong, see the next test
+        part = np.concatenate([inlay(changed(), side, slot) for slot in (0, 1)])
+    middle = np.mean(meshes.bounds(part), axis=0)
+    key = {"cap_light": "size:cap_light"}.get(name, f"gap:{name}/wing_{side}")
+    assert status(changed({name: part}), key) == "ok"
     for scale in (0.97, 1.03):
-        assert status(changed({name: (SUPPLIED[name] - middle) * scale + middle}), key) == "FAIL"
+        assert status(changed({name: (part - middle) * scale + middle}), key) == "FAIL"
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_every_slot_of_a_wing_needs_its_own_inlay(changed: Changed, side: str) -> None:
+    """The supplied files have two pieces for one slot, so counting pieces is not enough."""
+    name, case = f"wing_glow_{side}", changed()
+    key = f"gap:{name}/wing_{side}"
+    assert check_print.check_mesh(name, SUPPLIED[name], 2)[1].status == "ok"
+    assert "no inlay of its own" in run(case, key)[key].text
+    upper = inlay(case, side, 0)
+    for shift, expected in ((0.0, "ok"), (0.2, "FAIL")):  # the upper one is right in both cases
+        parts = {name: np.concatenate([upper, inlay(case, side, 1, shift)])}
+        assert status(changed(parts), key) == expected
 
 
 def test_a_part_that_is_not_closed_is_open_and_not_ok(changed: Changed) -> None:
@@ -332,7 +382,64 @@ def test_a_screw_fits_the_depth_of_its_hole(changed: Changed, more: str, key: st
     assert status(changed(more=more), key) == expected
 
 
+SCREWS = "(-37.8, box_y() + 6.0), (37.8, box_y() + 6.0), (-28.0, split + 8.0), (28.0, split + 8.0)"
+
+
+@pytest.mark.parametrize(
+    ("screws", "half"),
+    [
+        ("(-28.0, split + 8.0), (28.0, split + 8.0)", "head_front"),
+        ("(-37.8, box_y() + 6.0), (37.8, box_y() + 6.0)", "head_back"),
+        (SCREWS.replace("(37.8", "(-37.8"), "head_front"),
+        (SCREWS.replace("(28.0", "(-28.0"), "head_back"),
+        (SCREWS.replace("(28.0", "(-27.5"), "head_back"),
+        (SCREWS.replace("(28.0", "(-18.0"), "head_back"),
+    ],
+    ids=[
+        "none in front",
+        "none behind",
+        "one twice in front",
+        "one twice behind",
+        "nearly twice",
+        "one side",
+    ],
+)
+def test_each_half_of_the_head_needs_two_screws(changed: Changed, screws: str, half: str) -> None:
+    assert status(changed(), "screw:head") == "ok"
+    found = run(changed(edits={SCREWS: screws}), "screw:head")["screw:head"]
+    assert found.status == "FAIL" and f"{half} has screws at" in found.text
+
+
+@pytest.mark.parametrize(
+    "angles",
+    ["(90.0,)", "(90.0, 210.0)", "(90.0, 90.0, 90.0)", "(90.0, 450.0, 210.0)", "(90.0, 100.0, 110.0)"],
+)
+def test_the_base_needs_three_screws_around_the_middle(changed: Changed, angles: str) -> None:
+    case = changed(edits={"SCREW_ANGLES = (90.0, 210.0, 330.0)": f"SCREW_ANGLES = {angles}"})
+    found = run(case, "screw:base")["screw:base"]
+    assert found.status == "FAIL" and "it takes three" in found.text
+
+
 # Changed parts -------------------------------------------------------------
+def with_pin(x: float, width: float, end: float) -> Any:
+    """The supplied cap with one of its two pins made thinner or shorter."""
+    cap = SUPPLIED["cap"].copy()
+    beside = np.hypot(cap[..., 0] - x, cap[..., 1] + 2.85) < 1.7
+    cap[..., 0] = np.where(beside, x + (cap[..., 0] - x) * width, cap[..., 0])
+    cap[..., 1] = np.where(beside, -2.85 + (cap[..., 1] + 2.85) * width, cap[..., 1])
+    cap[..., 2] = np.where(beside, np.maximum(cap[..., 2], end), cap[..., 2])
+    return cap
+
+
+@pytest.mark.parametrize("x", [-12.0, 12.0])
+def test_each_pin_of_the_cap_is_measured(changed: Changed, x: float) -> None:
+    key = "gap:cap/head_back"
+    assert status(changed({"cap": with_pin(x, 1.0, 0.0)}), key) == "ok"
+    assert status(changed({"cap": with_pin(x, 0.8, 0.0)}), key) == "FAIL"  # too thin
+    gone = run(changed({"cap": with_pin(x, 1.0, 160.0)}), key)[key]
+    assert gone.status == "FAIL" and "nothing" in gone.text
+
+
 def halves(case: Case, front: float, back: float, x: float) -> dict[str, Any]:
     """Two blocks above the BOX-3 instead of the head, with a hole for each dowel."""
     found = {}
@@ -356,14 +463,18 @@ def test_dowels_need_a_deep_hole_in_both_halves(
     higher = {supplied: "[(side * 30.0, Z_WIDEST + 40.0) for side in (-1, 1)]"}
     case = changed(edits=higher)
     assert status(changed(halves(case, front, back, 30.0), higher), "pins:head") == expected
+    beside = run(changed(halves(case, front, back, 30.3), higher), "pins:head")["pins:head"]
+    assert beside.status == "FAIL" and ("inside the wall" in beside.text or expected == "FAIL")
     # The holes are elsewhere than the source says, or the pins run through the BOX-3.
     assert status(changed(halves(case, 8, 8, 40.0), higher), "pins:head") == "FAIL"
     assert "inside the BOX-3" in run(changed(halves(case, 8, 8, 30.0)), "pins:head")["pins:head"].text
 
 
 def test_dowels_that_are_gone_do_not_pass(changed: Changed) -> None:
-    none = {"[(-26.0, Z_WIDEST + 22.0), (26.0, Z_WIDEST + 22.0)]": "[]"}
-    assert status(changed(edits=none), "pins:head") == "FAIL"
+    for given_ in ("[]", "[(26.0, 130.0)]", "[(26.0, 130.0), (26.0, 130.0)]"):
+        case = changed(edits={"[(-26.0, Z_WIDEST + 22.0), (26.0, Z_WIDEST + 22.0)]": given_})
+        found = run(case, "pins:head")["pins:head"]
+        assert found.status == "FAIL" and "fewer than two dowels" in found.text
 
 
 def test_only_attached_ribs_hold_the_box(changed: Changed) -> None:
@@ -428,6 +539,17 @@ def test_a_cap_in_two_pieces_is_understood(changed: Changed) -> None:
     assert results["print:cap_floor"].status == "open"
     turned = changed(parts, edits, 'PRINT_ROTATION = {"cap_floor": [("X", 180)]}')
     assert status(turned, "print:cap_floor") == "ok"
+
+
+def test_the_seam_of_a_cap_in_two_pieces_is_measured(changed: Changed) -> None:
+    edits = {'    "cap": cap,\n': '    "cap": cap,\n    "cap_floor": cap_floor,\n'}
+    rim = [meshes.box((0, 0, 170), (40, 40, 6)), meshes.box((0, 0, 170), (20.6, 20.6, 6))[:, ::-1]]
+    for shift, expected in ((0.0, "ok"), (0.2, "FAIL")):
+        floor = meshes.box((0, shift, 169), (20, 20, 6))
+        case = changed({"cap": np.concatenate(rim), "cap_floor": floor}, edits)
+        assert status(case, "gap:cap_floor/cap") == expected
+    case.closed.discard("cap_floor")
+    assert status(case, "gap:cap_floor/cap") == "open"
 
 
 def test_a_part_of_another_shape_fails_instead_of_stopping_the_check(changed: Changed) -> None:
@@ -666,42 +788,119 @@ def test_the_exit_code_is_only_good_if_everything_is(
 
 
 # The check that needs the CAD library --------------------------------------
-class Shape:
-    """As much of a CAD solid as check_fit.py uses."""
+class Body:
+    """As much of a CAD solid as check_fit.py uses. ``shared`` and ``left`` are what the library returns
+    if another body is intersected with this one, or this one is taken away from another body."""
 
-    def __init__(self, volume: float = 0.0) -> None:
-        self.volume = volume
+    def __init__(self, volume: float = 1000.0, valid: bool = True, null: bool = False) -> None:
+        self.volume, self.is_valid, self.is_null = volume, valid, null
+        self.shared: Any = None
+        self.left: Any = None
 
-    def __mul__(self, other: "Shape") -> "Shape":
+    def __mul__(self, other: "Body") -> "Body":
         return other
 
-    def __and__(self, other: "Shape") -> "Shape":
-        return other
+    def __and__(self, other: "Body") -> Any:
+        return given_back(other.shared)
 
-    def __sub__(self, other: "Shape") -> "Shape":
-        return Shape(other.volume)
+    def __sub__(self, other: "Body") -> Any:
+        return given_back(other.left) if other.left is not None else self
 
-    def fuse(self, other: "Shape") -> "Shape":
+    def fuse(self, other: "Body") -> "Body":
         return self
 
 
-@pytest.mark.parametrize(("overlap", "outside", "code"), [(0.0, 0.0, 0), (5.0, 0.0, 1), (0.0, 5.0, 1)])
-def test_the_cad_check_reports_a_collision_in_its_exit_code(
-    monkeypatch: pytest.MonkeyPatch, overlap: float, outside: float, code: int
-) -> None:
-    """Only the exit code. The check itself has not run here with the real library."""
-    library = ModuleType("build123d")
-    case = ModuleType("pebbo_case")
-    align = type("Align", (), {"CENTER": 0, "MIN": 1})
-    shape = lambda *_, **__: Shape()  # noqa: E731
-    library.__dict__.update(Align=align, Box=shape, Cylinder=shape, Pos=shape)
-    numbers = "BOX_Z BOX_W BOX_D BOX_H Z_HEAD BRACKET_DROP BRACKET_H BRACKET_W BRACKET_D BASE_H Z_TORSO"
-    case.__dict__.update({name: 1.0 for name in f"{numbers} LED_RING_T LED_RING_OD LED_RING_ID".split()})
-    case.__dict__.update(box_y=lambda: 0.0, PARTS={"part": lambda: Shape(overlap)})
-    case.__dict__.update(head_outer=lambda: Shape(outside), torso_solid=lambda: Shape())
-    monkeypatch.setitem(sys.modules, "build123d", library)
-    monkeypatch.setitem(sys.modules, "pebbo_case", case)
-    monkeypatch.delitem(sys.modules, "check_fit", raising=False)
-    check_fit = import_module("check_fit")
-    monkeypatch.delitem(sys.modules, "check_fit")
-    assert check_fit.main() == code
+EMPTY = Body(0.0, null=True)  # what the library calls valid as well
+
+
+def given_back(result: Any) -> Any:
+    if isinstance(result, Exception):
+        raise result
+    return result
+
+
+CadCheck = Callable[..., tuple[int, str]]
+
+
+@pytest.fixture
+def cad_check(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> CadCheck:
+    """check_fit.py with a stand-in for the CAD library, which has not run here."""
+
+    def start(parts: dict[str, Any], left: Any = EMPTY, shell: Any = None) -> tuple[int, str]:
+        library, case = ModuleType("build123d"), ModuleType("pebbo_case")
+        align = type("Align", (), {"CENTER": 0, "MIN": 1})
+        shape = lambda *_, **__: Body()  # noqa: E731
+        library.__dict__.update(Align=align, Box=shape, Cylinder=shape, Pos=shape)
+        numbers = "BOX_Z BOX_W BOX_D BOX_H Z_HEAD BRACKET_DROP BRACKET_H BRACKET_W BRACKET_D BASE_H Z_TORSO"
+        case.__dict__.update({name: 1.0 for name in f"{numbers} LED_RING_T LED_RING_OD LED_RING_ID".split()})
+        makers = {name: partial(given_back, part) for name, part in parts.items()}
+        shell = shell or Body()
+        shell.left = left
+        case.__dict__.update(box_y=lambda: 0.0, PARTS=makers, head_outer=lambda: shell, torso_solid=Body)
+        monkeypatch.setitem(sys.modules, "build123d", library)
+        monkeypatch.setitem(sys.modules, "pebbo_case", case)
+        monkeypatch.delitem(sys.modules, "check_fit", raising=False)
+        check_fit = import_module("check_fit")
+        monkeypatch.delitem(sys.modules, "check_fit")
+        code = check_fit.main()
+        return code, capsys.readouterr().out
+
+    return start
+
+
+def sharing(result: Any) -> Body:
+    body = Body()
+    body.shared = result
+    return body
+
+
+@pytest.mark.parametrize("nothing", [None, EMPTY, Body(0.0), Body(0.4), Body(-0.4)])
+def test_the_cad_check_passes_if_nothing_is_shared(cad_check: CadCheck, nothing: Any) -> None:
+    """None is what the library documents for no intersection, an empty body is what a Part makes of it."""
+    code, text = cad_check({"ring": sharing(nothing), "base": sharing(nothing)}, left=nothing or EMPTY)
+    assert (code, "NOT CHECKED" in text, "COLLISION" in text) == (0, False, False)
+
+
+UNUSABLE = [
+    ValueError("null shape"),
+    Body(float("nan")),
+    Body(float("inf")),
+    Body(float("-inf")),
+    Body(-5.0),
+    Body(0.0, valid=False),
+]
+REASONS = ["not worked out", "nan", "inf", "-inf", "negative", "invalid"]
+
+
+@pytest.mark.parametrize("result", UNUSABLE, ids=REASONS)
+def test_the_cad_check_fails_without_a_usable_result(cad_check: CadCheck, result: Any) -> None:
+    code, text = cad_check({"ring": Body(), "base": sharing(result)})
+    assert code == 1
+    assert "NOT CHECKED LED ring with base" in text and "NOT CHECKED ring with base" in text
+    code, text = cad_check({"ring": Body()}, left=result)
+    assert code == 1 and "NOT CHECKED BOX-3 outside the case" in text
+
+
+@pytest.mark.parametrize(
+    "body",
+    [None, EMPTY, Body(valid=False), Body(float("nan")), Body(float("inf")), Body(0.0), Body(-1000.0)],
+    ids=["None", "empty", "invalid", "nan", "inf", "no volume", "inside out"],
+)
+def test_the_cad_check_fails_for_an_unusable_body(cad_check: CadCheck, body: Any) -> None:
+    """An empty part would share nothing with anything."""
+    code, text = cad_check({"ring": Body(), "base": body})
+    assert code == 1 and "NOT CHECKED base: " in text and "with base" not in text
+    if body is not None:
+        code, text = cad_check({"ring": Body()}, shell=body)
+        assert code == 1 and "NOT CHECKED BOX-3 outside the case" in text
+
+
+def test_the_cad_check_fails_without_parts(cad_check: CadCheck) -> None:
+    assert cad_check({})[0] == 1
+
+
+def test_the_cad_check_reports_a_collision_in_its_exit_code(cad_check: CadCheck) -> None:
+    code, text = cad_check({"ring": Body(), "base": sharing(Body(5.0))})
+    assert code == 1 and "COLLISION ring with base: 5.0 mm3" in text
+    code, text = cad_check({"ring": Body()}, left=Body(5.0))
+    assert code == 1 and "BOX-3 outside the case: 5.0 mm3" in text

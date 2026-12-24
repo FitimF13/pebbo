@@ -11,8 +11,8 @@ uv run python ../hardware/case/check_print.py
 
 | Result | Meaning | Supplied files |
 | --- | --- | --- |
-| `ok` | measured and within its limits | 99 |
-| `FAIL` | measured and wrong, or something needed is missing | 15 |
+| `ok` | measured and within its limits | 97 |
+| `FAIL` | measured and wrong, or something needed is missing | 17 |
 | `open` | could not be checked, which is not a pass | 9 |
 | `note` | a measured value without a limit | 4 |
 
@@ -31,6 +31,7 @@ The first column has the names the check prints. A test compares them with this 
 | `path:cap_light/cap` | The light (68 x 52 mm) lies in a hollow that is closed all around | The light cannot be put into the cap, and supports inside cannot come out | Split the cap into dome and floor |
 | `gap:cap_light/cap` | At one point near the top both surfaces touch instead of being 0.3 mm apart. The flat triangles of the export lie up to 0.47 mm inside the curves of cap and light, although the export asks for 0.02 mm | The parts jam or need sanding. The source itself leaves room | Export these curved surfaces finer, and find out why the tolerance has no effect on them |
 | `path:wing_glow_left/wing_left`, `path:wing_glow_right/wing_right`, `path:wing_cover_left/wing_left` | A 1.6 mm wall closes the back of both wings, although the source calls them open at the back | Inlays, LED and cover cannot be put in | Cut the hollow through to the back |
+| `gap:wing_glow_left/wing_left`, `gap:wing_glow_right/wing_right` | Each file has two pieces as expected, but both belong to the upper slot: the inlay and its lip, 0.3 mm apart. Nothing is there for the lower slot | The lower slots stay open, and the lips hold on to nothing. The function in the source keeps the two largest pieces, and these are the wrong ones | Join each lip to its inlay, so that two pieces are two inlays |
 | `tool:front left head screw`, `tool:front right head screw` | Below these screws are the torso's floor, the shelf of the bracket and the bracket itself. The floor is open only up to 36 mm from the middle, the screws are 42 mm away | No straight screwdriver reaches them. The two rear screws are free | Moving the screws or cutting the shelf is not enough, because beside the BOX-3 no place is above the opening. It takes passages through shelf and floor, or another way to fasten the front |
 | `mute:wires` | The opening at the side of the plunger is 4.0 mm high and lies completely inside the guide, 0.35 mm from its wall | The wires of the cap light cannot leave the plunger | Cut a slot into the guide or shorten it. Below the guide there is no room: the flange fills the 2 mm there |
 
@@ -64,8 +65,8 @@ One of each. PLA is matte PLA. "Rotate" turns the file from its place in the ass
 | `wing_right` | 1 | PLA cream | front down | Z -18°, Y +22°, X +90° | 64 x 33 x 12 | 6.9 | as on the left | 7, 8 | **blocked** |
 | `wing_cover_left` | 1 | PLA cream | outer side down, LED pocket up | Z +18°, Y -22°, X -90° | 50 x 29 x 2 | 1.4 | none | 7 | file closed, does not go in |
 | `wing_cover_right` | 1 | PLA cream | outer side down, LED pocket up | Z -18°, Y +22°, X -90° | 50 x 29 x 2 | 1.4 (as on the left) | none | 7 | **blocked**, damaged file |
-| `wing_glow_left` | 1 | PETG translucent | wide lip down | Z +18°, Y -22°, X -90° | 22 x 9 x 3 | 0.3 | none, two separate inlays in one file | 7 | file closed, does not go in |
-| `wing_glow_right` | 1 | PETG translucent | wide lip down | Z -18°, Y +22°, X -90° | 22 x 9 x 3 | 0.3 | none, two separate inlays in one file | 7 | file closed, does not go in |
+| `wing_glow_left` | 1 | PETG translucent | wide lip down | Z +18°, Y -22°, X -90° | 22 x 9 x 3 | 0.3 | needed as supplied, because the inlay hangs 0.3 mm above its loose lip | 7 | **blocked**, lower inlay missing |
+| `wing_glow_right` | 1 | PETG translucent | wide lip down | Z -18°, Y +22°, X -90° | 22 x 9 x 3 | 0.3 | as on the left | 7 | **blocked**, lower inlay missing |
 
 The steps are those in the [assembly](README.md#assembly).
 
@@ -74,11 +75,11 @@ The steps are those in the [assembly](README.md#assembly).
 | Subject | Result in the files | In the source |
 | --- | --- | --- |
 | Outer sizes and places of base, ring, torso, head, visor, cap, plunger and wings, each side by itself | at most 0.17 mm off (visor) | outlines in `pebbo_case.py` |
-| Cap light, left cover, wing inlays | checked by their fit in cap and wing. The size of the right cover is only compared with the left one | |
+| Cap light, left cover | checked by their fit in cap and wing. The size of the right cover is only compared with the left one | |
 | Room around the BOX-3 | 0.30 mm in torso, head and visor | 0.3 mm |
-| Cap's pins in the head | 0.15 mm on each side | half of `FIT` |
+| Cap's pins in the head | 0.15 mm on each side of each pin | half of `FIT` |
 | Visor in the head | 0.30 mm | 0.3 mm |
-| Wing pegs in the torso, inlays and left cover in the wings | 0.28 to 0.30 mm | 0.3 mm |
+| Wing pegs in the torso, left cover in its wing | 0.28 to 0.30 mm | 0.3 mm |
 | Screw holes, insert holes | 3.40 mm, 4.20 mm | 3.4 mm, 4.2 mm |
 | M3x40 through base and ring | 3.4 mm in an insert hole 4.0 mm deep | |
 | M3x8 through the torso's top plate | 5.0 mm in insert holes 6.5 mm deep | |
@@ -86,7 +87,7 @@ The steps are those in the [assembly](README.md#assembly).
 | Sound from the head into the torso | 511 mm² open, more than the 403 mm² of the dot grille. The way from the speaker to this opening is not checked | |
 | Order of the assembly | each part named in the steps has a straight way in, except for the findings and open points above | |
 
-A clearance passes only if it is neither smaller nor larger than the source says, give or take 0.08 mm for the triangles of the files. Whether the clearances are right for a certain printer and filament only a test print shows, above all the 0.15 mm of the cap.
+A clearance passes only if its narrowest place is neither smaller nor larger than the source says, give or take 0.08 mm for the triangles of the files. That is judged on both sides of each axis across the joint, for each pin and each inlay by itself, and at least 1 mm² on each side has to be that close. Where a joint gets wider away from there is not judged. Whether the clearances are right for a certain printer and filament only a test print shows, above all the 0.15 mm of the cap.
 
 ## Weak points that are no errors of the files
 
@@ -107,6 +108,7 @@ These need the real parts. Until then, the numbers in the source are assumptions
 | --- | --- | --- |
 | BOX-3: width, height, depth, also at its widest point | 66.0 x 61.0 x 16.6 mm | all room around it |
 | BOX-3: place of the mute button, how far it stands out, how far it must be pressed | middle of the top, level with it, unknown travel | plunger length, cap travel |
+| BOX-3: place of the speaker on the right side | unknown | ribs beside it, way of the sound into the torso |
 | BOX-3: place of the two microphone ports | ±17 mm, 5.5 mm below the top | window of the visor |
 | Bracket: size, depth of its pocket | 70.5 x 22.5 x 18.8 mm, 1.8 mm | height of the BOX-3, shelf |
 | Bracket: which face is the front, place of its holes, whether they have a thread or a recess for the head, thickness there | 60 mm apart, 6.5 mm off the middle | inserts, screw length and direction |
@@ -124,7 +126,7 @@ These need the real parts. Until then, the numbers in the source are assumptions
 | Name | What | If it is missing |
 | --- | --- | --- |
 | `PARTS` with all names of the list above. Further parts named `cap_...` belong to the cap, so `cap` (dome) and `cap_floor` work | parts to look for | `FAIL` |
-| The constants of `pebbo_case.py`, under their present names | sizes and places | `open` |
+| The constants of `pebbo_case.py`, under their present names | sizes and places | `open`, or `assembly` `FAIL` without any further check if the place of a bought part depends on it, as with `FIT` or `BOX_D` |
 | `head_split_y()`, `torso_head_screws()`, `dowels()`, `mute_xy()`, `cap_center()`, `visor_front()`, `mic_z()`, `wing_root()`, `box_y()`, built from arithmetic and `box_front_y()` only | places of screws, dowels and openings. `box_front_y()` itself is read off the back of the visor | `open` |
 | `PLUNGER_GUIDE_GAP`, `PLUNGER_CAP_GAP` | clearance on each side in mm | `open` |
 | `source.sha256` next to the STL files | SHA-256 of the source as UTF-8 with `\n` line ends, in hexadecimal, as the first word | `open` |
@@ -136,8 +138,12 @@ These need the real parts. Until then, the numbers in the source are assumptions
 
 What the check expects of the shape:
 
+- Each half of the head has at least two screws, one on the left and one on the right. The base has at least three that surround the middle, so no two neighbours are 180 degrees or more apart. Screws less than 6 mm apart count as one.
 - The head screws are still put in from below, with a free way of 6 mm for the screwdriver, and grip at least 3 mm.
-- Each dowel stands across the split face and has a hole for half its length in both halves.
+- There are at least two dowels at different places. Each one stands across the split face and has a hole for half its length in both halves, and nowhere reaches into their walls.
+- The cap has one pin in the back half on the left and one on the right.
+- Each piece named `cap_...` other than the light sits inside `cap` with `FIT` on its left, right, front and back.
+- Each slot of a wing has one inlay in one piece, with `FIT` at both ends and above and below.
 - On each side, at least 10 mm² that belong to the head or the visor stand within `FIT` + 0.1 mm of the BOX-3, more than 3 mm above the floor of the head.
 - `BRACKET_WAY` has 2 to 50 places, none further than 1000 mm away or turned by more than 360 degrees. In the first one the bracket is wholly outside the box around the torso. The last one is its mounted place, level and within 0.08 mm. Between two places it moves in a straight line and tilts evenly. A way that breaks these rules or hits the torso is a `FAIL`, even if a straight way is free. One that cannot be read or takes too long to follow is `open`.
 - The front half goes on from above, the back half from behind, wing inlays and covers from behind, and each piece of the cap can be parted from the light in a straight line.
@@ -148,6 +154,7 @@ What the check expects of the shape:
 - Rays 0.1 to 0.5 mm apart look for overlaps, folds and gaps. Smaller details between them can be missed. Gaps are measured along the axes, for the wings along the wing.
 - For the bracket it follows the whole way in `BRACKET_WAY`, not only its places: `ok` means that a box 0.01 mm smaller on each side touches the torso's triangles nowhere between start and end. The rooms it prints are lower bounds, the real ones can be larger. The bracket is a plain box of the size in the source, without its plugs, cables, buttons or a hand that holds it, and only the torso is there. The triangles themselves are up to the tolerance of the export away from the CAD surfaces.
 - For all other parts it tries straight ways only. A blocked part may still go in tilted, except where it is closed in on all sides. A free way says nothing about hands, tools and wires.
+- Joints are measured across their axes at the narrowest place of each side. How deep a pin, a peg or an inlay goes in is not measured, only that at least 1 mm² on each side is as close as planned.
 - "499 edges" and the like describe the file. How many places have to be repaired does not follow from them.
 - It says nothing about strength, warping, shrinking, glue, heat, light or sound, and it is no electrical check.
-- The STL files were compared with the numbers of the source, not with a new export of the CAD model. `check_fit.py`, which needs the CAD library, has not been run since its exit code was corrected.
+- The STL files were compared with the numbers of the source, not with a new export of the CAD model. `check_fit.py`, which needs the CAD library, was only tested with a stand-in for the library since it treats bodies and results that cannot be used as failures. It relies on the library to notice when an intersection goes wrong: if the library reports nothing shared by mistake, only `overlaps` in the check of the files can show it.

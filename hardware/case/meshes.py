@@ -284,6 +284,25 @@ def meeting(
     return Meeting(overlap, gap, where)
 
 
+def sides(
+    a: Mesh, b: Mesh, axis: int, step: float, reach: float, within: tuple[Mesh, Mesh] | None = None
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """The free distances from ``a`` to ``b`` along an axis, one for each ray, below ``a`` and above it.
+
+    ``within`` (lowest and highest corner) limits them to one place, such as one of two pins.
+    """
+    (a_low, a_high), (b_low, b_high) = bounds(a), bounds(b)
+    window = (np.maximum(a_low, b_low) - reach, np.minimum(a_high, b_high) + reach)
+    ray, depth, turns = _merged(crossings(a, axis, step, window), crossings(b, axis, step, window))
+    inside, length = np.cumsum(turns, axis=0), depth[1:] - depth[:-1]
+    empty = (ray[1:] == ray[:-1]) & (inside[:-1] == 0).all(axis=1) & (length <= reach)
+    if within is not None:
+        place = np.insert(ray_places(ray[:-1], step), axis, depth[:-1], axis=1)
+        empty &= ((place >= within[0]) & (place <= within[1])).all(axis=1)
+    left, entered = turns[:-1] < 0, turns[1:] > 0
+    return length[empty & left[:, 1] & entered[:, 0]], length[empty & left[:, 0] & entered[:, 1]]
+
+
 def _merged(a: Crossings, b: Crossings) -> tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]:
     ray, depth = np.concatenate([a.ray, b.ray]), np.concatenate([a.depth, b.depth])
     turns = np.zeros((len(ray), 2))

@@ -56,6 +56,7 @@ from meshes import (
     read_stl,
     rotation,
     shared_length,
+    sides,
     solid_at,
     surface,
     turned,
@@ -66,6 +67,8 @@ BED = 180.0  # mm, the smallest printer in the shopping list
 SIZE_TOLERANCE = 0.35  # mm; curved outlines and the triangles of the export differ a little from the numbers
 GAP_TOLERANCE = 0.08  # mm; both parts of a pair are approximated by triangles
 OVERLAP_ALLOWED = 0.1  # mm3
+SEAT_AREA = 1.0  # mm2 on each side of a joint that have to be as close as planned
+APART = 6.0  # mm; screws, dowels or inlays closer together than this are one and the same place
 COARSE = 0.5  # mm between the rays that look at whole parts
 PLACES = (2, 50)  # how many places a way in the source may have
 FARTHEST = 1000.0  # mm; a place beyond this is an error in the source
@@ -104,6 +107,15 @@ class Result:
 
 class NotCheckable(Exception):
     """Something this check builds on is damaged or not given."""
+
+
+def distinct(places: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
+    """The places without those that repeat an earlier one, exactly or nearly."""
+    found: list[tuple[float, float]] = []
+    for place in places:
+        if all(math.dist(place, other) >= APART for other in found):
+            found.append(place)
+    return found
 
 
 def result(good: bool, key: str, text: str) -> Result:
@@ -372,12 +384,57 @@ def check_overlaps(case: Case) -> Iterator[Result]:
         yield Result("open", f"overlap:{name}", "not checked: its mesh is not closed")
 
 
-def check_fit(key: str, a: Mesh, b: Mesh, axes: tuple[int, ...], wanted: float, use: str) -> Iterator[Result]:
-    """A sliding or glued joint: neither tighter nor looser than the source says, across each axis."""
-    gaps = [meeting(a, b, step=0.25, reach=1.0, axes=(axis,)).gap for axis in axes]
-    good = all(math.isfinite(gap) and abs(gap - wanted) <= GAP_TOLERANCE for gap in gaps)
-    measured = ", ".join(f"{'xyz'[axis]} {gap:.2f}" for axis, gap in zip(axes, gaps, strict=True))
-    yield result(good, key, f"{measured} mm, source {wanted:.2f} ({use})")
+@dataclass(frozen=True)
+class Seat:
+    """One place where a part sits in another one."""
+
+    mesh: Mesh
+    name: str = ""
+    within: tuple[Mesh, Mesh] | None = None
+
+
+def check_fit(
+    key: str, seats: list[Seat], b: Mesh, axes: tuple[int, ...], wanted: float | None, use: str
+) -> Iterator[Result]:
+    """A sliding or glued joint, on both sides of each axis across it and for each seat by itself.
+
+    The narrowest place of each side may be neither tighter nor looser than the source says, and it must
+    not be a mere point. How the gap widens elsewhere on that side is not judged.
+    """
+    good, texts = bool(seats), []
+    for seat in seats:
+        measured = []
+        for axis in axes:
+            for sign, free in zip("-+", sides(seat.mesh, b, axis, 0.25, 1.0, seat.within), strict=True):
+                gap = float(free.min(initial=math.inf))
+                area = float((free <= (gap if wanted is None else wanted) + GAP_TOLERANCE).sum()) * 0.25**2
+                fits = gap > GAP_TOLERANCE if wanted is None else abs(gap - wanted) <= GAP_TOLERANCE
+                good = good and math.isfinite(gap) and fits and area >= SEAT_AREA
+                small = f" on only {area:.1f} mm2" if fits and area < SEAT_AREA else ""
+                name = f"{sign}{'xyz'[axis]}"
+                measured.append(f"{name} {gap:.2f}{small}" if math.isfinite(gap) else f"{name} nothing")
+        texts.append(f"{seat.name}: {', '.join(measured)} mm" if seat.name else f"{', '.join(measured)} mm")
+    text = "; ".join(texts)
+    if wanted is None:
+        if good:
+            raise NotCheckable(f"{text}, but the source does not name the clearance ({use})")
+        yield result(False, key, f"{text}: they touch or do not face each other on every side ({use})")
+        return
+    yield result(good, key, f"{text}, source {wanted:.2f} ({use})")
+
+
+def inlays(mesh: Mesh) -> list[Seat]:
+    """Each piece of a wing's inlays, in the frame of the wing. Every slot needs one of its own."""
+    seats, centres = [], []
+    for piece, _ in surface(mesh).pieces:
+        low, high = bounds(piece)
+        x, _, z = ((low + high) / 2).tolist()
+        seats.append(Seat(piece, f"piece at x {x:.0f}, z {z:.0f}"))
+        centres.append((x, z))
+    if len(distinct(centres)) < len(centres):
+        places = len(distinct(centres))
+        raise ValueError(f"the {len(centres)} pieces share {places} place, so a slot has no inlay of its own")
+    return seats
 
 
 def fits(case: Case) -> Iterator[tuple[str, Callable[[], Iterable[Result]]]]:
@@ -391,20 +448,15 @@ def fits(case: Case) -> Iterator[tuple[str, Callable[[], Iterable[Result]]]]:
             second = case.box3 if b == "BOX-3" else case.solid(b)
             if side:
                 first, second = case.in_wing(first, side), case.in_wing(second, side)
-            if not s.has(gap):  # the source has it only as a difference of two radii inside its functions
-                gaps = [meeting(first, second, step=0.25, reach=1.0, axes=(axis,)).gap for axis in axes]
-                measured = ", ".join(f"{'xyz'[axis]} {one:.2f}" for axis, one in zip(axes, gaps, strict=True))
-                if not all(GAP_TOLERANCE < one < math.inf for one in gaps):
-                    yield result(False, key, f"{measured} mm: they touch or do not face each other ({use})")
-                    return
-                raise NotCheckable(f"{measured} mm, but the source does not name {gap} ({use})")
-            yield from check_fit(key, first, second, axes, s[gap], use)
+            seats = inlays(first) if a.startswith("wing_glow") else [Seat(first)]
+            # Some sources have it only as a difference of two radii inside their functions.
+            yield from check_fit(key, seats, second, axes, s[gap] if s.has(gap) else None, f"{gap}, {use}")
 
         waiting.append((key, check))
 
     waiting: list[tuple[str, Callable[[], Iterable[Result]]]] = []
     fit("mute_plunger", "head_front", (X, Y), "PLUNGER_GUIDE_GAP", "the plunger slides in its guide")
-    fit("cap", "mute_plunger", (X,), "PLUNGER_CAP_GAP", "glued")
+    fit("cap", "mute_plunger", (X, Y), "PLUNGER_CAP_GAP", "glued")
     fit("visor", "head_front", (X, Z), "FIT", "glued")
     fit("cap_light", "cap", (Z,), "FIT", "glued")
     fit("torso", "BOX-3", (X, Y), "FIT", "the torso guides the BOX-3")
@@ -416,12 +468,24 @@ def fits(case: Case) -> Iterator[tuple[str, Callable[[], Iterable[Result]]]]:
 
     def pins() -> Iterator[Result]:
         gap = s["CAP_PIN_GAP"] if s.has("CAP_PIN_GAP") else s["FIT"] / 2  # as in cap() of the source
+        far, cap = np.full(3, math.inf), case.solid("cap")
+        middle = np.array([0.0, math.inf, math.inf])
+        seats = [Seat(cap, "left pin", (-far, middle)), Seat(cap, "right pin", (-middle, far))]
         use = "the cap's pins slide in the head"
-        yield from check_fit(
-            "gap:cap/head_back", case.solid("cap"), case.solid("head_back"), (X, Y), gap, use
-        )
+        yield from check_fit("gap:cap/head_back", seats, case.solid("head_back"), (X, Y), gap, use)
 
     yield "gap:cap/head_back", pins
+
+    def seam(piece: str) -> Iterator[Result]:
+        broken = [one for one in (piece, "cap") if one not in case.closed]
+        if broken:
+            raise NotCheckable(f"the mesh of {', '.join(broken)} is not closed")
+        seats = [Seat(case.parts[piece])]
+        yield from check_fit(f"gap:{piece}/cap", seats, case.parts["cap"], (X, Y), s["FIT"], "glued")
+
+    for piece in case.cap_pieces:
+        if piece != "cap":
+            yield f"gap:{piece}/cap", partial(seam, piece)
     for name in ("head_front", "head_back", "visor"):
         yield f"room:{name}/BOX-3", partial(check_room, case, name)
 
@@ -489,6 +553,16 @@ HOLES = ("base screws", "ring screws", "torso inserts", "head screws", "head ins
 
 def check_base_screws(case: Case) -> Iterator[Result]:
     """Length of thread that the screws from below have in the torso."""
+    places = distinct(case.bolts)
+    angles = sorted(math.degrees(math.atan2(y, x)) for x, y in places)
+    widest = max(
+        (after - angle for angle, after in zip(angles, [*angles[1:], angles[0] + 360], strict=True)),
+        default=360,
+    )
+    if len(places) < 3 or widest >= 180:
+        text = f"{len(places)} different places with up to {widest:.0f} degrees between them, "
+        yield result(False, "screw:base", text + "but it takes three that surround the middle")
+        return
     s, length = case.source, case.bought("BASE_SCREW_LENGTH")
     grips, depths = [], []
     for x, y in case.bolts:
@@ -502,7 +576,16 @@ def check_base_screws(case: Case) -> Iterator[Result]:
 
 
 def check_head_screws(case: Case) -> Iterator[Result]:
-    """The same for each screw from the torso into the head."""
+    """The same for each screw from the torso into the head. Each half needs one on the left and right."""
+    problems = []
+    for part, back in (("head_front", False), ("head_back", True)):
+        places = distinct((x, y) for x, y in case.head_screws.values() if (y >= case.split) == back)
+        if len(places) < 2 or not min(x for x, _ in places) < 0 < max(x for x, _ in places):
+            problems.append(f"{part} has screws at {len(places)} different places")
+    if problems:
+        text = f"{', '.join(problems)}, but it takes one on the left and one on the right"
+        yield result(False, "screw:head", text)
+        return
     s, length = case.source, case.bought("HEAD_SCREW_LENGTH")
     grips, depths = [], []
     for x, y in case.head_screws.values():
@@ -624,7 +707,9 @@ def check_bracket_way(case: Case, torso: Mesh) -> Result:
     what = f"a plain box of {' x '.join(f'{one:g}' for one in size)} mm without plugs"
     if found.hit:
         x, y, z, tilt = found.hit.place
-        text = f"{what} hits the torso between places {found.hit.stretch + 1} and {found.hit.stretch + 2} of "
+        start, last = found.hit.stretch + 1, len(way)
+        between = f"places {start} and {start + 1}" if start < last else f"place {last} and the mounted one"
+        text = f"{what} hits the torso between {between} of "
         text += (
             f"BRACKET_WAY, {found.hit.depth:.2f} mm deep at ({x:.1f}, {y:.1f}, {z:.1f}), {tilt:.1f} degrees"
         )
@@ -672,8 +757,8 @@ def check_pins(case: Case) -> Iterator[Result]:
     """Each dowel needs a hole for half its length in both halves of the head, and room beside the BOX-3."""
     thick, length = case.bought("DOWEL_D"), case.bought("DOWEL_LENGTH")
     places = case.source.points("dowels")
-    if len(places) < 2:
-        raise ValueError("the source has fewer than two dowels")
+    if len(distinct(places)) < 2:
+        raise ValueError("the source has fewer than two dowels at different places")
     split, problems, depths = case.split, [], []
     for x, z in places:
         pin = cylinder((x, split, z), thick / 2, length, axis=Y)
@@ -687,6 +772,10 @@ def check_pins(case: Case) -> Iterator[Result]:
             depths.append(bore_depth(mesh, start, Y, sign, thick + 0.6) + 0.05 if inside else 0.0)
             if depths[-1] < length / 2 - GAP_TOLERANCE:
                 problems.append(f"its hole in {half} is {depths[-1]:.1f} mm deep at x {x:.0f}")
+                continue
+            shared = meeting(pin, mesh, step=0.1, reach=0.0).overlap
+            if shared > OVERLAP_ALLOWED:  # the hole is wide and deep enough, but beside the dowel
+                problems.append(f"{shared:.1f} mm3 of the one at x {x:.0f} are inside the wall of {half}")
     text = f"{len(places)} pins of {thick:.0f} x {length:.0f} mm need {length / 2:.0f} mm in each half: "
     text += "; ".join(problems) if problems else f"holes are at least {min(depths):.1f} mm deep"
     yield result(not problems, "pins:head", text)

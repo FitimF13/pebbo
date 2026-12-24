@@ -65,7 +65,7 @@ uv run --with build123d python check_fit.py       # no part may overlap another 
 uv run --with vtk --with pillow --with build123d python render.py   # preview images
 ```
 
-`check_fit.py` builds the parts anew, places the BOX-3, its bracket and the LED ring and ends with 1 if anything collides. It does not notice loose pieces, parts that cannot be put in, or a damaged export. Run `check_print.py` after every export for that. The BOX-3 position is computed: as far forward as the head allows, so its screen sits close to the visor. Seen from 30 degrees above, nothing of the screen is hidden. From 38 degrees (a seated person at a desk), about 2 mm are.
+`check_fit.py` builds the parts anew, places the BOX-3, its bracket and the LED ring and ends with 1 if anything collides. It also ends with 1, with the line `NOT CHECKED`, if a body is empty or not valid, or if the library cannot work out an intersection or gives an impossible volume. It does not notice loose pieces, parts that cannot be put in, or a damaged export. Run `check_print.py` after every export for that. The BOX-3 position is computed: as far forward as the head allows, so its screen sits close to the visor. Seen from 30 degrees above, nothing of the screen is hidden. From 38 degrees (a seated person at a desk), about 2 mm are.
 
 ## Assembly
 
