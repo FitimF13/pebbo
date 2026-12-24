@@ -153,6 +153,31 @@ def test_the_last_one_from_before_the_end_deletes_nothing(slow: Slow) -> None:
     scene(talk, slow)
 
 
+@pytest.mark.parametrize("then", ["alex", "the same person"])
+def test_a_bare_request_decided_after_the_end_keeps_the_fact_and_says_nothing(slow: Slow, then: str) -> None:
+    """The fact was stored before, only the request was still open. It stays, and nobody is told
+    (docs/forgetting.md). The quotes of then are given up all the same. Named, it can go later."""
+
+    async def talk(room: Room) -> None:
+        await remember(room, slow, room.sara.id, "Mag Tee")
+        assert SEASIDE in room.quotes(room.sara)
+        request = await begin(room, slow, room.sara.id, FORGET_IT, forget("zuletzt"))
+        room.end()
+        speaks = room.alex if then == "alex" else room.sara
+        await say(room, speaks.id, TENNIS)
+        room.frames.clear()
+        await decided(slow, request)
+        assert await room.acted() == []
+        assert set(room.facts(room.sara)) == {DENTIST, "Mag Tee"}
+        assert SEASIDE not in room.quotes(room.sara)
+        slow.scripts["Vergiss das mit dem Tee"] = (forget("Mag Tee"), None)
+        await say(room, room.sara.id, "Vergiss das mit dem Tee", 4.0)
+        assert await room.acted() == ["Okay, vergessen: Mag Tee."]
+        assert room.facts(room.sara) == [DENTIST]
+
+    scene(talk, slow)
+
+
 @pytest.mark.parametrize("ends_too", [False, True])
 @pytest.mark.parametrize("how", WAYS)
 def test_a_chain_ends_with_its_voice_after_the_conversation_too(slow: Slow, how: str, ends_too: bool) -> None:

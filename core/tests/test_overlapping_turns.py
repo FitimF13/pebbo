@@ -427,6 +427,123 @@ def test_what_could_not_be_remembered_counts_until_something_else_is(
     assert OLD not in room.facts(room.sara)
 
 
+MILKY = "Merk dir, dass ich Kaffee mit Milch mag."
+ABOUT_COFFEE = "Vergiss das mit dem Kaffee."
+
+
+async def fails(room: Room, slow: Slow, who: int, text: str, seconds: float = 2.0) -> None:
+    """A turn whose decision ran into the time limit, or was refused for an unsure voice."""
+    slow.scripts[text] = (BROKEN if seconds > 1 else [("remember", {"text": "Mag Kaffee mit Milch"})], None)
+    await say(room, who, text, seconds)
+    await room.personal.wait_for_decisions()
+    assert room.state.sentences[-1].failed
+    room.frames.clear()
+
+
+async def asks(room: Room, slow: Slow, text: str, what: str) -> list[str]:
+    slow.scripts[text] = (forget(what), None)
+    await say(room, room.sara.id, text, 4.0)
+    return await room.acted()
+
+
+@pytest.mark.parametrize("who", ["sara", "alex", "unsure"])
+@pytest.mark.parametrize(
+    ("text", "gone"),
+    [
+        (ABOUT_COFFEE, True),
+        ("Ich mag keinen Kaffee mehr.", True),
+        ("Vergiss alles über mich.", True),
+        (FORGET_IT, False),
+        ("Vergiss mein Lieblingsgetränk.", False),
+    ],
+)
+def test_a_named_fact_is_forgotten_after_something_similar_could_not_be_remembered(
+    slow: Slow, text: str, gone: bool, who: str
+) -> None:
+    """Naming the fact is the way out that Pebbo asks for (docs/running.md), so it has to work. A
+    bare "das" may still mean what was not stored."""
+
+    async def play(room: Room) -> None:
+        await remember(room, slow, room.sara.id, OLD)
+        await fails(
+            room,
+            slow,
+            room.alex.id if who == "alex" else room.sara.id,
+            MILKY,
+            0.8 if who == "unsure" else 2.0,
+        )
+        said = await asks(room, slow, text, OLD)
+        assert said == [f"Okay, vergessen: {OLD}." if gone else f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}"]
+        assert (OLD in room.facts(room.sara)) is not gone
+
+    scene(play, slow)
+
+
+def test_of_two_facts_that_fit_the_named_one_is_forgotten_after_a_failure(slow: Slow) -> None:
+    black = "Trinkt Kaffee schwarz"
+
+    async def play(room: Room) -> None:
+        for fact in (OLD, black):
+            await remember(room, slow, room.sara.id, fact)
+        await fails(room, slow, room.sara.id, MILKY)
+        assert await asks(room, slow, "Vergiss das mit dem schwarzen Kaffee.", black) == [
+            f"Okay, vergessen: {black}."
+        ]
+        assert OLD in room.facts(room.sara)
+
+    scene(play, slow)
+
+
+def test_what_was_lost_is_not_replaced_by_a_fact_that_fits_less(slow: Slow) -> None:
+    """They name the coffee with milk, which was never stored. The coffee alone is not that."""
+
+    async def play(room: Room) -> None:
+        await remember(room, slow, room.sara.id, OLD)
+        await fails(room, slow, room.sara.id, MILKY)
+        said = await asks(room, slow, "Vergiss das mit dem Kaffee mit Milch.", OLD)
+        assert said == [f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}"] and OLD in room.facts(room.sara)
+        assert await asks(room, slow, ABOUT_COFFEE, OLD) == [f"Okay, vergessen: {OLD}."]
+
+    scene(play, slow)
+
+
+def test_a_request_to_forget_that_failed_can_be_repeated(slow: Slow) -> None:
+    text = "Vergiss das mit dem Kaffee und dem Tee."
+
+    async def play(room: Room) -> None:
+        for fact in (OLD, "Mag Tee"):
+            await remember(room, slow, room.sara.id, fact)
+        await fails(room, slow, room.sara.id, text)
+        assert await asks(room, slow, text, OLD) == [f"Okay, vergessen: {OLD}."]
+
+    scene(play, slow)
+
+
+@pytest.mark.parametrize("seen", [True, False])
+def test_a_sentence_that_failed_after_storing_something_still_counts(slow: Slow, seen: bool) -> None:
+    """It stored the coffee with milk and lost the rest. If that was in before the request, the agent
+    could choose from it. If not, the older coffee is only the closest it could see."""
+    milk = "Trinkt Kaffee mit Milch"
+    both: Actions = [
+        ("remember", {"text": milk, "explicit": True}),
+        ("remember", {"text": "", "explicit": True}),
+    ]
+
+    async def play(room: Room) -> None:
+        await remember(room, slow, room.sara.id, OLD)
+        storing = await begin(room, slow, room.sara.id, MILKY, both)
+        if seen:
+            await decided(slow, storing)
+        request = await begin(room, slow, room.sara.id, ABOUT_COFFEE, forget(OLD), 4.0)
+        if not seen:
+            await decided(slow, storing)
+        assert milk in room.facts(room.sara) and room.state.sentences[-2].failed
+        await decided(slow, request)
+        assert set(room.facts(room.sara)) == {DENTIST, milk, *([] if seen else [OLD])}
+
+    scene(play, slow)
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_two_quick_requests_to_forget_delete_one_memory(slow: Slow, reverse: bool) -> None:
     async def play(room: Room) -> None:

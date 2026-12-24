@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from itertools import count
 
 from pebbo.store import Memory
-from pebbo.voice.forgetting import Request
+from pebbo.voice.forgetting import Request, read_request
 
 # How many sentences of a conversation are kept. Whoever says "das" means something said just before.
 _KEPT = 50
@@ -79,29 +79,40 @@ class Sentence:
     def may_mean_newer(self, person_id: int, target: Memory, request: Request) -> bool:
         """Whether this sentence may be about something that the action agent could not see yet.
 
-        The agent chooses from the facts stored when it was asked. If an earlier sentence was still open
-        then, "das" may be what that one stores, and ``target`` only the closest older fact.
+        Only asked if the sentence itself leads to ``target``. The agent chooses from the facts stored
+        when it was asked. If an earlier sentence was still open then, that one may store what is meant,
+        and ``target`` is only the closest older fact. A sentence that failed stores nothing any more,
+        so it does not stand in the way of a fact that is named, unless its words fit better.
         """
         before = self._before()
         for sentence in before:
             if sentence.person_id != person_id and not sentence.unsure:
                 continue
-            seen = sentence.settled is not None and sentence.settled < self.began
-            # What could not be stored stays the last thing they wanted, until something else was stored.
-            missed = sentence.failed and not any(
-                later.memories
-                for later in before
-                if later.began > sentence.began and later.person_id == person_id
-            )
-            if seen and not missed:
-                continue
             stored = sentence.memories
-            if target in stored or (sentence.settled is not None and not sentence.failed and not stored):
+            seen = sentence.settled is not None and sentence.settled < self.began
+            if target in stored:
+                continue
+            if sentence.settled is not None and (seen or not stored):
+                if sentence.failed and self._lost_fits_better(sentence, person_id, target, request):
+                    return True
                 continue
             named = [sentence.text, *(memory.text for memory in stored)]
             if not request.covers(target.text) or any(request.covers(text) for text in named):
                 return True
         return False
+
+    def _lost_fits_better(self, failed: Sentence, person_id: int, target: Memory, request: Request) -> bool:
+        """Whether this sentence names more of what ``failed`` could not store than of ``target``.
+
+        Until something else was stored. A request to forget loses nothing and can be repeated.
+        """
+        if not request.covers(target.text) < request.covers(failed.text) or read_request(failed.text).asks:
+            return False
+        return not any(
+            later.memories
+            for later in self._before()
+            if later.began > failed.began and later.person_id == person_id
+        )
 
 
 def begin(log: list[Sentence], text: str, person_id: int | None, *, unsure: bool = False) -> Sentence:

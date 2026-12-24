@@ -156,17 +156,21 @@ def test_das_does_not_reach_back_beyond_a_deleted_voice(decisions: Decisions, ho
     scene(talk, decisions)
 
 
+@pytest.mark.parametrize("deleted", ["before the end", "after the end"])
 @pytest.mark.parametrize("how", WAYS)
 def test_an_open_sentence_of_a_deleted_voice_is_nobodys_in_the_next_conversation(
-    slow: Slow, how: str
+    slow: Slow, how: str, deleted: str
 ) -> None:
     async def talk(room: Room) -> None:
         tea = await begin(
             room, slow, room.alex.id, "Merk dir Tee", [("remember", {"text": "Mag Tee", "explicit": True})]
         )
+        if deleted == "after the end":
+            room.end()
         now = back(room, room.alex, how)
         await say(room, room.sara.id, TENNIS)  # Pebbo notices here at the latest.
-        room.end()
+        if deleted == "before the end":
+            room.end()
         assert all(sentence.person_id != now.id for sentence in room.state.sentences)
         await remember(room, slow, now.id, OLD)
         # Nothing of the old voice stands between: this is surely the last thing they said.

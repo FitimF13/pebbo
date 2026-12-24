@@ -52,6 +52,10 @@ Deciding takes a moment, and a later decision may be in before an earlier one. S
 - someone else spoke in between,
 - or the open sentence belongs to the conversation before.
 
+If the sentence names a fact, a sentence of the person that failed does not stand in the way: "Vergiss das mit dem Kaffee" works, also right after Pebbo could not store something else about coffee. Only if the request names more of what was lost than of the stored fact, such as "Vergiss das mit dem Kaffee mit Milch", Pebbo deletes nothing and asks. A sentence that is still being decided can still store what is meant, so then Pebbo asks if the words fit that one too.
+
+If the conversation ends before Pebbo has decided about "Vergiss das", the fact stays, even if it was stored long before. After the end it is no longer certain what "das" means. Nobody is told, because Pebbo says nothing about an earlier conversation in the next one. The person's quotes from before the end are withdrawn all the same. A request that names the fact is still carried out after the end, also without a word about it. Whether a fact is gone is shown in the control centre.
+
 Removing a person or deleting their voice also ends what "das" refers to. Their sentences then count as someone else's, also for the same person once their voice is known again. A fact they name can still be forgotten.
 
 Pebbo never waits for another decision.

@@ -662,7 +662,9 @@ class ConversationState:
         self.routines = RoutineTalk()
         self.turns.clear()
         self._leave_a_mark()
-        self._epochs.clear()
+        # Whose sentences are still open: deleting their voice from now on also ends those.
+        still_open = {sentence.person_id for sentence in self.sentences}
+        self._epochs = {who: epoch for who, epoch in self._epochs.items() if who in still_open}
         self.turn_count += 1
         self.conversation += 1
         # An identification still running belongs to the conversation that ended.
