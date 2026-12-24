@@ -1,4 +1,4 @@
-"""Command line entry point: ``pebbo setup``, ``doctor``, ``serve`` and ``download-models``.
+"""Command line entry point: ``pebbo setup``, ``doctor``, ``secrets``, ``serve`` and ``download-models``.
 
 Exit codes: 0 when everything worked, 1 when a check or step failed, 2 when the arguments or the
 settings are not usable and nothing was done. The doctor reports unusable settings as a failed check.
@@ -28,7 +28,7 @@ def _serve() -> int:
 
     prepare_environment(offline=True)
 
-    from pebbo import netguard
+    from pebbo import netguard, vault
 
     netguard.install()
 
@@ -61,6 +61,12 @@ def _serve() -> int:
     except (OSError, sqlite3.Error) as error:
         logger.error("Pebbo cannot open its database ({}). Run 'pebbo doctor'.", type(error).__name__)
         return 1
+    with contextlib.suppress(sqlite3.Error):
+        protection = vault.inspect(data_dir / "pebbo.sqlite3")
+        if not protection.usable:
+            logger.error("Stored credentials cannot be read, so what needs them is off. Run 'pebbo doctor'.")
+        elif protection.plain:
+            logger.warning("Stored credentials are not encrypted yet. Run 'pebbo secrets migrate'.")
     speaker_model = data_dir / "models" / MODEL_FILE
     recognizer = SpeakerRecognizer(store, speaker_model) if speaker_model.exists() else None
     if recognizer is None:
@@ -183,6 +189,15 @@ def _doctor(arguments: argparse.Namespace, data_dir: Path) -> int:
     return 0 if report.ok else 1
 
 
+def _secrets(arguments: argparse.Namespace, data_dir: Path) -> int:
+    _local_only()
+    from pebbo.setup.credentials import run
+
+    report = run(arguments.action, data_dir, dry_run=arguments.dry_run)
+    print(report.as_json() if arguments.json else report.as_text())
+    return 0 if report.ok else 1
+
+
 def _check_configuration() -> None:
     """Refuse values that would only show up as a traceback while Pebbo starts.
 
@@ -257,11 +272,18 @@ def _parser() -> argparse.ArgumentParser:
         "--download-models", action="store_true", help="Also download the speech models (needs internet)"
     )
     doctor = commands.add_parser("doctor", help="Check this computer and explain what is missing")
+    secrets = commands.add_parser("secrets", help="Encrypt stored credentials or change their key")
+    secrets.add_argument(
+        "action",
+        choices=("migrate", "rotate"),
+        help="migrate: back up, then encrypt credentials stored by an earlier version. rotate: use a new key",
+    )
+    secrets.add_argument("--dry-run", action="store_true", help="Show what would change and stop")
     serve = commands.add_parser("serve", help="Run the core with the voice pipeline")
     download = commands.add_parser("download-models", help="Download speech models once (needs internet)")
-    for command in (setup, doctor):
+    for command in (setup, doctor, secrets):
         command.add_argument("--json", action="store_true", help="Print the result as JSON")
-    for command in (setup, doctor, serve, download):
+    for command in (setup, doctor, secrets, serve, download):
         command.add_argument("--data-dir", type=Path, metavar="DIR", help="Data directory of this instance")
     return parser
 
@@ -282,6 +304,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _setup(arguments, data_dir)
         if arguments.command == "doctor":
             return _doctor(arguments, data_dir)
+        if arguments.command == "secrets":
+            return _secrets(arguments, data_dir)
         os.environ["PEBBO_DATA_DIR"] = str(data_dir)
         settings.apply(settings.load(data_dir).values, os.environ)
         _check_configuration()
@@ -289,7 +313,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (settings.SettingsError, SetupError) as error:
         problems, code = getattr(error, "problems", [str(error)]), 2
     except Exception as error:
-        if arguments.command not in ("setup", "doctor"):
+        if arguments.command not in ("setup", "doctor", "secrets"):
             raise
         # The message could quote paths or data, so only name the kind of error.
         problems, code = [f"Unexpected problem ({type(error).__name__})."], 1

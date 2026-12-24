@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from pebbo.store import IntegrationPermission, McpServer, Store
 from pebbo.tools.mcp import McpTools, ServerStatus, public_host, slug
+from pebbo.vault import NOT_STORED, VaultError
 
 _URL = r"^https?://\S+$"
 
@@ -79,7 +80,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             permission=server.permission,
             enabled=server.enabled,
             allow_public=server.allow_public,
-            has_token=bool(server.token),
+            has_token=bool(server.token) or server.locked,
             public_host=public_host(server),
             status=_status(integrations.status(server.id)),
         )
@@ -113,6 +114,8 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             )
         except sqlite3.IntegrityError as error:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.") from error
+        except VaultError as error:
+            raise HTTPException(409, NOT_STORED) from error
         await integrations.refresh_server(server.id)
         return out(require(server.id))
 
@@ -133,6 +136,8 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             )
         except sqlite3.IntegrityError as error:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.") from error
+        except VaultError as error:
+            raise HTTPException(409, NOT_STORED) from error
         await integrations.refresh_server(server_id)
         return out(require(server_id))
 
