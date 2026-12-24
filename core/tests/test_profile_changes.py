@@ -45,8 +45,9 @@ from test_turn_speakers import (
 from pebbo import local_http
 from pebbo.app import create_app
 from pebbo.people.speaker import SpeakerRecognizer
+from pebbo.routines.structure import RoutineRequest, llm_structurer
 from pebbo.routines.tools import NOTHING_OPEN
-from pebbo.store import QUOTED_SUMMARY, Memory, Person, Store
+from pebbo.store import QUOTED_SUMMARY, Memory, Person, Reminder, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import GUEST_UNKNOWN, ContextSource, Tool, ToolContext, ToolRegistry, ToolResult
 from pebbo.voice import assistant, summary
@@ -86,6 +87,8 @@ def test_the_next_turn_knows_nothing_of_whoever_had_the_number(decisions: Decisi
         await room.ask(room.alex.id, SAID, [], answer=ANSWERED)
         now = end(room.store, room.alex, how)
         # The voice that has the number now, or a voice nobody has.
+        if how == "replaced" and now is not None:
+            room.voices.enrol(room.store, now)
         who = room.alex.id if how == "replaced" else 9
         said = await room.ask(who, TENNIS, [("switch_light", {})], seconds=4.0)
         assert room.conversation() == [TENNIS] and decisions.seen[-1] == [TENNIS]
@@ -361,7 +364,36 @@ def test_the_decision_model_gets_nothing_if_preparation_outlasts_the_voice(
     scene(talk, decisions)
 
 
-@pytest.mark.parametrize("step", ["decision", "consent"])
+@pytest.mark.parametrize("revoked", [True, False])
+def test_a_routine_uses_only_the_original_words_if_still_allowed_after_devices_load(revoked: bool) -> None:
+    room = Room()
+    sent: list[RoutineRequest] = []
+
+    async def devices(_context: ToolContext) -> str:
+        if revoked:
+            room.store.reset_voice(room.sara.id)
+        return LIGHT
+
+    async def structure(request: RoutineRequest, _schema: dict[str, Any]) -> None:
+        sent.append(request)
+
+    registry = builtin_tools(structure)
+    registry.add_context(ContextSource("home", devices))
+    room.state.last_utterance = "Mach jeden Morgen Licht"
+    context = ToolContext(
+        room.store,
+        room.sara,
+        room.state,
+        origin="voice",
+        allowed=lambda: room.state.still(room.sara) is not None,
+    )
+    room.state.last_utterance = TENNIS
+    result = asyncio.run(registry.call("teach_routine", {"text": "Jeden Morgen Licht"}, context))
+    assert context.stands() is not revoked and not result.ok
+    assert [request.said for request in sent] == ([] if revoked else ["Mach jeden Morgen Licht"])
+
+
+@pytest.mark.parametrize("step", ["decision", "consent", "routine"])
 @pytest.mark.parametrize("when", ["lookup", "connect", "tls", "unpair", "never"])
 def test_no_model_request_starts_after_revocation(
     monkeypatch: pytest.MonkeyPatch, step: str, when: str
@@ -399,6 +431,15 @@ def test_no_model_request_starts_after_revocation(
     monkeypatch.setattr(local_http, "_connect", connect)
     monkeypatch.setattr(ssl, "create_default_context", lambda: tls)
     connection.sendall.side_effect = OSError("stop at the first byte")
+    registry = room._tools()
+    if step == "routine":
+        url = "http://worker.test:443" if phone is not None else "https://worker.test"
+        registry = builtin_tools(llm_structurer(lambda: (url, "test")))
+        monkeypatch.setattr(
+            assistant,
+            "choose_actions",
+            lambda *args, **kwargs: [("teach_routine", {"text": "Jeden Morgen Licht"})],
+        )
     if step == "consent":
         monkeypatch.setattr(assistant, "choose_actions", lambda *args, **kwargs: [("switch_light", {})])
     if phone is not None:
@@ -407,13 +448,13 @@ def test_no_model_request_starts_after_revocation(
             room.state,
             "http://worker.test:443",
             "test",
-            room._tools(),
+            registry,
             origin=f"phone:{phone}",
             pairing=pairing_of(room.sara),
             allowed=lambda: room.store.phone_by_token_hash(pairing_of(room.sara)) is not None,
         )
     else:
-        agent = assistant.ActionAgent(room.state, "https://worker.test", "test", room._tools())
+        agent = assistant.ActionAgent(room.state, "https://worker.test", "test", registry)
     asyncio.run(agent.act(room.sara, [{"role": "user", "content": "Mach das Licht an"}]))
     assert events == (["lookup", "connect"] if phone is not None else ["lookup", "connect", "tls"])
     assert connection.sendall.called is (when == "never")
@@ -439,6 +480,29 @@ def test_a_tool_runs_only_if_the_right_to_it_outlasts_the_second_look() -> None:
     context = ToolContext(store, alex, consent=consent, allowed=lambda: standing)
     result = asyncio.run(registry.call("switch", {}, context))
     assert (result.outcome, result.say, ran) == ("revoked", "", [])
+
+
+@pytest.mark.parametrize("tool", ["set_reminder", "cancel_reminder"])
+def test_a_reminder_cannot_follow_a_reused_number(monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
+    room = Room()
+    store = room.store
+    old = store.add_reminder(room.alex.id, "Tennis", 100)
+    reminders = store.reminders
+    new: list[Reminder] = []
+
+    def read(person_id: int) -> list[Reminder]:
+        found = reminders(person_id)
+        end(store, room.alex, "replaced")
+        new.append(store.add_reminder(person_id, "Kaffee", 200))
+        return found
+
+    monkeypatch.setattr(store, "reminders", read)
+    context = ToolContext(store, room.alex, room.state, origin="voice")
+    arguments = {"text": "Training", "in_minutes": 5} if tool == "set_reminder" else {"what": "Tennis"}
+    result = asyncio.run(builtin_tools().call(tool, arguments, context))
+    assert old.id == new[0].id
+    assert reminders(room.alex.id) == new
+    assert not result.ok and not result.say
 
 
 @pytest.mark.parametrize("tool", ["remember", "replace", "forget"])
@@ -534,9 +598,12 @@ def test_an_open_question_about_a_routine_ends_with_the_person_it_was_for(play: 
     async def talk(room: VoiceRoom) -> None:
         await room.says(room.alex.id, "Mach jeden Morgen Licht", TEACH, routine=light())
         assert room.statuses() == ["draft"]
-        end(room.store, room.alex, how)
+        now = end(room.store, room.alex, how)
         # Recognised under the same number again: the next person, or the voice introduced anew.
-        if room.store.person(room.alex.id) is not None:
+        if now is not None:
+            if not now.voice_enabled:
+                room.store.update_person(now.id, voice_enabled=True)
+            room.voices.enrol(room.store, now)
             assert await room.says(room.alex.id, "Ja, speichere die Routine", YES) == NOTHING_OPEN
         assert "active" not in room.statuses()
 
@@ -684,6 +751,9 @@ def test_a_name_is_stored_with_the_voice_that_said_it(decisions: Decisions) -> N
 @pytest.mark.parametrize("when", ["during speech", "during identification", "before transcript", "new voice"])
 def test_an_introduction_needs_the_same_person_from_speech_start(decisions: Decisions, when: str) -> None:
     async def talk(room: Room) -> None:
+        if when == "new voice":
+            room.store.reset_voice(room.alex.id)
+
         def replace() -> None:
             room.store.remove_person(room.alex.id)
             assert room.store.add_person("Alex", "adult").id == room.alex.id
@@ -711,10 +781,38 @@ def test_an_introduction_needs_the_same_person_from_speech_start(decisions: Deci
     scene(talk, decisions)
 
 
-def test_an_unclear_stretch_needs_a_clear_introduction(decisions: Decisions) -> None:
+def test_a_first_voiceprint_during_recognition_cannot_authorise_the_sentence(
+    decisions: Decisions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def talk(room: Room) -> None:
+        room.store.reset_voice(room.alex.id)
+        recognizer = SpeakerRecognizer.__new__(SpeakerRecognizer)
+        recognizer._store = room.store
+        room.state.recognizer = recognizer
+        vector: np.ndarray = np.eye(16, dtype=np.float32)[room.alex.id]
+
+        def embed(_samples: np.ndarray) -> np.ndarray:
+            if room.alex.id not in room.store.voiceprints():
+                room.store.save_voiceprint(room.alex.id, vector, 1)
+            return vector
+
+        monkeypatch.setattr(recognizer, "embed", embed)
+        await room.ask(room.alex.id, TENNIS, [("switch_light", {})])
+        assert room.alex.id in room.store.voiceprints()
+        assert decisions.told[-1] == ("Gast", []) and not room.switched
+        room.end()
+        assert not room.quotes(room.alex)
+        await room.ask(room.alex.id, "Mach das Licht an", [("switch_light", {})])
+        assert room.switched == ["Alex"]
+
+    scene(talk, decisions)
+
+
+@pytest.mark.parametrize("seconds", [2.0, 4.0])
+def test_an_unclear_stretch_needs_a_clear_introduction(decisions: Decisions, seconds: float) -> None:
     async def talk(room: Room) -> None:
         room.voices.unclear.add(9)
-        said = await room.ask(9, INTRODUCED, TOM, seconds=2.0)
+        said = await room.ask(9, INTRODUCED, TOM, seconds=seconds)
         assert not room.store.voice_claims() and not room.state.claimed_names
         assert len(said) == 1 and "noch einmal in einem ganzen Satz" in said[0]
         room.voices.unclear.clear()
@@ -836,13 +934,15 @@ def test_a_decision_that_has_not_started_cannot_borrow_the_next_conversation(
     scene(talk, decisions)
 
 
-def test_a_late_correction_does_not_bring_back_a_deleted_fact(decisions: Decisions) -> None:
+@pytest.mark.parametrize("explicit", [False, True])
+def test_a_late_correction_does_not_bring_back_a_deleted_fact(decisions: Decisions, explicit: bool) -> None:
     async def talk(room: Room) -> None:
         old = room.store.add_memory(room.sara.id, "fact", "Trinkt Kaffee mit Zucker")
         deciding = decisions.hold()
-        decisions.next = [
-            ("remember", {"text": "Trinkt Kaffee ohne Zucker", "explicit": True, "replaces": old.text})
-        ]
+        arguments: dict[str, Any] = {"text": "Trinkt Kaffee ohne Zucker", "explicit": True}
+        if explicit:
+            arguments["replaces"] = old.text
+        decisions.next = [("remember", arguments)]
         await room.speak(room.sara.id)
         room.write("Ich trinke den Kaffee jetzt ohne Zucker")
         await room.handle()
@@ -886,6 +986,62 @@ def test_an_old_decision_cannot_change_a_later_fact_or_quote(decisions: Decision
     scene(talk, decisions)
 
 
+def test_a_delayed_forget_marks_the_sentence_that_asked(decisions: Decisions) -> None:
+    async def talk(room: Room) -> None:
+        deciding = decisions.hold()
+        decisions.next = [("forget", {"what": "Kaffee"})]
+        await room.speak(room.sara.id)
+        room.write("Das mit dem Kaffee kannst du streichen")
+        await room.handle()
+        while not decisions.told:
+            await asyncio.sleep(0.01)
+        first = room.state.turns[-1]
+        decisions.waiting = None
+        room.silence += 6
+        await room.turn(room.alex.id, TENNIS)
+        second = room.state.turns[-1]
+        deciding.set()
+        await room.personal.wait_for_decisions()
+        assert first.forgets and not second.forgets
+        room.end()
+        assert room.quotes(room.alex) == [f"Alex sagte: «{TENNIS}»"]
+
+    scene(talk, decisions)
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_forget_the_last_one_cannot_take_a_newer_fact(deleted: bool) -> None:
+    room = Room()
+    registry = builtin_tools()
+
+    def remember(text: str) -> Memory:
+        context = ToolContext(room.store, room.sara, room.state)
+        assert asyncio.run(registry.call("remember", {"text": text, "explicit": True}, context)).ok
+        return room.store.facts(room.sara.id)[0]
+
+    old = remember("Mag Kaffee")
+    asking = ToolContext(room.store, room.sara, room.state)
+    if deleted:
+        assert room.store.delete_memory(old.id)
+    new = remember("Spielt Tennis")
+    assert (old.id == new.id) is deleted
+    result = asyncio.run(registry.call("forget", {"what": "zuletzt"}, asking))
+    assert result.ok is not deleted
+    assert room.store.facts(room.sara.id) == [new]
+
+
+def test_removing_someone_else_keeps_the_last_fact_to_forget(decisions: Decisions) -> None:
+    async def talk(room: Room) -> None:
+        await room.ask(room.alex.id, TENNIS, [])
+        await room.ask(room.sara.id, COFFEE, REMEMBER)
+        assert "Trinkt gern Pfefferminztee" in room.facts(room.sara)
+        room.store.remove_person(room.alex.id)
+        await room.ask(room.sara.id, "Vergiss das zuletzt Gespeicherte", [("forget", {"what": "zuletzt"})])
+        assert "Trinkt gern Pfefferminztee" not in room.facts(room.sara)
+
+    scene(talk, decisions)
+
+
 def test_a_decision_of_an_ended_conversation_leaves_the_facts_of_the_next_one_alone(
     decisions: Decisions,
 ) -> None:
@@ -900,13 +1056,13 @@ def test_a_decision_of_an_ended_conversation_leaves_the_facts_of_the_next_one_al
         room.end()
         # The next conversation has a fact and a sentence of its own.
         fact = room.store.add_memory(room.sara.id, "fact", "Mag Nelkenfalter")
-        room.state.created_memories.append(fact.id)
+        room.state.created_memories.append(fact)
         turn = room.state.begin_turn({"role": "user", "content": TENNIS})
         deciding.set()
         await room.personal.wait_for_decisions()
         assert "Mag Nelkenfalter" in room.facts(room.sara), "not the last thing they meant"
         assert "Trinkt gern Pfefferminztee" in room.facts(room.sara), "asked for before the end"
-        assert room.state.created_memories == [fact.id] and not turn.forgets
+        assert room.state.created_memories == [fact] and not turn.forgets
 
     scene(talk, decisions)
 

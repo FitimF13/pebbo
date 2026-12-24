@@ -217,7 +217,11 @@ class Store:
     def voice_snapshot(self) -> tuple[int, dict[int, int]]:
         """At speech start, remember the possible names as a group and each voice separately."""
         with self._lock:
-            return self._people_revision, {person.id: person.voice_epoch for person in self._people()}
+            return self._people_revision, {
+                person.id: person.voice_epoch
+                for person in self._people()
+                if person.voice_enabled and person.voice_samples
+            }
 
     def _people(self) -> list[Person]:
         rows = self._db.execute(
@@ -495,12 +499,13 @@ class Store:
 
     # Reminders ------------------------------------------------------------
 
-    def add_reminder(self, person_id: int, text: str, due_at: float) -> Reminder:
+    def add_reminder(self, person_id: int, text: str, due_at: float, *, epoch: int | None = None) -> Reminder:
         text = " ".join(text.split())
         if not text:
             raise ValueError("A reminder needs text.")
         now = time.time()
         with self._lock, self._db:
+            self.check_voice_epoch_locked(person_id, epoch)
             cursor = self._db.execute(
                 "INSERT INTO reminders (person_id, text, due_at, status, created_at) "
                 "VALUES (?, ?, ?, 'pending', ?)",
@@ -535,8 +540,14 @@ class Store:
                 (time.time(), reminder_id),
             )
 
-    def cancel_reminder(self, reminder_id: int) -> bool:
+    def cancel_reminder(self, reminder_id: int, *, for_person: Person | None = None) -> bool:
         with self._lock, self._db:
+            if for_person is not None:
+                self.check_voice_epoch_locked(for_person.id, for_person.voice_epoch)
+                if not self._db.execute(
+                    "SELECT 1 FROM reminders WHERE id = ? AND person_id = ?", (reminder_id, for_person.id)
+                ).fetchone():
+                    return False
             return (
                 self._db.execute(
                     "UPDATE reminders SET status = 'cancelled' WHERE id = ? AND status = 'pending'",

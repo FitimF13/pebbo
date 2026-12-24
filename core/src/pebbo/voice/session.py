@@ -24,7 +24,7 @@ from pebbo.people.speaker import (
 )
 from pebbo.presence import presence_for
 from pebbo.routines.talk import RoutineTalk
-from pebbo.store import Person, Store
+from pebbo.store import Memory, Person, Store
 from pebbo.voice.wake import only_a_call, words_of
 
 # An uncertain short turn does not turn a recognised person into a guest.
@@ -227,7 +227,7 @@ class ConversationState:
     recognizer: SpeakerRecognizer | None
     person: Person | None = None
     score: float = 0.0
-    created_memories: list[int] = field(default_factory=list)
+    created_memories: list[Memory] = field(default_factory=list)
     people_in_conversation: set[int] = field(default_factory=set)
     claimed_names: set[str] = field(default_factory=set)
     # What the speaker said last, so tools can check what was really said.
@@ -340,7 +340,7 @@ class ConversationState:
         if self.history_owner in ended:
             self.history_owner = None
         # Numbers of deleted facts come back as well, and a deleted voice may be introduced again.
-        self.created_memories.clear()
+        self.created_memories = [m for m in self.created_memories if m.person_id not in ended]
         self.claimed_names.clear()
 
     def surely(self, person_id: int) -> bool:
@@ -427,11 +427,6 @@ class ConversationState:
             self._late = [*self._late, *voices] if self._behind else []
             self.turn_count += 1
         return self.turns[-1]
-
-    def note_forget(self) -> None:
-        """The person asked to forget something: nothing said until now may be quoted."""
-        if self.turns:
-            self.turns[-1].forgets = True
 
     def with_speakers(self, messages: Sequence[dict[str, Any]], person_id: int) -> list[dict[str, Any]]:
         """Copies of context messages. User turns say whether the person surely spoke them.
@@ -590,7 +585,9 @@ class ConversationState:
             voice.own_guest = own.person_id is None and not _unclear(
                 own, seconds if alone is None else len(alone) / SAMPLE_RATE
             )
-            voice.unknown_print = own.embedding if voice.own_guest else None
+            # A long uncertain stretch can end the previous identity, but cannot establish a new one.
+            if voice.own_guest and own.score < OTHER_VOICE_THRESHOLD:
+                voice.unknown_print = own.embedding
         if voice.order <= self._applied:
             logger.debug("A late speaker identification is ignored, someone spoke since")
             return

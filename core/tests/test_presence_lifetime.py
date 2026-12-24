@@ -43,6 +43,7 @@ def test_whoever_has_the_number_afterwards_is_not_near(how: str) -> None:
     # A voice that is recognised now counts again. But the one from before was another voice,
     # whatever its number, and may still be in the room.
     home.clock.advance(MINUTE)
+    home.enrol(now)
     home.hear(desk, now)
     assert home.place(now) == "home"
     home.remind(now, "Privates")
@@ -92,6 +93,7 @@ def test_the_voice_of_someone_who_was_removed_keeps_pebbo_silent_towards_the_nex
         home.store.remove_person(home.alex.id)
     mia = home.store.add_person("Mia", "adult")
     assert mia.id == home.alex.id
+    home.enrol(mia)
     home.hear(desk, mia)
     home.remind(mia, "Geschenk")
     assert home.run() == [("queued", "others_present")] and home.said == []
@@ -202,13 +204,15 @@ def test_presence_for_routines_ends_with_the_voice(how: str) -> None:
     home.hear(home.desk(), home.alex)
     assert presence.is_near(home.alex.id) and len(events) == 1
 
-    end(home.store, home.alex, how)
+    now = end(home.store, home.alex, how)
     assert presence.status(home.alex.id) == "unknown"
     assert presence.near_people() == set() and presence.last_heard(home.alex.id) is None
     # What was recognised before does not count any more, and nobody leaves.
     presence.heard(home.alex.id, epoch=home.alex.voice_epoch)
     assert presence.update(clock.now().timestamp() + 86400) == [] and len(events) == 1
     if how == "replaced":
+        assert now is not None
+        home.enrol(now)
         home.hear(home.desk(), home.alex.id)
         assert [event.kind for event in events] == ["arrive", "arrive"]
 

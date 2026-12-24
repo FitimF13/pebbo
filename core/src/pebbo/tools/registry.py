@@ -33,6 +33,8 @@ from pebbo.store import Person, Store
 
 if TYPE_CHECKING:
     from pebbo.routines.storage import Routine
+    from pebbo.store import Memory
+    from pebbo.voice.session import SpokenTurn
 
 # everyone: also guests. household: recognised household members. owner: only the owner.
 Permission = Literal["everyone", "household", "owner"]
@@ -138,6 +140,11 @@ class ToolContext:
     voice: Any = field(init=False)
     people_revision: int | None = field(init=False)
     voice_epoch: int | None = field(init=False)
+    # What a correction or "forget the last one" referred to before the model started thinking.
+    facts_at_decision: list[Memory] = field(init=False, default_factory=list, repr=False)
+    last_created: Memory | None = field(init=False, default=None, repr=False)
+    spoken_turn: SpokenTurn | None = field(init=False, default=None, repr=False)
+    utterance: str = field(init=False, repr=False)
     _conversation: int = field(init=False)
     _turn: int = field(init=False)
 
@@ -152,6 +159,13 @@ class ToolContext:
         self.voice_epoch = self.person.voice_epoch if self.origin == "voice" and self.person else None
         self._conversation = getattr(self.state, "conversation", 0)
         self._turn = getattr(self.state, "turn_count", 0)
+        self.utterance = getattr(self.state, "last_utterance", "")
+        if self.state is not None and self.person is not None:
+            if self.state.turns:
+                self.spoken_turn = self.state.turns[-1]
+            self.last_created = next(
+                (m for m in reversed(self.state.created_memories) if m.person_id == self.person.id), None
+            )
         if self.cuts is None:
             self.cuts = self._cuts_now()
 

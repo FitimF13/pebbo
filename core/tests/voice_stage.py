@@ -299,8 +299,8 @@ class Stage:
 
     def __init__(self, ollama: FakeOllama, *, wake: bool) -> None:
         self.store = Store(":memory:")
-        self.sara = self.store.add_person("Sara", "owner")
-        self.alex = self.store.add_person("Alex", "adult")
+        self.sara = Voices.enrol(self.store, self.store.add_person("Sara", "owner"))
+        self.alex = Voices.enrol(self.store, self.store.add_person("Alex", "adult"))
         self.wake = wake
         self.answer = "Mach ich!"
         # Whether Smart Turn finds the next sentence finished.

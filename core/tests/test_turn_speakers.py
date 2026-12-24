@@ -75,6 +75,13 @@ MARKERS = ("Quarzlibelle", "Zimtkolibri", *PERSONAL)
 class Voices:
     """Stands in for the voice model: the loudness of synthetic audio says who speaks."""
 
+    @staticmethod
+    def enrol(store: Store, person: Person) -> Person:
+        store.save_voiceprint(person.id, np.eye(16, dtype=np.float32)[person.id], 1)
+        enrolled = store.person(person.id)
+        assert enrolled is not None
+        return enrolled
+
     def __init__(self) -> None:
         self.unclear: set[int] = set()
         self.waiting: dict[int, threading.Event] = {}
@@ -167,8 +174,8 @@ class Room:
 
     def __init__(self, decisions: Decisions | None = None) -> None:
         self.store = Store(":memory:")
-        self.sara = self.store.add_person("Sara", "owner")
-        self.alex = self.store.add_person("Alex", "adult")
+        self.sara = Voices.enrol(self.store, self.store.add_person("Sara", "owner"))
+        self.alex = Voices.enrol(self.store, self.store.add_person("Alex", "adult"))
         self.voices = Voices()
         self.state = ConversationState(self.store, self.voices)  # type: ignore[arg-type]
         # Seconds of silence the test lets pass.

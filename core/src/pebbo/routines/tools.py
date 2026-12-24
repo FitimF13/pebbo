@@ -423,7 +423,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if arguments.get("trigger") or structure is None:
             return arguments
         person = speaker(context)
-        said = str(getattr(context.state, "last_utterance", "") or "").strip()
+        said = context.utterance.strip()
         text = text_argument(arguments, "text") or said
         if not text:
             return None
@@ -433,9 +433,16 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             for tool in registry.tools()
             if tool.name not in ROUTINE_TOOLS and registry.denial(tool, context) is None
         ]
+        talk = _talk(context)
+
+        def allowed() -> bool:
+            return not talk.ended and context.stands()
+
         devices = await registry.context(context)
+        if not allowed():
+            return None
         filled = await structure(
-            RoutineRequest(text, person.name, said, fields, tools, devices), TEACH_SCHEMA
+            RoutineRequest(text, person.name, said, fields, tools, devices, allowed=allowed), TEACH_SCHEMA
         )
         if filled is None:
             return None
@@ -467,6 +474,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         talk.moved_on(talk.question)
         try:
             filled = await structured(context, arguments, draft)
+            if talk.ended or not context.stands():
+                return ToolResult(ok=False, outcome="cut off")
             if filled is None:
                 return ToolResult(NOT_UNDERSTOOD, ok=False, outcome="incomplete")
             arguments = filled
@@ -570,12 +579,12 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 f"{UNSURE} Sag bitte im ganzen Satz: Ja, {whole} die Routine.", ok=False, outcome="unsure"
             )
         if consent == "change" and question.kind == "save":
-            return await teach(context, {"text": str(getattr(context.state, "last_utterance", ""))})
+            return await teach(context, {"text": context.utterance})
         if consent == "failed":
             return ask_again(context, question, ANSWER_NOT_CHECKED)
         # An approval takes a yes without any doubt, so one that also asks something is none, whatever
         # the second look made of it. This only ever withholds an approval.
-        doubtful = question.approves and "?" in str(getattr(context.state, "last_utterance", ""))
+        doubtful = question.approves and "?" in context.utterance
         if consent != "given" or doubtful:
             return ask_again(context, question, NOT_CLEAR)
         # Look again: the routine or the person's role may have changed while the model thought.

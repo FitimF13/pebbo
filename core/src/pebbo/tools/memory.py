@@ -82,17 +82,19 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     if not fact:
         return ToolResult(ok=False, outcome="empty")
     store = context.store
-    known = next(
-        (m for m in store.facts(person.id) if similarity(m.text, fact) >= SAME_FACT),
-        None,
-    )
+    facts = store.facts(person.id)
+    known = next((m for m in facts if similarity(m.text, fact) >= SAME_FACT), None)
     quiet = passive(arguments)
     if known is not None:
         # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
         return ToolResult(outcome="known")
     old = text_argument(arguments, "replaces")
-    replaced = _replaced(store, person.id, old, fact)
-    # An explicit correction is still a correction if its target was deleted during the wait.
+    replaced = _replaced(facts, old, fact)
+    # The model often leaves out "replaces". Its target may have disappeared during the wait.
+    if context.facts_at_decision != facts:
+        original = _replaced(context.facts_at_decision, old, fact)
+        if original is not None and original != replaced:
+            return ToolResult(ok=False, outcome="changed")
     if (old or replaced is not None) and context.state is not None and not context.same_conversation():
         return ToolResult(ok=False, outcome="changed")
     try:
@@ -108,7 +110,9 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
     if context.same_conversation():
-        context.state.created_memories.append(memory.id)
+        if replaced is not None and replaced in context.state.created_memories:
+            context.state.created_memories.remove(replaced)
+        context.state.created_memories.append(memory)
     if replaced is not None:
         return ToolResult(f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact})
     return ToolResult(
@@ -116,14 +120,13 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     )
 
 
-def _replaced(store: Store, person_id: int, old: str, new: str) -> Memory | None:
+def _replaced(facts: list[Memory], old: str, new: str) -> Memory | None:
     """The stored fact that a changed fact replaces.
 
     Either the agent names it, or the new fact is a variant of a stored one about the same
     thing ("Trinkt Kaffee mit Zucker" and "Trinkt Kaffee ohne Zucker"), which small models
     often do not mark as a change.
     """
-    facts = store.facts(person_id)
     if old:
         named = max(facts, key=lambda m: similarity(m.text, old), default=None)
         if named is not None and similarity(named.text, old) >= 0.6 and overlap(named.text, new) > 0:
@@ -150,14 +153,16 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         store.withdraw_summaries(person.id, epoch=person.voice_epoch)
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
-    created: list[int] = []
+    created: list[Memory] = []
     if context.same_conversation():
-        context.state.note_forget()
+        if context.spoken_turn is not None:
+            context.spoken_turn.forgets = True
         created = context.state.created_memories
     target = None
-    if what.lower() in _LAST and created:
-        target = next((m for m in candidates if m.id == created[-1]), None)
-    if target is None and candidates:
+    if what.lower() in _LAST:
+        if context.last_created in candidates:
+            target = context.last_created
+    elif candidates:
         best = max(candidates, key=lambda m: (overlap(m.text, what), similarity(m.text, what)))
         target = best if overlap(best.text, what) > 0 else None
     if target is None:
@@ -167,8 +172,8 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             return ToolResult("Der Eintrag hat sich inzwischen geändert.", ok=False, outcome="changed")
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
-    if target.id in created:
-        created.remove(target.id)
+    if target in created:
+        created.remove(target)
     return ToolResult(f"Okay, vergessen: {target.text}.", outcome="deleted", data={"text": target.text})
 
 

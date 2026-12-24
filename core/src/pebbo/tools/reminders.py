@@ -69,7 +69,10 @@ async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     )
     if same is not None:
         return ToolResult(f"Die Erinnerung habe ich schon: {spoken(same.due_at)}.", outcome="known")
-    store.add_reminder(person.id, task, moment.timestamp())
+    try:
+        store.add_reminder(person.id, task, moment.timestamp(), epoch=person.voice_epoch)
+    except LookupError:
+        return ToolResult(ok=False, outcome="revoked")
     return ToolResult(
         f"Ich erinnere dich {clock.spoken_datetime(moment)}: {task}.",
         outcome="planned",
@@ -84,7 +87,11 @@ async def cancel_reminder(context: ToolContext, arguments: dict[str, Any]) -> To
     best = max(reminders, key=lambda r: (overlap(r.text, what), similarity(r.text, what)), default=None)
     if best is None or (overlap(best.text, what) == 0 and len(reminders) > 1):
         return ToolResult("Diese Erinnerung habe ich nicht gefunden.", ok=False, outcome="missing")
-    context.store.cancel_reminder(best.id)
+    try:
+        if not context.store.cancel_reminder(best.id, for_person=person):
+            return ToolResult(ok=False, outcome="changed")
+    except LookupError:
+        return ToolResult(ok=False, outcome="revoked")
     return ToolResult(f"Erinnerung gelöscht: {best.text}.", outcome="deleted", data={"text": best.text})
 
 

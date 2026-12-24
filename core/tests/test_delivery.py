@@ -329,6 +329,12 @@ class Home:
         people = {person.name: person for person in self.store.people()}
         self.sara = people.get("Sara") or self.store.add_person("Sara", "owner")
         self.alex = people.get("Alex") or self.store.add_person("Alex", "adult")
+        for person in (self.sara, self.alex):
+            if not person.voice_samples:
+                self.enrol(person)
+
+    def enrol(self, person: Person) -> None:
+        self.store.save_voiceprint(person.id, np.eye(4, dtype=np.float32)[person.id], 1)
 
     def desk(self, name: str = "desk") -> Desk:
         return Desk(self, name)
@@ -2523,6 +2529,7 @@ def replace_alex(home: Home, api: Phones | None) -> Person:
         home.delivery.whereabouts.forget_person(home.alex.id)
     kim = home.store.add_person("Kim", "adult")
     assert kim.id == home.alex.id
+    home.enrol(kim)
     return kim
 
 

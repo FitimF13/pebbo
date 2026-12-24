@@ -389,7 +389,9 @@ def test_removing_the_person_while_the_running_pipeline_decides(decisions: Decis
         )
         await until(lambda: len(decisions.seen) == 2)
         room.store.remove_person(room.alex.id)
-        assert room.store.add_person("Mia", "adult").id == room.alex.id
+        mia = room.store.add_person("Mia", "adult")
+        assert mia.id == room.alex.id
+        room.voices.enrol(room.store, mia)
         deciding.set()
         await room.calm()
         await room.says(room.alex.id, "Was habe ich dir gerade gesagt?")

@@ -575,6 +575,9 @@ class ActionAgent:
 
         if not allowed():
             return []
+        last = messages[-1] if messages else {}
+        if last.get("role") == "user" and isinstance(last.get("content"), str):
+            self._state.last_utterance = last["content"]
         tool_context = ToolContext(
             self._state.store,
             person,
@@ -587,9 +590,6 @@ class ActionAgent:
             origin=self._origin,
             pairing=self._pairing,
         )
-        last = messages[-1] if messages else {}
-        if last.get("role") == "user" and isinstance(last.get("content"), str):
-            self._state.last_utterance = last["content"]
         results: list[tuple[str, ToolResult]] = []
         if all(self._decider):
             results += await self._decide_and_act(person, messages, tool_context, word_missing)
@@ -688,7 +688,8 @@ class ActionAgent:
     ) -> list[tuple[str, dict[str, Any]]] | None:
         """The tools to use, or ``None`` if the model failed."""
         store = self._state.store
-        facts = known_facts(store, person.id)[:_MAX_FACTS] if person else []
+        context.facts_at_decision = store.facts(person.id) if person else []
+        facts = [m.text for m in context.facts_at_decision[:_MAX_FACTS]]
         reminders = [r.text for r in store.reminders(person.id)] if person else []
         # The device names and rooms, so the agent switches the right device. Never for guests.
         devices = await self.source_context(person)
