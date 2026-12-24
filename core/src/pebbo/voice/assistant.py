@@ -664,7 +664,9 @@ class ActionAgent:
             return await self._consent(person, messages, action, context.stands)
 
         context.consent = consent
-        context.told = [text_argument(arguments, "text") for name, arguments in chosen if name == "remember"]
+        context.remembers = [
+            text_argument(arguments, "text") for name, arguments in chosen if name == "remember"
+        ]
         for name, arguments in chosen:
             result = CUT_OFF
             if not (talk.ended and name in ROUTINE_TOOLS):

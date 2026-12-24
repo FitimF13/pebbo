@@ -737,21 +737,29 @@ SWEET, PLAIN = "Trinkt Kaffee mit Zucker", "Trinkt Kaffee ohne Zucker"
 CINNAMON, NO_CINNAMON, MILK = "Trinkt Kaffee mit Zimt", "Trinkt Kaffee ohne Zimt", "Trinkt Kaffee mit Milch"
 
 
-def test_a_correction_that_names_the_first_version_ends_with_one_entry(store: Store) -> None:
+@pytest.mark.parametrize("decisions", [1, 2])
+def test_a_correction_that_names_the_first_version_ends_with_one_entry_for_the_next_sentence(
+    store: Store, decisions: int
+) -> None:
     runner = Runner(store)
     alex = runner.state.person = store.add_person("Alex", "owner")
     store.add_memory(alex.id, "fact", SWEET)
     store.add_memory(alex.id, "fact", UNRELATED)
-    decision = Decision(runner)
+    begun = [Decision(runner) for _ in range(decisions)]
     # Without words for an old fact, the coffee without sugar is taken for a variant (decision 51).
-    assert decision.remember(PLAIN).say == changed(PLAIN)
+    assert begun[0].remember(PLAIN).say == changed(PLAIN)
 
     # The sugar is gone. What took its place was a guess, but the new fact is a variant of it too.
     newest = "Trinkt Kaffee ganz ohne Zucker"
-    result = decision.remember(newest, replaces=SWEET)
+    result = begun[-1].remember(newest, replaces=SWEET)
 
-    assert (result.outcome, result.say) == ("stored", changed(newest))
-    assert texts(store, alex.id) == sorted([newest, UNRELATED])
+    if decisions == 2:
+        assert (result.outcome, result.say) == ("stored", changed(newest))
+        assert texts(store, alex.id) == sorted([newest, UNRELATED])
+    else:
+        # One decision remembers both and does not say that the first no longer holds.
+        assert (result.outcome, result.say) == ("stored", stored(newest))
+        assert texts(store, alex.id) == sorted([PLAIN, newest, UNRELATED])
 
 
 @pytest.mark.parametrize("first", ["the guess", "the correction"])
@@ -888,17 +896,148 @@ def test_the_next_decision_corrects_the_number_of_the_one_before(store: Store) -
     assert texts(store, alex.id) == [evening]
 
 
-def test_a_correction_follows_named_corrections_to_what_took_the_place_of_a_fact(store: Store) -> None:
+REFERENCES = ["none", "stored", "other"]
+TIMES = ("Nimmt um 12 Uhr Ibuprofen", "Nimmt um 8 Uhr Ibuprofen", "Nimmt um 20 Uhr Ibuprofen")
+TIMES_IN_ENGLISH = (
+    "Takes ibuprofen at 12 every day",
+    "Takes ibuprofen at 8 every day",
+    "Takes ibuprofen at 20 every day",
+)
+THREE_TIMES = [
+    # (stored, the two facts of one decision, a stored neighbour that nobody mentions)
+    (*TIMES, ""),
+    (*TIMES_IN_ENGLISH, ""),
+    # The neighbour has the same words, so a new time may be about it as well.
+    (*TIMES, "Nimmt um 19 Uhr Ibuprofen"),
+    (*TIMES_IN_ENGLISH, "Takes ibuprofen at 19 every day"),
+    # The neighbour is a variant of the last time and would go if the others did not count.
+    (*TIMES, "Nimmt um 12 Uhr Ibumetin"),
+    (*TIMES_IN_ENGLISH, "Takes ibuprofen at noon every day"),
+    # Variants by decision 51 instead of numbers.
+    ("Trinkt Kaffee mit Zimt", "Trinkt Kaffee mit Milch", "Trinkt Kaffee mit Honig", "Trinkt Tee am Abend"),
+    ("Drinks coffee with rum", "Drinks coffee with honey", "Drinks coffee with cream", "Drinks tea at night"),
+]
+
+
+@pytest.mark.parametrize(("old", "one", "two", "neighbour"), THREE_TIMES)
+@pytest.mark.parametrize("prepared", [True, False])
+@pytest.mark.parametrize("reference_of_one", REFERENCES)
+@pytest.mark.parametrize("reference_of_two", REFERENCES)
+def test_the_facts_of_one_decision_stay_whatever_they_name_and_in_any_order(
+    old: str,
+    one: str,
+    two: str,
+    neighbour: str,
+    prepared: bool,
+    reference_of_one: str,
+    reference_of_two: str,
+) -> None:
+    """ "Not at 12 any more, but at 8 and at 20". A fact the decision remembers goes only when the
+    other call gives its very text, and the neighbour never does. ``prepared`` is a decision that knows
+    all its calls beforehand."""
+    same_words = bool(neighbour) and only_numbers_differ(neighbour, old)
+    replaces = {
+        one: {"none": "", "stored": old, "other": two}[reference_of_one],
+        two: {"none": "", "stored": old, "other": one}[reference_of_two],
+    }
+    ends: list[list[str]] = []
+    for order in ((one, two), (two, one)):
+        store = Store(":memory:")
+        runner = Runner(store)
+        alex = runner.state.person = store.add_person("Alex", "owner")
+        for text in filter(None, (old, neighbour)):
+            store.add_memory(alex.id, "fact", text)
+        decision = Decision(runner)
+        if prepared:
+            decision.context.remembers = list(order)
+        for text in order:
+            before = texts(store, alex.id)
+            result = decision.remember(text, replaces=replaces[text])
+            gone = set(before) - set(texts(store, alex.id))
+            # What Pebbo says is what happened: "geändert" only when a fact went.
+            assert result.outcome == "stored" and text in texts(store, alex.id)
+            if gone:
+                assert result.say == changed(text)
+            else:
+                # The remark comes when a fact that this decision does not say may be outdated: the
+                # neighbour, or the old time that still stands beside the other new one.
+                both = {old, one, two} - {text} <= set(before) and only_numbers_differ(old, text)
+                in_doubt = replaces[text] not in (old, *before) if replaces[text] else same_words or both
+                assert result.say == (beside(text) if in_doubt else stored(text))
+            # No other fact of the decision goes unless this call gave its text.
+            assert gone <= {old, replaces[text]}
+        ends.append(texts(store, alex.id))
+        assert not neighbour or neighbour in ends[-1]
+    if "other" not in (reference_of_one, reference_of_two):
+        # With the neighbour in doubt, the old time stays as well unless a call names it.
+        doubt = [old] if same_words and "stored" not in (reference_of_one, reference_of_two) else []
+        assert ends == [sorted(filter(None, [one, two, neighbour, *doubt]))] * 2
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("prepared", [True, False])
+@pytest.mark.parametrize(
+    ("said_again", "neighbour", "new"),
+    [
+        ("Termin am 12. Mai", "Termin am 19. Mai", "Termin am 26. Mai"),
+        ("Dentist appointment on 12 May", "Dentist appointment on 19 May", "Dentist appointment on 26 May"),
+        ("Tochter Anna mag Pferde", "Tochter Mia mag Pferde", "Tochter Anne mag Pferde"),
+        ("Daughter Anna likes horses", "Daughter Mia likes horses", "Daughter Anne likes horses"),
+    ],
+)
+def test_a_fact_said_again_beside_a_new_one_costs_no_neighbour(
+    store: Store, said_again: str, neighbour: str, new: str, prepared: bool, reverse: bool
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    before = [store.add_memory(alex.id, "fact", text) for text in (said_again, neighbour)]
+    calls = [new, said_again] if reverse else [said_again, new]
+
+    decision = Decision(runner)
+    if prepared:
+        decision.context.remembers = list(calls)
+    say = {text: decision.remember(text).say for text in calls}
+
+    assert say == {said_again: "", new: beside(new)}
+    assert [m for m in store.facts(alex.id) if m.text != new] == before[::-1]
+    assert texts(store, alex.id) == sorted([said_again, neighbour, new])
+
+
+@pytest.mark.parametrize("said_again", [True, False])
+def test_a_fact_said_again_is_not_the_successor_that_a_name_leads_to(store: Store, said_again: bool) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    noon, morning, evening = (f"Nimmt um {hour} Uhr Ibuprofen" for hour in (12, 8, 20))
+    store.add_memory(alex.id, "fact", noon)
+    earlier, later = Decision(runner), Decision(runner)
+    assert earlier.remember(morning, replaces=noon).say == changed(morning)
+
+    # The later decision was shown only the 12.
+    if said_again:
+        assert later.remember(morning).outcome == "known"
+        assert later.remember(evening, replaces=noon).say == stored(evening)
+        assert texts(store, alex.id) == sorted([morning, evening])
+    else:
+        assert later.remember(evening, replaces=noon).say == changed(evening)
+        assert texts(store, alex.id) == [evening]
+
+
+@pytest.mark.parametrize("decisions", [1, 2])
+def test_a_correction_follows_named_corrections_to_what_another_sentence_put_in_place(
+    store: Store, decisions: int
+) -> None:
     runner = Runner(store)
     alex = runner.state.person = store.add_person("Alex", "owner")
     store.add_memory(alex.id, "fact", SWEET)
-    decision = Decision(runner)
-    assert decision.remember(PLAIN, replaces=SWEET).say == changed(PLAIN)
+    begun = [Decision(runner) for _ in range(decisions)]
+    assert begun[0].remember(PLAIN, replaces=SWEET).say == changed(PLAIN)
     assert similarity(MILK, PLAIN) < 0.8
 
     # The call names the fact as the model was shown it. Each step from there named its fact.
-    assert decision.remember(MILK, replaces=SWEET).say == changed(MILK)
-    assert texts(store, alex.id) == [MILK]
+    result = begun[-1].remember(MILK, replaces=SWEET)
+
+    assert result.say == (changed(MILK) if decisions == 2 else stored(MILK))
+    assert texts(store, alex.id) == ([MILK] if decisions == 2 else sorted([MILK, PLAIN]))
 
 
 @pytest.mark.parametrize("meanwhile", ["deleted", "edited"])

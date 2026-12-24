@@ -930,23 +930,26 @@ def further(names: str) -> tuple[str, dict[str, Any]]:
 
 
 def corrected_once(room: Room) -> tuple[ToolContext, Memory]:
-    """Alex has two facts, and one decision already made the coffee with sugar coffee without.
+    """Alex has two facts, and the decision on one sentence made the coffee with sugar coffee without.
 
-    Returns the context of that decision, which was shown the first fact, and the fact that
-    took its place.
+    Returns the context of the next sentence, whose decision was begun before that and was shown the
+    first fact, and the fact that took its place.
     """
     store = room.store
     for text in (SWEET_TEA, SWEET):
         store.add_memory(room.alex.id, "fact", text)
-    context = ToolContext(
-        store,
-        room.alex,
-        room.state,
-        origin="voice",
-        allowed=lambda: store.voice_epoch(room.alex.id) == room.alex.voice_epoch,
+    first, context = (
+        ToolContext(
+            store,
+            room.alex,
+            room.state,
+            origin="voice",
+            allowed=lambda: store.voice_epoch(room.alex.id) == room.alex.voice_epoch,
+        )
+        for _ in range(2)
     )
-    context.facts_at_decision = store.facts(room.alex.id)
-    assert asyncio.run(builtin_tools().call(*fact(PLAIN, SWEET), context)).ok
+    first.facts_at_decision = context.facts_at_decision = store.facts(room.alex.id)
+    assert asyncio.run(builtin_tools().call(*fact(PLAIN, SWEET), first)).ok
     assert sorted(room.facts(room.alex)) == [PLAIN, SWEET_TEA]
     return context, next(memory for memory in store.facts(room.alex.id) if memory.text == PLAIN)
 
@@ -957,32 +960,31 @@ def test_a_further_correction_replaces_what_took_the_place_of_the_fact_it_names(
     context, _successor = corrected_once(room)
     tool, arguments = further(names)
     result = asyncio.run(builtin_tools().call(tool, arguments, context))
-    if names == "nothing":
-        # The same decision stored what took its place, so nothing says that it no longer holds.
-        assert (result.outcome, result.say) == ("stored", f"Hab ich mir gemerkt: {arguments['text']}.")
-        assert sorted(room.facts(room.alex)) == sorted([PLAIN, arguments["text"], SWEET_TEA])
-    else:
-        assert (result.outcome, result.say) == ("stored", f"Alles klar, geändert: {arguments['text']}.")
-        assert sorted(room.facts(room.alex)) == sorted([arguments["text"], SWEET_TEA])
+    assert (result.outcome, result.say) == ("stored", f"Alles klar, geändert: {arguments['text']}.")
+    assert sorted(room.facts(room.alex)) == sorted([arguments["text"], SWEET_TEA])
 
 
 @pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("sentences", [1, 2])
 @pytest.mark.parametrize("case", NEIGHBOURS)
 def test_a_fact_that_only_resembles_the_replaced_one_is_stored_next_to_its_successor(
-    case: str, named: bool
+    case: str, sentences: int, named: bool
 ) -> None:
     """ "Kaffee jetzt ohne Zucker, aber Tee mit Zucker": the tea is close to the coffee with sugar,
-    which is gone, and not to the coffee without. Only a name leads from the old fact to the new."""
+    which is gone, and not to the coffee without. Only a name leads from the old fact to the new, and
+    only to one that another sentence put there."""
     first, second, third = NEIGHBOURS[case]
     assert similarity(third, first) >= SAME_TOPIC > similarity(third, second)
     room = Room()
     store, registry = room.store, builtin_tools()
     store.add_memory(room.alex.id, "fact", first)
-    context = ToolContext(store, room.alex, room.state, origin="voice")
-    context.facts_at_decision = store.facts(room.alex.id)
-    assert asyncio.run(registry.call(*fact(second, first), context)).say == f"Alles klar, geändert: {second}."
-    result = asyncio.run(registry.call(*fact(third, first if named else ""), context))
-    if named:
+    begun = [ToolContext(store, room.alex, room.state, origin="voice") for _ in range(sentences)]
+    for context in begun:
+        context.facts_at_decision = store.facts(room.alex.id)
+    said = asyncio.run(registry.call(*fact(second, first), begun[0])).say
+    assert said == f"Alles klar, geändert: {second}."
+    result = asyncio.run(registry.call(*fact(third, first if named else ""), begun[-1]))
+    if named and sentences == 2:
         assert (result.outcome, result.say) == ("stored", f"Alles klar, geändert: {third}.")
         assert room.facts(room.alex) == [third]
     else:
@@ -1099,13 +1101,7 @@ def test_a_further_correction_needs_the_successor_as_the_conversation_stored_it(
         if meanwhile == "reused":
             assert store.add_memory(room.alex.id, "fact", PLAIN).id == successor.id
     before = store.facts(room.alex.id)
-    tool, arguments = further(names)
-    result = asyncio.run(builtin_tools().call(tool, arguments, context))
-    if names == "nothing" and meanwhile != "voice reset":
-        # Without a name it does not depend on the successor, which the same decision stored.
-        assert (result.outcome, result.say) == ("stored", f"Hab ich mir gemerkt: {arguments['text']}.")
-        assert [memory for memory in store.facts(room.alex.id) if memory.text != arguments["text"]] == before
-        return
+    result = asyncio.run(builtin_tools().call(*further(names), context))
     outcome = "revoked" if meanwhile == "voice reset" else "changed"
     assert (result.ok, result.outcome, result.say) == (False, outcome, "")
     assert store.facts(room.alex.id) == before
@@ -1220,29 +1216,36 @@ def test_milk_after_honey_was_replaced_ends_the_same_in_any_order_of_the_decisio
 
 
 @pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("sentences", [1, 2])
 @pytest.mark.parametrize("removed", ["replaced", "forgotten"])
-def test_only_a_forgotten_fact_keeps_a_similar_one_from_being_replaced(removed: str, named: bool) -> None:
+def test_only_a_forgotten_fact_keeps_a_similar_one_from_being_replaced(
+    removed: str, sentences: int, named: bool
+) -> None:
     """The milk resembles the honey, which is gone, more than the sugar that still stands.
 
     "Vergiss den Honig, ich trinke Kaffee mit Milch" is about the honey, and the sugar is not
-    replaced in its place. A replaced honey has a successor instead: a name leads there, and
-    without one decision 51 holds for the sugar that stands."""
+    replaced in its place. A replaced honey has a successor instead: a name leads there if another
+    sentence put it there, and without one decision 51 holds for the sugar that stands."""
     room = Room()
     store, registry = room.store, builtin_tools()
     for text in (SWEET, HONEY):
         store.add_memory(room.alex.id, "fact", text)
-    context = ToolContext(store, room.alex, room.state, origin="voice")
-    context.facts_at_decision = store.facts(room.alex.id)
+    begun = [ToolContext(store, room.alex, room.state, origin="voice") for _ in range(sentences)]
+    for context in begun:
+        context.facts_at_decision = store.facts(room.alex.id)
     assert similarity(MILK, HONEY) > similarity(MILK, SWEET) >= SAME_TOPIC
     if removed == "replaced":
-        assert asyncio.run(registry.call(*fact(NO_HONEY, HONEY), context)).ok
+        assert asyncio.run(registry.call(*fact(NO_HONEY, HONEY), begun[0])).ok
     else:
-        assert asyncio.run(registry.call("forget", {"what": "Honig"}, context)).ok
-    result = asyncio.run(registry.call(*fact(MILK, HONEY if named else ""), context))
+        assert asyncio.run(registry.call("forget", {"what": "Honig"}, begun[0])).ok
+    result = asyncio.run(registry.call(*fact(MILK, HONEY if named else ""), begun[-1]))
     assert result.outcome == "stored"
     if removed == "forgotten":
         assert result.say == f"Hab ich mir gemerkt: {MILK}."
         assert sorted(room.facts(room.alex)) == [MILK, SWEET]
+    elif named and sentences == 1:
+        assert result.say == f"Hab ich mir gemerkt: {MILK}."
+        assert sorted(room.facts(room.alex)) == [MILK, SWEET, NO_HONEY]
     else:
         assert result.say == f"Alles klar, geändert: {MILK}."
         assert sorted(room.facts(room.alex)) == ([MILK, SWEET] if named else [MILK, NO_HONEY])
@@ -1295,17 +1298,24 @@ def test_a_fact_the_conversation_forgot_has_no_successor() -> None:
 
 
 @pytest.mark.parametrize("names", NAMES)
-def test_three_versions_of_a_fact_in_one_decision_leave_the_last_if_it_is_named(
-    decisions: Decisions, names: str
+@pytest.mark.parametrize("order", ["one decision", "overlapping"])
+def test_three_versions_of_a_fact_leave_the_last_unless_one_decision_gives_two(
+    decisions: Decisions, order: str, names: str
 ) -> None:
+    """What one decision remembers goes only when the call gives its very text. The first fact leads
+    to it only from another sentence."""
+
     async def talk(room: Room) -> None:
         for text in (SWEET_TEA, SWEET):
             room.store.add_memory(room.alex.id, "fact", text)
         tool, arguments = further(names)
         both = [fact(PLAIN, SWEET), (tool, arguments)]
-        said = await room.ask(room.alex.id, "Kaffee jetzt ohne Zucker, genauer gesagt mit Milch.", both)
+        if order == "one decision":
+            said = await room.ask(room.alex.id, "Kaffee ohne Zucker, genauer gesagt mit Milch.", both)
+        else:
+            said = await overtaken(room, decisions, both[:1], both[1:])
         kept, effect = [arguments["text"], SWEET_TEA], "Alles klar, geändert"
-        if names == "nothing":
+        if order == "one decision" and names != "its successor":
             kept, effect = [*kept, PLAIN], "Hab ich mir gemerkt"
         assert sorted(room.facts(room.alex)) == sorted(kept)
         assert said and said[-1].endswith(f"{effect}: {arguments['text']}.")

@@ -172,7 +172,7 @@ class ToolContext:
     last_created: Memory | None = field(init=False, default=None, repr=False)
     # The texts of the facts this decision remembers. Whoever runs all its calls sets them before the
     # first one, so the order of the calls makes no difference. ``remember`` adds its own.
-    told: list[str] = field(init=False, default_factory=list, repr=False)
+    remembers: list[str] = field(init=False, default_factory=list, repr=False)
     spoken_turn: SpokenTurn | None = field(init=False, default=None, repr=False)
     utterance: str = field(init=False, repr=False)
     _conversation: int = field(init=False)

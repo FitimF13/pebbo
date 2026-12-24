@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from difflib import SequenceMatcher
 from typing import Any, NamedTuple
 
@@ -100,24 +101,15 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     facts = store.facts(person.id)
     old = memory_text(text_argument(arguments, "replaces"))
     view = context.facts_in_view()
-    context.told.append(fact)
-    if not old:
-        # Facts of one decision were said together ("um 8 und um 20 Uhr"). Without a name none says
-        # that another no longer holds, whether that one is new, stored before or still to come.
-        others = [text for text in context.told if not same_fact(text, fact)]
-
-        def apart(memories: list[Memory]) -> list[Memory]:
-            return [m for m in memories if not any(same_fact(m.text, text) for text in others)]
-
-        facts = apart(facts)
-        if view is not None:
-            view = apart(view[0]), view[1]
-    stored = settle(facts, fact, old)
+    context.remembers.append(fact)
+    # What else this decision remembers, new or stored before. A call may name one of these as outdated.
+    others = [t for t in context.remembers if not same_fact(t, fact) and not same_fact(t, old)]
+    stored = settle(facts, fact, old, others)
     quiet = passive(arguments)
     if stored.known:
         # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
         return ToolResult(outcome="known")
-    settled = stored if view is None else _in_view(context, view, facts, fact, old, stored)
+    settled = stored if view is None else _in_view(context, view, facts, fact, old, others, stored)
     if settled is None:
         # Someone else stored, edited or deleted it during the wait, or its number was reused.
         return ToolResult(ok=False, outcome="changed")
@@ -177,11 +169,33 @@ class Settled(NamedTuple):
     unclear: bool = False
 
 
-def settle(facts: list[Memory], new: str, old: str = "") -> Settled:
+def _said(memory: Memory, others: Sequence[str]) -> bool:
+    """Whether the decision itself says this fact, in another call."""
+    return any(same_fact(memory.text, text) for text in others)
+
+
+def settle(facts: list[Memory], new: str, old: str = "", others: Sequence[str] = ()) -> Settled:
     """Decide what ``new`` is to ``facts``, all stored facts of the person (decisions 51 and 148).
 
-    ``old`` is what the call gave as the fact that no longer holds. A fact is replaced only when it
-    is clear which one. In doubt the new fact is kept beside the others. Only the same text is known.
+    ``old`` is what the call gave as the fact that no longer holds. ``others`` are the other facts
+    of the same decision, without ``old``. They were said together ("um 8 und um 20 Uhr"), so none
+    goes for another. They still count as stored facts: leaving them out would make a fact that
+    nobody mentioned look like the one that is meant.
+    """
+    found = _rules(facts, new, old)
+    if found.replaced is not None and _said(found.replaced, others):
+        return Settled()
+    if found.unclear and not old and _rules([m for m in facts if not _said(m, others)], new) == Settled():
+        # Only facts that were said together are alike. None of them may be outdated.
+        return Settled()
+    return found
+
+
+def _rules(facts: list[Memory], new: str, old: str = "") -> Settled:
+    """The rules for one new fact on its own.
+
+    A fact is replaced only when it is clear which one. In doubt the new fact is kept beside the
+    others. Only the same text is known.
     """
     stored = any(same_fact(m.text, new) for m in facts)
     if old:
@@ -215,6 +229,7 @@ def _in_view(
     facts: list[Memory],
     new: str,
     old: str,
+    others: Sequence[str],
     settled: Settled,
 ) -> Settled | None:
     """What the decision on this sentence may replace (decision 160), or ``None`` if someone else
@@ -234,8 +249,8 @@ def _in_view(
             return None
         steps = context.succession(named)
         successor = steps[-1].stored
-        if successor is None:
-            # It forgot the fact, so nothing stands in its place.
+        if successor is None or _said(successor, others):
+            # It forgot the fact, or this decision says what stands in its place. Neither is outdated.
             return Settled()
         if successor not in facts:
             return None
@@ -244,13 +259,13 @@ def _in_view(
         if all(step.named for step in steps):
             return Settled(replaced=successor)
         return Settled(replaced=settle([successor], new).replaced)
-    if settle(seen, new, old).replaced != settled.replaced:
+    if settle(seen, new, old, others).replaced != settled.replaced:
         return None
     # A fact the conversation replaced is out of the question, and the rule holds for what
     # stands. One it forgot still counts: if the rule gives another answer with it, the new fact
     # may be about that one ("Vergiss den Honig, ich trinke Kaffee mit Milch"), and nothing goes.
     forgotten = [m for m in gone if context.succession(m)[-1].stored is None]
-    if not old and settle([*seen, *forgotten], new).replaced != settled.replaced:
+    if not old and settle([*seen, *forgotten], new, others=others).replaced != settled.replaced:
         return settled._replace(replaced=None)
     return settled
 
