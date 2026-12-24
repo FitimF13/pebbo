@@ -7,11 +7,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from conftest import LOCAL_MODEL_PORT, refused_model_connections
 from loguru import logger
 from pytest_socket import SocketConnectBlockedError
 
 from pebbo import netguard, runtime
 from pebbo.__main__ import main
+from pebbo.local_http import fetch
 
 
 def test_outbound_connections_are_blocked() -> None:
@@ -28,6 +30,26 @@ def test_asyncio_connections_are_blocked_too() -> None:
 
     with pytest.raises(SocketConnectBlockedError):
         asyncio.run(connect())
+
+
+def test_no_test_reaches_a_model_server_on_this_computer() -> None:
+    # A developer's computer may run Ollama. Whether it does must not change a test.
+    async def connect() -> None:
+        await asyncio.open_connection("127.0.0.1", LOCAL_MODEL_PORT)
+
+    refused_model_connections.clear()
+    for host in ("127.0.0.1", "::1", "localhost"):
+        with (
+            pytest.raises(ConnectionRefusedError, match="Tests never reach"),
+            socket.create_connection((host, LOCAL_MODEL_PORT), timeout=1),
+        ):
+            pass
+    with pytest.raises(ConnectionRefusedError, match="Tests never reach"):
+        asyncio.run(connect())
+    with pytest.raises(OSError, match="Tests never reach"):
+        fetch(f"http://127.0.0.1:{LOCAL_MODEL_PORT}/v1/chat/completions", {}, timeout=1)
+    assert len(refused_model_connections) >= 5
+    refused_model_connections.clear()
 
 
 # TEST-NET-1 is reserved for documentation. It is no public address to the runtime guard, just
