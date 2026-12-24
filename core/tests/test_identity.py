@@ -16,6 +16,7 @@ import re
 import shutil
 import sqlite3
 import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -683,23 +684,60 @@ def test_a_changed_identity_ends_the_trust_of_before(home: Instance) -> None:
     assert not any(line in stored for line in earlier_key)
 
 
-def test_a_link_in_the_place_of_the_identity_is_not_followed(tmp_path: Path, home: Instance) -> None:
-    other = new_instance(tmp_path / "Pebbo Büro")
-    elsewhere = identity.default_directory(other.parent)
+def link_directory(link: Path, target: Path) -> None:
     if sys.platform == "win32":
         import _winapi
 
-        _winapi.CreateJunction(str(home.directory), str(elsewhere))  # Needs no privilege, unlike a link.
+        _winapi.CreateJunction(str(target), str(link))  # Needs no privilege, unlike a link.
     else:
-        elsewhere.symlink_to(home.directory, target_is_directory=True)
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_a_link_in_the_place_of_the_identity_is_not_followed(tmp_path: Path, home: Instance) -> None:
+    """Otherwise one instance would read, use up and clean what belongs to another, whose database
+    it has not locked."""
+    change = identity.request_change(home.database)
+    never_in_place = identity.Identity.generate().document()
+    (home.directory / ".identity-killed").write_bytes(never_in_place)
+    theirs = files(home.directory)
+    other = new_instance(tmp_path / "Pebbo Büro")
+    link_directory(identity.default_directory(other.parent), home.directory)
 
     with pytest.raises(identity.IdentityDamaged):
         identity.load(other)
     with pytest.raises(identity.IdentityError, match="link"):
         identity.request_change(other)
+    for code in ("0000-0000-0000", change.code):
+        with pytest.raises(identity.IdentityError, match="link") as refused:
+            identity.confirm_change(other, code)
+        assert not isinstance(refused.value, identity.ChangeRefused)
 
-    assert files(home.directory) == [identity.IDENTITY_FILE]
+    # The instance the link leads to has everything it had, and its request still works.
+    assert files(home.directory) == theirs
+    assert (home.directory / ".identity-killed").read_bytes() == never_in_place
     assert identity.load(home.database) == home.identity
+    assert identity.confirm_change(home.database, change.code).fingerprint != home.identity.fingerprint
+
+
+def test_a_database_that_is_a_link_to_another_instance_is_not_used(tmp_path: Path, home: Instance) -> None:
+    """Its write lock and its hold would be those of the other instance."""
+    other = tmp_path / "Pebbo Büro" / "pebbo.sqlite3"
+    other.parent.mkdir()
+    try:
+        other.symlink_to(home.database)
+    except OSError:
+        pytest.skip("This account may not create links to files.")
+
+    for attempt in (
+        lambda: identity.load(other),
+        lambda: identity.request_change(other),
+        lambda: identity.confirm_change(other, "0000-0000-0000"),
+    ):
+        with pytest.raises(identity.IdentityError, match="link"):
+            attempt()
+
+    assert files(other.parent) == ["pebbo.sqlite3"]
+    assert files(home.directory) == [identity.IDENTITY_FILE]
 
 
 def rights(directory: Path) -> str:
@@ -745,17 +783,32 @@ def test_an_identity_in_a_directory_that_is_not_kept_for_this_user_is_not_used(h
 
     with pytest.raises(identity.IdentityExposed):
         identity.load(home.database)
+    (home.directory / ".identity-killed").write_bytes(b"synthetic")
     with pytest.raises(identity.IdentityExposed):
         identity.confirm_change(home.database, change.code)
     with pytest.raises(identity.IdentityExposed):
         identity.request_change(home.database)
 
-    assert files(home.directory) == [identity.IDENTITY_FILE]
+    # Nothing in it was read, used up or cleaned.
+    assert files(home.directory) == [".identity-killed", identity.CHANGE_FILE, identity.IDENTITY_FILE]
     assert rights(home.directory) == before
     # In the directory that was made for it, the same file is the identity again.
     shutil.rmtree(home.directory)
     kept.rename(home.directory)
     assert identity.load(home.database) == home.identity
+
+
+def test_a_directory_the_file_system_does_not_keep_private_is_not_left_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As on a drive without access rights, which accepts the request for them without a word."""
+    database = new_instance(tmp_path / "Pebbo Zuhause")
+    monkeypatch.setattr(vault, "is_private_directory", lambda _path: False)
+
+    with pytest.raises(identity.IdentityExposed):
+        identity.request_change(database)
+
+    assert files(database.parent) == ["pebbo.sqlite3"]
 
 
 # A restored instance ---------------------------------------------------------
@@ -802,6 +855,21 @@ def test_an_unfinished_restore_is_held_by_its_directory_alone(tmp_path: Path) ->
         identity.request_change(database)
     with pytest.raises(identity.IdentityHeld):
         identity.confirm_change(database, "0000-0000-0000")
+
+    assert files(work) == ["pebbo.sqlite3"]
+
+
+def test_a_relative_path_into_an_unfinished_restore_is_held_as_well(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work = restored.work_directory(tmp_path / "Pebbo Kopie")
+    new_unchecked_instance(work)
+    monkeypatch.chdir(work)
+
+    with pytest.raises(identity.IdentityHeld):
+        identity.load(Path("pebbo.sqlite3"))
+    with pytest.raises(identity.IdentityHeld):
+        identity.request_change(Path("pebbo.sqlite3"))
 
     assert files(work) == ["pebbo.sqlite3"]
 
@@ -930,6 +998,44 @@ def test_a_change_waits_for_the_write_lock_of_the_database(
     assert identity.confirm_change(home.database, change.code).fingerprint != home.identity.fingerprint
 
 
+# What a second process runs while it changes the instance: it takes the write lock of the database
+# named as its argument, says so, and keeps the lock until its input ends.
+OTHER_PROCESS = """
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+db.execute("BEGIN IMMEDIATE")
+print("locked", flush=True)
+sys.stdin.read()
+db.execute("ROLLBACK")
+"""
+
+
+def test_a_change_waits_for_another_process_as_well(home: Instance, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lock is the database's own, so it also holds between two processes of one instance."""
+    monkeypatch.setattr(identity, "WAIT_SECONDS", 0.2)
+    change = identity.request_change(home.database)
+    other = subprocess.Popen(  # noqa: S603
+        [sys.executable, "-I", "-c", OTHER_PROCESS, str(home.database)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert other.stdout is not None
+        assert other.stdout.readline().strip() == "locked"
+        with pytest.raises(identity.IdentityError, match="in use"):
+            identity.request_change(home.database)
+        with pytest.raises(identity.IdentityError, match="in use"):
+            identity.confirm_change(home.database, change.code)
+        assert files(home.directory) == [identity.CHANGE_FILE, identity.IDENTITY_FILE]
+    finally:
+        other.communicate(timeout=30)
+    assert other.returncode == 0
+
+    # The request of before the other process is still the one that is open.
+    assert identity.confirm_change(home.database, change.code).fingerprint != home.identity.fingerprint
+
+
 def test_a_request_during_a_change_sees_its_result_and_not_the_identity_of_before(
     home: Instance, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1048,24 +1154,112 @@ def test_a_request_or_a_server_certificate_that_could_not_be_written_leaves_noth
         identity.confirm_change(home.database, "0000-0000-0000")
 
 
+def held_open(prefix: str) -> Callable[[Path], bool]:
+    """Files with this prefix cannot be removed, as while a virus scanner has them open."""
+    discard = identity._discard
+    return lambda path: False if path.name.startswith(prefix) else discard(path)
+
+
+def in_use(_source: Any, _target: Any) -> None:
+    raise PermissionError(errno.EACCES, "The file is in use")
+
+
 def test_a_file_that_could_not_be_removed_either_is_named_as_left_behind(
     home: Instance, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(os, "fsync", disk_full)
-    monkeypatch.setattr(identity, "_discard", lambda _path: False)
+    monkeypatch.setattr(identity, "_discard", held_open(".change-"))
 
-    with pytest.raises(identity.IdentityError, match="left there and can be deleted"):
+    with pytest.raises(identity.IdentityError, match="could not be removed") as failed:
         identity.request_change(home.database)
+
+    assert failed.value.left_behind
+    monkeypatch.undo()
+    with pytest.raises(identity.IdentityError) as clean:
+        identity.confirm_change(home.database, "0000-0000-0000")
+    assert not clean.value.left_behind
+
+
+def test_a_key_that_can_neither_take_its_place_nor_be_removed_is_reported_and_removed_next_time(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both fail together while another program has the new file open."""
+    change = identity.request_change(home.database)
+    monkeypatch.setattr(os, "replace", in_use)
+    monkeypatch.setattr(identity, "_discard", held_open(".identity-"))
+
+    with pytest.raises(identity.IdentityError, match="as it was") as failed:
+        identity.confirm_change(home.database, change.code)
+
+    # Not reported as cleaned up: a key that never came into use is still there, for this user only.
+    assert failed.value.left_behind
+    assert "could not be removed" in str(failed.value)
+    assert "key" in str(failed.value)
+    [left] = [path for path in home.directory.iterdir() if path.name.startswith(".identity-")]
+    assert not vault.others_have_access(left)
+    assert str(left) not in str(failed.value) and left.name not in str(failed.value)
+    assert identity.load(home.database) == home.identity
+    # The next change that gets the write lock removes it.
+    monkeypatch.undo()
+    later = identity.request_change(home.database)
+    assert files(home.directory) == [identity.CHANGE_FILE, identity.IDENTITY_FILE]
+    assert identity.confirm_change(home.database, later.code).fingerprint != home.identity.fingerprint
+
+
+def test_a_request_that_can_neither_be_stored_nor_removed_is_reported_as_left(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(os, "replace", in_use)
+    monkeypatch.setattr(identity, "_discard", held_open(".change-"))
+    with pytest.raises(identity.IdentityError, match="could not be removed") as unstored:
+        identity.request_change(home.database)
+    assert unstored.value.left_behind
+    monkeypatch.undo()
+
+    # Stored, but the disk did not confirm it, and it cannot be taken back.
+    monkeypatch.setattr(vault, "sync_directory", drive_gone)
+    monkeypatch.setattr(identity, "_discard", held_open(identity.CHANGE_FILE))
+    with pytest.raises(identity.IdentityError, match="could not be removed") as unconfirmed:
+        identity.request_change(home.database)
+    assert unconfirmed.value.left_behind
+    monkeypatch.undo()
+
+    # Nobody has its code. The next request replaces it and cleans up.
+    assert identity.request_change(home.database).replaces == home.identity.fingerprint
+    assert files(home.directory) == [identity.CHANGE_FILE, identity.IDENTITY_FILE]
+
+
+def test_a_request_file_with_text_that_is_no_code_is_refused_like_a_wrong_code(home: Instance) -> None:
+    identity.request_change(home.database)
+    path = home.directory / identity.CHANGE_FILE
+    content = json.loads(path.read_bytes())
+    path.write_text(
+        json.dumps(content | {"code": "kein Schlüssel für Bär"}, ensure_ascii=False), encoding="utf-8"
+    )
+
+    with pytest.raises(identity.ChangeRefused, match="not the code"):
+        identity.confirm_change(home.database, "0000-0000-0000")
+
+    assert identity.load(home.database) == home.identity
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+
+
+def test_a_server_file_that_was_left_long_ago_is_removed_and_one_in_use_is_not(home: Instance) -> None:
+    left, loading = home.directory / ".server-left", home.directory / ".server-loading"
+    for path in (left, loading):
+        path.write_bytes(b"synthetic")
+    long_ago = time.time() - 2 * 3600
+    os.utime(left, (long_ago, long_ago))
+
+    home.serve()
+
+    assert files(home.directory) == [".server-loading", identity.IDENTITY_FILE]
 
 
 def test_an_identity_that_could_not_take_its_place_leaves_the_one_of_before(
     home: Instance, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     change = identity.request_change(home.database)
-
-    def in_use(_source: Any, _target: Any) -> None:
-        raise PermissionError(errno.EACCES, "The file is in use")
-
     monkeypatch.setattr(os, "replace", in_use)
 
     with pytest.raises(identity.IdentityError, match="as it was") as failed:

@@ -34,7 +34,13 @@ Prepared and not in use: nothing in Pebbo listens with it, hands it out or reads
   its rights are never changed here.
 - **A failure says what it left.** :class:`ChangeRefused` and other errors of a change mean that
   the identity is as it was. Only :class:`ChangeUnclear` means that the new one is in place and
-  the disk did not confirm it. Files that a failed step began are removed again.
+  the disk did not confirm it. A file that a failed step began is removed again. If that fails
+  as well, the error says so (``left_behind``): the file stays in the identity directory, for
+  this user only, and the next change that gets the write lock removes it.
+- **Only the instance's own files.** The directory is always ``identity`` next to the database.
+  A database or a directory that is a link, also a junction on Windows, is refused before
+  anything in it is read, used up or cleaned: it could belong to another instance, whose
+  database this one has not locked.
 
 Messages of :class:`IdentityError` are safe to show and to share. No function here logs, prints or
 puts a key, a certificate, a name or a path into an error.
@@ -88,12 +94,21 @@ CHANGE_VALID = 600.0
 WAIT_SECONDS = 10.0
 # Files that exist only while a change holds that lock. One found at its start is left over.
 _OWN_UNFINISHED = (".change-", ".claimed-", ".identity-")
+# The file a server certificate is loaded from exists for a moment, without that lock. One that is
+# this many seconds old was left over.
+_SERVER_FILE = ".server-"
+_SERVER_FILE_LEFT = 3600.0
+_LINK = "is a link. Only the instance's own files are used, and nothing was read or changed through it."
 
 _LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 
 
 class IdentityError(Exception):
     """The identity cannot be read, used or changed. The message is safe to show and to share."""
+
+    # Whether a file that the failed step began could not be removed again and is still in the
+    # identity directory. The message says so as well.
+    left_behind = False
 
 
 class IdentityMissing(IdentityError):
@@ -171,7 +186,8 @@ class ServerCredentials:
 
         Python's ``ssl`` reads a certificate and its key from a file only. So both are written to
         ``directory``, the instance's identity directory, for the moment of loading, the key
-        encrypted with a password that never leaves this call. The file is removed again.
+        encrypted with a password that never leaves this call. The file is removed again, and
+        one that an earlier call could not remove is removed once it is an hour old.
 
         Raises:
             IdentityError: The file could not be written or the certificate could not be loaded.
@@ -187,8 +203,9 @@ class ServerCredentials:
         # A resumed session would skip the certificate. Python offers no early data.
         context.num_tickets = 0
         path: Path | None = None
+        _sweep_server_files(directory)
         try:
-            path = _temporary(directory, ".server-", self._chain + key)
+            path = _temporary(directory, _SERVER_FILE, self._chain + key)
             context.load_cert_chain(path, password=password)
         except (OSError, ssl.SSLError):
             raise IdentityError("The server certificate could not be loaded.") from None
@@ -458,20 +475,24 @@ def default_directory(data_dir: Path) -> Path:
     return data_dir / IDENTITY_DIR
 
 
-def load(database: Path, directory: Path | None = None) -> Identity:
+def load(database: Path) -> Identity:
     """The identity of the instance with this database. Changes nothing, whatever it finds.
 
-    The identity directory is ``identity`` next to the database.
+    The identity directory is always ``identity`` next to the database.
 
     Raises:
         IdentityHeld: The instance was restored from a backup and is not released yet.
         IdentityMissing: The instance has none, as before the owner gave it one and after a restore.
-        IdentityDamaged: There is an identity file, but it cannot be used.
+        IdentityDamaged: There is an identity file, but it cannot be used, or it or its directory
+            is a link.
         IdentityExposed: The directory of the identity is not closed to other users.
-        IdentityError: The database is missing or cannot be read, so nobody can tell whether the
-            instance may use an identity.
+        IdentityError: The database is missing, a link or cannot be read, so nobody can tell
+            whether the instance may use an identity.
     """
-    directory = directory or default_directory(database.parent)
+    database = database.absolute()
+    directory = default_directory(database.parent)
+    if database.is_symlink():
+        raise IdentityError(f"The database of this instance {_LINK}")
     if not database.exists():
         raise IdentityError("The database of this instance cannot be opened.")
     found = restored.standing(database)
@@ -545,19 +566,27 @@ class Change:
     expires_at: float
 
 
-def request_change(database: Path, directory: Path | None = None, now: float | None = None) -> Change:
+def request_change(database: Path, now: float | None = None) -> Change:
     """Prepare a new identity for the owner to confirm. The identity itself stays as it is.
 
     The request is for what is in place now: no identity, a damaged one, or the present one. An
     earlier request ends with this one. ``database`` is the instance's database, whose write lock
-    is held meanwhile. The identity directory is ``identity`` next to it.
+    is held meanwhile. The identity directory is always ``identity`` next to it.
 
     Raises:
-        IdentityError: The database is in use or missing, or the request could not be stored for
-            this user only. No request is open then, and the identity is as it was.
+        IdentityHeld: The instance was restored from a backup and is not released yet.
+        IdentityExposed: The identity directory is not closed to other users.
+        IdentityError: The database is in use, missing or a link, the directory is a link, or the
+            request could not be stored for this user only.
+
+    The identity is as it was after each of them. A request that was open before is still open if
+    the attempt ended before it got the write lock and a directory it may use: nothing was read
+    or written then. After a failure to store the new request, no request is open, unless the
+    error says that a file was left behind.
     """
     moment = time.time() if now is None else now
-    directory = directory or default_directory(database.parent)
+    database = database.absolute()
+    directory = default_directory(database.parent)
     with _write_lock(database):
         _private(directory)
         _sweep(directory)
@@ -571,39 +600,46 @@ def request_change(database: Path, directory: Path | None = None, now: float | N
         }
         temporary = _temporary(directory, ".change-", (json.dumps(content) + "\n").encode("utf-8"))
         target = directory / CHANGE_FILE
+        unstored = IdentityError("The request could not be stored in the data directory.")
         try:
             os.replace(temporary, target)
         except OSError:
-            _discard(temporary)
-            raise IdentityError("The request could not be stored in the data directory.") from None
+            raise (unstored if _discard(temporary) else _left(unstored)) from None
         try:
             vault.sync_directory(directory)
         except OSError:
-            _discard(target)  # Nobody has its code, so it could only stand in the way.
-            raise IdentityError("The request could not be stored in the data directory.") from None
+            # Nobody has its code, so it could only stand in the way.
+            raise (unstored if _discard(target) else _left(unstored)) from None
     return Change(code, seen.partition(":")[0], moment + CHANGE_VALID)
 
 
-def confirm_change(
-    database: Path, code: str, directory: Path | None = None, now: float | None = None
-) -> Identity:
+def confirm_change(database: Path, code: str, now: float | None = None) -> Identity:
     """Give the instance a new identity, if ``code`` is the one of the request that is open.
 
-    The request is used up by the attempt, whatever its result. The identity of before, also a
-    damaged one, is replaced in one step and not kept. Phones that trusted it must be paired again.
-    The write lock of ``database`` is held from reading the request until the new identity is in
-    place, so what was checked cannot change in between.
+    The identity of before, also a damaged one, is replaced in one step and not kept. Phones that
+    trusted it must be paired again. The write lock of ``database`` is held from reading the
+    request until the new identity is in place, so what was checked cannot change in between.
+
+    Nothing is read, used up or cleaned before the lock is held and the identity directory is
+    known to be the instance's own and closed to others. An attempt that ends before that leaves
+    an open request as it is. From then on the request is used up by the attempt, whatever its
+    result.
 
     Raises:
         ChangeRefused: No request is open, the code is not its code, it is too old, or the
             identity is no longer what the request saw. Nothing was changed.
         ChangeUnclear: The new identity is in place, but the disk did not confirm it.
-        IdentityError: The database is in use or missing, or the new identity could not be stored
-            for this user only. The identity is as it was.
+        IdentityHeld: The instance was restored from a backup and is not released yet.
+        IdentityExposed: The identity directory is not closed to other users.
+        IdentityError: The database is in use, missing or a link, the directory is a link, or the
+            new identity could not be stored for this user only. The identity is as it was. If
+            the file that was begun could not be removed either, the error says so.
     """
     moment = time.time() if now is None else now
-    directory = directory or default_directory(database.parent)
+    database = database.absolute()
+    directory = default_directory(database.parent)
     with _write_lock(database):
+        _own_and_closed(directory)
         request = _claim(directory)
         _sweep(directory)
         try:
@@ -613,16 +649,17 @@ def confirm_change(
                 raise ValueError
         except (KeyError, TypeError, ValueError):
             raise ChangeRefused("The request cannot be read. Request the change again.") from None
-        if not hmac.compare_digest(_hashed(code), expected):
+        # As bytes: a changed file can hold any text in place of the hash.
+        if not hmac.compare_digest(_hashed(code).encode("ascii"), expected.encode("utf-8")):
             raise ChangeRefused("This is not the code of the request. Request the change again.")
         if moment >= expires_at:
             raise ChangeRefused("The request is too old. Request the change again.")
-        _private(directory)
         if _seen(directory) != seen:
             raise ChangeRefused("The identity changed after the request. Request the change again.")
         identity = Identity.generate(moment)
         temporary = _temporary(directory, ".identity-", identity.document())
         target = directory / IDENTITY_FILE
+        failed: IdentityError | None = None
         try:
             if seen != "none":
                 os.replace(temporary, target)
@@ -631,13 +668,18 @@ def confirm_change(
             else:
                 os.link(temporary, target)  # A rename would silently replace the target here.
         except FileExistsError:
-            raise ChangeRefused("The identity changed after the request. Request the change again.") from None
+            failed = ChangeRefused("The identity changed after the request. Request the change again.")
         except OSError:
-            raise IdentityError(
+            failed = IdentityError(
                 "The new identity could not be stored in the data directory. The identity is as it was."
-            ) from None
-        finally:
-            _discard(temporary)  # Still there after a failure, and as a second name after a link.
+            )
+        # Still there after a failure, and as a second name after a link.
+        removed = _discard(temporary)
+        if failed is not None:
+            # What replacing could not move, removing often cannot remove either, for example while
+            # another program has the file open. Then the key of an identity that never came into
+            # use is still there, and saying nothing would pass it off as cleaned up.
+            raise failed if removed else _left(failed, key=True)
         # From here on the new identity is the one in place: a failure no longer means "as it was".
         try:
             vault.sync_directory(directory)
@@ -654,12 +696,15 @@ def _write_lock(database: Path) -> Iterator[None]:
 
     Raises:
         IdentityHeld: The instance was restored from a backup and is not released yet.
-        IdentityError: There is no such database, or it stayed locked for too long.
+        IdentityError: There is no such database, it is a link, or it stayed locked for too long.
     """
-    if restored.is_work_directory(database.absolute().parent):
+    database = database.absolute()
+    if database.is_symlink():
+        raise IdentityError(f"The database of this instance {_LINK}")
+    if restored.is_work_directory(database.parent):
         raise IdentityHeld
     try:
-        uri = f"{database.absolute().as_uri()}?mode=rw"
+        uri = f"{database.as_uri()}?mode=rw"
         db = sqlite3.connect(uri, uri=True, timeout=WAIT_SECONDS, isolation_level=None)
     except (sqlite3.Error, OSError, ValueError):
         raise IdentityError("The database of this instance cannot be opened. Nothing was changed.") from None
@@ -710,22 +755,47 @@ def _claim(directory: Path) -> dict[str, Any]:
 
 
 def _private(directory: Path) -> None:
-    """Make sure the identity directory is there and really closed to other users of this computer.
+    """Make sure the identity directory is there, the instance's own and really closed to others.
 
-    A directory that exists is taken as it is: its rights are checked and never changed.
+    A directory that exists is taken as it is: its rights are checked and never changed. One that
+    was created here and that the file system does not keep private is removed again.
 
     Raises:
         IdentityExposed: The directory is not kept for this user only.
         IdentityError: It is a link, or it could not be created.
     """
     if directory.is_symlink() or directory.is_junction():
-        raise IdentityError("The identity directory is a link. Nothing was written through it.")
+        raise IdentityError(f"The identity directory {_LINK}")
+    created = False
     try:
         with contextlib.suppress(FileExistsError):
             vault.new_private_directory(directory)
+            created = True
             vault.sync_directory(directory.parent)
     except OSError:
         raise IdentityError("The identity directory could not be created for this user only.") from None
+    if not _is_private(directory):
+        if created:
+            with contextlib.suppress(OSError):
+                directory.rmdir()
+        raise IdentityExposed
+
+
+def _own_and_closed(directory: Path) -> None:
+    """Check that the identity directory may be used, without creating or changing anything.
+
+    Before a request is taken out of it or anything in it is removed: through a link, that
+    would happen to another instance, whose database is not locked.
+
+    Raises:
+        ChangeRefused: There is no such directory, so no change was requested either.
+        IdentityExposed: The directory is not kept for this user only.
+        IdentityError: It is a link.
+    """
+    if directory.is_symlink() or directory.is_junction():
+        raise IdentityError(f"The identity directory {_LINK}")
+    if not directory.exists():
+        raise ChangeRefused("No change of the identity was requested.")
     if not _is_private(directory):
         raise IdentityExposed
 
@@ -739,15 +809,43 @@ def _is_private(directory: Path) -> bool:
 
 
 def _sweep(directory: Path) -> None:
-    """Remove what an earlier change left when it was killed. Only while holding the write lock.
+    """Remove what an earlier change left. Only while holding the write lock, in a directory that
+    was checked to be the instance's own.
 
-    Such a file can hold the key of an identity that never was in place. The files a server
-    certificate is loaded from are not touched: they are written without the lock.
+    Such a file can hold the key of an identity that never was in place: a change was killed, or
+    it could not remove the file and said so. The files a server certificate is loaded from are
+    not touched here, because they are written without the lock.
     """
     with contextlib.suppress(OSError):
         for path in directory.iterdir():
             if path.name.startswith(_OWN_UNFINISHED):
                 _discard(path)
+
+
+def _sweep_server_files(directory: Path) -> None:
+    """Remove files a server certificate was loaded from that an earlier call could not remove.
+
+    Loading takes a moment, so one that is an hour old is in nobody's use. Its key is encrypted
+    with a password that no longer exists.
+    """
+    limit = time.time() - _SERVER_FILE_LEFT
+    with contextlib.suppress(OSError):
+        for path in directory.iterdir():
+            if path.name.startswith(_SERVER_FILE):
+                with contextlib.suppress(OSError):
+                    if path.lstat().st_mtime < limit:
+                        _discard(path)
+
+
+def _left(error: IdentityError, *, key: bool = False) -> IdentityError:
+    """The same error for a step that could not remove the file it began either."""
+    what = "A file with the key of an identity that never came into use" if key else "An unfinished file"
+    told = type(error)(
+        f"{error} {what} could not be removed. It stays in the identity directory, for this user only, "
+        "until a later attempt removes it."
+    )
+    told.left_behind = True
+    return told
 
 
 def _discard(path: Path) -> bool:
@@ -766,7 +864,7 @@ def _temporary(directory: Path, prefix: str, content: bytes) -> Path:
 
     Raises:
         IdentityError: It could not be written completely. What was begun is removed again, and
-            the message says so if that failed as well.
+            the error says so if that failed as well.
     """
     try:
         handle, name = tempfile.mkstemp(prefix=prefix, dir=directory)
@@ -778,6 +876,8 @@ def _temporary(directory: Path, prefix: str, content: bytes) -> Path:
             file.flush()
             os.fsync(file.fileno())
     except OSError:
-        left = "" if _discard(Path(name)) else " An unfinished file was left there and can be deleted."
-        raise IdentityError(f"A file could not be written in the identity directory.{left}") from None
+        unwritten = IdentityError("A file could not be written in the identity directory.")
+        if _discard(Path(name)):
+            raise unwritten from None
+        raise _left(unwritten, key=prefix == ".identity-") from None
     return Path(name)
