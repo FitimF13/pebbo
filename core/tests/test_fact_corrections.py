@@ -1,0 +1,428 @@
+"""A corrected fact is told apart from a repeated one, however alike the two texts are (decision 148)."""
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import pytest
+from clients import local_client
+from fastapi.testclient import TestClient
+
+from pebbo import phones
+from pebbo.app import create_app
+from pebbo.store import Memory, Store
+from pebbo.tools import builtin_tools
+from pebbo.tools.corrections import same_text, settle
+from pebbo.tools.memory import SAME_FACT, memory_text, similarity
+from pebbo.tools.registry import GUEST_UNKNOWN, ToolContext, ToolResult
+from pebbo.voice import assistant
+from pebbo.voice.session import ConversationState
+
+UNRELATED = "Spielt Gitarre"
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Store:
+    return Store(tmp_path / "pebbo.sqlite3")
+
+
+class Runner:
+    """Calls ``remember`` through the registry, for one person at a time."""
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+        self.state = ConversationState(store, recognizer=None)
+        self.registry = builtin_tools()
+
+    def remember(self, text: str, replaces: str = "", explicit: bool = True) -> ToolResult:
+        arguments: dict[str, Any] = {"text": text, "explicit": explicit}
+        if replaces:
+            arguments["replaces"] = replaces
+        context = ToolContext(self.store, self.state.person, self.state)
+        return asyncio.run(self.registry.call("remember", arguments, context))
+
+
+def texts(store: Store, person_id: int) -> list[str]:
+    return sorted(m.text for m in store.facts(person_id))
+
+
+def as_good_as_identical(first: str, second: str) -> bool:
+    """Whether the comparison of decision 49 alone takes the two for the same fact."""
+    return similarity(first, second) >= SAME_FACT
+
+
+def changed(text: str) -> str:
+    return f"Alles klar, geändert: {text}."
+
+
+def stored(text: str) -> str:
+    return f"Hab ich mir gemerkt: {text}."
+
+
+NAMED_CORRECTIONS = [
+    # The reported case: the old fact is named exactly.
+    ("Drinks coffee with sugar", "Drinks coffee without sugar", "Drinks coffee with sugar"),
+    # Named as the model writes it: with a subject, a full stop or only the part that changed.
+    ("Drinks coffee with sugar", "Drinks coffee without sugar", "Die Person drinks coffee with sugar."),
+    ("Drinks coffee with sugar", "Drinks coffee without sugar", "coffee with sugar"),
+    (
+        "Möchte am Wochenende mit der Familie in die Berge fahren",
+        "Möchte am Wochenende nicht mit der Familie in die Berge fahren",
+        "Möchte am Wochenende mit der Familie in die Berge fahren",
+    ),
+    (
+        "Hat keine Allergie gegen Erdnüsse und Haselnüsse",
+        "Hat eine Allergie gegen Erdnüsse und Haselnüsse",
+        "Hat keine Allergie gegen Erdnüsse und Haselnüsse",
+    ),
+    # Almost the same name.
+    (
+        "Tochter Anna hat am 12. Mai Geburtstag",
+        "Tochter Anne hat am 12. Mai Geburtstag",
+        "Tochter Anna hat am 12. Mai Geburtstag",
+    ),
+    (
+        "Sister Marta lives in Zurich with her two children",
+        "Sister Marla lives in Zurich with her two children",
+        "Sister Marta lives in Zurich with her two children",
+    ),
+    # A day of the week, written out.
+    (
+        "Plays tennis on Tuesdays with her sister",
+        "Plays tennis on Thursdays with her sister",
+        "Plays tennis on Tuesdays with her sister",
+    ),
+]
+
+
+@pytest.mark.parametrize(("old", "new", "replaces"), NAMED_CORRECTIONS)
+def test_a_correction_that_names_the_old_fact_is_not_a_duplicate(
+    store: Store, old: str, new: str, replaces: str
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", old)
+    store.add_memory(alex.id, "fact", UNRELATED)
+    assert as_good_as_identical(old, new)
+
+    result = runner.remember(new, replaces=replaces)
+
+    assert (result.outcome, result.say) == ("stored", changed(new))
+    assert texts(store, alex.id) == sorted([new, UNRELATED])
+
+
+CHANGED_NUMBERS = [
+    ("Tochter Mia hat am 12. Mai Geburtstag", "Tochter Mia hat am 13. Mai Geburtstag"),
+    ("Dentist appointment on 12 March at 9:15", "Dentist appointment on 13 March at 9:15"),
+    ("Dentist appointment on 12 March at 9:15", "Dentist appointment on 12 March at 9:45"),
+    ("Takes 20 mg of the medication every morning", "Takes 40 mg of the medication every morning"),
+    ("Nimmt jeden Morgen 20mg des Medikaments", "Nimmt jeden Morgen 40mg des Medikaments"),
+    ("Was born in Lucerne in 1984", "Was born in Lucerne in 1948"),
+    ("Hat zwei Katzen und 3 Hunde zu Hause", "Hat zwei Katzen und 4 Hunde zu Hause"),
+    ("Steht unter der Woche um 7 Uhr auf", "Steht unter der Woche um 7:30 Uhr auf"),
+]
+
+
+@pytest.mark.parametrize(("old", "new"), CHANGED_NUMBERS)
+@pytest.mark.parametrize("explicit", [True, False])
+def test_a_changed_number_is_never_a_duplicate(store: Store, old: str, new: str, explicit: bool) -> None:
+    # Small models often leave "replaces" out, and one digit hardly changes how alike two texts are.
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", old)
+    store.add_memory(alex.id, "fact", UNRELATED)
+    assert as_good_as_identical(old, new)
+
+    result = runner.remember(new, explicit=explicit)
+
+    # Also a change heard in passing is said, so nobody loses a date without hearing of it.
+    assert (result.outcome, result.say) == ("stored", changed(new))
+    assert texts(store, alex.id) == sorted([new, UNRELATED])
+
+
+REPETITIONS = [
+    # (stored, said again, replaces)
+    ("Drinks coffee with sugar", "drinks coffee, with sugar.", ""),
+    ("Drinks coffee with sugar", "Drinks coffee with sugar", "Drinks coffee with sugar"),
+    ("Trinkt Kaffee mit Zucker", "Die Person trinkt Kaffee mit Zucker.", "Trinkt Kaffee mit Zucker"),
+    ("Wohnt an der Hauptstraße 5 in Bern", "Wohnt an der Hauptstrasse 5 in Bern", ""),
+    ("Steht unter der Woche um 07:30 Uhr auf", "Steht unter der Woche um 7.30 Uhr auf", ""),
+    ("Verdient 5'200 Franken im Monat bei der Arbeit", "Verdient 5200 Franken im Monat bei der Arbeit", ""),
+    ("Nimmt jeden Morgen 20 mg des Medikaments", "Nimmt jeden Morgen 20mg des Medikaments", ""),
+    # Another wording of the same thing, with nothing that says it was meant as a change.
+    ("Trinkt gerne Kaffee mit Milch am Morgen", "Trinkt gern Kaffee mit Milch am Morgen", ""),
+    ("The spare key is in the drawer of the hallway", "The spare key is in the drawers of the hallway", ""),
+]
+
+
+@pytest.mark.parametrize(("old", "again", "replaces"), REPETITIONS)
+def test_a_repetition_stays_a_duplicate(store: Store, old: str, again: str, replaces: str) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    kept = store.add_memory(alex.id, "fact", old)
+    assert as_good_as_identical(old, memory_text(again))
+
+    result = runner.remember(again, replaces=replaces)
+
+    assert (result.outcome, result.say) == ("known", "")
+    assert store.facts(alex.id) == [kept]
+
+
+UNCLEAR_REFERENCES = [
+    # The model gave the new fact as the old one.
+    "Drinks coffee without sugar",
+    # Another stored fact.
+    "Drinks cocoa with sugar",
+    # Not the part that differs.
+    "Drinks coffee",
+    # Nothing that is stored.
+    "Goes swimming on Fridays",
+]
+
+
+@pytest.mark.parametrize("replaces", UNCLEAR_REFERENCES)
+def test_a_reference_that_does_not_name_the_fact_changes_nothing(store: Store, replaces: str) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    before = [
+        store.add_memory(alex.id, "fact", "Drinks coffee with sugar"),
+        store.add_memory(alex.id, "fact", "Drinks cocoa with sugar"),
+    ]
+
+    result = runner.remember("Drinks coffee without sugar", replaces=replaces)
+
+    assert result.outcome == "known" and result.say == ""
+    assert sorted(store.facts(alex.id), key=lambda m: m.id) == before
+
+
+def test_a_reference_that_fits_two_facts_alike_is_not_guessed(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    before = [
+        store.add_memory(alex.id, "fact", "Tochter Anna hat am 12. Mai Geburtstag"),
+        store.add_memory(alex.id, "fact", "Tochter Anne hat am 12. Mai Geburtstag"),
+    ]
+    reference = "Tochter Ann hat am 12. Mai Geburtstag"
+    assert similarity(reference, before[0].text) == similarity(reference, before[1].text)
+
+    result = runner.remember("Tochter Anni hat am 12. Mai Geburtstag", replaces=reference)
+
+    assert result.outcome == "known"
+    assert sorted(store.facts(alex.id), key=lambda m: m.id) == before
+
+
+def test_a_similar_fact_about_someone_else_is_kept_beside_the_new_one(store: Store) -> None:
+    # Another name and another date: nothing says that the fact about Anna was meant.
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    anna = "Tochter Anna hat am 12. Mai Geburtstag"
+    anne = "Tochter Anne hat am 13. Mai Geburtstag"
+    store.add_memory(alex.id, "fact", anna)
+    assert as_good_as_identical(anna, anne)
+
+    result = runner.remember(anne)
+
+    assert (result.outcome, result.say) == ("stored", stored(anne))
+    assert texts(store, alex.id) == [anna, anne]
+
+    # A correction that names one of the two changes that one only.
+    later = "Tochter Anne hat am 14. Mai Geburtstag"
+    assert as_good_as_identical(later, anna) and as_good_as_identical(later, anne)
+    assert runner.remember(later, replaces=anne).say == changed(later)
+    assert texts(store, alex.id) == [anna, later]
+
+    # And so does a new date for one of them, without a name for the old fact.
+    newest = "Tochter Anna hat am 2. Mai Geburtstag"
+    assert runner.remember(newest).say == changed(newest)
+    assert texts(store, alex.id) == sorted([newest, later])
+
+
+def test_a_number_that_fits_two_stored_facts_replaces_neither(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    first = "Hat am 12. Mai einen Termin beim Zahnarzt in Bern"
+    second = "Hat am 19. Mai einen Termin beim Zahnarzt in Bern"
+    third = "Hat am 26. Mai einen Termin beim Zahnarzt in Bern"
+    store.add_memory(alex.id, "fact", first)
+    store.add_memory(alex.id, "fact", second)
+    assert as_good_as_identical(first, third) and as_good_as_identical(second, third)
+
+    result = runner.remember(third)
+
+    assert (result.outcome, result.say) == ("stored", stored(third))
+    assert texts(store, alex.id) == [first, second, third]
+
+
+def test_only_the_speaker_s_own_fact_is_corrected(store: Store) -> None:
+    runner = Runner(store)
+    alex = store.add_person("Alex", "owner")
+    sara = store.add_person("Sara", "adult")
+    old, new = "Drinks coffee with sugar", "Drinks coffee without sugar"
+    store.add_memory(alex.id, "fact", old)
+    of_sara = store.add_memory(sara.id, "fact", old)
+    date = store.add_memory(sara.id, "fact", "Tochter Mia hat am 12. Mai Geburtstag")
+
+    runner.state.person = alex
+    assert runner.remember(new, replaces=old).say == changed(new)
+    assert texts(store, alex.id) == [new]
+    assert sorted(store.facts(sara.id), key=lambda m: m.id) == [of_sara, date]
+
+    # Alex has no such fact. Naming Sara's, or changing its number, stores a fact of Alex's own.
+    moved = "Tochter Mia hat am 13. Mai Geburtstag"
+    assert runner.remember(moved, replaces=date.text).say == stored(moved)
+    assert texts(store, alex.id) == sorted([new, moved])
+    assert sorted(store.facts(sara.id), key=lambda m: m.id) == [of_sara, date]
+
+
+def test_a_guest_corrects_nothing(store: Store) -> None:
+    runner = Runner(store)
+    alex = store.add_person("Alex", "owner")
+    old = store.add_memory(alex.id, "fact", "Tochter Mia hat am 12. Mai Geburtstag")
+
+    result = runner.remember("Tochter Mia hat am 13. Mai Geburtstag", replaces=old.text)
+
+    assert not result.ok and result.say == GUEST_UNKNOWN
+    assert store.all_memories() == [old]
+
+
+SAME_TEXTS = [
+    ("Drinks coffee with sugar", "drinks coffee, with sugar."),
+    ("Wohnt an der Hauptstraße 5", "Wohnt an der Hauptstrasse 5"),
+    ("Um 07:30 Uhr", "um 7.30 Uhr"),
+    ("Verdient 5'200 Franken", "Verdient 5200 Franken"),
+    ("Verdient 5’200 Franken", "Verdient 5200 Franken"),
+    ("Nimmt 20 mg", "Nimmt 20mg"),
+]
+OTHER_TEXTS = [
+    ("Hat 2 Katzen", "Hat 3 Katzen"),
+    ("Hat 2 Katzen und 3 Hunde", "Hat 3 Katzen und 2 Hunde"),
+    ("Um 7 Uhr", "Um 7:30 Uhr"),
+    ("Wohnt in Zimmer 12", "Wohnt in Zimmer 1 2"),
+    ("Kostet 5'20 Franken", "Kostet 520 Franken"),
+    ("Misst 5 m²", "Misst 5 m³"),
+    ("Tochter Anna", "Tochter Anne"),
+    ("Anna mag Tom", "Tom mag Anna"),
+]
+
+
+@pytest.mark.parametrize(("first", "second"), SAME_TEXTS)
+def test_writing_alone_makes_no_difference(first: str, second: str) -> None:
+    assert same_text(first, second) and same_text(second, first)
+
+
+@pytest.mark.parametrize(("first", "second"), OTHER_TEXTS)
+def test_other_words_and_numbers_do(first: str, second: str) -> None:
+    assert not same_text(first, second) and not same_text(second, first)
+
+
+def fact(number: int, text: str) -> Memory:
+    return Memory(number, 1, "fact", text, "said", 0.0)
+
+
+def test_settling_names_what_is_corrected_or_that_nothing_is() -> None:
+    sugar = fact(1, "Drinks coffee with sugar")
+    new = "Drinks coffee without sugar"
+
+    assert settle(new, [sugar]) == (True, None)
+    assert settle(new, [sugar], named=sugar, old="coffee with sugar") == (False, sugar)
+    # The reference must hold what the correction changes, and nothing of the new fact.
+    assert settle(new, [sugar], named=sugar, old="Drinks coffee") == (True, None)
+    assert settle(new, [sugar], named=sugar, old=new) == (True, None)
+    # A fact that is stored in the very same words is known, whatever else is named.
+    twice = fact(2, "drinks coffee without sugar")
+    assert settle(new, [sugar, twice], named=sugar, old=sugar.text) == (True, None)
+
+    # The same words in another order tell nothing apart. Only the exact old fact names it then.
+    bern = fact(3, "Fährt montags nach Bern und dienstags nach Basel")
+    swapped = "Fährt dienstags nach Bern und montags nach Basel"
+    assert settle(swapped, [bern], named=bern, old="montags nach Bern") == (True, None)
+    assert settle(swapped, [bern], named=bern, old=bern.text + ".") == (False, bern)
+
+    # Numbers: one fact with the same words is corrected, two are not, and other words neither.
+    cats = fact(4, "Hat 2 Katzen")
+    assert settle("Hat 3 Katzen", [cats]) == (False, cats)
+    assert settle("Hat 3 Katzen", [cats, fact(5, "Hat 4 Katzen")]) == (False, None)
+    assert settle("Hat 3 Kater", [cats]) == (False, None)
+    # A stored fact with these numbers makes the new one known, unless one differs in a number only.
+    assert settle("Hat 3 Kater", [cats, fact(6, "Hat 3 Katern")]) == (True, None)
+    assert settle("Hat 3 Katzen", [cats, fact(6, "Hat 3 Katzern")]) == (False, cats)
+
+
+class FakeModel:
+    """Stands in for the language model: the answer and the action agent's decision."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.actions: list[list[tuple[str, dict[str, Any]]]] = []
+        self.prompts: list[str] = []
+
+        def complete(_base_url: str, _model: str, messages: list[dict[str, Any]]) -> str:
+            self.prompts.append("\n".join(str(message["content"]) for message in messages))
+            return "[neutral] Gut."
+
+        def choose_actions(*_arguments: Any, **_options: Any) -> list[tuple[str, dict[str, Any]]]:
+            return self.actions.pop(0) if self.actions else []
+
+        monkeypatch.setattr("pebbo.chat.complete", complete)
+        monkeypatch.setattr(assistant, "choose_actions", choose_actions)
+
+    def says(self, text: str, replaces: str = "") -> None:
+        arguments = {"text": text, "explicit": True, "replaces": replaces}
+        self.actions.append([("remember", arguments)])
+
+
+def paired(client: TestClient, person_id: int) -> dict[str, str]:
+    pairing = client.post("/api/control/phones/pairings", json={"person_id": person_id}).json()
+    reply = client.post("/api/app/pair", json={"code": pairing["code"], "name": "Testhandy"})
+    assert reply.status_code == 200, reply.text
+    return {"Authorization": f"Bearer {reply.json()['token']}"}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "question"),
+    [
+        ("Drinks coffee with sugar", "Drinks coffee without sugar", "How do I drink my coffee?"),
+        (
+            "Tochter Mia hat am 12. Mai Geburtstag",
+            "Tochter Mia hat am 13. Mai Geburtstag",
+            "Wann hat Mia Geburtstag?",
+        ),
+    ],
+)
+def test_a_correction_in_the_app_chat_survives_a_restart_and_leaves_no_old_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, new: str, question: str
+) -> None:
+    monkeypatch.setenv("PEBBO_HOST", "0.0.0.0")  # noqa: S104 - only read, nothing binds
+    monkeypatch.delenv("PEBBO_APP_ADDRESS", raising=False)
+    monkeypatch.setattr(phones, "local_addresses", lambda: ["192.168.1.20"])
+    model = FakeModel(monkeypatch)
+    database = tmp_path / "pebbo.sqlite3"
+    store = Store(database)
+    alex = store.add_person("Alex", "owner")
+    sara = store.add_person("Sara", "adult")
+    store.add_memory(alex.id, "fact", old)
+    store.add_memory(alex.id, "fact", UNRELATED)
+    store.add_memory(sara.id, "fact", old)
+    client = local_client(create_app(store=store))
+    phone_of_alex, phone_of_sara = paired(client, alex.id), paired(client, sara.id)
+
+    # Sara's phone names the fact in the words Alex's has. Only her own is corrected.
+    model.says(new, replaces=old)
+    reply = client.post("/api/app/chat", json={"text": "Das stimmt nicht mehr"}, headers=phone_of_sara)
+    assert reply.status_code == 200 and reply.json()["actions"] == [changed(new)]
+    assert texts(store, alex.id) == sorted([old, UNRELATED]) and texts(store, sara.id) == [new]
+
+    model.says(new, replaces=old)
+    reply = client.post("/api/app/chat", json={"text": "Das stimmt nicht mehr"}, headers=phone_of_alex)
+    assert reply.status_code == 200 and reply.json()["actions"] == [changed(new)]
+    # Said again, it is known and nothing is announced.
+    model.says(new, replaces=old)
+    again = client.post("/api/app/chat", json={"text": "Das stimmt nicht mehr"}, headers=phone_of_alex)
+    assert again.json()["actions"] == []
+
+    restarted = Store(database)
+    assert texts(restarted, alex.id) == sorted([new, UNRELATED])
+    assert texts(restarted, sara.id) == [new]
+    client = local_client(create_app(store=restarted))
+    model.prompts.clear()
+    client.post("/api/app/chat", json={"text": question}, headers=phone_of_alex)
+    assert new in model.prompts[0] and old not in model.prompts[0]

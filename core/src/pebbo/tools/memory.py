@@ -9,12 +9,15 @@ from typing import Any
 from loguru import logger
 
 from pebbo.store import Memory, Store
+from pebbo.tools.corrections import settle
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, passive, speaker, text_argument
 
 # How alike two facts must be to count as the same (0 to 1).
 SAME_FACT = 0.92
 # A stored fact this alike, starting with the same word, is the same topic and gets updated.
 SAME_TOPIC = 0.8
+# How alike the agent's words for the fact it replaces must be to a stored fact to name it.
+NAMED_FACT = 0.6
 _WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
 _MEMORY_SUBJECT = re.compile(
     r"^\s*(?:die person|der nutzer|die nutzerin|der benutzer|die benutzerin|der user|die userin)\s+",
@@ -82,15 +85,17 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     if not fact:
         return ToolResult(ok=False, outcome="empty")
     store = context.store
-    known = next(
-        (m for m in store.facts(person.id) if similarity(m.text, fact) >= SAME_FACT),
-        None,
-    )
+    facts = store.facts(person.id)
+    old = text_argument(arguments, "replaces")
+    near = [m for m in facts if similarity(m.text, fact) >= SAME_FACT]
+    # As alike as a repetition. A changed number or a correction of a named fact is none (decision 148).
+    given = memory_text(old)
+    settled = settle(fact, near, _named(facts, given), given) if near else None
     quiet = passive(arguments)
-    if known is not None:
+    if settled is not None and settled.duplicate:
         # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
         return ToolResult(outcome="known")
-    replaced = _replaced(store, person.id, text_argument(arguments, "replaces"), fact)
+    replaced = settled.corrected if settled is not None else _replaced(store, person.id, old, fact)
     if replaced is not None:
         store.delete_memory(replaced.id)
     memory = store.add_memory(person.id, "fact", fact, source="learned" if quiet else "said")
@@ -101,6 +106,17 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     return ToolResult(
         "" if quiet else f"Hab ich mir gemerkt: {memory.text}.", outcome="stored", data={"text": fact}
     )
+
+
+def _named(facts: list[Memory], old: str) -> Memory | None:
+    """The one stored fact that the agent's words for the old fact fit best, if any does."""
+    if not old:
+        return None
+    alike = sorted(((similarity(m.text, old), m) for m in facts), key=lambda pair: pair[0], reverse=True)
+    if not alike or alike[0][0] < NAMED_FACT:
+        return None
+    # Two facts that fit equally well: which one was meant is anyone's guess.
+    return None if len(alike) > 1 and alike[1][0] == alike[0][0] else alike[0][1]
 
 
 def _replaced(store: Store, person_id: int, old: str, new: str) -> Memory | None:
