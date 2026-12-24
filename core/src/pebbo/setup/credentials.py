@@ -38,7 +38,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
 
-from pebbo import vault
+from pebbo import restored, vault
 from pebbo.setup.install import DATABASE
 from pebbo.setup.report import Item, Report, command, shell_path
 
@@ -106,7 +106,7 @@ def _check_stored(database: Path, data_dir: Path) -> list[Item]:
     except sqlite3.Error:
         return [Item("credentials", "skipped", "The database cannot be read.")]
     key_dir = vault.default_key_dir(database)
-    if problem := blocked(state, key_dir):
+    if problem := blocked(state, key_dir, held=restored.standing(database) == "held"):
         items = [Item("credentials", "error", problem.message, problem.fix)]
     elif state.plain:
         message = f"{_count(state.plain)} not encrypted yet."
@@ -176,8 +176,12 @@ def _count(number: int) -> str:
     return "1 stored credential is" if number == 1 else f"{number} stored credentials are"
 
 
-def blocked(state: vault.Protection, key_dir: Path) -> Item | None:
-    """Why stored credentials cannot be read at all, with what the owner can do."""
+def blocked(state: vault.Protection, key_dir: Path, *, held: bool) -> Item | None:
+    """Why stored credentials cannot be read at all, with what the owner can do.
+
+    An instance that is ``held`` back starts no control centre and is not released without its key.
+    """
+    again = "Restore the backup again into another new directory."
     lost = "remove the entries that need it in the control centre and add them again"
     if state.key == "damaged":
         message = f"The key file {vault.KEY_FILE} cannot be read, so credentials cannot be used or stored."
@@ -185,12 +189,12 @@ def blocked(state: vault.Protection, key_dir: Path) -> Item | None:
             f"Restore {key_dir} from your backup and keep the damaged file. If the key is lost for good, "
             f"move the damaged file away and {lost}."
         )
-        return Item("credentials", "error", message, fix)
+        return Item("credentials", "error", message, again if held else fix)
     if state.locked:
         reason = "the key is missing" if state.key == "none" else "they belong to a key that is not here"
         message = f"{_count(state.locked)} unreadable because {reason}."
         fix = f"Restore {key_dir} from your backup. If the key is lost for good, {lost}."
-        return Item("credentials", "error", message, fix)
+        return Item("credentials", "error", message, again if held else fix)
     return None
 
 
@@ -239,8 +243,8 @@ def _calendar_errors(db: sqlite3.Connection) -> int:
     return int(db.execute(query).fetchone()[0])
 
 
-def _refused(state: vault.Protection, key_dir: Path, report: Report) -> bool:
-    problem = blocked(state, key_dir)
+def _refused(db: sqlite3.Connection, state: vault.Protection, key_dir: Path, report: Report) -> bool:
+    problem = blocked(state, key_dir, held=restored.waits(db))
     if problem:
         report.items.append(
             Item("credentials", "failed", f"{problem.message} Nothing was changed.", problem.fix)
@@ -252,7 +256,7 @@ def _migrate(database: Path, report: Report) -> None:
     key_dir = vault.default_key_dir(database)
     with session(database, report.dry_run) as db:
         state = vault.survey(db, key_dir)
-        if _refused(state, key_dir, report):
+        if _refused(db, state, key_dir, report):
             return
         if not state.plain and not state.residue:
             message = "No stored credential needs encrypting. The database file was not rewritten."
@@ -330,7 +334,7 @@ def _rotate(database: Path, report: Report) -> None:
     key_dir = vault.default_key_dir(database)
     with session(database, report.dry_run) as db:
         state = vault.survey(db, key_dir)
-        if _refused(state, key_dir, report):
+        if _refused(db, state, key_dir, report):
             return
         if state.plain:
             message = f"{_count(state.plain)} not encrypted yet. Nothing was changed."

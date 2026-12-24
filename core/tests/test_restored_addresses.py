@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
@@ -369,8 +371,115 @@ def test_a_folder_of_the_earlier_computer_is_looked_for_only_after_the_release(
 
     # Released, the doctor asks where the model is, and here only the recorder hears it.
     assert release(cli, held)[0] == 0
-    seen_by_the_review = list(looked_at)
+    assert looked_at == []  # The review reads the setting as text and does not look for the folder.
     monkeypatch.setattr(checks, "_graphics_card", lambda *_: [])
     code, report = doctor(capsys, held)
     assert ("speech_model", folder) in probes and "speech_models" in items(report)
-    assert looked_at == seen_by_the_review and worker.requests == [] and lookups == []
+    assert looked_at == [] and worker.requests == [] and lookups == []
+
+
+# Advice that can be followed -----------------------------------------------------
+
+LATER = "Once the database can be read: "
+# What is stored, and the values that take the place of NAME=VALUE in the advice.
+ADVISED: dict[str, tuple[dict[str, Any] | None, dict[str, str]]] = {
+    "a usable language": ({"language": "en"}, {}),
+    "an unusable language": ({"language": SECRET}, {"language": "de"}),
+    "an unusable address": (
+        {"llm_base_url": f"http://{EVERYWHERE}:9/v1?key={SECRET}"},
+        {"llm_base_url": "http://127.0.0.1:9/v1"},
+    ),
+    "two unusable settings": (
+        {"language": SECRET, "timezone": f"Nowhere/{SECRET}"},
+        {"language": "de", "timezone": "Europe/Zurich"},
+    ),
+    "no settings file": (None, {}),
+    # Setup refuses the file for the list, whatever else a call names.
+    "a list next to an unusable language": ({"port": [8123], "language": SECRET}, {"language": "de"}),
+}
+
+
+def setup_commands(fix: str, replacements: dict[str, str]) -> list[list[str]]:
+    """The setup commands a fix names, with every setting that has to be replaced or removed in one call."""
+    commands = []
+    for options in re.findall(r"pebbo setup((?: --(?:set|unset) [\w=]+)*)", fix):
+        words = options.split()
+        if words == ["--set", "NAME=VALUE"]:
+            words = [part for name, value in replacements.items() for part in ("--set", f"{name}={value}")]
+        elif words == ["--unset", "NAME"]:
+            words = [part for name in replacements for part in ("--unset", name)]
+        commands.append(words)
+    return commands
+
+
+@pytest.mark.parametrize("case", ADVISED)
+@pytest.mark.parametrize("state", ["free", "held", "interrupted", "unreadable"])
+def test_setup_accepts_every_call_the_advice_names_or_the_advice_says_what_comes_first(
+    hold: Held,
+    database: Path,
+    worker: Worker,
+    lookups: list[str],
+    probes: list[tuple[Any, ...]],
+    capsys: Output,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    case: str,
+) -> None:
+    monkeypatch.setattr(checks, "_graphics_card", lambda *_: [])
+    if state == "held":
+        directory = hold({"timezone": f"Nowhere/{SECRET}"})
+    else:
+        directory = database.parent
+        if state == "interrupted":
+            cut_off("migrate", database)
+        elif state == "free":
+            assert command(capsys, "setup", "--data-dir", directory)[0] == 0
+        else:
+            directory.mkdir()
+            database.write_bytes(b"synthetic, not a database")
+    values, replacements = ADVISED[case]
+    file = directory / "settings.json"
+    file.unlink(missing_ok=True)
+    if values is not None:
+        configured = {"llm_base_url": worker.url, "llm_model": MODEL, "whisper_device": "cpu"}
+        file.write_text(json.dumps({"version": 1, "settings": configured | values}), encoding="utf-8")
+    assert restored.standing(directory / "pebbo.sqlite3") == state
+
+    # Everything a report or a refusal of setup itself says about what to do.
+    _code, report = doctor(capsys, directory)
+    advised = [item["fix"] for item in report["items"]]
+    for setup in ([], ["--set", "port=8300"]):
+        copy = tmp_path / f"refused{len(setup)}"
+        shutil.copytree(directory, copy)
+        code, shown = command(capsys, "setup", "--json", "--data-dir", copy, *setup)
+        assert unseen(shown)
+        advised += json.loads(shown).get("errors", [])
+
+    tried = 0
+    for fix in advised:
+        for words in setup_commands(fix, replacements):
+            tried += 1
+            copy = tmp_path / f"copy{tried}"
+            shutil.copytree(directory, copy)
+            code, shown = command(capsys, "setup", "--json", "--data-dir", copy, *words)
+            if code == 0:
+                assert not fix.startswith(LATER), "The advice names a condition that is not one."
+                continue
+            assert fix.startswith(LATER), (words, fix, shown)
+            # The condition is the right one: with a database that can be read, the call is accepted.
+            again = copy / "pebbo.sqlite3"
+            if state == "interrupted":
+                assert restored.standing(again, recover=True) == "free"
+            else:
+                again.unlink()
+                Store(again).close()
+            assert command(capsys, "setup", "--json", "--data-dir", copy, *words)[0] == 0
+    # An unusable value is advised on in every state, and a call that cannot work in none.
+    if case.startswith("a list"):
+        assert tried == 0 and any("settings.json" in fix for fix in advised)
+    elif case != "a usable language":
+        assert tried > 0
+    else:
+        assert tried == (1 if state in ("free", "held") else 0)
+    assert worker.requests == [] and lookups == []
