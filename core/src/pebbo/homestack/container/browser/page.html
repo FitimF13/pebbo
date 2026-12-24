@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Pebbo</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/page.css" />
+    <script src="/page.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <h1 data-text="title">Home administration</h1>
+      <nav data-label="services" aria-label="Services">
+        <button type="button" data-show="home-assistant">Home Assistant</button>
+        <button type="button" data-show="music-assistant">Music Assistant</button>
+        <button type="button" id="restart" data-text="restart">Back to its start page</button>
+      </nav>
+      <details id="stopped">
+        <summary><span data-text="stopped">Stopped requests</span>: <span id="count">0</span></summary>
+        <p data-text="explained">
+          These hosts are outside this computer. A page wanted to load something from them and was not allowed to.
+        </p>
+        <ul id="hosts"></ul>
+      </details>
+    </header>
+    <p id="notice" role="status"></p>
+    <noscript><p>This page needs JavaScript. / Diese Seite braucht JavaScript.</p></noscript>
+    <main>
+      <!-- No allow-popups and no allow-top-navigation: nothing gets out of the frame. -->
+      <iframe
+        id="home-assistant"
+        title="Home Assistant"
+        hidden
+        sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads"
+        allow="autoplay; fullscreen; clipboard-write"
+      ></iframe>
+      <iframe
+        id="music-assistant"
+        title="Music Assistant"
+        hidden
+        sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-downloads"
+        allow="autoplay; fullscreen; clipboard-write"
+      ></iframe>
+    </main>
+  </body>
+</html>

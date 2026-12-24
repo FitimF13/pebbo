@@ -106,7 +106,7 @@ def _check_stored(database: Path, data_dir: Path) -> list[Item]:
     except sqlite3.Error:
         return [Item("credentials", "skipped", "The database cannot be read.")]
     key_dir = vault.default_key_dir(database)
-    if problem := _blocked(state, key_dir):
+    if problem := blocked(state, key_dir):
         items = [Item("credentials", "error", problem.message, problem.fix)]
     elif state.plain:
         message = f"{_count(state.plain)} not encrypted yet."
@@ -176,7 +176,7 @@ def _count(number: int) -> str:
     return "1 stored credential is" if number == 1 else f"{number} stored credentials are"
 
 
-def _blocked(state: vault.Protection, key_dir: Path) -> Item | None:
+def blocked(state: vault.Protection, key_dir: Path) -> Item | None:
     """Why stored credentials cannot be read at all, with what the owner can do."""
     lost = "remove the entries that need it in the control centre and add them again"
     if state.key == "damaged":
@@ -195,7 +195,7 @@ def _blocked(state: vault.Protection, key_dir: Path) -> Item | None:
 
 
 @contextlib.contextmanager
-def _session(database: Path, dry_run: bool) -> Iterator[sqlite3.Connection]:
+def session(database: Path, dry_run: bool) -> Iterator[sqlite3.Connection]:
     """The database for one command.
 
     A dry run can only read. Otherwise the connection holds the write lock of the database from
@@ -240,7 +240,7 @@ def _calendar_errors(db: sqlite3.Connection) -> int:
 
 
 def _refused(state: vault.Protection, key_dir: Path, report: Report) -> bool:
-    problem = _blocked(state, key_dir)
+    problem = blocked(state, key_dir)
     if problem:
         report.items.append(
             Item("credentials", "failed", f"{problem.message} Nothing was changed.", problem.fix)
@@ -250,7 +250,7 @@ def _refused(state: vault.Protection, key_dir: Path, report: Report) -> bool:
 
 def _migrate(database: Path, report: Report) -> None:
     key_dir = vault.default_key_dir(database)
-    with _session(database, report.dry_run) as db:
+    with session(database, report.dry_run) as db:
         state = vault.survey(db, key_dir)
         if _refused(state, key_dir, report):
             return
@@ -328,7 +328,7 @@ def _clean_up(database: Path, report: Report) -> None:
 
 def _rotate(database: Path, report: Report) -> None:
     key_dir = vault.default_key_dir(database)
-    with _session(database, report.dry_run) as db:
+    with session(database, report.dry_run) as db:
         state = vault.survey(db, key_dir)
         if _refused(state, key_dir, report):
             return
