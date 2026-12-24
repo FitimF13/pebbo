@@ -80,16 +80,28 @@ def rotation(axis: int, degrees: float) -> NDArray[np.float64]:
 
 @dataclass(frozen=True)
 class Surface:
-    """How well a mesh describes solids."""
+    """How well a mesh describes solids. Corners count as the same point only if they are equal."""
 
-    open_edges: int  # directed edges without exactly one opposite edge
+    border: int  # edges that belong to one triangle only: the rim of a hole
+    disordered: int  # edges of three or more triangles, or of two that face opposite ways
     collapsed: int  # triangles with two equal corners; harmless when nothing is open
     shells: list[Mesh]  # connected surfaces, the largest volume first
-    volumes: list[float]  # signed volume of each shell in mm3; negative means inside out or a void
+    volumes: list[float]  # signed volume of each shell in mm3; a closed void inside a solid is negative
 
     @property
     def closed(self) -> bool:
-        return self.open_edges == 0
+        return self.border == 0 and self.disordered == 0
+
+    @property
+    def pieces(self) -> list[tuple[Mesh, float]]:
+        """The shells that are solids of their own, without the walls of closed voids."""
+        return [(shell, size) for shell, size in zip(self.shells, self.volumes, strict=True) if size > 0]
+
+    @property
+    def body(self) -> Mesh:
+        """The largest piece with all voids, without the smaller pieces that hang loose."""
+        voids = [shell for shell, size in zip(self.shells, self.volumes, strict=True) if size <= 0]
+        return np.concatenate([*(shell for shell, _ in self.pieces[:1]), *voids])
 
 
 def surface(mesh: Mesh) -> Surface:
@@ -99,10 +111,12 @@ def surface(mesh: Mesh) -> Surface:
     collapsed = int((~solid).sum())
     faces, mesh = faces[solid], mesh[solid]
     edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
-    forward = edges[:, 0] * len(points) + edges[:, 1]
-    backward = edges[:, 1] * len(points) + edges[:, 0]
-    count = np.unique(forward, return_counts=True)[1]
-    open_edges = int((~np.isin(forward, backward)).sum() + (count > 1).sum())
+    low, high = edges.min(axis=1), edges.max(axis=1)
+    edge, uses = np.unique(low * len(points) + high, return_inverse=True)
+    count = np.bincount(uses, minlength=len(edge))
+    balance = np.bincount(uses, weights=np.where(edges[:, 0] == low, 1, -1), minlength=len(edge))
+    border = int((count == 1).sum())
+    disordered = int(((count > 2) | ((count == 2) & (balance != 0))).sum())
 
     label = np.arange(len(points))
     while True:  # every point takes the smallest label it is connected to
@@ -118,7 +132,7 @@ def surface(mesh: Mesh) -> Surface:
     shells = [mesh[of_face == name] for name in np.unique(of_face)]
     volumes = [volume(shell) for shell in shells]
     order = sorted(range(len(shells)), key=lambda index: -abs(volumes[index]))
-    return Surface(open_edges, collapsed, [shells[i] for i in order], [volumes[i] for i in order])
+    return Surface(border, disordered, collapsed, [shells[i] for i in order], [volumes[i] for i in order])
 
 
 def volume(mesh: Mesh) -> float:
@@ -160,6 +174,9 @@ def crossings(mesh: Mesh, axis: int, step: float, window: tuple[Mesh, Mesh] | No
     )
     pairs = size[:, 0] * size[:, 1]
     total = np.cumsum(pairs)
+    after, last = flat[:, [1, 2, 0]], flat[:, [2, 0, 1]]
+    offset = after[:, :, 0] * last[:, :, 1] - after[:, :, 1] * last[:, :, 0]
+    slope_x, slope_y = after[:, :, 1] - last[:, :, 1], last[:, :, 0] - after[:, :, 0]
     found: list[tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]] = []
     start = 0
     while start < len(pairs):
@@ -170,11 +187,17 @@ def crossings(mesh: Mesh, axis: int, step: float, window: tuple[Mesh, Mesh] | No
         index = np.arange(len(which)) - np.repeat(np.cumsum(count) - count, count)
         row = first[which, 0] + index % size[which, 0]
         column = first[which, 1] + index // size[which, 0]
-        at = np.stack([row, column], axis=1) * step + shift
-        a, b, c = (flat[which, corner] - at for corner in range(3))
-        weight = np.stack([_cross(b, c), _cross(c, a), _cross(a, b)], axis=1)
-        hit = (weight >= 0).all(axis=1) | (weight <= 0).all(axis=1)
-        weight, which = weight[hit], which[hit]
+        x, y = row * step + shift[0], column * step + shift[1]
+        # For each side of the triangle: positive on one side of it, negative on the other. Two triangles
+        # that share a side get exactly opposite numbers, so no ray slips through between them.
+        a, b, c = (
+            np.repeat(offset[start:end, side], count)
+            + x * np.repeat(slope_x[start:end, side], count)
+            + y * np.repeat(slope_y[start:end, side], count)
+            for side in range(3)
+        )
+        hit = np.flatnonzero(((a >= 0) & (b >= 0) & (c >= 0)) | ((a <= 0) & (b <= 0) & (c <= 0)))
+        weight, which = np.stack([a[hit], b[hit], c[hit]], axis=1), which[hit]
         depth = (weight * depths[which]).sum(axis=1) / weight.sum(axis=1)
         found.append((row[hit] * _ROW + column[hit], depth, -np.sign(facing[which])))
         start = end
@@ -189,16 +212,34 @@ def _cross(a: NDArray[np.float64], b: NDArray[np.float64]) -> NDArray[np.float64
     return np.asarray(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0])
 
 
-def folded_rays(mesh: Mesh, step: float) -> int:
+Rays = tuple[Crossings, Crossings, Crossings]
+
+
+def all_rays(mesh: Mesh, step: float) -> Rays:
+    """The crossings along x, y and z, to be used for more than one question."""
+    return (crossings(mesh, X, step), crossings(mesh, Y, step), crossings(mesh, Z, step))
+
+
+def folded_rays(rays: Rays) -> int:
     """Rays that do not simply enter and leave: the surface cuts itself, faces inwards or is open."""
     wrong = 0
-    for axis in range(3):
-        hits = crossings(mesh, axis, step)
-        inside = np.cumsum(hits.turn)
-        last = np.append(hits.ray[1:] != hits.ray[:-1], True)
+    for found in rays:
+        inside = np.cumsum(found.turn)
+        last = np.append(found.ray[1:] != found.ray[:-1], True)
         bad = (inside < 0) | (inside > 1) | (last & (inside != 0))
-        wrong += len(np.unique(hits.ray[bad]))
+        wrong += len(np.unique(found.ray[bad]))
     return wrong
+
+
+def shared_length(a: Rays, b: Rays) -> float:
+    """The longest way that rays along one axis run through both solids together, summed up in mm."""
+    longest = 0.0
+    for first, second in zip(a, b, strict=True):
+        ray, depth, turns = _merged(first, second)
+        inside = np.cumsum(turns, axis=0)
+        length = np.where(ray[1:] == ray[:-1], depth[1:] - depth[:-1], 0.0)
+        longest = max(longest, float(length[(inside[:-1] > 0).all(axis=1)].sum()))
+    return longest
 
 
 @dataclass(frozen=True)
@@ -210,18 +251,21 @@ class Meeting:
     where: Vector | None  # the place of the smallest gap
 
 
-def meeting(a: Mesh, b: Mesh, step: float = 0.25, reach: float = 2.0) -> Meeting:
+def meeting(
+    a: Mesh, b: Mesh, step: float = 0.25, reach: float = 2.0, axes: tuple[int, ...] = (X, Y, Z)
+) -> Meeting:
     """Overlap and smallest gap of two closed solids, looking at gaps of up to ``reach``.
 
     The gap is measured along the axes. On a surface that is tilted against all of them the shortest
-    distance is smaller, by a factor of 0.58 at worst. Turn the meshes first to measure along a fit.
+    distance is smaller, by a factor of 0.58 at worst. Turn the meshes first to measure along a fit, and
+    choose the ``axes`` across it, so that another pair of faces cannot stand in for it.
     """
     (a_low, a_high), (b_low, b_high) = bounds(a), bounds(b)
     window = (np.maximum(a_low, b_low) - reach, np.minimum(a_high, b_high) + reach)
     if (window[0] >= window[1]).any():
         return Meeting(0.0, math.inf, None)
     overlap, gap, where = 0.0, math.inf, None
-    for axis in range(3):
+    for axis in axes:
         first, second = crossings(a, axis, step, window), crossings(b, axis, step, window)
         ray, depth, turns = _merged(first, second)
         if len(ray) < 2:
@@ -247,6 +291,23 @@ def _merged(a: Crossings, b: Crossings) -> tuple[NDArray[np.int64], NDArray[np.f
     # Faces that touch: leave the one solid before entering the other. Rounding in 32 bits is ignored.
     order = np.lexsort((turns.sum(axis=1), np.round(depth, 4), ray))
     return ray[order], depth[order], turns[order]
+
+
+def ray_places(rays: NDArray[np.int64], step: float) -> NDArray[np.float64]:
+    """The two coordinates across the axis for rays from ``crossings``, to within one step."""
+    row = (rays + _ROW // 2) // _ROW
+    return np.stack([row, rays - row * _ROW], axis=1) * step
+
+
+def solid_at(
+    mesh: Mesh, axis: int, level: float, step: float, window: tuple[Mesh, Mesh]
+) -> NDArray[np.int64]:
+    """The rays inside ``window`` that run through material at the depth ``level``."""
+    found = crossings(mesh, axis, step, window)
+    before = found.depth < level
+    rays, index = np.unique(found.ray[before], return_inverse=True)
+    inside = np.bincount(index, weights=found.turn[before], minlength=len(rays))
+    return np.asarray(rays[inside > 0])
 
 
 def _place(ray: int, depth: float, axis: int, step: float) -> Vector:
@@ -293,3 +354,24 @@ def free_span(mesh: Mesh, point: Vector, axis: int) -> tuple[float, float]:
     below = [depth for depth in depths if depth < point[axis]]
     above = [depth for depth in depths if depth >= point[axis]]
     return (below[-1] if below else -math.inf, above[0] if above else math.inf)
+
+
+def bore_depth(mesh: Mesh, start: Vector, axis: int, sign: int, widest: float, step: float = 0.1) -> float:
+    """How far a hole goes on from ``start``, as long as its wall is all around and it stays narrow."""
+    across = [other for other in range(3) if other != axis]
+    near = np.ones(len(mesh), dtype=bool)
+    for other in across:
+        near &= mesh[:, :, other].min(axis=1) < start[other] + widest
+        near &= mesh[:, :, other].max(axis=1) > start[other] - widest
+    mesh = mesh[near]
+    ends = free_span(mesh, start, axis)
+    end = min(60.0, abs(ends[1 if sign > 0 else 0] - start[axis]))
+    depth = 0.0
+    while depth < end:
+        at = list(start)
+        at[axis] += sign * (depth + min(step, end - depth) / 2)
+        spans = [free_span(mesh, (at[0], at[1], at[2]), other) for other in across]
+        if any(high - low > widest for low, high in spans):
+            return depth
+        depth += step
+    return end

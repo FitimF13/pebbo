@@ -51,7 +51,7 @@ The body firmware is not part of `pnpm check`, because it needs ESP-IDF and down
 python hardware/firmware/build_firmware.py --core http://127.0.0.1:8100
 ```
 
-The printed case has an offline check of its STL files, `hardware/case/check_print.py`, which the tests run as well. The supplied files fail it for the reasons in the [print list](../hardware/print-list.md), and a test fails if the list and the check differ. So after a change to `pebbo_case.py`, export the parts again, run the check and update the list. `check_fit.py` and the export need build123d, which is not a dependency of the core.
+The printed case has an offline check of its STL files, `hardware/case/check_print.py`. The tests cover the check itself, on synthetic solids and changed copies of the parts, so they pass although the supplied parts are defective. For the state of the parts, run the check: it ends with 0 only if nothing failed and nothing stayed open. The [print list](../hardware/print-list.md) names both, and a test fails if the names differ from the check. So after a change to `pebbo_case.py`, export the parts again, run the check and update the list, which also says [what a source has to offer](../hardware/print-list.md#for-a-new-export). `check_fit.py` and the export need build123d, which is not a dependency of the core.
 
 To update a component, change its version in `hardware/firmware/xiaozhi/idf_component.yml`, delete `dependencies.lock` in the build folder, let `idf.py reconfigure` write a new one and copy it back. Take only versions that have been public for at least 7 days, and check licence and network code again.
 

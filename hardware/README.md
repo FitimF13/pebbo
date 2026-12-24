@@ -51,7 +51,7 @@ The brain (the computer that runs speech recognition, the language model and the
 
 ```sh
 cd core
-uv run python ../hardware/case/check_print.py     # the supplied STL files; ends with 1 while something is wrong
+uv run python ../hardware/case/check_print.py     # the supplied STL files; ends with 0 only if nothing failed or stayed open
 ```
 
 It needs neither the CAD library nor the network. It checks the files, not a printed part.
@@ -69,18 +69,19 @@ uv run --with vtk --with pillow --with build123d python render.py   # preview im
 
 ## Assembly
 
-This is the order the geometry asks for. Steps marked with † do not work with the supplied files, see the [findings](print-list.md#findings-that-block-printing). The torso must stay open at the bottom until the head is screwed on, so the base comes late.
+This is the order the geometry asks for. Steps marked with † do not work with the supplied files, and ‡ is not proven, see the [findings](print-list.md#findings-that-block-printing) and [what was not checked](print-list.md#not-checked). Nobody has built it yet. The torso must stay open at the bottom until the head and the wings are on, so the base comes late.
 
 1. **Inserts.** Press M3 heat-set inserts into the three holes under the torso, into the bracket shelf in the torso (two of the four, the ones that line up with the bracket's holes) and into the four floor bosses of the head halves.
-2. **Lights.** Solder three wires to each single LED.
-3. **Front of the head.** Glue the visor into the front half from the front. Put the mute plunger into its guide from inside, the flange under the guide, with the cap LED's wires through it †.
-4. **Bracket.** Tilt the bracket through the opening in the torso's floor, behind the shelf, and slide it forward onto the shelf. Screw it down from above, through the opening for the BOX-3. Plug in the USB-C plug and the wires for the PMOD header while the torso is open.
-5. **Wings.** Press the glow inlays into the slots from behind †, lay each LED into its wing cover, thread the wires through the peg and glue the cover in †. Glue the pegs into the torso's sockets.
-6. **BOX-3.** Plug the BOX-3 into the bracket through the torso top.
-7. **Head.** Lower the front half over the BOX-3 from above. It cannot come from the front, because a strip of its floor lies behind the BOX-3. Add the back half from behind with the two dowels †. Screw both to the torso with four M3x8 screws from inside the torso †.
-8. **Base.** Lay the LED ring on the three pillars, LEDs up. Glue the USB-C breakout into the slot at the back. Wire the breakout's 5 V and GND to the ring's 5 V and GND, and to the USB-C plug for the bracket. Chain the lights: ring DOUT to the left wing's DIN, its DOUT to the right wing, then to the cap. Run the ring's DIN with a jumper wire up through the middle of the glowing ring to the bracket's PMOD header, pin IO39.
-9. **Close the body.** Put the glowing ring and the torso on the base and fasten them with three M3x40 screws from under the base.
-10. **Cap.** Glue the cap light into the cap †, the LED into its pocket, and glue the cap onto the plunger with its two pins in the guide holes.
+2. **Wires.** Cut three wires for each of the three single LEDs. Do not solder the LED of the cap yet: its board is wider than the plunger and its guide.
+3. **Front of the head.** Glue the visor into the front half from the front. Thread the wires of the cap LED through the mute plunger and out at its side †. Put the plunger into its guide from inside, the flange under the guide.
+4. **Bracket.** Tilt the bracket through the opening in the torso's floor, behind the shelf, and slide it forward onto the shelf ‡. Screw it down from above, through the opening for the BOX-3. Plug in the USB-C plug and the wires for the PMOD header while the torso is open.
+5. **BOX-3.** Plug the BOX-3 into the bracket through the torso top.
+6. **Head.** Lower the front half over the BOX-3 from above. It cannot come from the front, because a strip of its floor lies behind the BOX-3. Add the back half from behind with the two dowels †. Screw both to the torso with four M3x8 screws from inside the torso (the two front ones †).
+7. **Wings, on the table.** Press the glow inlays into the slots from behind †. Thread the wires through the peg, solder them to the LED, lay it into the wing cover and glue the cover in †.
+8. **Wings, on the body.** Pull the wires into the torso and glue the pegs into its sockets. This comes after the head, because its halves do not pass the wings.
+9. **Base.** Lay the LED ring on the three pillars, LEDs up. Glue the USB-C breakout into the slot at the back. Wire the breakout's 5 V and GND to the ring's 5 V and GND, and to the USB-C plug for the bracket. Chain the lights: ring DOUT to the left wing's DIN, its DOUT to the right wing, then to the cap. Run the ring's DIN with a jumper wire up through the middle of the glowing ring to the bracket's PMOD header, pin IO39.
+10. **Close the body.** Put the glowing ring and the torso on the base and fasten them with three M3x40 screws from under the base.
+11. **Cap.** Thread the wires through the floor of the cap and solder them to its LED. Put the LED into its pocket in the cap light and glue the cap light into the cap †. Glue the cap onto the plunger with its two pins in the guide holes.
 
 Pressing the cap is meant to press the BOX-3's mute button, so that the microphones are off and Pebbo cannot hear anything. Whether 0.4 mm of travel is enough for that is [still to be measured](print-list.md#measurements-still-open).
 
