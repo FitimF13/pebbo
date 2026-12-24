@@ -140,7 +140,11 @@ class Services:
         class Handler(BaseHTTPRequestHandler):
             def _answer(self, status: int, body: bytes) -> None:
                 calls.append((self.path, self.headers.get("Authorization", "").removeprefix("Bearer ")))
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                request = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if self.path == "/api/peer/v2/handoff":
+                    body = json.dumps(
+                        {"status": "received", "delivery": json.loads(request)["delivery"]}
+                    ).encode()
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -150,9 +154,9 @@ class Services:
                 self._answer(200, FEED.encode()) if self.path == FEED_PATH else self._answer(404, b"")
 
             def do_POST(self) -> None:
-                peer = self.path.startswith("/api/peer/")
+                peer = self.path == "/api/peer/v2/handoff"
                 # An integration only has to see the token. Its tools are tested in test_mcp.py.
-                self._answer(200, b'{"status": "received"}') if peer else self._answer(403, b"")
+                self._answer(200 if peer else 403, b"")
 
             def log_message(self, *_arguments: Any) -> None:
                 pass
@@ -193,7 +197,7 @@ LINKED = {
     "/light/mcp": LIGHT_TOKEN,
     "/music/mcp": MUSIC_TOKEN,
     FEED_PATH: "",
-    "/api/peer/handoff": PEER_TOKEN,
+    "/api/peer/v2/handoff": PEER_TOKEN,
 }
 
 
@@ -271,7 +275,7 @@ def test_a_routine_comes_back_as_itself_but_with_a_version_nobody_was_shown(
 ) -> None:
     protected_instance(database)
     store = Store(database)
-    alex = store.add_person("Alex", "owner")
+    [alex] = store.people()
     book, approvals = RoutineBook(store), ApprovalBook(store)
     draft = book.add(
         alex.id, "Licht", "Licht aus", {"type": "time"}, [], [], cooldown_minutes=0, daily_limit=5
@@ -393,7 +397,7 @@ def test_a_database_with_a_write_ahead_log_is_backed_up_with_what_is_in_the_log(
         assert run("create")[0] == 0
 
     with closing(archive.open_database(archive.read(target, PASSWORD).database)) as copy:
-        assert copy.execute("SELECT name FROM people").fetchall() == [("Sara",)]
+        assert copy.execute("SELECT name FROM people ORDER BY id").fetchall() == [("Alex",), ("Sara",)]
 
 
 def test_credentials_from_before_encryption_are_backed_up_and_pointed_out(

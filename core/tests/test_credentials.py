@@ -102,6 +102,7 @@ def unreachable(_url: str, _body: dict[str, Any], _token: str) -> dict[str, Any]
 
 def fill(store: Store) -> None:
     """Store one credential of each kind, and an integration without a token."""
+    store.add_person("Alex", "owner")
     store.add_mcp_server("Home Assistant", SERVER_URL, TOKEN)
     store.add_mcp_server("Offen", "http://127.0.0.1:9/mcp", "")
     book = calendar_book(store)
@@ -117,8 +118,9 @@ def protected_instance(database: Path) -> None:
 
 
 def legacy_instance(database: Path) -> None:
-    """An instance as an earlier version left it: credentials as they were entered, and no key."""
+    """Legacy credentials with no key, paired for private handoffs before secrets migration."""
     store = Store(database)
+    store.add_person("Alex", "owner")
     calendar_book(store)
     Peers(store, "Zuhause", ADDRESS, transport=unreachable)
     store.close()
@@ -140,6 +142,9 @@ def legacy_instance(database: Path) -> None:
             "VALUES ('Büro', 'http://10.0.0.5:8100', ?, ?, 0)",
             (PEER_TOKEN, PEER_HASH),
         )
+        db.execute(
+            "INSERT INTO handoff_people (peer_id, person_id) SELECT peers.id, people.id FROM peers, people"
+        )
 
 
 def stored(database: Path) -> list[str]:
@@ -154,7 +159,7 @@ def sent_token(store: Store) -> tuple[str | None, str]:
 
     def transport(_url: str, _body: dict[str, Any], token: str) -> dict[str, Any]:
         seen.append(token)
-        return {"status": "received"}
+        return {"status": "received", "delivery": _body["delivery"]}
 
     peers = Peers(store, "Zuhause", ADDRESS, transport=transport)
     handoff = peers.prepare("Alex", "synthetic handoff")
@@ -565,7 +570,7 @@ def test_without_its_key_an_instance_runs_but_uses_and_stores_no_credential(
     sink = logger.add(messages.append, level="DEBUG")
 
     store = Store(database)
-    assert store.add_person("Alex", "owner").name == "Alex"  # Everything without credentials works.
+    assert store.add_person("Sam", "adult").name == "Sam"  # Everything without credentials works.
     server = next(server for server in store.mcp_servers() if server.name == "Home Assistant")
     assert (server.token, server.locked) == ("", True)
     [source] = calendar_book(store).sources()
@@ -593,7 +598,7 @@ def test_without_its_key_an_instance_runs_but_uses_and_stores_no_credential(
     assert client.post(f"/api/control/calendar/sources/{source.id}/sync").status_code == 502
     code = client.post("/api/control/instances/invite").json()["code"]
     pairing = {"code": code, "name": "Neu", "address": "http://10.0.0.6:8100", "token": PEER_TOKEN}
-    assert client.post("/api/peer/pair", json=pairing).status_code == 403
+    assert client.post("/api/peer/v2/pair", json=pairing).status_code == 403
     connect = {"address": "http://10.0.0.6:8100", "code": "123456"}
     assert client.post("/api/control/instances/connect", json=connect).status_code == 400
     store.close()

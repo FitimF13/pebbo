@@ -103,6 +103,7 @@ A valid backup is not a reason to go live. These steps are not built yet and bel
 - Refuse a backup from a newer Pebbo that this one cannot run. The version is in `Contents.pebbo`.
 - Meet the conditions in [approvals](approvals.md#after-restoring-a-backup): delete the grants of routines, and let the owner check the rules, the server named as Home Assistant and the pairings before Pebbo starts.
 - End codes for pairing that were open when the backup was made.
+- Keep the [handoff](office.md) history and delivery identifiers. Before either side can exchange messages again, close every restored pending handoff as unconfirmed, revoke the restored peer pairings and have the owner disconnect the old pairings on the other cores. Pair afresh after checking people and destinations. Never resume a send or reuse an old decision. An archive can predate a receipt, rejection or revocation. Opening a database normally cannot detect this rollback and leaves current pending drafts open (decision 137).
 - Point out settings that belong to the old computer, such as `host`, `app_address`, `public_url`, `web_dist` and the address of the language model.
 - Never let the original and the restored instance run at the same time: both hold the same tokens and reminders.
 
