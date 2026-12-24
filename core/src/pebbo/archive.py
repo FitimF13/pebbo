@@ -56,6 +56,8 @@ MEMBERS = frozenset({MANIFEST, DATABASE, KEYRING, SETTINGS})
 # Everything is handled in memory, so nothing unencrypted reaches a disk. This keeps that possible.
 MAX_CONTENT = 256 * 1024 * 1024
 MAX_FILE = 2 * MAX_CONTENT
+# The year 3000 in seconds, the last moment every system can turn into a date.
+MAX_TIME = 32_503_680_000
 
 
 class ArchiveError(Exception):
@@ -75,6 +77,13 @@ class Damaged(ArchiveError):
 class TooLarge(ArchiveError):
     def __init__(self) -> None:
         super().__init__(f"The instance is larger than {MAX_CONTENT >> 20} MiB, too large for a backup.")
+
+
+class DamagedDatabase(ArchiveError):
+    """The database of the instance itself, before it is in any backup."""
+
+    def __init__(self) -> None:
+        super().__init__("The database of this instance is damaged or is not Pebbo's.")
 
 
 class WrongPassword(ArchiveError):
@@ -99,19 +108,14 @@ class Contents:
 
 
 def pack(database: bytes, keyring: bytes | None, settings: bytes | None, password: str) -> bytes:
-    """The backup file for an instance's parts. Checks them first, exactly like :func:`read`.
+    """The backup file for an instance's parts.
 
     Raises:
-        ArchiveError: The password is too short, the parts are too large or do not fit together.
-        VaultError: A stored credential cannot be opened with the keyring.
+        ArchiveError: The password cannot be used, or see :func:`check`.
+        VaultError: See :func:`check`.
     """
     check_password(password)
-    manifest = json.dumps({"pebbo": __version__, "created_at": time.time()}).encode()
-    parts = {MANIFEST: manifest, DATABASE: database, KEYRING: keyring, SETTINGS: settings}
-    present = {name: content for name, content in parts.items() if content is not None}
-    if sum(map(len, present.values())) > MAX_CONTENT:
-        raise TooLarge
-    _contents(present)
+    present = check(database, keyring, settings)
     packed = io.BytesIO()
     with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as inner:
         for name, content in present.items():
@@ -122,14 +126,36 @@ def pack(database: bytes, keyring: bytes | None, settings: bytes | None, passwor
     return b"\n".join((MAGIC + VERSION, encoded, _checksum(encoded, token), token, b""))
 
 
+def check(database: bytes, keyring: bytes | None, settings: bytes | None) -> dict[str, bytes]:
+    """Whether a backup of these parts could be read again. Returns its members. Writes nothing.
+
+    Raises:
+        ArchiveError: The clock is so wrong that the backup could not say when it was made.
+        TooLarge: The parts are too large together.
+        DamagedDatabase: The database is damaged.
+        VaultError: A stored credential cannot be opened with the keyring.
+    """
+    now = time.time()
+    if not 0 <= now < MAX_TIME:
+        raise ArchiveError("The clock of this computer shows an impossible date. Set it first.")
+    manifest = json.dumps({"pebbo": __version__, "created_at": now}).encode()
+    parts = {MANIFEST: manifest, DATABASE: database, KEYRING: keyring, SETTINGS: settings}
+    present = {name: content for name, content in parts.items() if content is not None}
+    if sum(map(len, present.values())) > MAX_CONTENT:
+        raise TooLarge
+    _credentials(database, keyring)
+    return present
+
+
 def unpack(document: bytes, password: str) -> Contents:
     """Open and check a backup file. Works in memory only.
 
     Raises:
-        ArchiveError: See :class:`Unsupported`, :class:`Damaged` and :class:`WrongPassword`.
+        ArchiveError: See :class:`Unsupported`, :class:`Damaged` and :class:`WrongPassword`. Also if
+            the password is no text.
         VaultError: The backup is genuine, but a credential in it cannot be opened with its keyring.
     """
-    lines = document.split(b"\n")
+    lines = document.split(b"\n", 5)  # One part more than a backup has, however many lines a file has.
     if not lines[0].startswith(MAGIC):
         raise ArchiveError("This file is not a Pebbo backup.")
     if lines[0] != MAGIC + VERSION:
@@ -166,7 +192,12 @@ def read(path: Path, password: str) -> Contents:
 
 
 def check_password(password: str) -> None:
-    """Refuse a password that is too short to protect a file others may get hold of."""
+    """Refuse a password for a new backup that protects too little or could not be typed again."""
+    if not password.isprintable():
+        raise ArchiveError(
+            "The password contains a character that is not visible, such as an arrow key or a special "
+            "space. Use letters, digits, punctuation and ordinary spaces."
+        )
     if len(_normalised(password)) < MIN_PASSWORD:
         raise ArchiveError(f"The password must have at least {MIN_PASSWORD} characters.")
 
@@ -189,7 +220,11 @@ def _normalised(password: str) -> str:
 
 def _key(password: str, salt: bytes) -> bytes:
     derived = Argon2id(salt=salt, length=32, iterations=ITERATIONS, lanes=LANES, memory_cost=MEMORY_KIB)
-    return base64.urlsafe_b64encode(derived.derive(_normalised(password).encode("utf-8")))
+    try:
+        text = _normalised(password).encode("utf-8")
+    except UnicodeEncodeError:
+        raise ArchiveError("The password contains a character that is no text. Type it again.") from None
+    return base64.urlsafe_b64encode(derived.derive(text))
 
 
 def _checksum(salt: bytes, token: bytes) -> bytes:
@@ -214,19 +249,37 @@ def _contents(parts: dict[str, bytes]) -> Contents:
     """Check that the parts are complete and belong together."""
     try:
         manifest = json.loads(parts[MANIFEST])
-        pebbo, created_at = str(manifest["pebbo"]), float(manifest["created_at"])
-        document = parts.get(KEYRING)
-        keyring = vault.Keyring.parse(document) if document is not None else None
-        sealed = plain = 0
-        with closing(open_database(parts[DATABASE])) as db:
+        pebbo, created_at = manifest["pebbo"], float(manifest["created_at"])
+        # Both are shown. A comparison with a time that is no number is false.
+        if not (pebbo.isprintable() and len(pebbo) <= 40 and 0 <= created_at < MAX_TIME):
+            raise Damaged
+        database, keyring = parts[DATABASE], parts.get(KEYRING)
+        sealed, plain = _credentials(database, keyring)
+    except (
+        KeyError,
+        TypeError,
+        ValueError,
+        AttributeError,
+        OverflowError,
+        RecursionError,
+        DamagedDatabase,
+    ):
+        raise Damaged from None
+    return Contents(database, keyring, parts.get(SETTINGS), pebbo, created_at, sealed=sealed, plain=plain)
+
+
+def _credentials(database: bytes, document: bytes | None) -> tuple[int, int]:
+    """How many credentials are stored encrypted and unencrypted, after checking that all can be read."""
+    keyring = vault.Keyring.parse(document) if document is not None else None
+    sealed = plain = 0
+    try:
+        with closing(open_database(database)) as db:
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok" or not vault.has_table(db, "people"):
-                raise Damaged
+                raise DamagedDatabase
             for _table, _column, _row, stored in vault.stored_secrets(db):
                 vault.open_value(stored, keyring)
                 sealed += vault.is_sealed(stored)
                 plain += not vault.is_sealed(stored)
-    except (KeyError, TypeError, ValueError, sqlite3.Error):
-        raise Damaged from None
-    return Contents(
-        parts[DATABASE], document, parts.get(SETTINGS), pebbo, created_at, sealed=sealed, plain=plain
-    )
+    except sqlite3.Error:
+        raise DamagedDatabase from None
+    return sealed, plain

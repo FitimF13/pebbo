@@ -6,8 +6,9 @@ also while Pebbo runs or a key change waits. Where the user may only read the da
 gives a read lock instead. The two still fit together: the database is read first, and a keyring
 only ever gains keys. Then it lets go of the database, encrypts, writes the
 file under an unfinished name, reads it back from the disk, opens it with the password, and only
-then gives it its name. Nothing unencrypted is written anywhere, and nothing in the instance is
-changed. An existing file is never replaced.
+then gives it its name. From that moment the backup exists: whatever goes wrong later is reported
+next to it and never removes it. A preview reads and checks the same things. Nothing unencrypted
+is written anywhere, and nothing in the instance is changed. An existing file is never replaced.
 
 ``verify`` opens a backup in memory and checks that it is complete. It does not look at the
 instance and writes nothing. There is no command for restoring yet: ``pebbo.archive.read`` is the
@@ -59,18 +60,17 @@ def create(
     try:
         password = "" if dry_run and password_file is None else _password(password_file, new=True)
         _create(database, target, password, environ, report)
-    except (archive.ArchiveError, vault.VaultError) as error:
-        report.items.append(Item("backup", "failed", f"{error} {_NOTHING}"))
-    except sqlite3.Error as error:
-        report.items.append(_database_problem(error, database, report))
-    except OSError as error:
-        message = f"A file could not be read or written ({type(error).__name__}). {_NOTHING}"
-        report.items.append(Item("backup", "failed", message))
-    except (KeyboardInterrupt, EOFError):
-        report.items.append(Item("stopped", "failed", f"The command was stopped. {_NOTHING}"))
-    if dry_run:
+    except (Exception, KeyboardInterrupt) as error:
+        if _made(report):
+            message = f"The backup is complete. What came after it was cut off ({type(error).__name__})."
+            report.items.append(Item("after_backup", "warning", message))
+        elif problem := _problem(error, database, report):
+            report.items.append(problem)
+        else:
+            raise
+    if dry_run and report.ok:
         report.next.append("Run the same command without --dry-run to apply it.")
-    elif report.ok:
+    elif _made(report):
         report.next.append(command(f"backup verify {shell_path(target)}", data_dir))
     return report
 
@@ -105,7 +105,8 @@ def _create(database: Path, target: Path, password: str, environ: Mapping[str, s
             raise archive.ArchiveError(
                 f"{path.name} is a link. A backup only reads the instance's own files."
             )
-    if database.stat().st_size > archive.MAX_CONTENT:
+    parts = (database, key_dir / vault.KEY_FILE, settings_file)
+    if sum(path.stat().st_size for path in parts if path.is_file()) > archive.MAX_CONTENT:
         raise archive.TooLarge
     with credentials.session(database, report.dry_run) as db:
         state = vault.survey(db, key_dir)
@@ -116,15 +117,23 @@ def _create(database: Path, target: Path, password: str, environ: Mapping[str, s
         content = _image(db)
         keyring = vault.export_keyring(key_dir)
     stored_settings = settings_file.read_bytes() if settings_file.exists() else None
-    _notes(state, environ, report)
     if report.dry_run:
+        archive.check(content, keyring, stored_settings)
+        _notes(state, environ, report)
         report.items.append(Item("backup", "planned", f"Write an encrypted backup to {target}."))
         return
     contents = _write(target, content, keyring, stored_settings, password, report)
-    report.items += [
-        Item("backup", "created", f"Wrote {target} and checked it with the password."),
-        *_describe(contents, report.data_dir),
-    ]
+    _notes(state, environ, report)
+    try:
+        vault.sync_directory(target.parent)
+    except OSError:
+        report.notes.append(f"The disk did not confirm the new file name. Check that {target} is there.")
+    report.items += _describe(contents, report.data_dir)
+
+
+def _made(report: Report) -> bool:
+    """Whether the backup has its name already."""
+    return any(item.status == "created" for item in report.items)
 
 
 def _image(db: sqlite3.Connection) -> bytes:
@@ -147,8 +156,8 @@ def _notes(state: vault.Protection, environ: Mapping[str, str], report: Report) 
         )
     if state.retired:
         report.notes.append(
-            "An earlier key change is not finished. The backup is complete, because it holds the earlier "
-            f"keys too. Finish the change with {command('secrets rotate', report.data_dir)}"
+            "An earlier key change is not finished. A backup holds the earlier keys too, so it can be used "
+            f"all the same. Finish the change with {command('secrets rotate', report.data_dir)}"
         )
     if used := [item.variable for item in settings.SETTINGS.values() if item.variable in environ]:
         report.notes.append(f"Set in the environment and not in the backup: {', '.join(used)}.")
@@ -168,6 +177,22 @@ def _describe(contents: archive.Contents, data_dir: Path) -> list[Item]:
         fix = "Correct them with pebbo setup before Pebbo uses them."
         return [*items, Item("settings", "warning", message, fix)]
     return [*items, Item("settings", "ok", "The settings can be used on this computer.")]
+
+
+def _problem(error: BaseException, database: Path, report: Report) -> Item | None:
+    """Why there is no backup, or ``None`` for an error that nobody expected."""
+    if isinstance(error, archive.DamagedDatabase):
+        return Item("database", "failed", f"{error} {_NOTHING}", command("doctor", report.data_dir))
+    if isinstance(error, archive.ArchiveError | vault.VaultError):
+        return Item("backup", "failed", f"{error} {_NOTHING}")
+    if isinstance(error, sqlite3.Error):
+        return _database_problem(error, database, report)
+    if isinstance(error, OSError):
+        message = f"A file could not be read or written ({type(error).__name__}). {_NOTHING}"
+        return Item("backup", "failed", message)
+    if isinstance(error, KeyboardInterrupt | EOFError):
+        return Item("stopped", "failed", f"The command was stopped. {_NOTHING}")
+    return None
 
 
 def _database_problem(error: sqlite3.Error, database: Path, report: Report) -> Item:
@@ -250,7 +275,11 @@ def _write(
     password: str,
     report: Report,
 ) -> archive.Contents:
-    """Write the backup completely or not at all, and return what is in the file on the disk."""
+    """Write the backup completely or not at all, and return what is in the file on the disk.
+
+    The report says that the backup was created from the moment it has its name, whatever happens.
+    """
+    done = Item("backup", "created", f"Wrote {target} and checked it with the password.")
     document = archive.pack(database, keyring, stored_settings, password)
     # Readable for this user only where the file system knows access rights. A process that is
     # killed leaves this file behind. It is encrypted, and it does not stand in the way of a new try.
@@ -271,16 +300,26 @@ def _write(
         os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         created.append(target)
         os.replace(created[0], target)
+        report.items.append(done)
     except BaseException:
+        if _renamed(created, len(document)):
+            # Stopped right after the backup got its name. It stays, and the report says so.
+            if done not in report.items:
+                report.items.append(done)
+            raise
         if left := [str(path) for path in created if not _removed(path)]:
             message = f"Not finished and no backup, delete it: {', '.join(left)}"
             report.items.append(Item("unfinished", "failed", message))
         raise
-    try:
-        vault.sync_directory(target.parent)
-    except OSError:
-        report.notes.append(f"The disk did not confirm the new file name. Check that {target} is there.")
     return contents
+
+
+def _renamed(created: list[Path], size: int) -> bool:
+    """Whether the finished file took the place of the empty one that kept its name free."""
+    try:
+        return len(created) == 2 and not created[0].exists() and created[1].stat().st_size == size
+    except OSError:
+        return False
 
 
 def _removed(path: Path) -> bool:

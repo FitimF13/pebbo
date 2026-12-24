@@ -14,10 +14,12 @@ uv run pebbo backup create /media/usb/pebbo-2026-12-24.backup
 uv run pebbo backup verify /media/usb/pebbo-2026-12-24.backup
 ```
 
-- **The password** is typed twice, without being shown, and needs at least 12 characters. Several random words are a good choice. Nobody can open the backup without it, including you, so keep it somewhere else than the file. For an agent or a scheduled job, `--password-file <file>` reads it from a file with the password as its only line. It is never accepted as an argument or a variable, because other programs can see those. Keep such a file readable for your user only, and never next to the backup.
+- **The password** is typed twice, without being shown, and needs at least 12 characters. Characters that are not visible, such as an arrow key or a non-breaking space, are refused, because they are hard to type again. Several random words are a good choice. Nobody can open the backup without it, including you, so keep it somewhere else than the file. For an agent or a scheduled job, `--password-file <file>` reads it from a file with the password as its only line. It is never accepted as an argument or a variable, because other programs can see those. Keep such a file readable for your user only, and never next to the backup.
 - **Pebbo may keep running.** The command takes the database for a moment. A credential or a key change that is being stored at that time is in the backup completely or not at all. If something else holds the database for longer than ten seconds, the command stops without a backup.
-- **A file is never replaced.** The command refuses a name that is taken, a directory that does not exist and a place inside the data directory, also through a link.
-- **`create` checks its own work:** it writes the file under a name ending in `.unfinished`, reads it back from the disk, opens it with the password and only then gives it its name.
+- **A file is never replaced.** The command refuses a name that is taken, a directory that does not exist and a place inside the data directory, also when a link leads there.
+- **Links in the data directory are refused.** If the database, the `keys` directory, the key file or `settings.json` is a symbolic link or a junction, there is no backup, because it only reads the instance's own files. The data directory as a whole may be reached through a link.
+- **The preview checks the instance as `create` does:** the database, the key, the credentials and the size. It writes nothing, and it announces a backup only if the instance passes.
+- **`create` checks its own work:** it writes the file under a name ending in `.unfinished`, reads it back from the disk, opens it with the password and only then gives it its name. From then on the backup counts. If the command is stopped or something fails after that, the file stays, and the report names it with a warning.
 - **`verify` only reads the backup file.** It works on any computer with Pebbo and does not need the instance. It tells a damaged file from a wrong password, and warns if the settings in it would not work on this computer. Check a backup after you copied it.
 
 Both accept `--json`. Exit codes are those of the [other commands](owner-agent.md#reading-the-results).
@@ -34,7 +36,7 @@ Both accept `--json`. Exit codes are those of the [other commands](owner-agent.m
 | --- | --- |
 | Speech, voice and language models | Download them again with `pebbo setup --download-models` and `ollama pull`. A model you made yourself in Ollama needs its own backup. |
 | Home Assistant, Music Assistant, Ollama and other services Pebbo talks to | They have their own backups. The backup holds only their address and the token Pebbo uses. |
-| `PEBBO_*` environment variables | The command names those that are set. Store them with `pebbo setup --set` if they belong to the instance. |
+| `PEBBO_*` environment variables | The command names the variables that are set and stand for a [setting](running.md#settings) `pebbo setup` can store, never their values. Store them with `pebbo setup --set` if they belong to the instance. It does not name `PEBBO_DATA_DIR` and `PEBBO_LOG_TRANSCRIPTS`, which exist only as variables. |
 | Copies in `backups/`, `settings.json.bak` and any other file in the data directory | Left out on purpose, see [the copies in `backups`](#not-the-same-as-the-copies-in-backups). |
 | Pebbo itself and changes to its code | Comes from the repository. Note the version that `verify` shows. |
 | Your own tools and personality files | They do not exist yet ([issue 50](https://github.com/FitimF13/pebbo/issues/50)). When they do, they become a part of their own. A Pebbo that does not know a part refuses the backup instead of leaving it out silently. |
@@ -44,6 +46,7 @@ An instance larger than 256 MiB is refused, because everything happens in memory
 ## When a backup is refused, and when to make a new one
 
 - **The key is missing, wrong or damaged:** the stored credentials could not be used after a restore, so there is no backup that looks complete. Follow the fix in the report. See [stored credentials](running.md#stored-credentials-and-their-key).
+- **The database is damaged:** the report has a failed `database` entry and points to `pebbo doctor`, which says what to do. Earlier backups are not affected, check them with `verify`.
 - **A database change was cut off,** for example by a power failure: `create` undoes the unfinished change first, as starting Pebbo does. A preview only reads and says so instead, and so does `create` if your user may not write to the database.
 - **After `pebbo secrets rotate`:** an earlier backup can still be opened and is complete in itself, because it holds the key from its own time. Make a new one anyway, so the latest backup holds the new key. If you changed the key because someone may have seen it, earlier backups still contain the old key and the credentials of that time. Replace the credentials at their services.
 - **After a key change that stopped halfway:** the new key is saved, the credentials still use the earlier one. A backup made now is complete, because it holds both, and the report says that the change is unfinished. Run `pebbo secrets rotate` again to finish it.
@@ -87,7 +90,7 @@ The token contains a ZIP archive with `manifest.json` (the Pebbo version and the
 
 ## Interface for restoring
 
-`pebbo.archive.read(path, password)` opens a backup in memory and returns its `Contents`: `database`, `keyring` and `settings` as bytes, the Pebbo version and time, and how many credentials are stored encrypted and unencrypted. It returns them only if the file is genuine and complete, SQLite finds the database intact, and every stored credential opens with the keyring. Otherwise it raises `ArchiveError` (`Unsupported`, `Damaged`, `WrongPassword`) or `VaultError`, whose messages are safe to show. It never writes, takes no path from the file and starts nothing.
+`pebbo.archive.read(path, password)` opens a backup in memory and returns its `Contents`: `database`, `keyring` and `settings` as bytes, the Pebbo version and time, and how many credentials are stored encrypted and unencrypted. It returns them only if the file is genuine and complete, SQLite finds the database intact, and every stored credential opens with the keyring. Otherwise it raises `ArchiveError` (such as `Unsupported`, `Damaged` and `WrongPassword`) or `VaultError`, whose messages are safe to show. It never writes, takes no path from the file and starts nothing.
 
 A new directory is filled in this order: create it for this user only, `vault.install_keyring()`, `settings.json`, the database with mode 600, then check it with `vault.inspect()`. The tests do exactly this and let the clients of the rebuilt instance connect to fakes on the same computer.
 

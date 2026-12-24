@@ -21,6 +21,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import tracemalloc
 import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import closing
@@ -49,7 +51,7 @@ from pebbo.__main__ import main
 from pebbo.calendars.storage import calendar_book
 from pebbo.calendars.sync import sync_source
 from pebbo.instances.peers import Peers
-from pebbo.setup import backup, credentials
+from pebbo.setup import backup, credentials, doctor
 from pebbo.store import Store
 from pebbo.tools.mcp import McpTools
 from pebbo.tools.registry import ToolRegistry
@@ -376,12 +378,56 @@ def test_settings_that_do_not_work_are_kept_and_reported(
     unusable = b'{"version": 1, "settings": {"timezone": "Mars/Olympus"}}'
     (data_dir / "settings.json").write_bytes(unusable)
     monkeypatch.setenv("PEBBO_PORT", "8300")
+    monkeypatch.setenv("PEBBO_LOG_TRANSCRIPTS", "0")
 
     code, report = run("create")
 
     assert code == 0 and items(report)["settings"] == "warning" and "Mars" not in text(report)
+    assert "8300" not in text(report) and "PEBBO_LOG_TRANSCRIPTS" not in text(report)
     assert "PEBBO_PORT" in text(report)  # Not in the backup, so the owner has to know.
     assert archive.read(target, PASSWORD).settings == unusable
+
+
+def damage_a_memory(database: Path) -> None:
+    """Break a page of the file that holds memories only. The credentials can still be read."""
+    store = Store(database)
+    for number in range(200):
+        store.add_memory(None, "fact", f"synthetic memory {number} " + "x" * 200)
+    store.close()
+    with closing(sqlite3.connect(database)) as db:
+        [(root, size)] = db.execute(
+            "SELECT rootpage, page_size FROM sqlite_master, pragma_page_size WHERE name = 'memories'"
+        ).fetchall()
+    with database.open("r+b") as file:
+        file.seek((root - 1) * size)
+        file.write(b"\xff" * 64)
+
+
+@pytest.mark.parametrize("problem", ["damaged page", "not Pebbo's"])
+def test_a_damaged_instance_is_not_reported_as_a_damaged_backup(
+    database: Path, data_dir: Path, target: Path, run: Run, problem: str
+) -> None:
+    protected_instance(database)
+    assert run("create")[0] == 0
+    if problem == "damaged page":
+        damage_a_memory(database)
+        assert vault.inspect(database) == vault.Protection("ready", current=3)
+        [diagnosis] = doctor._database(database, data_dir)
+        assert diagnosis.status == "error" and "damaged" in diagnosis.message
+    else:
+        database.unlink()
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("CREATE TABLE notes (id INTEGER)")
+    on_disk = files(data_dir)
+
+    for options in ((), ("--dry-run",)):
+        code, report = run("create", *options, file=target.with_name("second"))
+        assert code == 1 and items(report) == {"database": "failed"}
+        assert "database of this instance" in text(report) and "doctor" in report["items"][0]["fix"]
+        assert report["notes"] == report["next"] == []
+
+    assert files(data_dir) == on_disk and list(target.parent.iterdir()) == [target]
+    assert run("verify")[0] == 0  # The earlier backup is not affected.
 
 
 # While something else changes the instance ----------------------------------------------
@@ -446,6 +492,11 @@ def test_a_backup_after_a_key_change_that_stopped_halfway_is_complete_and_says_s
         broken.setattr(credentials, "_reseal", disk_full)
         assert not credentials.run("rotate", database.parent).ok
     assert vault.inspect(database) == vault.Protection("ready", retired=4)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(os, "replace", disk_full)
+        code, report = run("create")
+    assert code == 1 and report["notes"] == []  # Nothing about a backup that does not exist.
 
     code, report = run("create")
 
@@ -597,6 +648,51 @@ def test_only_a_complete_backup_of_a_known_kind_can_be_read() -> None:
         archive.unpack(good, PASSWORD + "x")
 
 
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        *(
+            f'{{"pebbo": "0.1.0", "created_at": {time}}}'
+            for time in ("NaN", "Infinity", "-1", "1e300", "9" * 400)
+        ),
+        '{"pebbo": "0.1.0", "created_at": "soon"}',
+        '{"pebbo": 1, "created_at": 0}',
+        '{"pebbo": "\\u001b[2J", "created_at": 0}',
+        "[" * 100_000,
+    ],
+)
+def test_impossible_details_in_a_backup_are_damage_and_not_a_crash(
+    target: Path, run: Run, manifest: str
+) -> None:
+    target.write_bytes(_archive_with(manifest__json=manifest.encode()))
+
+    code, report = run("verify")
+
+    assert code == 1 and report["items"][0]["message"] == str(archive.Damaged())
+
+
+def test_a_clock_that_shows_an_impossible_date_is_named(
+    database: Path, target: Path, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    protected_instance(database)
+    monkeypatch.setattr(time, "time", lambda: -5.0)
+
+    for options in ((), ("--dry-run",)):
+        code, report = run("create", *options)
+        assert code == 1 and "clock" in text(report) and not target.exists()
+
+
+def test_a_file_full_of_line_ends_takes_no_more_memory_than_its_size() -> None:
+    document = b"pebbo-backup-1\n" + b"\n" * 5_000_000
+    tracemalloc.start()
+    try:
+        with pytest.raises(archive.Damaged):
+            archive.unpack(document, PASSWORD)
+        assert tracemalloc.get_traced_memory()[1] < 2 * len(document)
+    finally:
+        tracemalloc.stop()
+
+
 def test_verify_tells_a_wrong_password_from_a_damaged_file_and_changes_nothing(
     database: Path, data_dir: Path, target: Path, password_file: Path, run: Run
 ) -> None:
@@ -628,8 +724,10 @@ def test_too_much_content_is_refused_before_it_is_read(
     assert run("create")[0] == 0
     monkeypatch.setattr(archive, "MAX_CONTENT", 1000)
 
-    code, report = run("create", file=target.with_name("second"))
-    assert code == 1 and "too large" in text(report) and len(list(target.parent.iterdir())) == 1
+    for options in ((), ("--dry-run",)):
+        code, report = run("create", *options, file=target.with_name("second"))
+        assert code == 1 and "too large" in text(report) and "planned" not in text(report)
+    assert list(target.parent.iterdir()) == [target]
     with pytest.raises(archive.Damaged):
         archive.read(target, PASSWORD)
     monkeypatch.setattr(archive, "MAX_FILE", 1000)
@@ -762,6 +860,35 @@ def test_a_disk_that_does_not_confirm_the_name_leaves_the_backup_and_names_it(
     assert archive.read(target, PASSWORD).sealed == 3
 
 
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), OSError("disk"), RuntimeError("synthetic")])
+@pytest.mark.parametrize("moment", ["renamed", "confirmed", "described"])
+def test_what_goes_wrong_after_the_backup_has_its_name_never_takes_it_away(
+    database: Path, target: Path, run: Run, moment: str, error: BaseException
+) -> None:
+    protected_instance(database)
+    replace = os.replace
+
+    def fail(*arguments: Any) -> None:
+        if moment == "renamed":
+            replace(*arguments)
+        raise error
+
+    with pytest.MonkeyPatch.context() as broken:
+        place: tuple[Any, str] = {
+            "renamed": (os, "replace"),
+            "confirmed": (vault, "sync_directory"),
+            "described": (backup, "_describe"),
+        }[moment]
+        broken.setattr(*place, fail)
+        code, report = run("create")
+
+    assert code == 0 and items(report)["backup"] == "created" and target.name in text(report)
+    assert "No backup was made" not in text(report) and "synthetic" not in text(report)
+    unconfirmed = moment == "confirmed" and isinstance(error, OSError)
+    assert items(report).get("after_backup") == (None if unconfirmed else "warning")
+    assert list(target.parent.iterdir()) == [target] and run("verify")[0] == 0
+
+
 KILLED = """
 import os, sys
 from pathlib import Path
@@ -834,6 +961,31 @@ def test_without_a_terminal_the_command_stops_instead_of_waiting_for_a_password(
     done = subprocess.run(arguments, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)  # noqa: S603
 
     assert done.returncode == 2 and b"--password-file" in done.stderr and not target.exists()
+
+
+@pytest.mark.parametrize("character", ["\udcff", "\x1b", "\x00", "\u00a0"])
+def test_a_password_with_a_character_nobody_can_see_is_explained(
+    database: Path,
+    data_dir: Path,
+    target: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    character: str,
+) -> None:
+    protected_instance(database)
+    monkeypatch.setattr(backup, "_at_terminal", lambda: True)
+    monkeypatch.setattr(getpass, "getpass", lambda _prompt: PASSWORD + character)
+
+    assert main(["backup", "create", str(target), "--data-dir", str(data_dir)]) == 2
+    shown = capsys.readouterr()
+    assert "not visible" in shown.err and not target.exists()
+
+    target.write_bytes(_archive_with())
+    assert main(["backup", "verify", str(target)]) == 1
+    shown_too = capsys.readouterr()
+    expected = "no text" if character == "\udcff" else "does not open"
+    assert expected in shown_too.out
+    assert PASSWORD not in shown.out + shown.err + shown_too.out + shown_too.err
 
 
 @pytest.mark.parametrize("content", [b"", b"short\n", b"two lines\nof a password\n", b"\xff\xfe\x00"])
