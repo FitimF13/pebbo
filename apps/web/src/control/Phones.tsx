@@ -42,7 +42,7 @@ export function Phones({ people }: { people: Person[] }) {
   return (
     <section className="group" aria-label={t.phones.title}>
       <h2>{t.phones.title}</h2>
-      <Panel resource={phones}>
+      <Panel area={t.phones.title} resource={phones}>
         {(data) => (
           <>
             {data.phones.length === 0 ? (
