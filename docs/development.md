@@ -29,7 +29,7 @@ cd core && uv sync
 
 Run all checks before every commit with `pnpm check` at the repository root. Continuous integration runs the same commands.
 
-While the repository is private and has no GitHub Actions budget, CI jobs do not start. Until then, `pnpm check` must pass locally before every push.
+It runs for every pull request and for `main`. `pnpm check` must still pass locally before every push.
 
 ```sh
 # Core
@@ -44,6 +44,25 @@ pnpm typecheck
 pnpm test
 pnpm build
 ```
+
+### Python tests in several processes
+
+The Python tests run one after another, here and in continuous integration. On a computer with enough free memory, two or three processes can share them with [pytest-xdist](https://github.com/pytest-dev/pytest-xdist) (decision 132). Ask for it in the shell that runs the check:
+
+```sh
+PYTEST_ADDOPTS="-n 2" pnpm check                 # sh
+$env:PYTEST_ADDOPTS = "-n 2"; pnpm check         # PowerShell, until Remove-Item Env:PYTEST_ADDOPTS
+```
+
+It is the same complete check, with the same tests and the same limits, and nothing is repeated:
+
+- Each process loads `core/tests/conftest.py` itself, so the [network guard](#network-guard) and the refused model port apply in each. Each has temporary folders of its own. The processes talk through pipes, not through the network.
+- `core/tests/parallel.py` refuses more than three processes, processes on other computers and `--dist` modes that run a test more than once. The run fails if a process was lost, or if a collected test did not finish exactly once. pytest-xdist alone lets a lost process pass in some cases.
+- A stand-in listens on port 0 and keeps its socket. `silent_port()` in `core/tests/ports.py` gives a port on which nothing answers until the test ends. The gateway's stand-ins and some doctor tests need the number of a free port before something listens there. If another program takes it in between, the test fails.
+
+If a test fails only this way, do not repeat the run until it passes. Look for something the tests share, such as a fixed port or folder, or for a time limit that a busy computer misses. Do not start two checks at once.
+
+Compare times and results only on the same revision with the same `core/uv.lock`. A revision with another lock file has other dependencies and is judged on its own.
 
 The body firmware is not part of `pnpm check`, because it needs ESP-IDF and downloads. The tests cover the rules of its build script, and the network check of the board code, with fakes below it, if a C++23 compiler is found (`c++`, `g++` or the command in `PEBBO_CXX`). After a change in `hardware/firmware/`, build it with a core on 127.0.0.1, see [building the firmware](devices.md#building-the-firmware):
 
