@@ -25,7 +25,7 @@ import pytest
 from folders import move_folder
 
 from pebbo import netguard
-from pebbo.homestack import HomeStack, HomeStackError, Settings, images, layout, lock
+from pebbo.homestack import HomeStack, HomeStackError, Settings, helper, images, layout, lock
 from pebbo.homestack import __main__ as cli
 from pebbo.homestack import docker as engine
 from pebbo.homestack import stack as stack_module
@@ -318,6 +318,7 @@ class Docker:
         self.hosts: list[str] = []
         self.compose_version: str | None = "2.39.1"  # None: Docker is not installed
         self.engine = True
+        self.engine_id = "synthetic-original"
         self.engine_version = "28.3.3"
         self.registry = True
         self.images: set[str] = set()
@@ -383,7 +384,12 @@ class Docker:
 
     def changes(self) -> list[list[str]]:
         """Every recorded command line that is not a mere question."""
-        questions = (["compose", "version"], ["version", "--format"], ["image", "inspect"])
+        questions = (
+            ["compose", "version"],
+            ["version", "--format"],
+            ["info", "--format"],
+            ["image", "inspect"],
+        )
         asked = [line for line in self.calls if line[1:3] not in questions and line[2] != "inspect"]
         return [line for line in asked if line[1] not in ("ps", "exec")]
 
@@ -419,6 +425,8 @@ class Docker:
             return Completed(1, "", self.excuse)
         if line[1] == "version":
             return Completed(0, self.engine_version + "\n")
+        if line[1:] == ["info", "--format", "{{.ID}}"]:
+            return Completed(0, self.engine_id + "\n")
         if line[1:3] == ["image", "inspect"]:
             has = line[-1] in self.images
             return Completed(0, "") if has else Completed(1, "", f"Error: No such image: {line[-1]}")
@@ -751,6 +759,91 @@ def test_no_command_reaches_docker_when_its_engine_is_not_on_this_computer(
     assert len(docker.calls) == asked
     assert tree(tmp_path) == before
     assert all(container["State"] == "running" for container in docker.containers.values())
+
+
+@pytest.mark.parametrize("change", ["endpoint", "daemon", "unknown"])
+def test_another_local_engine_cannot_use_installed_data(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, change: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    name = stack.snapshot(tmp_path)
+    before = tree(tmp_path)
+    other = Docker()
+    other.images.update(docker.images)
+    endpoint = "unix:///another/synthetic.sock" if change == "endpoint" else ENDPOINT
+    if change != "endpoint":
+        other.engine_id = "synthetic-replacement" if change == "daemon" else ""
+    switched = make(other, home, endpoint=lambda: endpoint)
+    for action in ("snapshot", "restore", "install", "start", "stop", "restart", "status"):
+        with pytest.raises(HomeStackError, match="Docker engine") as refused:
+            getattr(switched, action)(tmp_path, *([name] if action == "restore" else []))
+        assert endpoint not in str(refused.value) and "synthetic-" not in str(refused.value)
+    assert any(c.id == "home_stack_docker" and c.status == "error" for c in switched.check(tmp_path))
+    if change == "endpoint":
+        assert "Docker engine" in switched.plan(tmp_path)[0] and other.calls == []
+    assert other.changes() == [] and states(docker) == ["running"] * 2 and tree(tmp_path) == before
+    stack.stop(tmp_path)
+
+
+def test_an_unbound_installation_needs_both_original_containers(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    marker = tmp_path / "home-stack" / ".pebbo-engine"
+    marker.unlink(missing_ok=True)
+    other = Docker()
+    other.images.update(docker.images)
+    switched = make(other, home)
+    for action in (switched.install, switched.snapshot, stack.snapshot):
+        with pytest.raises(HomeStackError, match="original Docker engine"):
+            action(tmp_path)
+    # A previous engine may still list old containers for this very folder.
+    other.folder = docker.folder
+    other.containers = {name: {**service, "State": "exited"} for name, service in docker.containers.items()}
+    with pytest.raises(HomeStackError, match="original Docker engine"):
+        switched.install(tmp_path)
+    assert not marker.exists() and not other.changes()
+    assert "original Docker engine" in stack.plan(tmp_path)[0]
+    stack.install(tmp_path)
+    assert marker.is_file()
+    assert stack.snapshot(tmp_path).endswith("-manual")
+
+
+@pytest.mark.parametrize("file", [".pebbo-project", ".pebbo-engine"])
+def test_an_empty_installation_marker_is_not_adopted_or_overwritten(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, file: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    (tmp_path / "home-stack" / file).write_bytes(b"")
+    before, asked = tree(tmp_path), len(docker.calls)
+    for action in (stack.snapshot, stack.start, stack.install):
+        with pytest.raises(HomeStackError, match="cannot be"):
+            action(tmp_path)
+    assert "cannot be" in stack.plan(tmp_path)[0]
+    assert any(c.status == "error" and "cannot be" in c.message for c in stack.check(tmp_path))
+    assert tree(tmp_path) == before and len(docker.calls) == asked
+
+
+def test_engine_change_after_a_stop_never_launches_a_helper(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    stop = docker._stop
+
+    def replaced(names: list[str]) -> Completed:
+        answer = stop(names)
+        docker.engine_id = "another-engine"
+        return answer
+
+    monkeypatch.setattr(docker, "_stop", replaced)
+    with pytest.raises(HomeStackError, match="Docker engine has changed"):
+        stack.snapshot(tmp_path)
+    assert not docker.tools() and not docker.compose("start")
+    assert not helper.left(tmp_path / "home-stack")
 
 
 def test_every_command_names_the_local_engine(tmp_path: Path, docker: Docker, home: HomeAssistant) -> None:
@@ -2656,6 +2749,7 @@ def test_plan_follows_no_redirect_with_pebbos_token(
     settings = Settings(port=first.port)
     directory = tmp_path / "home-stack"
     layout.write(directory, settings, "20270101T000001Z")
+    layout.bind_engine(directory, settings.project, ENDPOINT, docker.engine_id)
     token = "synthetic-token-" + "t" * 40
     (directory / "secrets" / "home-assistant-token").write_text(token + "\n", encoding="utf-8")
     # Music Assistant's port is fixed, so nothing here asks it. Home Assistant's is asked for real.
@@ -2771,6 +2865,29 @@ def test_the_command_line_walks_through_the_whole_life_of_a_stack(
     assert "must be between 1024 and 65535" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         command("uninstall")
+
+
+def test_check_and_stop_find_a_restore_without_compose_or_the_home_assistant_folder(
+    tmp_path: Path, docker: Docker, command: Callable[..., int], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert command("install") == 0
+    capsys.readouterr()
+    directory = tmp_path / "home-stack"
+    swap_away(directory, HOME_ASSISTANT)
+    (directory / "compose.yaml").unlink()
+    name = helper.issue(directory, "restore", ENDPOINT, PROJECT)
+    permit = snapshot.claim(directory, name)
+    docker.containers["snapshot"] = {"State": "running", "Health": "", "StartedAt": "synthetic"}
+    before = tree(directory)
+    assert command("check", "--json") == 1
+    checks = {item["id"]: item for item in json.loads(capsys.readouterr().out)}
+    assert "compose.yaml" in checks["home_stack_files"]["message"]
+    assert "still runs" in checks["home_stack_work"]["message"]
+    assert checks["home_stack_data"]["status"] == "error"
+    assert "Do not move" in checks["home_stack_data"]["fix"]
+    assert command("stop") == 0
+    assert states(docker) == ["exited"] * 2 and docker.containers["snapshot"]["State"] == "running"
+    assert permit.exists() and tree(directory) == before and not (directory / HOME_ASSISTANT).exists()
 
 
 def test_status_shows_a_helper_without_its_command(

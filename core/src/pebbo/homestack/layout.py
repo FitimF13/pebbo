@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import stat
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib import resources
@@ -26,6 +27,7 @@ from pebbo.homestack import images, lock
 STACK_DIRECTORY = "home-stack"
 COMPOSE_FILE = "compose.yaml"
 PROJECT_FILE = ".pebbo-project"
+ENGINE_FILE = ".pebbo-engine"
 LOOPBACK = "127.0.0.1"
 HOME_ASSISTANT_PORT = 8123
 # Pebbo's local page, which shows the two services in a browser.
@@ -105,6 +107,59 @@ def stack_directory(data_dir: Path) -> Path:
     return data_dir / STACK_DIRECTORY
 
 
+def publish(path: Path, text: str) -> None:
+    """Publish a new marker under the installation lock, never an empty or partial one.
+
+    A killed writer can leave a private scratch file. No reader treats it as a marker.
+    """
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".pebbo-pending-")
+    partial = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        if os.path.lexists(path):
+            raise FileExistsError(path)
+        partial.rename(path)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+
+
+def bound_engine(directory: Path, project: str, endpoint: str) -> str | None:
+    """Read the original local engine. Never use a stored address to choose a Docker host."""
+    marker = directory / ENGINE_FILE
+    try:
+        info = marker.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise ValueError("The original Docker engine cannot be verified.") from None
+    try:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 8192:
+            raise ValueError
+        note = json.loads(marker.read_text(encoding="utf-8"))
+        identifier = note["engine"]
+        if not isinstance(identifier, str) or not identifier:
+            raise ValueError
+        matches = (note["project"], note["endpoint"]) == (project, endpoint)
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError(
+            "The original Docker engine cannot be verified. Check its installation marker."
+        ) from None
+    if not matches:
+        raise ValueError("Use the original Docker engine and project name for this home stack.")
+    return identifier
+
+
+def bind_engine(directory: Path, project: str, endpoint: str, identifier: str) -> None:
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    publish(
+        directory / ENGINE_FILE, json.dumps({"project": project, "endpoint": endpoint, "engine": identifier})
+    )
+
+
 def project_problem(directory: Path, settings: Settings) -> str:
     """The project must survive even a lost compose file. Older stacks only have that file."""
     unknown = "The home stack's project name cannot be read. Check its original files before continuing."
@@ -113,6 +168,8 @@ def project_problem(directory: Path, settings: Settings) -> str:
         if not stat.S_ISREG(marker.lstat().st_mode):
             return unknown
         project = marker.read_text(encoding="utf-8").strip()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project):
+            return unknown
     except FileNotFoundError:
         project = None
     except (OSError, UnicodeError):
@@ -434,8 +491,7 @@ def write(directory: Path, settings: Settings, stamp: str, *, data: bool = True)
     os.chmod(directory, 0o700)
     # Record the project before creating any data folders, also if a later write fails.
     if not (directory / PROJECT_FILE).exists():
-        with (directory / PROJECT_FILE).open("x", encoding="utf-8") as marker:
-            marker.write(settings.project + "\n")
+        publish(directory / PROJECT_FILE, settings.project + "\n")
     for private in (directory / name for name in PRIVATE_DIRECTORIES):
         private.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(private, 0o700)
@@ -487,6 +543,19 @@ def render(directory: Path, settings: Settings) -> list[str]:
     """
     refused = "This directory is a home stack in use. Choose an empty one."
     try:
+        # Do this before mkdir or opening another lock. A restore can leave the final
+        # component missing, and a symlink may hide the installation's name.
+        for target in (directory.absolute(), directory.resolve()):
+            for parent in target.parents:
+                if any(os.path.lexists(parent / marker) for marker in (PROJECT_FILE, ENGINE_FILE)) or (
+                    parent.name.lower() == STACK_DIRECTORY
+                    and (
+                        os.path.lexists(parent.with_name(parent.name + ".lock"))
+                        or os.path.lexists(parent / COMPOSE_FILE)
+                        or os.path.lexists(parent / SECRETS)
+                    )
+                ):
+                    raise ValueError(refused)
         directory.parent.mkdir(parents=True, exist_ok=True)
         held = lock.acquire(lock.path_for(directory), "render", 0)
     except (lock.Busy, OSError):

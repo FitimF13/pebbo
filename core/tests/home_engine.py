@@ -108,6 +108,8 @@ class Engine:
             answer = "2.39.1"
         elif line[0] == "version":
             answer = "28.3.3"
+        elif line == ["info", "--format", "{{.ID}}"]:
+            answer = "synthetic-engine"
         elif line[:2] == ["network", "inspect"]:
             answer = json.dumps([{"Internal": True}])
         elif line[0] == "exec":

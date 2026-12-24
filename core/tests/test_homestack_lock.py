@@ -254,6 +254,52 @@ def test_an_older_installation_keeps_its_project_and_refuses_an_unknown_one(home
         other.snapshot(home.data)
 
 
+@pytest.mark.parametrize("marker", ["project", "engine", "permit"])
+def test_a_killed_writer_leaves_no_partial_marker(engine: Path, tmp_path: Path, marker: str) -> None:
+    data = tmp_path / "data"
+    directory = layout.stack_directory(data)
+    stack = home_stack(engine, "synthetic")
+    if marker == "permit":
+        stack.install(data)
+    # Exit without running any cleanup at the point the bytes still have to be committed.
+    script = """
+import os, sys
+from pathlib import Path
+from home_command import stack
+from pebbo import netguard
+netguard.install()
+engine, data, marker = sys.argv[1:]
+def interrupt(fd):
+    if marker == 'permit':
+        os._exit(42)
+    os.lseek(fd, 0, os.SEEK_SET)
+    content = os.read(fd, 8192)
+    if (marker == 'project' and content.strip() == b'synthetic'
+            or marker == 'engine' and b'synthetic-engine' in content):
+        os._exit(42)
+os.fsync = interrupt
+home = stack(Path(engine), 'synthetic')
+if marker == 'permit':
+    home.snapshot(Path(data))
+else:
+    home.install(Path(data))
+"""
+    result = subprocess.run(  # noqa: S603 - a local script with the stand-in engine
+        [sys.executable, "-c", script, str(engine), str(data), marker],
+        cwd=COMMAND.parent,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 42
+    if marker == "permit":
+        assert not helper.left(directory)
+        assert stack.snapshot(data).endswith("-manual")
+    else:
+        assert not (directory / (".pebbo-" + marker)).exists()
+        stack.install(data)
+        assert (directory / (".pebbo-" + marker)).is_file()
+
+
 def test_the_threads_of_one_process_take_turns_too(home: Home) -> None:
     gate = home.hold("up")
     first = threading.Thread(target=home.here.start, args=(home.data,))
@@ -386,9 +432,15 @@ def test_render_cannot_fill_in_a_folder_during_a_restore(home: Home) -> None:
     name = home.here.snapshot(home.data)
     gate = killed_with_its_client(home, "swap", "restore", name)
     try:
-        with pytest.raises(ValueError, match="in use"):
-            layout.render(home.directory, home.here.settings)
+        for target in (
+            home.directory,
+            home.directory / "homeassistant",
+            home.directory / "homeassistant" / "nested",
+        ):
+            with pytest.raises(ValueError, match="in use"):
+                layout.render(target, home.here.settings)
         assert not (home.directory / "homeassistant").exists()
+        assert not list(home.directory.glob("*.lock"))
     finally:
         gate.unlink()
         until(lambda: not home.permits(), "the restore ended")

@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import secrets
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from pebbo.homestack.container.snapshot import PERMIT, PERMIT_NAME, give_up, permit_details, taken_by
+from pebbo.homestack.layout import publish
 
 # Windows refuses to create a folder for a moment while one of the same name is being removed.
 _ATTEMPTS = 25
@@ -43,11 +43,7 @@ def issue(directory: Path, work: str, endpoint: str, project: str) -> str:
     """Allow one container to work on the data. Returns the permit's name for its command line."""
     name = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(8)}"
     text = json.dumps({"work": work, "endpoint": endpoint, "project": project})
-    descriptor = os.open(directory / (PERMIT + name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-        file.write(text)
-        file.flush()
-        os.fsync(file.fileno())
+    publish(directory / (PERMIT + name), text)
     return name
 
 

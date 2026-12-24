@@ -64,6 +64,10 @@ class Foreign(StateUnknown):
     """Containers under the stack's project name belong to another folder. Safe to show."""
 
 
+class WrongEngine(StateUnknown):
+    """The installation's original daemon could not be confirmed."""
+
+
 def _refuse(source: str) -> NotLocal:
     return NotLocal(
         f"Docker is set to an engine that is not on this computer ({source}). The home stack only "
@@ -271,11 +275,28 @@ class Docker:
         self.endpoint = endpoint
         self._runner = runner
         self._keep = keep
+        self.identifier: str | None = None
+
+    def identify(self) -> str:
+        """An endpoint alone is insufficient: a different daemon can reuse the same socket."""
+        answer = self._docker("info", "--format", "{{.ID}}")
+        current = answer.output.strip()
+        if not answer.ok or not re.fullmatch(r"[a-zA-Z0-9:_-]{1,128}", current):
+            raise WrongEngine("The Docker engine did not provide a usable ID. Nothing can be confirmed.")
+        if self.identifier is not None and self.identifier != current:
+            raise WrongEngine("The Docker engine has changed. Return to the original Docker engine.")
+        self.identifier = current
+        return current
+
+    def _verify(self) -> None:
+        if self.identifier is not None:
+            self.identify()
 
     def _docker(self, *arguments: str, timeout: float = 30) -> Completed:
         return self._runner(["docker", "--host", self.endpoint, *arguments], None, timeout, self._keep)
 
     def compose(self, *arguments: str, timeout: float = 120) -> Completed:
+        self._verify()
         command = ["docker", "--host", self.endpoint, "compose", "--project-name", self.project]
         command += ["--file", COMPOSE_FILE, "--ansi", "never"]
         return self._runner([*command, *arguments], self.directory, timeout, self._keep)
@@ -328,6 +349,7 @@ class Docker:
 
     def pull(self, reference: str) -> Completed:
         """Download one pinned image. The only command that contacts a host."""
+        self._verify()
         return self._docker("pull", "--quiet", reference, timeout=3600)
 
     def up(self) -> Completed:
@@ -365,6 +387,8 @@ class Docker:
 
     def _service(self, document: dict[str, Any]) -> Service:
         labels = _part(document, "Config", "Labels")
+        if _part(labels, _PROJECT) != self.project:
+            raise StateUnknown("Docker did not confirm the project name of the home stack.")
         if not _same_folder(str(_part(labels, _FOLDER) or ""), self.directory):
             raise Foreign(
                 f"Docker has containers of another folder under the project name {self.project}. Pebbo "
@@ -392,6 +416,8 @@ class Docker:
 
     def exec(self, container: str, *command: str, timeout: float = 60) -> Completed:
         """Run a command in a running container, given by its id."""
+        if self._keep is not None:
+            self._verify()
         return self._docker("exec", container, *command, timeout=timeout)
 
     def stop(self, containers: Sequence[str], seconds: int | None = None) -> Completed:
@@ -402,6 +428,7 @@ class Docker:
         """
         # The long form was called --time before Docker's client 28. The short one is in all of them.
         limit = [] if seconds is None else ["-t", str(seconds)]
+        self._verify()
         return self._docker("stop", *limit, *containers, timeout=600 if seconds is None else seconds + 60)
 
     def tool(self, service: str, *command: str, timeout: float = 3600) -> Completed:

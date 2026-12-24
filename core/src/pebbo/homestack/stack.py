@@ -82,6 +82,11 @@ _CHECK_CONFIGURATION = (
 # Seconds a command waits for another one that works on the same stack.
 PATIENCE = 30.0
 _NOT_INSTALLED = "The home stack is not installed here."
+_UNBOUND = (
+    "The original Docker engine is not recorded. Run install only on the original engine with "
+    "both service containers already running and no snapshot or restore in progress. "
+    "Otherwise keep the stack stopped and recover the original installation records first."
+)
 _NOT_STARTED = f"{_BOTH} were not started."
 _NOT_CONFIRMED = (
     f"{_BOTH} are not confirmed to be stopped and may still run with a way out. Stop them in Docker "
@@ -356,9 +361,15 @@ class HomeStack:
             return [f"{_unfinished(left)} Until it is complete, only Pebbo's own files can be repaired."]
         steps = []
         try:
-            self._endpoint()
+            endpoint = self._endpoint()
+            if layout.bound_engine(directory, self.settings.project, endpoint) is None and self._is_there(
+                directory
+            ):
+                return [_UNBOUND]
+        except ValueError as error:
+            return [str(error)]
         except engine.NotLocal as error:
-            steps.append(str(error))
+            return [str(error)]
         if not self._has_docker():
             steps.append(f"Docker is not installed. Install {_REQUIREMENTS}; Pebbo does not.")
         managed, seeded = layout.pending(directory, self.settings)
@@ -413,7 +424,19 @@ class HomeStack:
         directory = layout.stack_directory(data_dir)
         docker = self._docker(data_dir, keep)
         self._require_docker(docker)
-        held = _held_ports(self._services(docker))
+        unbound = docker.identifier is None
+        docker.identify()
+        found = self._services(docker)
+        if unbound and self._is_there(directory):
+            # Stopped containers can be leftovers on a former engine.
+            pair = {service.name for service in found if not service.one_off and service.state == "running"}
+            if (
+                not {HOME_ASSISTANT, MUSIC_ASSISTANT} <= pair
+                or self._interrupted(directory)
+                or any(self._writes(service) for service in found)
+            ):
+                raise HomeStackError(_UNBOUND)
+        held = _held_ports(found)
         self._require_room_to_write(docker)
         reuse = (
             "If a Home Assistant or Music Assistant runs here already, connect that one instead of "
@@ -439,10 +462,18 @@ class HomeStack:
                 )
         # Again, because downloads take minutes.
         unfinished = self._require_room_to_write(docker)
+        if unbound:
+            try:
+                layout.bind_engine(directory, docker.project, docker.endpoint, docker.identify())
+            except OSError as error:
+                raise HomeStackError(
+                    f"The Docker engine could not be recorded ({type(error).__name__})."
+                ) from None
         stamp = self._stamp()
         stopped = []
         if not unfinished and self._images_change(docker):
             stopped = self._snapshot(docker, f"{stamp}-before-update", resume=False)
+            docker.identify()
         try:
             layout.write(directory, self.settings, stamp, data=not unfinished)
         except OSError as error:
@@ -578,7 +609,10 @@ class HomeStack:
     def status(self, data_dir: Path) -> list[engine.Service]:
         """Include a running helper, and refuse to give the all-clear for an unseen one."""
         docker = self._docker(data_dir)
-        found = self._services(docker)
+        try:
+            found = self._original_services(docker)
+        except engine.StateUnknown as error:
+            raise HomeStackError(str(error)) from None
         if not any(self._writes(service) for service in found) and self._interrupted(docker.directory):
             raise HomeStackError(
                 "A snapshot or restore may be running or was interrupted. Run check. " + _HANDS_OFF
@@ -654,6 +688,8 @@ class HomeStack:
             ) from None
         try:
             yield held.keep
+        except engine.StateUnknown as error:
+            raise HomeStackError(str(error)) from None
         finally:
             held.release()
 
@@ -666,7 +702,21 @@ class HomeStack:
             endpoint = self._endpoint()
         except engine.NotLocal as error:
             raise HomeStackError(str(error)) from None
-        return engine.Docker(directory, self.settings.project, endpoint, self._runner, keep)
+        docker = engine.Docker(directory, self.settings.project, endpoint, self._runner, keep)
+        try:
+            docker.identifier = layout.bound_engine(directory, docker.project, endpoint)
+        except ValueError as error:
+            raise HomeStackError(str(error)) from None
+        return docker
+
+    def _original_services(self, docker: engine.Docker) -> list[engine.Service]:
+        """Only install may adopt an older stack. Still report a foreign project first."""
+        if docker.identifier is not None:
+            docker.identify()
+        found = docker.services()
+        if docker.identifier is None:
+            raise engine.WrongEngine(_UNBOUND)
+        return found
 
     def _asked(self, data_dir: Path) -> tuple[engine.Docker | None, list[engine.Service] | None, list[Check]]:
         """What Docker says about the stack's containers, or the check that says why it does not."""
@@ -685,7 +735,9 @@ class HomeStack:
                 fix = f"{_STOP_NOW}. Then install {_REQUIREMENTS}."  # Stopping works on an older engine.
             return docker, None, [Check("home_stack_docker", "error", problem, fix)]
         try:
-            return docker, docker.services(), []
+            return docker, self._original_services(docker), []
+        except engine.WrongEngine as error:
+            return docker, None, [Check("home_stack_docker", "error", str(error))]
         except engine.Foreign as error:
             return docker, None, [Check("home_stack_services", "error", str(error))]
         except engine.StateUnknown as error:
@@ -785,7 +837,7 @@ class HomeStack:
             raise HomeStackError(_NOT_INSTALLED)
         docker = self._docker(data_dir, keep)
         self._require_docker(docker, starts=starts)
-        self._services(docker)  # Nothing is done to a stack whose state is unknown or not its own.
+        self._original_services(docker)
         if starts and not (directory / layout.COMPOSE_FILE).is_file():
             raise self._failure(docker, f"The home stack's {layout.COMPOSE_FILE} is missing. {_REPEAT}")
         return docker
@@ -795,9 +847,19 @@ class HomeStack:
 
     def _is_there(self, directory: Path) -> bool:
         """Whether a stack is installed, or was and may still run without its compose file."""
-        return (directory / layout.COMPOSE_FILE).is_file() or (
-            directory / HOME_ASSISTANT / ".HA_VERSION"
-        ).exists()
+        markers = (
+            layout.COMPOSE_FILE,
+            layout.PROJECT_FILE,
+            layout.ENGINE_FILE,
+            HOME_ASSISTANT,
+            MUSIC_ASSISTANT,
+            SECRETS,
+            layout.BACKUPS,
+            layout.REPLACED,
+        )
+        return any(os.path.lexists(directory / name) for name in markers) or bool(
+            unfinished_restores(directory) or self._interrupted(directory)
+        )
 
     def _services(self, docker: engine.Docker) -> list[engine.Service]:
         """The stack's containers. An unknown state is an error, never an empty list."""
@@ -952,6 +1014,7 @@ class HomeStack:
         Afterwards none can begin either: a permit that was not used yet is taken back first, and
         only then is Docker asked for the containers that did begin.
         """
+        docker.identify()
         try:
             begun = helper.withdraw(docker.directory)
         except OSError as error:
@@ -963,10 +1026,13 @@ class HomeStack:
             raise HomeStackError(problem)
         if any(self._writes(service) for service in self._services(docker)):
             raise HomeStackError(f"{_AT_WORK} Wait until it has ended, then try again. {_HANDS_OFF}")
-        helper.clear(begun)
+        if begun:
+            docker.identify()
+            helper.clear(begun)
 
     def _tool(self, docker: engine.Docker, *command: str) -> engine.Completed:
         """Run the snapshot tool with a permit of its own."""
+        docker.identify()
         try:
             layout.renew_snapshot_tool(docker.directory, self._stamp)
             permit = helper.issue(docker.directory, command[0], docker.endpoint, docker.project)
