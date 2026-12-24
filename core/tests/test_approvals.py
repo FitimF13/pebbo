@@ -1327,7 +1327,7 @@ def test_someone_who_is_heard_arriving_never_opens_the_door(
     trigger = {"type": "arrive", "who": jonas.id if who == "person" else who}
     routine = routine_with(world, mia, sara, trigger=trigger)
 
-    # Presence comes from a recognised voice, and a recording of it is one too.
+    # Presence comes from a recognised voice, and a voice never approves anything.
     [run] = live(world, heard(jonas.id))
 
     assert world.home.calls == [] and run.actions[0]["outcome"] == "held"

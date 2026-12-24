@@ -373,6 +373,49 @@ def test_approvals_judge_calls_by_a_current_device_overview(store: Store, server
     assert changed is not None and not changed.judged and changed.config != info.config
 
 
+def test_no_rule_opens_a_door_at_a_home_assistant_that_lists_no_devices(
+    store: Store, server_url: str
+) -> None:
+    class WithoutDevices:
+        """The fake server's session without the tool that lists the devices."""
+
+        def __init__(self, client: Any) -> None:
+            self.client = client
+
+        async def list_tools(self, cursor: str | None = None) -> Any:
+            page = await self.client.list_tools(cursor=cursor)
+            page.tools = [tool for tool in page.tools if tool.name != "GetLiveContext"]
+            return page
+
+        async def call_tool(self, *arguments: Any, **options: Any) -> Any:
+            return await self.client.call_tool(*arguments, **options)
+
+    @asynccontextmanager
+    async def session(server: McpServer) -> AsyncIterator[Any]:
+        async with open_session(server) as client:
+            yield WithoutDevices(client)
+
+    registry = ToolRegistry()
+    integrations = McpTools(store, registry, session)
+    approvals = registry.guard = Approvals(store, registry, integrations)
+    server = store.add_mcp_server("Home Assistant", server_url, TOKEN)
+    asyncio.run(integrations.refresh_server(server.id))
+    owner, member = context(store, "owner"), context(store, "adult")
+    turn_on, greeting = "home_assistant_HassTurnOn", "home_assistant_Greeting"
+
+    # First as an integration the owner has not named yet, then as the home's Home Assistant.
+    for named in (False, True):
+        set_home(store, server, named)
+        for tool in (turn_on, greeting):
+            asyncio.run(approvals.set_rule(tool, "", "allow"))
+        for who in (owner, member):
+            result = asyncio.run(registry.call(turn_on, {"name": "Haustür"}, who))
+            assert result.outcome == "held"
+            asyncio.run(approvals.decide(result.data["approval_id"], False, by=None, via="control centre"))
+        # A tool that is no device action stays the owner's to allow.
+        assert asyncio.run(registry.call(greeting, {}, member)).ok
+
+
 @asynccontextmanager
 async def no_network(server: McpServer) -> AsyncIterator[Any]:
     """Checks the address like a real session, then fails without opening any connection.

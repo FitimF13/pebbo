@@ -71,7 +71,7 @@ Pebbo then uses Home Assistant's media tools for the exposed players, such as pa
 
 ## Other MCP servers
 
-Any MCP server with Streamable HTTP can be added the same way. Pebbo applies the same rules to it: its tools get the server's permission, its address must be in the home network and its token is never shown again. Check what a server's tools can do before adding it. Pebbo cannot look into these tools, so each call waits for the owner's approval until the owner makes a rule for the tool ([approvals](approvals.md#the-owners-rules)). That is also true for a server that offers tools with Home Assistant's names and a device list. The rule holds for the tool as it is listed then: its name, description and parameters, not what it does.
+Any MCP server with Streamable HTTP can be added the same way. Pebbo applies the same rules to it: its tools get the server's permission, its address must be in the home network and its token is never shown again. Check what a server's tools can do before adding it. Pebbo cannot look into these tools, so each call waits for the owner's approval until the owner makes a rule for the tool ([approvals](approvals.md#the-owners-rules)). A server that offers tools with Home Assistant's names and a device list is no exception. Its device actions wait even with a rule that allows them, until the owner names it as the home's Home Assistant, because Pebbo cannot tell whether a lock is among the devices. The rule holds for the tool as it is listed then: its name, description and parameters, not what it does.
 
 ### Public addresses
 
