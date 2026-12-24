@@ -78,7 +78,7 @@ The direct uvicorn start above is for the health endpoint only. It skips the ser
 
 Tests may only reach loopback addresses. Any other connection fails immediately:
 
-- **Python:** `pytest-socket` with `--allow-hosts=127.0.0.1,::1` (configured in `core/pyproject.toml`). On Windows, asyncio connects and sends datagrams through the IOCP proactor, which pytest-socket does not see, so `core/tests/conftest.py` limits the proactor to loopback as well.
+- **Python:** `pytest-socket` with `--allow-hosts=127.0.0.1,::1` (configured in `core/pyproject.toml`). On Windows, asyncio connects and sends datagrams through the IOCP proactor, which pytest-socket does not see, so `core/tests/conftest.py` limits the proactor to loopback as well. Loopback is where a model server on a developer's computer listens, so the same file refuses Ollama's default port (11434) for every test, as if nothing listened there. Tests bring their own stand-in on another port. A test module can ask for the fixture `only_stand_in_models`, which fails a test that reached for that port at all.
 - **TypeScript:** `apps/web/src/test/network-guard.ts` wraps `fetch`, `WebSocket` and Node sockets. The phone app's tests use the same guard.
 
 Each guard has its own test that proves an external connection is rejected.
