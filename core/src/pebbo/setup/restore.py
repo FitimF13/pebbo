@@ -34,8 +34,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from pebbo import __version__, archive, restored, settings, vault
-from pebbo.setup import backup, credentials, models
+from pebbo import __version__, archive, restored, settings, speech_sources, vault
+from pebbo.setup import backup, credentials, models, speech
 from pebbo.setup.home import MCP_PATH, SetupError
 from pebbo.setup.install import DATABASE
 from pebbo.setup.report import Item, Report, command, shell_path
@@ -822,11 +822,20 @@ def _can_be_a_path(value: str) -> bool:
     )
 
 
+def _named_voices() -> frozenset[str] | None:
+    """The voices Pocket TTS brings itself. Every other voice is a file. ``None`` if nobody can tell."""
+    try:
+        return speech.catalogue()
+    except (OSError, ImportError):
+        return None
+
+
 def _settings(path: Path, content: bytes | None, data_dir: Path) -> list[_Entry]:
     if content is None:
         return [_Entry(Item("settings", "ok", "There is no settings file, so the defaults apply."))]
     stored = settings.parse(path, content)
     entries, others = [], []
+    voices = _named_voices()
     for name, value in stored.values.items():
         if name in _OF_THE_COMPUTER:
             shown = (
@@ -835,10 +844,28 @@ def _settings(path: Path, content: bytes | None, data_dir: Path) -> list[_Entry]
             message = f"{name}={shown} comes from the earlier computer. It {_OF_THE_COMPUTER[name]}."
             fix = f"If it is not right here: {command(f'setup --unset {name}', data_dir)}, then review again."
             entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix)))
-        elif name in _MODELS and _can_be_a_path(str(value)):
+        elif name == "tts_voice" and voices is not None and value not in voices:
+            # A name such as "vera" comes with Pocket TTS in every language, so it is never a file.
+            message = (
+                f"{name}={_shown(value)} is not a voice that Pocket TTS brings itself. So it is a file of "
+                "the earlier computer. Pebbo has not looked for it."
+            )
+            unset = command(f"setup --unset {name}", data_dir)
+            fix = f"To use the default voice instead: {unset}, then review again."
+            entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix), is_path=True))
+        elif name != "tts_voice" and name in _MODELS and speech_sources.repository(str(value)):
+            # The only notation that makes the download ask a server for a model of the owner's choice.
+            message = (
+                f"{name}={_shown(value)} names a repository on huggingface.co. Downloading the models "
+                "asks that server for it."
+            )
+            unset = command(f"setup --unset {name}", data_dir)
+            fix = f"To use the default instead: {unset}, then review again."
+            entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix)))
+        elif name in _MODELS and (name != "tts_voice" or voices is None) and _can_be_a_path(str(value)):
             message = (
                 f"{name}={_shown(value)} is not a plain name. It can be a file or directory of the earlier "
-                "computer. Pebbo has not looked for it."
+                "computer. Pebbo has not looked for it and never downloads it under this name."
             )
             unset = command(f"setup --unset {name}", data_dir)
             fix = f"To use the default instead: {unset}, then review again."

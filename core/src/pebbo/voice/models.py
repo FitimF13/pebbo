@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pipecat.services.pocket_tts.tts as pocket_tts_service
 from faster_whisper import WhisperModel
+from faster_whisper.utils import download_model
 from loguru import logger
 from pipecat.frames.frames import (
     CancelFrame,
@@ -23,10 +24,13 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.whisper.stt import WhisperSTTService
 from pipecat.utils.time import time_now_iso8601
-from pocket_tts import TTSModel
 
+from pebbo import speech_sources
 from pebbo.hardware import speech_model as speech_model  # Re-exported for the pipeline.
+from pebbo.languages import SpeechLanguage
+from pebbo.setup.speech import VOICE_ELSEWHERE, is_recording, multilingual_setting, whisper_source
 from pebbo.voice.speech_order import SpeechOrder
+from pebbo.voice.tts_files import load_tts
 from pebbo.voice.wake import addresses_pebbo
 
 
@@ -43,17 +47,40 @@ class FastWhisperModel(WhisperModel):  # type: ignore[misc]
         return super().transcribe(audio, **kwargs)
 
 
+class UnusableSpeechModelError(ValueError):
+    """A speech model is there but cannot do its work. The message is safe to show and says what to do."""
+
+
+def _whisper_location(name: str) -> str:
+    """What faster-whisper is given for the setting ``name``, so that it never guesses a source.
+
+    The library takes a folder if there is one and asks Hugging Face otherwise. Here only a name of
+    its own and a repository given by its address may be asked for, and only while downloads are
+    on. A model written as owner/name is taken from the model cache and nobody is asked for it.
+    """
+    source = whisper_source(name)
+    if source.kind == "unusable":
+        raise UnusableSpeechModelError(f"{source.problem} Run 'pebbo doctor'.")
+    if source.kind == "repository":
+        return str(download_model(source.model))
+    if source.kind == "unclear":
+        return str(download_model(source.model, local_files_only=True))
+    return source.model
+
+
 @lru_cache(maxsize=4)
 def whisper_model(name: str, device: str, compute_type: str) -> WhisperModel:
-    return FastWhisperModel(name, device=device, compute_type=compute_type)
+    return FastWhisperModel(_whisper_location(name), device=device, compute_type=compute_type)
 
 
 @lru_cache(maxsize=4)
-def _pocket_tts_model(language: str, quantize: bool, temp: float | None) -> Any:
-    kwargs: dict[str, Any] = {"language": language, "quantize": quantize}
-    if temp is not None:
-        kwargs["temp"] = temp
-    return TTSModel.load_model(**kwargs)
+def _pocket_tts_model(language: str, quantize: bool, temp: float | None, cloning: bool) -> Any:
+    options: dict[str, Any] = {} if temp is None else {"temp": temp}
+    return load_tts(language, cloning=cloning, quantize=quantize, **options)
+
+
+# Whether the voice that was preloaded is a recording. Pipecat loads the model before it names a voice.
+_cloning = False
 
 
 class _CachedPocketTTSModel:
@@ -61,7 +88,7 @@ class _CachedPocketTTSModel:
 
     @staticmethod
     def load_model(*, language: str, quantize: bool = False, temp: float | None = None) -> Any:
-        return _pocket_tts_model(language, quantize, temp)
+        return _pocket_tts_model(language, quantize, temp, _cloning)
 
 
 pocket_tts_service.TTSModel = _CachedPocketTTSModel  # type: ignore[attr-defined]
@@ -163,20 +190,40 @@ class SharedWhisperSTTService(SpeechOrder, WhisperSTTService):
             raise ValueError(unsupported)
 
 
-def preload(whisper_name: str, whisper_device: str, whisper_compute_type: str, tts_language: str) -> None:
-    """Load the speech models before the first conversation starts."""
-    whisper_model(whisper_name, whisper_device, whisper_compute_type)
-    _pocket_tts_model(tts_language, False, None)
+def preload(speech: tuple[str, str, str], language: SpeechLanguage, voice: str) -> None:
+    """Load the speech models and the voice before the first conversation starts.
+
+    Everything a conversation needs in this language is loaded here. Otherwise a voice that is
+    missing after a language change would only show up when someone talks to Pebbo.
+    """
+    global _cloning
+    if speech_sources.unusable_voice(voice):  # Before anything looks for the file.
+        raise UnusableSpeechModelError(f"{VOICE_ELSEWHERE} Run 'pebbo doctor'.")
+    whisper = whisper_model(*speech)
+    if language.code not in whisper.supported_languages:
+        raise UnusableSpeechModelError(
+            f"The Whisper model does not understand {language.name}. Choose one for every language with "
+            f"'pebbo setup --set {multilingual_setting(speech)}'."
+        )
+    if whisper.feature_extractor.mel_filters.shape[0] != whisper.model.n_mels:
+        raise UnusableSpeechModelError(
+            "The Whisper model does not fit its preprocessor_config.json, or that file is missing. Run "
+            "'pebbo setup --download-models', or add the file if the model is a folder of your own."
+        )
+    _cloning = is_recording(voice)
+    _pocket_tts_model(language.tts_model, False, None, _cloning).get_state_for_audio_prompt(voice)
 
 
-def warm_up(speech: tuple[str, str, str], language: str, tts_language: str, voice: str) -> None:
+def warm_up(speech: tuple[str, str, str], language: SpeechLanguage, voice: str) -> None:
     """Run speech recognition and speech synthesis once, on silence and one word.
 
     The first run of each is slow: on the reference PC the first transcription took over
     three seconds instead of 0.3, and the first synthesised word 0.8 instead of 0.3.
     """
-    segments, _ = whisper_model(*speech).transcribe(np.zeros(16_000, dtype=np.float32), language=language)
+    segments, _ = whisper_model(*speech).transcribe(
+        np.zeros(16_000, dtype=np.float32), language=language.code
+    )
     list(segments)  # Transcription is lazy and only runs when its segments are read.
-    tts = _pocket_tts_model(tts_language, False, None)
-    for _chunk in tts.generate_audio_stream(tts.get_state_for_audio_prompt(voice), "Hallo."):
+    tts = _pocket_tts_model(language.tts_model, False, None, _cloning)
+    for _chunk in tts.generate_audio_stream(tts.get_state_for_audio_prompt(voice), language.warm_up_word):
         pass
