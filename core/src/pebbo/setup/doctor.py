@@ -222,10 +222,16 @@ def _speech_models(voice: VoiceConfig, data_dir: Path) -> list[Item]:
     if problem := speech.mismatch(language, whisper, chosen):
         message, setting = problem
         return [Item("speech_models", "error", message, command(f"setup --set {setting}", data_dir))]
+    files, own_folder = speech.missing_whisper_files(whisper[0]), Path(whisper[0]).is_dir()
+    if files and own_folder:
+        message = f"The folder of the Whisper model is incomplete. Missing: {', '.join(files)}."
+        other = command(f"setup --set {speech.multilingual_setting(whisper)}", data_dir)
+        return [Item("speech_models", "error", message, f"Add what is missing, or run {other}")]
     missing = []
-    if not whisper_downloaded(whisper[0]):
-        missing.append(f"Whisper {whisper[0]}")
-    if not speech.tts_model_downloaded(language):
+    if files:
+        part = "" if files == [speech.WHOLE_MODEL] else f" (incomplete, without {', '.join(files)})"
+        missing.append(f"Whisper {whisper[0]}{part}")
+    if not speech.tts_model_downloaded(language, chosen):
         missing.append(f"the {language.name} Pocket TTS model")
     if not speech.voice_downloaded(language, chosen):
         missing.append(f"the voice {chosen} for {language.name}")
@@ -235,25 +241,9 @@ def _speech_models(voice: VoiceConfig, data_dir: Path) -> list[Item]:
     message = f"The {language.name} speech models are on this computer."
     if chosen.endswith(".safetensors"):
         message += f" Whether the voice file was made for {language.name} cannot be checked."
+    if own_folder:
+        message += f" Whether your own Whisper model understands {language.name} shows when Pebbo starts."
     return [Item("speech_models", "ok", message)]
-
-
-def whisper_downloaded(name: str) -> bool:
-    """Whether the model is in the local cache. Never contacts a server."""
-    from faster_whisper.utils import download_model
-    from huggingface_hub import try_to_load_from_cache
-    from huggingface_hub.errors import LocalEntryNotFoundError
-
-    try:
-        model = Path(name) if Path(name).is_dir() else Path(download_model(name, local_files_only=True))
-    except (LocalEntryNotFoundError, ValueError):  # Missing, or no such model.
-        return False
-    # For a model without a tokenizer of its own, faster-whisper takes the one of Whisper tiny.
-    tiny = "openai/whisper-tiny" + (".en" if name.endswith(".en") else "")
-    tokenizer = (model / "tokenizer.json").is_file() or isinstance(
-        try_to_load_from_cache(tiny, "tokenizer.json"), str
-    )
-    return tokenizer and (model / "model.bin").is_file()
 
 
 def _speaker_model(data_dir: Path) -> list[Item]:

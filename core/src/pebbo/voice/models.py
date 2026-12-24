@@ -23,10 +23,11 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.whisper.stt import WhisperSTTService
 from pipecat.utils.time import time_now_iso8601
-from pocket_tts import TTSModel
 
 from pebbo.hardware import speech_model as speech_model  # Re-exported for the pipeline.
 from pebbo.languages import SpeechLanguage
+from pebbo.setup.speech import is_recording, multilingual_setting
+from pebbo.voice.tts_files import load_tts
 from pebbo.voice.wake import addresses_pebbo
 
 
@@ -49,11 +50,13 @@ def whisper_model(name: str, device: str, compute_type: str) -> WhisperModel:
 
 
 @lru_cache(maxsize=4)
-def _pocket_tts_model(language: str, quantize: bool, temp: float | None) -> Any:
-    kwargs: dict[str, Any] = {"language": language, "quantize": quantize}
-    if temp is not None:
-        kwargs["temp"] = temp
-    return TTSModel.load_model(**kwargs)
+def _pocket_tts_model(language: str, quantize: bool, temp: float | None, cloning: bool) -> Any:
+    options: dict[str, Any] = {} if temp is None else {"temp": temp}
+    return load_tts(language, cloning=cloning, quantize=quantize, **options)
+
+
+# Whether the voice that was preloaded is a recording. Pipecat loads the model before it names a voice.
+_cloning = False
 
 
 class _CachedPocketTTSModel:
@@ -61,7 +64,7 @@ class _CachedPocketTTSModel:
 
     @staticmethod
     def load_model(*, language: str, quantize: bool = False, temp: float | None = None) -> Any:
-        return _pocket_tts_model(language, quantize, temp)
+        return _pocket_tts_model(language, quantize, temp, _cloning)
 
 
 pocket_tts_service.TTSModel = _CachedPocketTTSModel  # type: ignore[attr-defined]
@@ -163,8 +166,8 @@ class SharedWhisperSTTService(WhisperSTTService):
             raise ValueError(unsupported)
 
 
-class SpeechMismatchError(ValueError):
-    """Speech recognition does not know the configured language. The message is safe to show."""
+class UnusableSpeechModelError(ValueError):
+    """A speech model is there but cannot do its work. The message is safe to show and says what to do."""
 
 
 def preload(speech: tuple[str, str, str], language: SpeechLanguage, voice: str) -> None:
@@ -173,9 +176,20 @@ def preload(speech: tuple[str, str, str], language: SpeechLanguage, voice: str) 
     Everything a conversation needs in this language is loaded here. Otherwise a voice that is
     missing after a language change would only show up when someone talks to Pebbo.
     """
-    if language.code not in whisper_model(*speech).supported_languages:
-        raise SpeechMismatchError(f"The Whisper model does not understand {language.name}.")
-    _pocket_tts_model(language.tts_model, False, None).get_state_for_audio_prompt(voice)
+    global _cloning
+    whisper = whisper_model(*speech)
+    if language.code not in whisper.supported_languages:
+        raise UnusableSpeechModelError(
+            f"The Whisper model does not understand {language.name}. Choose one for every language with "
+            f"'pebbo setup --set {multilingual_setting(speech)}'."
+        )
+    if whisper.feature_extractor.mel_filters.shape[0] != whisper.model.n_mels:
+        raise UnusableSpeechModelError(
+            "The Whisper model does not fit its preprocessor_config.json, or that file is missing. Run "
+            "'pebbo setup --download-models', or add the file if the model is a folder of your own."
+        )
+    _cloning = is_recording(voice)
+    _pocket_tts_model(language.tts_model, False, None, _cloning).get_state_for_audio_prompt(voice)
 
 
 def warm_up(speech: tuple[str, str, str], language: SpeechLanguage, voice: str) -> None:
@@ -188,6 +202,6 @@ def warm_up(speech: tuple[str, str, str], language: SpeechLanguage, voice: str) 
         np.zeros(16_000, dtype=np.float32), language=language.code
     )
     list(segments)  # Transcription is lazy and only runs when its segments are read.
-    tts = _pocket_tts_model(language.tts_model, False, None)
+    tts = _pocket_tts_model(language.tts_model, False, None, _cloning)
     for _chunk in tts.generate_audio_stream(tts.get_state_for_audio_prompt(voice), language.warm_up_word):
         pass

@@ -12,6 +12,8 @@ from pathlib import Path
 
 from pebbo.languages import DEFAULT_VOICE, SpeechLanguage
 
+WHOLE_MODEL = "the whole model"
+
 
 def _package_file(*parts: str) -> str:
     package = util.find_spec("pocket_tts")
@@ -38,11 +40,15 @@ def _model_file_cached(language: SpeechLanguage, key: str) -> bool:
     return match is not None and _cached(match[1], match[2], match[3])
 
 
-def tts_model_downloaded(language: SpeechLanguage) -> bool:
-    weights = _model_file_cached(language, "weights_path") or _model_file_cached(
-        language, "weights_path_without_voice_cloning"
-    )
-    return weights and _model_file_cached(language, "tokenizer_path")
+def is_recording(voice: str) -> bool:
+    """Whether the voice is an audio file. Only that needs the model with voice cloning."""
+    return voice not in catalogue() and not voice.endswith(".safetensors")
+
+
+def tts_model_downloaded(language: SpeechLanguage, voice: str) -> bool:
+    """Whether the variant that Pebbo loads for this voice is there. The other one does not count."""
+    weights = "weights_path" if is_recording(voice) else "weights_path_without_voice_cloning"
+    return _model_file_cached(language, weights) and _model_file_cached(language, "tokenizer_path")
 
 
 def voice_downloaded(language: SpeechLanguage, voice: str) -> bool:
@@ -57,6 +63,41 @@ def voice_downloaded(language: SpeechLanguage, voice: str) -> bool:
     return _cached(match[1], match[2].format(language=language.tts_model, name=voice), match[3])
 
 
+def missing_whisper_files(name: str) -> list[str]:
+    """What faster-whisper needs of this model and does not find here. All of it if it is not there.
+
+    ``name`` is a model's name, a repository or a folder.
+    """
+    from faster_whisper.utils import _MODELS, download_model
+    from huggingface_hub.errors import IncompleteSnapshotError, LocalEntryNotFoundError
+
+    incomplete = False
+    try:
+        folder = Path(name) if Path(name).is_dir() else Path(download_model(name, local_files_only=True))
+    except IncompleteSnapshotError as error:
+        folder, incomplete = Path(error.snapshot_path), True
+    except (LocalEntryNotFoundError, ValueError):  # Missing, or no such model.
+        return [WHOLE_MODEL]
+    missing = [file for file in ("model.bin", "config.json") if not (folder / file).is_file()]
+    if not any((folder / f"vocabulary.{kind}").is_file() for kind in ("json", "txt")):
+        missing.append("vocabulary.json or vocabulary.txt")
+    # For a model without a tokenizer of its own, faster-whisper takes the one of Whisper tiny.
+    tiny = "openai/whisper-tiny" + (".en" if name.endswith(".en") else "")
+    if not (folder / "tokenizer.json").is_file() and not _cached(tiny, "tokenizer.json", "main"):
+        missing.append("tokenizer.json")
+    # Large v3 and turbo hear in 128 frequency bands. Without this file the library computes 80, and
+    # every transcription fails. Loading the model checks it for a model whose name does not tell.
+    known_as = Path(name).name if Path(name).is_dir() else _MODELS.get(name, name)
+    if re.search("large-v3|turbo", known_as) and not (folder / "preprocessor_config.json").is_file():
+        missing.append("preprocessor_config.json")
+    return missing or (["a file"] if incomplete else [])
+
+
+def multilingual_setting(speech: tuple[str, str, str]) -> str:
+    """A setting that replaces the Whisper model this computer uses by one for every language."""
+    return "whisper_cpu_model=small" if speech[1] == "cpu" else "whisper_model=large-v3-turbo"
+
+
 def mismatch(language: SpeechLanguage, speech: tuple[str, str, str], voice: str) -> tuple[str, str] | None:
     """A model or voice that no download makes usable: what is wrong, and a setting that works.
 
@@ -64,13 +105,13 @@ def mismatch(language: SpeechLanguage, speech: tuple[str, str, str], voice: str)
     """
     if speech[0].endswith(".en") and language.code != "en":
         message = f"The Whisper model only understands English, but the language is {language.name}."
-        return message, "whisper_cpu_model=small" if speech[1] == "cpu" else "whisper_model=large-v3-turbo"
+        return message, multilingual_setting(speech)
     if voice in catalogue():
         return None
     instead = f"tts_voice={DEFAULT_VOICE}"
     if not Path(voice).is_file():
         return "tts_voice is neither a voice of Pocket TTS nor a file on this computer.", instead
-    if not voice.endswith(".safetensors") and not _model_file_cached(language, "weights_path"):
+    if is_recording(voice) and not _model_file_cached(language, "weights_path"):
         message = (
             f"tts_voice is a recording. That needs the {language.name} Pocket TTS model with voice "
             "cloning, which is not on this computer and which Pebbo does not download."

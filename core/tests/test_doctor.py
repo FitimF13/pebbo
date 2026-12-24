@@ -19,7 +19,7 @@ import pytest
 import uvicorn
 from loguru import logger
 from mcp.server.mcpserver import MCPServer
-from model_cache import fake_model_cache
+from model_cache import fake_model_cache, free_port, isolate_doctor
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pebbo import netguard
@@ -62,12 +62,6 @@ def http_service(answers: dict[str, Any]) -> Iterator[str]:
         server.shutdown()
         server.server_close()
         thread.join(5)
-
-
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
 
 
 @pytest.fixture(scope="module")
@@ -136,8 +130,8 @@ def ready(
     capsys: pytest.CaptureFixture[str],
 ) -> Run:
     """An instance without problems. Returns the doctor's exit code and its items by id."""
-    monkeypatch.setattr(doctor, "whisper_downloaded", lambda _name: True)
-    monkeypatch.setattr(speech, "tts_model_downloaded", lambda _language: True)
+    monkeypatch.setattr(speech, "missing_whisper_files", lambda _name: [])
+    monkeypatch.setattr(speech, "tts_model_downloaded", lambda _language, _voice: True)
     monkeypatch.setattr(speech, "voice_downloaded", lambda _language, _voice: True)
     web = tmp_path / "web"
     web.mkdir()
@@ -186,8 +180,11 @@ def test_a_complete_instance_has_no_problems(ready: Run, data_dir: Path) -> None
     assert {path: path.stat().st_mtime_ns for path in data_dir.rglob("*")} == before
 
 
-def test_a_directory_without_setup(data_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    os.environ.update(PEBBO_WHISPER_DEVICE="cpu", PEBBO_LLM_BASE_URL=f"http://127.0.0.1:{free_port()}/v1")
+def test_a_directory_without_setup(
+    data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    isolate_doctor(monkeypatch, tmp_path)
+    os.environ["PEBBO_WHISPER_DEVICE"] = "cpu"
 
     assert main(["doctor", "--data-dir", str(data_dir)]) == 1
 
@@ -266,7 +263,7 @@ def test_port_in_use(ready: Run) -> None:
 
 
 def test_missing_models_and_web_app(ready: Run, data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor, "whisper_downloaded", lambda _name: False)
+    monkeypatch.setattr(speech, "missing_whisper_files", lambda _name: [speech.WHOLE_MODEL])
     (data_dir / "models" / MODEL_FILE).unlink()
     os.environ["PEBBO_WEB_DIST"] = ""
 

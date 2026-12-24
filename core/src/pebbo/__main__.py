@@ -48,7 +48,7 @@ def _serve() -> int:
     from pebbo.setup.report import redact
     from pebbo.store import Store, default_data_dir
     from pebbo.voice import actions, assistant, models
-    from pebbo.voice.models import SpeechMismatchError, preload
+    from pebbo.voice.models import UnusableSpeechModelError, preload
     from pebbo.voice.ollama_setup import warm_up
     from pebbo.voice.pipeline import VoiceServices
 
@@ -87,8 +87,8 @@ def _serve() -> int:
         preload(services.speech, language, voice_config.tts_voice)
         device = router.current()
         warm_up(device.base_url, device.model)
-    except SpeechMismatchError as error:
-        logger.error("{} Run 'pebbo doctor'.", error)
+    except UnusableSpeechModelError as error:
+        logger.error("{}", error)
         store.close()
         return 1
     except Exception as error:
@@ -133,6 +133,9 @@ def _download_models() -> int:
 
     config, data_dir = VoiceConfig(), default_data_dir()
     _check_speech_choice(config)
+
+    from pebbo.voice.models import UnusableSpeechModelError
+
     try:
         _download_speech_models(config)
         target = data_dir / "models" / MODEL_FILE
@@ -140,6 +143,9 @@ def _download_models() -> int:
             print("Downloading the speaker recognition model (CAM++, Apache-2.0) from GitHub ...")
             netguard.allow(SPEAKER_MODEL_HOSTS)
             download(MODEL_URL, target)
+    except UnusableSpeechModelError as error:
+        print(error)
+        return 1
     except Exception as error:
         # The message could quote paths or addresses, so only name the kind of error.
         print(

@@ -22,7 +22,7 @@ Ask what the owner has before you recommend buying anything. On Windows and Linu
 | Only a small PC without an NVIDIA card | Possible for trying it out, but slow. Speech recognition uses a small model on the CPU. |
 | A Mac | Not supported yet. |
 
-Allow about 20 GB of free disk space. The models take about 8 GB: Ministral 3 8B 6.0 GB, Whisper large-v3-turbo 1.6 GB and the German voice 0.3 GB. English speech models come on top if the owner wants to prepare them. The computer must be on whenever Pebbo should listen. For the desk robot itself, see the [shopping list](../hardware/README.md), and suggest it only after Pebbo works on the PC.
+Allow about 20 GB of free disk space. The models take about 8 GB: Ministral 3 8B 6.0 GB, Whisper large-v3-turbo 1.6 GB and the German voice 0.3 GB. The English voice takes another 0.23 GB if the owner wants to prepare it. The computer must be on whenever Pebbo should listen. For the desk robot itself, see the [shopping list](../hardware/README.md), and suggest it only after Pebbo works on the PC.
 
 ## 2. Install the programs
 

@@ -231,7 +231,7 @@ To prepare English, and to go back:
 
 ```sh
 uv run pebbo setup --set language=en
-uv run pebbo setup --download-models   # needs internet, fetches only what is missing
+uv run pebbo setup --download-models   # needs internet
 uv run pebbo doctor
 
 uv run pebbo setup --set language=de
@@ -250,10 +250,11 @@ Restart Pebbo after a change. In `settings.json` the choice looks like this:
 ```
 
 - Only `de` and `en` are accepted, in upper or lower case. Regional forms such as `en-US` or `de-CH` are refused.
-- **Whisper** is the same model for both languages. A model whose name ends in `.en` understands only English and is refused for German.
+- **Whisper** is the same model for both languages. A model whose name ends in `.en` understands only English and is refused for German. For a folder of your own this shows only when the model is loaded; `pebbo serve` and the download then say so. The download takes the current version from the publisher, so it can also fetch a newer Whisper than the one you have.
 - **Pocket TTS** has one model per language, and one file per language for each voice it knows by name. A voice you chose stays when you change the language, but its file for the new language has to be downloaded once. The models and voices of the other language stay on the computer, so going back downloads nothing.
-- **A voice file of your own** ending in `.safetensors` was made with the model of one language. Pebbo cannot see which one, so make a new one after a change. A recording, such as a `.wav` file, needs the Pocket TTS model with voice cloning. Its publisher gives that out only after you accept its terms, and Pebbo does not download it.
-- If a file is missing, `pebbo doctor` names it, and `pebbo serve` stops before anyone can talk to Pebbo. Neither downloads anything. `--download-models` refuses a model or voice that does not fit the language before it downloads anything.
+- **A voice file of your own** ending in `.safetensors` was made with the model of one language. Pebbo cannot see which one, so make a new one after a change.
+- **Voice cloning is never requested.** Pocket TTS also has a variant that can copy a voice from a recording, which its publisher gives out only after you accept its terms. The library would ask for that one first. Pebbo refuses this before a request is made and uses the open variant, also when the other one is in the model cache. The only exception is a `tts_voice` that is itself a recording, such as a `.wav` file: it needs the cloning variant, and Pebbo uses it only if it is already on this computer.
+- If a file of a model is missing, `pebbo doctor` names it, and `pebbo serve` stops before anyone can talk to Pebbo. Neither downloads anything. `--download-models` refuses a model or voice that does not fit the language before it downloads anything.
 
 ## Testing without a microphone
 

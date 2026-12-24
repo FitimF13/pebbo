@@ -15,12 +15,25 @@ from typing import Any
 
 import numpy as np
 import pytest
-from huggingface_hub import constants
+from faster_whisper.feature_extractor import FeatureExtractor
 from huggingface_hub.errors import LocalEntryNotFoundError
 from loguru import logger
-from model_cache import add, add_tts_model, add_voice, add_whisper, fake_model_cache, voice_revision
+from model_cache import (
+    WHISPER_FILES,
+    WITHOUT_CLONING,
+    add,
+    add_tts_model,
+    add_voice,
+    add_whisper,
+    fake_model_cache,
+    isolate_doctor,
+    voice_revision,
+)
 from pipecat.services.pocket_tts.tts import language_to_pocket_tts_language
 from pipecat.transcriptions.language import Language
+from pocket_tts import TTSModel
+from pocket_tts.models import tts_model
+from pocket_tts.utils import utils
 from pocket_tts.utils.utils import _ORIGINS_OF_PREDEFINED_VOICES, download_if_necessary, get_predefined_voice
 
 from pebbo import netguard
@@ -31,23 +44,23 @@ from pebbo.setup import doctor, speech
 from pebbo.setup.report import Item
 from pebbo.store import Store
 from pebbo.tools.registry import ToolRegistry
-from pebbo.voice import models
+from pebbo.voice import models, tts_files
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.pipeline import VoiceServices
 
 GERMAN, ENGLISH = LANGUAGES["de"], LANGUAGES["en"]
 BOTH = pytest.mark.parametrize("language", [GERMAN, ENGLISH], ids=["de", "en"])
 CPU = ("small", "cpu", "int8")
+TURBO_FILES = (*WHISPER_FILES, "preprocessor_config.json")
 
 
 @pytest.fixture(autouse=True)
-def clean_process(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def clean_process() -> Iterator[None]:
     """Commands change the environment and install the guard for their whole process."""
     before = dict(os.environ)
     for name in [name for name in os.environ if name.startswith("PEBBO_")]:
         del os.environ[name]
     os.environ["PEBBO_WHISPER_DEVICE"] = "cpu"
-    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     yield
     os.environ.clear()
     os.environ.update(before)
@@ -55,11 +68,15 @@ def clean_process(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     logger.remove()
 
 
-@pytest.fixture
-def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    path = tmp_path / "cache"
-    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(path))
-    return path
+@pytest.fixture(autouse=True)
+def cache(clean_process: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty model cache. No test here sees the models or services of this computer."""
+
+    def nobody(*_arguments: Any) -> set[str]:
+        raise ConnectionRefusedError("No language model in these tests")
+
+    monkeypatch.setattr(doctor, "listed_models", nobody)
+    return isolate_doctor(monkeypatch, tmp_path)
 
 
 @pytest.fixture
@@ -179,10 +196,10 @@ def test_a_partial_cache_names_only_what_is_missing(cache: Path, language: Speec
     os.environ["PEBBO_LANGUAGE"] = language.code
     model, name = language.tts_model, language.name
 
-    add_whisper(cache, "model.bin", "config.json")  # Its tokenizer did not arrive.
+    add_whisper(cache, "model.bin", "config.json", "vocabulary.txt")  # Its tokenizer did not arrive.
     add_tts_model(cache, model, "weights_path_without_voice_cloning")  # Neither did this one's.
     add_voice(cache, model, revision="b" * 40)  # From another version of the package.
-    assert "Whisper small, the" in speech_check().message
+    assert "Whisper small (incomplete, without tokenizer.json), the" in speech_check().message
     add_whisper(cache, "tokenizer.json")
     assert speech_check().message == (
         f"Not downloaded yet: the {name} Pocket TTS model, the voice vera for {name}."
@@ -218,14 +235,47 @@ def test_switching_the_language_of_an_installation(
     assert check(first)["status"] == "ok"  # Both stay, so going back downloads nothing.
 
 
-def test_a_whisper_model_without_its_own_tokenizer(cache: Path, tmp_path: Path) -> None:
-    model = tmp_path / "own-whisper"
-    model.mkdir()
-    (model / "model.bin").write_bytes(b"synthetic")
-    assert not doctor.whisper_downloaded(str(model))
-    # The library then takes this one, from the cache.
+@pytest.mark.parametrize(
+    ("model", "repository", "files"),
+    [
+        ("small", "Systran/faster-whisper-small", WHISPER_FILES),
+        ("large-v3-turbo", "mobiuslabsgmbh/faster-whisper-large-v3-turbo", TURBO_FILES),
+        ("large", "Systran/faster-whisper-large-v3", TURBO_FILES),
+    ],
+)
+def test_every_file_whisper_needs_is_looked_for(
+    cache: Path, model: str, repository: str, files: tuple[str, ...]
+) -> None:
+    os.environ["PEBBO_WHISPER_CPU_MODEL"] = model
+    fake_model_cache(cache, "german")
+    folder = cache / f"models--{repository.replace('/', '--')}" / "snapshots" / ("a" * 40)
+    add_whisper(cache, *files, repository=repository)
+    assert speech.missing_whisper_files(model) == [] and speech_check().status == "ok"
+
+    for file in files:
+        (folder / file).unlink()
+        item = speech_check()
+        assert item.status == "error" and "--download-models" in item.fix
+        assert f"Whisper {model} (incomplete, without " in item.message and file in item.message
+        add_whisper(cache, file, repository=repository)
+
+
+def test_a_whisper_folder_of_the_owner(cache: Path, tmp_path: Path) -> None:
+    fake_model_cache(cache, "german")
+    folder = tmp_path / "large-v3-turbo" / "own-whisper"  # Only its own name says what it is.
+    folder.mkdir(parents=True)
+    os.environ["PEBBO_WHISPER_CPU_MODEL"] = str(folder)
+    for file in ("model.bin", "config.json", "vocabulary.json"):
+        (folder / file).write_bytes(b"synthetic")
+
+    item = speech_check()
+    assert item.status == "error" and item.message.endswith("Missing: tokenizer.json.")
+    # No download fills a folder of the owner's.
+    assert "--download-models" not in item.fix and "whisper_cpu_model=small" in item.fix
+
+    # The library takes this one instead, from the cache.
     add(cache, "openai/whisper-tiny", "c" * 40, "tokenizer.json")
-    assert doctor.whisper_downloaded(str(model))
+    assert speech_check().status == "ok" and "shows when Pebbo starts" in speech_check().message
 
 
 # A model or voice that does not fit ---------------------------------------
@@ -273,6 +323,85 @@ def test_the_doctor_says_what_it_cannot_check(cache: Path, tmp_path: Path) -> No
     assert speech_check().status == "error" and "tts_voice=vera" in speech_check().fix
     (tmp_path / "own.safetensors").write_bytes(b"synthetic")
     assert speech_check().status == "ok" and "cannot be checked" in speech_check().message
+
+
+# Voice cloning -------------------------------------------------------------
+
+
+@pytest.fixture
+def requests(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Every file the real Pocket TTS asks Hugging Face's library for. Contents are left out."""
+    asked: list[tuple[str, str]] = []
+
+    def hub(repo_id: str, filename: str, **options: Any) -> str:
+        asked.append((repo_id, filename))
+        if options.get("local_files_only"):
+            asked[-1] = (f"{repo_id} (local only)", filename)
+        return "synthetic"
+
+    monkeypatch.setattr(utils, "hf_hub_download", hub)
+    monkeypatch.setattr(tts_files, "hf_hub_download", hub)
+    tokenizer = SimpleNamespace(vocab_size=lambda: 4000)
+    monkeypatch.setattr("sentencepiece.SentencePieceProcessor", lambda _path: tokenizer)
+    monkeypatch.setattr(tts_model.safetensors.torch, "load_file", lambda _path: {})
+    monkeypatch.setattr(TTSModel, "load_state_dict", lambda *_arguments, **_options: None)
+    monkeypatch.setattr(tts_model, "_import_model_state", lambda *_arguments: {})
+    models._pocket_tts_model.cache_clear()
+    monkeypatch.setattr(models, "_cloning", False)
+    monkeypatch.setattr(models, "whisper_model", lambda *_arguments: _Whisper())
+    return asked
+
+
+@BOTH
+def test_a_named_voice_never_asks_for_the_cloning_variant(
+    cache: Path, requests: list[tuple[str, str]], language: SpeechLanguage
+) -> None:
+    folder = f"languages/{language.tts_model}"
+    # Even when it is in the cache, as another program may have left it.
+    add_tts_model(cache, language.tts_model, "weights_path")
+
+    models.preload(CPU, language, "vera")
+
+    assert requests == [
+        (WITHOUT_CLONING, f"{folder}/tokenizer.model"),
+        (WITHOUT_CLONING, f"{folder}/model.safetensors"),
+        (WITHOUT_CLONING, f"{folder}/embeddings/vera.safetensors"),
+    ]
+    # A conversation, as Pipecat starts it, uses that same model.
+    model = models._CachedPocketTTSModel.load_model(language=language.tts_model)
+    assert not model.has_voice_cloning and len(requests) == 3
+    models._pocket_tts_model.cache_clear()
+
+
+@BOTH
+def test_a_recording_uses_only_a_cloning_model_that_is_there(
+    requests: list[tuple[str, str]], language: SpeechLanguage, tmp_path: Path
+) -> None:
+    model = tts_files.load_tts(language.tts_model, cloning=True)
+
+    weights = f"languages/{language.tts_model}/model.safetensors"
+    assert model.has_voice_cloning and requests[1:] == [("kyutai/pocket-tts (local only)", weights)]
+
+
+def test_no_other_place_is_asked_for_speech_files(requests: list[tuple[str, str]], tmp_path: Path) -> None:
+    for address in ("hf://kyutai/pocket-tts/x.wav@1", "hf://kyutai/tts-voices/x.wav", "https://192.0.2.1/x"):
+        with pytest.raises(tts_files.RefusedFileError):
+            tts_model.download_if_necessary(address)
+    assert tts_model.download_if_necessary(str(tmp_path / "own.safetensors")) == tmp_path / "own.safetensors"
+    assert requests == []
+
+
+@BOTH
+def test_the_doctor_does_not_count_a_cloning_model_for_a_named_voice(
+    cache: Path, language: SpeechLanguage
+) -> None:
+    os.environ["PEBBO_LANGUAGE"] = language.code
+    add_whisper(cache, *WHISPER_FILES)
+    add_tts_model(cache, language.tts_model, "weights_path", "tokenizer_path")
+    add_voice(cache, language.tts_model)
+    assert speech_check().message == f"Not downloaded yet: the {language.name} Pocket TTS model."
+    add_tts_model(cache, language.tts_model, "weights_path_without_voice_cloning")
+    assert speech_check().status == "ok"
 
 
 # Download -----------------------------------------------------------------
@@ -349,19 +478,29 @@ def test_the_start_loads_and_warms_up_the_chosen_language(
     assert ("still answers in German" in capsys.readouterr().err) == (language is ENGLISH)
 
 
-class _Models:
+class _Whisper:
+    """What Pebbo looks at in a Whisper model before it is used."""
+
+    def __init__(self, languages: tuple[str, ...] = ("de", "en"), computed: int = 128) -> None:
+        self.supported_languages = languages
+        self.model = SimpleNamespace(n_mels=128)
+        self.feature_extractor = FeatureExtractor(feature_size=computed)
+
+
+class _Models(_Whisper):
     """Stands in for Whisper and Pocket TTS, and notes what it was asked to load and say."""
 
     sample_rate = 24_000
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, languages: tuple[str, ...] = ("de", "en")) -> None:
-        self.supported_languages = languages
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, **whisper: Any) -> None:
+        super().__init__(**whisper)
         self.calls: list[Any] = []
         self.voices = {"vera"}
         monkeypatch.setattr(models, "whisper_model", lambda *_arguments: self)
         monkeypatch.setattr(models, "_pocket_tts_model", self._tts)
 
-    def _tts(self, language: str, _quantize: bool, _temp: float | None) -> _Models:
+    def _tts(self, language: str, *variant: Any) -> _Models:
+        assert variant == (False, None, False)  # Another one would be a second model in memory.
         self.calls.append(("model", language))
         return self
 
@@ -415,15 +554,34 @@ def test_a_conversation_uses_the_loaded_language(
     assert tts.text_aggregation_language == language.code  # Where sentences end.
 
 
-def test_the_start_stops_when_the_model_does_not_know_the_language(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch, served: list[Any], capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("command", ["serve", "download-models"])
+@pytest.mark.parametrize(
+    ("whisper", "expected"),
+    [
+        ({"languages": ("en",)}, ("does not understand German", "whisper_cpu_model=small")),
+        ({"computed": 80}, ("preprocessor_config.json", "--download-models")),
+    ],
+    ids=["english only", "without its preprocessor file"],
+)
+def test_a_whisper_model_that_cannot_work_is_named(
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    served: list[Any],
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    whisper: dict[str, Any],
+    expected: tuple[str, str],
 ) -> None:
-    fake = _Models(monkeypatch, languages=("en",))
+    """Its name does not tell, as with a folder of the owner's, so only loading it shows."""
+    fake = _Models(monkeypatch, **whisper)
 
-    assert main(["serve", "--data-dir", str(data_dir)]) == 1
+    assert main([command, "--data-dir", str(data_dir)]) == 1
 
-    errors = capsys.readouterr().err
-    assert "does not understand German" in errors and "pebbo doctor" in errors
+    output = capsys.readouterr()
+    text = output.out + output.err
+    assert all(part in text for part in expected)
+    # Neither the connection nor the doctor, which cannot see it, would help.
+    assert "internet" not in text and "doctor" not in text
     assert fake.calls == served == []
 
 
