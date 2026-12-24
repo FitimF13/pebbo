@@ -16,7 +16,7 @@ export function Memories({ people }: { people: Person[] }) {
   const groups = [...people.map(({ id, name }) => ({ id, name })), { id: null, name: t.common.household }];
 
   return (
-    <Panel resource={memories}>
+    <Panel area={t.control.sections.memories.label} resource={memories}>
       {(items) => (
         <>
           {groups.map((group) => (

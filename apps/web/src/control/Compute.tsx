@@ -21,7 +21,7 @@ export function Compute() {
   const [model, setModel] = useState('pebbo-ministral');
 
   return (
-    <Panel resource={resource}>
+    <Panel area={t.control.sections.compute.label} resource={resource}>
       {(devices) => (
         <>
           {devices.length === 0 ? (

@@ -21,7 +21,7 @@ export function Instances() {
   const { t } = useI18n();
   const resource = useResource(instancesApi.overview, REFRESH_MS);
   return (
-    <Panel resource={resource}>
+    <Panel area={t.control.sections.instances.label} resource={resource}>
       {(overview) => (
         <>
           <Approvals handoffs={overview.handoffs} run={resource.run} />
