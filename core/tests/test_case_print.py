@@ -361,8 +361,11 @@ def test_a_clearance_the_source_does_not_name_stays_open(changed: Changed, more:
 
 
 def test_moved_screws_are_looked_for_at_their_new_place(changed: Changed) -> None:
+    """Whatever the stand-in for the bracket is worth, see the tests of the maker's numbers."""
     keys = ("hole:head screws", "hole:head inserts", "tool:back left head screw")
-    assert failed(list(run(changed(), *keys).values())) == set()
+    case = changed()
+    case.bracket_problem = ""
+    assert with_status(list(run(case, *keys).values()), "ok") == set(keys)
     moved = changed(edits={"(-28.0, split + 8.0)": "(-38.0, split + 4.0)"})
     assert failed(list(run(moved, *keys).values())) == set(keys)
 
@@ -501,6 +504,9 @@ def test_the_microphones_are_free_up_to_the_glass(changed: Changed) -> None:
         plug = meshes.box((17, changed().box_front - ahead, port), (3, 0.3, 3))
         plugged = np.concatenate([SUPPLIED["visor"], plug])
         assert status(changed({"visor": plugged}), "open:microphones") == "FAIL"
+    skin = meshes.box((17, changed().box_front - 1, port), (3, 0.01, 3))
+    closed = np.concatenate([SUPPLIED["visor"], skin])
+    assert status(changed({"visor": closed}), "open:microphones") == "FAIL"
 
 
 def test_the_grille_is_measured_where_the_source_puts_it(changed: Changed) -> None:
@@ -577,6 +583,103 @@ def test_a_part_of_another_shape_fails_instead_of_stopping_the_check(changed: Ch
             key in ("gap:mute_plunger/head_front", "gap:cap/head_back", "gap:torso/BOX-3")
         ):
             assert {found.status for found in check_print.guarded(key, check)} == {"FAIL"}, key
+
+
+# What the case needs, whatever its source says ------------------------------
+def test_a_source_cannot_change_how_many_pieces_the_case_needs(changed: Changed, tmp_path: Path) -> None:
+    folder = tmp_path / "print"
+    folder.mkdir()
+    write_stl(folder / "wing_glow_left.stl", inlay(changed(), "left", 0))
+    shutil.copy(CASE / "print" / "head_front.stl", folder)
+
+    def check(more: str) -> set[str]:
+        changed(more=more)  # writes the source
+        return failed(check_print.check(folder, tmp_path / "changed.py"))
+
+    pieces = {"pieces:wing_glow_left", "pieces:head_front"}
+    assert pieces <= check("") and pieces <= check('PART_PIECES = {"cap_floor": 1}')
+    lenient = check('PART_PIECES = {"wing_glow_left": 1, "head_front": 5}')
+    assert pieces | {"source:PART_PIECES"} <= lenient
+    right = check('PART_PIECES = {"wing_glow_left": 2, "wing_glow_right": 2}')
+    assert "source:PART_PIECES" not in right
+
+
+def test_one_inlay_is_not_enough_for_a_wing(changed: Changed) -> None:
+    one = changed({"wing_glow_left": inlay(changed(), "left", 0)})
+    assert status(one, "gap:wing_glow_left/wing_left") == "FAIL"
+
+
+@pytest.mark.parametrize(
+    ("up", "expected"),
+    [(0.0, "ok"), (0.05, "ok"), (-0.3, "FAIL"), (-0.4, "FAIL"), (0.15, "FAIL"), (2.0, "FAIL")],
+)
+def test_the_plunger_hangs_above_the_box(changed: Changed, up: float, expected: str) -> None:
+    moved = SUPPLIED["mute_plunger"] + np.array([0, 0, up])
+    assert status(changed({"mute_plunger": moved}), "room:mute_plunger/BOX-3") == expected
+
+
+# The maker's numbers --------------------------------------------------------
+UPRIGHT = {
+    "BRACKET_W, BRACKET_D, BRACKET_H = 70.5, 22.5, 18.8": "BRACKET_W, BRACKET_D, BRACKET_H = 70.5, 18.8, 22.5"
+}
+
+
+def test_what_builds_on_a_wrong_bracket_is_no_pass(changed: Changed) -> None:
+    keys = ["path:bracket/torso", "tool:back left head screw", "hole:bracket inserts", "tool:bracket screws"]
+    keys += ["screw:bracket", "room:bracket"]
+    results = run(changed(more=given(WAY)), *keys)
+    assert with_status(list(results.values()), "open") == set(keys)
+    assert all("wrong stand-in" in found.text for found in results.values())
+    assert status(changed(), "maker:bracket size") == "FAIL"
+    assert status(changed(edits=UPRIGHT), "maker:bracket size") == "ok"
+    assert status(changed(edits={"BOX_SINK = 1.8": "BOX_SINK = 15.1"}), "maker:BOX-3 in bracket") == "ok"
+
+
+def wall(axis: int = 1, up: float = 0.0, apart: float = 60.0, below: float = 9.0) -> Any:
+    """A wall with the maker's template, its holes 5.5 mm below the top of the stand-in."""
+    y, z = 5.0, 79.15 - 5.5 + up
+    solid = [meshes.box((0, y, z - 5), (90, 4, 40))]
+    for side in (-1, 1):
+        length = 4 if axis == 1 else 40
+        at = (side * apart / 2, y, z if axis == 1 else z - 5)
+        solid.append(meshes.cylinder(at, 1.65, length, axis=axis)[:, ::-1])
+    return np.concatenate([*solid, meshes.box((0, y, z - below), (66, 4, 10))[:, ::-1]])
+
+
+@pytest.mark.parametrize(
+    ("torso", "expected"),
+    [
+        (wall(), "ok"),
+        (wall(up=3.0), "FAIL"),
+        (wall(apart=56.0), "FAIL"),
+        (wall(below=12.0), "FAIL"),
+        (wall(axis=2), "FAIL"),
+    ],
+    ids=["as the template", "off the stand-in", "holes too close", "opening too low", "upright holes"],
+)
+def test_the_bracket_needs_the_wall_of_the_maker(changed: Changed, torso: Any, expected: str) -> None:
+    assert status(changed({"torso": torso}), "maker:bracket wall") == expected
+
+
+def test_the_plunger_has_to_meet_the_button_only(changed: Changed) -> None:
+    middle = changed().box_y
+    for forward, radius, expected in ((2.5, 2.2, "ok"), (0.0, 2.2, "FAIL"), (2.5, 3.15, "FAIL")):
+        plunger = meshes.cylinder((0, middle - forward, 149), radius, 20)
+        assert status(changed({"mute_plunger": plunger}), "maker:mute button") == expected
+
+
+def test_nothing_leans_on_boot_and_reset(changed: Changed) -> None:
+    top, middle = changed().source["BOX_TOP"], changed().box_y
+    for below, gap, expected in (
+        (30.0, 0.3, "ok"),
+        (17.6, 0.3, "FAIL"),
+        (42.6, 0.3, "FAIL"),
+        (17.6, 1.5, "ok"),
+    ):
+        rib = meshes.box((-33.0 - gap - 2.5, middle, top - below), (5, 10, 4))
+        clear = meshes.box((0, 200, 0), (5, 5, 5))
+        case = changed({"head_front": rib, "head_back": clear, "torso": clear})
+        assert status(case, "maker:side buttons") == expected
 
 
 # The way of the bracket ----------------------------------------------------
@@ -661,6 +764,8 @@ def given(places: list[str]) -> str:
 
 
 def bracket(case: Case) -> Result:
+    """Follows the stand-in, as if it were the maker's bracket."""
+    case.bracket_problem = ""
     return run(case, "path:bracket/torso")["path:bracket/torso"]
 
 
@@ -766,7 +871,7 @@ def test_the_print_list_names_what_the_supplied_files_fail(supplied: list[Result
         ("mesh:wing_cover_right", ["693 triangles", "499 edges at the rim of a hole", "8 edges where"]),
         ("pieces:head_front", ["4 pieces hang loose"]),
         ("pieces:head_back", ["4 pieces hang loose"]),
-        ("pins:head", ["32 mm3", "head_front is 1.2 mm deep"]),
+        ("pins:head", ["32 mm3", "head_front is 1.2 mm deep", "in a loose piece of head_front"]),
         ("mute:wires", ["opening 4.0 mm high", "blocked at every height"]),
         ("mute:travel", ["0.70 mm down", "0.40 mm are left"]),
         ("tool:front left head screw", ["torso's floor", "the shelf", "the bracket"]),
@@ -840,7 +945,9 @@ CadCheck = Callable[..., tuple[int, str]]
 def cad_check(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> CadCheck:
     """check_fit.py with a stand-in for the CAD library, which has not run here."""
 
-    def start(parts: dict[str, Any], left: Any = EMPTY, shell: Any = None) -> tuple[int, str]:
+    def start(
+        parts: dict[str, Any], left: Any = EMPTY, shell: Any = None, depth: float = 18.8
+    ) -> tuple[int, str]:
         library, case = ModuleType("build123d"), ModuleType("pebbo_case")
         align = type("Align", (), {"CENTER": 0, "MIN": 1})
         shape = lambda *_, **__: Body()  # noqa: E731
@@ -850,6 +957,7 @@ def cad_check(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str
         makers = {name: partial(given_back, part) for name, part in parts.items()}
         shell = shell or Body()
         shell.left = left
+        case.__dict__.update(BRACKET_W=70.5, BRACKET_D=depth, BRACKET_H=22.5 + 18.8 - depth)
         case.__dict__.update(box_y=lambda: 0.0, PARTS=makers, head_outer=lambda: shell, torso_solid=Body)
         monkeypatch.setitem(sys.modules, "build123d", library)
         monkeypatch.setitem(sys.modules, "pebbo_case", case)
@@ -907,6 +1015,11 @@ def test_the_cad_check_fails_for_an_unusable_body(cad_check: CadCheck, body: Any
     if body is not None:
         code, text = cad_check({"ring": Body()}, shell=body)
         assert code == 1 and "NOT CHECKED BOX-3 outside the case" in text
+
+
+def test_the_cad_check_fails_with_a_bracket_that_lies_down(cad_check: CadCheck) -> None:
+    code, text = cad_check({"ring": Body()}, depth=22.5)
+    assert code == 1 and "NOT CHECKED BOX-3 bracket: " in text
 
 
 def test_the_cad_check_fails_without_parts(cad_check: CadCheck) -> None:

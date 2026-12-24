@@ -15,6 +15,7 @@ import sys
 from itertools import combinations, product
 from typing import Any
 
+import maker
 import pebbo_case as case
 from build123d import Align, Box, Cylinder, Pos
 
@@ -86,6 +87,10 @@ def main() -> int:
         print("NOT CHECKED: the source has no parts")
         return 1
     failed, worst = False, 0.0
+    wrong = maker.bracket_problem(case.BRACKET_W, case.BRACKET_D, case.BRACKET_H)
+    if wrong:  # the pairs below are still measured, but they say nothing about the real bracket
+        failed = True
+        print(f"NOT CHECKED BOX-3 bracket: {wrong}")
     usable = {}
     for name, body in (STAND_INS | parts).items():
         try:

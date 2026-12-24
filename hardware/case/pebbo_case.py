@@ -65,8 +65,10 @@ WALL = 2.4
 BOX_W, BOX_H, BOX_D = 66.0, 61.0, 16.6
 MIC_X, MIC_FROM_TOP = 17.0, 5.5  # the two microphone ports on the front
 # BOX-3 BRACKET: the main unit plugs into its PCIe socket from above.
+# WRONG, to be designed anew: it belongs on an upright wall, 18.8 deep and 22.5 high, with level holes,
+# and the BOX-3 goes in about 15.1 mm. See maker.py. The shelf in the torso follows from this mistake.
 BRACKET_W, BRACKET_D, BRACKET_H = 70.5, 22.5, 18.8
-BRACKET_SCREW_X = 30.0  # two vertical M3 holes, 60 mm apart, in the floor of its pocket
+BRACKET_SCREW_X = 30.0  # half the distance of the two M3 holes
 # The holes sit 6.5 mm off the middle towards one face. The STEP file does not say which
 # face is the front, so the shelf has inserts for both.
 BRACKET_SCREW_OFFSET = 6.5
