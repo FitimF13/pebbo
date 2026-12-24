@@ -57,7 +57,7 @@ The gateway retains no credential, device address or ciphertext after processing
 A grant allows one instance to send to one device through one provider. It is issued by code in the gateway's process (`gateway.grants.issue`), which returns a random credential once. A request carries it as `Authorization: Bearer …`.
 
 - A grant lives for at most one hour. By default at most 64 exist at a time.
-- `gateway.grants.revoke` withdraws one grant, `revoke_instance` all grants of an instance.
+- `gateway.grants.revoke` withdraws one grant, `revoke_instance` all grants of an instance. If a grant is explicitly withdrawn while a request is queued, the request gets `unauthorized` without a retry hint when it leaves the queue, even if the wait limit has passed.
 - A request whose instance, provider or device differs from its grant is refused with `forbidden`, and the provider is not called.
 - A missing, unknown, expired or revoked credential gets the same answer, `unauthorized`.
 - When a provider reports that a device is no longer registered, the gateway revokes that grant itself.
@@ -83,7 +83,7 @@ The HTTP and in-process paths share the same capacity. A full queue gets `busy` 
 
 Before queueing and again before reading, `submit` chooses the earliest deadline. A later deadline cannot change the result, even if the event loop resumes late or a reader takes time to clean up after cancellation. Ties go to the grant (`unauthorized`), then the notification (`expired`), then the queue (`busy`) or read limit (`timeout`). The body timeout starts when a place becomes available. The notification lifetime includes queueing. For a streamed request the gateway uses the maximum lifetime until it can check the actual TTL in the body.
 
-Readers must cooperate with asyncio cancellation. A reader can supply a request or report `invalid_request`, `too_large` or `timeout`. Only the gateway can report a provider outcome.
+Readers must cooperate with asyncio cancellation. A reader can supply a request or report `invalid_request`, `too_large` or `timeout`. Only the gateway can report a provider outcome. If the gateway timer cancels a read, an exception during cleanup leaves the original deadline result intact. Other reader exceptions follow the internal error path. A caller's cancellation propagates even if the reader fails during cleanup or returns a request instead.
 
 ## Answers
 

@@ -50,8 +50,12 @@ ENTRY = "entry-0000000000000001"
 class Clock:
     def __init__(self) -> None:
         self.now = 1000.0
+        self.fail_once_for: asyncio.Task[Any] | None = None
 
     def __call__(self) -> float:
+        if self.fail_once_for is not None and asyncio.current_task() is self.fail_once_for:
+            self.fail_once_for = None
+            raise RuntimeError("synthetic clock failure")
         return self.now
 
 
@@ -629,6 +633,89 @@ def test_reader_cancellation_cleanup_cannot_change_the_timeout_to_grant_expiry()
     assert run(bench.gateway.submit(bench.a.credential, push())).outcome is Outcome.ACCEPTED
 
 
+def test_cleanup_error_after_the_read_timer_fires_keeps_the_timeout(lines: Callable[[], str]) -> None:
+    bench = Bench(body_timeout=0.05, max_in_flight=1, max_in_flight_per_grant=1)
+
+    async def broken_cleanup() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            bench.clock.now += 601
+            raise OSError(PHONE_A)
+
+    reply = run(call(bench.app, credential=bench.a.credential, on_read=broken_cleanup))
+    assert (reply.status, reply.json) == (408, {"outcome": "timeout"})
+    assert PHONE_A not in lines()
+    assert bench.calls == 0
+    fresh = bench.grant(HOME_A, "apns", PHONE_A)
+    assert run(call(bench.app, credential=fresh.credential)).status == 200
+
+
+def test_a_reader_exception_is_not_the_gateway_timer() -> None:
+    bench = Bench()
+
+    async def failed() -> None:
+        raise TimeoutError("unrelated failure")
+
+    reply = run(call(bench.app, credential=bench.a.credential, on_read=failed))
+    assert (reply.status, reply.json) == (500, {"outcome": "internal_error"})
+    assert bench.calls == 0
+
+
+def test_a_reader_cannot_turn_a_caller_cancellation_into_a_send() -> None:
+    bench = Bench()
+
+    async def scene() -> None:
+        reading = asyncio.Event()
+
+        async def read() -> PushRequest:
+            reading.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return push()
+            raise AssertionError("Unexpected wakeup")
+
+        pending = asyncio.create_task(bench.gateway.submit(bench.a.credential, read))
+        await reading.wait()
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert bench.calls == 0
+
+    run(scene())
+
+
+@pytest.mark.parametrize("during_timeout", [False, True])
+def test_caller_cancellation_survives_a_reader_cleanup_error(during_timeout: bool) -> None:
+    bench = Bench(body_timeout=0.05 if during_timeout else 5, max_in_flight=1, max_in_flight_per_grant=1)
+
+    async def scene() -> None:
+        ready = asyncio.Event()
+
+        async def read() -> None:
+            try:
+                if during_timeout:
+                    await asyncio.Event().wait()
+            finally:
+                ready.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    raise OSError(PHONE_A)
+
+        pending = asyncio.create_task(call(bench.app, credential=bench.a.credential, on_read=read))
+        async with asyncio.timeout(1):
+            await ready.wait()
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            assert bench.calls == 0
+            assert (await call(bench.app, credential=bench.a.credential)).status == 200
+
+    run(scene())
+
+
 @pytest.mark.parametrize("short_grant", [False, True])
 def test_the_service_bounds_a_reader_and_releases_its_place(short_grant: bool) -> None:
     bench = Bench(body_timeout=5 if short_grant else 0.05, max_in_flight=1, max_in_flight_per_grant=1)
@@ -923,6 +1010,56 @@ def test_a_late_place_is_released_without_reading_the_body(elapsed: float) -> No
         assert bench.calls == 1
         async with asyncio.timeout(1):
             assert (await call(bench.app, other, credential=bench.b.credential)).status == 200
+        assert bench.calls == 2
+
+    run(scene())
+
+
+@pytest.mark.parametrize("late_acquisition", [False, True])
+def test_a_revoked_waiter_never_gets_a_retry_hint(late_acquisition: bool) -> None:
+    bench = Bench(max_in_flight=1, max_wait=2 if late_acquisition else 0.05)
+
+    async def scene() -> None:
+        held = bench.fakes["apns"].hold = asyncio.Event()
+        first = asyncio.create_task(bench.gateway.submit(bench.a.credential, push()))
+        await asyncio.sleep(0)
+        waiting = asyncio.create_task(call(bench.app, credential=bench.b.credential))
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        if late_acquisition:
+            bench.gateway.grants.revoke_instance(HOME_B)
+            bench.clock.now += 3
+            held.set()
+        else:
+            bench.gateway.grants.revoke(bench.b.grant_id)
+        reply = await waiting
+        held.set()
+        await first
+        assert (reply.status, reply.json, reply.consumed) == (401, {"outcome": "unauthorized"}, 0)
+        assert "retry-after" not in reply.headers
+        assert bench.calls == 1
+
+    run(scene())
+
+
+def test_failure_on_waking_a_waiter_returns_the_only_place() -> None:
+    bench = Bench(max_in_flight=1, max_in_flight_per_grant=1, max_wait=0.2)
+    other = wire(instance=HOME_B, provider="android", target=PHONE_B)
+
+    async def scene() -> None:
+        held = bench.fakes["apns"].hold = asyncio.Event()
+        first = asyncio.create_task(bench.gateway.submit(bench.a.credential, push()))
+        await asyncio.sleep(0)
+        waiting = asyncio.create_task(call(bench.app, other, credential=bench.b.credential))
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        bench.clock.fail_once_for = waiting
+        held.set()
+        await first
+        reply = await waiting
+        assert (reply.status, reply.consumed) == (500, 0)
+        assert bench.calls == 1
+        assert (await call(bench.app, other, credential=bench.b.credential)).status == 200
         assert bench.calls == 2
 
     run(scene())

@@ -22,9 +22,10 @@ class GrantRefused(ValueError):
 
 
 @dataclass
-class GrantUsage:
-    """These counters live only as long as the grant and any requests still using it."""
+class GrantState:
+    """Kept only by the grant and any requests still using it."""
 
+    revoked: bool = False
     window_end: float = 0.0
     requests: int = 0
     in_flight: int = 0
@@ -39,7 +40,7 @@ class Grant:
     expires_at: float
     instance: str = field(repr=False)
     target_hash: bytes = field(repr=False)
-    usage: GrantUsage = field(default_factory=GrantUsage, repr=False, compare=False)
+    state: GrantState = field(default_factory=GrantState, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -127,22 +128,24 @@ class GrantStore:
 
     def revoke(self, grant_id: str) -> bool:
         """Withdraw one grant. Requests already waiting are stopped before they are sent."""
-        return self._drop(grant_id)
+        return self._drop(grant_id, revoked=True)
 
     def revoke_instance(self, instance: str) -> int:
         """Withdraw every grant of an instance and return how many there were."""
         ids = [grant.grant_id for grant in list(self._by_credential.values()) if grant.instance == instance]
-        return sum(self._drop(grant_id) for grant_id in ids)
+        return sum(self.revoke(grant_id) for grant_id in ids)
 
     def count(self) -> int:
         self._forget_expired()
         return len(self._by_id)
 
-    def _drop(self, grant_id: str) -> bool:
+    def _drop(self, grant_id: str, *, revoked: bool = False) -> bool:
         credential_hash = self._by_id.pop(grant_id, None)
         if credential_hash is None:
             return False
-        self._by_credential.pop(credential_hash, None)
+        grant = self._by_credential.pop(credential_hash)
+        # A waiter must distinguish explicit withdrawal from a later natural expiry.
+        grant.state.revoked = revoked
         return True
 
     def _forget_expired(self) -> None:

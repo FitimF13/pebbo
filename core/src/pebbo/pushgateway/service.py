@@ -173,19 +173,37 @@ class PushGateway:
             return self._refuse(Outcome.RATE_LIMITED, wait)
         if self._paused or grant.provider not in self._providers:
             return self._refuse(Outcome.DISABLED)
-        if grant.usage.in_flight >= self.limits.max_in_flight_per_grant:
+        if grant.state.in_flight >= self.limits.max_in_flight_per_grant:
             return self._refuse(Outcome.BUSY, 1)
         # The actual TTL of a streamed request is known only after the body arrives.
         ttl = request.ttl if isinstance(request, PushRequest) else self.limits.max_ttl
         if not fields.is_count(ttl, self.limits.max_ttl):
             return self._refuse(Outcome.INVALID)
+        queued = self._slots.locked()
+        if queued and self._waiting >= self.limits.max_waiting:
+            return self._refuse(Outcome.BUSY, 1)
         acquired = False
-        grant.usage.in_flight += 1
+        grant.state.in_flight += 1
         try:
-            refused = await self._acquire(grant, now + ttl)
-            if refused is not None:
-                return refused
-            acquired = True
+            if queued:
+                end, on_timeout = self._first_deadline(grant, now + ttl, self.limits.max_wait, Outcome.BUSY)
+                self._waiting += 1
+                try:
+                    async with asyncio.timeout(end - self._clock()):
+                        await self._slots.acquire()
+                        acquired = True
+                except TimeoutError:
+                    pass
+                finally:
+                    self._waiting -= 1
+                if grant.state.revoked:
+                    return self._refuse(Outcome.UNAUTHORIZED)
+                # A waiter can resume before the event loop runs its overdue timeout callback.
+                if not acquired or self._clock() >= end:
+                    return self._refuse(on_timeout, 1 if on_timeout is Outcome.BUSY else None)
+            else:
+                await self._slots.acquire()
+                acquired = True
             if not isinstance(request, PushRequest):
                 body = await self._read_body(grant, request, now + ttl)
                 if isinstance(body, Outcome):
@@ -197,7 +215,7 @@ class PushGateway:
         finally:
             if acquired:
                 self._slots.release()
-            grant.usage.in_flight -= 1
+            grant.state.in_flight -= 1
 
     def _first_deadline(
         self, grant: Grant, deadline: float, timeout: float, outcome: Outcome
@@ -217,11 +235,24 @@ class PushGateway:
             return stopped
         end, on_timeout = self._first_deadline(grant, deadline, self.limits.body_timeout, Outcome.TIMEOUT)
         timer = asyncio.timeout(end - self._clock())
+        task = asyncio.current_task()
+        previous = task.cancelling() if task is not None else 0
+
+        def check_cancellation() -> None:
+            # asyncio.timeout removes its own cancellation on exit. A reader's cleanup
+            # can mask an additional cancellation by raising or even returning a request.
+            if task is not None and task.cancelling() > previous:
+                raise asyncio.CancelledError from None
+
         try:
             async with timer:
                 body = await read()
-        except TimeoutError:
-            body = Outcome.TIMEOUT
+        except Exception:
+            check_cancellation()
+            if not timer.expired():
+                raise
+            return on_timeout
+        check_cancellation()
         # The event loop's timer can fire before the injected clock advances.
         if timer.expired() or self._clock() >= end:
             return on_timeout
@@ -234,7 +265,7 @@ class PushGateway:
 
     def _count(self, grant: Grant, now: float) -> int | None:
         """Count a request of a grant. Returns the seconds to wait when its window is full."""
-        usage = grant.usage
+        usage = grant.state
         if now >= usage.window_end:
             usage.window_end = now + self.limits.rate_window
             usage.requests = 0
@@ -284,29 +315,6 @@ class PushGateway:
             and 0 < len(request.ciphertext) <= self.limits.max_ciphertext_bytes
             and (request.collapse is None or fields.is_collapse(request.collapse))
         )
-
-    async def _acquire(self, grant: Grant, deadline: float) -> SendResult | None:
-        """Wait for one of the places in work, for a bounded time and in a bounded queue."""
-        if not self._slots.locked():
-            await self._slots.acquire()
-            return None
-        if self._waiting >= self.limits.max_waiting:
-            return SendResult(Outcome.BUSY, 1)
-        end, on_timeout = self._first_deadline(grant, deadline, self.limits.max_wait, Outcome.BUSY)
-        self._waiting += 1
-        try:
-            async with asyncio.timeout(end - self._clock()):
-                await self._slots.acquire()
-        except TimeoutError:
-            pass
-        else:
-            # A waiter can resume before the event loop runs its overdue timeout callback.
-            if self._clock() < end:
-                return None
-            self._slots.release()
-        finally:
-            self._waiting -= 1
-        return self._refuse(on_timeout, 1 if on_timeout is Outcome.BUSY else None)
 
     def _stopped(self, grant: Grant, deadline: float) -> Outcome | None:
         """Why a request must not be sent now, asked again after every wait."""
