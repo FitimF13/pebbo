@@ -52,6 +52,28 @@ const URL_LONG = `http://${LONG.toLowerCase()}.local:8123/api/mcp/${LONG}`;
 const soon = Date.now() / 1000 + 3600;
 
 const routine = { version: 'synthetic', text: '', cooldown_minutes: 15, daily_limit: 6, created_at: 0, last_run_at: soon, description: TEXT };
+/** One request that both can be decided and names everything as long as possible. */
+const approval = {
+  id: 4,
+  tool: LONG,
+  source: `mcp:${LONG}`,
+  arguments: { name: TEXT, [LONG]: [LONG, 1, true], number: 2 ** 60 },
+  targets: [{ name: TEXT, domain: 'lock', area: LONG, kind: '' }, { name: LONG, domain: LONG, area: '', kind: LONG }],
+  policy: 'owner',
+  reason: LONG,
+  origin: 'routine:1',
+  actor: { id: 1, name: LONG },
+  requester: { id: 2, name: `${LONG} 2` },
+  approver: { id: 1, name: LONG },
+  status: 'pending',
+  outcome: '',
+  created_at: soon - 3600,
+  expires_at: soon,
+  decided_at: null,
+  can_approve: true,
+  can_deny: true,
+};
+const CLOSED = [['done', 'done'], ['failed', 'failed'], ['failed', 'interrupted'], ['denied', ''], ['revoked', ''], ['expired', ''], ['invalid', '']];
 const DATA = {
   '/people': [
     { id: 1, name: LONG, role: 'owner', voice_enabled: true, voice_samples: 3 },
@@ -64,26 +86,20 @@ const DATA = {
   ],
   '/reminders': [{ id: 9, person_id: 1, text: TEXT, due_at: soon, due_text: 'morgen um 07:30' }],
   '/approvals': [
-    {
-      id: 4,
-      tool: LONG,
-      source: `mcp:${LONG}`,
-      arguments: { name: TEXT, [LONG]: [LONG, 1, true] },
-      targets: [{ name: TEXT, domain: 'lock', area: LONG, kind: '' }, { name: LONG, domain: LONG, area: '', kind: LONG }],
-      policy: 'owner',
-      reason: LONG,
-      origin: 'routine:1',
-      actor: { id: 1, name: LONG },
-      requester: { id: 2, name: `${LONG} 2` },
-      approver: { id: 1, name: LONG },
-      status: 'pending',
-      outcome: '',
-      created_at: soon - 3600,
-      expires_at: soon,
-      decided_at: null,
-      can_approve: true,
-      can_deny: true,
-    },
+    approval,
+    { ...approval, id: 5, expires_at: soon + 1 },
+    // Someone else confirms this one, and its arguments are withheld.
+    { ...approval, id: 6, expires_at: soon + 2, source: 'pebbo', targets: [], arguments: null, can_approve: false },
+    ...CLOSED.map(([status, outcome], index) => ({
+      ...approval,
+      id: 10 + index,
+      status,
+      outcome,
+      arguments: {},
+      decided_at: soon - 3000,
+      can_approve: false,
+      can_deny: false,
+    })),
   ],
   '/routines': [
     { ...routine, id: 1, person_id: 1, name: LONG, status: 'active', needs_owner: false, waiting_for_owner: false },
@@ -509,21 +525,44 @@ async function check(call, run) {
       await look(`${section} form in an entry`);
     }
     if (section === 'approvals') {
-      // One request in detail, then a yes that the core does not confirm.
-      await click('.entry-actions [aria-expanded]');
-      await look(`${section} details`);
-      await walk(`${section} details`);
-      await until('the decision', () => evaluate(() => document.querySelector('.approval .button-primary[aria-disabled=false]') !== null));
-      await click('.approval .button-primary');
+      const ready = (selector) => until(`${run.name} ${selector}`, () => evaluate((which) => document.querySelector(which) !== null, selector));
+      const inside = () => evaluate(() => document.activeElement.closest('.approval') !== null);
+      // Only a no, then two requests in detail with a yes each that the core does not confirm.
+      await click('.entry-actions [aria-expanded]', 2);
+      await look(`${section} no only`);
+      for (const [index, count] of [[0, 1], [1, 2]]) {
+        await click('.entry-actions [aria-expanded]', index);
+        await look(`${section} details ${count}`);
+        if (count === 1) await walk(`${section} details`);
+        await ready('.approval .button-primary[aria-disabled=false]');
+        await click('.approval .button-primary');
+        await errors(count);
+        await until('the end of the decision', () => evaluate(() => document.querySelector('.approval .button-primary') === null));
+        if (!(await inside())) problems.push(`${run.name}, ${section}: the focus left the details after a yes without an answer`);
+        await look(`${section} unclear ${count}`);
+      }
+      // The way back to a decision takes a press of its own.
+      await ready('.approval .actions .button[aria-disabled=false]');
+      await click('.approval .actions .button', 0);
+      await ready('.approval .button-primary');
+      if (!(await inside())) problems.push(`${run.name}, ${section}: the focus left the details for a new decision`);
+      await look(`${section} decide anew`);
+      await walk(`${section} two unclear`);
+      // Both warnings stay in view in another section.
+      await evaluate(() => void (location.hash = '#/control/people'));
+      await until('the other section', () => evaluate(() => document.querySelector('.approval') === null && document.querySelector('.approval-notice') !== null));
+      await errors(2);
+      await look(`${section} unclear elsewhere`);
+      await walk(`${section} unclear elsewhere`);
     } else {
       // Asks before something is gone, then the core refuses with a long reason.
       await click('.entries .button-danger');
       await look(`${section} question`);
       await walk(`${section} question`);
       await click('.dialog .button-danger-solid');
+      await errors(1);
+      await look(`${section} error`);
     }
-    await errors(1);
-    await look(`${section} error`);
     await open(section, 'down');
     await look(`${section} not loaded`);
     await open(section, 'empty');

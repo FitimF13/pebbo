@@ -13,8 +13,6 @@ export interface Format {
   day(seconds: number): string;
   /** "07:30" */
   time(seconds: number): string;
-  /** "07:30:05", to tell two moments of one minute apart */
-  timeExact(seconds: number): string;
   /** "23.12.26, 07:30" */
   dateTime(seconds: number): string;
   /** "morgen um 07:30", "Freitag, 25. Dezember um 07:30" */
@@ -37,7 +35,6 @@ function dayDistance(seconds: number, now: number): number {
 export function createFormat(language: Language, locale = localeFor(language)): Format {
   const day = new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'long' });
   const time = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' });
-  const timeExact = new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const dateTime = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' });
   const relative = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
   const at = language === 'de' ? 'um' : 'at';
@@ -46,7 +43,6 @@ export function createFormat(language: Language, locale = localeFor(language)): 
     locale,
     day: (seconds) => day.format(seconds * 1000),
     time: (seconds) => time.format(seconds * 1000),
-    timeExact: (seconds) => timeExact.format(seconds * 1000),
     dateTime: (seconds) => dateTime.format(seconds * 1000),
     moment(seconds, now = current()) {
       const distance = dayDistance(seconds, now);

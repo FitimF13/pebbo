@@ -11,7 +11,7 @@ import { button, mockCore, press, refuse, unreachable } from '../test/core';
 import { joined, listen } from '../test/speech';
 import { pebboWith } from '../test/voice';
 import { wakesPebbo } from '../test/wake';
-import { exact, visible } from './approvalState';
+import { exact, isRounded, visible } from './approvalState';
 import { ControlCenter } from './ControlCenter';
 import { SETTLE_MS } from './decisions';
 import type { Section } from '../route';
@@ -78,10 +78,12 @@ async function open(section?: Section, language: Language = 'de') {
   await wait();
   return view;
 }
-const look = (request: Approval = door) => press(new RegExp(`^(Ansehen|View): ${request.tool},`));
-const details = () => screen.getByRole('region', { name: /^(Einzelheiten der Anfrage|Details of the request)$/ });
+const look = (request: Approval = door) => press(new RegExp(`^(Ansehen|View): .*: ${request.tool}$`));
+const details = () => screen.getByRole('region', { name: /^(Einzelheiten zu|Details of): / });
 const texts = MESSAGES.de.approvals;
 const yes = () => screen.queryByRole('button', { name: /^(Ja, einmal ausführen|Yes, carry out once)$/ });
+const renew = () => screen.queryByRole('button', { name: /^(Neu entscheiden|Decide anew)$/ });
+const alerts = () => screen.queryAllByRole('alert').map((alert) => alert.textContent);
 const no = () => screen.queryByRole('button', { name: /^(Nein, ablehnen|No, turn down)$/ });
 
 beforeEach(() => void vi.useFakeTimers({ now: NOW }));
@@ -111,9 +113,13 @@ describe('the contract with the core', () => {
     for (const text of refusals) expect(translateFromCore('en', text), text).toBeDefined();
   });
 
-  test('has a text for every reason to hold a call', () => {
+  test('has a text for every reason to hold a call, also for one the core learns later', () => {
     const policy = source('approvals/policy.py');
-    for (const reason of Object.keys(texts.reasons)) expect(policy).toContain(`"${reason}"`);
+    const pairs = [...policy.matchAll(/"(?:allow|confirm|owner|refuse)"\)?, "([a-z ]+)"/g), ...policy.matchAll(/(?:default\)|chosen), "([a-z ]+)"/g)];
+    const reasons = new Set([...pairs.map(([, reason]) => reason!).filter((reason) => !['confirm', 'owner'].includes(reason)), 'rule']);
+    // These let a call run or refuse it, so no request has them.
+    const neverHeld = ['builtin', 'known', 'device', 'unknown target'];
+    expect([...reasons].sort()).toEqual([...Object.keys(texts.reasons), ...neverHeld].sort());
     for (const { approvals } of Object.values(MESSAGES)) expect(Object.keys(approvals.reasons)).toEqual(Object.keys(texts.reasons));
   });
 });
@@ -147,6 +153,7 @@ test('says that a detail is withheld, and tells that from a call without details
   look({ ...door, tool: 'remember' });
   expect(details().textContent).toContain(texts.hiddenArguments);
   expect(details().textContent).toContain(texts.ownTool);
+  expect(details().textContent).toContain(texts.noOwnTargets);
   expect(details().textContent).not.toContain(texts.noArguments);
   look(script);
   expect(details().textContent).toContain(texts.noArguments);
@@ -165,6 +172,18 @@ test('shows text of others as text, with everything that would be invisible', as
   expect(details().textContent).toContain(texts.reasonOther('<b>new</b>'));
   expect(visible('Tür\u200B\n')).toBe('Tür\\u{200b}\\u{a}');
   expect([exact('1'), exact(1), exact(['a', null])]).toEqual(['"1"', '1', '["a",null]']);
+});
+
+test('says when a number is too large to be shown exactly', async () => {
+  const large = JSON.parse('{"a":[9007199254740993],"b":1e999}') as Record<string, unknown>;
+  expect([isRounded(large), isRounded({ a: [2 ** 53 - 1, 0.1, 'x', null] })]).toEqual([true, false]);
+  expect(exact(large.b)).toBe('"∞"');
+  coreWith({ ...door, arguments: large }, script);
+  await open();
+  look();
+  expect(details().textContent).toContain(texts.roundedArguments);
+  look(script);
+  expect(details().textContent).not.toContain(texts.roundedArguments);
 });
 
 test.each([
@@ -187,7 +206,7 @@ test.each([
   expect([yes(), no()]).toEqual([null, null]);
   expect(document.activeElement).toBe(details());
   expect(within(screen.getByRole('region', { name: approvals.recent })).getByText(approvals.states[state])).toBeDefined();
-  expect(said).toContain(approvals.results[state]);
+  expect(said).toContain(`${approvals.name(1, createFormat(language).time(door.created_at))}: ${approvals.results[state]}`);
   expect(joined(said).filter(wakesPebbo)).toEqual([]);
 });
 
@@ -238,7 +257,11 @@ test('a double click sends one decision, and none about the next request', async
   await wait(SETTLE_MS - 100);
   fireEvent.click(yes()!);
   expect(core.sent()).toHaveLength(1);
+  // A click that came too early starts the wait again.
   await wait(200);
+  fireEvent.click(no()!);
+  expect(core.sent()).toHaveLength(1);
+  await settle();
   fireEvent.click(no()!);
   await wait();
   expect(core.sent().slice(1)).toEqual([{ url: '/approvals/12', method: 'POST', body: { approve: false } }]);
@@ -312,10 +335,14 @@ describe('without a clear answer', () => {
     await settle();
     press(texts.approve);
     await wait();
-    expect(screen.getByRole('alert').textContent).toContain(texts.unclear);
+    expect(alerts()).toEqual([expect.stringContaining(texts.unclear)]);
     expect(details().textContent).toContain(texts.stillOpen);
+    expect(screen.getByRole('region', { name: texts.open }).textContent).toContain(texts.unclearRow);
     await wait(20_000);
     expect(core.sent()).toHaveLength(1);
+    expect([yes(), no()]).toEqual([null, null]);
+    press(texts.renew);
+    await settle();
     // Only a person decides again, here with the opposite.
     core.answers[`POST /approvals/${door.id}`] = () => core.store(closed(door, 'denied'));
     press(texts.deny);
@@ -350,26 +377,197 @@ describe('without a clear answer', () => {
     press(texts.approve);
     await wait();
     expect(details().textContent).toContain(texts.outdated);
-    fireEvent.click(yes()!);
-    fireEvent.click(no()!);
+    fireEvent.click(renew()!);
     await wait(4100);
-    expect(core.sent()).toHaveLength(1);
+    expect(yes()).toBeNull();
     core.answers['/approvals'] = () => [door];
     await wait(4100);
+    await settle();
     expect(details().textContent).toContain(texts.stillOpen);
+    expect(core.sent()).toHaveLength(1);
+    press(texts.renew);
+    expect(document.activeElement).toBe(details());
+    expect(yes()!.getAttribute('aria-disabled')).toBe('true');
+    await settle();
     expect(yes()!.getAttribute('aria-disabled')).toBe('false');
+  });
+
+  test.each([
+    ['no answer', refuse(500)],
+    ['a refusal', refuse(422)],
+  ])('after %s, held or repeated keys and clicks do not decide again', async (_, answer) => {
+    const core = coreWith(door);
+    core.answers[`POST /approvals/${door.id}`] = answer;
+    await open();
+    look();
+    await settle();
+    const first = yes()!;
+    press(texts.approve);
+    // What a browser does while Enter is held: a click on whatever has the focus, unless it was stopped.
+    const hold = () => {
+      const target = document.activeElement!;
+      if (fireEvent.keyDown(target, { key: 'Enter', repeat: true }) && target.matches('button')) fireEvent.click(target, { detail: 0 });
+    };
+    for (let count = 0; count < 60; count++) {
+      hold();
+      await wait(33);
+    }
+    fireEvent.click(first, { detail: 0 });
+    expect(core.sent()).toHaveLength(1);
+    expect(document.activeElement).toBe(details());
+    expect(renew()).not.toBeNull();
+    // Someone goes on clicking, faster than anyone can read.
+    fireEvent.click(renew()!, { detail: 1 });
+    for (let count = 0; count < 20; count++) {
+      fireEvent.click(yes()!, { detail: count % 2 });
+      await wait(SETTLE_MS / 2);
+    }
+    expect(core.sent()).toHaveLength(1);
+    // Looking elsewhere in between does not allow it either.
+    await settle();
+    fireEvent.click(yes()!);
+    await wait();
+    expect(core.sent()).toHaveLength(2);
+    press(texts.close);
+    look();
+    await settle();
+    expect([yes(), no()]).toEqual([null, null]);
+  });
+
+  test('a success about another request leaves the warning, and each message names its request', async () => {
+    const core = coreWith(door, script);
+    core.answers[`POST /approvals/${door.id}`] = refuse(500);
+    await open();
+    look();
+    await settle();
+    press(texts.approve);
+    await wait();
+    look(script);
+    await settle();
+    press(texts.deny);
+    await wait();
+    const name = (request: Approval, number: number) => texts.name(number, createFormat('de').time(request.created_at));
+    expect(screen.getByText(`${name(script, 2)}: ${texts.results.denied}`)).toBeDefined();
+    expect(alerts()).toEqual([`${name(door, 1)}: ${texts.unclear}`]);
+    // Closing the message does not make the request forget it.
+    press(`${MESSAGES.de.common.dismiss}: ${name(door, 1)}`);
+    await wait();
+    expect(alerts()).toEqual([]);
+    expect(screen.getByRole('region', { name: texts.open }).textContent).toContain(texts.unclearRow);
+  });
+
+  test('a late result does not look like that of the request on the screen', async () => {
+    const core = coreWith(door, script);
+    let answer = () => {};
+    core.answers[`POST /approvals/${door.id}`] = () => new Promise((done) => (answer = () => done(core.store(closed(door, 'done')))));
+    await open();
+    look();
+    await settle();
+    press(texts.approve);
+    look(script);
+    await settle();
+    press(texts.deny);
+    await wait(6000);
+    answer();
+    await wait();
+    const notice = screen.getByText(texts.results.done, { exact: false, selector: '.notice' });
+    expect(notice.textContent).toBe(`${texts.name(1, createFormat('de').time(door.created_at))}: ${texts.results.done}`);
+    expect(details().textContent).toContain(texts.results.denied);
+  });
+
+  test.each(['de', 'en'] as const)('in %s, a lost answer shows in another section without content, and the result follows', async (language) => {
+    const core = coreWith(door, script);
+    const { approvals, routines, common } = MESSAGES[language];
+    const lose: (() => void)[] = [];
+    for (const { id } of [door, script]) {
+      core.answers[`POST /approvals/${id}`] = () => new Promise((done) => lose.push(() => done(new Response(null, { status: 502 }))));
+    }
+    const view = await open('approvals', language);
+    for (const request of [door, script]) {
+      look(request);
+      await settle();
+      press(approvals.approve);
+    }
+    view.rerender(page('people'));
+    await wait();
+    const said = listen(language);
+    for (const fail of lose) fail();
+    await wait();
+    expect(alerts()).toEqual([expect.stringContaining(approvals.unclear), expect.stringContaining(approvals.unclear)]);
+    expect(new Set(alerts()).size).toBe(2);
+    expect(screen.getAllByRole('link', { name: routines.toApprovals }).length).toBeGreaterThanOrEqual(2);
+
+    core.store({ ...door, status: 'executing', can_approve: false, can_deny: false });
+    await wait(4100);
+    expect(alerts()).toHaveLength(1);
+    core.store(closed(door, 'done', 'done'));
+    await wait(4100);
+    core.store(closed(script, 'failed', 'interrupted'));
+    await wait(4100);
+    expect(alerts()).toEqual([]);
+    const name = (request: Approval, number: number) => approvals.name(number, createFormat(language).time(request.created_at));
+    expect(said.filter((text) => /: (Freigegeben|Approved)/.test(text))).toEqual([
+      `${name(door, 1)}: ${approvals.results.executing}`,
+      `${name(door, 1)}: ${approvals.results.done}`,
+      `${name(script, 2)}: ${approvals.results.unknown}`,
+    ]);
+    expect(said.join(' ') + document.body.textContent).not.toMatch(/Jonas|Haustür|zuhause/);
+    expect(joined(said).filter(wakesPebbo)).toEqual([]);
+    expect(core.sent()).toHaveLength(2);
+    expect(common.dismiss).toBeDefined();
+  });
+
+  test.each([
+    ['the core answers 404 to the yes', refuse(404, 'Diese Freigabe gibt es nicht.')],
+    ['the answer is lost', unreachable],
+  ])('a request that is gone after a yes may have run (%s)', async (_, answer) => {
+    // The core removes a request with the person it names, also while its call runs.
+    const core = coreWith(door);
+    core.answers[`POST /approvals/${door.id}`] = () => {
+      core.state.requests = [];
+      return answer();
+    };
+    await open();
+    look();
+    await settle();
+    press(texts.approve);
+    await wait();
+    expect(alerts()).toEqual([expect.stringContaining(texts.vanished)]);
+    expect(details().textContent).toContain(texts.vanished);
+    expect(document.body.textContent).not.toMatch(/nichts ausgeführt|Freigabe gibt es nicht/);
+    await wait(20_000);
+    expect(alerts()).toHaveLength(1);
+  });
+
+  test('a no that finds nothing does not hide the earlier yes', async () => {
+    const core = coreWith(door);
+    core.answers[`POST /approvals/${door.id}`] = refuse(500);
+    await open();
+    look();
+    await settle();
+    press(texts.approve);
+    await wait();
+    core.answers[`POST /approvals/${door.id}`] = () => {
+      core.state.requests = [];
+      return refuse(404, 'Diese Freigabe gibt es nicht.')();
+    };
+    await settle();
+    press(texts.renew);
+    await settle();
+    press(texts.deny);
+    await wait();
+    expect(alerts()).toEqual([expect.stringContaining(texts.vanished)]);
   });
 });
 
 test.each([
   ['de', 403, 'Diese Freigabe kannst du nicht erteilen.', 'Diese Freigabe kannst du nicht erteilen.'],
   ['en', 403, 'Diese Freigabe kannst du nicht erteilen.', 'You cannot give this approval.'],
-  ['en', 404, 'Diese Freigabe gibt es nicht.', 'This approval does not exist.'],
   ['en', 409, 'Diese Freigabe ist nicht mehr offen.', 'This approval is no longer open.'],
 ] as const)('says in %s that the core refused (%i) and shows what holds now', async (language, status, detail, message) => {
   const core = coreWith(door);
   core.answers[`POST /approvals/${door.id}`] = () => {
-    core.state.requests = status === 404 ? [] : [status === 403 ? { ...door, can_approve: false } : closed(door, 'expired')];
+    core.state.requests = [status === 403 ? { ...door, can_approve: false } : closed(door, 'expired')];
     return refuse(status, detail)();
   };
   await open('approvals', language);
@@ -379,10 +577,25 @@ test.each([
   press(approvals.approve);
   await wait();
   expect(screen.getByRole('alert').textContent).toContain(message);
-  expect(details().textContent).toContain(status === 403 ? approvals.denyOnly : status === 404 ? approvals.gone : approvals.results.expired);
+  expect(details().textContent).toContain(status === 403 ? approvals.denyOnly : approvals.results.expired);
   expect(details().textContent).not.toContain(approvals.stillOpen);
   expect(yes()).toBeNull();
   expect(document.activeElement).toBe(details());
+});
+
+test('a no to a request that is gone claims nothing about what became of it', async () => {
+  const core = coreWith(door);
+  core.answers[`POST /approvals/${door.id}`] = () => {
+    core.state.requests = [];
+    return refuse(404, 'Diese Freigabe gibt es nicht.')();
+  };
+  await open();
+  look();
+  await settle();
+  press(texts.deny);
+  await wait();
+  expect(alerts()).toEqual([expect.stringContaining(texts.gone)]);
+  expect(details().textContent).toContain(texts.gone);
 });
 
 describe('what may be decided comes from the core alone', () => {
@@ -407,9 +620,17 @@ describe('what may be decided comes from the core alone', () => {
     await settle();
     yes()!.focus();
     core.state.requests = [{ ...door, can_approve: false }];
-    await wait(4100);
+    await wait(3300);
     expect(yes()).toBeNull();
     expect(document.activeElement).toBe(details());
+    // The no has moved to where the yes was.
+    fireEvent.click(no()!);
+    await wait();
+    expect(core.sent()).toEqual([]);
+    await settle();
+    fireEvent.click(no()!);
+    await wait();
+    expect(core.sent().map(({ body }) => body)).toEqual([{ approve: false }]);
   });
 
   test('a decision elsewhere and the removal of the person show at once', async () => {
@@ -431,8 +652,10 @@ describe('what may be decided comes from the core alone', () => {
     look();
     await settle();
     core.answers['/approvals'] = unreachable;
+    yes()!.focus();
     await wait(5000);
     expect([yes(), no()]).toEqual([null, null]);
+    expect(document.activeElement).toBe(details());
     core.answers['/approvals'] = () => [{ ...door, expires_at: seconds + 5 }];
     await wait(4100);
     expect(details().textContent).toContain(texts.timeUp);
@@ -507,7 +730,7 @@ describe('in the other sections', () => {
     view.rerender(page('people'));
     answer();
     await wait();
-    expect(screen.getByText(texts.results.done)).toBeDefined();
+    expect(screen.getByText(texts.results.done, { exact: false })).toBeDefined();
     view.rerender(page('approvals'));
     await wait();
     expect(screen.getByText(texts.states.done)).toBeDefined();
@@ -553,14 +776,23 @@ describe('a held step of a routine', () => {
   test.each([
     ['can be decided now', [step], routines.heldOpen],
     ['waits for someone else', [{ ...step, can_approve: false }], routines.heldOther],
+    ['is running', [{ ...step, status: 'executing', can_approve: false }], routines.heldRunning],
+    ['was carried out', [closed(step, 'done', 'done')], routines.heldApproved],
+    ['failed after a yes', [closed(step, 'failed', 'failed')], routines.heldApproved],
+    ['was cut off after a yes', [closed(step, 'failed', 'interrupted')], routines.heldApproved],
     ['has expired', [{ ...step, expires_at: seconds - 1 }], routines.heldClosed],
     ['was turned down', [closed(step, 'denied')], routines.heldClosed],
     ['belonged to a deleted routine of that number', [{ ...step, created_at: routine.created_at - 1 }], routines.heldClosed],
     ['belongs to another routine', [{ ...step, origin: 'routine:41' }], routines.heldClosed],
-  ])('says that it %s', async (_, requests, text) => {
+  ] as [string, Approval[], string][])('says that a request %s, and neither that it is this step nor that nothing happened', async (_, requests, text) => {
     const core = await log('held', ...requests);
     press(`${routines.log}: Abend`);
-    expect(screen.getByText(text, { exact: false })).toBeDefined();
+    const said = screen.getByText(text, { exact: false }).textContent!;
+    expect(said).toContain(routines.held);
+    for (const other of [routines.heldOpen, routines.heldOther, routines.heldRunning, routines.heldApproved, routines.heldClosed]) {
+      expect(said.includes(other), other).toBe(other === text);
+    }
+    expect(document.body.textContent).not.toMatch(/nicht nachträglich|nicht ausgeführt/);
     expect(screen.getAllByRole('link', { name: routines.toApprovals }).length).toBeGreaterThan(0);
     expect(core.sent()).toEqual([]);
   });
@@ -576,10 +808,20 @@ describe('a held step of a routine', () => {
     expect(screen.queryByText(routines.heldUnknown, { exact: false })).toBeNull();
   });
 
-  test('says in the request that the yes is not for the routine', async () => {
-    coreWith(step);
-    await open();
+  test('says that one request ran while another waits', async () => {
+    await log('held', closed({ ...step, id: 3 }, 'done'), step);
+    press(`${routines.log}: Abend`);
+    expect(screen.getByText(`${routines.heldOpen} ${routines.heldApproved}`, { exact: false })).toBeDefined();
+  });
+
+  test.each(['de', 'en'] as const)('says in %s that the core does not check the routine again', async (language) => {
+    coreWith(step, script);
+    await open('approvals', language);
+    const { approvals } = MESSAGES[language];
     look();
-    expect(details().textContent).toContain(texts.origins.routine);
+    expect(details().textContent).toContain(approvals.onceRoutine);
+    expect(details().textContent).not.toContain(approvals.once);
+    look(script);
+    expect(details().textContent).toContain(approvals.once);
   });
 });

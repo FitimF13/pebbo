@@ -9,7 +9,7 @@ import { addressOf, HOME, SECTION_GROUPS, type Section, type SectionGroup } from
 import { statusOf } from '../Stage';
 import type { Pebbo } from '../voice/usePebbo';
 import { controlApi, type Person } from './api';
-import { ApprovalNotice, Approvals } from './Approvals';
+import { ApprovalNotice, ApprovalProblems, Approvals } from './Approvals';
 import { Calendar } from './Calendar';
 import { Compute } from './Compute';
 import { Devices } from './Devices';
@@ -76,6 +76,7 @@ function Frame({ section, pebbo }: ControlCenterProps) {
           <p>{intro}</p>
         </header>
         <ApprovalNotice approvals={approvals} here={section === 'approvals'} silent={household.loadError !== undefined} />
+        <ApprovalProblems approvals={approvals} here={section === 'approvals'} />
         <Panel area={t.control.sections.people.label} resource={household}>
           {({ people, claims }) =>
             people.length === 0 ? (

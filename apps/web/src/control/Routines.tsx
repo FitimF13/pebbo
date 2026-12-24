@@ -141,19 +141,26 @@ function RoutineEntry({ routine, owner, runs, run, approvals }: RoutineProps) {
   );
 }
 
-/** Whether a step that was held can still be decided, and where. */
+/**
+ * What is known about the requests of a routine with held steps. The core stores neither which
+ * request belongs to a step nor in the run what came of it, so this claims neither.
+ */
 function HeldStep({ routine, approvals }: { routine: Routine; approvals: Approval[] | undefined }) {
   const { t } = useI18n();
   const now = Date.now() / 1000;
   // An older request belongs to a deleted routine that had the same number.
-  const waiting = approvals?.filter(
-    (request) => request.origin === `routine:${routine.id}` && request.created_at >= routine.created_at && isOpen(request, now),
-  );
-  const mine = waiting?.some((request) => request.can_approve);
-  const text = !waiting ? t.routines.heldUnknown : mine ? t.routines.heldOpen : waiting.length > 0 ? t.routines.heldOther : t.routines.heldClosed;
+  const requests = approvals?.filter((request) => request.origin === `routine:${routine.id}` && request.created_at >= routine.created_at);
+  const waiting = requests?.filter((request) => isOpen(request, now)) ?? [];
+  const ran = (...states: Approval['status'][]) => requests?.some(({ status }) => states.includes(status));
+  const known = [
+    ...(waiting.some((request) => request.can_approve) ? [t.routines.heldOpen] : waiting.length > 0 ? [t.routines.heldOther] : []),
+    ...(ran('executing') ? [t.routines.heldRunning] : []),
+    ...(ran('done', 'failed') ? [t.routines.heldApproved] : []),
+  ];
+  const text = !requests ? t.routines.heldUnknown : known.length > 0 ? known.join(' ') : t.routines.heldClosed;
   return (
     <p className="answer">
-      {text} <a href={addressOf('approvals')}>{t.routines.toApprovals}</a>
+      {t.routines.held} {text} <a href={addressOf('approvals')}>{t.routines.toApprovals}</a>
     </p>
   );
 }

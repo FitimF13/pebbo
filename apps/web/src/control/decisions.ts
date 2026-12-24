@@ -3,11 +3,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 /** Long enough to notice that the buttons now belong to something else. */
 export const SETTLE_MS = 700;
 
-/** Set for a moment after the requests on the page changed, so a click cannot hit what moved up. */
-export function useSettling(ids: readonly number[]): boolean {
-  const key = ids.join();
+/**
+ * Set for a moment after what is on the page changed, so a click cannot hit what moved up. With
+ * `initially`, also for a moment after it appeared.
+ */
+export function useSettling(content: readonly unknown[], initially = false): boolean {
+  const key = JSON.stringify(content);
   const [shown, setShown] = useState(key);
-  const [settling, setSettling] = useState(false);
+  const [settling, setSettling] = useState(initially);
   if (key !== shown) {
     setShown(key);
     setSettling(true);

@@ -1,12 +1,12 @@
 import type { Approval, ApprovalPerson, ApprovalTarget } from '@pebbo/contracts';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { useI18n, type Messages } from '../i18n';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { errorMessage, useI18n, type Messages } from '../i18n';
 import { addressOf } from '../route';
-import { exact, stateOf, visible, type ShownState } from './approvalState';
+import { exact, isRounded, stateOf, visible, type ShownState } from './approvalState';
 import { isOpen } from './approvalsApi';
 import { useSettling } from './decisions';
 import { isRepeat, useShell } from './shell';
-import { ActionButton, Badge, Entry, FaceNote, Panel, type Tone } from './ui';
+import { ActionButton, ActionError, Badge, Entry, FaceNote, Panel, type Tone } from './ui';
 import type { ApprovalsState } from './useApprovals';
 
 const TONES: Record<ShownState, Tone> = {
@@ -64,6 +64,29 @@ export function ApprovalNotice({ approvals: { current, resource }, here, silent 
   );
 }
 
+/** Decisions without a clear or a good answer, in every section, each until it is closed or settled. */
+export function ApprovalProblems({ approvals: { problems, nameOf, dismiss }, here }: Pick<NoticeProps, 'approvals' | 'here'>) {
+  const { language, t } = useI18n();
+  return [...problems].map(
+    ([id, { kind, error, hidden }]) =>
+      !hidden && (
+        <ActionError
+          key={id}
+          area={nameOf(id)}
+          message={kind === 'refused' ? errorMessage(language, t, error) : { kind: 'generic', text: t.approvals[kind] }}
+          onDismiss={() => dismiss(id)}
+        >
+          {!here && (
+            <>
+              {' '}
+              <a href={addressOf('approvals')}>{t.routines.toApprovals}</a>
+            </>
+          )}
+        </ActionError>
+      ),
+  );
+}
+
 /** Requests for an approval: which ones wait, one of them in detail with yes and no, and what became of the others. */
 export function Approvals({ approvals }: { approvals: ApprovalsState }) {
   const { t } = useI18n();
@@ -84,7 +107,6 @@ function Requests({ requests, approvals }: { requests: Approval[]; approvals: Ap
     .filter(({ status }) => status === 'pending' || status === 'executing')
     .sort((a, b) => a.expires_at - b.expires_at || a.id - b.id);
   const closed = requests.filter((request) => !open.includes(request));
-  const settling = useSettling([chosen ?? 0, ...open.map(({ id }) => id)]);
 
   const toggle = (id: number) => {
     opener.current = document.activeElement;
@@ -112,11 +134,13 @@ function Requests({ requests, approvals }: { requests: Approval[]; approvals: Ap
               <Row
                 key={request.id}
                 request={request}
-                meta={`${t.approvals.asked(format.time(request.created_at))} · ${t.approvals.until(format.time(request.expires_at))}`}
+                name={approvals.nameOf(request.id)}
+                meta={t.approvals.until(format.time(request.expires_at))}
+                result={approvals.problems.get(request.id)?.kind === 'unclear' ? t.approvals.unclearRow : undefined}
                 actions={
                   <ActionButton
                     label={t.approvals.look}
-                    item={t.approvals.item(visible(request.tool), format.timeExact(request.created_at))}
+                    item={t.approvals.item(approvals.nameOf(request.id), visible(request.tool))}
                     expanded={chosen === request.id}
                     onClick={() => toggle(request.id)}
                   />
@@ -132,7 +156,7 @@ function Requests({ requests, approvals }: { requests: Approval[]; approvals: Ap
           id={chosen}
           request={requests.find((request) => request.id === chosen)}
           approvals={approvals}
-          settling={settling}
+          place={open.map(({ id }) => id).join()}
           onClose={close}
         />
       )}
@@ -144,6 +168,7 @@ function Requests({ requests, approvals }: { requests: Approval[]; approvals: Ap
               <Row
                 key={request.id}
                 request={request}
+                name={approvals.nameOf(request.id)}
                 meta={t.approvals.closedAt(format.dateTime(request.decided_at ?? request.created_at))}
                 result={t.approvals.results[stateOf(request)]}
               />
@@ -156,12 +181,20 @@ function Requests({ requests, approvals }: { requests: Approval[]; approvals: Ap
   );
 }
 
+interface RowProps {
+  request: Approval;
+  name: string;
+  meta: string;
+  result?: string | undefined;
+  actions?: ReactNode;
+}
+
 /** One request in a list. People, devices and arguments are only in the details. */
-function Row({ request, meta, result, actions }: { request: Approval; meta: string; result?: string; actions?: ReactNode }) {
+function Row({ request, name, meta, result, actions }: RowProps) {
   const { t } = useI18n();
   const state = stateOf(request);
   return (
-    <Entry title={visible(request.tool)} badge={<Badge tone={TONES[state]}>{t.approvals.states[state]}</Badge>} actions={actions}>
+    <Entry title={t.approvals.item(name, visible(request.tool))} badge={<Badge tone={TONES[state]}>{t.approvals.states[state]}</Badge>} actions={actions}>
       <p className="entry-meta">{meta}</p>
       {result && <p className="entry-meta">{result}</p>}
     </Entry>
@@ -173,58 +206,103 @@ interface DetailsProps {
   /** Missing once the core no longer has it. */
   request: Approval | undefined;
   approvals: ApprovalsState;
-  /** The page has just changed, so a click may have been meant for something else. */
-  settling: boolean;
+  /** Changes when the list above changes, which may move this. */
+  place: string;
   onClose(): void;
 }
 
 /** Everything the core says about one request, and the decision if it can be made now. */
-function Details({ id, request, approvals, settling, onClose }: DetailsProps) {
+function Details({ id, request, approvals, place, onClose }: DetailsProps) {
   const { t } = useI18n();
   const now = useNow();
-  const stateId = useId();
+  const [scopeId, stateId] = [useId(), useId()];
   const region = useRef<HTMLElement>(null);
+  /** What has the focus in here. React reports no blur when it removes that. */
+  const focused = useRef<Element | null>(null);
+  /** Clicks that came too early. Each one starts the wait again. */
+  const [tooEarly, setTooEarly] = useState(0);
+  const problem = approvals.problems.get(id);
   const sending = approvals.sending.has(id);
   const outdated = approvals.current === undefined;
   useEffect(() => region.current?.focus(), []);
+  // Time or a lost right can take a button away that has the focus.
+  useLayoutEffect(() => {
+    if (!focused.current || focused.current.isConnected) return;
+    focused.current = null;
+    if (!document.activeElement || document.activeElement === document.body) region.current?.focus();
+  });
 
   const undecided = request !== undefined && isOpen(request, now);
   const [canApprove, canDeny] = [undecided && request.can_approve === true, undecided && request.can_deny === true];
-  const locked = sending || outdated || settling;
+  // After a problem, a click or a key meant for the last decision must not make another one.
+  const armed = sending || !problem || problem.renewed;
 
   function say(): string {
-    if (!request) return outdated ? t.approvals.outdated : t.approvals.gone;
-    if (request.status !== 'pending') return t.approvals.results[stateOf(request)];
+    if (request && request.status !== 'pending') return t.approvals.results[stateOf(request)];
     if (sending) return t.approvals.sending;
+    if (!request) {
+      const answer = approvals.answers.get(id);
+      if (answer) return t.approvals.results[stateOf(answer)];
+      if (problem?.kind === 'vanished') return t.approvals.vanished;
+      return outdated ? t.approvals.outdated : t.approvals.gone;
+    }
     if (outdated) return t.approvals.outdated;
     if (!undecided) return t.approvals.timeUp;
     if (!canApprove) return canDeny ? t.approvals.denyOnly : t.approvals.noRight;
-    return approvals.unclear.has(id) ? t.approvals.stillOpen : t.approvals.once;
+    if (!problem) return t.approvals.results.pending;
+    return problem.kind === 'refused' ? t.approvals.notTaken : t.approvals.stillOpen;
   }
+  const state = say();
+  // Whatever moves or replaces the buttons locks them for a moment.
+  const settling = useSettling([place, canApprove, canDeny, armed, state, tooEarly], true);
+  const locked = sending || outdated || settling;
+  const press = (event: MouseEvent, action: () => void) => {
+    if (locked || isRepeat(event)) setTooEarly((count) => count + 1);
+    else action();
+  };
 
   const decision = (approve: boolean, label: string) => (
     <button
       type="button"
       className={approve ? 'button button-primary' : 'button'}
       aria-disabled={locked}
-      aria-describedby={stateId}
-      onClick={(event) => !isRepeat(event) && !locked && approvals.decide(id, approve)}
+      aria-describedby={approve ? `${scopeId} ${stateId}` : stateId}
+      onClick={(event) => press(event, () => approvals.decide(id, approve))}
     >
       {label}
     </button>
   );
 
   return (
-    <section ref={region} className="request approval" aria-label={t.approvals.details} tabIndex={-1}>
-      {canApprove && <h2>{t.approvals.question}</h2>}
+    <section
+      ref={region}
+      className="request approval"
+      aria-label={t.approvals.details(approvals.nameOf(id))}
+      tabIndex={-1}
+      onFocus={(event) => (focused.current = event.target)}
+      onBlur={() => (focused.current = null)}
+      // A key that is held down counts once.
+      onKeyDown={(event) => event.repeat && (event.key === 'Enter' || event.key === ' ') && event.preventDefault()}
+    >
+      <h2>{approvals.nameOf(id)}</h2>
       {request && <Facts request={request} now={now} />}
-      {/* What was decided here has been said in a notice or an error. */}
-      <p id={stateId} className="approval-state" role={approvals.decidedHere.has(id) || approvals.unclear.has(id) ? undefined : 'status'}>
-        {say()}
+      {request && canApprove && (
+        <p id={scopeId} className="approval-state">
+          <strong>{t.approvals.question}</strong> {request.origin.startsWith('routine:') ? t.approvals.onceRoutine : t.approvals.once}
+        </p>
+      )}
+      {/* The others have been said in a notice or an error, wherever someone was. */}
+      <p id={stateId} className="approval-state" role={approvals.announced.has(id) || problem ? undefined : 'status'}>
+        {state}
       </p>
       <div className="actions">
-        {canApprove && decision(true, t.approvals.approve)}
-        {canDeny && decision(false, t.approvals.deny)}
+        {canApprove && armed && decision(true, t.approvals.approve)}
+        {canDeny && armed && decision(false, t.approvals.deny)}
+        {(canApprove || canDeny) && !armed && (
+          <button type="button" className="button" aria-disabled={locked} aria-describedby={stateId} onClick={(event) => press(event, () => approvals.renew(id))}>
+            {t.approvals.renew}
+          </button>
+        )}
         <button type="button" className="button" onClick={(event) => !isRepeat(event) && onClose()}>
           {t.approvals.close}
         </button>
@@ -256,7 +334,7 @@ function Facts({ request, now }: { request: Approval; now: number }) {
       </Fact>
       <Fact name={t.approvals.targets}>
         {targets.length === 0 ? (
-          t.approvals.noTargets
+          source === 'pebbo' ? t.approvals.noOwnTargets : t.approvals.noTargets
         ) : (
           <ul>
             {targets.map((target, index) => (
@@ -306,12 +384,15 @@ function Arguments({ request }: { request: Approval }) {
   const entries = Object.entries(request.arguments);
   if (entries.length === 0) return t.approvals.noArguments;
   return (
-    <ul>
-      {entries.map(([key, value]) => (
-        <li key={key} className="approval-exact">
-          {visible(key)}: {exact(value)}
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul>
+        {entries.map(([key, value]) => (
+          <li key={key} className="approval-exact">
+            {visible(key)}: {exact(value)}
+          </li>
+        ))}
+      </ul>
+      {isRounded(entries) && <p>{t.approvals.roundedArguments}</p>}
+    </>
   );
 }

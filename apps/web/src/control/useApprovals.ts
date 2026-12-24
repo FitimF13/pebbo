@@ -1,12 +1,31 @@
 import type { Approval } from '@pebbo/contracts';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
-import { stateOf } from './approvalState';
-import { DecisionUnclear } from './api';
-import { approvalsApi } from './approvalsApi';
+import { stateOf, type ShownState } from './approvalState';
+import { CoreError } from './api';
+import { approvalsApi, DecisionUnclear } from './approvalsApi';
+import { useShell } from './shell';
 import { useResource, type Resource } from './useResource';
 
 const REFRESH_MS = 4000;
+
+/** What went wrong with the last decision about one request. */
+export interface Problem {
+  /**
+   * unclear: no usable answer. vanished: the request is gone after a yes that may have counted.
+   * gone: it is gone, and no yes was sent from here. refused: the core did not take the decision.
+   */
+  kind: 'unclear' | 'vanished' | 'gone' | 'refused';
+  error: unknown;
+  /** The message was closed, or the core has said since what holds. */
+  hidden: boolean;
+  /** Someone asked to decide anew. Without that, no further decision is sent. */
+  renewed: boolean;
+  /** The state that was already read out. */
+  said?: ShownState;
+  /** Where the decision was made. */
+  place: Element | undefined;
+}
 
 export interface ApprovalsState {
   resource: Resource<Approval[]>;
@@ -14,18 +33,29 @@ export interface ApprovalsState {
   current: Approval[] | undefined;
   /** Decisions that are on their way. */
   sending: ReadonlySet<number>;
-  /** Requests whose last decision got no clear answer. */
-  unclear: ReadonlySet<number>;
-  /** Decided on this page, so the result was already said. */
-  decidedHere: ReadonlySet<number>;
+  /** By request, so what happens to one never hides what happened to another. */
+  problems: ReadonlyMap<number, Problem>;
+  /** What the core answered to decisions made here. */
+  answers: ReadonlyMap<number, Approval>;
+  /** What became of it was already said in a notice. */
+  announced: ReadonlySet<number>;
+  /** Tells a request apart from the others without its content. */
+  nameOf(id: number): string;
   decide(id: number, approve: boolean): void;
+  /** Allows another decision after a problem. */
+  renew(id: number): void;
+  dismiss(id: number): void;
 }
 
-const having = (set: ReadonlySet<number>, id: number, wanted: boolean): ReadonlySet<number> => {
-  const next = new Set(set);
-  if (wanted) next.add(id);
-  else next.delete(id);
+function without<T>(map: ReadonlyMap<number, T>, id: number): ReadonlyMap<number, T> {
+  const next = new Map(map);
+  next.delete(id);
   return next;
+}
+
+const withPart = (map: ReadonlyMap<number, Problem>, id: number, part: Partial<Problem>): ReadonlyMap<number, Problem> => {
+  const problem = map.get(id);
+  return problem ? new Map(map).set(id, { ...problem, ...part }) : map;
 };
 
 /**
@@ -33,53 +63,133 @@ const having = (set: ReadonlySet<number>, id: number, wanted: boolean): Readonly
  * is not forgotten when someone looks elsewhere. Kept in memory only, and nothing of it is logged.
  */
 export function useApprovals(): ApprovalsState {
-  const { t } = useI18n();
-  const resource = useResource(approvalsApi.list, REFRESH_MS);
-  const { data, loadError, run } = resource;
-  const [answers, setAnswers] = useState<ReadonlyMap<number, Approval>>(new Map());
-  const [sending, setSending] = useState<ReadonlySet<number>>(new Set());
-  const [unclear, setUnclear] = useState<ReadonlySet<number>>(new Set());
-  /** Two clicks can come before the page has changed. */
+  const { t, format } = useI18n();
+  const { announce, holdFocus } = useShell();
+  const [answers, setAnswers] = useState<ApprovalsState['answers']>(new Map());
+  const [sending, setSending] = useState<ApprovalsState['sending']>(new Set());
+  const [problems, setProblems] = useState<ApprovalsState['problems']>(new Map());
+  const [announced, setAnnounced] = useState<ApprovalsState['announced']>(new Set());
+  /** Clicks can come before the page has changed: what is on its way, and what waits for `renew`. */
   const running = useRef(new Set<number>());
+  const blocked = useRef(new Set<number>());
+  /** Requests with a yes that the core has not clearly refused. */
+  const maybeRan = useRef(new Set<number>());
+  const names = useRef(new Map<number, { number: number; time: number }>());
+
+  const read = useCallback(async () => {
+    const requests = await approvalsApi.list();
+    const oldestFirst = [...requests].sort((a, b) => a.created_at - b.created_at);
+    for (const { id, created_at: time } of oldestFirst) {
+      if (!names.current.has(id)) names.current.set(id, { number: names.current.size + 1, time });
+    }
+    return requests;
+  }, []);
+  const resource = useResource(read, REFRESH_MS);
+  const { data, loadError, reload } = resource;
+
+  const nameOf = useCallback(
+    (id: number) => {
+      const { number, time } = names.current.get(id) ?? { number: 0, time: 0 };
+      return t.approvals.name(number, format.time(time));
+    },
+    [format, t],
+  );
 
   // A list read before the decision can arrive after it. A decided request never opens again.
   const known = useMemo(
     () => data?.map((request) => (request.status === 'pending' || request.status === 'executing' ? (answers.get(request.id) ?? request) : request)),
     [answers, data],
   );
+  const current = loadError === undefined ? known : undefined;
 
   const decide = useCallback(
     (id: number, approve: boolean) => {
-      if (running.current.has(id)) return;
+      if (running.current.has(id) || blocked.current.has(id)) return;
       running.current.add(id);
-      setSending((now) => having(now, id, true));
-      setUnclear((now) => having(now, id, false));
+      const sentBefore = maybeRan.current.has(id);
+      if (approve) maybeRan.current.add(id);
+      const place = document.activeElement?.closest('.request') ?? undefined;
+      const settleFocus = holdFocus();
+      setSending((now) => new Set(now).add(id));
+      setProblems((now) => without(now, id));
+
       const send = async () => {
         try {
           const answer = await approvalsApi.decide(id, approve);
           setAnswers((now) => new Map(now).set(id, answer));
-          return answer;
+          setAnnounced((now) => new Set(now).add(id));
+          announce(`${nameOf(id)}: ${t.approvals.results[stateOf(answer)]}`);
         } catch (error) {
-          if (error instanceof DecisionUnclear) setUnclear((now) => having(now, id, true));
-          throw error;
+          blocked.current.add(id);
+          let kind: Problem['kind'] = error instanceof DecisionUnclear ? 'unclear' : 'refused';
+          if (kind === 'refused') {
+            // The core also answers 404 when a person in the request was removed while the call ran.
+            if (error instanceof CoreError && error.status === 404) kind = maybeRan.current.has(id) ? 'vanished' : 'gone';
+            else if (approve && !sentBefore) maybeRan.current.delete(id);
+          }
+          setProblems((now) => new Map(now).set(id, { kind, error, hidden: false, renewed: false, place }));
         }
-      };
-      // It also reads the list again, so nothing can be decided before the state is known.
-      void run(send, (answer) => t.approvals.results[stateOf(answer)]).finally(() => {
+        // Nothing can be decided again before the state is known.
+        await reload();
         running.current.delete(id);
-        setSending((now) => having(now, id, false));
-      });
+        setSending((now) => new Set([...now].filter((other) => other !== id)));
+        settleFocus();
+      };
+      void send();
     },
-    [run, t],
+    [announce, holdFocus, nameOf, reload, t],
   );
 
-  const decidedHere = useMemo(() => new Set(answers.keys()), [answers]);
+  // After a problem, the core still knows what became of the request, perhaps only much later.
+  useEffect(() => {
+    if (!current) return;
+    const news: string[] = [];
+    let next = problems;
+    for (const [id, problem] of problems) {
+      if (sending.has(id)) continue;
+      const request = current.find((candidate) => candidate.id === id);
+      if (!request) {
+        if (problem.kind === 'unclear') next = withPart(next, id, { kind: maybeRan.current.has(id) ? 'vanished' : 'gone', hidden: false });
+        continue;
+      }
+      const state = stateOf(request);
+      if (state === 'pending' || state === problem.said) continue;
+      news.push(`${nameOf(id)}: ${t.approvals.results[state]}`);
+      // A call that still runs has another result to come. That the core refused stays true.
+      const settled = problem.kind === 'unclear' && state !== 'executing';
+      next = settled ? without(next, id) : withPart(next, id, { said: state, hidden: problem.hidden || problem.kind === 'unclear' });
+      setAnnounced((now) => new Set(now).add(id));
+    }
+    if (next !== problems) setProblems(next);
+    if (news.length > 0) announce(news.join(' '));
+  }, [announce, current, nameOf, problems, sending, t]);
+
+  const renew = useCallback((id: number) => {
+    blocked.current.delete(id);
+    setProblems((now) => withPart(now, id, { renewed: true }));
+  }, []);
+
+  const dismiss = useCallback(
+    (id: number) => {
+      const place = problems.get(id)?.place;
+      // The button to close the message goes with it.
+      const settleFocus = holdFocus({ from: place?.isConnected ? place : undefined });
+      setProblems((now) => withPart(now, id, { hidden: true }));
+      settleFocus();
+    },
+    [holdFocus, problems],
+  );
+
   return {
-    resource: { ...resource, data: known },
-    current: loadError === undefined ? known : undefined,
+    resource: { ...resource, data: known, busy: sending.size > 0 },
+    current,
     sending,
-    unclear,
-    decidedHere,
+    problems,
+    answers,
+    announced,
+    nameOf,
     decide,
+    renew,
+    dismiss,
   };
 }

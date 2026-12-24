@@ -64,14 +64,6 @@ export class NotDelivered extends Error {
   }
 }
 
-/** A yes or no was sent, but no usable answer came back. It may or may not have counted. */
-export class DecisionUnclear extends Error {
-  constructor() {
-    super('The core did not confirm the decision.');
-    this.name = 'DecisionUnclear';
-  }
-}
-
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const options: RequestInit = { ...init };
   if (init?.body) options.headers = { 'Content-Type': 'application/json' };

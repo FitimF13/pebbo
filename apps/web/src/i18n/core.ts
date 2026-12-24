@@ -2,7 +2,7 @@
  * The core answers with German messages. The control centre translates the ones it knows and
  * quotes any other message as it is, so nothing gets lost when the core learns a new one.
  */
-import { CoreError, DecisionUnclear, NotDelivered } from '../control/api';
+import { CoreError, NotDelivered } from '../control/api';
 import type { Language, Messages } from './index';
 
 interface Translation {
@@ -154,7 +154,6 @@ export interface ErrorMessage {
 /** What went wrong, in the chosen language. */
 export function errorMessage(language: Language, t: Messages, error: unknown): ErrorMessage {
   if (error instanceof NotDelivered) return { kind: 'generic', text: t.instances.notDelivered(error.peer) };
-  if (error instanceof DecisionUnclear) return { kind: 'generic', text: t.approvals.unclear };
   if (!(error instanceof CoreError)) return { kind: 'unreachable', text: t.errors.unreachable };
   const kind: ErrorKind = error.status === 403 ? 'forbidden' : error.status === 404 ? 'missing' : 'generic';
   if (error.detail && !FRAMEWORK_WORDS.has(error.detail)) {
