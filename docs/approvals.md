@@ -123,7 +123,7 @@ A backup holds the approvals as they were when it was made. Whatever was denied,
 | Rules, and which server is Home Assistant | Come back as they were in the backup. The restore has to show them to the owner to check, because a stricter rule made since is lost. This is not built yet. |
 | Paired phones | A phone that was removed since is paired again. The restore has to let the owner check or end the pairings. This is not built yet. |
 
-The parts that are not built belong to backup and restore ([issue 48](https://github.com/FitimF13/pebbo/issues/48)).
+[Encrypted backups](backup.md) can be made and checked, but there is no command for restoring one until these conditions are met. The parts that are not built belong to backup and restore ([issue 48](https://github.com/FitimF13/pebbo/issues/48)).
 
 ## API
 

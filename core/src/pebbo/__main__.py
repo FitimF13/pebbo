@@ -1,4 +1,5 @@
-"""Command line entry point: ``pebbo setup``, ``doctor``, ``secrets``, ``serve`` and ``download-models``.
+"""Command line entry point: ``pebbo setup``, ``doctor``, ``secrets``, ``backup``, ``serve`` and
+``download-models``.
 
 Exit codes: 0 when everything worked, 1 when a check or step failed, 2 when the arguments or the
 settings are not usable and nothing was done. The doctor reports unusable settings as a failed check.
@@ -198,6 +199,20 @@ def _secrets(arguments: argparse.Namespace, data_dir: Path) -> int:
     return 0 if report.ok else 1
 
 
+def _backup(arguments: argparse.Namespace, data_dir: Path) -> int:
+    _local_only()
+    from pebbo.setup import backup
+
+    if arguments.action == "create":
+        report = backup.create(
+            data_dir, arguments.file, os.environ, arguments.password_file, dry_run=arguments.dry_run
+        )
+    else:
+        report = backup.verify(data_dir, arguments.file, arguments.password_file)
+    print(report.as_json() if arguments.json else report.as_text())
+    return 0 if report.ok else 1
+
+
 def _check_configuration() -> None:
     """Refuse values that would only show up as a traceback while Pebbo starts.
 
@@ -279,11 +294,22 @@ def _parser() -> argparse.ArgumentParser:
         help="migrate: back up, then encrypt credentials stored by an earlier version. rotate: use a new key",
     )
     secrets.add_argument("--dry-run", action="store_true", help="Show what would change and stop")
+    backup = commands.add_parser("backup", help="Make an encrypted backup of this instance or check one")
+    backup.add_argument(
+        "action",
+        choices=("create", "verify"),
+        help="create: write a new backup file. verify: check a backup file and change nothing",
+    )
+    backup.add_argument("file", type=Path, metavar="FILE", help="The backup file")
+    backup.add_argument(
+        "--password-file", type=Path, metavar="FILE", help="File with the password, instead of typing it"
+    )
+    backup.add_argument("--dry-run", action="store_true", help="Show what create would do and stop")
     serve = commands.add_parser("serve", help="Run the core with the voice pipeline")
     download = commands.add_parser("download-models", help="Download speech models once (needs internet)")
-    for command in (setup, doctor, secrets):
+    for command in (setup, doctor, secrets, backup):
         command.add_argument("--json", action="store_true", help="Print the result as JSON")
-    for command in (setup, doctor, secrets, serve, download):
+    for command in (setup, doctor, secrets, backup, serve, download):
         command.add_argument("--data-dir", type=Path, metavar="DIR", help="Data directory of this instance")
     return parser
 
@@ -306,6 +332,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _doctor(arguments, data_dir)
         if arguments.command == "secrets":
             return _secrets(arguments, data_dir)
+        if arguments.command == "backup":
+            return _backup(arguments, data_dir)
         os.environ["PEBBO_DATA_DIR"] = str(data_dir)
         settings.apply(settings.load(data_dir).values, os.environ)
         _check_configuration()
@@ -313,7 +341,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (settings.SettingsError, SetupError) as error:
         problems, code = getattr(error, "problems", [str(error)]), 2
     except Exception as error:
-        if arguments.command not in ("setup", "doctor", "secrets"):
+        if arguments.command not in ("setup", "doctor", "secrets", "backup"):
             raise
         # The message could quote paths or data, so only name the kind of error.
         problems, code = [f"Unexpected problem ({type(error).__name__})."], 1
