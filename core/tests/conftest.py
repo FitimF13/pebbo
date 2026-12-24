@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 import pytest_socket
+from parallel import pytest_configure, pytest_report_header  # noqa: F401 - rules for several processes
+from ports import release_silent_ports  # noqa: F401 - a fixture for every test
 from pytest_socket import SocketConnectBlockedError
 
 # Ollama's default port.

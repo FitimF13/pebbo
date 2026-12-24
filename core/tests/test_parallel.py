@@ -1,0 +1,169 @@
+"""A run in several processes keeps the guard and never passes with lost workers or tests."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import parallel
+import pytest
+
+TESTS = Path(__file__).parent
+
+# Below the real guard, stand-ins take the place of the functions that connect. If the guard were
+# missing in a worker, the test would reach them and fail, and still nothing would leave.
+GUARD = f"""
+import sys
+sys.path.insert(0, {str(TESTS)!r})
+import pytest_socket
+
+def only_loopback(connect):
+    def stand_in(owner, *arguments):
+        host, port = arguments[-1][:2]
+        # An event loop on Windows connects to itself when it starts.
+        assert host == "127.0.0.1" and port != 11434, "the guard did not stop this connection"
+        return connect(owner, *arguments)
+    return stand_in
+
+pytest_socket._true_connect = only_loopback(pytest_socket._true_connect)
+if sys.platform == "win32":
+    from asyncio.windows_events import IocpProactor
+    IocpProactor.connect = only_loopback(IocpProactor.connect)
+import importlib.util
+spec = importlib.util.spec_from_file_location("guard", {str(TESTS / "conftest.py")!r})
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+"""
+GUARDED = """
+import asyncio, os, socket
+import pytest
+from pytest_socket import SocketConnectBlockedError
+
+async def connect(port):
+    await asyncio.open_connection("192.0.2.1" if port == 443 else "127.0.0.1", port)
+
+@pytest.mark.parametrize("number", range(4))
+def test_guard(number):
+    with open(os.environ["PYTEST_XDIST_WORKER"], "w"):
+        pass
+    with pytest.raises(SocketConnectBlockedError):
+        socket.create_connection(("192.0.2.1", 443), timeout=1)
+    with pytest.raises(SocketConnectBlockedError):
+        asyncio.run(connect(443))
+    with pytest.raises(ConnectionRefusedError, match="Tests never reach"):
+        asyncio.run(connect(11434))
+"""
+RULES = f"""
+import os, sys
+sys.path.insert(0, {str(TESTS)!r})
+from parallel import pytest_configure, pytest_report_header
+"""
+ENDS = "os.environ.get('PYTEST_XDIST_WORKER') == 'gw0' and os._exit(3)"
+LOST = "if os.environ.get('PYTEST_XDIST_WORKER') == 'gw0': os._exit(3)"
+# Stand-ins for a report that never arrives and for one that arrives twice.
+UNREPORTED = """
+import pytest
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_logreport(report):
+    if report.nodeid.endswith("[5]") and "PYTEST_XDIST_WORKER" in os.environ:
+        report.when = "call"
+    return (yield)
+"""
+REPEATED = """
+import pytest
+def pytest_sessionstart(session):
+    session.config.pluginmanager.register(Twice(session.config))
+class Twice:
+    def __init__(self, config):
+        self.config, self.again = config, "PYTEST_XDIST_WORKER" not in os.environ
+    def pytest_runtest_logreport(self, report):
+        if self.again and report.when == "teardown" and report.nodeid.endswith("[5]"):
+            self.again = False
+            self.config.hook.pytest_runtest_logreport(report=report)
+"""
+MANY = """
+import os
+import pytest
+
+@pytest.mark.parametrize("number", range(8))
+def test_number(number):
+    {body}
+"""
+
+
+def pytest_in(folder: Path, *arguments: str) -> tuple[int, str]:
+    environment = {name: value for name, value in os.environ.items() if not name.startswith("PYTEST_")}
+    command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *arguments]
+    done = subprocess.run(  # noqa: S603 - fixed arguments
+        command, cwd=folder, env=environment, capture_output=True, text=True, timeout=60
+    )
+    return done.returncode, done.stdout + done.stderr
+
+
+def run(folder: Path, conftest: str, tests: str, *arguments: str) -> tuple[int, str]:
+    (folder / "conftest.py").write_text(conftest, "utf-8")
+    (folder / "test_synthetic.py").write_text(tests, "utf-8")
+    (folder / "pytest.ini").write_text("[pytest]\naddopts = --allow-hosts=127.0.0.1,::1\n", "utf-8")
+    return pytest_in(folder, f"--basetemp={folder / 'temp'}", *arguments)
+
+
+def test_every_worker_has_the_guard(tmp_path: Path) -> None:
+    code, output = run(tmp_path, GUARD, GUARDED, "-n", "2")
+    assert code == 0 and "4 passed" in output, output
+    assert (tmp_path / "gw0").exists() and (tmp_path / "gw1").exists()
+
+
+@pytest.mark.parametrize(
+    ("conftest", "body", "expected"),
+    [
+        ("", "pass", "8 passed"),
+        ("", "assert number != 5", "1 failed, 7 passed"),
+        ("", "number == 7 and os._exit(3)", "crashed while running"),
+        (LOST, "pass", "incomplete run, worker lost: gw0"),
+        (f"def pytest_sessionfinish():\n    {LOST}", "pass", "incomplete run, worker lost: gw0"),
+        (f"import atexit\natexit.register(lambda: {ENDS})", "pass", "incomplete run, worker lost: gw0"),
+        (UNREPORTED, "pass", "incomplete run, 1 collected tests did not finish"),
+        (REPEATED, "pass", "incomplete run, 1 tests finished more often than collected"),
+    ],
+    ids=[
+        "passes",
+        "failed test",
+        "lost in the last test",
+        "lost before the tests",
+        "lost after the tests",
+        "lost at the very end",
+        "no result",
+        "two results",
+    ],
+)
+def test_a_run_passes_only_if_it_is_complete(tmp_path: Path, conftest: str, body: str, expected: str) -> None:
+    code, output = run(tmp_path, f"{RULES}\n{conftest}\n", MANY.format(body=body), "-n", "2")
+    assert (code == 0) == (body == "pass" and not conftest) and expected in output, output
+
+
+@pytest.mark.parametrize("arguments", [("-n", "4"), ("-n", "2", "--dist", "each")])
+def test_the_rules_apply_to_the_normal_command(arguments: tuple[str, ...]) -> None:
+    # As in "pnpm check": in core/, without a path. It is refused before a worker starts.
+    code, output = pytest_in(TESTS.parent, *arguments)
+    assert code == pytest.ExitCode.USAGE_ERROR and "ERROR: " in output, output
+    assert "test processes" in output.lower() and "gw0" not in output, output
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"tx": ["popen"] * 4},
+        {"tx": ["popen", "ssh=worker.invalid"]},
+        {"tx": ["socket=worker.invalid:8888"]},
+        {"tx": ["popen"], "px": ["ssh=worker.invalid"]},
+        {"tx": ["popen"] * 2, "dist": "each"},
+    ],
+    ids=["four", "ssh", "socket", "proxy", "each"],
+)
+def test_other_ways_to_share_the_tests_are_refused(options: dict[str, Any]) -> None:
+    # Only the decision is asked for. No process starts and nothing could connect.
+    config = SimpleNamespace(getoption=lambda name, default=None: options.get(name, default))
+    with pytest.raises(pytest.UsageError):
+        parallel.pytest_configure(cast(pytest.Config, config))
