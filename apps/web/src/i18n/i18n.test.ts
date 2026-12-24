@@ -229,6 +229,17 @@ describe('errors of the core', () => {
     expect(errorMessage('de', de, new CoreError(422, 'A person needs a name.')).text).toBe('Gib einen Namen ein.');
   });
 
+  test.each([
+    ['Die andere Instanz ist nicht erreichbar. Prüfe die Adresse.', 'The other instance cannot be reached. Check the address.'],
+    ['Prüfe den Namen der anderen Instanz.', 'Check the name of the other instance.'],
+    // An earlier core that still runs beside the updated page.
+    ['Die andere Instanz ist nicht mehr verbunden.', 'The other instance is no longer connected.'],
+  ])('about another instance are translated: %s', (german, english) => {
+    const error = new CoreError(400, german);
+    expect(errorMessage('en', en, error)).toEqual({ kind: 'generic', text: english });
+    expect(errorMessage('de', de, error)).toEqual({ kind: 'generic', text: german });
+  });
+
   // Every reason of the core to refuse a local appointment time.
   test.each([
     'Bitte gib Datum und Uhrzeit als JJJJ-MM-TTTHH:MM an.',

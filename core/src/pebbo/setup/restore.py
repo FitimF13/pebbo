@@ -242,9 +242,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
             "DELETE FROM peer_invites",
         )
     )
-    handoffs = db.execute(
-        "UPDATE handoffs SET status = 'failed', decided_at = ? WHERE status = 'pending'", (now,)
-    ).rowcount
+    handoffs = _close_handoffs(db, now)
     voices, questions = forget_voices_in(db)
     homes = _forget_moved_homes(db)
     requests = void_in(db, now)
@@ -260,7 +258,11 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
         Item(
             "decisions",
             "ok",
-            f"Closed without an effect: {requests} request(s) or call(s) and {handoffs} handoff(s).",
+            f"Closed without an effect: {requests} request(s) or call(s).",
+        ),
+        # Never "without an effect": the owner can have approved one after the backup was made.
+        Item(
+            "handoffs", "ok", _HANDOFFS.format(handoffs) if handoffs else "No handoff was waiting for a yes."
         ),
         Item(
             "voices",
@@ -279,6 +281,35 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     ]
 
 
+def _close_handoffs(db: sqlite3.Connection, now: float) -> int:
+    """Close every handoff that waited for a yes, without its text and recipient, and count them.
+
+    A backup can be older than a rejection, a receipt or the end of a pairing. Said here in full and
+    checked, rather than left to a foreign key or to the rules a running core has on its connection.
+    Handoffs that were closed before stay as they are, with their delivery identifiers.
+    """
+    db.execute("DELETE FROM handoff_people")
+    closed = db.execute(
+        "UPDATE handoffs SET status = 'failed', decided_at = ?, content = '', person_name = '' "
+        "WHERE status = 'pending' RETURNING id",
+        (now,),
+    ).fetchall()
+    left = db.execute(
+        "SELECT 1 FROM handoffs WHERE status = 'pending' UNION ALL SELECT 1 FROM handoff_people "
+        "UNION ALL SELECT 1 FROM peers UNION ALL SELECT 1 FROM peer_invites"
+    ).fetchone()
+    kept = (
+        "SELECT 1 FROM handoffs WHERE id = ? AND (status <> 'failed' OR content <> '' OR person_name <> '')"
+    )
+    if left or any(db.execute(kept, (row[0],)).fetchone() for row in closed):
+        raise archive.ArchiveError("The handoffs and pairings in this backup could not be closed completely.")
+    return len(closed)
+
+
+_HANDOFFS = (
+    "Closed as not confirmed: {} handoff(s) that waited for a yes. They may have been delivered after this "
+    "backup was made, so check at the other end before preparing one again."
+)
 _MOVED = (
     "Removed: the word that {} server(s) are the home's Home Assistant. It was said for another address or "
     "for a server that is gone, and must not count again if that address comes back."

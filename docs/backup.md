@@ -52,7 +52,7 @@ What does not come back:
 | Paired phones and Pebbo bodies, the connection to another instance | Ended, and their tokens are not in the restored files. Pair them again. The other instance still lists the connection: disconnect it there. |
 | Codes for pairing that were open | Gone |
 | Waiting approvals, calls that were running | Closed and logged. Nothing that was interrupted runs again. |
-| Handoffs that waited for a yes | Kept as failed |
+| Handoffs that waited for a yes | Kept as failed, without the draft text and the recipient. The report of `restore` and of its `--dry-run` gives their number under `handoffs`. `review` does not repeat it. A handoff may have been delivered after the backup was made, so check the receiving end before preparing it again. See [handoffs after a restore](#what-is-in-it). |
 | Voice fingerprints, the setting that allows voice recognition, open questions about an unknown voice | Removed, and recognition is off for everyone, see [voices need a new yes](#voices-need-a-new-yes) |
 | The word that a server is the home's Home Assistant, if it was said for another address than the server has in the backup | Removed. Otherwise it would count again once the earlier address comes back. Name the server again in the control centre. |
 | Routines | Kept, but every one is paused, and what the owner approved with it is gone. Resuming a routine in the control centre decides about it as it is then. A draft without its person's yes is removed. |
@@ -124,6 +124,8 @@ The control centre has no sign-in and names people and other entries by their nu
 | The keys for the stored credentials, also earlier ones | `keys/keyring.json` |
 | Settings, also entries this version does not know | `settings.json`, exactly as it is |
 
+**[Handoffs](office.md) after a restore.** Keep the earlier audit history and delivery identifiers. Count and close every pending handoff as unconfirmed, clearing the draft text and recipient, whatever format the draft has and whether or not its pairing still exists. End all invitations, peer credentials and links to people. The restore states both itself, does not rely on rules of a running core, and refuses the backup if an open draft, its text or recipient, or a link would be left. A handoff closed before the backup is not changed, so a draft that an upgrade closed keeps its text. The owner must disconnect the earlier pairings on the other cores and pair afresh after checking people and destinations. Never resume a send or reuse an old decision. An archive can predate a receipt, rejection or revocation. An ordinary restart leaves current pending drafts open (decision 137).
+
 | Not in the backup | What to do |
 | --- | --- |
 | Speech, voice and language models | Download them again with `pebbo setup --data-dir <directory> --download-models` and `ollama pull`. A model you made yourself in Ollama needs its own backup. |
@@ -187,7 +189,7 @@ The token contains a ZIP archive with `manifest.json` (the Pebbo version and the
 
 `pebbo.setup.restore` prepares the database in memory, creates the private directory under a temporary name, writes the database with the state `unfinished`, installs the keyring with `vault.install_keyring()` and writes `settings.json`. It reads everything back and sets the state to `review` before giving the directory its final name in one step. Windows uses a rename that refuses existing names and Linux uses `renameat2` with `RENAME_NOREPLACE`. `pebbo.restored` holds the state and the mark, and `Store` refuses a database that is not released. A new table must be added to `_bring_up_to_date`, and a test asks what becomes of it after a restore.
 
-`core/tests/test_restore.py` runs offline with made-up instances: the whole way with fakes on the same computer, backups from before and after a key change, old requests at the same address, taken places and links, damaged and foreign files, a failure at each step, killed processes and releases that must be refused. The access rights are checked on the system the tests run on. A real move to another computer and a power failure were not tested.
+`core/tests/test_restore.py` runs offline with made-up instances: the whole way with fakes on the same computer, backups from before and after a key change, old requests at the same address, taken places and links, damaged and foreign files, a failure at each step, killed processes and releases that must be refused. The access rights are checked on the system the tests run on. `core/tests/test_restore_handoffs.py` takes a database that never paired, one in the earlier handoff format and one after an upgrade and one with pending and completed handoffs through two rounds of backup, preview, restore, release and restart. A real move to another computer and a power failure were not tested.
 
 ## What is still open
 
