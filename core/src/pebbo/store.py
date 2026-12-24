@@ -6,11 +6,14 @@ fingerprints are stored as numeric embeddings, never as recordings.
 
 from __future__ import annotations
 
+import contextlib
 import os
+import secrets
 import sqlite3
 import sys
 import threading
 import time
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -33,6 +36,10 @@ QUOTED_SUMMARY = "quoted"
 # A quoted summary from before the person asked to forget something. Kept, but no longer used.
 WITHDRAWN_SUMMARY = "withdrawn"
 ROLES: tuple[Role, ...] = ("owner", "adult", "child", "colleague")
+# What became of a confirmation of a voice request (see ``Store.confirm_voice_claim``).
+ClaimAnswer = Literal["linked", "no_person", "voice_off", "gone", "other_person", "outdated"]
+# Adds one voice sample to a fingerprint and its sample count (``pebbo.people.speaker.merged``).
+Merge = Callable[[np.ndarray | None, int, np.ndarray], tuple[np.ndarray, int]]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS people (
@@ -53,7 +60,17 @@ CREATE TABLE IF NOT EXISTS voice_claims (
     claimed_name TEXT NOT NULL,
     person_id INTEGER REFERENCES people(id) ON DELETE CASCADE,
     embedding BLOB NOT NULL,
-    created_at REAL NOT NULL
+    created_at REAL NOT NULL,
+    -- How many voices this instance had taken back when the request was made. Empty in a
+    -- request from before this was counted: nobody knows what happened since it was made.
+    withdrawals INTEGER
+);
+-- A profile number whose voice was reset, switched off or removed with its profile, and how
+-- many voices this instance had taken back once that was done. A row has no reference to the
+-- profile on purpose: it outlives it, because the database gives the number away again.
+CREATE TABLE IF NOT EXISTS voice_withdrawals (
+    person_id INTEGER PRIMARY KEY,
+    number INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS memories (
     id INTEGER PRIMARY KEY,
@@ -158,6 +175,28 @@ def _vector(blob: bytes) -> np.ndarray:
     return np.frombuffer(blob, dtype=np.float32)
 
 
+def _meant(name: str, people: Iterable[tuple[int, str]]) -> int | None:
+    """The number of the person a spoken name means: the same name, or one that sounds like it."""
+    wanted = name.strip().lower()
+    people = list(people)
+    exact = next((number for number, known in people if known.lower() == wanted), None)
+    if exact is not None or len(wanted) < 3:
+        return exact
+    scored = [(SequenceMatcher(None, wanted, known.lower()).ratio(), number) for number, known in people]
+    score, number = max(scored, key=lambda pair: pair[0], default=(0.0, None))
+    return number if score >= SIMILAR_NAME else None
+
+
+def _claim_number() -> int:
+    """A number no earlier voice request had, also none that a restored database forgot.
+
+    The database would give the number of a decided request to the next one, and an open page
+    or a late confirmation names only the number. One of 2^53 is drawn instead, as for
+    approvals (``pebbo.approvals.storage.new_id``), which JavaScript still reads exactly.
+    """
+    return secrets.randbelow(2**53 - 1) + 1
+
+
 class Store:
     """Thread-safe access to the instance database."""
 
@@ -176,12 +215,32 @@ class Store:
             self._db.executescript(SCHEMA)
             self._db.executescript(INTEGRATIONS_SCHEMA)
             self._db.executescript(PHONE_SCHEMA)
+            columns = [row["name"] for row in self._db.execute("PRAGMA table_info(voice_claims)")]
+            if "withdrawals" not in columns:
+                # A database from before withdrawals were counted. Its open requests stay empty there.
+                self._db.execute("ALTER TABLE voice_claims ADD COLUMN withdrawals INTEGER")
         # Seals the secrets the core must read back (see ``pebbo.vault``).
         self.vault = Vault(None if memory else key_dir or default_key_dir(Path(path)), self._db, self._lock)
 
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+    @contextlib.contextmanager
+    def _change(self) -> Iterator[None]:
+        """One change that decides by what it read. It holds the database's write lock from the start.
+
+        So nothing in this process or another one changes what was read before the change is
+        stored, and it is undone completely if anything in it raises.
+        """
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                self._db.commit()
+            except BaseException:
+                self._db.rollback()
+                raise
 
     # People ---------------------------------------------------------------
 
@@ -225,13 +284,9 @@ class Store:
 
     def find_similar_person(self, name: str) -> Person | None:
         """Find a person whose name sounds like ``name``, for names misheard by speech recognition."""
-        exact = self.find_person(name)
-        if exact or len(name.strip()) < 3:
-            return exact
-        wanted = name.strip().lower()
-        scored = [(SequenceMatcher(None, wanted, p.name.lower()).ratio(), p) for p in self.people()]
-        score, person = max(scored, key=lambda pair: pair[0], default=(0.0, None))
-        return person if score >= SIMILAR_NAME else None
+        people = self.people()
+        number = _meant(name, [(person.id, person.name) for person in people])
+        return next((person for person in people if person.id == number), None)
 
     def update_person(
         self, person_id: int, *, name: str | None = None, voice_enabled: bool | None = None
@@ -244,10 +299,11 @@ class Store:
                     "UPDATE people SET voice_enabled = ? WHERE id = ?", (int(voice_enabled), person_id)
                 )
                 if not voice_enabled:
-                    self._db.execute("DELETE FROM voiceprints WHERE person_id = ?", (person_id,))
+                    self._delete_voice(person_id)
 
     def remove_person(self, person_id: int) -> None:
         with self._lock, self._db:
+            self._delete_voice(person_id)
             self._db.execute("DELETE FROM people WHERE id = ?", (person_id,))
 
     @staticmethod
@@ -276,31 +332,86 @@ class Store:
 
     def reset_voice(self, person_id: int) -> None:
         with self._lock, self._db:
-            self._db.execute("DELETE FROM voiceprints WHERE person_id = ?", (person_id,))
+            self._delete_voice(person_id)
 
-    def add_voice_claim(self, claimed_name: str, embedding: np.ndarray) -> VoiceClaim:
-        person = self.find_similar_person(claimed_name)
-        with self._lock, self._db:
-            cursor = self._db.execute(
-                "INSERT INTO voice_claims (claimed_name, person_id, embedding, created_at) "
-                "VALUES (?, ?, ?, ?)",
-                (
-                    claimed_name.strip(),
-                    person.id if person else None,
-                    embedding.astype(np.float32).tobytes(),
-                    time.time(),
-                ),
-            )
-        return VoiceClaim(
-            int(cursor.lastrowid or 0), claimed_name.strip(), person.id if person else None, time.time()
+    def _delete_voice(self, person_id: int) -> None:
+        """Call it with the lock held, in a change. The voice goes, and every open request for it."""
+        self._db.execute("DELETE FROM voiceprints WHERE person_id = ?", (person_id,))
+        self._withdraw_voice_claims(person_id)
+
+    def _withdraw_voice_claims(self, person_id: int) -> None:
+        """Call it with the lock held, in the change that takes a voice or a profile away.
+
+        Requests in this person's name are deleted with their voice samples, and so are
+        requests under a name that means them and that nobody was found for. Whatever else
+        was open can never be confirmed for this number again, whoever has it later and
+        whatever is switched on again (see ``confirm_voice_claim``).
+        """
+        self._db.execute(
+            "INSERT INTO voice_withdrawals (person_id, number) VALUES (?, ?) "
+            "ON CONFLICT(person_id) DO UPDATE SET number = excluded.number",
+            (person_id, self._withdrawals() + 1),
+        )
+        self._db.execute("DELETE FROM voice_claims WHERE person_id = ?", (person_id,))
+        person = self._db.execute("SELECT name FROM people WHERE id = ?", (person_id,)).fetchone()
+        if person is None:
+            return
+        unlinked = self._db.execute(
+            "SELECT id, claimed_name FROM voice_claims WHERE person_id IS NULL"
+        ).fetchall()
+        self._db.executemany(
+            "DELETE FROM voice_claims WHERE id = ?",
+            [
+                (claim["id"],)
+                for claim in unlinked
+                if _meant(claim["claimed_name"], [(person_id, person["name"])]) is not None
+            ],
         )
 
+    def _withdrawals(self) -> int:
+        """Call it with the lock held. How many voices this instance has taken back so far."""
+        row = self._db.execute("SELECT COALESCE(MAX(number), 0) AS number FROM voice_withdrawals").fetchone()
+        return int(row["number"])
+
+    def add_voice_claim(self, claimed_name: str, embedding: np.ndarray) -> VoiceClaim:
+        """Keep a voice that introduced itself, for the person of that name if there is one."""
+        claimed_name = claimed_name.strip()
+        now = time.time()
+        with self._change():
+            people = self._db.execute("SELECT id, name FROM people ORDER BY id").fetchall()
+            person_id = _meant(claimed_name, [(row["id"], row["name"]) for row in people])
+            number = _claim_number()
+            while self._db.execute("SELECT 1 FROM voice_claims WHERE id = ?", (number,)).fetchone():
+                number = _claim_number()
+            self._db.execute(
+                "INSERT INTO voice_claims (id, claimed_name, person_id, embedding, created_at, withdrawals) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    number,
+                    claimed_name,
+                    person_id,
+                    embedding.astype(np.float32).tobytes(),
+                    now,
+                    self._withdrawals(),
+                ),
+            )
+        return VoiceClaim(number, claimed_name, person_id, now)
+
     def voice_claims(self) -> list[VoiceClaim]:
+        """The open requests, oldest first. Their numbers are random and say nothing about their order."""
         with self._lock:
-            rows = self._db.execute("SELECT * FROM voice_claims ORDER BY id").fetchall()
+            rows = self._db.execute("SELECT * FROM voice_claims ORDER BY created_at, id").fetchall()
         return [
             VoiceClaim(row["id"], row["claimed_name"], row["person_id"], row["created_at"]) for row in rows
         ]
+
+    def has_voice_claim(self, claimed_name: str) -> bool:
+        """Whether a request under exactly this name is still open."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT 1 FROM voice_claims WHERE claimed_name = ?", (claimed_name.strip(),)
+            ).fetchone()
+        return row is not None
 
     def take_voice_claim(self, claim_id: int) -> tuple[VoiceClaim, np.ndarray] | None:
         """Remove a claim and return it with its embedding."""
@@ -311,6 +422,57 @@ class Store:
             self._db.execute("DELETE FROM voice_claims WHERE id = ?", (claim_id,))
         claim = VoiceClaim(row["id"], row["claimed_name"], row["person_id"], row["created_at"])
         return claim, _vector(row["embedding"]).copy()
+
+    def confirm_voice_claim(self, claim_id: int, person_id: int, merge: Merge) -> ClaimAnswer:
+        """Link the voice of a request to a person, if both still stand. One step, or nothing.
+
+        The person, their consent and the request are read and the voice is stored in the same
+        change, so a profile that is removed, a voice that is reset or switched off and a
+        second decision about the request happen completely before or completely after it.
+        A request counts for a person only if
+
+        - the person exists and their voice recognition is on,
+        - the request names nobody, or exactly this person, and
+        - no voice was taken back from this profile number since the request was made. A
+          request from before that was recorded cannot show it and never counts.
+
+        Otherwise nothing is stored and the request stays as it is, for whoever it does count
+        for or to be rejected.
+        """
+        with self._change():
+            person = self._db.execute(
+                "SELECT voice_enabled FROM people WHERE id = ?", (person_id,)
+            ).fetchone()
+            if person is None:
+                return "no_person"
+            if not person["voice_enabled"]:
+                return "voice_off"
+            claim = self._db.execute("SELECT * FROM voice_claims WHERE id = ?", (claim_id,)).fetchone()
+            if claim is None:
+                return "gone"
+            if claim["person_id"] is not None and claim["person_id"] != person_id:
+                return "other_person"
+            withdrawn = self._db.execute(
+                "SELECT number FROM voice_withdrawals WHERE person_id = ?", (person_id,)
+            ).fetchone()
+            if claim["withdrawals"] is None or (withdrawn and claim["withdrawals"] < withdrawn["number"]):
+                return "outdated"
+            current = self._db.execute(
+                "SELECT embedding, samples FROM voiceprints WHERE person_id = ?", (person_id,)
+            ).fetchone()
+            vector, samples = merge(
+                _vector(current["embedding"]) if current else None,
+                int(current["samples"]) if current else 0,
+                _vector(claim["embedding"]),
+            )
+            self._db.execute(
+                "INSERT INTO voiceprints (person_id, embedding, samples, updated_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(person_id) DO UPDATE SET embedding = excluded.embedding, "
+                "samples = excluded.samples, updated_at = excluded.updated_at",
+                (person_id, vector.astype(np.float32).tobytes(), samples, time.time()),
+            )
+            self._db.execute("DELETE FROM voice_claims WHERE id = ?", (claim_id,))
+        return "linked"
 
     # Memories -------------------------------------------------------------
 

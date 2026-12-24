@@ -214,15 +214,23 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
 
     @router.post("/voice-claims/{claim_id}/confirm", status_code=204)
     def confirm_claim(claim_id: int, body: ConfirmClaim) -> None:
-        person = require_person(body.person_id)
-        if not person.voice_enabled:
+        # The store decides in one step with what it holds then. What this page showed, which
+        # person had the number before and what was switched on again in between count for nothing.
+        answer = store.confirm_voice_claim(claim_id, body.person_id, merged)
+        if answer == "no_person":
+            raise HTTPException(404, "Diese Person gibt es nicht.")
+        if answer == "voice_off":
             raise HTTPException(400, "Stimmerkennung ist für diese Person ausgeschaltet.")
-        taken = store.take_voice_claim(claim_id)
-        if taken is None:
+        if answer == "gone":
             raise HTTPException(404, "Diese Anfrage gibt es nicht mehr.")
-        current = store.voiceprints().get(person.id)
-        vector, samples = merged(current[0] if current else None, current[1] if current else 0, taken[1])
-        store.save_voiceprint(person.id, vector, samples)
+        if answer == "other_person":
+            raise HTTPException(409, "Diese Anfrage gilt für eine andere Person.")
+        if answer == "outdated":
+            raise HTTPException(
+                409,
+                "Diese Anfrage gilt für diese Person nicht mehr. Wer es war, stellt sich Pebbo bitte "
+                "noch einmal vor.",
+            )
 
     @router.delete("/voice-claims/{claim_id}", status_code=204)
     def reject_claim(claim_id: int) -> None:

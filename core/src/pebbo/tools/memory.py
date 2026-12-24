@@ -180,7 +180,8 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         return ToolResult(outcome="ignored")
     known = context.store.find_similar_person(name)
     name = known.name if known else name
-    if name in state.claimed_names:
+    # A request that was decided or withdrawn since is no longer open, so the name can be said again.
+    if name in state.claimed_names and context.store.has_voice_claim(name):
         return ToolResult(outcome="pending")
     if state.unknown_embedding is None:
         state.pending_name = name

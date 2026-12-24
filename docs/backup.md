@@ -104,6 +104,7 @@ A valid backup is not a reason to go live. These steps are not built yet and bel
 - Meet the conditions in [approvals](approvals.md#after-restoring-a-backup): delete the grants of routines, and let the owner check the rules, the server named as Home Assistant and the pairings before Pebbo starts.
 - End codes for pairing that were open when the backup was made.
 - Point out settings that belong to the old computer, such as `host`, `app_address`, `public_url`, `web_dist` and the address of the language model.
+- Delete the open requests to link a voice. A backup holds the requests and the voice settings of its time, and a voice that was taken back since must not be linked from them (decision 129).
 - Never let the original and the restored instance run at the same time: both hold the same tokens and reminders.
 
 An update with one command, with a backup before it and a way back, builds on this and follows as well.
