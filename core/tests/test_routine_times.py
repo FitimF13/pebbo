@@ -1,8 +1,9 @@
-"""The time Pebbo reads back in the phone chat, stores after a yes and acts on."""
+"""The times and numbers Pebbo reads back in the phone chat, stores after a yes and acts on."""
 
 import asyncio
 from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from test_routine_chat import TEACH, YES, Home, home, light, mia, sara, store
@@ -11,7 +12,7 @@ from test_routine_weekdays import WORDS, taught
 from pebbo import clock
 from pebbo.delivery.book import DeliverySettings
 from pebbo.routines.engine import RoutineEngine
-from pebbo.routines.storage import routine_book
+from pebbo.routines.storage import Routine, routine_book
 from pebbo.routines.tools import NEEDS_OWNER, NOTHING_OPEN, SAVE_QUESTION
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
@@ -83,6 +84,8 @@ READ: list[tuple[object, str]] = [
     ("14h", "14:00"),
     ("14", "14:00"),
     (14, "14:00"),
+    ("0", "00:00"),
+    (0, "00:00"),
     (["14:30"], "14:30"),
     (" 14:30\n", "14:30"),
     ("7:30 PM", "19:30"),
@@ -158,7 +161,7 @@ def test_a_yes_after_an_unclear_time_switches_nothing(home: Home, sara: Person, 
     assert reply == NOTHING_OPEN
 
 
-@pytest.mark.parametrize("at", [None, "", [], {}, 0], ids=str)
+@pytest.mark.parametrize("at", [None, "", [], {}], ids=str)
 def test_a_missing_time_is_asked_for(store: Store, sara: Person, at: object) -> None:
     said = taught(store, sara, trigger={"type": "time", "at": at})
     assert said == "Um welche Uhrzeit soll das passieren?"
@@ -274,6 +277,144 @@ def test_a_time_in_another_form_does_not_replace_owner_approval(home: Home, mia:
     assert home.only().waiting_for_owner and tuesday(home) == []
 
 
+ASK_OFFSET = "Wie viele Minuten vor oder nach {} soll die Routine laufen? Höchstens 720."
+ASK_DELAY = "Wie viele Minuten später soll ich dich erinnern? Höchstens 1440."
+ASK_GAP = "Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080."
+ASK_LIMIT = "Wie oft am Tag soll die Routine höchstens laufen? Möglich ist 1- bis 100-mal."
+
+
+def numbered(field: str, value: object) -> tuple[dict[str, Any], str]:
+    """A routine with a number in one field, and what Pebbo asks if it cannot read the number."""
+    remind = {"type": "remind", "text": "Post"}
+    if field == "in_minutes":
+        return {"trigger": {"type": "arrive"}, "actions": [remind | {field: value}]}, ASK_DELAY
+    if field in ("sunrise", "sunset"):
+        question = ASK_OFFSET.format("Sonnenaufgang" if field == "sunrise" else "Sonnenuntergang")
+        return {"trigger": {"type": field, "offset_minutes": value}}, question
+    return {"trigger": {"type": "arrive"}, field: value}, ASK_GAP if "cooldown" in field else ASK_LIMIT
+
+
+def number_in(draft: Routine, field: str) -> object:
+    if field == "in_minutes":
+        return draft.actions[0][field]
+    if field in ("sunrise", "sunset"):
+        return draft.trigger["offset_minutes"]
+    return getattr(draft, field)
+
+
+# Each field with what it is if nothing is given, and the smallest and largest number it takes.
+NUMBERS = [
+    ("sunrise", 0, -720, 720),
+    ("sunset", 0, -720, 720),
+    ("in_minutes", 0, 0, 1440),
+    ("cooldown_minutes", 15, 0, 10080),
+    ("daily_limit", 6, 1, 100),
+]
+
+
+@pytest.fixture
+def place(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PEBBO_LATITUDE", "47")
+    monkeypatch.setenv("PEBBO_LONGITUDE", "8")
+
+
+@pytest.mark.usefixtures("place")
+@pytest.mark.parametrize(("field", "usual", "low", "high"), NUMBERS)
+def test_a_number_is_stored_as_given(
+    store: Store, sara: Person, field: str, usual: int, low: int, high: int
+) -> None:
+    given: list[tuple[object, int]] = [(None, usual), ("", usual), ([], usual), ({}, usual)]
+    for number in (low, 1, 30, high):
+        given += [(number, number), (str(number), number), (f" {number:+d} ", number)]
+    for value, expected in given:
+        routine, _question = numbered(field, value)
+        assert taught(store, sara, **routine) == SAVE_QUESTION, value
+        [draft] = routine_book(store).routines()
+        assert number_in(draft, field) == expected, value
+        routine_book(store).delete(draft)
+
+
+@pytest.mark.usefixtures("place")
+@pytest.mark.parametrize(
+    "value",
+    [
+        *("-2 Stunden", "-30 Minuten", "eine Stunde", "30 min", "1 h", "zwei", "1.5", "1e2", "30.0", "3٠"),
+        *(" ", "-", "--5", "+-5", "5-10", "9" * 5000, 10**400, 1.5, 30.0, float("inf"), True, False),
+        *([30], {"hours": 1}, 20000, "20000", -900, "-900"),
+    ],
+    ids=lambda value: str(type(value)) if len(repr(value)[:50]) == 50 else repr(value),
+)
+@pytest.mark.parametrize("field", [field for field, *_ in NUMBERS])
+def test_an_unclear_number_is_asked_about(store: Store, sara: Person, field: str, value: object) -> None:
+    routine, question = numbered(field, value)
+    assert taught(store, sara, **routine) == question
+
+
+@pytest.mark.usefixtures("place")
+@pytest.mark.parametrize(("field", "usual", "low", "high"), NUMBERS)
+def test_a_number_out_of_range_is_not_moved_into_it(
+    store: Store, sara: Person, field: str, usual: int, low: int, high: int
+) -> None:
+    for value in (low - 1, high + 1, str(high + 1)):
+        routine, question = numbered(field, value)
+        assert taught(store, sara, **routine) == question
+
+
+@pytest.mark.usefixtures("place")
+def test_an_unclear_offset_switches_nothing_and_keeps_the_old_draft(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    question = ASK_OFFSET.format("Sonnenuntergang")
+    unclear = light(trigger={"type": "sunset", "offset_minutes": "-2 Stunden"})
+    assert phone.says("Zwei Stunden vor Sonnenuntergang", TEACH, routine=unclear) == question
+    assert phone.says("Ja", YES) == NOTHING_OPEN
+    assert not home.statuses() and tuesday(home) == []
+
+    clear = light(trigger={"type": "sunset", "offset_minutes": "-120"})
+    assert "120 Minuten vor Sonnenuntergang" in phone.says("120 Minuten vorher", TEACH, routine=clear)
+    before = home.only()
+    assert phone.says("Lieber zwei Stunden", YES, consent="aenderung", routine=unclear) == question
+    assert home.only() == before
+    assert phone.says("Ja", YES).endswith(SAVE_QUESTION)
+    phone.says("Ja", YES)
+    assert home.only().status == "active" and len(tuesday(home)) == 1
+
+
+@pytest.mark.usefixtures("place")
+@pytest.mark.parametrize(
+    ("routine", "question"),
+    [
+        (light("halb drei"), ASK_TIME),
+        (light(conditions=[{"type": "time_window", "from": "zwei", "to": "vier"}]), ASK_WINDOW),
+        (light("24:00", conditions=[{"type": "weekday", "days": ["Fr"]}]), ASK_MIDNIGHT),
+        (light(trigger={"type": "sunset", "offset_minutes": "1 h"}), ASK_OFFSET.format("Sonnenuntergang")),
+        (light(cooldown_minutes="1 h"), ASK_GAP),
+    ],
+    ids=["time", "window", "midnight", "offset", "gap"],
+)
+def test_the_next_attempt_learns_which_field_was_unusable(
+    home: Home, sara: Person, routine: dict[str, Any], question: str
+) -> None:
+    def asked() -> str:
+        return str(home.ollama.asked("structure")[-1]["messages"][0]["content"])
+
+    phone = home.phone(sara)
+    assert phone.says("Mach das Licht an", TEACH, routine=routine) == question
+    assert question not in asked()
+    said = phone.says("Um 14 Uhr 30", TEACH, routine=light("14:30"))
+    assert f"«{question}»" in asked() and "HH:MM" in asked() and said.endswith(SAVE_QUESTION)
+    phone.says("Lieber um 15 Uhr", TEACH, routine=light("15:00"))
+    assert question not in asked()
+
+
+def test_a_question_that_quotes_someone_is_not_passed_on(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    unknown = light(conditions=[{"type": "person_home", "who": "Quirin"}])
+    assert "«Quirin»" in phone.says("Wenn Quirin da ist", TEACH, routine=unknown)
+    phone.says("Um 14 Uhr 30", TEACH, routine=light("14:30"))
+    prompt = str(home.ollama.asked("structure")[-1]["messages"][0]["content"])
+    assert "Quirin" not in prompt and "nicht brauchbar" not in prompt
+
+
 # The clocks in Zurich change on 28 March and 31 October 2027.
 CHANGES = [
     # The missing 02:30 is left out, the repeated one starts the routine once, the first time.
@@ -344,7 +485,8 @@ def test_windows_and_quiet_hours_follow_the_clock_on_the_wall(
         ("21:30 - 06:15", (time(21, 30), time(6, 15))),
         ("7:00-9:00", (time(7), time(9))),
         ("22:00-24:00", (time(22), time(0))),
-        # Not a time: the usual hours, never half of the setting.
+        # Without a time that exists on both sides the usual hours apply, never half of the setting.
+        # Other spellings are no documented format, and "10 pm-7 am" is still read as 10:00 to 07:00.
         *((bad, (time(22), time(7))) for bad in ("", "21:30", "25:00-06:00", "21:30-06:60", "noon-midnight")),
     ],
 )

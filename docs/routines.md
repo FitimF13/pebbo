@@ -87,7 +87,7 @@ Pebbo stores routines in its own JSON format. The action agent fills it in; the 
 
 | Part | Type | Fields | Example sentence |
 | --- | --- | --- | --- |
-| Trigger | `time` | `at` (HH:MM, see [times in a draft](#times-in-a-draft)), `weekdays` (empty means every day) | "jeden Werktag um sieben" |
+| Trigger | `time` | `at` (HH:MM, see [times and numbers in a draft](#times-and-numbers-in-a-draft)), `weekdays` (empty means every day) | "jeden Werktag um sieben" |
 | Trigger | `sunrise`, `sunset` | `offset_minutes`, `weekdays` | "eine Viertelstunde vor Sonnenuntergang" |
 | Trigger | `arrive`, `leave` | `who`: a person, `anyone`, `first` (arrive) or `last` (leave) | "wenn die letzte Person geht" |
 | Trigger | `device` | `entity`, optional `to` | "wenn die Haustür aufgeht" |
@@ -123,7 +123,7 @@ Pebbo asks which days you mean if any item is invalid, including a boolean, a nu
 
 The paired chat tests in `core/tests/test_routine_weekdays.py` compare the read-back and the days stored after confirmation with the days the scheduler switches a simulated lamp over a week. The model responses are scripted. How often a model chooses those inputs is unmeasured.
 
-### Times in a draft
+### Times and numbers in a draft
 
 `at` of a time trigger and `from` and `to` of a `time_window` hold one time of day. The core reads the whole field or asks (decision 149). It stores HH:MM, and that is what Pebbo reads back, saves after your yes and schedules.
 
@@ -133,9 +133,9 @@ The paired chat tests in `core/tests/test_routine_weekdays.py` compare the read-
 | Hours in German | `14 Uhr`, `14 Uhr 30`, `14h`, `14` | 14:00, 14:30, 14:00, 14:00 |
 | With am or pm, counted in 12 hours | `7:30 PM`, `2 p.m.`, `12 am`, `12 pm` | 19:30, 14:00, 00:00, 12:00 |
 | Noon | `noon`, `Mittag` | 12:00 |
-| Midnight | `midnight`, `Mitternacht`, `24:00`, `24 Uhr` | 00:00 |
+| Midnight | `midnight`, `Mitternacht`, `24:00`, `24 Uhr`, `24` | 00:00 |
 
-A leading `um` or `at` is fine. `2 Uhr` is two at night, as in any 24-hour time, and the read-back says so ("um 02:00").
+A leading `um` or `at` is fine, and so are a whole number for the hour (`14`, `0`) and a list with a single entry (`["14:30"]`). `2 Uhr` is two at night, as in any 24-hour time, and the read-back says so ("um 02:00").
 
 Everything else prompts a question that names a form Pebbo reads ("Sag es bitte so: um 14 Uhr 30."):
 
@@ -144,13 +144,24 @@ Everything else prompts a question that names a form Pebbo reads ("Sag es bitte 
 - **Two readings:** `um zwei`, `halb drei`, `viertel nach zwei`, `7 o'clock`.
 - **More than a time of day:** a part of the day (`7 Uhr abends`), a date (`2027-02-03T07:30`), `morgen um 7` or a time zone (`14:00Z`). A day of the week prompts the question about the days, also if `weekdays` names the same one.
 
-Midnight on certain days could be the start or the end of the day. So with days on the trigger or a `weekday` condition, `24:00` or `Mitternacht` as `at` or `from` prompts the question which one you mean. `00:00`, `0 Uhr` and `12 am` are always the start of the day. A window that begins and ends at the same time would never be open, so Pebbo asks for that, too.
+Midnight on certain days could be the start or the end of the day. So with days on the trigger or a `weekday` condition, `24:00` or `Mitternacht` as `at` or `from` prompts the question which one you mean. `00:00`, `0 Uhr` and `12 am` are always the start of the day. One limit remains: a draft only keeps `00:00`. If a daily routine at midnight is limited to certain days in a later correction, Pebbo does not ask which end of the day you meant. The read-back then says, for example, "am Freitag um 00:00", which is the night from Thursday to Friday. A window that begins and ends at the same time would never be open, so Pebbo asks for that, too.
 
-As with days, such a question creates no draft and replaces none. Routines that are already stored stay as they are. This is only about what the core does with the fields. Turning "halb drei am Nachmittag" into `14:30` is the model's part, and how often it gets that right is unmeasured. If it fills in a valid but wrong time, only the read-back shows it.
+Numbers follow the same rule. A field that is missing or blank gets its usual value. Otherwise it has to be a whole number, also as text with a sign such as `"-30"`, and in the range:
+
+| Field | Usual value | Range |
+| --- | --- | --- |
+| `offset_minutes` of a sunrise or sunset trigger | 0 | -720 to 720 |
+| `in_minutes` of a reminder | 0 | 0 to 1440 |
+| `cooldown_minutes` | 15 | 0 to 10080 |
+| `daily_limit` | 6 | 1 to 100 |
+
+Pebbo asks for the number if the field holds anything else, such as `-2 Stunden`, `1.5`, `30.0` or `true`, or a number outside the range. It is neither replaced by the usual value nor moved into the range.
+
+As with days, such a question creates no draft and replaces none. The next attempt tells the model what Pebbo had to ask, but only if it is one of Pebbo's fixed questions. One that quotes a name or a device is not passed on. Routines that are already stored stay as they are. This is only about what the core does with the fields. Turning "halb drei am Nachmittag" into `14:30` is the model's part, and how often it gets that right is unmeasured. If it fills in a valid but wrong time, only the read-back shows it.
 
 A routine keeps its local time when the clocks change, see [when a routine is due](#when-a-routine-is-due). The settings for quiet hours are read separately and keep their format, `HH:MM-HH:MM`.
 
-`core/tests/test_routine_times.py` follows each form through the phone chat to the minute a simulated lamp switches, and checks both clock changes in Zurich. The model responses are scripted.
+`core/tests/test_routine_times.py` follows each form through the phone chat to a simulated lamp. It checks every five minutes over a whole day that the lamp switches at the stored time and at no other. It also covers unclear times and numbers and both clock changes in Zurich. The model responses are scripted.
 
 ## Presence
 

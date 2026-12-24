@@ -42,6 +42,38 @@ const KNOWN = new Map<string, Translation>([
     'Something about the start was not understood. When should the routine run?',
   ),
   same(
+    'Die Uhrzeit habe ich nicht verstanden. Wann genau soll die Routine laufen? Sag es bitte so: um 14 Uhr 30.',
+    'The time was not understood. When exactly should the routine run? Please say it like this: at 2:30 pm.',
+  ),
+  same(
+    'Von wann bis wann soll das gelten? Sag es bitte so: von 14 Uhr 30 bis 18 Uhr.',
+    'From when until when should this apply? Please say it like this: from 2:30 pm to 6 pm.',
+  ),
+  same(
+    'Meinst du Mitternacht am Anfang oder am Ende des Tages? Sag mir bitte den Tag mit 0 Uhr, zum Beispiel: Samstag um 0 Uhr.',
+    'Do you mean midnight at the start or at the end of the day? Please name the day with 12 am, for example: Saturday at 12 am.',
+  ),
+  same(
+    'Wie viele Minuten vor oder nach Sonnenaufgang soll die Routine laufen? Höchstens 720.',
+    'How many minutes before or after sunrise should the routine run? At most 720.',
+  ),
+  same(
+    'Wie viele Minuten vor oder nach Sonnenuntergang soll die Routine laufen? Höchstens 720.',
+    'How many minutes before or after sunset should the routine run? At most 720.',
+  ),
+  same(
+    'Wie viele Minuten später soll ich dich erinnern? Höchstens 1440.',
+    'How many minutes later should the reminder come? At most 1440.',
+  ),
+  same(
+    'Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080.',
+    'How many minutes should pass between two runs at least? At most 10080.',
+  ),
+  same(
+    'Wie oft am Tag soll die Routine höchstens laufen? Möglich ist 1- bis 100-mal.',
+    'How often may the routine run per day at most? 1 to 100 times are possible.',
+  ),
+  same(
     'Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal.',
     'What exactly to do then was not understood. Please say it again.',
   ),

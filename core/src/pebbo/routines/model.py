@@ -97,6 +97,11 @@ _ASK_MIDNIGHT = (
     "Meinst du Mitternacht am Anfang oder am Ende des Tages? "
     "Sag mir bitte den Tag mit 0 Uhr, zum Beispiel: Samstag um 0 Uhr."
 )
+_ASK_OFFSET = "Wie viele Minuten vor oder nach {event} soll die Routine laufen? Höchstens 720."
+_ASK_DELAY = "Wie viele Minuten später soll ich dich erinnern? Höchstens 1440."
+_ASK_COOLDOWN = "Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080."
+_ASK_DAILY_LIMIT = "Wie oft am Tag soll die Routine höchstens laufen? Möglich ist 1- bis 100-mal."
+_SUN_EVENTS = {"sunrise": "Sonnenaufgang", "sunset": "Sonnenuntergang"}
 _UNCLEAR_CONDITION = "Eine Bedingung habe ich nicht verstanden."
 _UNCLEAR_TRIGGER = "Eine Angabe zum Start habe ich nicht verstanden. Wann soll die Routine laufen?"
 _UNCLEAR_ACTION = "Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal."
@@ -167,6 +172,13 @@ _FIRST = {"erste", "der erste", "die erste", "erster", "first"}
 
 class RoutineError(ValueError):
     """A routine that cannot be saved. The message is German and spoken to the person."""
+
+
+class UnclearField(RoutineError):
+    """The model filled in a field that cannot be used. The model reads the question at its next attempt.
+
+    So it is always one of the fixed questions of this module, never one that quotes what someone said.
+    """
 
 
 def _text(value: Any) -> str:
@@ -258,8 +270,22 @@ def parse_time_of_day(value: Any, question: str = _ASK_TIME) -> str:
     """
     found = _read_time(value)
     if found is None:
-        raise RoutineError(question)
+        raise UnclearField(question)
     return f"{found[0] % 24:02d}:{found[1]:02d}"
+
+
+def parse_number(value: Any, usual: int, low: int, high: int, question: str) -> int:
+    """A whole number in teaching input. Raises ``question`` for anything else that is not blank.
+
+    "-2 Stunden" taken for the usual 0, or 900 for the largest number, would be another time.
+    """
+    if _blank(value):
+        return usual
+    if isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]{1,6}", value.strip()):
+        value = int(value)
+    if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+        raise UnclearField(question)
+    return value
 
 
 def parse_weekdays(value: Any) -> list[int]:
@@ -279,7 +305,7 @@ def parse_weekdays(value: Any) -> list[int]:
         if isinstance(item, int) and not isinstance(item, bool) and 1 <= item <= 7:
             days.add(item - 1)
         elif not isinstance(item, str):
-            raise RoutineError(_ASK_DAYS)
+            raise UnclearField(_ASK_DAYS)
         elif item in _DAY_NAMES:
             days.add(_DAY_NAMES[item])
         elif item in _WORKDAYS:
@@ -289,7 +315,7 @@ def parse_weekdays(value: Any) -> list[int]:
         elif item in _EVERY_DAY and len(items) == 1:
             return []
         else:
-            raise RoutineError(_ASK_DAYS)
+            raise UnclearField(_ASK_DAYS)
     return [] if len(days) == 7 else sorted(days)
 
 
@@ -392,21 +418,21 @@ def refuse_lost_limits(routine: dict[str, Any], tool_fields: ToolFields) -> None
             if kind not in kinds:
                 continue  # normalise refuses the part.
             if any(_names_a_day(part.get(field)) for field in _TIME_FIELDS.get(kind, ())):
-                raise RoutineError(_ASK_DAYS)
+                raise UnclearField(_ASK_DAYS)
             _refuse_lost_in(place, part, {"type", *kinds[kind]}, understood)
             arguments = part.get("arguments")
             if kind != "tool" or _blank(arguments):
                 continue
             if not isinstance(arguments, dict):
                 # Taken for none, they would lose the device too, and the tool would reach every one.
-                raise RoutineError(_ASK_DAYS if _names_a_day(arguments) else _UNCLEAR_ACTION)
+                raise UnclearField(_ASK_DAYS if _names_a_day(arguments) else _UNCLEAR_ACTION)
             # A day that the tool asks for is the tool's.
             taken = tool_fields(_text(part.get("tool")))
             for name, given in arguments.items():
                 if name in taken or _blank(given) or _only_repeats(name, given, understood, words=True):
                     continue
                 if _names_a_day({name: given}):
-                    raise RoutineError(_ASK_DAYS)
+                    raise UnclearField(_ASK_DAYS)
 
 
 def _refuse_lost_in(place: str, part: dict[str, Any], read: Collection[str], understood: set[int]) -> None:
@@ -419,20 +445,20 @@ def _refuse_lost_in(place: str, part: dict[str, Any], read: Collection[str], und
             # Parts and days are checked on their own. Any other field holds a single value.
             own = field in ("trigger", "conditions", "actions", "arguments", "days", "weekdays")
             if isinstance(value, (dict, list)) and _names_a_day(value) and not own:
-                raise RoutineError(_ASK_DAYS)
+                raise UnclearField(_ASK_DAYS)
             continue
         if _blank(value) or _only_repeats(field, value, understood, words=not strict):
             continue
         if field in _DAYS_FIELDS and not holds_days and _allows_every_day(value):
             continue  # Models fill these in for "every day", which loses nothing where no days are read.
         if _is_day_field(field) or _names_a_day(value):
-            raise RoutineError(_ASK_DAYS)
+            raise UnclearField(_ASK_DAYS)
         if field in known_there:
             continue
         if place == "conditions" or _CONDITION_FIELD.search(field):
-            raise RoutineError(_UNCLEAR_CONDITION)
+            raise UnclearField(_UNCLEAR_CONDITION)
         if place == "trigger":
-            raise RoutineError(_UNCLEAR_TRIGGER)
+            raise UnclearField(_UNCLEAR_TRIGGER)
 
 
 def _who(value: Any, store: Store, person: Person, allowed: Sequence[str]) -> int | str:
@@ -459,13 +485,13 @@ def normalise_trigger(raw: Any, store: Store, person: Person) -> dict[str, Any]:
     if isinstance(raw, str):
         raw = {"type": raw}
     if not isinstance(raw, dict) or not raw.get("type"):
-        raise RoutineError("Mir fehlt noch, wann die Routine starten soll.")
+        raise UnclearField("Mir fehlt noch, wann die Routine starten soll.")
     kind = _text(raw.get("type")).lower()
     if kind not in TRIGGER_TYPES:
-        raise RoutineError("Mir fehlt noch, wann die Routine starten soll.")
+        raise UnclearField("Mir fehlt noch, wann die Routine starten soll.")
     if kind == "time":
-        if not raw.get("at"):
-            raise RoutineError("Um welche Uhrzeit soll das passieren?")
+        if _blank(raw.get("at")):
+            raise UnclearField("Um welche Uhrzeit soll das passieren?")
         at = parse_time_of_day(raw["at"])
         return {"type": "time", "at": at, "weekdays": parse_weekdays(raw.get("weekdays", []))}
     if kind in ("sunrise", "sunset"):
@@ -474,14 +500,15 @@ def normalise_trigger(raw: Any, store: Store, person: Person) -> dict[str, Any]:
                 "Für Sonnenaufgang und Sonnenuntergang braucht Pebbo den Standort. Der Besitzer kann ihn in "
                 "den Einstellungen mit PEBBO_LATITUDE und PEBBO_LONGITUDE eintragen."
             )
-        offset = _int(raw.get("offset_minutes"), 0, -720, 720)
+        question = _ASK_OFFSET.format(event=_SUN_EVENTS[kind])
+        offset = parse_number(raw.get("offset_minutes"), 0, -720, 720, question)
         return {"type": kind, "offset_minutes": offset, "weekdays": parse_weekdays(raw.get("weekdays", []))}
     if kind in ("arrive", "leave"):
         allowed = ("anyone", "first") if kind == "arrive" else ("anyone", "last")
         return {"type": kind, "who": _who(raw.get("who"), store, person, allowed)}
     entity = _text(raw.get("entity"))
     if not entity:
-        raise RoutineError("Welches Gerät meinst du?")
+        raise UnclearField("Welches Gerät meinst du?")
     trigger: dict[str, Any] = {"type": "device", "entity": entity}
     if _text(raw.get("to")):
         trigger["to"] = _text(raw.get("to"))
@@ -493,43 +520,44 @@ def normalise_condition(raw: Any, store: Store, person: Person) -> dict[str, Any
         raw = {"type": raw}
     kind = _text(raw.get("type") if isinstance(raw, dict) else "").lower()
     if not isinstance(raw, dict) or kind not in CONDITION_TYPES:
-        raise RoutineError(_UNCLEAR_CONDITION)
+        raise UnclearField(_UNCLEAR_CONDITION)
     if kind == "weekday":
         if "days" in raw and "weekdays" in raw:
-            raise RoutineError(_ASK_DAYS)
+            raise UnclearField(_ASK_DAYS)
         days = parse_weekdays(raw.get("days", raw.get("weekdays")))
         if not days:
-            raise RoutineError(_ASK_DAYS)
+            raise UnclearField(_ASK_DAYS)
         return {"type": kind, "days": days}
     if kind == "time_window":
         start, end = (parse_time_of_day(raw.get(field), _ASK_WINDOW) for field in ("from", "to"))
         if start == end:
-            raise RoutineError(_ASK_WINDOW)  # Such a window is never open.
+            raise UnclearField(_ASK_WINDOW)  # Such a window is never open.
         return {"type": kind, "from": start, "to": end}
     if kind in ("person_home", "person_away"):
         return {"type": kind, "who": _who(raw.get("who"), store, person, ())}
     if kind == "device_state":
         entity, state = _text(raw.get("entity")), _text(raw.get("state"))
         if not entity or not state:
-            raise RoutineError("Welches Gerät in welchem Zustand meinst du?")
+            raise UnclearField("Welches Gerät in welchem Zustand meinst du?")
         return {"type": kind, "entity": entity, "state": state}
     return {"type": kind}
 
 
 def normalise_action(raw: Any, preview: PreviewTool) -> dict[str, Any]:
     if not isinstance(raw, dict):
-        raise RoutineError("Was soll ich dann tun?")
+        raise UnclearField("Was soll ich dann tun?")
     kind = _action_kind(raw)
     if kind == "say":
         text = _text(raw.get("text")) or _text(raw.get("spoken"))
         if not text:
-            raise RoutineError("Was soll ich dann sagen?")
+            raise UnclearField("Was soll ich dann sagen?")
         return {"type": "say", "text": text}
     if kind == "remind":
         text = _text(raw.get("text")) or _text(raw.get("spoken"))
         if not text:
-            raise RoutineError("Woran soll ich dich dann erinnern?")
-        return {"type": "remind", "text": text, "in_minutes": _int(raw.get("in_minutes"), 0, 0, 24 * 60)}
+            raise UnclearField("Woran soll ich dich dann erinnern?")
+        delay = parse_number(raw.get("in_minutes"), 0, 0, 24 * 60, _ASK_DELAY)
+        return {"type": "remind", "text": text, "in_minutes": delay}
     if kind == "tool":
         name = _text(raw.get("tool"))
         if name in ROUTINE_TOOLS:
@@ -538,7 +566,7 @@ def normalise_action(raw: Any, preview: PreviewTool) -> dict[str, Any]:
         if _blank(arguments):
             arguments = {}
         if not isinstance(arguments, dict):
-            raise RoutineError(_UNCLEAR_ACTION)
+            raise UnclearField(_UNCLEAR_ACTION)
         # Tools may reject the empty values of unused arguments.
         given = {key: value for key, value in arguments.items() if not _blank(value)}
         plan = preview(name, given)
@@ -553,7 +581,7 @@ def normalise_action(raw: Any, preview: PreviewTool) -> dict[str, Any]:
         elif spoken:
             action["spoken"] = _with_details(spoken, name, given)
         return action
-    raise RoutineError("Was soll ich dann tun?")
+    raise UnclearField("Was soll ich dann tun?")
 
 
 def normalise(
@@ -580,13 +608,13 @@ def normalise(
         if condition["type"] == "weekday":
             possible.intersection_update(condition["days"])
     if not possible:
-        raise RoutineError(_ASK_DAYS)
+        raise UnclearField(_ASK_DAYS)
     on_certain_days = clean_trigger.get("weekdays") or any(c["type"] == "weekday" for c in clean_conditions)
     if on_certain_days and _starts_at_24(routine):
-        raise RoutineError(_ASK_MIDNIGHT)
+        raise UnclearField(_ASK_MIDNIGHT)
     raw_actions = actions if isinstance(actions, list) else [actions] if actions else []
     if not raw_actions:
-        raise RoutineError("Was soll ich dann tun?")
+        raise UnclearField("Was soll ich dann tun?")
     if len(raw_actions) > MAX_ACTIONS:
         raise RoutineError(f"Eine Routine kann höchstens {MAX_ACTIONS} Dinge tun.")
     clean_actions = [normalise_action(a, preview) for a in raw_actions]
@@ -602,19 +630,14 @@ def _starts_at_24(routine: dict[str, Any]) -> bool:
     return any(_read_time(start) == (24, 0) for start in starts)
 
 
-def _int(value: Any, default: int, low: int, high: int) -> int:
-    try:
-        number = int(float(value))
-    except (TypeError, ValueError):
-        return default
-    return max(low, min(high, number))
-
-
 def limits(cooldown: Any, daily_limit: Any) -> tuple[int, int]:
-    """Cooldown in minutes and runs per day, within sensible bounds."""
+    """Cooldown in minutes and runs per day.
+
+    The usual ones are not read back, so nobody would hear that an unclear one was replaced by them.
+    """
     return (
-        _int(cooldown, DEFAULT_COOLDOWN_MINUTES, 0, 7 * 24 * 60),
-        _int(daily_limit, DEFAULT_DAILY_LIMIT, 1, 100),
+        parse_number(cooldown, DEFAULT_COOLDOWN_MINUTES, 0, 7 * 24 * 60, _ASK_COOLDOWN),
+        parse_number(daily_limit, DEFAULT_DAILY_LIMIT, 1, 100, _ASK_DAILY_LIMIT),
     )
 
 
@@ -678,7 +701,7 @@ def describe_trigger(trigger: dict[str, Any], names: Names) -> tuple[str, bool]:
         days = _days_text(trigger.get("weekdays", []))
         return (f"{days} um {trigger['at']}" if days else f"jeden Tag um {trigger['at']}"), False
     if kind in ("sunrise", "sunset"):
-        event = "Sonnenaufgang" if kind == "sunrise" else "Sonnenuntergang"
+        event = _SUN_EVENTS[kind]
         offset = int(trigger.get("offset_minutes", 0))
         when = (
             f"bei {event}"

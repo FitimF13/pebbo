@@ -38,6 +38,7 @@ from pebbo.routines.model import (
     ROUTINE_TOOLS,
     TRIGGER_TYPES,
     RoutineError,
+    UnclearField,
     describe,
     describe_limits,
     limits,
@@ -498,22 +499,20 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             if filled is None:
                 return ToolResult(NOT_UNDERSTOOD, ok=False, outcome="incomplete")
             # Before anything the model sent is left out.
-            try:
-                refuse_lost_limits(filled, tool_fields)
-            except RoutineError as error:
-                talk.refused = f"{error}"
-                raise
+            refuse_lost_limits(filled, tool_fields)
             if filled is not arguments:
                 fit_actions(filled.get("actions"))
             arguments = filled
             trigger, conditions, actions = normalise(arguments, store, person, registry.preview)
+            cooldown, daily = limits(arguments.get("cooldown_minutes"), arguments.get("daily_limit"))
             await check_devices(context, [trigger, *conditions])
         except RoutineError as error:
+            if isinstance(error, UnclearField):
+                talk.refused = f"{error}"
             return ToolResult(f"{error}", ok=False, outcome="incomplete")
         if talk.ended or not context.stands():
             return ToolResult(ok=False, outcome="cut off")
         book = routine_book(store)
-        cooldown, daily = limits(arguments.get("cooldown_minutes"), arguments.get("daily_limit"))
         needs_owner = _needs_owner(
             registry, person, trigger, conditions, actions, flag(arguments, "affects_others")
         )
