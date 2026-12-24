@@ -44,7 +44,12 @@ from pebbo.voice.assistant import (
     PersonalContext,
     SpokenAnswer,
 )
-from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, Overheard, SpokenTextMemory
+from pebbo.voice.backchannel import (
+    BackchannelAwareTurnStartStrategy,
+    Overheard,
+    SpokenTextMemory,
+    words,
+)
 from pebbo.voice.brevity import ShortAnswerFilter
 from pebbo.voice.emotion import EmotionTagProcessor
 from pebbo.voice.first_words import FirstClauseAggregator
@@ -57,6 +62,7 @@ from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
 from pebbo.voice.speech_text import StageNoteFilter, speech_transform
 from pebbo.voice.summary import keep_summary
+from pebbo.voice.timer_stop import TimerStop
 from pebbo.voice.turn_end import TranscriptTurnStopStrategy
 from pebbo.voice.wake import RECOGNITION_HOTWORDS, PebboWakeStrategy
 
@@ -257,15 +263,25 @@ async def run_conversation(
         """Summarise the finished conversation and start the next one fresh."""
         personal.end_conversation(context)
 
+    def own_voice_in_a_stop(text: str) -> bool:
+        """Whether a sentence that stopped Pebbo may be, or hold, what Pebbo itself just said."""
+        return interruptions.overheard(text) is not None or spoken.recent_words().issuperset(words(text))
+
+    # "Stopp den Timer" stops Pebbo like every stop word, and also the timer here (decision 146).
+    timer_stop = TimerStop(timers, services.registry, services.store, state, own_voice=own_voice_in_a_stop)
     stt = services.stt()
     interruptions = BackchannelAwareTurnStartStrategy(
-        spoken=spoken, floor=floor, ends_speech=not config.require_wake_phrase
+        spoken=spoken,
+        floor=floor,
+        ends_speech=not config.require_wake_phrase,
+        on_stop=timer_stop.heard,
     )
     start_strategies: list[object] = [interruptions]
     if config.require_wake_phrase:
         wake = PebboWakeStrategy(
             timeout=config.conversation_timeout,
             own_voice=lambda text: interruptions.overheard(text) is Overheard.ECHO,
+            on_stop=timer_stop.heard,
         )
         stt.asleep = lambda: wake.asleep
 
@@ -364,4 +380,5 @@ async def run_conversation(
     finally:
         # However the conversation ended: its timers end with it and are never said later.
         await timers.close()
+        await timer_stop.close()
         unsubscribe()

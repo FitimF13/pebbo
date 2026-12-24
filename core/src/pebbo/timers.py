@@ -13,8 +13,12 @@ that conversation and of no other (``pebbo.voice.announce``), which reports what
 - withheld: not a word was heard. It is tried again a few seconds later, for one minute after
   the timer ended. After that the timer is dropped without a sound.
 
+"Stopp den Timer" is a stop word and a request at once. :func:`stop_asked` knows the few whole
+sentences that mean a timer, and ``pebbo.voice.timer_stop`` acts on them after the stop.
+
 Time comes from a clock that is handed in, so nothing here waits for real time to pass, except
-:meth:`LocalTimers.watch`, which looks at the timers a few times a second while there are any.
+:meth:`LocalTimers.watch`, which looks at the timers a few times a second while there are any,
+and the short pause between two tries of :meth:`LocalTimers.tell`.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -40,6 +45,11 @@ MAX_TIMERS = 3
 SAY_WITHIN_SECONDS = 60.0
 # How long Pebbo waits before it tries again to say an end of which not a word was heard.
 RETRY_SECONDS = 5.0
+# How often Pebbo tries to say a sentence about the timers of which not a word was heard, and how
+# long it waits in between. The stop that asked for it is still on its way through the
+# conversation at first, and takes with it whatever was not played yet.
+TELL_TRIES = 6
+TELL_RETRY_SECONDS = 0.3
 # An announcement that has not reported back after this long counts as lost and is stopped.
 ANNOUNCE_SECONDS = 60.0
 # How long Pebbo gives an announcement to stop once it was told to.
@@ -58,6 +68,49 @@ Cancelled = Literal["cancelled", "none", "missing", "which", "ended"]
 # What became of the end of a timer: as the announcer reports it, or expired when the time to
 # say it had passed before Pebbo got to it.
 Fate = Literal["played", "withheld", "lost", "expired"]
+# What a spoken stop means for the timers: the one that runs, or all of them.
+Stopped = Literal["one", "all"]
+
+# The only sentences in which a stop word means a timer, without the words that are only polite.
+# Each is a whole request with nothing else in it. Anything longer, shorter or different stays what
+# it was: a stop word that ends the conversation (decisions 39 and 146).
+_STOP_ONE = frozenset(
+    {
+        ("stopp", "den", "timer"),
+        ("stop", "den", "timer"),
+        ("stopp", "timer"),
+        ("stop", "timer"),
+        ("timer", "stopp"),
+        ("timer", "stop"),
+        ("stop", "the", "timer"),
+    }
+)
+_STOP_ALL = frozenset(
+    {
+        ("stopp", "alle", "timer"),
+        ("stop", "alle", "timer"),
+        ("alle", "timer", "stopp"),
+        ("alle", "timer", "stop"),
+        ("stop", "all", "timers"),
+        ("stop", "all", "the", "timers"),
+    }
+)
+_POLITE = frozenset({"bitte", "please"})
+_WORD = re.compile(r"[^\W_]+")
+
+
+def stop_asked(text: str) -> Stopped | None:
+    """Whether a transcript is a whole, explicit request to stop the timer, or all timers.
+
+    "Stopp den Timer" and "Stop the timer" are, with or without "bitte" or "please". A sentence
+    that only holds these words is not, and neither is one that names a length, a place or
+    anything else to stop.
+    """
+    said = tuple(word for word in _WORD.findall(text.lower()) if word not in _POLITE)
+    if said in _STOP_ONE:
+        return "one"
+    return "all" if said in _STOP_ALL else None
+
 
 _UNITS: dict[Language, tuple[tuple[str, str], ...]] = {
     "de": (("eine Stunde", "Stunden"), ("eine Minute", "Minuten"), ("eine Sekunde", "Sekunden")),
@@ -156,8 +209,8 @@ class LocalTimers:
         self._timers: list[Timer] = []
         self._closed = False
         self._round = asyncio.Lock()
-        # The end that is on its way to the loudspeaker.
-        self._saying: tuple[Timer, asyncio.Future[Said]] | None = None
+        # What is on its way to the loudspeaker: the end of a timer, or a sentence about them all.
+        self._saying: tuple[Timer | None, asyncio.Future[Said]] | None = None
         self._interval: float | None = None
         self._watch: asyncio.Task[None] | None = None
 
@@ -167,6 +220,11 @@ class LocalTimers:
     def closed(self) -> bool:
         """Whether the connection these timers belonged to is over."""
         return self._closed
+
+    @property
+    def running(self) -> bool:
+        """Whether there is a timer here, also one whose end is still to be said."""
+        return bool(self._timers) and not self._closed
 
     def start(self, seconds: int, *, replace: bool = False) -> tuple[Started, Timer | None]:
         """Start a timer of ``seconds``. Returns what happened and the timer it is about.
@@ -272,19 +330,35 @@ class LocalTimers:
         return not self._closed and timer in self._timers and self._now() - timer.due <= SAY_WITHIN_SECONDS
 
     async def _say(self, timer: Timer) -> Said:
-        if self._hear_out is not None:
+        return await self._speak(
+            ended_text(timer.seconds, self.language), lambda: self._may_say(timer), timer
+        )
+
+    async def tell(self, text: str) -> Said:
+        """Say one sentence about the timers here, after whoever is speaking and after an end that
+        is being said.
+
+        It is heard once at most: only while not a word of it was heard it is tried again, a few
+        times and for a moment. Nothing is said once the connection is over.
+        """
+        async with self._round:
+            for last in [False] * (TELL_TRIES - 1) + [True]:
+                said = await self._speak(text, lambda: not self._closed, None)
+                if said != "withheld" or last or self._closed:
+                    break
+                await asyncio.sleep(TELL_RETRY_SECONDS)
+            return said
+
+    async def _speak(self, text: str, may: Callable[[], bool], timer: Timer | None) -> Said:
+        """Hand ``text`` to the conversation. ``may`` is asked again right before the first word."""
+        if self._hear_out is not None and may():
             try:
                 await self._hear_out()
             except Exception as error:
                 logger.warning("Could not wait for whoever is speaking: {}", type(error).__name__)
-        if not self._may_say(timer):
+        if not may():
             return "withheld"
-
-        def allowed() -> bool:
-            return self._may_say(timer)
-
-        text = ended_text(timer.seconds, self.language)
-        saying: asyncio.Future[Said] = asyncio.ensure_future(self._announce(text, allowed))
+        saying: asyncio.Future[Said] = asyncio.ensure_future(self._announce(text, may))
         self._saying = (timer, saying)
         try:
             await asyncio.wait({saying}, timeout=ANNOUNCE_SECONDS)
@@ -293,7 +367,7 @@ class LocalTimers:
             failure = saying.exception()
             if failure is not None:
                 # Only its type: the message of a speech error may repeat what was to be said.
-                logger.warning("The end of a timer could not be said: {}", type(failure).__name__)
+                logger.warning("A sentence about a timer could not be said: {}", type(failure).__name__)
                 return "lost"
             said = saying.result()
             return said if said in ("played", "withheld", "lost") else "lost"
@@ -306,8 +380,11 @@ class LocalTimers:
                 await asyncio.wait({saying}, timeout=_STOP_SECONDS)
 
     def _stop_saying_what_is_gone(self) -> None:
-        if self._saying is not None and self._saying[0] not in self._timers:
-            self._saying[1].cancel()
+        if self._saying is None:
+            return
+        timer, saying = self._saying
+        if self._closed if timer is None else timer not in self._timers:
+            saying.cancel()
 
     # Keeping watch --------------------------------------------------------------
 

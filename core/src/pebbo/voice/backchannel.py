@@ -17,6 +17,7 @@ import math
 import re
 import time
 from collections import deque
+from collections.abc import Callable
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -273,7 +274,8 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
     it was doing, and does nothing for the next turn either, because a part of it may be missing.
 
     ``ends_speech`` is for a conversation without the wake phrase:
-    the wake strategy, which otherwise interrupts Pebbo on "Stopp", is not there.
+    the wake strategy, which otherwise interrupts Pebbo on "Stopp", is not there. In such a
+    conversation ``on_stop`` is told the sentence that stopped Pebbo, after it stopped.
     """
 
     def __init__(
@@ -283,12 +285,14 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         reply_wait_seconds: float = 8.0,
         floor: Floor | None = None,
         ends_speech: bool = False,
+        on_stop: Callable[[str], object] = lambda _text: None,
         **kwargs: object,
     ) -> None:
         super().__init__(**kwargs)  # type: ignore[arg-type]
         self._spoken = spoken
         self._floor = floor or Floor()
         self._ends_speech = ends_speech
+        self._on_stop = on_stop
         self._reply_wait = reply_wait_seconds
         self._bot_speaking = False
         self._awaiting_reply_until = 0.0
@@ -356,6 +360,8 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             if self._ends_speech:
                 await self.broadcast_frame(InterruptionFrame)
             await self._start_afresh()  # PebboWakeStrategy ends the conversation.
+            if self._ends_speech:
+                self._on_stop(text)
             return
         if is_hold_command(text):
             # Pebbo stops talking or thinking and listens. Answering "Ich warte" would be odd.

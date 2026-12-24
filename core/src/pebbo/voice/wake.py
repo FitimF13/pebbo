@@ -185,7 +185,8 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
     goodbye ends it after Pebbo has said goodbye.
 
     ``own_voice`` tells whether a transcript is only Pebbo's own voice, whose words count for
-    nothing of this.
+    nothing of this. ``on_stop`` is told the sentence that ended the conversation, after it
+    ended. Nothing said to a sleeping Pebbo gets there.
     """
 
     def __init__(
@@ -194,9 +195,11 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         timeout: float,
         fragment_seconds: float = 4.0,
         own_voice: Callable[[str], bool] = lambda _text: False,
+        on_stop: Callable[[str], object] = lambda _text: None,
     ) -> None:
         super().__init__(phrases=["hey pebbo"], timeout=timeout)
         self._own_voice = own_voice
+        self._on_stop = on_stop
         self._fragment = ""
         self._fragment_at = 0.0
         self._fragment_seconds = fragment_seconds
@@ -214,6 +217,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
                 await self.broadcast_frame(InterruptionFrame)
                 await self.trigger_reset_aggregation()
                 self.go_to_sleep()
+                self._on_stop(said)
                 return None
             if is_farewell(said):
                 self._farewell, self._farewell_at = "heard", time.monotonic()
