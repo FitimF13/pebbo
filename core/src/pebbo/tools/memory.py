@@ -8,9 +8,18 @@ from typing import Any
 
 from loguru import logger
 
-from pebbo.store import Memory, Store
+from pebbo.store import Memory, MemoryChanged, Store
 from pebbo.tools.corrections import same_text, settle
-from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, passive, speaker, text_argument
+from pebbo.tools.registry import (
+    TOOL_CHANGED,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+    passive,
+    speaker,
+    text_argument,
+)
 
 # How alike two facts must be to count as the same (0 to 1).
 SAME_FACT = 0.92
@@ -89,34 +98,43 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     if not fact:
         return ToolResult(ok=False, outcome="empty")
     store = context.store
-    facts = store.facts(person.id)
-    old = text_argument(arguments, "replaces")
+    # Every fact, not only those a prompt shows: a fact that is named may be older than these.
+    facts = store.all_facts(person.id)
+    given = memory_text(text_argument(arguments, "replaces"))
+    named = _named(facts, given)
     near = [m for m in facts if similarity(m.text, fact) >= SAME_FACT]
     # As alike as a repetition. A changed number or a correction of a named fact is none (decision 148).
-    given = memory_text(old)
-    named = _named(facts, given)
-    settled = settle(fact, near, named, given) if near else None
+    settled = settle(fact, near, named, given)
     quiet = passive(arguments)
-    if settled is not None:
-        if settled.duplicate and settled.corrected is None:
-            # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
-            return ToolResult(outcome="known")
-        replaced, unclear = settled.corrected, settled.unclear
-    else:
-        # Words for the old fact that fit two facts equally well name neither. Nothing is removed.
-        unclear = len(named) > 1
-        replaced = None if unclear else _replaced(store, person.id, old, fact)
-    if replaced is not None:
-        # The same text may be stored more than once. No entry of it stays among the person's facts.
-        for memory in facts:
-            if same_text(memory.text, replaced.text):
-                store.delete_memory(memory.id)
-    if settled is not None and settled.duplicate:
-        # The new fact was stored already. Only the fact named as no longer true had to go.
-        return ToolResult(f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact})
-    memory = store.add_memory(person.id, "fact", fact, source="learned" if quiet else "said")
+    if settled.duplicate:
+        # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
+        return ToolResult(outcome="known")
+    replaced, unclear = settled.corrected, settled.unclear
+    if not near and replaced is None:
+        # Less alike than a repetition: a close variant is replaced (decision 51), unless words for
+        # an old fact were given. Those did not name a fact. If one could still be meant, the variant
+        # or one that fits the words and shares something with the new fact, the answer says so.
+        variant = _variant(facts, fact)
+        replaced = None if given else variant
+        unclear = bool(given) and (variant is not None or any(overlap(m.text, fact) for m in named))
+    # The same text may be stored more than once. No entry of it stays among the person's facts.
+    removed = [m for m in facts if replaced is not None and same_text(m.text, replaced.text)]
+    source = "learned" if quiet else "said"
+    try:
+        if removed:
+            # One step: the old fact is not lost for a new one that could not be written.
+            memory = store.replace_facts(person.id, removed, fact, source=source)
+        else:
+            memory = store.add_memory(person.id, "fact", fact, source=source)
+    except MemoryChanged:
+        # The control centre edited or deleted the fact since it was read here.
+        return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
     if context.state is not None:
-        context.state.created_memories.append(memory.id)
+        # The numbers of removed facts may be given to later ones. "Vergiss das" must not find those.
+        gone = {m.id for m in removed}
+        created = context.state.created_memories
+        created[:] = [number for number in created if number not in gone]
+        created.append(memory.id)
     if replaced is not None:
         return ToolResult(f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact})
     if unclear:
@@ -141,18 +159,12 @@ def _named(facts: list[Memory], old: str) -> list[Memory]:
     return fitting[:1] if all(same_text(m.text, fitting[0].text) for m in fitting) else fitting
 
 
-def _replaced(store: Store, person_id: int, old: str, new: str) -> Memory | None:
-    """The stored fact that a changed fact replaces.
+def _variant(facts: list[Memory], new: str) -> Memory | None:
+    """The stored fact that a changed fact is a variant of.
 
-    Either the agent names it, or the new fact is a variant of a stored one about the same
-    thing ("Trinkt Kaffee mit Zucker" and "Trinkt Kaffee ohne Zucker"), which small models
-    often do not mark as a change.
+    Both are about the same thing ("Trinkt Kaffee mit Zucker" and "Trinkt lieber Kaffee ohne
+    Zucker"), which small models often do not mark as a change.
     """
-    facts = store.facts(person_id)
-    if old:
-        named = max(facts, key=lambda m: similarity(m.text, old), default=None)
-        if named is not None and similarity(named.text, old) >= 0.6 and overlap(named.text, new) > 0:
-            return named
     first = _WORD.findall(new.lower())[:1]
     variants = [
         m

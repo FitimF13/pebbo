@@ -10,11 +10,11 @@ from fastapi.testclient import TestClient
 
 from pebbo import phones
 from pebbo.app import create_app
-from pebbo.store import Memory, Store
+from pebbo.store import Memory, MemoryChanged, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.corrections import same_text, settle
 from pebbo.tools.memory import SAME_FACT, memory_text, similarity
-from pebbo.tools.registry import GUEST_UNKNOWN, ToolContext, ToolResult
+from pebbo.tools.registry import GUEST_UNKNOWN, TOOL_CHANGED, ToolContext, ToolResult
 from pebbo.voice import assistant
 from pebbo.voice.session import ConversationState
 
@@ -38,8 +38,11 @@ class Runner:
         arguments: dict[str, Any] = {"text": text, "explicit": explicit}
         if replaces:
             arguments["replaces"] = replaces
+        return self.call("remember", **arguments)
+
+    def call(self, tool: str, **arguments: Any) -> ToolResult:
         context = ToolContext(self.store, self.state.person, self.state)
-        return asyncio.run(self.registry.call("remember", arguments, context))
+        return asyncio.run(self.registry.call(tool, arguments, context))
 
 
 def texts(store: Store, person_id: int) -> list[str]:
@@ -72,6 +75,7 @@ NAMED_CORRECTIONS = [
     ("Drinks coffee with sugar", "Drinks coffee without sugar", "Drinks coffee with sugar"),
     # Named as the model writes it: with a subject, a full stop or only the part that changed.
     ("Drinks coffee with sugar", "Drinks coffee without sugar", "Die Person drinks coffee with sugar."),
+    ("Drinks coffee with sugar", "Drinks coffee without sugar", "COFFEE, with sugar"),
     ("Drinks coffee with sugar", "Drinks coffee without sugar", "coffee with sugar"),
     (
         "Möchte am Wochenende mit der Familie in die Berge fahren",
@@ -182,6 +186,8 @@ UNCLEAR_REFERENCES = [
     "Drinks coffee",
     # Nothing that is stored.
     "Goes swimming on Fridays",
+    # More than the stored fact says: it may be about something else.
+    "Drinks hot coffee with sugar",
 ]
 
 
@@ -309,20 +315,201 @@ def test_a_new_date_is_kept_when_two_facts_have_its_words_and_a_third_its_number
     assert texts(store, alex.id) == sorted([*before, new])
 
 
-def test_a_named_old_fact_goes_when_the_new_one_is_stored_already(tmp_path: Path) -> None:
-    store = Store(tmp_path / "pebbo.sqlite3")
+def test_a_fact_that_is_stored_already_is_known_whatever_is_named(store: Store) -> None:
     runner = Runner(store)
     alex = runner.state.person = store.add_person("Alex", "owner")
     old, new = "Drinks coffee with sugar", "Drinks coffee without sugar"
-    store.add_memory(alex.id, "fact", new)
-    store.add_memory(alex.id, "fact", old)
-    store.add_memory(alex.id, "fact", UNRELATED)
+    before = [store.add_memory(alex.id, "fact", text) for text in (new, old, UNRELATED)]
 
     result = runner.remember(new + ".", replaces=old)
 
+    # Nothing is stored, so nothing is said to have changed either.
+    assert (result.outcome, result.say) == ("known", "")
+    assert store.facts(alex.id) == before[::-1]
+
+
+def test_a_correction_that_is_repeated_leaves_the_neighbour_alone(tmp_path: Path) -> None:
+    store = Store(tmp_path / "pebbo.sqlite3")
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    may_12 = "Hat am 12. Mai einen Termin beim Zahnarzt"
+    may_13 = "Hat am 13. Mai einen Termin beim Zahnarzt"
+    june_13 = "Hat am 13. Juni einen Termin beim Zahnarzt"
+    store.add_memory(alex.id, "fact", may_12)
+    store.add_memory(alex.id, "fact", may_13)
+
+    assert runner.remember(june_13, replaces=may_12).say == changed(june_13)
+    assert texts(store, alex.id) == sorted([may_13, june_13])
+
+    # The same call once more, after a restart: its words for the old fact now fit the 13th of May
+    # best, which they never meant.
+    runner = Runner(Store(tmp_path / "pebbo.sqlite3"))
+    runner.state.person = alex
+    assert runner.remember(june_13, replaces=may_12).outcome == "known"
+    assert texts(runner.store, alex.id) == sorted([may_13, june_13])
+
+    # Another screen changed the new fact meanwhile. The outdated words still name nothing.
+    edited = "Hat am 20. Juni einen Termin beim Zahnarzt"
+    runner.store.update_memory(next(m.id for m in runner.store.facts(alex.id) if m.text == june_13), edited)
+    result = runner.remember(june_13, replaces=may_12)
+    assert (result.outcome, result.say) == ("stored", beside(june_13))
+    assert texts(runner.store, alex.id) == sorted([may_13, edited, june_13])
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "outdated"),
+    [
+        # Less alike than a repetition (decision 51): the words for the old fact name it only when
+        # they hold nothing that it lacks.
+        ("Trinkt Tee ohne Zucker", "Trinkt Tee mit Zucker", "Trinkt Kaffee ohne Zucker"),
+        ("Drinks tea in the morning", "Drinks tea in the evening", "Drinks cocoa in the morning"),
+    ],
+)
+def test_outdated_words_for_the_old_fact_replace_no_less_alike_fact(
+    store: Store, old: str, new: str, outdated: str
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    kept = store.add_memory(alex.id, "fact", old)
+    assert 0.8 <= similarity(old, new) < SAME_FACT and similarity(old, outdated) >= 0.6
+
+    result = runner.remember(new, replaces=outdated)
+
+    assert (result.outcome, result.say) == ("stored", beside(new))
+    assert kept in store.facts(alex.id) and len(store.facts(alex.id)) == 2
+
+
+def test_a_quite_different_fact_replaces_the_one_named_in_its_own_words_only(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    old, new = "Fährt jeden Morgen mit dem Velo zur Arbeit", "Nimmt jetzt den Bus zur Arbeit"
+    kept = store.add_memory(alex.id, "fact", old)
+    assert similarity(old, new) < 0.8
+
+    # Words that only resemble the stored fact leave it, and the answer says so.
+    result = runner.remember(new, replaces="Fährt mit dem Velo zur Arbeit")
+    assert (result.outcome, result.say) == ("stored", beside(new))
+    assert store.facts(alex.id)[1:] == [kept]
+
+    later = "Nimmt jetzt das Tram zur Arbeit"
+    assert runner.remember(later, replaces=old).say == changed(later)
+    assert texts(store, alex.id) == sorted([new, later])
+
+
+def test_a_named_fact_older_than_the_newest_two_hundred_is_replaced(tmp_path: Path) -> None:
+    store = Store(tmp_path / "pebbo.sqlite3")
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    old, new = "Der Schlüssel liegt am Ort 12", "Der Schlüssel liegt am Ort 13"
+    store.add_memory(alex.id, "fact", old)
+    others = [f"Im Garten steht der Apfelbaum mit der Nummer {number}" for number in range(100, 304)]
+    for text in others:
+        store.add_memory(alex.id, "fact", text)
+    store.add_memory(alex.id, "fact", old)
+
+    result = runner.remember(new, replaces=old)
+
     assert (result.outcome, result.say) == ("stored", changed(new))
-    assert texts(Store(tmp_path / "pebbo.sqlite3"), alex.id) == sorted([new, UNRELATED])
-    assert runner.remember(new, replaces=old).outcome == "known"
+    kept = [m.text for m in Store(tmp_path / "pebbo.sqlite3").all_memories() if m.person_id == alex.id]
+    assert sorted(kept) == sorted([*others, new])
+
+
+def blocked(store: Store, event: str, condition: str = "") -> None:
+    """Let the database refuse what the tool is about to write."""
+    store._db.execute(
+        f"CREATE TEMP TRIGGER refuse BEFORE {event} ON memories {condition} "
+        "BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END"
+    )
+
+
+@pytest.mark.parametrize("failing", ["the new fact", "the second entry of the old fact"])
+def test_a_correction_that_cannot_be_written_changes_nothing(tmp_path: Path, failing: str) -> None:
+    store = Store(tmp_path / "pebbo.sqlite3")
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    old, new = "Tochter Mia hat am 12. Mai Geburtstag", "Tochter Mia hat am 13. Mai Geburtstag"
+    first = store.add_memory(alex.id, "fact", old)
+    store.add_memory(alex.id, "fact", UNRELATED)
+    store.add_memory(alex.id, "fact", old)
+    before = store.all_memories()
+    if failing == "the new fact":
+        blocked(store, "INSERT")
+    else:
+        blocked(store, "DELETE", f"WHEN OLD.id = {first.id}")
+
+    result = runner.remember(new, replaces=old)
+
+    # The old date is not lost for a new one that was never stored.
+    assert not result.ok and result.outcome != "stored"
+    assert Store(tmp_path / "pebbo.sqlite3").all_memories() == before
+    assert runner.state.created_memories == []
+
+
+def test_a_fact_that_another_screen_just_changed_is_not_replaced(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    old, new = "Tochter Mia hat am 12. Mai Geburtstag", "Tochter Mia hat am 13. Mai Geburtstag"
+    edited = "Tochter Mia hat am 21. Mai Geburtstag"
+    stored_fact = store.add_memory(alex.id, "fact", old)
+    read = store.all_facts
+
+    def facts_then_edit(person_id: int | None, *arguments: Any, **options: Any) -> list[Memory]:
+        # The control centre saves its edit right after the tool read the facts.
+        found = read(person_id, *arguments, **options)
+        store.update_memory(stored_fact.id, edited)
+        return found
+
+    monkeypatch.setattr(store, "all_facts", facts_then_edit)
+    result = runner.remember(new, replaces=old)
+    monkeypatch.undo()
+
+    assert (result.ok, result.outcome, result.say) == (False, "changed", TOOL_CHANGED)
+    assert texts(store, alex.id) == [edited]
+
+
+def test_the_store_replaces_all_or_nothing_and_only_what_was_read(store: Store) -> None:
+    alex = store.add_person("Alex", "owner")
+    sara = store.add_person("Sara", "adult")
+    of_alex = store.add_memory(alex.id, "fact", "Mag Tee")
+    of_sara = store.add_memory(sara.id, "fact", "Mag Tee")
+    before = store.all_memories()
+
+    # Another person's fact, a fact that was edited, and a fact that is gone are all refused whole.
+    for old in (
+        [of_alex, of_sara],
+        [of_alex, Memory(of_alex.id, alex.id, "fact", "Mag Kaffee", "said", 0.0)],
+    ):
+        with pytest.raises(MemoryChanged):
+            store.replace_facts(alex.id, old, "Mag Kakao")
+        assert store.all_memories() == before
+    with pytest.raises(ValueError, match="needs text"):
+        store.replace_facts(alex.id, [of_alex], "  ")
+    assert store.all_memories() == before
+
+    new = store.replace_facts(alex.id, [of_alex], "Mag  Kakao", source="learned")
+    assert (new.text, new.source, new.person_id) == ("Mag Kakao", "learned", alex.id)
+    assert store.facts(alex.id) == [new] and store.facts(sara.id) == [of_sara]
+    with pytest.raises(MemoryChanged):
+        store.replace_facts(alex.id, [of_alex], "Mag Milch")
+
+
+def test_forgetting_the_last_fact_after_a_correction_spares_what_came_later(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    runner.remember("Mag Tee")
+    runner.remember("Tochter Mia hat am 12. Mai Geburtstag")
+    assert runner.remember("Tochter Mia hat am 13. Mai Geburtstag").outcome == "stored"
+    # The number of the replaced fact is not kept: the database may give it to the next fact.
+    created = runner.state.created_memories
+    assert len(created) == len(set(created)) == 2 and {m.id for m in store.facts(alex.id)} == set(created)
+
+    assert runner.call("forget", what="zuletzt").outcome == "deleted"
+    later = store.add_memory(alex.id, "fact", UNRELATED, source="control centre")
+    runner.call("forget", what="zuletzt")
+
+    assert later in store.facts(alex.id)
 
 
 CHAINS = [
@@ -454,6 +641,10 @@ CHANGED_WRITING_OF_NUMBERS = [
     ("Steht unter der Woche um 07:30 Uhr auf", "Steht unter der Woche um 7.30 Uhr auf"),
     ("Nimmt 2,5 Liter Wasser mit auf die Tour", "Nimmt 2.5 Liter Wasser mit auf die Tour"),
     ("Hat am 05. Mai einen Termin beim Zahnarzt", "Hat am 5. Mai einen Termin beim Zahnarzt"),
+    # A point or a comma before the digits is a tenth of what the digits alone say.
+    ("Takes .5 mg of the medication every morning", "Takes 5 mg of the medication every morning"),
+    ("Takes 5 mg of the medication every morning", "Takes .5 mg of the medication every morning"),
+    ("Die Schnur am Drachen ist ,5 Meter lang", "Die Schnur am Drachen ist 5 Meter lang"),
 ]
 
 
@@ -482,6 +673,9 @@ CHANGED_SIGNS = [
     ("Hat einen Rabatt von 5 % im Laden", "Hat einen Rabatt von 5 ‰ im Laden"),
     ("Schläft unter der Woche < 6 Stunden", "Schläft unter der Woche > 6 Stunden"),
     ("Pays 5 € for the bus ticket", "Pays 5 $ for the bus ticket"),
+    # A dash that neither joins two words nor stands between them is a minus.
+    ("Account balance is $50", "Account balance is -$50"),
+    ("Blood group is A", "Blood group is A-"),
 ]
 
 
@@ -597,6 +791,8 @@ SAME_TEXTS = [
     ("Arbeitet 5–7 Stunden", "Arbeitet 5-7 Stunden"),
     ("Lagert bei −5 Grad", "Lagert bei -5 Grad"),
     ("Lagert bei –5 Grad", "Lagert bei -5 Grad"),
+    ("Mag Tee - am liebsten grün", "Mag Tee, am liebsten grün."),
+    ("Steht in Halle 12.", "steht in Halle 12"),
 ]
 OTHER_TEXTS = [
     ("Hat 2 Katzen", "Hat 3 Katzen"),
@@ -631,6 +827,11 @@ OTHER_TEXTS = [
     ("Misst 1,250 Meter", "Misst 1250 Meter"),
     ("Der Code ist 815", "Der Code ist 0815"),
     ("Lagert bei –5 Grad", "Lagert bei 5 Grad"),
+    ("Nimmt .5 mg", "Nimmt 5 mg"),
+    ("Nimmt ,5 mg", "Nimmt 5 mg"),
+    ("Nimmt .5 mg", "Nimmt 0.5 mg"),
+    ("Kontostand $50", "Kontostand -$50"),
+    ("Blutgruppe A", "Blutgruppe A-"),
     # Signs that are not part of a sentence's punctuation.
     ("Blutgruppe A+", "Blutgruppe A-"),
     ("Rabatt von 5 %", "Rabatt von 5 ‰"),
@@ -674,12 +875,15 @@ def test_settling_names_what_is_corrected_or_that_nothing_is() -> None:
     twice = fact(2, "drinks coffee without sugar")
     assert settle(new, [sugar, twice]) == known
     assert settle(new, [sugar, twice], named=[twice], old=sugar.text) == known
-    assert settle(new, [sugar, twice], named=[sugar], old=sugar.text) == (True, sugar, False)
+    assert settle(new, [sugar, twice], named=[sugar], old=sugar.text) == known
 
     # A named fact need not be among the facts that are as alike as a repetition.
     cocoa = fact(8, "Drinks cocoa with sugar")
     assert settle(new, [sugar], named=[cocoa], old=cocoa.text) == corrects(cocoa)
     assert settle(new, [sugar], named=[cocoa], old="cocoa") == unclear
+    # Words that hold more than the fact they fit best may be about another one.
+    assert settle(new, [sugar], named=[sugar], old="Drinks iced coffee with sugar") == unclear
+    assert settle(new, [sugar], named=[cocoa], old="Drinks cocoa with sugar and milk") == unclear
     # It must share something with the new fact, as for facts that are less alike (decision 51).
     guitar = fact(9, "Spielt Gitarre")
     assert settle(new, [sugar], named=[guitar], old=guitar.text) == unclear

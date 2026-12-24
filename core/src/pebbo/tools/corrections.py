@@ -7,18 +7,20 @@ knows no words of any language and asks no model:
 
 - Texts with the same words, numbers and signs in the same order are the same, however their
   sentences are written.
-- A number is what is written: its digits with its sign and what stands between them. "1.05" is
-  not "1.5", "1/2" not "1,2", "-5" not "5", "0815" not "815", "1,250" not "1.250" and "7:30" not
-  "7.30". Whether two writings mean the same amount, time or date depends on the language and on
-  what is counted, so it is never assumed. Only numbers written in digits are seen.
+- A number is what is written: its digits with its sign, a point or comma before them and what
+  stands between them. "1.05" is not "1.5", ".5" not "5", "1/2" not "1,2", "-5" not "5", "0815" not
+  "815", "1,250" not "1.250" and "7:30" not "7.30". Whether two writings mean the same amount, time
+  or date depends on the language and on what is counted, so it is never assumed. Only numbers
+  written in digits are seen.
 - A different number is a different fact.
 - Different words or signs are a different fact only when the call says that something changed, by
   giving words for the old fact. A changed name, a typing error and another wording look alike
   otherwise.
 
 A fact is replaced only when it is clear which one: the fact the call names, or the single fact that
-differs in its numbers alone. Otherwise the new fact is stored beside the others and none is
-touched. A changed value is never dropped as already known.
+differs in its numbers alone. Words name a fact when they are that fact or a part of it. Words that
+hold more may be about a fact that is gone by now. Otherwise the new fact is stored beside the
+others and none is touched. A changed value is never dropped as already known.
 """
 
 from __future__ import annotations
@@ -31,16 +33,18 @@ from typing import NamedTuple
 from pebbo.store import Memory
 
 # A number with what belongs to it, a run of letters, or any other single sign. A minus, a dash or a
-# plus is part of a number only at its start, not after a word or another number ("A-5", "5-7").
+# plus is part of a number only at its start, not after a word or another number ("A-5", "5-7"), and
+# so is a point or a comma before its digits (".5"), unless it ends what stands before it.
 # "20mg" is a number and a word, like "20 mg".
 _PART = re.compile(
-    r"(?P<number>(?:(?<!\w)[+\-−–])?\d+(?:[.,:/'’\-–−]\d+)*)|(?P<word>[^\W\d_]+)|(?P<sign>[^\w\s])"
+    r"(?P<number>(?:(?<!\w)[+\-−–])?(?:(?<![\w.,…])[.,])?\d+(?:[.,:/'’\-–−]\d+)*)"
+    r"|(?P<word>[^\W\d_]+)|(?P<sign>[^\w\s])"
 )
 # Apostrophes that group thousands, as in "5'200" or "1'250'000". Nothing else is written that way.
 _THOUSANDS = re.compile(r"\d{1,3}(?:['’]\d{3})+(?!['’\d])")
-# Punctuation of a sentence. With dashes, brackets and quotation marks it is only writing.
+# Punctuation of a sentence. With brackets and quotation marks it is only writing.
 _SENTENCE = frozenset(".,;:!?…'\"`´·¿¡")
-_WRITING = frozenset({"Pd", "Ps", "Pe", "Pi", "Pf"})
+_WRITING = frozenset({"Ps", "Pe", "Pi", "Pf"})
 
 # A word, a number or a sign of a text, and whether it is a number.
 Part = tuple[bool, str]
@@ -49,7 +53,7 @@ Part = tuple[bool, str]
 class Settled(NamedTuple):
     """What a new fact is to the stored facts it is as alike to as a repetition."""
 
-    # It is stored in these very words already. Nothing is to be stored.
+    # It is stored in these very words already. Nothing is to be stored or changed.
     duplicate: bool
     # The stored fact that no longer holds and goes. ``None`` when no fact is replaced.
     corrected: Memory | None
@@ -67,6 +71,9 @@ def _number(text: str) -> str:
     """
     sign = "-" if text[0] in "-−–" else "+" if text[0] == "+" else ""
     digits = text[1:] if text[0] in "+-−–" else text
+    if digits[0] in ".,":
+        # ".5" is a half. It stays as written, also against "0.5".
+        return sign + digits
     grouped = _THOUSANDS.match(digits)
     if grouped:
         digits = grouped.group().replace("'", "").replace("’", "") + digits[grouped.end() :]
@@ -75,13 +82,20 @@ def _number(text: str) -> str:
 
 def _parts(text: str) -> list[Part]:
     """The words, numbers and signs of a text in their order, without case and punctuation."""
+    text = text.casefold()
     parts: list[Part] = []
-    for match in _PART.finditer(text.casefold()):
+    for match in _PART.finditer(text):
         found = match.group()
         if match.lastgroup == "number":
             parts.append((True, _number(found)))
         elif match.lastgroup == "word":
             parts.append((False, found))
+        elif found == "−" or unicodedata.category(found) == "Pd":
+            # A dash joins two words ("E-Mail") or stands between them ("Tee - grün"). Anywhere
+            # else it may be a minus ("-$50", "A-").
+            before, after = text[: match.start()][-1:] or " ", text[match.end() :][:1] or " "
+            if not (before.isalpha() and after.isalpha()) and not (before.isspace() and after.isspace()):
+                parts.append((False, "-"))
         elif found not in _SENTENCE and unicodedata.category(found) not in _WRITING:
             # "%", "+", "<" or "€" say something. They count like words.
             parts.append((False, found))
@@ -102,17 +116,20 @@ def same_text(first: str, second: str) -> bool:
 
 
 def _names(old: list[Part], stored: list[Part], new: list[Part]) -> bool:
-    """Whether the words given for the old fact mean ``stored`` and not ``new``.
+    """Whether the words given for the old fact mean ``stored``, and ``new`` corrects it.
 
-    They must hold everything that only the stored fact has and nothing that only the new one has:
-    "coffee with sugar" names "Drinks coffee with sugar" against "Drinks coffee without sugar",
-    "Drinks coffee" does not. Where the two differ in the order of their words alone, only the stored
-    fact itself names it. A fact that shares nothing with the new one is not what it corrects.
+    The words are the stored fact or a part of it, hold everything that only the stored fact has and
+    nothing that only the new one has: "coffee with sugar" names "Drinks coffee with sugar" against
+    "Drinks coffee without sugar", "Drinks coffee" does not. Words with anything the stored fact
+    lacks may be about another fact, one that was replaced or edited since. Where the two facts
+    differ in the order of their words alone, only the stored fact itself names it. A fact that
+    shares nothing with the new one is not what it corrects.
     """
-    gone, added, given = Counter(stored) - Counter(new), Counter(new) - Counter(stored), Counter(old)
+    kept, given = Counter(stored), Counter(old)
+    gone, added = kept - Counter(new), Counter(new) - kept
     if not gone and not added:
         return old == stored != new
-    return bool(Counter(stored) & Counter(new)) and not gone - given and not added & given
+    return bool(kept & Counter(new)) and not given - kept and not gone - given and not added & given
 
 
 def settle(new: str, near: list[Memory], named: list[Memory] | None = None, old: str = "") -> Settled:
@@ -129,15 +146,12 @@ def settle(new: str, near: list[Memory], named: list[Memory] | None = None, old:
         parts = _parts(memory.text)
         if all(parts != known for _, known in stored):
             stored.append((memory, parts))
+    if any(parts == fact for _, parts in stored):
+        return Settled(True, None)
     target = named[0] if named and len(named) == 1 else None
     meant = _parts(target.text) if target is not None else None
-    # The call names one fact and says in its words what the new fact changes about it.
-    corrected = target if meant is not None and _names(_parts(old), meant, fact) else None
-    if any(parts == fact for _, parts in stored):
-        # Stored already. A fact that is named as no longer true goes all the same.
-        return Settled(True, corrected)
-    if corrected is not None:
-        return Settled(False, corrected)
+    if target is not None and meant is not None and _names(_parts(old), meant, fact):
+        return Settled(False, target)
     numbers, words = _numbers(fact), _words(fact)
     moved = [
         (memory, parts) for memory, parts in stored if _words(parts) == words and _numbers(parts) != numbers

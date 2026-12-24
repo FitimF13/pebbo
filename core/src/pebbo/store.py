@@ -109,6 +109,10 @@ class Memory:
     created_at: float
 
 
+class MemoryChanged(LookupError):
+    """The fact selected for replacement no longer exists in that form."""
+
+
 @dataclass(frozen=True)
 class Reminder:
     id: int
@@ -358,6 +362,41 @@ class Store:
                 (person_id,),
             ).fetchall()
         return [self._memory(row) for row in rows]
+
+    def all_facts(self, person_id: int | None) -> list[Memory]:
+        """Every fact and preference of one person, newest first, also those too old for a prompt."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM memories WHERE person_id IS ? AND kind != 'summary' "
+                "ORDER BY created_at DESC, id DESC",
+                (person_id,),
+            ).fetchall()
+        return [self._memory(row) for row in rows]
+
+    def replace_facts(self, person_id: int, old: list[Memory], text: str, source: str = "said") -> Memory:
+        """Store one fact in the place of others of the same person: all of it happens, or nothing.
+
+        Raises :class:`MemoryChanged` when one of the old facts is no longer stored as it was read,
+        because it was edited or deleted since or is another person's.
+        """
+        text = " ".join(text.split())
+        if not text:
+            raise ValueError("A memory needs text.")
+        now = time.time()
+        with self._lock, self._db:
+            for memory in old:
+                removed = self._db.execute(
+                    "DELETE FROM memories WHERE id = ? AND person_id = ? AND kind != 'summary' AND text = ?",
+                    (memory.id, person_id, memory.text),
+                )
+                if removed.rowcount != 1:
+                    raise MemoryChanged
+            cursor = self._db.execute(
+                "INSERT INTO memories (person_id, kind, text, source, created_at) "
+                "VALUES (?, 'fact', ?, ?, ?)",
+                (person_id, text, source, now),
+            )
+        return Memory(int(cursor.lastrowid or 0), person_id, "fact", text, source, now)
 
     def all_memories(self) -> list[Memory]:
         with self._lock:
