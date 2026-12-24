@@ -645,7 +645,7 @@ REQUESTS = [
     ("Delete everything except my address", "address", False, False),
     ("Lösch alles ausser meiner Adresse", "Adresse", False, False),
     ("Lösch die Erinnerung, ich war schon beim Zahnarzt", "Zahnarzt", False, True),
-    ("Mach das Licht aus, ich trinke keinen Kaffee mehr", "Kaffee", True, False),
+    ("Mach das Licht aus, ich trinke keinen Kaffee mehr", "Kaffee", True, True),
     ("Das von meinem Bruder soll weg", "Bruder", True, False),
     ("Vergiss, dass ich Angst vor dem Zahnarzt habe", "Angst vor dem Zahnarzt", True, False),
     ("Lösch den Timer, die Erinnerung und alles über mich.", "alles", True, False),

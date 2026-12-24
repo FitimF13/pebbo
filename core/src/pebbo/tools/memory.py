@@ -142,6 +142,7 @@ def _to_delete(request: Request, what: str, facts: list[Memory], last: Memory | 
     itself is held against the sentence: if the sentence says what is to be forgotten, the fact must
     be about that, and about nothing that belongs to another request or is to be kept.
     """
+    facts = [m for m in facts if request.permits(m.text)]
     about = [m for m in facts if request.covers(m.text)]
     # Without a stored fact in the words of the sentence, the agent may have understood it better than
     # words can tell. Not next to another request: then the fact may belong to that one.
@@ -166,16 +167,20 @@ def _to_delete(request: Request, what: str, facts: list[Memory], last: Memory | 
     return best
 
 
+def _withdraw_quotes(context: ToolContext, person_id: int) -> None:
+    """A quote from a conversation could still hold what is to be forgotten, in any wording."""
+    context.store.withdraw_summaries(person_id)
+    if context.turn is not None:
+        context.turn.forgets = True
+
+
 async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     person = speaker(context)
     what = text_argument(arguments, "what")
     store = context.store
     request = read_request(context.utterance or "")
     if not request.is_about_something_else(what):
-        # A quote from a conversation could still hold what is to be forgotten, in any wording.
-        store.withdraw_summaries(person.id)
-        if context.turn is not None:
-            context.turn.forgets = True
+        _withdraw_quotes(context, person.id)
     if not request.allows_deleting(what):
         # The agent took "Sag die Erinnerung ab" or "Vergiss das nicht" for this tool. A deleted fact
         # is gone, so the sentence itself has the last word.
@@ -202,6 +207,7 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             return ToolResult(f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}", ok=False, outcome="missing")
         return ToolResult("Dazu hatte ich nichts gespeichert.", ok=False, outcome="missing")
     store.delete_memory(target.id)
+    _withdraw_quotes(context, person.id)
     return ToolResult(f"Okay, vergessen: {target.text}.", outcome="deleted", data={"text": target.text})
 
 

@@ -16,6 +16,7 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from itertools import takewhile
 from typing import Literal
 
 # How strongly a verb points to a memory. "streichen" (to paint, to spread) and "remove" need an
@@ -66,13 +67,20 @@ _ENTRY = re.compile(
     r"|appointments?|meetings?|events?"
 )
 # "my light allergy" is not a light: in English the thing must not describe another noun.
-_AFTER_THING = _PREPOSITIONS | _words(
-    "that which i we you it it's i'll i'm because since tomorrow today tonight off again too then "
-    "called named set saying instead first immediately right as if when before after until while"
+_AFTER_THING = (
+    _PREPOSITIONS
+    | _ENGLISH_ARTICLES
+    | _words(
+        "that which i we you he she they it it's i'll i'm because since tomorrow today tonight off again "
+        "too then called named set saying instead first immediately right as if when before after until while"
+    )
 )
 _LIST = re.compile(
     r"\b(?:(?:von|aus|auf|from|off) (?:der|dem|meiner|meinem|unserer|unserem|the|my|our)|vom|im|am)"
     r" (?:\w+ )?(?:\w*listen?|\w*zettel|kalender|playlist|warteschlange|calendar|queue|list)\b"
+)
+_ANY_LIST = re.compile(
+    r"\b(?:die|der|den|dem|meine\w?|unsere\w?|the|my|our) (?:\w+ )?(?:\w*listen?|\w*zettel|list)\b"
 )
 # These stand for something named before, unlike "das" and "es".
 _REFERRING = _words("sie ihn die den them")
@@ -209,18 +217,31 @@ _GONE = re.compile(r"\b(?:weg|raus|gone)\b")
 _MAY_ASK = re.compile(
     r"\b(?:nicht|kein\w*|nie|weg|raus|will|möchte|hätte|want|like|not|no|never|gone|away|anymore|soll|kann|should|can|stimmt|falsch|gelogen|wrong)\b|n't\b"
 )
-# What is cancelled or taken off a list because of a plan. The reason for that often sounds like a
-# correction: "ich muss nicht mehr zum Zahnarzt".
-_PLANNED = re.compile(
-    rf"\b(?:\w*erinnerung(?:en)?|\w*timers?|\w*weckers?|\w*alarme?s?|reminders?|{_ENTRY.pattern})\b"
-)
-# What someone has to do, can or wants to do is a plan, not something they told about themselves.
-_MODAL = re.compile(
-    r"\b(?:muss|müssen|soll|sollen|sollte|will|wollen|möchte|möchten|kann|können|darf|dürfen|brauch\w*|must"
-    r"|should|can|cannot|need|needs|want|wants|(?:have|has|had) to)\b"
-)
 _WRONG = re.compile(r"\b(?:stimmt|falsch|gelogen|wrong|true)\b")
-_TO_PEBBO = _words("du dir dich you your")
+_TO_PEBBO = _words("du dir dich you your dass")
+# Who may know something. Such a wish next to a reminder is no reason for cancelling it.
+_WHO_KNOWS = re.compile(
+    r"\b(?:know\w*|hear\w*|find out|remember\w*|save\w*|store\w*|wiss\w*|weiss|erfähr\w*|erfahren|hör\w*"
+    r"|\w*speicher\w*|merk\w*|privat\w*|secret|geheim\w*)\b"
+)
+_WANTED_GONE = re.compile(r"\b(?:soll|sollte|muss|should|must|has to)\b.*\b(?:weg|raus|gone)\b")
+# Where the reason starts when nobody wrote a comma: "Cancel the reminder because I ...".
+_SUBJECT = re.compile(r"(?:ich|wir|er)|(?:i|we|he|she|they)(?:'\w+)?")
+_BECAUSE = _words("because since as cause weil denn")
+_PARTICLES = _words("an aus ab ein auf zu off on")
+_CAN_YOU = re.compile(r"(?:kannst|könntest|willst|würdest) du|(?:can|could|will|would) you")
+# How many places are tried for that, so a long text cannot make the check slow.
+_PLACES = 6
+# The parts of "I no longer ..." that say nothing about the subject. Everything else must be in the fact.
+_NO_LONGER = re.compile(r"\bmehr\b|\banymore\b|\bany more$|\bno longer\b")
+_NO = re.compile(r"nicht|kein\w*|not|no")
+_CORRECTING = _words("ich wir i we dass that mehr anymore any more longer") | _ARTICLES
+_HAVE_OR_BE = {
+    **dict.fromkeys(_words("habe hab haben hat have has"), "have"),
+    **dict.fromkeys(_words("bin ist sind am is are"), "be"),
+}
+_SHORT_FORMS = (("n't", " not"), ("'m", " am"), ("'re", " are"))
+_SEVERAL = re.compile(r"\b(?:und|oder|and|or)\b|,")
 # "das mit ...", "what I said about ...": only after one of these a pronoun gets a subject.
 _ABOUT = _words("mit über von vom wegen zu zum zur bei beim about with of on regarding concerning")
 _EVERYTHING = re.compile(
@@ -248,6 +269,7 @@ _FUNCTION_WORDS = (
         "today tomorrow yesterday said last"
     )
 )  # fmt: skip
+_ENDINGS = frozenset(["", *["e", "en", "er", "es", "em", "et", "est", "st", "t", "n", "s"]])
 _ENDING = re.compile(r"(?:en|er|es|em|st|e|t|n|s)$")
 
 
@@ -338,10 +360,12 @@ def _is_thing(words: Sequence[str], verb: _Verb) -> bool:
         before, after = words[:index], words[index + 1 :]
         if any(w in _TELLING for w in before):
             return False
-        if _follows_preposition(before):
+        # "an" is a preposition in German and an article in "set an alarm".
+        article = before[-1:] == ["an"] and (english or word in ("appointment", "event"))
+        if _follows_preposition(before) and not article:
             continue
         german = _GERMAN_THING.fullmatch(word) and not _is_english(before)
-        if english and not german and after and after[0] not in _AFTER_THING | _ENDS:
+        if english and not german and _is_compound(after):
             continue
         if word.startswith("erinnerung") and (
             any(w.startswith("dein") for w in before)
@@ -352,6 +376,15 @@ def _is_thing(words: Sequence[str], verb: _Verb) -> bool:
             continue
         return True
     return False
+
+
+def _is_compound(after: Sequence[str]) -> bool:
+    """Whether an English thing only describes what follows: "my light allergy", "the alarm code".
+
+    Not when a sentence follows without a comma: "delete the reminder nobody should know".
+    """
+    end = next((i for i, word in enumerate(after) if word in _AFTER_THING | _ENDS or word == ","), len(after))
+    return 0 < end <= 2 and not any(word in _FINITE | _TELLING for word in after[:end])
 
 
 def _follows_preposition(before: Sequence[str]) -> bool:
@@ -676,30 +709,52 @@ class Request:
     mixed: bool
     # Whether it excludes something.
     excludes: bool
-    # Next to an everyday request there is something that may ask for more, in another wording.
+    # Whether anything but an explanation comes with that.
     open: bool
     # Whether it says what is to be forgotten. "Vergiss das" and "Forget what I said" do not.
     names_topic: bool
+    # Whether there is a request about a reminder, a device or a list. Then what else is said may only
+    # be the reason for it.
+    asks_everyday: bool
+    # Whether next to it something is clearly to be forgotten: "... und vergiss das", "das soll weg".
+    explicit: bool
     # What the sentence says besides, clause by clause: "Ich trinke Kaffee. Vergiss das."
     statements: tuple[str, ...]
-    # The content words of what may only be the reason for cancelling a reminder or an appointment.
+    # The content words of what may only be the reason.
     reasons: frozenset[str]
-    # Whether nothing but such a reason comes with that request.
-    only_reasons: bool
+    # Whether what else is said is clearly only a reason, so quotes stay in use.
+    harmless: bool
+    # Whether it is about who may know something.
+    private: bool
 
     def allows_deleting(self, what: str) -> bool:
         """Whether a fact described by ``what`` may be deleted after this sentence.
 
         The action agent decides that something is to be forgotten, in any wording. This only
         stops it where the sentence speaks against it: "Sag die Erinnerung an den Zahnarzt ab" is
-        no reason to delete that someone is afraid of the dentist.
+        no reason to delete that someone is afraid of the dentist. The fact itself is checked after
+        that, see :meth:`permits`.
         """
         named = content_words(what)
-        if self.forgets:
+        if self.explicit or (self.forgets and not self.asks_everyday):
             return not _shared(named, self.spared) or bool(_shared(named, self.topic))
         if self.keeps or self.everyday:
             return False
+        if self.asks_everyday:
+            return any(map(_NO_LONGER.search, self.statements))
         return not self.mixed or (self.open and bool(named) and not _shared(named, self.spared))
+
+    def permits(self, fact: str) -> bool:
+        """Whether this stored fact may be deleted at all, however the agent or "das" came to it.
+
+        Next to an ordinary request, only a request to forget or a lasting correction of the fact is a
+        reason to. "Sag den Termin ab, ich spiele heute kein Tennis" is neither.
+        """
+        return not self.asks_everyday or self.explicit or self.corrects(fact)
+
+    def corrects(self, fact: str) -> bool:
+        """Whether the sentence says, next to an ordinary request, that a fact is no longer true."""
+        return self.asks_everyday and any(_is_no_longer(statement, fact) for statement in self.statements)
 
     def covers(self, fact: str) -> frozenset[str]:
         """The words of a stored fact that the sentence names outside of what it spares."""
@@ -709,9 +764,11 @@ class Request:
     def states(self, fact: str) -> bool:
         """Whether one clause says all of a stored fact, not only a word of it.
 
-        "Ich habe keine Angst mehr vor dem Zahnarzt" is about "Hat Angst vor dem Zahnarzt", "ich war
-        beim Zahnarzt" is not.
+        "Ich habe Angst vor dem Zahnarzt. Vergiss das." is about "Hat Angst vor dem Zahnarzt", "Ich war
+        beim Zahnarzt. Vergiss das." is not. Next to an ordinary request only a correction counts.
         """
+        if self.asks_everyday:
+            return self.corrects(fact)
         return any(_says_all(statement, fact) for statement in self.statements)
 
     def means(self, fact: str) -> bool:
@@ -724,98 +781,163 @@ class Request:
         It is about a reminder that is cancelled or about what is to be kept, or the sentence only
         says what to keep ("alles ausser meiner Adresse"), so nothing tells whether this is it.
         """
-        words = content_words(fact)
-        return (
-            bool(_shared(words, self.spared))
-            or (self.excludes and not self.topic)
-            or (bool(_shared(words, self.reasons)) and not self.states(fact))
+        if self.corrects(fact):
+            return False
+        return bool(_shared(content_words(fact), self.spared | self.reasons)) or (
+            self.excludes and not self.topic
         )
 
     def is_about_something_else(self, what: str) -> bool:
         """Whether it is clear that nothing the person told is meant, so quotes stay in use as well."""
         if self.forgets:
             return False
-        if self.keeps or self.everyday:
+        if self.explicit:
+            return not self.allows_deleting(what)
+        if self.keeps or self.everyday or self.harmless:
             return True
-        if self.only_reasons and not self.states(what):
-            return True
-        return self.mixed and (not self.open or bool(_shared(content_words(what), self.spared)))
+        return self.mixed and (
+            not self.open or (not self.private and bool(_shared(content_words(what), self.spared)))
+        )
 
 
 def read_request(text: str) -> Request:
     """Tell apart, clause by clause, what is to be forgotten and what is not."""
     words = _tokens(text)
     joined = " ".join(words)
-    forgets = asks_to_forget(text)
+    clauses = _separate(_requests(joined))
+    forgets = asks_to_forget(text) or any(True in _verbs(clause) for clause in clauses)
     keeps = (
         None in _verbs(words, _PLEASE_NOT.search(text) is not None)
         or _wishes(joined) is None
         or _LEST.search(joined) is not None
     )
     spared: set[str] = set()
-    told: set[str] = set()
-    reasons: set[str] = set()
     asking = False
-    asked, only, more, excludes = False, True, False, False
+    asked, excludes, ordinary, sure = False, False, False, True
     previous: bool | None = None
-    clauses = _requests(joined)
     wanted: list[list[str]] = []  # The clauses that ask to forget.
     besides: list[list[str]] = []
-    planned = False
     for clause in clauses:
         text = " ".join(clause)
         kept = _KEEP_IT.search(text) is not None
         keeps = keeps or kept
         kept = kept or _is_left_out(clause) or (_is_exception(clause) and (forgets or bool(previous)))
         is_spared = kept or _is_spared(clause, previous, forgets)
+        # "Lösch die Erinnerung und das mit dem Kaffee": the second is to be deleted as well.
+        listed = forgets and ordinary and _is_noun_phrase(clause) and None not in _verbs(clause)
+        is_spared = is_spared and (kept or not listed)
+        ordinary = is_spared and not kept and None not in _verbs(clause)
         excludes = excludes or kept or None in _verbs(clause)
         asking = True in _verbs(clause) or (asking and _goes_on(clause))
-        # "Lösch die Erinnerung, ich war schon beim Zahnarzt, und vergiss das mit dem Kaffee."
-        reason = not (is_spared or asking or _verbs(clause)) and _explains(clause)
-        if is_spared or reason:
-            (spared if is_spared else reasons).update(subject_words(text))
-        if not is_spared:
+        order = not (is_spared or asking) and _is_order(clause)
+        sure = sure and not order
+        if is_spared or order:
+            spared |= subject_words(text)
+        else:
             (wanted if asking else besides).append(clause)
-        planned = planned or (is_spared and not kept and _PLANNED.search(text) is not None)
-        asked = asked or (is_spared and not kept)
-        only = only and is_spared
-        more = more or not (is_spared or _explains(clause))
+        asked = asked or order or (is_spared and not kept)
         previous = is_spared
-    maybe = [clause for clause in besides if planned and _may_be_a_reason(clause)]
-    for clause in (*wanted, *besides):
-        if clause not in maybe and (clause in wanted or not _explains(clause)):
-            told |= subject_words(" ".join(clause))
-    everyday = asked and only and not (forgets or keeps)
-    mixed = asked or excludes
-    if mixed:
-        # The reason may belong to the other request, so it does not say what is to be forgotten.
-        spared |= reasons
-    elif not told:
-        told = reasons
-    # "Vergiss das und meine Adresse": the address belongs to the request, a sentence after it does not.
-    objects = [clause for clause in besides if not wanted or _is_noun_phrase(clause)]
-    about = [clause for clause in (*wanted, *objects) if clause not in maybe]
+    everyday = asked and sure and not (wanted or besides or forgets or keeps)
+    if asked:
+        # Whatever is no request of its own may be the reason for the ordinary one.
+        own: list[list[str]] = []
+        wish = False
+        for clause in besides:
+            # "Merk dir nicht, dass ich Tennis spiele": what goes on with a wish belongs to it.
+            wish = (
+                (wish and clause[0] in ("dass", "that", "was", "what"))
+                or _wants_gone(clause)
+                or (forgets and _is_noun_phrase(clause))
+                or _is_wish(clause)
+            )
+            if wish:
+                own.append(clause)
+        rest = [clause for clause in besides if clause not in own]
+        # "Behalt das für dich" gives up the quotes. It does not ask to delete a fact.
+        secret = _SECRET.search(joined) or _PASS_ON.search(joined)
+        explicit = bool(wanted or own) or (_wishes(joined) is True and not secret)
+        about = told_by = wanted + own
+        # A question, a condition or a second statement leaves open what is still true.
+        statements = rest if len(rest) == 1 and "?" not in words and not (keeps or excludes) else []
+    else:
+        rest = [clause for clause in besides if _explains(clause)]
+        explicit = False
+        told_by = wanted + [clause for clause in besides if clause not in rest]
+        # "Vergiss das und meine Adresse": the address belongs to it, a sentence after it does not.
+        about = wanted + [clause for clause in besides if not wanted or _is_noun_phrase(clause)]
+        statements = [clause for clause in besides if not (excludes and clause in rest)]
+    topic = {word for clause in told_by for word in subject_words(" ".join(clause))}
+    reasons = {word for clause in rest for word in subject_words(" ".join(clause))}
+    if not (asked or excludes):
+        # Nothing else is asked for, so it can only be about that: "Ich trinke Kaffee. Vergiss das."
+        topic, reasons = topic or reasons, set()
     return Request(
         forgets,
         keeps,
         everyday,
-        spared=frozenset(spared - told),
-        topic=frozenset(told),
-        mixed=mixed,
+        spared=frozenset(spared - topic),
+        topic=frozenset(topic),
+        mixed=asked or excludes,
         excludes=excludes,
-        open=more,
+        open=bool(wanted) or any(not _explains(clause) for clause in besides),
         names_topic=any(map(_names_topic, about))
         or _EVERYTHING.search(" ".join(" ".join(clause) for clause in about)) is not None,
-        statements=tuple(
-            " ".join(clause)
-            for clause in besides
-            if not (clause in maybe and _MODAL.search(" ".join(clause))) and not (mixed and _explains(clause))
-        ),
-        reasons=frozenset(word for clause in maybe for word in subject_words(" ".join(clause)) - told),
-        only_reasons=bool(maybe)
-        and not (forgets or keeps)
-        and all(_explains(clause) or (clause in maybe and _is_plain_reason(clause)) for clause in besides),
+        asks_everyday=asked,
+        explicit=explicit,
+        statements=tuple(" ".join(clause) for clause in statements),
+        reasons=frozenset(reasons - topic),
+        harmless=asked and all(map(_is_plain_reason, rest)),
+        private=any(_WHO_KNOWS.search(" ".join(clause)) for clause in rest),
     )
+
+
+def _separate(clauses: list[list[str]]) -> list[list[str]]:
+    """Take an ordinary request and what is said with it apart where no comma does.
+
+    "Cancel the reminder because I ...", "lösch die erinnerung ich muss ...", and the other way round.
+    """
+    found: list[list[str]] = []
+    for clause in clauses:
+        index = _boundary(clause)
+        parts = [clause[:index], clause[index:]] if index else [clause]
+        for part in parts:
+            if found and len(part) > 1 and part[0] in _BECAUSE and _is_ordinary(found[-1]):
+                part = part[1:]
+            found.append(part)
+    return found
+
+
+def _boundary(clause: list[str]) -> int:
+    """Where a second statement starts in a clause, or 0."""
+    if len(clause) > _REACH:
+        return 0
+    subjects = [i for i, word in enumerate(clause) if i and _SUBJECT.fullmatch(word)][:_PLACES]
+    verbs = [
+        i
+        for i, word in enumerate(clause)
+        if i and word in _IMPERATIVES and not _NOT_ASKED.search(" ".join(clause[:i]))
+    ][:_PLACES]
+    for index in sorted(subjects + verbs):
+        if _is_ordinary(clause[:index]) and None not in _verbs(clause[:index]):
+            return index - 1 if clause[index - 1] in _BECAUSE and index > 1 else index
+    whole = _verbs(clause)
+    if True not in whole and _is_spared(clause, None, False):
+        return 0
+    for index in range(len(clause) - 2, max(0, len(clause) - 2 - 4 * _PLACES), -1):
+        if _is_spared(clause[index:], None, False) and None not in _verbs(clause[index:]):
+            while index and clause[index - 1] in _ARTICLES:
+                index -= 1
+            if _CAN_YOU.fullmatch(" ".join(clause[max(0, index - 2) : index])):
+                index -= 2
+            # "Kannst du das mit dem Termin vergessen" is one request, not two.
+            return index if True not in whole or True in _verbs(clause[:index]) else 0
+    if whole & {True, None}:
+        return 0
+    # "lösch die erinnerung niemand soll ...": no word tells where it starts, but there is a request.
+    places = range(2, min(len(clause), 2 * _PLACES))
+    index = next((index for index in places if _is_ordinary(clause[:index])), 0)
+    index += bool(index) and clause[index] in _PARTICLES
+    return index if index < len(clause) else 0
 
 
 def _shared(words: Iterable[str], others: Iterable[str]) -> frozenset[str]:
@@ -851,31 +973,83 @@ def _explains(clause: list[str]) -> bool:
 
 
 def _is_noun_phrase(clause: list[str]) -> bool:
+    """ "meine Adresse in Bern", "was ich gesagt habe", not "meine Mutter fährt mich zum Zahnarzt"."""
+    if len(clause) > 2 and _CAN_YOU.fullmatch(" ".join(clause[:2])):
+        clause = clause[2:]
+    if len(clause) > 1 and clause[-1] in _INFINITIVES:
+        clause = clause[:-1]
+    if not (_is_told(clause) or _is_item(clause)):
+        return False
     text = " ".join(clause)
+    if _TOLD_THING.search(text) or clause[0] in ("alles", "everything"):
+        return True
+    ends = _PREPOSITIONS | _GENITIVE
+    head = next((i for i, word in enumerate(clause) if i and word in ends), len(clause))
     tells = _ASKS_FIRST.search(text) is not None or any(word in _FINITE for word in clause)
-    return not tells and (_is_told(clause) or _is_item(clause))
+    # Any more words before "von" or "in" may be a sentence. "Tom's phone number" is none.
+    return not tells and head <= (3 if clause[0].endswith("'s") else 2)
 
 
-def _may_be_a_reason(clause: list[str]) -> bool:
-    """Whether a clause next to a reminder may only say why it is cancelled, however it is put.
-
-    "ich muss nicht mehr zum Zahnarzt", "der Zahnarzt hat nicht offen", "I don't have to go". Not what
-    names something Pebbo was told, asks for it to be gone, or speaks to Pebbo.
-    """
+def _wants_gone(clause: list[str]) -> bool:
+    """ "das mit dem Kaffee soll weg", "meine Adresse muss raus", not "der Schmerz ist weg"."""
     text = " ".join(clause)
-    return not (
-        _explains(clause)
-        or _is_noun_phrase(clause)
-        or _TOLD_THING.search(text)
-        or _GONE.search(text)
-        or any(word in _TO_PEBBO for word in clause)
+    return _WANTED_GONE.search(text) is not None or (
+        _GONE.search(text) is not None and (_TOLD_THING.search(text) is not None or _is_told(clause))
     )
 
 
-def _is_plain_reason(clause: list[str]) -> bool:
-    """Whether such a clause is clearly no wish about what Pebbo knows, so quotes stay in use."""
+def _is_wish(clause: list[str]) -> bool:
+    """Whether a clause on its own asks to forget: "merk dir das nicht"."""
     text = " ".join(clause)
-    return _ASKS_FIRST.search(text) is not None and not (_is_told(clause) or _WRONG.search(text))
+    return asks_to_forget(text) and not (_SECRET.search(text) or _PASS_ON.search(text))
+
+
+def _is_plain_reason(clause: list[str]) -> bool:
+    """Whether a clause next to an ordinary request is clearly no wish about what Pebbo knows."""
+    text = " ".join(clause)
+    if _WHO_KNOWS.search(text):
+        return False
+    return _explains(clause) or not (
+        any(word in _TO_PEBBO for word in clause)
+        or _is_told(clause)
+        or _WRONG.search(text)
+        or not any(_SUBJECT.fullmatch(word) for word in clause)
+    )
+
+
+def _is_no_longer(statement: str, fact: str) -> bool:
+    """Whether a clause says that a fact has stopped being true: "ich trinke keinen Kaffee mehr".
+
+    Every word of it must be in the fact. Whoever drinks no coffee any more does not drink it with sugar
+    either. But "heute", "muss" or a name that the fact does not have makes it about something else.
+    """
+    said, stored = _plain_words(statement), _plain_words(fact)
+    if not _NO_LONGER.search(statement) or not any(map(_NO.fullmatch, said)):
+        return False
+    said = [word for word in said if word not in _CORRECTING and not _NO.fullmatch(word)]
+    if not stored or any(map(_NO.fullmatch, stored)) or not content_words(" ".join(said)):
+        return False
+    # Facts start with their verb: "Mag Kaffee". Without it "kein Kaffee mehr" may be about the shopping.
+    if not any(_inflected(word, stored[0]) for word in said):
+        return False
+    if _SEVERAL.search(fact.lower()) and not _says_all(statement, fact):
+        return False
+    return all(any(_inflected(word, other) for other in stored) for word in said)
+
+
+def _plain_words(text: str) -> list[str]:
+    """The words, with "I'm" and "don't" written out and one form for "have" and for "be"."""
+    text = text.lower().replace("’", "'").replace("ß", "ss")
+    for short, full in _SHORT_FORMS:
+        text = text.replace(short, full)
+    words = re.sub(r"\b(?:do|does) not\b", "not", text)
+    return [_HAVE_OR_BE.get(word, word) for word in _WORD.findall(words)]
+
+
+def _inflected(first: str, second: str) -> bool:
+    """Whether two words only differ in their ending. "Tennis" and "Tischtennis" do not."""
+    stem = sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], zip(first, second, strict=False)))
+    return first == second or (stem >= 3 and first[stem:] in _ENDINGS and second[stem:] in _ENDINGS)
 
 
 def _names_topic(clause: list[str]) -> bool:
@@ -962,6 +1136,25 @@ def _is_spared(clause: list[str], previous: bool | None, forgets: bool) -> bool:
         return True
     # "..., du kannst sie löschen" after a reminder
     return bool(verbs) and previous is True and any(word in _REFERRING for word in clause)
+
+
+def _is_order(clause: list[str]) -> bool:
+    """Whether a clause asks for something with a reminder, a list or a device, with whatever verb.
+
+    "Verschieb den Termin", "put milk on the shopping list". It could also tell something ("Leon spielt
+    Musik"), so this only decides that a reason given with it deletes nothing.
+    """
+    if clause[0] in _ARTICLES | _OWN | _PRONOUNS or any(
+        word in _FINITE or _NO.fullmatch(word) or _SUBJECT.fullmatch(word) for word in clause
+    ):
+        return False
+    text = " ".join(clause)
+    named = _is_thing(clause[1:], "delete") or _ANY_LIST.search(text) is not None
+    return named and not (_verbs(clause) & {True, None} or _TOLD_THING.search(text))
+
+
+def _is_ordinary(clause: list[str]) -> bool:
+    return bool(clause) and (_is_spared(clause, None, False) or _is_order(clause))
 
 
 def _is_about_list(clause: Sequence[str]) -> bool:
