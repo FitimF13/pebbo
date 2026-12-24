@@ -140,13 +140,15 @@ class Decisions:
         *,
         allowed: Callable[[], bool] | None = None,
     ) -> Actions:
-        self.told.append((name, [*facts, *reminders, *devices]))
+        # Taken before the test can see this decision: a later one must not get what this one is
+        # meant to do, and the test may already prepare the wait of the next.
+        waiting = self.waiting
+        actions, self.next = self.next, []
         self.seen.append([str(message["content"]) for message in messages])
         self.questions.append(question)
-        # Taken before the wait: a later decision must not get what this one is meant to do.
-        actions, self.next = self.next, []
-        if self.waiting is not None:
-            assert self.waiting.wait(10)
+        self.told.append((name, [*facts, *reminders, *devices]))
+        if waiting is not None:
+            assert waiting.wait(10)
         return actions
 
     def _look_again(

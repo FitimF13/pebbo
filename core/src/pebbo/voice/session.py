@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from itertools import combinations
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from loguru import logger
@@ -26,6 +26,9 @@ from pebbo.presence import presence_for
 from pebbo.routines.talk import RoutineTalk
 from pebbo.store import Memory, Person, Store
 from pebbo.voice.wake import only_a_call, words_of
+
+if TYPE_CHECKING:
+    from pebbo.tools.registry import MemoryChange
 
 # An uncertain short turn does not turn a recognised person into a guest.
 _SECONDS_TO_LOSE_IDENTITY = 3.0
@@ -228,6 +231,8 @@ class ConversationState:
     person: Person | None = None
     score: float = 0.0
     created_memories: list[Memory] = field(default_factory=list)
+    # What the memory tools stored and removed in this conversation, oldest first.
+    memory_changes: list[MemoryChange] = field(default_factory=list)
     people_in_conversation: set[int] = field(default_factory=set)
     claimed_names: set[str] = field(default_factory=set)
     # What the speaker said last, so tools can check what was really said.
@@ -341,6 +346,7 @@ class ConversationState:
             self.history_owner = None
         # Numbers of deleted facts come back as well, and a deleted voice may be introduced again.
         self.created_memories = [m for m in self.created_memories if m.person_id not in ended]
+        self.memory_changes = [c for c in self.memory_changes if c.person_id not in ended]
         self.claimed_names.clear()
 
     def surely(self, person_id: int) -> bool:
@@ -635,6 +641,7 @@ class ConversationState:
         """Start a fresh conversation. Who is speaking is decided again from the next utterance."""
         self.person, self.score = None, 0.0
         self.created_memories.clear()
+        self.memory_changes.clear()
         self.people_in_conversation.clear()
         self.claimed_names.clear()
         self.last_utterance = ""

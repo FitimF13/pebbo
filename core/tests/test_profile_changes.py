@@ -36,6 +36,7 @@ from test_turn_speakers import (
     REMEMBER,
     SAID,
     TENNIS,
+    Actions,
     Decisions,
     Room,
     decisions,
@@ -655,6 +656,213 @@ def test_forget_does_not_report_a_deletion_when_the_fact_changed(monkeypatch: py
     result = asyncio.run(builtin_tools().call("forget", {"what": "Kaffee"}, context))
     assert not result.ok and result.outcome != "deleted" and old.text not in result.say
     assert [memory.text for memory in facts(alex.id)] == ["Trinkt Tee"]
+
+
+SWEET = "Trinkt Kaffee mit Zucker"
+PLAIN = "Trinkt Kaffee ohne Zucker"
+SWEET_TEA = "Trinkt Tee mit Zucker"
+
+
+def fact(text: str, replaces: str = "") -> tuple[str, dict[str, Any]]:
+    arguments: dict[str, Any] = {"text": text, "explicit": True}
+    return ("remember", arguments | {"replaces": replaces} if replaces else arguments)
+
+
+async def overtaken(
+    room: Room,
+    decisions: Decisions,
+    first: Actions,
+    second: Actions,
+    *,
+    speakers: tuple[int, int] | None = None,
+    between: Callable[[], None] | None = None,
+) -> list[str]:
+    """Two sentences. What the first asked for is only done after Pebbo began to decide on the second.
+
+    ``first`` must change the first speaker's facts. ``between`` runs once it did, before the second
+    decision is made. Returns what Pebbo says about the second sentence.
+    """
+    one, two = speakers or (room.alex.id, room.alex.id)
+    before, decided = room.store.facts(one), len(decisions.told)
+    earlier = decisions.hold()
+    decisions.next = list(first)
+    await room.speak(one)
+    room.write("Ich trinke meinen Kaffee mit Zucker")
+    await room.handle()
+    async with asyncio.timeout(5):
+        while len(decisions.told) == decided:
+            await asyncio.sleep(0.01)
+    later = decisions.hold()
+    decisions.next = list(second)
+    if one != two:
+        room.silence += 6
+    await room.speak(two)
+    room.write("Nein, das mit dem Kaffee stimmt so nicht")
+    await room.handle()
+    async with asyncio.timeout(5):
+        while len(decisions.told) == decided + 1:
+            await asyncio.sleep(0.01)
+    earlier.set()
+    async with asyncio.timeout(5):
+        while room.store.facts(one) == before:
+            await asyncio.sleep(0.01)
+    if between is not None:
+        between()
+    room.frames.clear()
+    later.set()
+    return await room.acted()
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_two_facts_of_one_decision_correct_each_other(decisions: Decisions, named: bool) -> None:
+    """Decision 51 also holds for what the same decision stored a moment ago."""
+
+    async def talk(room: Room) -> None:
+        both = [fact(SWEET), fact(PLAIN, SWEET if named else "")]
+        said = await room.ask(room.alex.id, "Kaffee mit Zucker. Nein, merk es dir ohne Zucker.", both)
+        assert room.facts(room.alex) == [PLAIN]
+        assert said and said[-1].endswith(f"Alles klar, geändert: {PLAIN}.")
+
+    scene(talk, decisions)
+
+
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("change", ["edited", "deleted", "reused"])
+def test_a_fact_the_decision_stored_is_only_its_own_while_nobody_else_changed_it(
+    change: str, named: bool
+) -> None:
+    room = Room()
+    store, registry = room.store, builtin_tools()
+    context = ToolContext(store, room.alex, room.state, origin="voice")
+    context.facts_at_decision = store.facts(room.alex.id)
+    assert asyncio.run(registry.call(*fact(SWEET), context)).ok
+    [own] = store.facts(room.alex.id)
+    if change == "edited":
+        store.update_memory(own.id, "Trinkt Kaffee mit Milch")
+    else:
+        assert store.delete_memory(own.id)
+        if change == "reused":
+            assert store.add_memory(room.alex.id, "fact", SWEET).id == own.id
+    before = store.facts(room.alex.id)
+    result = asyncio.run(registry.call(*fact(PLAIN, SWEET if named else ""), context))
+    assert (result.ok, result.outcome, result.say) == (False, "changed", "")
+    assert store.facts(room.alex.id) == before
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_a_correction_after_forgetting_leaves_a_similar_fact_alone(decisions: Decisions, named: bool) -> None:
+    """The fact the correction names is the one this decision just removed. No other one is meant."""
+
+    async def talk(room: Room) -> None:
+        for text in (SWEET_TEA, SWEET):
+            room.store.add_memory(room.alex.id, "fact", text)
+        both = [("forget", {"what": "Kaffee"}), fact(PLAIN, SWEET if named else "")]
+        said = await room.ask(room.alex.id, "Vergiss den Kaffee mit Zucker, ich trinke ihn ohne.", both)
+        assert sorted(room.facts(room.alex)) == [PLAIN, SWEET_TEA]
+        assert said == [f"Alles klar, geändert: {PLAIN}."]
+
+    scene(talk, decisions)
+
+
+def test_a_fact_someone_else_deleted_is_no_reason_to_replace_a_similar_one() -> None:
+    room = Room()
+    store = room.store
+    store.add_memory(room.alex.id, "fact", SWEET_TEA)
+    coffee = store.add_memory(room.alex.id, "fact", SWEET)
+    context = ToolContext(store, room.alex, room.state, origin="voice")
+    context.facts_at_decision = store.facts(room.alex.id)
+    assert store.delete_memory(coffee.id)  # In the control centre, while the model decides.
+    result = asyncio.run(builtin_tools().call(*fact(PLAIN, SWEET), context))
+    assert (result.ok, result.outcome, result.say) == (False, "changed", "")
+    assert room.facts(room.alex) == [SWEET_TEA]
+
+
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("change", ["none", "edited", "deleted", "reused"])
+def test_a_sentence_corrects_what_the_one_before_it_stored_meanwhile(
+    decisions: Decisions, change: str, named: bool
+) -> None:
+    """Each sentence is decided on its own, so the first fact can be stored after the second
+    decision was begun. It is the speaker's own, unless someone else changed it since."""
+
+    async def talk(room: Room) -> None:
+        store = room.store
+        before: list[Memory] = []
+
+        def someone_else() -> None:
+            [own] = store.facts(room.alex.id)
+            if change == "edited":
+                store.update_memory(own.id, "Trinkt Kaffee mit Milch")
+            elif change != "none":
+                assert store.delete_memory(own.id)
+                if change == "reused":
+                    assert store.add_memory(room.alex.id, "fact", SWEET).id == own.id
+            before.extend(store.facts(room.alex.id))
+
+        correction = [fact(PLAIN, SWEET if named else "")]
+        said = await overtaken(room, decisions, [fact(SWEET)], correction, between=someone_else)
+        name, known = decisions.told[-1]
+        assert name == "Alex" and SWEET not in known, "decided before the first fact was stored"
+        if change == "none":
+            assert room.facts(room.alex) == [PLAIN]
+            assert said == [f"Alles klar, geändert: {PLAIN}."]
+        else:
+            assert store.facts(room.alex.id) == before
+            assert not any("geändert:" in text or "gemerkt:" in text for text in said)
+
+    scene(talk, decisions)
+
+
+@pytest.mark.parametrize("what", ["Kaffee", "zuletzt"])
+def test_a_sentence_forgets_what_the_one_before_it_stored_meanwhile(decisions: Decisions, what: str) -> None:
+    async def talk(room: Room) -> None:
+        await room.ask(room.alex.id, TENNIS, [fact("Spielt Tennis")])
+        said = await overtaken(room, decisions, [fact(SWEET)], [("forget", {"what": what})])
+        name, known = decisions.told[-1]
+        assert name == "Alex" and SWEET not in known, "decided before the coffee was stored"
+        assert room.facts(room.alex) == ["Spielt Tennis"], "said before the coffee, and not meant"
+        assert said == [f"Okay, vergessen: {SWEET}."]
+
+    scene(talk, decisions)
+
+
+@pytest.mark.parametrize("what", ["Kaffee", "zuletzt"])
+def test_a_slow_request_to_forget_leaves_alone_what_was_said_after_it(
+    decisions: Decisions, what: str
+) -> None:
+    async def talk(room: Room) -> None:
+        deciding = decisions.hold()
+        decisions.next = [("forget", {"what": what})]
+        await room.speak(room.alex.id)
+        room.write("Vergiss das mit dem Kaffee")
+        await room.handle()
+        async with asyncio.timeout(5):
+            while not decisions.told:
+                await asyncio.sleep(0.01)
+        decisions.waiting, decisions.next = None, [fact(SWEET)]
+        await room.speak(room.alex.id)
+        room.write("Ich trinke meinen Kaffee mit Zucker")
+        await room.handle()
+        async with asyncio.timeout(5):
+            while not room.facts(room.alex):
+                await asyncio.sleep(0.01)
+        deciding.set()
+        await room.personal.wait_for_decisions()
+        assert room.facts(room.alex) == [SWEET]
+
+    scene(talk, decisions)
+
+
+def test_what_someone_else_stored_meanwhile_is_not_the_speakers_to_forget(decisions: Decisions) -> None:
+    async def talk(room: Room) -> None:
+        both = (room.sara.id, room.alex.id)
+        said = await overtaken(
+            room, decisions, [fact(SWEET)], [("forget", {"what": "Kaffee"})], speakers=both
+        )
+        assert decisions.told[-1][0] == "Alex" and SWEET in room.facts(room.sara)
+        assert said == ["Dazu hatte ich nichts gespeichert."]
+
+    scene(talk, decisions)
 
 
 Play = Callable[[Callable[[VoiceRoom], Coroutine[Any, Any, None]]], None]

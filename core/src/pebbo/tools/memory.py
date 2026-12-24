@@ -90,10 +90,16 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
         return ToolResult(outcome="known")
     old = text_argument(arguments, "replaces")
     replaced = _replaced(facts, old, fact)
-    # The model often leaves out "replaces". Its target may have disappeared during the wait.
-    if context.facts_at_decision is not None and context.facts_at_decision != facts:
-        original = _replaced(context.facts_at_decision, old, fact)
-        if original != replaced:
+    view = context.facts_in_view()
+    if view is not None:
+        # The model often leaves out "replaces". What it meant is found among the facts it knew.
+        seen, gone = view
+        meant = _replaced([*seen, *gone], old, fact)
+        if meant is not None and meant in gone:
+            # The conversation itself removed what this corrects. No similar fact takes its place.
+            replaced = None
+        elif meant != replaced:
+            # Someone else stored, edited or deleted it during the wait, or its number was reused.
             return ToolResult(ok=False, outcome="changed")
     if (old or replaced is not None) and context.state is not None and not context.same_conversation():
         return ToolResult(ok=False, outcome="changed")
@@ -111,11 +117,7 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
         return ToolResult(ok=False, outcome="changed")
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
-    if context.same_conversation():
-        created = context.state.created_memories
-        if replaced is not None:
-            created[:] = [m for m in created if not m.same_entry(replaced)]
-        created.append(memory)
+    context.note_change(stored=memory, removed=replaced)
     if replaced is not None:
         return ToolResult(f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact})
     return ToolResult(
@@ -151,23 +153,20 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     what = text_argument(arguments, "what")
     store = context.store
     # A newer fact may also match the words. Only consider what this decision was made about.
-    candidates = context.facts_at_decision
-    if candidates is None:
-        candidates = store.facts(person.id)
+    view = context.facts_in_view()
+    candidates = view[0] if view is not None else store.facts(person.id)
     # A quote from a conversation could still hold what is to be forgotten, in any wording.
     try:
         store.withdraw_summaries(person.id, epoch=person.voice_epoch)
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
-    created: list[Memory] = []
-    if context.same_conversation():
-        if context.spoken_turn is not None:
-            context.spoken_turn.forgets = True
-        created = context.state.created_memories
+    if context.same_conversation() and context.spoken_turn is not None:
+        context.spoken_turn.forgets = True
     target = None
     if what.lower() in _LAST:
-        if context.last_created in candidates:
-            target = context.last_created
+        last = context.last_stored()
+        if last in candidates:
+            target = last
     elif candidates:
         best = max(candidates, key=lambda m: (overlap(m.text, what), similarity(m.text, what)))
         target = best if overlap(best.text, what) > 0 else None
@@ -178,10 +177,9 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             return ToolResult("Der Eintrag hat sich inzwischen geändert.", ok=False, outcome="changed")
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
-    # A following remember in this decision may correct the very fact we just removed.
-    # Only our own successful deletion changes the decision's view of the facts.
-    candidates.remove(target)
-    created[:] = [m for m in created if not m.same_entry(target)]
+    # A following remember may correct the very fact that was just removed. Only a deletion of
+    # the conversation's own changes what a decision takes for known.
+    context.note_change(removed=target)
     return ToolResult(f"Okay, vergessen: {target.text}.", outcome="deleted", data={"text": target.text})
 
 
