@@ -589,13 +589,8 @@ def test_the_same_person_hears_that_their_request_was_left_undone(play: Play, la
 def test_what_was_asked_for_with_a_goodbye_is_done_and_said(play: Play) -> None:
     async def scene(stage: Stage) -> None:
         stage.does(LIGHT)
-        stage.answer = "Tschüss!"
-        release = stage.hold("consent")
-        await stage.say(stage.sara.id, "Mach das Küchenlicht an, tschüss")
-        await stage.while_thinking("consent")
-        await stage.until(lambda: "Tschüss!" in stage.played and not stage.speaking)
-        await stage.handled()
-        release.set()
+        release = await stage.say_with_goodbye(stage.sara.id, "Mach das Küchenlicht an, tschüss", "consent")
+        release()
         await stage.silence()
         assert stage.lit() == 1 and stage.played == ["Tschüss!", DONE]
 

@@ -16,6 +16,8 @@ A new speech start cancels the proposal even before another transcript arrives. 
 
 Speech detection can report another voice while a transcript marked as final is still in the queue. Pebbo's speech recogniser attaches the start of the corresponding stretch to each transcript. Just before aggregation, Pebbo checks whether another stretch has started. An older transcript cannot answer for a newer voice or rule out a pending “Stopp”. A transcript that the recogniser cannot associate with any stretch gives no personal rights.
 
+Pebbo can still be doing what a sentence with a goodbye asked for when its own goodbye has ended. The voices of the conversation end with that goodbye, and whoever speaks afterwards is recognised anew (decision 161).
+
 After a stop, goodbye or timeout, words can still be on their way or in an unfinished sentence. Pebbo keeps a marker without a name, fingerprint or text. A later sound without a transcript cannot clear words already in that sentence. A turn that may contain these words stands alone. It grants no personal rights and supplies no quote, name or exception for the opening call.
 
 A correction or request to forget cannot change the next conversation's facts, quotes or summary, even for the same person. A decision already under way can still add a distinct fact but cannot replace a fact or withdraw quotes after the conversation ends. Pebbo checks for corrections against the facts from the start of the decision as well as the current ones. This includes close variants under decision 51, even if the old fact has since been deleted.

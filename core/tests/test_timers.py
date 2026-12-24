@@ -38,7 +38,7 @@ from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext, ToolRegistry, ToolResult
 from pebbo.tools.timers import NOT_HERE, NOT_IN_A_ROUTINE
 from pebbo.voice import floor as floor_rules
-from pebbo.voice import pipeline, timer_stop, wake
+from pebbo.voice import pipeline, timer_stop
 from pebbo.voice.assistant import LEFT_UNDONE
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech, claims_action
@@ -2197,16 +2197,10 @@ def test_a_core_that_speaks_english_sets_stops_and_ends_a_timer_in_english(play_
 BYE = "Stell einen Timer auf fünf Minuten, tschüss"
 
 
-async def goodbye_said(stage: Stage) -> Callable[[], None]:
+async def timer_and_goodbye(stage: Stage) -> Callable[[], None]:
     """Someone asks for a timer and says goodbye. Pebbo has said goodbye and still decides."""
     stage.does(START)
-    stage.answer = "Tschüss!"
-    decide = stage.hold("decide")
-    await stage.say(GUEST, BYE)
-    await stage.while_thinking("decide")
-    await stage.until(lambda: "Tschüss!" in stage.played and not stage.speaking)
-    await stage.handled()
-    return decide.set
+    return await stage.say_with_goodbye(GUEST, BYE, "decide")
 
 
 async def sleeps(stage: Stage) -> None:
@@ -2221,7 +2215,7 @@ async def sleeps(stage: Stage) -> None:
 @pipeline_tests
 def test_a_timer_asked_for_with_a_goodbye_is_set_before_pebbo_sleeps(play_with_wake_phrase: Play) -> None:
     async def scene(stage: Stage, local: Noted, time: Time) -> None:
-        release = await goodbye_said(stage)
+        release = await timer_and_goodbye(stage)
         conversation = stage.state.conversation
         release()
         await acted(stage)
@@ -2239,7 +2233,7 @@ def test_a_timer_asked_for_with_a_goodbye_is_set_before_pebbo_sleeps(play_with_w
 @pytest.mark.parametrize("more", ["Stopp", "Stopp den Timer", "Nein, lieber doch nicht"])
 def test_words_after_the_goodbye_still_leave_the_timer_undone(play_with_wake_phrase: Play, more: str) -> None:
     async def scene(stage: Stage, local: Noted, time: Time) -> None:
-        release = await goodbye_said(stage)
+        release = await timer_and_goodbye(stage)
         before = model_calls(stage)
         await stage.say(GUEST, more)
         release()
@@ -2256,7 +2250,7 @@ def test_words_after_the_goodbye_still_leave_the_timer_undone(play_with_wake_phr
 @pipeline_tests
 def test_a_new_call_after_the_goodbye_is_a_new_conversation(play_with_wake_phrase: Play) -> None:
     async def scene(stage: Stage, local: Noted, time: Time) -> None:
-        release = await goodbye_said(stage)
+        release = await timer_and_goodbye(stage)
         stage.quiet()
         stage.answer = "Morgen wird es schön."
         await stage.say(GUEST, "Hey Pebbo, wie wird morgen eigentlich das Wetter?")
@@ -2268,15 +2262,12 @@ def test_a_new_call_after_the_goodbye_is_a_new_conversation(play_with_wake_phras
 
 
 @pipeline_tests
-def test_pebbo_does_not_stay_awake_for_long_after_the_goodbye(
-    play_with_wake_phrase: Play, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_no_timer_is_set_once_pebbo_waits_no_longer_after_the_goodbye(play_with_wake_phrase: Play) -> None:
     async def scene(stage: Stage, local: Noted, time: Time) -> None:
-        release = await goodbye_said(stage)
+        release = await timer_and_goodbye(stage)
         conversation = stage.state.conversation
-        await stage.handled()
-        assert stage.state.conversation == conversation, "it still decides"
-        monkeypatch.setattr(wake, "_FAREWELL_REPLY_SECONDS", -1.0)  # The time is up.
+        stage.clock.stop()
+        await stage.clock.advance(10.1)
         await stage.handled()
         await stage.until(lambda: stage.state.conversation == conversation + 1)
         release()

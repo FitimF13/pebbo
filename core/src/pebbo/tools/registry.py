@@ -174,7 +174,8 @@ class ToolContext:
     spoken_turn: SpokenTurn | None = field(init=False, default=None, repr=False)
     utterance: str = field(init=False, repr=False)
     _conversation: int = field(init=False)
-    _turn: int = field(init=False)
+    # The newest turn when the tool was asked for.
+    _turn: SpokenTurn | None = field(init=False, default=None, repr=False)
     # When the sentence was taken up (see ``_MOMENTS``).
     _taken_up: int = field(init=False)
 
@@ -189,7 +190,7 @@ class ToolContext:
         # Refreshing the role must never refresh the voice that authorised a request.
         self.voice_epoch = self.person.voice_epoch if self.origin == "voice" and self.person else None
         self._conversation = getattr(self.state, "conversation", 0)
-        self._turn = getattr(self.state, "turn_count", 0)
+        self._turn = self._newest_turn()
         self.utterance = getattr(self.state, "last_utterance", "")
         if self.state is not None and self.person is not None:
             if self.state.turns:
@@ -209,11 +210,15 @@ class ToolContext:
         holds belongs to the next one otherwise."""
         return self.state is not None and getattr(self.state, "conversation", 0) == self._conversation
 
+    def _newest_turn(self) -> SpokenTurn | None:
+        turns = getattr(self.state, "turns", None)
+        return turns[-1] if turns else None
+
     def same_turn(self) -> bool:
         """Whether nobody has said anything new since the tool was asked for."""
         return (
             self.same_conversation()
-            and getattr(self.state, "turn_count", 0) == self._turn
+            and self._newest_turn() is self._turn
             and self.state.newest_speech == self.state.turn_speech
         )
 

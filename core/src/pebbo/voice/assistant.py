@@ -532,15 +532,19 @@ class ActionAgent:
         floor: Floor | None = None,
         origin: str = "voice",
         pairing: str = "",
+        leaving: Callable[[], bool] = lambda: False,
     ) -> None:
-        """``allowed`` and ``floor`` are asked right before a tool runs, see :class:`ToolContext`."""
+        """``allowed`` and ``floor`` are asked right before a tool runs, see :class:`ToolContext`.
+
+        ``leaving`` tells whether the conversation ends with this answer, because the person said
+        goodbye. Then nobody will answer a question.
+        """
         self._state = state
         self._decider = (llm_base_url, decision_model)
         self._registry = registry or builtin_tools()
         self._allowed = allowed
         self._floor = floor
-        # Whether the conversation ends with this answer, because the person said goodbye.
-        self.leaving: Callable[[], bool] = lambda: False
+        self._leaving = leaving
         # Where the person's words come from: a voice, or "phone:<id>" for the text chat, then
         # with the hash of that phone's token.
         self._origin, self._pairing = origin, pairing
@@ -684,7 +688,7 @@ class ActionAgent:
             result, before = CUT_OFF, talk.question
             if not (talk.ended and name in ROUTINE_TOOLS):
                 result = await self._registry.call(name, arguments, context)
-            if talk.question is not None and talk.question is not before and self.leaving():
+            if talk.question is not None and talk.question is not before and self._leaving():
                 talk.unheard()
                 result = replace(result, say=NO_YES_ANY_MORE)
             # Whoever speaks next must not hear what a conversation that ended meanwhile was about.
@@ -804,7 +808,7 @@ class PersonalContext(FrameProcessor):
         on_history_dropped: Callable[[Person, list[dict[str, Any]]], None] | None = None,
         answer: SpokenAnswer | None = None,
         floor: Floor | None = None,
-        leaving: Callable[[], bool] | None = None,
+        leaving: Callable[[], bool] = lambda: False,
     ) -> None:
         super().__init__()
         self._state = state
@@ -812,9 +816,9 @@ class PersonalContext(FrameProcessor):
         self._floor = floor
         if floor is not None:
             floor.owes, floor.on_cut = self._owes, self._cut_off
-        self._agent = ActionAgent(state, llm_base_url, decision_model or llm_model, registry, floor=floor)
-        if leaving is not None:
-            self._agent.leaving = leaving
+        self._agent = ActionAgent(
+            state, llm_base_url, decision_model or llm_model, registry, floor=floor, leaving=leaving
+        )
         self._speech = speech
         self._gate = gate
         if gate is not None:

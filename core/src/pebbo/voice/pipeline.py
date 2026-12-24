@@ -291,7 +291,7 @@ async def run_conversation(
             on_dropped=state.words_dropped,
             owes=lambda: floor.owes(),
             changes_nothing=interruptions.changes_nothing,
-            on_goodbye=state.goodbye_said,
+            on_only_work_left=state.part_early,
             on_new_call=end_conversation,
         )
         stt.asleep = lambda: wake.asleep
@@ -341,7 +341,7 @@ async def run_conversation(
         on_history_dropped=summarise,
         answer=answer,
         floor=floor,
-        leaving=(lambda: wake.leaving) if config.require_wake_phrase else None,
+        leaving=lambda: config.require_wake_phrase and wake.leaving,
     )
     pipeline = Pipeline(
         [

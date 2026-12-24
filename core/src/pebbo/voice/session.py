@@ -282,9 +282,8 @@ class ConversationState:
     # Whether words arrived that may be of more than one stretch of speech, so that the next
     # ones may be of an earlier stretch as well.
     _mixed_up: bool = False
-    # Whether Pebbo has said goodbye and only finishes what was asked for before, see
-    # :meth:`goodbye_said`.
-    _said_goodbye: bool = False
+    # Whether this conversation has parted with its voices before its end, see :meth:`part_early`.
+    _parted: bool = False
     # The voice epoch (see ``Person``) under which each person was recognised in this conversation.
     _epochs: dict[int, int] = field(default_factory=dict)
 
@@ -644,14 +643,14 @@ class ConversationState:
         if own.score >= (MATCH_THRESHOLD if young else LEARN_THRESHOLD):
             self.recognizer.learn(self.person, own.embedding)
 
-    def goodbye_said(self) -> None:
+    def part_early(self) -> None:
         """Pebbo has said goodbye, and the conversation ends once it has done what was asked for.
 
         Whoever speaks from now on speaks in the next conversation, whenever this one ends. So
         the voices are parted here, as at every end, and :meth:`reset` keeps those heard since.
         """
         self._part_with_voices()
-        self._said_goodbye = True
+        self._parted = True
 
     def _part_with_voices(self) -> None:
         """Who is speaking is decided again from the next utterance."""
@@ -663,9 +662,9 @@ class ConversationState:
 
     def reset(self) -> None:
         """Start a fresh conversation, with nobody but who was heard since a goodbye."""
-        if not self._said_goodbye:
+        if not self._parted:
             self._part_with_voices()
-        self._said_goodbye = False
+        self._parted = False
         since = {voice.own_person_id for voice in self._voices}
         if self.person is not None:
             since.add(self.person.id)

@@ -78,6 +78,9 @@ BACKCHANNELS = frozenset(
         "danke",
         "dankeschön",
         "dank",
+        "vielen",
+        "thanks",
+        "thank",
     }
 )
 STOP_WORDS = frozenset(
