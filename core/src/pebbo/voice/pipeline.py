@@ -43,7 +43,7 @@ from pebbo.voice.assistant import (
     PersonalContext,
     SpokenAnswer,
 )
-from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, SpokenTextMemory
+from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, Overheard, SpokenTextMemory
 from pebbo.voice.brevity import ShortAnswerFilter
 from pebbo.voice.emotion import EmotionTagProcessor
 from pebbo.voice.first_words import FirstClauseAggregator
@@ -204,6 +204,7 @@ async def run_conversation(
     gate = ActionGate(floor)
     state = ConversationState(services.store, services.recognizer)
     announcements = Announcements()
+    announcements.on_over = spoken.private_over
     worker: PipelineWorker | None = None
 
     async def send(data: dict[str, str]) -> None:
@@ -240,7 +241,7 @@ async def run_conversation(
         # Its echo in the microphone is Pebbo's own voice, like that of any answer, and must not
         # become part of the conversation.
         spoken.add_private(text)
-        state.routines.spoke_of_something_else()
+        state.routines.spoke_of_something_else(asked=gate.played)
         await send({"type": "emotion", "emotion": "curious"})
 
     def summarise(person: Person, messages: list[dict[str, Any]]) -> None:
@@ -252,13 +253,15 @@ async def run_conversation(
         personal.end_conversation(context)
 
     stt = services.stt()
-    start_strategies: list[object] = [
-        BackchannelAwareTurnStartStrategy(
-            spoken=spoken, floor=floor, ends_speech=not config.require_wake_phrase
-        )
-    ]
+    interruptions = BackchannelAwareTurnStartStrategy(
+        spoken=spoken, floor=floor, ends_speech=not config.require_wake_phrase
+    )
+    start_strategies: list[object] = [interruptions]
     if config.require_wake_phrase:
-        wake = PebboWakeStrategy(timeout=config.conversation_timeout)
+        wake = PebboWakeStrategy(
+            timeout=config.conversation_timeout,
+            own_voice=lambda text: interruptions.overheard(text) is Overheard.ECHO,
+        )
         stt.asleep = lambda: wake.asleep
 
         @wake.event_handler("on_wake_phrase_detected")

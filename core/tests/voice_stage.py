@@ -145,6 +145,10 @@ class _Voice(DiscreetTTSService, TTSService):
         self._stage = stage
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
+        while any(part in text and not done.is_set() for part, done in self._stage.slow.items()):
+            # Slow speech synthesis delivers its audio bit by bit.
+            yield TTSAudioRawFrame(b"\0\0" * (_RATE // 100), _RATE, 1, context_id=context_id)
+            await asyncio.sleep(0.03)
         if any(part in text for part in self._stage.silent):
             return
         if any(part in text for part in self._stage.broken):
@@ -221,6 +225,8 @@ class Stage:
         self.silent: set[str] = set()
         # It raises an error that quotes the text for texts with one of these in them.
         self.broken: set[str] = set()
+        # It is not done with a text with one of these in it before the event is set.
+        self.slow: dict[str, asyncio.Event] = {}
         # What the conversation model was given, once for each answer.
         self.seen: list[str] = []
         # Says something private, as the reminder scheduler does. Set once a client is connected.

@@ -353,6 +353,8 @@ class ActionGate(FrameProcessor):
         # to come.
         self._said = ""
         self._unheard_until = 0.0
+        # Whether it was played to its end, also if words that fell into it are not understood yet.
+        self.played = False
         # How much speech had never been understood when it was handed over (``Floor.lost``).
         self._lost = 0
         self._person_speaking = False
@@ -368,6 +370,7 @@ class ActionGate(FrameProcessor):
     def drop(self) -> None:
         """Nothing more is said about this turn. What was not heard yet never is."""
         self._open, self._after, self._if_promised, self._unheard_until = False, "", "", 0.0
+        self.played = False
 
     @property
     def owes(self) -> bool:
@@ -383,6 +386,7 @@ class ActionGate(FrameProcessor):
         """
         if turn != self._turn or not self._unheard_until:
             return
+        self.played = True
         if self._floor.open:
             self._later(self._heard_once_understood(turn, self._lost))
         else:
@@ -424,7 +428,7 @@ class ActionGate(FrameProcessor):
             return
         say, self._after = self._after, ""
         self._said, self._unheard_until = say, time.monotonic() + _SPOKEN_AT_MOST_SECONDS
-        self._lost = self._floor.lost
+        self._lost, self.played = self._floor.lost, False
         turn = self._turn
         for frame in (ConfirmationFrame(turn), TTSSpeakFrame(say), ConfirmationFrame(turn, ends=True)):
             await self.push_frame(frame)
@@ -435,7 +439,7 @@ class ActionGate(FrameProcessor):
         Nobody cut this turn off, so what its tools did is still said. Its answer is not: whatever
         was missing of it does not come any more.
         """
-        if self._unheard_until:
+        if self._unheard_until and not self.played:
             self._after, self._unheard_until = self._said, 0.0
         self._answer_ended = True
         if self._open:

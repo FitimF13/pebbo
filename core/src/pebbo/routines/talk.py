@@ -82,10 +82,16 @@ class RoutineTalk:
         self.cuts += 1
         self.unheard()
 
-    def spoke_of_something_else(self) -> None:
-        """Pebbo said something else after its question, which a bare yes may now be about."""
+    def spoke_of_something_else(self, *, asked: bool) -> None:
+        """Pebbo says something else, which a bare yes may now be about.
+
+        ``asked`` if its question was played before that. Then the question stays unanswered, also if
+        what someone said into it is understood only now. One still to be played can be answered later.
+        """
         if self.question is not None:
             self.question.direct = False
+        if asked:
+            self.unspoken = None
 
     def unheard(self) -> None:
         """What Pebbo was about to say was never spoken. A bare yes does not answer its question."""

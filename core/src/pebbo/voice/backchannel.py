@@ -13,6 +13,7 @@ until that is done it is told apart in the same way.
 from __future__ import annotations
 
 import enum
+import math
 import re
 import time
 from collections import deque
@@ -32,7 +33,7 @@ from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnS
 
 from pebbo.voice.floor import Floor
 from pebbo.voice.speaker_tap import JOIN_SECONDS
-from pebbo.voice.wake import is_sleep_command
+from pebbo.voice.wake import SLEEP_WORDS, is_sleep_command
 
 BACKCHANNELS = frozenset(
     {
@@ -90,8 +91,11 @@ _HOLD_MAX_WORDS = 4
 
 # How many of the words must be Pebbo's own for a transcript to count as its echo.
 _ECHO_SHARE = 0.7
-# A private announcement takes longer than this. Until then the end of speech is an earlier one's.
-_PRIVATE_BEGINS_SECONDS = 1.0
+# How long after a private announcement speech can still be its echo: the room and the voice
+# detection lag behind the output.
+_PRIVATE_FADES_SECONDS = 0.5
+# Every word that can be a stop when it is heard together with a private announcement.
+_ANY_STOP = STOP_WORDS | SLEEP_WORDS | HOLD_WORDS
 
 _WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
 
@@ -105,9 +109,31 @@ class Utterance(enum.Enum):
     ECHO = "echo"
 
 
+class Overheard(enum.Enum):
+    """What a transcript is that holds words of a private announcement."""
+
+    # Nothing but the announcement.
+    ECHO = "echo"
+    # The person stopped Pebbo while the microphone also heard the announcement.
+    STOP = "stop"
+    # The announcement and something else. Nobody knows who said what.
+    UNCLEAR = "unclear"
+
+
 def words(text: str) -> list[str]:
     """Split a transcript into lower-case words."""
     return [word.lower() for word in _WORD.findall(text)]
+
+
+# Words that say nothing about what a private announcement is about, and change nothing in it.
+_COMMON = frozenset(
+    words(
+        "ich du er sie es wir ihr mich dich mir dir uns euch sich mein meine dein deine "
+        "der die das den dem des ein eine einen einem einer und oder "
+        "ist sind bin bist hat habe soll sollst "
+        "in im an am auf aus bei mit nach um von vom zu zum zur für mal bitte"
+    )
+)
 
 
 def is_hold_command(text: str) -> bool:
@@ -152,9 +178,12 @@ class SpokenTextMemory:
     def __init__(self, window_seconds: float = 8.0) -> None:
         self._window = window_seconds
         self._entries: deque[tuple[float, str]] = deque()
-        # The words of the private announcement Pebbo is playing.
-        self._private: set[str] = set()
-        self._private_since = 0.0
+        # The words of the last private announcement, in order, and those only it can have brought
+        # into a transcript.
+        self._private: list[str] = []
+        self._telling: set[str] = set()
+        # Until when speech that begins may be its echo.
+        self._private_until = 0.0
 
     def add(self, text: str) -> None:
         now = time.monotonic()
@@ -162,26 +191,49 @@ class SpokenTextMemory:
         self._forget(now)
 
     def add_private(self, text: str) -> None:
-        """Pebbo begins to say something for one person. It is kept until it was played."""
+        """Pebbo begins to say something for one person, until :meth:`private_over`."""
         self.add(text)
-        self._private, self._private_since = set(words(text)), time.monotonic()
+        self._private, self._private_until = words(text), math.inf
+        # What comes before the colon ("Sara, ich soll dich erinnern:") is the same every time.
+        opening, _, told = text.partition(": ")
+        self._telling = set(words(told or opening)) - _COMMON
+
+    def private_over(self) -> None:
+        """The private announcement was played or stopped."""
+        self._private_until = min(self._private_until, time.monotonic() + _PRIVATE_FADES_SECONDS)
 
     @property
     def private(self) -> bool:
-        return bool(self._private)
-
-    def spoke_to_the_end(self) -> None:
-        """Pebbo stopped speaking. Right after :meth:`add_private` that is about what came before."""
-        if time.monotonic() - self._private_since > _PRIVATE_BEGINS_SECONDS:
-            self.forget_private()
+        """Whether a private announcement is being played, or was a moment ago."""
+        return bool(self._private) and time.monotonic() < self._private_until
 
     def forget_private(self) -> None:
-        self._private = set()
+        """Nothing that is still to be understood can be the echo of a private announcement."""
+        if not self.private:
+            self._private, self._telling = [], set()
 
-    def echoes_private(self, text: str) -> bool:
-        """Whether a transcript is mostly the private announcement, also if it is a single word."""
-        said = [word for word in words(text) if word not in BACKCHANNELS | STOP_WORDS]
-        return bool(said) and sum(word in self._private for word in said) / len(said) >= _ECHO_SHARE
+    def overheard(self, text: str) -> Overheard | None:
+        """What a transcript of speech over a private announcement is. None if it holds nothing of it."""
+        said = [word for word in words(text) if word not in BACKCHANNELS]
+        content = [word for word in said if word not in _ANY_STOP]
+        if not content or is_hold_command(text):
+            return None
+        telling = not self._telling.isdisjoint(content)
+        own = sum(word in self._private for word in content)
+        if not telling and own / len(content) < _ECHO_SHARE:
+            return None
+        foreign = [word for word in content if word not in self._private and word not in _COMMON]
+        stops = len(said) > len(content)
+        # An announcement can hold a stop word itself. Then only its very wording is an echo.
+        if not foreign and (not stops or (telling and self._quotes_private(said))):
+            return Overheard.ECHO
+        if stops or LONE_STOP_WORDS.issuperset(foreign):
+            return Overheard.STOP
+        return Overheard.UNCLEAR
+
+    def _quotes_private(self, said: list[str]) -> bool:
+        private = [word for word in self._private if word not in BACKCHANNELS]
+        return any(private[at : at + len(said)] == said for at in range(len(private)))
 
     def recent_words(self) -> set[str]:
         self._forget(time.monotonic())
@@ -214,8 +266,11 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
     ends with a stop, or with a silence after which speech is a new utterance (``JOIN_SECONDS``).
 
     Speech stops a private announcement at once (``pebbo.voice.announce``), so Pebbo is often not
-    busy any more when the transcript comes. If someone spoke while it was played and the words are
-    its own, they are Pebbo's echo and never become part of the conversation.
+    busy any more when the transcript comes. What was said while it was played is therefore sorted
+    first (:meth:`overheard`). Text that holds something of the announcement never becomes part of the
+    conversation. If it holds nothing else it is Pebbo's echo and changes nothing. With a stop word
+    that is not the announcement's own, it stops Pebbo. Anything else is unclear: Pebbo gives up what
+    it was doing, and does nothing for the next turn either, because a part of it may be missing.
 
     ``ends_speech`` is for a conversation without the wake phrase:
     the wake strategy, which otherwise interrupts Pebbo on "Stopp", is not there.
@@ -268,12 +323,12 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             self._bot_speaking, self._awaiting_reply_until = True, 0.0
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
-            if not self._over_private:
-                self._spoken.spoke_to_the_end()
         elif isinstance(frame, VADUserStartedSpeakingFrame):
             if time.monotonic() - self._speech_ended > JOIN_SECONDS:
                 self._word_dropped = self._over_private = False
             self._over_private = self._over_private or self._spoken.private
+            if not self._over_private:
+                self._spoken.forget_private()
             self._floor.speech_started()
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
             self._speech_ended = time.monotonic()
@@ -284,11 +339,18 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             finally:
                 # Only now: whoever waits for these words goes on as soon as they are understood.
                 self._floor.transcribed(last=frame.finalized)
-                if frame.finalized and self._over_private:
+                if frame.finalized:
                     self._over_private = False
-                    self._spoken.forget_private()
+
+    def overheard(self, text: str) -> Overheard | None:
+        """What a transcript is that holds words of the private announcement someone spoke over."""
+        return self._spoken.overheard(text) if self._over_private else None
 
     async def _handle_transcription(self, text: str) -> None:
+        overheard = self.overheard(text)
+        if overheard is not None:
+            await self._drop_overheard(overheard)
+            return
         if is_sleep_command(text):
             self._floor.cut(stop=True)
             if self._ends_speech:
@@ -301,13 +363,6 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             self._floor.cut(stop=True)
             await self.broadcast_frame(InterruptionFrame)
             await self._start_afresh()
-            return
-        if self._over_private and self._spoken.echoes_private(text):
-            logger.debug("Heard while busy: a private announcement")
-            # Whatever else the turn held goes with it, so what follows may lack its beginning.
-            self._word_dropped = self._word_dropped or self._turn_has_words
-            self._turn_has_words = False
-            await self.trigger_reset_aggregation()
             return
         if not self.busy:
             if words(text):
@@ -323,6 +378,20 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             if kind is Utterance.BACKCHANNEL and not BACKCHANNELS.union(spoken).issuperset(words(text)):
                 self._word_dropped = True
             await self.trigger_reset_aggregation()
+
+    async def _drop_overheard(self, overheard: Overheard) -> None:
+        """Drop a transcript with words of a private announcement, and do what else it asks for."""
+        logger.debug("Heard over a private announcement: {}", overheard.value)
+        if overheard is Overheard.ECHO:
+            # Whatever else the turn held goes with it, so what follows may lack its beginning.
+            self._word_dropped = self._word_dropped or self._turn_has_words
+            self._turn_has_words = False
+            await self.trigger_reset_aggregation()
+            return
+        self._floor.cut(stop=overheard is Overheard.STOP)
+        await self.broadcast_frame(InterruptionFrame)
+        await self._start_afresh()
+        self._word_dropped = overheard is Overheard.UNCLEAR
 
     async def _keep_words(self) -> None:
         """Start a turn with what was said, or go on with the one that is open."""

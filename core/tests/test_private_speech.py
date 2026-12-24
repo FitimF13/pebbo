@@ -22,23 +22,34 @@ from pebbo.routines.tools import SAVE_QUESTION
 from pebbo.tools.mcp import DONE
 from pebbo.voice import backchannel
 from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame
-from pebbo.voice.assistant import ActionGate, ConfirmationFrame, HeardConfirmation
+from pebbo.voice.assistant import WORD_MISSING, ActionGate, ConfirmationFrame, HeardConfirmation
+from pebbo.voice.backchannel import Overheard, SpokenTextMemory
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
 REMINDER = "Sara, ich soll dich erinnern: Quittenmus einkochen."
+# A reminder that holds a stop word itself.
+WITH_STOP = "Sara, ich soll dich erinnern: Stopp die Quittenmus Maschine."
 
 
 @pytest.fixture(params=[True, False], ids=["wake phrase", "no wake phrase"])
 def play(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[Play]:
     with fake_ollama(lambda _kind, _body: {}) as ollama:
+        lines: list[str] = []
+        own_lines = logger.add(
+            lambda line: lines.append(str(line)),
+            level="TRACE",
+            filter=lambda record: str(record["name"]).startswith("pebbo"),
+        )
 
         async def run(scene: Scene) -> None:
             async with Stage(ollama, wake=request.param).running(monkeypatch) as stage:
                 await scene(stage)
                 assert not known(stage), "no model and no caption ever holds the reminder"
+            assert lines and "Quittenmus" not in str(lines)
 
         yield lambda scene: asyncio.run(run(scene))
+        logger.remove(own_lines)
 
 
 def known(stage: Stage) -> bool:
@@ -47,11 +58,11 @@ def known(stage: Stage) -> bool:
     return any(word in requests + str(stage.seen + stage.played) for word in ("Quittenmus", "einkochen"))
 
 
-async def reminded(stage: Stage, seconds: float = 0.6) -> asyncio.Future[str]:
+async def reminded(stage: Stage, seconds: float = 0.6, text: str = REMINDER) -> asyncio.Future[str]:
     """A reminder is being played."""
     before, usual = stage.announced, stage.sentence_seconds
     stage.sentence_seconds = seconds
-    said = stage.remind(REMINDER)
+    said = stage.remind(text)
     await stage.until(lambda: stage.announced > before and stage.speaking)
     stage.sentence_seconds = usual
     return said  # type: ignore[return-value]
@@ -123,6 +134,193 @@ def test_a_stop_over_a_reminder_still_stops_the_action(play: Play) -> None:
         assert await reminder == "lost"
         await stage.silence()
         assert stage.lit() == 0 and stage.played == ["Mach ich!"]
+
+    play(scene)
+
+
+async def spoken_over(stage: Stage, reminder: str, *, late: bool) -> None:
+    """Someone spoke while the reminder played. ``late``: long over when the transcript comes."""
+    said = await reminded(stage, text=reminder)
+    await stage.start_speaking()
+    assert await said == "lost"
+    await stage.stop_speaking(stage.sara.id)
+    await stage.until(lambda: not stage.speaking)
+    if late:
+        await asyncio.sleep(0.8)
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["", "late transcript"])
+@pytest.mark.parametrize(
+    ("reminder", "said"),
+    [
+        (REMINDER, "Quittenmus einkochen, nein"),
+        (REMINDER, "Quittenmus einkochen, warte"),
+        (REMINDER, "Moment, Quittenmus"),
+        (REMINDER, "Quittenmus einkochen, nicht"),
+        (REMINDER, "Ich soll dich erinnern Quittenmus einkochen stopp lass das Licht bitte aus"),
+        (WITH_STOP, "Stopp"),
+        (WITH_STOP, "Stopp die Quittenmus Maschine, nein"),
+    ],
+)
+def test_a_stop_mixed_with_the_echo_of_a_reminder_stops_the_action(
+    play: Play, reminder: str, said: str, late: bool
+) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        before = len(stage.turns())
+        await spoken_over(stage, reminder, late=late)
+        await stage.transcript(said)
+        release()
+        await stage.silence()
+        assert stage.lit() == 0 and stage.played == ["Mach ich!"]
+        assert len(stage.turns()) == before
+
+    play(scene)
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["", "late transcript"])
+@pytest.mark.parametrize(
+    "echo", ["Stopp die Quittenmus Maschine", "Ich soll dich erinnern: Stopp die Quittenmus Maschine."]
+)
+def test_the_stop_word_of_a_reminder_stops_nothing(play: Play, echo: str, late: bool) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        await spoken_over(stage, WITH_STOP, late=late)
+        await stage.transcript(echo)
+        release()
+        await stage.until(lambda: DONE in stage.played)
+        await stage.silence()
+        assert stage.lit() == 1 and stage.played == ["Mach ich!", DONE]
+        # The conversation goes on without the wake phrase.
+        stage.does(LIGHT)
+        await stage.say(stage.sara.id, "Mach das Küchenlicht an")
+        await stage.until(lambda: stage.lit() == 2)
+        await stage.silence()
+
+    play(scene)
+
+
+def test_an_echo_with_other_words_does_nothing_and_neither_does_the_next_request(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        before = len(stage.turns())
+        await spoken_over(stage, REMINDER, late=False)
+        await stage.transcript("Quittenmus einkochen und morgen das Radio")
+        release()
+        await stage.silence()
+        assert stage.lit() == 0 and len(stage.turns()) == before
+        stage.does(LIGHT)
+        await stage.say(stage.sara.id, "Mach das Küchenlicht an")
+        await stage.until(lambda: any(WORD_MISSING.say in text for text in stage.played))
+        await stage.silence()
+        assert stage.lit() == 0
+        await stage.say(stage.sara.id, "Mach das Küchenlicht an")
+        await stage.until(lambda: stage.lit() == 1)
+        await stage.silence()
+
+    play(scene)
+
+
+@pytest.mark.parametrize("said", ["Ja, Quittenmus einkochen", "Ja, Quittenmus einkochen und Zwetschgen"])
+def test_a_yes_in_the_echo_of_a_reminder_is_no_consent(play: Play, said: str) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        release()
+        await stage.silence()
+        assert question(stage)
+        stage.does(YES)
+        await spoken_over(stage, REMINDER, late=False)
+        await stage.transcript(said)
+        await stage.silence()
+        assert stage.routines() == ["draft"]
+
+    play(scene)
+
+
+@pytest.mark.parametrize("end", ["played", "lost"])
+def test_words_understood_after_a_reminder_do_not_reopen_the_question_before_it(play: Play, end: str) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        stage.sentence_seconds = 0.6
+        release()
+        await stage.until(lambda: stage.speaking)
+        await stage.start_speaking()
+        await stage.stop_speaking(stage.sara.id)
+        await stage.until(lambda: question(stage) and not stage.speaking)
+        stage.sentence_seconds = 0.12
+        reminder = await reminded(stage)
+        if end == "lost":
+            stage.hush()
+        assert await reminder == end
+        await asyncio.sleep(0.2)  # The stop has passed the whole pipeline.
+        await stage.transcript("Ja, genau, okay")
+        await stage.silence()
+        assert str(stage.played).count(SAVE_QUESTION) == 1, "it was played, so it is not said again"
+        stage.does(YES)
+        await stage.say(stage.sara.id, "Ja")
+        await stage.silence()
+        assert stage.routines() == ["draft"] and str(stage.played).count(SAVE_QUESTION) == 2
+        await stage.say(stage.sara.id, "Ja")
+        await stage.silence()
+        assert stage.routines() == ["active"]
+
+    play(scene)
+
+
+def test_a_question_heard_after_a_reminder_can_be_answered(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        reminder = await reminded(stage, 1.0)
+        release()
+        assert await reminder == "played"
+        await stage.until(lambda: question(stage) and not stage.speaking)
+        await stage.silence()
+        stage.does(YES)
+        await stage.say(stage.sara.id, "Ja")
+        await stage.silence()
+        assert stage.routines() == ["active"]
+
+    play(scene)
+
+
+def test_a_question_that_waited_behind_a_reminder_can_be_answered(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        # The question is ready while speech synthesis still works on the reminder before it.
+        said, asked = asyncio.Event(), asyncio.Event()
+        stage.slow = {"Quittenmus": said, SAVE_QUESTION: asked}
+        reminder = stage.remind(REMINDER)
+        await asyncio.sleep(0.1)
+        release()
+        await stage.until(lambda: stage.routines() == ["draft"])
+        await asyncio.sleep(0.2)
+        assert stage.announced == 0
+        said.set()
+        assert await reminder == "played" and not question(stage)
+        asked.set()
+        await stage.until(lambda: question(stage) and not stage.speaking)
+        await stage.silence()
+        stage.does(YES)
+        await stage.say(stage.sara.id, "Ja")
+        await stage.silence()
+        assert stage.routines() == ["active"]
+
+    play(scene)
+
+
+def test_a_cough_over_a_reminder_does_not_make_later_words_its_echo(
+    play: Play, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scene(stage: Stage) -> None:
+        before = len(stage.turns())
+        await spoken_over(stage, REMINDER, late=False)
+        # No transcript ever comes. Later speech is a new utterance.
+        monkeypatch.setattr(backchannel, "JOIN_SECONDS", 0.6)
+        await asyncio.sleep(0.8)
+        await stage.say(stage.sara.id, "Soll ich dich erinnern?")
+        await stage.silence()
+        assert stage.turns()[before:] == ["Soll ich dich erinnern?"]
+        assert not stage.spoken._private, "nothing can be its echo any more"
 
     play(scene)
 
@@ -257,14 +455,42 @@ def test_a_reminder_is_not_the_sound_of_a_confirmation(monkeypatch: pytest.Monke
     asyncio.run(scene())
 
 
-def test_words_of_a_reminder_count_again_once_it_was_played() -> None:
-    memory = backchannel.SpokenTextMemory()
+@pytest.mark.parametrize(
+    ("reminder", "said", "expected"),
+    [
+        (REMINDER, "Quittenmus", Overheard.ECHO),
+        (REMINDER, "Das Quittenmus einkochen, erinnern, ja", Overheard.ECHO),
+        (REMINDER, "Ich soll dich", Overheard.ECHO),
+        (REMINDER, "Ja", None),
+        (REMINDER, "Stopp", None),
+        (REMINDER, "Warte mal", None),
+        (REMINDER, "Sara, wie spät ist es?", None),
+        (REMINDER, "Nein, ich will das nicht", None),
+        (REMINDER, "Quittenmus, Schluss", Overheard.STOP),
+        (REMINDER, "Koch morgen bitte noch Quittenmus", Overheard.UNCLEAR),
+        (WITH_STOP, "Stopp die Quittenmus", Overheard.ECHO),
+        (WITH_STOP, "Stopp, stopp die Quittenmus Maschine", Overheard.STOP),
+        (WITH_STOP, "Quittenmus Maschine stopp", Overheard.STOP),
+        (WITH_STOP, "Stopp die", Overheard.STOP),
+        ("Halt mal die Leiter.", "Halt mal", Overheard.STOP),
+        ("Warte mal auf Alex.", "Warte mal", None),
+    ],
+)
+def test_what_is_heard_over_a_reminder(reminder: str, said: str, expected: Overheard | None) -> None:
+    memory = SpokenTextMemory()
+    memory.add_private(reminder)
+    assert memory.overheard(said) is expected
+
+
+def test_words_of_a_reminder_count_again_once_it_was_played(monkeypatch: pytest.MonkeyPatch) -> None:
+    memory = SpokenTextMemory()
+    memory.private_over()
     memory.add_private(REMINDER)
-    assert memory.echoes_private("Quittenmus") and memory.echoes_private("Das Quittenmus einkochen, erinnern")
-    assert not memory.echoes_private("Ja") and not memory.echoes_private("Stopp")
-    assert not memory.echoes_private("Koch morgen bitte noch Quittenmus")
-    memory.spoke_to_the_end()
-    assert memory.private, "that was the end of the answer before it"
-    memory._private_since -= 2
-    memory.spoke_to_the_end()
-    assert not memory.private and not memory.echoes_private("Quittenmus")
+    memory.forget_private()
+    assert memory.private and memory.overheard("Quittenmus"), "it is still being played"
+    memory.private_over()
+    assert memory.private, "the room and the voice detection lag behind"
+    monkeypatch.setattr(backchannel, "_PRIVATE_FADES_SECONDS", -1.0)
+    memory.private_over()
+    memory.forget_private()
+    assert not memory.private and memory.overheard("Quittenmus") is None

@@ -127,6 +127,8 @@ class Announcements:
         self._loop: asyncio.AbstractEventLoop | None = None
         # Stops the audio output at once. Set by whoever sits at the output.
         self.cutter: Callable[[], None] | None = None
+        # Told when an announcement that was being played is over, whatever became of it.
+        self.on_over: Callable[[], None] = lambda: None
 
     async def say(self, text: str, allowed: Allowed, queue: Callable[[Frame], Awaitable[None]]) -> Said:
         """Say one private announcement and report what became of it.
@@ -240,13 +242,19 @@ class Announcements:
         self.resolve(number, "played" if whole else "lost")
 
     def resolve(self, number: int, said: Said) -> None:
-        announcement = self._waiting.pop(number, None)
+        announcement = self._take(number)
         if announcement is not None and not announcement.said.done():
             announcement.said.set_result(said)
 
+    def _take(self, number: int) -> _Announcement | None:
+        announcement = self._waiting.pop(number, None)
+        if announcement is not None and announcement.stage == "playing":
+            self.on_over()
+        return announcement
+
     def _abort(self, number: int) -> None:
         """Nobody waits for this announcement any more. It must not be heard after this."""
-        announcement = self._waiting.pop(number, None)
+        announcement = self._take(number)
         if announcement is not None and announcement.stage == "playing":
             self._cut()
 
