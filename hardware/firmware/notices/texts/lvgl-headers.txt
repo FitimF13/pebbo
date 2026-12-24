@@ -1,0 +1,5 @@
+src/indev/lv_indev_gesture.h
+
+Copyright (c) 2024 EDGEMTech Ltd.
+
+Author EDGEMTech Ltd, (erik.tagirov@edgemtech.ch)
