@@ -235,9 +235,9 @@ def test_a_client_on_this_computer_gets_accepted_turns_and_nothing_of_a_private_
             # The microphone catches a part of it, then a cough, then another part.
             await talk.microphone.play(tone(0.7, ECHO_HZ))
             assert await announcement == "lost"
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.35)
             await talk.microphone.play(tone(0.4, COUGH_HZ))
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.35)
             await talk.microphone.play(tone(0.7, ECHO_HZ))
             await until(lambda: core.whisper.heard.count(ECHO) == 2, "the echo's transcripts")
             await asyncio.sleep(1.0)
