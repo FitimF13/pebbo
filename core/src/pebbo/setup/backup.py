@@ -7,7 +7,8 @@ gives a read lock instead. The two still fit together: the database is read firs
 only ever gains keys. Then it lets go of the database, encrypts, writes the
 file under an unfinished name, reads it back from the disk, opens it with the password, and only
 then gives it its name. From that moment the backup exists: whatever goes wrong later is reported
-next to it and never removes it. A preview reads and checks the same things. Nothing unencrypted
+next to it and never removes it. If the drive cannot tell whether the file got its name, the report
+says so and nothing is removed. A preview reads and checks the same things. Nothing unencrypted
 is written anywhere, and nothing in the instance is changed. An existing file is never replaced.
 
 ``verify`` opens a backup in memory and checks that it is complete. It does not look at the
@@ -19,9 +20,13 @@ Both commands contact nothing and never print a password, a credential or a key.
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
+import errno
 import getpass
 import os
 import sqlite3
+import stat
 import sys
 import tempfile
 import time
@@ -124,10 +129,6 @@ def _create(database: Path, target: Path, password: str, environ: Mapping[str, s
         return
     contents = _write(target, content, keyring, stored_settings, password, report)
     _notes(state, environ, report)
-    try:
-        vault.sync_directory(target.parent)
-    except OSError:
-        report.notes.append(f"The disk did not confirm the new file name. Check that {target} is there.")
     report.items += _describe(contents, report.data_dir)
 
 
@@ -180,7 +181,18 @@ def _describe(contents: archive.Contents, data_dir: Path) -> list[Item]:
 
 
 def _problem(error: BaseException, database: Path, report: Report) -> Item | None:
-    """Why there is no backup, or ``None`` for an error that nobody expected."""
+    """Why there is no backup, or why nobody can tell, or ``None`` for an error that nobody expected."""
+    if isinstance(error, _Unclear):
+        message = (
+            f"The drive did not answer when the finished backup got its name ({error.cause}), so it is not "
+            f"clear which name it has: {error.target} or {error.unfinished}. Keep both. Nothing was removed."
+        )
+        first, second = (
+            command(f"backup verify {shell_path(path)}", report.data_dir)
+            for path in (error.target, error.unfinished)
+        )
+        fix = f"When the drive can be read again, check the backup: {first} If it is not there: {second}"
+        return Item("backup", "failed", message, fix)
     if isinstance(error, archive.DamagedDatabase):
         return Item("database", "failed", f"{error} {_NOTHING}", command("doctor", report.data_dir))
     if isinstance(error, archive.ArchiveError | vault.VaultError):
@@ -258,7 +270,6 @@ def _at_terminal() -> bool:
     if sys.platform != "win32":
         return True
     # Windows calls every character device a terminal, also NUL. Only a console has a mode.
-    import ctypes
     import msvcrt
     from ctypes import wintypes
 
@@ -286,45 +297,110 @@ def _write(
     handle, name = tempfile.mkstemp(
         prefix=f"{target.name}-", suffix=credentials.UNFINISHED, dir=target.parent
     )
-    created = [Path(name)]
+    unfinished = Path(name)
+    naming = False
     try:
         with os.fdopen(handle, "wb") as output:
             output.write(document)
             output.flush()
             os.fsync(output.fileno())
-        contents = archive.read(created[0], password)
+        contents = archive.read(unfinished, password)
         if (contents.database, contents.keyring, contents.settings) != (database, keyring, stored_settings):
             raise archive.Damaged
-        # Takes the name only if it is free. Hard links would do this in one step, but the file
-        # systems of most USB drives have none.
-        os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        created.append(target)
-        os.replace(created[0], target)
+        naming = True
+        _publish(unfinished, target)
         report.items.append(done)
-    except BaseException:
-        if _renamed(created, len(document)):
-            # Stopped right after the backup got its name. It stays, and the report says so.
-            if done not in report.items:
-                report.items.append(done)
-            raise
-        if left := [str(path) for path in created if not _removed(path)]:
-            message = f"Not finished and no backup, delete it: {', '.join(left)}"
-            report.items.append(Item("unfinished", "failed", message))
+    except BaseException as error:
+        named = done in report.items or (naming and _is_named(unfinished, target, document))
+        if named is None:
+            raise _Unclear(target, unfinished, error) from None
+        if named and done not in report.items:  # Stopped right after the backup got its name. It stays.
+            report.items.append(done)
+        # Only ever the file under the unfinished name, which nobody else has. Never the target.
+        if not _removed(unfinished):
+            kind = "Left over from writing the backup" if named else "Not finished and no backup"
+            message = f"{kind}, delete it: {unfinished}"
+            report.items.append(Item("unfinished", "warning" if named else "failed", message))
+        if named:
+            _confirm(target, report)
         raise
+    _confirm(target, report)
     return contents
 
 
-def _renamed(created: list[Path], size: int) -> bool:
-    """Whether the finished file took the place of the empty one that kept its name free."""
+def _publish(unfinished: Path, target: Path) -> None:
+    """Give the finished file its name in one step, which fails if anything has that name."""
+    if sys.platform == "win32":
+        os.rename(unfinished, target)  # Never replaces a file on Windows.
+        return
     try:
-        return len(created) == 2 and not created[0].exists() and created[1].stat().st_size == size
-    except OSError:
-        return False
+        os.link(unfinished, target)
+    except OSError as error:
+        if error.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS):
+            raise
+        _rename_without_links(unfinished, target)
+    else:
+        unfinished.unlink()
+
+
+def _rename_without_links(unfinished: Path, target: Path) -> None:
+    """For file systems without hard links, as on most USB drives: Linux can rename without replacing."""
+    libc = ctypes.CDLL(None, use_errno=True) if sys.platform == "linux" else None
+    rename = getattr(libc, "renameat2", None)
+    code = errno.ENOSYS
+    if rename is not None:
+        current_directory, no_replace = -100, 1
+        source, goal = os.fsencode(unfinished), os.fsencode(target)
+        if rename(current_directory, source, current_directory, goal, no_replace) == 0:
+            return
+        code = ctypes.get_errno()
+    if code in (errno.EINVAL, errno.ENOSYS):
+        raise archive.ArchiveError(
+            "This place cannot protect existing files. Choose another drive or folder."
+        )
+    raise OSError(code, os.strerror(code))
+
+
+class _Unclear(Exception):
+    """The drive does not tell whether the backup got its name. Nothing may be deleted or claimed."""
+
+    def __init__(self, target: Path, unfinished: Path, cause: BaseException) -> None:
+        super().__init__()
+        self.target, self.unfinished, self.cause = target, unfinished, type(cause).__name__
+
+
+def _is_named(unfinished: Path, target: Path, document: bytes) -> bool | None:
+    """Whether the backup has its name, or ``None`` if that cannot be told for sure.
+
+    Only the content proves that the file with that name is this backup: no other has its salt. Only
+    a file that still has its unfinished name proves the opposite. A drive that is gone looks like one
+    without files, so a file that is missing proves nothing.
+    """
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            found = target.lstat()
+            alike = stat.S_ISREG(found.st_mode) and found.st_size == len(document)
+            if alike and target.read_bytes() == document:
+                return True
+        # With a second name, the backup may have got its own after all.
+        return None if unfinished.lstat().st_nlink > 1 else False
+    except (Exception, KeyboardInterrupt):
+        return None
+
+
+def _confirm(target: Path, report: Report) -> None:
+    """Have the disk confirm the new name, or say that it did not."""
+    try:
+        vault.sync_directory(target.parent)
+    except BaseException as error:
+        report.notes.append(f"The disk did not confirm the new file name. Check that {target} is there.")
+        if not isinstance(error, OSError):
+            raise
 
 
 def _removed(path: Path) -> bool:
     try:
         path.unlink(missing_ok=True)
-    except OSError:
+    except (OSError, KeyboardInterrupt):
         return False
     return True
