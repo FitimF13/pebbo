@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from datetime import timezone as fixed_timezone
 from zoneinfo import ZoneInfo
 
@@ -32,8 +32,8 @@ def now() -> datetime:
 def after(moment: datetime, elapsed: timedelta) -> datetime:
     """The moment when this much time has really passed, in the same zone.
 
-    Adding to a local time moves the hands of the clock instead, which is an hour off when the
-    clocks change in between.
+    Adding to a local time moves the hands of the clock instead. If the clocks change in
+    between, the elapsed time differs by the change in offset.
     """
     return (moment.astimezone(UTC) + elapsed).astimezone(moment.tzinfo)
 
@@ -62,7 +62,7 @@ def describe_now(reference: datetime | None = None) -> str:
 
 
 def parse_due(value: str, reference: datetime | None = None) -> datetime:
-    """Parse a reminder time the model gives as local ISO 8601 and check it is plausible.
+    """Parse an ISO 8601 reminder date with an explicit clock time and check it is plausible.
 
     A time with an offset names one instant and is taken as it is. Without one it is local time,
     which the clocks leave out or repeat when they change. Such a time is refused, not guessed.
@@ -81,6 +81,8 @@ def parse_due(value: str, reference: datetime | None = None) -> datetime:
     except (ValueError, OverflowError) as error:
         raise ValueError("Die Zeit muss im Format JJJJ-MM-TTTHH:MM angegeben werden.") from error
     if moment.tzinfo is None:
+        if moment.time() == time.min:
+            _require_explicit_time(value)
         moment = _only_instant(moment.replace(tzinfo=reference.tzinfo))
     elif offset and offset["fraction"]:
         moment = _preserve_offset_fraction(moment, offset)
@@ -91,6 +93,15 @@ def parse_due(value: str, reference: datetime | None = None) -> datetime:
     if ahead > MAX_REMINDER_AHEAD:
         raise ValueError("Erinnerungen gehen höchstens ein Jahr im Voraus.")
     return moment.astimezone(reference.tzinfo)
+
+
+def _require_explicit_time(value: str) -> None:
+    # fromisoformat treats a bare date as midnight. The date parser recognises the same date forms.
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return
+    raise ValueError("Zu diesem Datum fehlt eine Uhrzeit. Nenn mir bitte die Uhrzeit.")
 
 
 def _preserve_offset_fraction(moment: datetime, offset: re.Match[str]) -> datetime:

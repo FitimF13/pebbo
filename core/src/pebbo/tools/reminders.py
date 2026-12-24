@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
+from decimal import Decimal
 from math import isnan
 from typing import Any
 
@@ -58,7 +59,11 @@ def due_moment(arguments: dict[str, Any]) -> datetime:
             raise ValueError(_INVALID_MINUTES_MESSAGE) from error
         if isinstance(minutes, bool) or isnan(value):
             raise ValueError(_INVALID_MINUTES_MESSAGE)
-        if 0 < value <= clock.MAX_REMINDER_AHEAD / timedelta(minutes=1):
+        limit = clock.MAX_REMINDER_AHEAD // timedelta(minutes=1)
+        # Only at the limit can float rounding hide that a decimal string exceeds it.
+        if value == limit and isinstance(minutes, str) and Decimal(minutes) > limit:
+            raise ValueError(_MAX_DELAY_MESSAGE)
+        if 0 < value <= limit:
             elapsed = timedelta(minutes=value)
             if elapsed:
                 return clock.after(clock.now(), elapsed)
@@ -131,7 +136,7 @@ def register_reminder_tools(registry: ToolRegistry) -> None:
                     },
                     "due": {
                         "type": "string",
-                        "description": "Für eine Uhrzeit oder einen Tag: lokal im Format JJJJ-MM-TTTHH:MM",
+                        "description": "Für ein Datum mit Uhrzeit: lokal im Format JJJJ-MM-TTTHH:MM",
                     },
                 },
                 "required": ["text"],

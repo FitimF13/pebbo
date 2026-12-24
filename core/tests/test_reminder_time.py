@@ -327,16 +327,47 @@ def test_the_accepted_range_is_measured_between_instants(
     assert len(house.due()) == (outcome == "planned")
 
 
+@pytest.mark.parametrize("due", ["2027-11-03", "20271103", 20271103, "2027-W44-3", "2027W443"])
+def test_a_date_without_a_clock_time_asks_for_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, due: str | int
+) -> None:
+    house = Household(tmp_path, monkeypatch, "2027-11-02T12:10+01:00")
+
+    refused = house.remind(due=due)
+
+    assert not refused.ok and refused.outcome == "invalid"
+    assert "Nenn mir bitte die Uhrzeit" in refused.say
+    assert str(due) not in refused.say and house.due() == []
+
+
+@pytest.mark.parametrize("due", ["2027-11-03T00:00", "20271103T0000", "2027-11-03 00:00"])
+def test_explicit_midnight_is_a_clock_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, due: str) -> None:
+    house = Household(tmp_path, monkeypatch, "2027-11-02T12:10+01:00")
+
+    planned = house.remind(due=due)
+
+    assert planned.outcome == "planned" and planned.say == "Ich erinnere dich morgen um 00:00: Tee."
+    assert house.due() == [datetime.fromisoformat("2027-11-03T00:00+01:00").timestamp()]
+
+
 def test_the_longest_delay_is_accepted_and_nothing_beyond(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     house = Household(tmp_path, monkeypatch, "2027-03-28T01:30+01:00")
-    for beyond in (YEAR_MINUTES + 0.01, YEAR_MINUTES + 0.000000001):
+    for beyond in (
+        YEAR_MINUTES + 0.01,
+        YEAR_MINUTES + 0.000000001,
+        "527040.00000000001",
+        "5.2704000000000001e5",
+        "1e1000000000",
+    ):
         refused = house.remind(in_minutes=beyond)
         assert refused.outcome == "invalid" and "Jahr" in refused.say
-    assert house.due() == []
+        assert house.due() == []
     longest = house.remind(in_minutes=YEAR_MINUTES)
     assert longest.data["due"] == "2028-03-28T02:30:00+02:00"
+    assert house.remind(in_minutes="5.270400e5").outcome == "known"
+    assert house.remind(in_minutes="527039.99999999999").outcome == "known"
     assert house.due() == [house.time() + YEAR_MINUTES * 60]
 
 
