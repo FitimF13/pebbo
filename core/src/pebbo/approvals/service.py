@@ -33,7 +33,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from loguru import logger
@@ -196,12 +196,13 @@ class Approvals:
     ) -> bool:
         """Whether the owner approved exactly this call as a step of the routine it comes from.
 
-        The routine must still be active and approved by someone who is the owner now, and the
-        step must be what was remembered at that approval (:meth:`approve_routine`): the same
-        tool as it is defined now, the same arguments, exactly the same devices of a current
-        overview, the same need and the same rules. A script, a tool Pebbo cannot look into and
-        a call without an overview are never covered. Neither is a run that something else than the
-        clock started, or that a presence or device condition let through.
+        The routine must still be the version that runs, active and approved by someone who is
+        the owner now, and the step must be what was remembered at that approval
+        (:meth:`approve_routine`): the same tool as it is defined now, the same arguments, exactly
+        the same devices of a current overview, the same need and the same rules. A script, a tool
+        Pebbo cannot look into and a call without an overview are never covered. Neither is a run
+        that something else than the clock started, or that a presence or device condition let
+        through.
         """
         origin = context.origin
         kind, _, number = origin.partition(":")
@@ -209,6 +210,10 @@ class Approvals:
             return False
         routine, approver = self._approved_routine(int(number))
         if routine is None or approver is None or not _only_by_clock(routine):
+            return False
+        if routine.version != context.routine_version:
+            # The run belongs to a routine that was changed or replaced since it started. What the
+            # owner approved with the one that has this number now is not for this run.
             return False
         step = self._step(routine, tool, arguments, verdict)
         covered = step in self.book.granted(routine.id, approver.id)
@@ -249,26 +254,35 @@ class Approvals:
         text = json.dumps(bound, sort_keys=True, ensure_ascii=False, default=str)
         return hashlib.sha256(text.encode()).hexdigest()
 
-    async def approve_routine(self, routine_id: int) -> None:
-        """Remember what the owner just approved with a routine. Replaces what was remembered before.
+    async def approve_routine(self, shown: Routine, approver: Callable[[], Person | None]) -> Routine | None:
+        """Activate a routine the owner approves and remember what they approved with it.
+
+        ``shown`` is the version the owner saw or was read. ``approver`` is asked after the
+        devices were read, which takes a moment. It says who approves, if everything the yes
+        rests on still holds. Otherwise, or if the routine is another version by then, nothing
+        changes and the result is ``None``. The routine becomes active and what the owner
+        approved is replaced in one step.
 
         Only the steps Pebbo spelled out itself are remembered, each with the devices it reaches
         in a device list read now. A step whose read-back no longer fits, a script, a step
         without a device list and every step of a routine that not only the clock starts are left
         out, so they are held when the routine runs.
         """
-        routine = routine_book(self.store).routine(routine_id)
         overviews: dict[str, list[dict[str, str]] | None] = {}
-        for action in routine.actions if routine is not None else []:
+        for action in shown.actions:
             tool = self.registry.get(str(action.get("tool", ""))) if action.get("type") == "tool" else None
             if tool is not None and tool.source not in overviews:
                 overviews[tool.source] = await self._devices(tool, fresh=True)
-        # Nothing is awaited from here on: the routine, its approver and the tools are read again.
-        routine, approver = self._approved_routine(routine_id)
+        # Nothing is awaited from here on: the approver and the tools are read again, and the
+        # routine is only changed if it still is the version that was shown.
+        owner = approver()
+        if owner is None or owner.role != "owner":
+            return None
+        routine = replace(shown, status="active", approved_by=owner.id)
         steps: set[str] = set()
-        for action in routine.actions if routine is not None and approver is not None else []:
+        for action in routine.actions:
             tool = self.registry.get(str(action.get("tool", ""))) if action.get("type") == "tool" else None
-            if routine is None or tool is None or tool.source not in overviews:
+            if tool is None or tool.source not in overviews:
                 continue
             arguments = action.get("arguments", {})
             plan = self.registry.preview(tool.name, arguments)
@@ -278,9 +292,7 @@ class Approvals:
             held = held and _only_by_clock(routine)
             if action.get("guarded") is True and spelled_out and held:
                 steps.add(self._step(routine, tool, arguments, verdict))
-        self.book.grant(routine_id, steps, approver.id if approver is not None else None, self._now())
-        if steps and approver is not None:
-            self.book.log("routine", person_id=approver.id, via=f"routine:{routine_id}", now=self._now())
+        return self.book.approve_routine(shown, steps, owner.id, self._now())
 
     # Decisions ------------------------------------------------------------
 

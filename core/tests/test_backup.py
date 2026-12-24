@@ -51,9 +51,11 @@ from test_credentials import (
 
 from pebbo import __version__, archive, netguard, vault
 from pebbo.__main__ import main
+from pebbo.approvals.storage import ApprovalBook
 from pebbo.calendars.storage import calendar_book
 from pebbo.calendars.sync import sync_source
 from pebbo.instances.peers import Peers
+from pebbo.routines.storage import RoutineBook
 from pebbo.setup import backup, credentials, doctor
 from pebbo.setup.report import Report, shell_path
 from pebbo.store import Store
@@ -262,6 +264,38 @@ def test_backups_from_before_and_after_a_key_change_each_rebuild_a_working_insta
             modes = [stat.S_IMODE(path.stat().st_mode) for path in (restored, restored.parent / "keys")]
             assert modes == [0o600, 0o700]
     assert vault.inspect(database) == vault.Protection("ready", current=4)
+
+
+def test_a_routine_comes_back_as_itself_but_with_a_version_nobody_was_shown(
+    database: Path, target: Path, tmp_path: Path, run: Run
+) -> None:
+    protected_instance(database)
+    store = Store(database)
+    alex = store.add_person("Alex", "owner")
+    book, approvals = RoutineBook(store), ApprovalBook(store)
+    draft = book.add(
+        alex.id, "Licht", "Licht aus", {"type": "time"}, [], [], cooldown_minutes=0, daily_limit=5
+    )
+    shown = approvals.approve_routine(draft, {"synthetic-digest"}, alex.id, time.time())
+    assert shown is not None and shown.status == "active"
+    assert run("create")[0] == 0  # While the core has the database open.
+    assert book.set_status(shown, "paused") is not None
+    store.close()
+
+    with closing(archive.open_database(archive.read(target, PASSWORD).database)) as db:
+        stored = db.execute("SELECT version, uid, changed_at, status FROM routines").fetchall()
+        assert [tuple(row) for row in stored] == [(shown.version, shown.uid, shown.changed_at, "active")]
+    restored = Store(rebuilt(archive.read(target, PASSWORD), tmp_path / "restored"))
+    try:
+        book, approvals = RoutineBook(restored), ApprovalBook(restored)
+        [routine] = book.routines()
+        assert (routine.uid, routine.changed_at, routine.status) == (shown.uid, shown.changed_at, "active")
+        # What someone saw before the restore decides nothing any more.
+        assert routine.version != shown.version and book.set_status(shown, "paused") is None
+        # The approval comes along. Removing it is up to the restore, see docs/approvals.md.
+        assert approvals.granted(routine.id, alex.id) == {"synthetic-digest"}
+    finally:
+        restored.close()
 
 
 def test_a_backup_changes_nothing_in_the_instance_and_leaves_nothing_unencrypted(
