@@ -30,3 +30,4 @@ Thumbs.db
 hardware/firmware/build/
 hardware/firmware/out/
 hardware/case/print/*.step
+hardware/firmware/simulator/build/

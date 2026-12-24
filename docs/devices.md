@@ -28,8 +28,8 @@ An N100 mini PC is too slow for the language model and speech recognition. It on
    ```
    Both steps remove the saved settings, also those of an earlier Pebbo image: the body then needs the Wi-Fi password and pairing again. If settings survive because only the program was written from the build folder, the firmware ignores every saved server and deletes it at the next start. The Wi-Fi and the pairing with the same core stay.
 4. **Wi-Fi.** On first start the body opens a hotspot named `Xiaozhi-XXXX`. Join it with a phone, open `http://192.168.4.1` and enter the home Wi-Fi. The core cannot be chosen there: the field for a server that the stock firmware shows under "Advanced" is hidden. The page belongs to a component that Pebbo does not change, so it still saves a server that someone sends to it directly. The body never uses that server and deletes it at the next start.
-5. **Pair it.** The body shows and says a six-digit code. Open the control centre, section **Geräte**, and enter the code. The body connects and Pebbo greets you. A removed body must pair again.
-6. **Talk.** Say "Hey Pebbo" as with the PC app. Pressing the cap mutes the microphones. A click on the BOX-3's boot button (left side, under the case) pauses and resumes listening.
+5. **Pair it.** The body shows a six-digit code and says it once. Open the control centre, section **Geräte**, and enter the code. The body connects and Pebbo greets you. A body that was removed there goes quiet at once, soon restarts by itself (at the earliest two minutes after it was switched on) and shows a new code.
+6. **Talk.** Say "Hey Pebbo" as with the PC app. Pressing the cap mutes the microphones. A click on the BOX-3's boot button (left side, under the case) pauses and resumes listening. See [what the body shows](#what-the-body-shows).
 
 ## How it works
 
@@ -49,6 +49,24 @@ The body runs the open-source [xiaozhi-esp32](https://github.com/78/xiaozhi-esp3
 cd core
 uv run python tools/device_sim.py script.json --pair --out reply.wav
 ```
+
+## What the body shows
+
+| State | Light | Screen |
+| --- | --- | --- |
+| Starting | Lavender, running | |
+| Wi-Fi setup | Lavender, slow breathing | Name of the hotspot and `http://192.168.4.1` |
+| Waiting to be paired | Lavender, slow breathing | The six-digit code |
+| Listening | Warm, very low | The face that the core sends, asleep until "Hey Pebbo" |
+| Speaking | Warm, breathing | The face that the core sends |
+| Paused | Red, steady | Sleeping face and "Pause. Ich höre erst wieder zu, wenn du den Knopf drückst." |
+| Core or Wi-Fi out of reach | Lavender, breathing | The error with the address of the core |
+
+- **Pause:** a click on the boot button ends the conversation at once, also in the middle of a sentence. Nothing more is sent, and the microphones are switched off within 15 seconds. The pause lasts until the next click, also over a power cut. It is a function of the software. The mute button under the cap is separate and belongs to the BOX-3's own hardware; the firmware does not know its state and shows nothing for it.
+- **Night:** from 22:00 to 07:00 the light has a quarter of its brightness and the screen 10 percent. The hours are fixed. The body takes the time from the core at every start and then counts on, so it notices a change to summer time only after a restart.
+- **Touch:** a tap on the screen makes Pebbo laugh for two seconds. It never starts or ends anything.
+- **Without the core:** the body tries again by itself, at first after two seconds, later every 30 seconds, and beeps only once. At start it asks at least once a minute until the core answers.
+- **Without the Wi-Fi at start:** if the body does not find its Wi-Fi within a minute after it was switched on, for example because the router starts more slowly after a power cut, it opens the setup hotspot. It then does not look for the saved Wi-Fi again. Switch it off and on once the Wi-Fi is back.
 
 ## What the firmware can reach
 
@@ -91,3 +109,39 @@ During Wi-Fi setup the body runs an open hotspot with a web page. Someone within
 | Image | 9,818,845 | `e3d659f395171ec19cb48f7eddc3e3ca30ce02002c97add0e220005e5565f5bd` |
 
 A second build in another new folder on the same computer gave exactly the same image, byte for byte. Other computers and systems were not compared. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.
+
+## The simulator
+
+[hardware/firmware/simulator/](../hardware/firmware/simulator/) builds a program for this computer from the same prepared sources as the image (decision 121): the firmware's application, protocol, audio path, HTTP and WebSocket clients, Pebbo's board code and the network guard run unchanged. The build stops if the sources are not the pinned commit with the current patch.
+
+These parts are fakes: ESP-IDF with its tasks, timers and saved settings, the display (it keeps names of faces and texts, no pixels), the lights (they keep the colours), the touch panel, the button, the sound chip, echo cancellation and voice detection, the conversion between sample rates, Wi-Fi and its setup page. Opus is the real library, in the build that PyAV brings along, not the one for the chip. The address of the core is given when the simulator starts instead of being compiled in. The clock runs 10 to 100 times faster where the body only waits. The simulator opens connections to the one port of its core on this computer and to nothing else, and reports every attempt.
+
+The tests in [test_firmware_simulator.py](../core/tests/test_firmware_simulator.py) connect it to the real core over loopback. Only speech recognition, the language model and the voice are replaced, and all sound is silence or a tone:
+
+| Area | What is tested |
+| --- | --- |
+| Pairing | Code on the screen, read out once, own token after pairing. A body that is removed while it talks or while it is off goes quiet, gets a new code and a new token. An answer that was still on its way is not played |
+| Several bodies | Two bodies with their own tokens: sound, faces and texts reach only the one they are meant for, and removing one does not disturb the other |
+| Connection | Core off and on again, core started after the body, Wi-Fi lost, restart with a saved pairing, no Wi-Fi at start |
+| Change of the core | An image for another core on the same flash: neither core sees the token of the other. Servers saved by another firmware or through the setup page are not used, also not for the first question right after the setup |
+| Sound | Opus in both directions, microphones on while Pebbo speaks |
+| Waking | The core wakes Pebbo and sets every face; the body has no wake word of its own |
+| Pause | No packet and no recorded sound during a pause, also after a restart and when the button is pressed while the core is still answering |
+| Display, touch, light, night | Faces, messages, colours while listening, speaking, paused and without the core, a tap, a body without a touch panel, both edges of the night |
+| Errors | Broken messages and packets, a core that offers foreign firmware, servers, faces or announcements |
+| Network | HTTP, TCP, TLS, UDP, MQTT and WebSocket to anything but the core are refused |
+
+See [development](development.md#body-simulator) for the commands.
+
+## Still to check on a real body
+
+The simulator says nothing about the hardware. A target build shows that the image can be built, not that it runs. None of this has been tested yet:
+
+- The image starts on a BOX-3, with enough memory and stack in long use.
+- The mute button really silences the microphones while the firmware runs. The simulator tests only the pause of the software.
+- The touch panel answers at one of its two addresses, and how the red circle below the screen behaves.
+- The light chain on IO39: order of the colours, brightness, all 27 lights.
+- Echo cancellation in the printed case, interrupting Pebbo while it speaks, and how far away "Hey Pebbo" is heard.
+- Wi-Fi setup with a phone, range, and coming back after the router was off.
+- Readability of the code and texts, screen brightness by day and at night.
+- Delay between speaking and hearing the answer.

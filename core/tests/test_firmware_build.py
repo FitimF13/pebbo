@@ -156,6 +156,8 @@ def test_the_patch_leaves_no_way_to_choose_another_core() -> None:
     assert '-    std::string url = settings.GetString("ota_url");' in ota
     assert re.findall(r"^\+    (?!//)(.*)$", ota, re.MULTILINE) == ["return CONFIG_OTA_URL;"]
     assert "+    config.show_ota_config = false;" in files["main/boards/common/wifi_board.cc"]
+    # What the board erases at start is written to the flash, not only forgotten until a restart.
+    assert files["main/settings.cc"].count("+        dirty_ = true;") == 2
     socket = files["main/protocols/websocket_protocol.cc"]
     assert '-    std::string url = settings.GetString("url");' in socket
     assert "+    std::string url = CONFIG_OTA_URL;" in socket

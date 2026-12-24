@@ -6,11 +6,14 @@
 #include <esp_log.h>
 #include <http_client.h>
 
+#include <atomic>
 #include <utility>
 
 #define TAG "CoreOnlyNetwork"
 
 namespace {
+
+std::atomic<unsigned> connections = 0;
 
 NetworkError Refused() { return NetworkError::NetworkUnavailable(); }
 
@@ -29,6 +32,7 @@ public:
         }
         auto result = inner_->Connect(host, port);
         connected_ = result.has_value();
+        connections += result.has_value() ? 1 : 0;
         if (!inner_->connected()) {
             connected_ = false;  // Closed again before the line above.
         }
@@ -100,6 +104,8 @@ public:
 };
 
 }  // namespace
+
+unsigned CoreOnlyNetwork::Connections() { return connections; }
 
 void CoreOnlyNetwork::ForgetOtherServers() {
     Settings("wifi", true).EraseKey("ota_url");

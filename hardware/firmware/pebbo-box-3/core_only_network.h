@@ -20,6 +20,9 @@ public:
     // address at home is still not a server that anyone agreed to.
     static std::string CoreUrl() { return CONFIG_OTA_URL; }
 
+    // How often a connection to the core was made since the start.
+    static unsigned Connections();
+
     std::unique_ptr<Http> CreateHttp(int connect_id = -1) override;
     std::unique_ptr<Tcp> CreateTcp(int connect_id = -1) override;
     std::unique_ptr<WebSocket> CreateWebSocket(int connect_id = -1) override;

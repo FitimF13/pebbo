@@ -80,7 +80,7 @@ index 8577324..5fa43fb 100644
  if(CONFIG_XIAOZHI_NETWORK_ETHERNET AND CONFIG_XIAOZHI_ETH_PHY_IP101)
      list(APPEND MAIN_PRIV_REQUIRES_EXTRA espressif__ip101)
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..9c0f5a8 100644
+index 300a36c..921ee19 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -6,7 +6,6 @@
@@ -91,7 +91,72 @@ index 300a36c..9c0f5a8 100644
  #include "settings.h"
  #include "system_info.h"
  #include "text_glyph_payload.h"
-@@ -574,14 +573,8 @@ void Application::InitializeProtocol() {
+@@ -212,8 +211,8 @@ void Application::Run() {
+                 StopNotification();
+             }
+             SetDeviceState(kDeviceStateIdle);
+-            Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "cancel",
+-                  Lang::Sounds::OGG_EXCLAMATION);
++            // Pebbo: without a sound, because this repeats for as long as the core is off.
++            Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "cancel");
+         }
+ 
+         if (bits & MAIN_EVENT_NETWORK_CONNECTED) {
+@@ -386,7 +385,8 @@ void Application::HandleActivationDoneEvent() {
+     auto& board = Board::GetInstance();
+     board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+ 
+-    if (!has_error) {
++    // Pebbo: silent after a restart that nobody asked for.
++    if (!has_error && esp_reset_reason() != ESP_RST_SW) {
+         Schedule([this]() {
+             // Play the success sound to indicate the device is ready
+             audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
+@@ -479,7 +479,8 @@ void Application::CheckAssetsVersion() {
+ }
+ 
+ void Application::CheckNewVersion() {
+-    const int MAX_RETRY = 10;
++    // Pebbo: the core may come back at any time, so this never gives up.
++    const int MAX_RETRY_DELAY = 60;
+     int retry_count = 0;
+     int retry_delay = 10;  // Initial retry delay in seconds
+ 
+@@ -491,10 +492,6 @@ void Application::CheckNewVersion() {
+         auto check = ota_->CheckVersion();
+         if (!check) {
+             retry_count++;
+-            if (retry_count >= MAX_RETRY) {
+-                ESP_LOGE(TAG, "Too many retries, exit version check");
+-                return;
+-            }
+ 
+             const auto& err = check.error();
+             char error_message[160];
+@@ -513,17 +510,18 @@ void Application::CheckNewVersion() {
+                 alert_message_length >= static_cast<int>(sizeof(buffer))) {
+                 snprintf(buffer, sizeof(buffer), "%s", err.Message());
+             }
+-            Alert(Lang::Strings::ERROR, buffer, "cloud_off", Lang::Sounds::OGG_EXCLAMATION);
++            Alert(Lang::Strings::ERROR, buffer, "cloud_off",
++                  retry_count == 1 ? Lang::Sounds::OGG_EXCLAMATION : std::string_view());
+ 
+-            ESP_LOGW(TAG, "Check new version failed, retry in %d seconds (%d/%d)", retry_delay,
+-                     retry_count, MAX_RETRY);
++            ESP_LOGW(TAG, "Check new version failed, retry in %d seconds (%d)", retry_delay,
++                     retry_count);
+             for (int i = 0; i < retry_delay; i++) {
+                 vTaskDelay(pdMS_TO_TICKS(1000));
+                 if (GetDeviceState() == kDeviceStateIdle) {
+                     break;
+                 }
+             }
+-            retry_delay *= 2;  // Double the retry delay
++            retry_delay = std::min(retry_delay * 2, MAX_RETRY_DELAY);
+             continue;
+         }
+         retry_count = 0;
+@@ -574,14 +572,8 @@ void Application::InitializeProtocol() {
  
      display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
  
@@ -108,6 +173,68 @@ index 300a36c..9c0f5a8 100644
  
      protocol_->OnConnected([this]() { DismissAlert(); });
  
+@@ -775,8 +767,17 @@ void Application::ShowActivationCode(const std::string& code, const std::string&
+          digit_sound{'6', Lang::Sounds::OGG_6}, digit_sound{'7', Lang::Sounds::OGG_7},
+          digit_sound{'8', Lang::Sounds::OGG_8}, digit_sound{'9', Lang::Sounds::OGG_9}}};
+ 
++    // Pebbo: show the code itself, and read each one out only once.
++    const std::string status = "Code " + code;
++    const std::string text = code + ": " + message;
++    if (code == announced_code_) {
++        Alert(status.c_str(), text.c_str(), "link");
++        return;
++    }
++    announced_code_ = code;
++
+     // This sentence uses 9KB of SRAM, so we need to wait for it to finish
+-    Alert(Lang::Strings::ACTIVATION, message.c_str(), "link", Lang::Sounds::OGG_ACTIVATION);
++    Alert(status.c_str(), text.c_str(), "link", Lang::Sounds::OGG_ACTIVATION);
+ 
+     for (const auto& digit : code) {
+         auto it = std::find_if(digit_sounds.begin(), digit_sounds.end(),
+@@ -815,6 +816,17 @@ void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT
+ 
+ void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
+ 
++void Application::EndConversation() {
++    Schedule([this]() {
++        if (protocol_) {
++            protocol_->CloseAudioChannel();
++        }
++        while (audio_service_.PopPacketFromSendQueue())
++            ;
++        audio_service_.ResetDecoder();
++    });
++}
++
+ void Application::HandleToggleChatEvent() {
+     auto state = GetDeviceState();
+ 
+diff --git a/main/application.h b/main/application.h
+index 866c2a7..31d036e 100644
+--- a/main/application.h
++++ b/main/application.h
+@@ -110,6 +110,12 @@ public:
+      */
+     void StopListening();
+ 
++    /**
++     * Pebbo: end the conversation at once, whatever the device is doing in it (thread-safe).
++     * No sound leaves the device after this until the next conversation.
++     */
++    void EndConversation();
++
+     void Reboot();
+     void WakeWordInvoke(const std::string& wake_word);
+     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
+@@ -159,6 +165,7 @@ private:
+     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
+     int clock_ticks_ = 0;
+     TaskHandle_t activation_task_handle_ = nullptr;
++    std::string announced_code_;  // Pebbo: the pairing code that was read out
+ 
+ 
+     // Event handlers
 diff --git a/main/boards/common/wifi_board.cc b/main/boards/common/wifi_board.cc
 index 1c48fad..4e05b08 100644
 --- a/main/boards/common/wifi_board.cc
@@ -121,8 +248,22 @@ index 1c48fad..4e05b08 100644
      config.show_sleep_config = true;
  
      // Set a DHCP hostname so the router shows a friendly name instead of "espressif".
+diff --git a/main/display/lcd_display.cc b/main/display/lcd_display.cc
+index 7be9bad..f6d8b3a 100644
+--- a/main/display/lcd_display.cc
++++ b/main/display/lcd_display.cc
+@@ -1155,7 +1155,8 @@ void LcdDisplay::SetChatMessage(const char* role, const char* content) {
+     if (bottom_bar_ != nullptr) {
+         if (content == nullptr || content[0] == '\0') {
+             lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
+-        } else if (!hide_subtitle_) {
++        } else if (!hide_subtitle_ || strcmp(role, "system") == 0) {
++            // Pebbo: only what people say stays hidden. Codes, hints and errors must be seen.
+             lv_obj_remove_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
+         }
+     }
 diff --git a/main/ota.cc b/main/ota.cc
-index 253abfa..405c973 100644
+index 253abfa..67fcded 100644
 --- a/main/ota.cc
 +++ b/main/ota.cc
 @@ -57,16 +57,8 @@ Ota::~Ota() {
@@ -144,6 +285,16 @@ index 253abfa..405c973 100644
  }
  
  std::unique_ptr<Http> Ota::SetupHttp() {
+@@ -525,7 +517,8 @@ std::string Ota::GetActivationPayload() {
+ }
+ 
+ esp_err_t Ota::Activate() {
+-    if (!has_activation_challenge_) {
++    // Pebbo: the core pairs with the code alone, so no challenge is needed to ask for the result.
++    if (!has_activation_code_ && !has_activation_challenge_) {
+         ESP_LOGW(TAG, "No activation challenge found");
+         return ESP_FAIL;
+     }
 diff --git a/main/protocols/websocket_protocol.cc b/main/protocols/websocket_protocol.cc
 index 047805c..3f49a5b 100644
 --- a/main/protocols/websocket_protocol.cc
@@ -160,3 +311,23 @@ index 047805c..3f49a5b 100644
      std::string token = settings.GetString("token");
      int version = settings.GetInt("version");
      if (version != 0) {
+diff --git a/main/settings.cc b/main/settings.cc
+index 3b40622..aaaaf3d 100644
+--- a/main/settings.cc
++++ b/main/settings.cc
+@@ -94,6 +94,7 @@ void Settings::EraseKey(const std::string& key) {
+         if (ret != ESP_ERR_NVS_NOT_FOUND) {
+             ESP_ERROR_CHECK(ret);
+         }
++        dirty_ = true;  // Pebbo: what is erased must be gone after a restart, too.
+     } else {
+         ESP_LOGW(TAG, "Namespace %s is not open for writing", ns_.c_str());
+     }
+@@ -102,6 +103,7 @@ void Settings::EraseKey(const std::string& key) {
+ void Settings::EraseAll() {
+     if (read_write_) {
+         ESP_ERROR_CHECK(nvs_erase_all(nvs_handle_));
++        dirty_ = true;
+     } else {
+         ESP_LOGW(TAG, "Namespace %s is not open for writing", ns_.c_str());
+     }

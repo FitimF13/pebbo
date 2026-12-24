@@ -53,6 +53,18 @@ python hardware/firmware/build_firmware.py --core http://127.0.0.1:8100
 
 To update a component, change its version in `hardware/firmware/xiaozhi/idf_component.yml`, delete `dependencies.lock` in the build folder, let `idf.py reconfigure` write a new one and copy it back. Take only versions that have been public for at least 7 days, and check licence and network code again.
 
+### Body simulator
+
+The body's firmware also runs on this computer, against the real core and without a device, see [the simulator](devices.md#the-simulator). It needs the prepared sources from a firmware build and a C++23 compiler (g++ 13, clang 18 or `zig c++`):
+
+```sh
+python hardware/firmware/simulator/build_simulator.py --cxx "g++"
+cd core
+PEBBO_BODY_SIMULATOR=../hardware/firmware/simulator/build/simulator uv run pytest tests/test_firmware_simulator.py
+```
+
+On Windows the program is called `simulator.exe`. Add `--source` if the firmware was built with `--work`: the sources are in its folder `xiaozhi`. After a change of `pebbo.patch`, run the firmware build again first. Without `PEBBO_BODY_SIMULATOR` these tests are skipped, also in CI, so run them after every change in `hardware/firmware/` or in the core's gateway for bodies.
+
 ## Run locally
 
 See [running Pebbo](running.md) for the voice setup. Without the voice pipeline:
