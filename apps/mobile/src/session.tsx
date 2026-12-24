@@ -8,7 +8,12 @@ import type { Credentials } from './pairing';
 export interface Session {
   credentials: Credentials;
   client: AppClient;
-  /** Unpair on purpose, from the settings. Returns whether the core knows. */
+  /** Whether the session still holds. False once this phone was removed, and while it is being unpaired. */
+  active(): boolean;
+  /**
+   * Unpair on purpose, from the settings. Returns whether the core knows. If the session has ended
+   * already, this does nothing and returns false.
+   */
   unpair(): Promise<boolean>;
   /**
    * Which error it was, for `strings.errors`. If the core removed this phone, the app returns to
