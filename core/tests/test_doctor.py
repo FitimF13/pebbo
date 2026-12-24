@@ -261,8 +261,10 @@ def test_a_public_model_address_is_not_contacted(ready: Run, monkeypatch: pytest
 
 def test_free_port(tmp_path: Path) -> None:
     # Let the operating system choose the port at the actual bind, without releasing it first.
-    (item,) = doctor._port(ServerConfig(host="127.0.0.1", port=0), tmp_path)
-    assert item.status == "ok" and "is free" in item.message
+    port, control_centre = doctor._port(ServerConfig(host="127.0.0.1", port=0), tmp_path)
+    assert port.id == "port" and port.status == "ok" and "is free" in port.message
+    # On this address the control centre can be opened as well, which is a finding of its own.
+    assert control_centre.id == "control_centre" and control_centre.status == "ok"
 
 
 def test_port_in_use(ready: Run) -> None:

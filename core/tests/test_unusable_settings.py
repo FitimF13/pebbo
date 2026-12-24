@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
+from datetime import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 from test_stored_addresses import EVERYWHERE, MODEL, SECRET, clean_process, probes, run_doctor
 
-from pebbo import settings
+from pebbo import clock, settings
 from pebbo.__main__ import main
+from pebbo.config import ServerConfig, VoiceConfig
 
 # The fixtures of the stored address tests.
 __all__ = ["clean_process", "probes"]
@@ -258,7 +261,7 @@ def test_a_broken_pair_of_coordinates_is_corrected_or_removed_by_naming_it(
 
 
 def test_the_message_for_half_a_pair_names_what_to_do(
-    tmp_path: Path, capsys: Output, never_started: None
+    tmp_path: Path, capsys: Output, never_started: None, probes: Probes
 ) -> None:
     store(tmp_path, latitude="x", longitude="8")
     assert main(["serve", "--data-dir", str(tmp_path)]) == 2
@@ -266,9 +269,20 @@ def test_the_message_for_half_a_pair_names_what_to_do(
     # Only the half that is wrong, and the way out. Not a second problem that does not exist.
     assert "latitude must be" in said and "set together" not in said and "--unset NAME" in said
 
+    # A half that is stored alone is completed or removed with the same two commands.
     store(tmp_path, longitude="8")
     assert main(["serve", "--data-dir", str(tmp_path)]) == 2
-    assert "latitude and longitude must be set together" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert "latitude and longitude must be set together" in said and "--unset NAME" in said
+    _code, items, _printed = run_doctor(tmp_path, capsys)
+    assert "setup --set NAME=VALUE" in items["settings"]["fix"] and "--unset NAME" in items["settings"]["fix"]
+
+    # Written by hand as something no version stored, it is corrected by hand, and nothing says otherwise.
+    store(tmp_path, longitude=["8"])
+    assert main(["serve", "--data-dir", str(tmp_path)]) == 2
+    assert "--unset NAME" not in capsys.readouterr().err
+    _code, items, _printed = run_doctor(tmp_path, capsys)
+    assert "setup --set" not in items["settings"]["fix"]
 
 
 # The copy of the earlier file ---------------------------------------------------
@@ -296,3 +310,118 @@ def test_setup_says_that_the_earlier_value_stays_in_the_copy(tmp_path: Path, cap
     code, report, _printed = setup(tmp_path, capsys, "--set", "port=8385")
     assert code == 0 and not [note for note in report["notes"] if ".bak" in note]
     assert copy.read_bytes() == current and SECRET.encode() not in copy.read_bytes()
+
+
+# What serve refuses, and what only the doctor refuses ---------------------------
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The core and the download, recorded at the point where the real ones would begin."""
+    begun: list[str] = []
+
+    def record(command: str) -> Callable[[], int]:
+        def begin() -> int:
+            begun.append(command)
+            return 0
+
+        return begin
+
+    monkeypatch.setattr("pebbo.__main__._serve", record("serve"))
+    monkeypatch.setattr("pebbo.__main__._download_models", record("download-models"))
+    return begun
+
+
+def run(capsys: Output, *words: str | Path) -> tuple[int, str]:
+    """A command in a process of its own, as far as the environment goes."""
+    before = dict(os.environ)
+    code = main([*map(str, words)])
+    os.environ.clear()
+    os.environ.update(before)
+    captured = capsys.readouterr()
+    return code, captured.out + captured.err
+
+
+# The variables _check_configuration in pebbo.__main__ refuses, each with a value it refuses.
+REFUSED_BY_SERVE = {
+    "PEBBO_LLM_BASE_URL": f"http://user:{SECRET}@127.0.0.1:9/v1",
+    "PEBBO_LOG_LEVEL": SECRET,
+    "PEBBO_PORT": SECRET,
+    "PEBBO_TTS_PITCH": SECRET,
+    "PEBBO_CONVERSATION_TIMEOUT": SECRET,
+}
+# Values the doctor does not accept and serve starts with, and what Pebbo then works with.
+ONLY_THE_DOCTOR_REFUSES: dict[str, tuple[str, str, Callable[[], bool]]] = {
+    "hours without minutes": (
+        "PEBBO_QUIET_HOURS",
+        "21-6",
+        lambda: clock.quiet_hours() == (time(21), time(6)),
+    ),
+    "no hours": ("PEBBO_QUIET_HOURS", "abc", lambda: clock.quiet_hours() == (time(22), time(7))),
+    "a switch in words": ("PEBBO_KEEP_GPU_AWAKE", "yes", lambda: VoiceConfig().keep_gpu_awake is False),
+    "a port that does not exist": ("PEBBO_PORT", "70000", lambda: ServerConfig().port == 70000),
+    "a pitch out of range": ("PEBBO_TTS_PITCH", "5", lambda: VoiceConfig().tts_pitch == 5.0),
+    "no host": ("PEBBO_HOST", "no host", lambda: ServerConfig().host == "no host"),
+}
+
+
+@pytest.mark.parametrize("variable", REFUSED_BY_SERVE)
+def test_serve_and_the_doctor_both_refuse_these_variables(
+    instance: Path, capsys: Output, probes: Probes, started: list[str], variable: str
+) -> None:
+    os.environ[variable] = REFUSED_BY_SERVE[variable]
+
+    for command in ("serve", "download-models"):
+        code, printed = run(capsys, command, "--data-dir", instance)
+        assert code == 2 and SECRET not in printed
+    code, items, printed = run_doctor(instance, capsys)
+
+    assert started == []
+    nothing_was_checked(code, items, printed, probes)
+    assert variable in items["environment"]["message"]
+
+
+@pytest.mark.parametrize("case", ONLY_THE_DOCTOR_REFUSES)
+def test_serve_starts_with_variables_that_only_the_doctor_refuses(
+    instance: Path, capsys: Output, probes: Probes, started: list[str], case: str
+) -> None:
+    variable, value, pebbo_works_with_it = ONLY_THE_DOCTOR_REFUSES[case]
+    os.environ[variable] = value
+
+    for command in ("serve", "download-models"):
+        assert run(capsys, command, "--data-dir", instance)[0] == 0
+    assert started == ["serve", "download-models"] and pebbo_works_with_it()
+
+    # The doctor cannot tell what Pebbo makes of the value, so it checks nothing and says so.
+    code, items, printed = run_doctor(instance, capsys)
+    nothing_was_checked(code, items, printed, probes)
+    assert variable in items["environment"]["message"]
+
+
+def test_serve_refuses_a_web_app_directory_that_is_not_there(
+    instance: Path, tmp_path: Path, capsys: Output, started: list[str]
+) -> None:
+    assert run(capsys, "setup", "--data-dir", instance, "--set", f"web_dist={tmp_path / 'missing'}")[0] == 0
+
+    for command in ("serve", "download-models"):
+        code, printed = run(capsys, command, "--data-dir", instance)
+        assert code == 2 and "web_dist is not a directory" in printed
+    assert started == []
+
+
+def test_only_serve_the_download_and_setup_stop_at_unusable_settings(
+    instance: Path, capsys: Output, probes: Probes, started: list[str]
+) -> None:
+    content = store(instance, **CONFIGURED | {"llm_base_url": f"http://user:{SECRET}@192.168.1.30:11500/v1"})
+
+    for words in (["serve"], ["download-models"], ["setup"], ["setup", "--set", "port=8124"]):
+        code, printed = run(capsys, *words, "--data-dir", instance)
+        assert code == 2 and "llm_base_url" in printed and SECRET not in printed
+    assert started == [] and (instance / settings.FILE_NAME).read_bytes() == content
+
+    # The doctor reports it, and the commands for credentials do not read the settings.
+    code, items, printed = run_doctor(instance, capsys)
+    nothing_was_checked(code, items, printed, probes)
+    code, printed = run(capsys, "secrets", "migrate", "--dry-run", "--json", "--data-dir", instance)
+    assert code == 0 and json.loads(printed)["ok"] and SECRET not in printed
+    assert (instance / settings.FILE_NAME).read_bytes() == content

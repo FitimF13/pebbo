@@ -33,7 +33,7 @@ class SettingsError(ValueError):
     """The settings cannot be used. ``problems`` are safe to show and to share.
 
     ``unusable`` names the stored settings whose value is not accepted, by an earlier version's
-    rules perhaps. ``pebbo setup`` can replace or remove exactly those.
+    rules perhaps, or lacks its other half. ``pebbo setup`` can replace or remove exactly those.
     """
 
     def __init__(self, problems: Iterable[str], unusable: Iterable[str] = ()) -> None:
@@ -318,6 +318,9 @@ def _parsed(path: Path, document: Any, exists: bool, replacing: Collection[str] 
     pair = ("latitude", "longitude")
     if ("latitude" in stored) != ("longitude" in stored) and not any(name in replacing for name in pair):
         problems.append("latitude and longitude must be set together.")
+        # The half that is there cannot be used alone. Setup completes or removes it like the others,
+        # unless it was written by hand as something no version stored.
+        unusable += [name for name in pair if name in values and name not in unusable]
     if problems:
         raise SettingsError(problems, unusable)
     return SettingsFile(path, exists, document, values, [name for name in stored if name not in SETTINGS])

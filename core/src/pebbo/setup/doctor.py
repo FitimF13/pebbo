@@ -8,9 +8,10 @@ it contacts nothing, because its addresses are not reviewed. The same goes for a
 cannot be read, because it can be the one of such an instance.
 
 It never checks a default in place of what was configured. While the settings file or a ``PEBBO_*``
-variable is not usable, nobody knows which addresses, models and files this instance uses, and
-``pebbo serve`` would not start with them. The doctor then reports that, contacts and probes
-nothing and calls nothing fine that it did not look at.
+variable is not usable, the doctor cannot tell which addresses, models and files this instance
+uses. It then reports that, contacts and probes nothing and calls nothing fine that it did not
+look at. That is stricter than ``pebbo serve``, which refuses only what ``_check_configuration``
+in :mod:`pebbo.__main__` names and reads every other variable in its own way.
 """
 
 from __future__ import annotations
@@ -105,15 +106,14 @@ def run_doctor(
     ]
     standing = restored.standing(database)
     settled = not invalid and _readable(data_dir)
+    if standing != "free" or not settled:
+        # Held back, a download and the control centre are refused, and paths and addresses were
+        # written for the earlier computer. Without usable settings, the defaults are not what this
+        # instance was set up with: checking them would ask addresses nobody configured and report
+        # on a port and a model Pebbo may not use.
+        checks = [check for check in checks if check[0] not in _LATER]
     if standing != "free":
-        # Until then a download and the control centre are refused, and paths and addresses were
-        # written for the earlier computer.
-        checks = [check for check in checks if check[0] not in _LATER]
         report.items.append(_not_free(standing, database, data_dir))
-    elif not settled:
-        # The defaults are not what this instance was set up with. Checking them instead would ask
-        # addresses nobody configured and report on a port and a model Pebbo would not use.
-        checks = [check for check in checks if check[0] not in _LATER]
     if stack is not None and standing == "free" and settled:
         checks.append(("managed_home", lambda: stack.check(data_dir)))
     for name, check in checks:
