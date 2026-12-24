@@ -32,11 +32,11 @@ The first column has the names the check prints. A test compares them with this 
 | `hold:BOX-3 left`, `hold:BOX-3 right`, `hold:BOX-3 back` | Nothing that is attached to the head stands near these sides of the BOX-3 | Inside the head, only the visor in front keeps it in place. Taking the loose ribs away would not cure this | As above. The speaker is on the right side of the BOX-3, so a rib joined to the wall there must leave a way for the sound |
 | `pins:head` | A 12 mm dowel reaches 4.5 mm into the BOX-3 (32 mm³ each). The hole in the front half is only 1.2 mm deep, half the dowel needs 6 mm. The holes are in loose pieces | The halves cannot be closed over the dowels. A normal M3x12 screw does not go in either: its head is wider than the 3.2 mm hole | Move the dowels beside or above the BOX-3, with deep enough holes in both halves |
 | `path:cap_light/cap` | The light (68 x 52 mm) lies in a hollow that is closed all around | The light cannot be put into the cap, and supports inside cannot come out | Split the cap into dome and floor |
-| `gap:cap_light/cap` | At one point near the top both surfaces touch instead of being 0.3 mm apart. The flat triangles of the export lie up to 0.47 mm inside the curves of cap and light, although the export asks for 0.02 mm | The parts jam or need sanding. The source itself leaves room | Export these curved surfaces finer, and find out why the tolerance has no effect on them |
+| `gap:cap_light/cap` | The clearance grid detects a local overlap instead of 0.3 mm of air. The flat triangles of the export lie up to 0.47 mm inside the curves of cap and light, although the export asks for 0.02 mm | The parts may jam. The nominal source leaves room | Export these curved surfaces finer, and find out why the tolerance has no effect on them |
 | `path:wing_glow_left/wing_left`, `path:wing_glow_right/wing_right`, `path:wing_cover_left/wing_left` | A 1.6 mm wall closes the back of both wings, although the source calls them open at the back | Inlays, LED and cover cannot be put in | Cut the hollow through to the back |
 | `gap:wing_glow_left/wing_left`, `gap:wing_glow_right/wing_right` | Each file has two pieces as expected, but both belong to the upper slot: the inlay and its lip, 0.3 mm apart. Nothing is there for the lower slot | The lower slots stay open, and the lips hold on to nothing. The function in the source keeps the two largest pieces, and these are the wrong ones | Join each lip to its inlay, so that two pieces are two inlays |
 | `tool:front left head screw`, `tool:front right head screw` | Below these screws are the torso's floor, the shelf of the bracket and the bracket itself. The floor is open only up to 36 mm from the middle, the screws are 42 mm away | No straight screwdriver reaches them. Whether the two rear screws are free depends on the real bracket | Moving the screws or cutting the shelf is not enough, because beside the BOX-3 no place is above the opening. It takes passages through shelf and floor, or another way to fasten the front |
-| `mute:wires` | The opening at the side of the plunger is 4.0 mm high and lies completely inside the guide, 0.35 mm from its wall | The wires of the cap light cannot leave the plunger | Cut a slot into the guide or shorten it. Below the guide there is no room: the flange fills the 2 mm there |
+| `mute:wires` | The 4.0 mm side opening lies inside the guide, 0.35 mm from its wall. A 3.199 mm gauge based on the bore fails at every sampled height along the 6.35 mm side path | No exit demonstrated for that diameter. The actual bundle diameter and bend radius are unknown | Measure the bundle and provide a slot or shorten the guide. The flange occupies the 2 mm below it |
 
 ## Not checked
 
@@ -80,16 +80,16 @@ The steps are those in the [assembly](README.md#assembly).
 | --- | --- | --- |
 | Outer sizes and places of base, ring, torso, head, visor, cap, plunger and wings, each side by itself | at most 0.17 mm off (visor) | outlines in `pebbo_case.py` |
 | Cap light, left cover | checked by their fit in cap and wing. The size of the right cover is only compared with the left one | |
-| Room around the BOX-3, at the place the source gives it | 0.30 mm in torso, head and visor, 0.30 mm below the plunger | 0.3 mm |
+| Sampled clearances at the source position of the BOX-3 | 0.30 to 0.31 mm at torso, head and visor, 0.30 mm below the plunger | 0.3 mm |
 | Cap's pins in the head | 0.15 mm on each side of each pin | half of `FIT` |
 | Visor in the head | 0.30 mm | 0.3 mm |
 | Wing pegs in the torso, left cover in its wing | 0.28 to 0.30 mm | 0.3 mm |
 | Screw holes, insert holes | 3.40 mm, 4.20 mm | 3.4 mm, 4.2 mm |
 | M3x40 through base and ring | 3.4 mm in an insert hole 4.0 mm deep | |
 | M3x8 through the torso's top plate | 5.0 mm in insert holes 6.5 mm deep | |
-| Both microphone ports | free up to the glass, 1.5 mm to spare | |
+| Both microphone ports | No obstruction on the 0.05 mm grid through the visor and front half up to the glass. Minimum margin at the sampled visor section 1.5 mm | |
 | Sound from the head into the torso | 493 mm² open straight through both plates after excluding the screws, more than the 403 mm² of the dot grille. The way from the speaker to this opening is not checked | 50 × 10 mm opening centred 9 mm behind the BOX-3 |
-| Order of the assembly | each part named in the steps has a straight way in, except for the findings and open points above | |
+| Straight assembly paths | For the pairs checked, except for the findings and open points above, the sampled obstruction is below 1 mm². The complete assembly sequence is unverified | |
 
 A clearance passes only if its narrowest place is neither smaller nor larger than the source says, give or take 0.08 mm for the triangles of the files. That is judged on both sides of each axis across the joint, for each pin and each inlay by itself, and at least 1 mm² on each side has to be that close. Where a joint gets wider away from there is not judged. Whether the clearances are right for a certain printer and filament only a test print shows, above all the 0.15 mm of the cap.
 
@@ -125,7 +125,7 @@ These need the real parts. Until then, the numbers in the source are assumptions
 
 ## For a new export
 
-`check_print.py --print FOLDER --source FILE` checks other files against the source they come from. The source is parsed and never run: only plain arithmetic in it is worked out, so a value that needs the CAD library cannot be read. What is missing becomes `open` or `FAIL`, never `ok`. A source has to offer:
+`check_print.py --print FOLDER --source FILE` checks other files against the source they come from. Only arithmetic is evaluated. The checker never runs the source. Plain assignments and flat tuple or list unpacking take effect in source order. A later assignment cannot change an earlier calculation. Use one definition per helper and keep dimensions out of conditional assignments. Unsupported or missing inputs leave the affected checks open or stop assembly checks with a failure.
 
 | Name | What | If it is missing |
 | --- | --- | --- |
@@ -146,8 +146,8 @@ These need the real parts. Until then, the numbers in the source are assumptions
 What the check expects of the shape:
 
 - Each half of the head has at least two screws, one on the left and one on the right. The base has at least three that surround the middle, so no two neighbours are 180 degrees or more apart. Screws less than 6 mm apart count as one.
-- A nominal 3 mm shank must get through the base and ring or the top plate of the torso, and into the insert hole as far as the calculated grip. Rays 0.1 mm apart check the whole depth. Hole widths are measured separately in two directions at one level. Neither check measures the fit of the insert itself.
-- The head screws are still put in from below, with a free way of 6 mm for the screwdriver, and grip at least 3 mm.
+- A nominal 3 mm shank must get through the base and ring or the top plate of the torso, and into the insert hole as far as the calculated grip. Rays 0.05 mm apart check the whole depth. Hole widths are measured separately in two directions at one level. Neither check measures the fit of the insert itself.
+- The head screws go in from below and must grip at least 3 mm. A 0.05 mm grid across a 6 mm shaft checks the torso, bracket and BOX-3 stand-ins from below up to the underside of the top plate. The seat height is measured at one point 0.6 mm inboard of the nominal hole rim. An unidentified seat leaves access open. The handle, bit engagement and movement of the hand are untested.
 - There are at least two dowels at different places. Each one stands across the split face and has a hole for half its length in both halves, and nowhere reaches into their walls.
 - The cap has one pin in the back half on the left and one on the right.
 - Each piece named `cap_...` other than the light sits inside `cap` with `FIT` on its left, right, front and back.
@@ -159,7 +159,8 @@ What the check expects of the shape:
 - A pass that relies on the bracket requires agreement on its size, the wall and the seating depth, both declared and as placed. Even then the vertical screws of the old shelf cannot demonstrate attachment to an upright wall. A measured obstruction still fails.
 - The plunger hangs `FIT` above the BOX-3, give or take 0.08 mm, measured by rays 0.25 mm apart. The requested gap must be positive. The lowest point must be above the top of the BOX-3 even after rounding that top to STL precision. Its tip must fit over the mute button alone.
 - For the sound opening, the rim must match the source within 0.35 mm in the torso plate and the rear head floor. Depth is measured on the centre line and width one sixth of the depth from the rear edge, clear of the screw bosses. A 0.25 mm grid counts only rays clear through both layers, excluding the screws. Their area must at least equal the open area of the grille. This tests the local passage alone.
-- Nothing is closer than 1 mm to BOOT and RESET, 2 mm up and down from their middle. The 1 mm is a choice of this check, not a number of the maker.
+- For BOOT and RESET, a 0.1 mm grid checks both head halves and the torso over the full depth of the BOX-3, 2 mm up and down from each button centre. Any material less than 1 mm from the left face or penetrating the left half of the BOX-3 fails. The 1 mm is a choice of this check.
+- For the cap wires, the gauge uses the full `WIRES_D`, or the smaller of two bore spans measured above the slot when the bundle is unspecified. It tests two straight legs from the plunger top to a sampled exit height and from the axis to one diameter beyond the shaft wall. The checker samples the longest straight side opening along x or y every 0.1 mm, with rays at most 0.05 mm apart across the gauge. It checks the plunger, both head halves and the cap. No bend, cap LED channel, continuation past the local exit or movement during a press is verified.
 - The front half goes on from above, the back half from behind, wing inlays and covers from behind, and each piece of the cap can be parted from the light in a straight line.
 
 ## Limits of the check
@@ -167,10 +168,10 @@ What the check expects of the shape:
 - What is `ok` holds for the places the source gives. While a `maker:` check fails, these places are wrong, and the row says nothing about the real assembly.
 - The maker's numbers in [`maker.py`](case/maker.py) come from drawings and models, partly without a dimension. None was measured on a real part.
 - It compares the files with the source and with simple stand-ins for the bought parts. It does not know their connectors, buttons, cables or rounded edges.
-- Rays 0.1 to 0.5 mm apart look for overlaps, folds and gaps. Smaller details between them can be missed. Gaps are measured along the axes, for the wings along the wing.
+- Grid checks cover the sampled rays only. Details between rays can be missed. The pairwise overlap screen uses a 0.5 mm grid and refines detected overlaps at 0.2 mm against a 0.1 mm³ limit. Gap checks use a separate 0.25 mm grid along the joint axes and can detect a local overlap even when the volume screen passes.
 - Triangles must share edges to form one shell. A shared point does not join two pieces. Zero-area triangles are reported and ignored. A mesh with no remaining solid, a shell of zero volume or a non-positive total volume cannot be used for measurements of its inside.
 - For the bracket it follows the whole way in `BRACKET_WAY`, not only its places: `ok` means that a box 0.01 mm smaller on each side touches the torso's triangles nowhere between start and end. The rooms it prints are lower bounds, the real ones can be larger. The bracket is a plain box of the size in the source, without its plugs, cables, buttons or a hand that holds it, and only the torso is there. The triangles themselves are up to the tolerance of the export away from the CAD surfaces.
-- For all other parts it tries straight ways only. A blocked part may still go in tilted, except where it is closed in on all sides. A free way says nothing about hands, tools and wires.
+- Straight paths compare two parts at a time on a 0.4 mm grid (0.5 mm for the bracket), ignoring up to 0.01 mm of depth and requiring less than 1 mm² of obstruction. Different pairs can pass in different directions. No combined path, hands, tools or wiring follow from these results.
 - Joints are measured across their axes at the narrowest place of each side. How deep a pin, a peg or an inlay goes in is not measured, only that at least 1 mm² on each side is as close as planned.
 - "499 edges" and the like describe the file. How many places have to be repaired does not follow from them.
 - It says nothing about strength, warping, shrinking, glue, heat, light or sound, and it is no electrical check.

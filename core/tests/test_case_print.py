@@ -181,7 +181,8 @@ def test_the_depth_of_a_hole_ends_where_its_wall_does() -> None:
 def in_a_slot(tongue: Any, walls: tuple[int, ...] = (-1, 1)) -> str:
     """A tongue in a slot of 10 mm, which should have 0.3 mm on each side."""
     slot = np.concatenate([meshes.box((side * 10, 0, 0), (10, 20, 20)) for side in walls])
-    (found,) = check_print.check_fit("gap", [Seat(tongue)], slot, (0,), 0.3, "test")
+    check = partial(check_print.check_fit, "gap", [Seat(tongue)], slot, (0,), 0.3, "test")
+    (found,) = check_print.guarded("gap", check)
     return found.status
 
 
@@ -235,6 +236,36 @@ def test_a_foreign_source_is_read_and_never_run(tmp_path: Path, value: str) -> N
     with pytest.raises(Unreadable):
         source.number("X")
     assert not mark.exists()
+
+
+def test_mixed_assignments_take_effect_in_source_order(changed: Changed) -> None:
+    start = "SOUND_W, SOUND_D, SOUND_BACK = "
+    case = changed(edits={start: "SOUND_D: float = 8\nEARLY = SOUND_D\n" + start})
+    assert case.source["SOUND_D"] == 10
+    assert case.source["EARLY"] == 8
+    assert status(case, "open:sound") == "ok"
+    later = changed(more="ORIGINAL = SOUND_D\nSOUND_D = 8")
+    assert later.source["ORIGINAL"] == 10
+    assert later.source["SOUND_D"] == 8
+    assert status(later, "open:sound") == "FAIL"
+
+
+def test_unsupported_assignments_leave_the_passage_open(changed: Changed) -> None:
+    for assignment in (
+        "SOUND_D, OTHER = (10,)",
+        "SOUND_D, *REST = (10, 20)",
+        "SOUND_D += 2",
+        "if some_condition(): SOUND_D = 8",
+        "def SOUND_D(): return 10",
+    ):
+        assert status(changed(more=assignment), "open:sound") == "open"
+
+
+def test_a_later_function_cannot_supply_an_earlier_measurement(tmp_path: Path) -> None:
+    path = tmp_path / "order.py"
+    path.write_text("EARLY = measure()\ndef measure(): return 10\n", encoding="utf-8")
+    with pytest.raises(Unreadable):
+        Source(path).number("EARLY")
 
 
 def test_places_come_from_the_functions_of_the_source(changed: Changed) -> None:
@@ -413,6 +444,22 @@ def test_moved_screws_are_looked_for_at_their_new_place(changed: Changed) -> Non
     assert failed(list(run(moved, *keys).values())) == set(keys)
 
 
+@pytest.mark.parametrize(("depth", "side", "expected"), [(4, 0, "FAIL"), (3.1, 2.8, "FAIL"), (4, 3.2, "ok")])
+def test_driver_reaches_the_measured_seat(changed: Changed, depth: float, side: float, expected: str) -> None:
+    case = changed()
+    case.bracket_problem = ""
+    x, y = case.head_screws["back left"]
+    obstruction = meshes.box((x + side, y, case.source["Z_HEAD"] - depth), (0.2, 1, 0.02))
+    case.parts["torso"] = np.concatenate([SUPPLIED["torso"], obstruction])
+    assert status(case, "tool:back left head screw") == expected
+
+
+def test_driver_without_a_seat_cannot_pass(changed: Changed) -> None:
+    case = changed({"torso": meshes.box((0, 0, 0), (1, 1, 1))})
+    case.bracket_problem = ""
+    assert status(case, "tool:back left head screw") == "open"
+
+
 @pytest.mark.parametrize(
     ("key", "part", "level", "offset"),
     [
@@ -559,6 +606,22 @@ def test_only_attached_ribs_hold_the_box(changed: Changed) -> None:
     assert status(changed({"head_front": loose}), keys[0]) == "FAIL"
 
 
+def test_a_penetrating_rib_is_not_room_around_the_box(changed: Changed) -> None:
+    case = changed()
+    rib = meshes.box((-34, case.box_y, 110), (3, 5, 5))
+    case.parts["head_front"] = rib
+    assert status(case, "room:head_front/BOX-3") == "FAIL"
+    case.parts["head_front"] = rib - np.array([1, 0, 0])
+    assert status(case, "room:head_front/BOX-3") == "ok"
+
+
+def test_a_local_overlap_cannot_hide_behind_a_good_gap() -> None:
+    tongue = meshes.box((0, 0, 0), (9.4, 10, 10))
+    assert in_a_slot(tongue) == "ok"
+    rib = meshes.box((5.3, 0, 0), (1, 1, 1))
+    assert in_a_slot(np.concatenate([tongue, rib])) == "FAIL"
+
+
 def test_the_microphones_are_free_up_to_the_glass(changed: Changed) -> None:
     assert status(changed(), "open:microphones") == "ok"
     port = changed().source["mic_z"]
@@ -569,6 +632,10 @@ def test_the_microphones_are_free_up_to_the_glass(changed: Changed) -> None:
     skin = meshes.box((17, changed().box_front - 1, port), (3, 0.01, 3))
     closed = np.concatenate([SUPPLIED["visor"], skin])
     assert status(changed({"visor": closed}), "open:microphones") == "FAIL"
+    case = changed()
+    near_glass = meshes.box((-17, case.box_front - 0.01, port), (1, 0.005, 1))
+    case.parts["head_front"] = np.concatenate([SUPPLIED["head_front"], near_glass])
+    assert status(case, "open:microphones") == "FAIL"
 
 
 def test_the_grille_is_measured_where_the_source_puts_it(changed: Changed) -> None:
@@ -620,10 +687,30 @@ def test_the_wires_need_a_way_out_of_plunger_and_guide(changed: Changed) -> None
         return {"head_front": np.concatenate([tube, bore])}
 
     assert status(changed(guide(opening + 4.1)), "mute:wires") == "ok"
+    assert status(changed(guide(opening + 4.1), more="WIRES_D = 3.5"), "mute:wires") == "FAIL"
     assert status(changed(guide(opening + 1.0)), "mute:wires") == "FAIL"
     assert status(changed(guide(opening + 1.0), more="WIRES_D = 0.8"), "mute:wires") == "ok"
+    # A 2 mm bundle fits the vertical bore, but misses this side exit even though 90% would fit.
+    assert status(changed(guide(opening + 1.9), more="WIRES_D = 2.0"), "mute:wires") == "FAIL"
     solid = meshes.cylinder((0, case.box_y, 149), 3.15, 20)
     assert status(changed(guide(opening + 4.1) | {"mute_plunger": solid}), "mute:wires") == "FAIL"
+
+
+@pytest.mark.parametrize("wire", ["0", "-1", "3.5"])
+def test_invalid_wire_or_too_wide_for_the_bore_fails(changed: Changed, wire: str) -> None:
+    clear = meshes.box((0, 200, 0), (5, 5, 5))
+    case = changed({"head_front": clear}, more=f"WIRES_D = {wire}")
+    assert status(case, "mute:wires") == "FAIL"
+
+
+def test_wire_must_pass_the_bore_as_well_as_the_side_opening(changed: Changed) -> None:
+    clear = meshes.box((0, 200, 0), (5, 5, 5))
+    case = changed({"head_front": clear}, more="WIRES_D = 2")
+    assert status(case, "mute:wires") == "ok"
+    top = meshes.bounds(SUPPLIED["mute_plunger"])[1][2]
+    skin = meshes.box((0, case.box_y, top - 2), (3, 3, 0.01))
+    case.parts["mute_plunger"] = np.concatenate([SUPPLIED["mute_plunger"], skin])
+    assert status(case, "mute:wires") == "FAIL"
 
 
 def test_a_cap_in_two_pieces_is_understood(changed: Changed) -> None:
@@ -739,17 +826,16 @@ def test_what_builds_on_a_wrong_bracket_is_no_pass(changed: Changed) -> None:
 @pytest.mark.parametrize(("mounted", "sink"), [(False, 1.8), (False, 15.1), (True, 1.8), (True, 15.1)])
 def test_size_alone_cannot_validate_the_mount(changed: Changed, mounted: bool, sink: float) -> None:
     parts = {"torso": wall() - np.array([0, 1.85, 0])} if mounted else {}
-    case = changed(parts, UPRIGHT, more=f"BOX_SINK = {sink}")
+    case = changed(parts, UPRIGHT | {"BOX_SINK = 1.8": f"BOX_SINK = {sink}"})
     assert status(case, "maker:bracket size") == "ok"
     assert status(case, "maker:bracket wall") == ("ok" if mounted else "FAIL")
     assert status(case, "maker:BOX-3 in bracket") == ("ok" if sink == 15.1 else "FAIL")
-    assert status(case, "tool:back left head screw") == ("ok" if mounted and sink == 15.1 else "open")
+    assert status(case, "path:bracket/torso") == ("ok" if mounted and sink == 15.1 else "open")
     assert status(case, "tool:bracket screws") == "open"  # still a vertical tool for the old shelf
 
 
 def test_the_box_must_actually_sit_at_the_declared_depth(changed: Changed) -> None:
-    edited = UPRIGHT | {"- BOX_SINK + BOX_H": "- 1.8 + BOX_H"}
-    case = changed(edits=edited, more="BOX_SINK = 15.1")
+    case = changed(edits=UPRIGHT, more="BOX_SINK = 15.1")  # too late to change BOX_Z
     assert status(case, "maker:BOX-3 in bracket") == "FAIL"
 
 
@@ -815,12 +901,29 @@ def test_nothing_leans_on_boot_and_reset(changed: Changed) -> None:
         (30.0, 0.3, "ok"),
         (17.6, 0.3, "FAIL"),
         (42.6, 0.3, "FAIL"),
+        (17.6, -0.3, "FAIL"),
+        (42.6, -0.3, "FAIL"),
+        (42.6, 0.0, "FAIL"),
+        (17.6, 1.0, "ok"),
         (17.6, 1.5, "ok"),
     ):
         rib = meshes.box((-33.0 - gap - 2.5, middle, top - below), (5, 10, 4))
         clear = meshes.box((0, 200, 0), (5, 5, 5))
         case = changed({"head_front": rib, "head_back": clear, "torso": clear})
         assert status(case, "maker:side buttons") == expected
+
+
+@pytest.mark.parametrize("below", [17.6, 42.6])
+def test_covered_button_is_not_an_air_gap(changed: Changed, below: float) -> None:
+    case = changed()
+    height = case.source["BOX_TOP"] - below
+    # The obstacle encloses the entire required air gap. Neither of its x faces is in it.
+    clear = meshes.box((0, 200, 0), (5, 5, 5))
+    case.parts.update(
+        torso=clear, head_back=clear, head_front=meshes.box((-33, case.box_y, height), (5, 8, 4))
+    )
+    found = run(case, "maker:side buttons")["maker:side buttons"]
+    assert found.status == "FAIL" and "inside" in found.text
 
 
 # The way of the bracket ----------------------------------------------------
@@ -1020,7 +1123,7 @@ def test_the_print_list_names_what_the_supplied_files_fail(supplied: list[Result
         ("pieces:head_front", ["4 pieces hang loose"]),
         ("pieces:head_back", ["4 pieces hang loose"]),
         ("pins:head", ["32 mm3", "head_front is 1.2 mm deep", "in a loose piece of head_front"]),
-        ("mute:wires", ["opening 4.0 mm high", "blocked at every height"]),
+        ("mute:wires", ["opening 4.0 mm high", "blocked at every sampled height"]),
         ("open:sound", ["493 mm2", "403 mm2"]),
         ("mute:travel", ["0.70 mm down", "0.40 mm are left"]),
         ("tool:front left head screw", ["torso's floor", "the shelf", "the bracket"]),

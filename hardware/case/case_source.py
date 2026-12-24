@@ -14,6 +14,7 @@ import hashlib
 import math
 import operator
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +67,13 @@ class _Return(Exception):
         self.value = value
 
 
+@dataclass(frozen=True)
+class Assignment:
+    position: int
+    expression: ast.expr | None
+    unpack: tuple[int, int] | None = None  # index and required length
+
+
 class Source:
     """The numbers and simple functions of a case source such as pebbo_case.py."""
 
@@ -78,24 +86,49 @@ class Source:
             tree = ast.parse(text)
         except (SyntaxError, ValueError, RecursionError, MemoryError) as error:
             raise Unreadable(f"{path.name} is no readable Python file: {error}") from error
-        self._functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-        self._values: dict[str, ast.expr] = {}
-        self._unpacked: dict[str, tuple[ast.expr, int]] = {}
+        self._functions: dict[str, tuple[int, ast.FunctionDef]] = {}
+        self._assignments: dict[str, list[Assignment]] = {}
+        self._before = len(tree.body)
+        self._cache: dict[tuple[str, int], Any] = {}
         self._known: dict[str, Any] = dict(given or {})
-        self._asked: set[str] = set()
         self._steps = 0
-        for node in tree.body:
-            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value:
-                self._values[node.target.id] = node.value
-            if not isinstance(node, ast.Assign):
-                continue
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    self._values[target.id] = node.value
-                elif isinstance(target, ast.Tuple):
-                    for index, item in enumerate(target.elts):
-                        if isinstance(item, ast.Name):
-                            self._unpacked[item.id] = (node.value, index)
+        for position, node in enumerate(tree.body):
+            if isinstance(node, ast.FunctionDef):
+                if node.name in self._functions:
+                    self._assignments.setdefault(node.name, []).append(Assignment(position, None))
+                self._functions[node.name] = (position, node)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    self._record(target, Assignment(position, node.value))
+            elif isinstance(node, ast.AnnAssign) and node.value:
+                self._record(node.target, Assignment(position, node.value))
+            elif isinstance(node, ast.AugAssign):
+                self._record(node.target, Assignment(position, None))
+            elif isinstance(node, ast.If | ast.For | ast.While | ast.Try | ast.With | ast.Match | ast.Delete):
+                # Do not guess which branch ran or silently reuse an earlier number.
+                for child in ast.walk(node):
+                    if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store | ast.Del):
+                        self._record(child, Assignment(position, None))
+
+    def _record(self, target: ast.expr, assignment: Assignment) -> None:
+        if isinstance(target, ast.Name):
+            self._assignments.setdefault(target.id, []).append(assignment)
+        elif isinstance(target, ast.Tuple | ast.List) and all(isinstance(t, ast.Name) for t in target.elts):
+            for index, item in enumerate(target.elts):
+                unpack = (index, len(target.elts))
+                self._record(item, Assignment(assignment.position, assignment.expression, unpack))
+        else:
+            for child in ast.walk(target):
+                if isinstance(child, ast.Name):
+                    self._record(child, Assignment(assignment.position, None))
+
+    def _binding(self, name: str) -> Assignment:
+        if name in self._functions:
+            raise Unreadable(f"{name} is also a function")
+        for binding in reversed(self._assignments.get(name, [])):
+            if binding.position < self._before:
+                return binding
+        raise Unreadable(f"there is no {name} at this point")
 
     def give(self, name: str, value: Any) -> None:
         """Set the result of a function without arguments, for one that needs the CAD library."""
@@ -104,8 +137,9 @@ class Source:
     @property
     def parts(self) -> list[str]:
         """The names in PARTS. Their values are functions of the CAD library and are not looked at."""
-        table = self._values.get("PARTS")
-        if not isinstance(table, ast.Dict):
+        binding = self._binding("PARTS")
+        table = binding.expression
+        if binding.unpack or not isinstance(table, ast.Dict):
             raise Unreadable(f"{self.name} has no PARTS")
         names = [key.value for key in table.keys if isinstance(key, ast.Constant)]
         if len(names) != len(table.keys) or not all(isinstance(name, str) for name in names):
@@ -113,7 +147,7 @@ class Source:
         return [str(name) for name in names]
 
     def has(self, name: str) -> bool:
-        return name in self._values or name in self._unpacked or name in self._functions
+        return name in self._assignments or name in self._functions
 
     def value(self, name: str) -> Any:
         """A constant of the file, or the result of one of its functions without arguments."""
@@ -166,9 +200,10 @@ class Source:
     def call(self, name: str, *arguments: Any) -> Any:
         if not arguments and f"{name}()" in self._known:
             return self._known[f"{name}()"]
-        function = self._functions.get(name)
-        if function is None:
-            raise Unreadable(f"there is no function {name}")
+        definition = self._functions.get(name)
+        if definition is None or definition[0] >= self._before or name in self._assignments:
+            raise Unreadable(f"no unambiguous definition of {name} at this point")
+        _, function = definition
         names = [argument.arg for argument in function.args.args]
         if len(names) != len(arguments) or function.args.vararg or function.args.kwarg:
             raise Unreadable(f"{name} takes other arguments")
@@ -208,20 +243,24 @@ class Source:
             return local[name]
         if name in self._known:
             return self._known[name]
-        if name in self._asked:
-            raise Unreadable(f"{name} depends on itself")
-        self._asked.add(name)
+        binding = self._binding(name)
+        key = (name, binding.position)
+        if key in self._cache:
+            return self._cache[key]
+        if binding.expression is None:
+            raise Unreadable(f"unsupported assignment to {name}")
+        # Evaluate the right hand side with the names visible just before this statement.
+        previous, self._before = self._before, binding.position
         try:
-            if name in self._values:
-                value = self._work(self._values[name], {})
-            elif name in self._unpacked:
-                node, index = self._unpacked[name]
-                value = self._work(node, {})[index]
-            else:
-                raise Unreadable(f"there is no {name}")
+            value = self._work(binding.expression, {})
+            if binding.unpack:
+                index, length = binding.unpack
+                if not isinstance(value, tuple | list) or len(value) != length:
+                    raise Unreadable(f"cannot unpack {name}")
+                value = value[index]
         finally:
-            self._asked.discard(name)
-        self._known[name] = value
+            self._before = previous
+        self._cache[key] = value
         return value
 
     def _work(self, node: ast.expr, local: dict[str, Any]) -> Any:

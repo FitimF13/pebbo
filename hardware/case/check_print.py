@@ -55,6 +55,7 @@ from meshes import (
     folded_rays,
     free_span,
     hits,
+    material_ends,
     meeting,
     mirrored_x,
     obstruction,
@@ -178,8 +179,8 @@ class Case:
     @cached_property
     def bracket_problem(self) -> str:
         """Check all three prerequisites before relying on the bracket in any other measurement."""
-        for check in (check_bracket_size, check_bracket_depth, check_bracket_wall):
-            for found in guarded("bracket", partial(check, self)):
+        for key, check in BRACKET_CHECKS.items():
+            for found in guarded(key, partial(check, self)):
                 if found.status != "ok":
                     return found.text
         return ""
@@ -402,7 +403,8 @@ def check_overlaps(case: Case) -> Iterator[Result]:
         if shared > OVERLAP_ALLOWED:
             wrong += 1
             yield result(False, f"overlap:{first}/{second}", f"they share {shared:.1f} mm3")
-    yield result(wrong == 0, "overlaps", f"{checked} pairs of closed parts, {wrong} share space")
+    text = f"{checked} pairs of closed parts, {wrong} over {OVERLAP_ALLOWED} mm3 on the sampled rays"
+    yield result(wrong == 0, "overlaps", text)
     for name in sorted(set(case.parts) - case.closed):
         yield Result("open", f"overlap:{name}", "not checked: its mesh is not closed")
 
@@ -518,7 +520,13 @@ def fits(case: Case) -> Iterator[tuple[str, Callable[[], Iterable[Result]]]]:
 
 def check_room(case: Case, name: str) -> Iterator[Result]:
     """No printed part may come closer to the BOX-3 than planned. How far away it may be: check_hold."""
-    gap, fit = meeting(case.solid(name), case.box3, step=0.25, reach=1.0).gap, case.source["FIT"]
+    found = meeting(case.solid(name), case.box3, step=0.25, reach=1.0)
+    gap, fit = found.gap, case.source["FIT"]
+    if found.overlap > 0:
+        yield result(False, f"room:{name}/BOX-3", f"{found.overlap:.3f} mm3 overlap on the 0.25 mm grid")
+        return
+    if not math.isfinite(gap) and fit > 1:
+        raise NotCheckable("the required gap exceeds the 1 mm search range")
     near = f"{gap:.2f} mm" if math.isfinite(gap) else "nothing within 1 mm"
     yield result(
         gap >= fit - GAP_TOLERANCE, f"room:{name}/BOX-3", f"{near}, at least {fit:.2f} by the source"
@@ -609,6 +617,13 @@ def check_bracket_wall(case: Case) -> Iterator[Result]:
     yield result(False, key, text + "and a clear opening for the board below them")
 
 
+BRACKET_CHECKS = {
+    "maker:bracket size": check_bracket_size,
+    "maker:BOX-3 in bracket": check_bracket_depth,
+    "maker:bracket wall": check_bracket_wall,
+}
+
+
 def check_button(case: Case) -> Iterator[Result]:
     """The tip of the plunger must stand on the mute button only, not on the housing around it."""
     mesh = case.solid("mute_plunger")
@@ -633,14 +648,20 @@ def check_button(case: Case) -> Iterator[Result]:
 def check_side_buttons(case: Case) -> Iterator[Result]:
     """Nothing may lean on BOOT or RESET. Where they lie in the depth is not known, so all of it counts."""
     near = []
+    low, high = bounds(case.box3)
     for name, below in maker.SIDE_BUTTONS.items():
-        height = case.source["BOX_TOP"] - below
-        within = (np.array([-math.inf, case.box_front, height - 2]), np.array([0, case.box_back, height + 2]))
+        height = high[Z] - below
+        if not low[Z] < height - 2 < height + 2 < high[Z] or high[Y] - low[Y] < 0.1:
+            raise NotCheckable(f"no usable BOX-3 face at {name}")
+        within = (np.array([low[X] - BUTTON_ROOM, low[Y], height - 2]), np.array([0, high[Y], height + 2]))
         for part in ("head_front", "head_back", "torso"):
-            _, free = sides(case.solid(part), case.box3, X, 0.25, BUTTON_ROOM, within)
-            if len(free):
-                near.append(f"{part} is {free.min():.2f} mm from {name}")
-    text = "; ".join(near) if near else f"at least {BUTTON_ROOM:.0f} mm free beside BOOT and RESET"
+            _, ends = material_ends(case.solid(part), X, 0.1, within)
+            if len(ends):
+                gap = low[X] - ends.max()
+                where = f"{-gap:.2f} mm inside the BOX-3 at" if gap < 0 else f"{gap:.2f} mm from"
+                near.append(f"{part} is {where} {name}")
+    text = "; ".join(near) if near else f"no material within {BUTTON_ROOM:.0f} mm of BOOT or RESET"
+    text += " on the 0.1 mm grid"
     yield result(not near, "maker:side buttons", text)
 
 
@@ -673,14 +694,25 @@ def check_hold(case: Case, side: str) -> Iterator[Result]:
     yield result(area >= HOLD_AREA, f"hold:BOX-3 {side}", text)
 
 
+def round_path_blocked(
+    mesh: Mesh, axis: int, centre: tuple[float, float], start: float, end: float, radius: float
+) -> bool:
+    """Check the whole axial interval on a grid across the specified disk, without a volume allowance."""
+    if not 0 < radius <= BED or end <= start:
+        raise ValueError("invalid passage")
+    if radius < 0.05:
+        raise NotCheckable("diameter below 0.1 mm is too small for the passage grid")
+    window = (
+        np.insert(np.array(centre) - radius, axis, start),
+        np.insert(np.array(centre) + radius, axis, end),
+    )
+    places = blocked_places(mesh, axis, min(0.05, radius / 10), window)
+    return bool(np.any(np.hypot(*(places - centre).T) < radius))
+
+
 def require_shank(mesh: Mesh, x: float, y: float, start: float, end: float) -> None:
     """A hole with the right width in one section may still be blind or have a skin across it."""
-    window = (
-        np.array([x - M3_RADIUS, y - M3_RADIUS, start]),
-        np.array([x + M3_RADIUS, y + M3_RADIUS, end]),
-    )
-    across, back = blocked_places(mesh, Z, 0.1, window).T
-    if np.any(np.hypot(across - x, back - y) < M3_RADIUS):
+    if round_path_blocked(mesh, Z, (x, y), start, end, M3_RADIUS):
         raise ValueError(f"blocked M3 path at x {x:.1f}, y {y:.1f} between z {start:.2f} and {end:.2f}")
 
 
@@ -751,6 +783,16 @@ def check_base_screws(case: Case) -> Iterator[Result]:
     yield result(min(grips) >= 3.0 and max(grips) <= min(depths), "screw:base", text)
 
 
+def head_seat(case: Case, x: float, y: float) -> tuple[float, float]:
+    """Lower and upper faces of the top plate immediately inboard of the hole."""
+    s = case.source
+    beside = x - math.copysign(s["CLEAR_M3"] / 2 + 0.6, x)
+    plate = hits(case.solid("torso"), (beside, y, 0), Z)
+    if len(plate) < 2 or len(plate) % 2 or abs(plate[-1] - s["Z_HEAD"]) > GAP_TOLERANCE:
+        raise NotCheckable(f"no measurable screw seat at x {x:.1f}, y {y:.1f}")
+    return plate[-2], plate[-1]
+
+
 def check_head_screws(case: Case) -> Iterator[Result]:
     """The same for each screw from the torso into the head. Each half needs one on the left and right."""
     problems = []
@@ -765,9 +807,12 @@ def check_head_screws(case: Case) -> Iterator[Result]:
     s, length = case.source, case.bought("HEAD_SCREW_LENGTH")
     grips, depths = [], []
     for x, y in case.head_screws.values():
-        beside = x - math.copysign(s["CLEAR_M3"] / 2 + 0.6, x)
-        plate = [depth for depth in hits(case.solid("torso"), (beside, y, 0), Z) if depth < s["Z_HEAD"] + 0.1]
-        grips.append(length - (plate[-1] - plate[-2]))
+        try:
+            seat, top = head_seat(case, x, y)
+        except NotCheckable as error:
+            yield result(False, "screw:head", str(error))
+            return
+        grips.append(length - (top - seat))
         half = case.solid("head_front" if y < case.split else "head_back")
         require_shank(half, x, y, s["Z_HEAD"], s["Z_HEAD"] + grips[-1])
         start = (x, y, s["Z_HEAD"] + 0.05)
@@ -837,7 +882,7 @@ def check_path(
     if side:
         a, b = case.in_wing(a, side), case.in_wing(b, side)
     in_the_way = min(obstruction(a, b, axis, sign, step=0.4) for axis, sign in ways)
-    text = f"{how}: " + ("free" if in_the_way < 1 else f"{in_the_way:.0f} mm2 of {fixed} in the way")
+    text = f"{how}: {in_the_way:.2f} mm2 of {fixed} in the way on the 0.4 mm grid, limit below 1 mm2"
     yield result(in_the_way < 1, f"path:{name}/{fixed}", text)
 
 
@@ -853,7 +898,8 @@ def check_bracket_path(case: Case) -> Iterator[Result]:
             f"straight from above {above:.0f} mm2 of the torso are in the way, from below {below:.0f} mm2, "
         )
         raise NotCheckable(text + "and the source gives no other way as BRACKET_WAY")
-    yield result(True, "path:bracket/torso", "a straight way is free")
+    text = f"least obstruction from above or below {min(above, below):.2f} mm2 on the 0.5 mm grid"
+    yield result(True, "path:bracket/torso", text)
 
 
 def check_bracket_way(case: Case, torso: Mesh) -> Result:
@@ -902,19 +948,20 @@ def check_driver(case: Case, name: str) -> Iterator[Result]:
     """Room for a straight 6 mm screwdriver from below to a screw between torso and head."""
     s, torso = case.source, case.solid("torso")
     x, y = case.head_screws[name]
-    bottom, floor, top = s["Z_TORSO"] - 5, s["Z_TORSO"] + 8, s["Z_HEAD"] - 6.2
-
-    def shared(low: float, high: float, other: Mesh) -> float:
-        driver = cylinder((x, y, (low + high) / 2), 3.0, high - low)
-        return meeting(driver, other, step=0.25, reach=0.0).overlap
-
-    taken = {
-        "the torso's floor": shared(bottom, floor, torso),
-        "the shelf or other parts inside the torso": shared(floor, top, torso),
-        "the bracket": shared(floor, top, case.bracket),
-    }
-    blocking = [f"{volume:.0f} mm3 of {what}" for what, volume in taken.items() if volume >= 1]
-    text = f"blocked by {', '.join(blocking)}" if blocking else "free from below"
+    top, _ = head_seat(case, x, y)
+    bottom = min(float(bounds(part)[0][Z]) for part in (torso, case.bracket, case.box3))
+    floor = s["Z_TORSO"] + 8  # splits the report only
+    sections = [
+        ("the torso's floor", torso, bottom, floor),
+        ("the shelf or other parts inside the torso", torso, floor, top),
+        ("the bracket", case.bracket, bottom, top),
+        ("the BOX-3", case.box3, bottom, top),
+    ]
+    blocking = [
+        what for what, mesh, low, high in sections if round_path_blocked(mesh, Z, (x, y), low, high, 3.0)
+    ]
+    text = f"6 mm shaft up to the seat at z {top:.2f}, 0.05 mm grid: "
+    text += f"blocked by {', '.join(blocking)}" if blocking else "no obstruction found"
     yield result(not blocking, f"tool:{name} head screw", text)
 
 
@@ -991,24 +1038,33 @@ def check_wires(case: Case, step: float = 0.1) -> Iterator[Result]:
         raise ValueError("the plunger has no opening at its side")
     above = (x, y, run[-1] + 0.5)
     spans = [free_span(plunger, above, across) for across in (X, Y)]
-    wire = min(right - left for left, right in spans)  # as thick as the bore they come through
-    if case.source.has("WIRES_D"):
-        wire = case.source["WIRES_D"]
+    bore = min(right - left for left, right in spans)
+    if not math.isfinite(bore) or bore <= 0:
+        raise NotCheckable("cannot measure the wire bore above the opening")
+    specified = case.source.has("WIRES_D")
+    wire = case.source["WIRES_D"] if specified else bore
+    if not 0 < wire <= bore:
+        raise ValueError(f"bundle diameter {wire:g} mm must be positive and fit a {bore:.3f} mm bore")
     radius = max(abs(depth - (x, y)[axis]) for depth in hits(plunger, above, axis))
     reach = radius + wire
     others = [case.solid(name) for name in ("head_front", "head_back", "cap")]
-    free = []
+    start = (x, y)[axis]
+    first, last = sorted((start, start + sign * reach))
+    free = False
     for height in run:
-        if run[0] + wire / 2 <= height + 1.5 * step and height - 1.5 * step <= run[-1] - wire / 2:
-            centre = [x, y, height]
-            centre[axis] += sign * reach / 2
-            bundle = cylinder((centre[0], centre[1], centre[2]), 0.45 * wire, reach, axis=axis)
-            taken = [meeting(bundle, other, step=0.1, reach=0.0).overlap for other in (plunger, *others)]
-            free.append(max(taken) < OVERLAP_ALLOWED)
+        across = ((y, x)[axis], height)
+        if any(round_path_blocked(part, axis, across, first, last, wire / 2) for part in (plunger, *others)):
+            continue
+        if not any(
+            round_path_blocked(part, Z, (x, y), height, high, wire / 2) for part in (plunger, *others)
+        ):
+            free = True
+            break
     size = run[-1] - run[0] + step
-    text = f"opening {size:.1f} mm high at the {'+' if sign > 0 else '-'}{'xyz'[axis]} side, "
-    text += f"way out for {wire:.1f} mm of wires " + ("free" if any(free) else "blocked at every height")
-    yield result(any(free), "mute:wires", text)
+    text = f"longest sampled opening {size:.1f} mm high at the {'+' if sign > 0 else '-'}{'xyz'[axis]} side, "
+    text += f"{wire:.3f} mm {'bundle' if specified else 'bore gauge'}, {reach:.2f} mm side path: "
+    text += "both straight legs clear on the grid" if free else "blocked at every sampled height"
+    yield result(free, "mute:wires", text + ", bend and further routing untested")
 
 
 def drop(upper: Mesh, lower: Mesh, step: float = 0.4) -> float:
@@ -1029,22 +1085,18 @@ def check_microphones(case: Case) -> Iterator[Result]:
     s, width = case.source, case.bought("MIC_D")
     port = s["BOX_TOP"] - s["MIC_FROM_TOP"]
     far = float(min(bounds(case.parts[part])[0][Y] for part in ("visor", "head_front"))) - 5
-    near = case.box_front - 0.02
-    blocked, margin = 0.0, math.inf
+    near = case.box_front
+    blocked, margin = [], math.inf
     for x in (-s["MIC_X"], s["MIC_X"]):
-        way = cylinder((x, (far + near) / 2, port), width / 2, near - far, axis=Y)
         for part in ("visor", "head_front"):
-            # Any surface in the way counts, because even a skin too thin for a volume stops the sound.
-            found = crossings(case.solid(part), Y, 0.1, bounds(way))
-            across, up = ray_places(found.ray, 0.1).T
-            inside = (np.hypot(across - x, up - port) < width / 2) & (found.depth < near)
-            blocked = max(blocked, len(np.unique(found.ray[inside])) * 0.1**2)
+            if round_path_blocked(case.solid(part), Y, (x, port), far, near, width / 2):
+                blocked.append(f"{part} at x {x:.1f}")
         for axis in (X, Z):
             at = (x, case.box_front - s["FIT"] - 0.1, port)
             low, high = free_span(case.solid("visor"), at, axis)
             margin = min(margin, at[axis] - low - width / 2, high - at[axis] - width / 2)
-    text = f"{blocked:.1f} mm2 in front of each port are closed, {margin:.1f} mm to spare at the glass"
-    yield result(blocked < 0.05 and margin > 0, "open:microphones", text)
+    text = f"blocked by {', '.join(blocked)}" if blocked else "no obstruction found on the 0.05 mm grid"
+    yield result(not blocked and margin > 0, "open:microphones", f"{text}, {margin:.1f} mm visor margin")
 
 
 def check_sound(case: Case, step: float = 0.25) -> Iterator[Result]:
@@ -1204,9 +1256,8 @@ def check_orientation(case: Case, name: str) -> Iterator[Result]:
 
 def checks(case: Case) -> Iterator[tuple[str, Callable[[], Iterable[Result]]]]:
     """All checks of the assembly, each one on its own."""
-    yield "maker:bracket size", partial(check_bracket_size, case)
-    yield "maker:bracket wall", partial(check_bracket_wall, case)
-    yield "maker:BOX-3 in bracket", partial(check_bracket_depth, case)
+    for key, check in BRACKET_CHECKS.items():
+        yield key, partial(check, case)
     yield "maker:mute button", partial(check_button, case)
     yield "maker:side buttons", partial(check_side_buttons, case)
     yield "place:BOX-3", partial(check_place, case)

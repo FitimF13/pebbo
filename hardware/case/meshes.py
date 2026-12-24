@@ -304,7 +304,10 @@ def sides(
     window = (np.maximum(a_low, b_low) - reach, np.minimum(a_high, b_high) + reach)
     ray, depth, turns = _merged(crossings(a, axis, step, window), crossings(b, axis, step, window))
     inside, length = np.cumsum(turns, axis=0), depth[1:] - depth[:-1]
-    empty = (ray[1:] == ray[:-1]) & (inside[:-1] == 0).all(axis=1) & (length <= reach)
+    same = ray[1:] == ray[:-1]
+    if np.any(same & (inside[:-1] > 0).all(axis=1) & (length > 1e-9)):
+        raise ValueError("the two parts overlap on the clearance grid")
+    empty = same & (inside[:-1] == 0).all(axis=1) & (length <= reach)
     if within is not None:
         place = np.insert(ray_places(ray[:-1], step), axis, depth[:-1], axis=1)
         empty &= ((place >= within[0]) & (place <= within[1])).all(axis=1)
@@ -327,8 +330,10 @@ def ray_places(rays: NDArray[np.int64], step: float) -> NDArray[np.float64]:
     return np.stack([row, rays - row * _ROW], axis=1) * step
 
 
-def blocked_rays(mesh: Mesh, axis: int, step: float, window: tuple[Mesh, Mesh]) -> NDArray[np.int64]:
-    """Rays that cross material anywhere in the window, including solids spanning both ends."""
+def material_ends(
+    mesh: Mesh, axis: int, step: float, window: tuple[Mesh, Mesh]
+) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
+    """Ray and end depth of each interval of material, clipped to the measurement window."""
     low, high = window[0][axis], window[1][axis]
     if high <= low:
         raise ValueError("the passage has no depth")
@@ -337,9 +342,16 @@ def blocked_rays(mesh: Mesh, axis: int, step: float, window: tuple[Mesh, Mesh]) 
     inside = np.cumsum(found.turn)
     if len(inside) and np.any(inside[np.append(~same, True)]):
         raise ValueError("a ray does not leave the solid")
-    length = np.minimum(found.depth[1:], high) - np.maximum(found.depth[:-1], low)
+    ends = np.minimum(found.depth[1:], high)
+    length = ends - np.maximum(found.depth[:-1], low)
     # A cut ending exactly on the surface can leave two coincident crossings in synthetic solids.
-    return np.unique(found.ray[:-1][same & (inside[:-1] != 0) & (length > 1e-9)])
+    material = same & (inside[:-1] != 0) & (length > 1e-9)
+    return found.ray[:-1][material], ends[material]
+
+
+def blocked_rays(mesh: Mesh, axis: int, step: float, window: tuple[Mesh, Mesh]) -> NDArray[np.int64]:
+    """Rays that cross material anywhere in the window, including solids spanning both ends."""
+    return np.unique(material_ends(mesh, axis, step, window)[0])
 
 
 def blocked_places(mesh: Mesh, axis: int, step: float, window: tuple[Mesh, Mesh]) -> Mesh:
