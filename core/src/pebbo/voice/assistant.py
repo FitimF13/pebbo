@@ -18,6 +18,8 @@ from typing import Any, Literal, cast
 
 from loguru import logger
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     Frame,
     InterruptionFrame,
     LLMContextFrame,
@@ -31,14 +33,17 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from pebbo import clock
 from pebbo.briefing import personal_lines
+from pebbo.routines.model import ROUTINE_TOOLS
+from pebbo.routines.talk import RoutineTalk
+from pebbo.routines.tools import one_step
 from pebbo.store import QUOTED_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import claim_voice, known_facts
-from pebbo.tools.registry import ToolContext, ToolRegistry, ToolResult
-from pebbo.voice.actions import GUEST, choose_actions
+from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult
+from pebbo.voice.actions import GUEST, check_consent, choose_actions
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.persona import SYSTEM_PROMPT
-from pebbo.voice.session import ConversationState, SpokenTurn, confirmed
+from pebbo.voice.session import ConversationState, confirmed
 from pebbo.voice.summary import withdraw_if_asked
 
 CONTEXT_MARKER = "[Pebbo-Kontext]"
@@ -72,8 +77,19 @@ _MAX_FACTS = 30
 _MAX_SUMMARIES = 3
 # Pebbo answers without acting rather than keep someone waiting longer than this.
 _DECISION_TIMEOUT_SECONDS = 5.0
+# Something in the home or a routine is left alone rather than keep someone waiting longer than this.
+_CONSENT_TIMEOUT_SECONDS = 5.0
+# Outcomes of a turn in which the action agent did not get to act. They are not tools' results.
+UNDECIDED = ToolResult(ok=False, outcome="undecided")
+LEFT_OUT = ToolResult(ok=False, outcome="left_out")
+CUT_OFF = ToolResult(ok=False, outcome="cut off")
 # Pebbo answers without the tool sources' context (such as device states) rather than wait longer.
 _SOURCE_CONTEXT_TIMEOUT_SECONDS = 1.5
+# The parts of a spoken conversation next to those of recognised people, who are named by
+# their number: what guests said and heard, and what no later turn may see.
+_GUESTS: Literal["guests"] = "guests"
+_NOBODY: Literal["nobody"] = "nobody"
+_Part = int | Literal["guests", "nobody"]
 
 
 def context_message(
@@ -265,10 +281,10 @@ class ActionGate(FrameProcessor):
         self._holding, self._held, self._answer_ended, self._after = True, [], False, ""
         return self._turn
 
-    async def release(self, turn: int, say: str = "") -> None:
-        """Let the held answer through and say ``say`` after it."""
+    async def release(self, turn: int, say: str = "") -> bool:
+        """Let the held answer through and say ``say`` after it. False if it was cut off before."""
         if turn != self._turn or not self._holding:
-            return
+            return False
         self._holding = False
         held, self._held = self._held, []
         for frame, direction in held:
@@ -277,6 +293,7 @@ class ActionGate(FrameProcessor):
             await self.push_frame(TTSSpeakFrame(say))
         else:
             self._after = say
+        return True
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -331,51 +348,108 @@ class ActionAgent:
             return []
 
     async def act(
-        self, person: Person | None, messages: list[dict[str, Any]], turn: SpokenTurn | None = None
+        self, person: Person | None, messages: list[dict[str, Any]], *, unsure: bool = False
     ) -> list[tuple[str, ToolResult]]:
         """Decide what to do after a sentence and do it.
 
-        In a voice conversation ``turn`` is the spoken turn the sentence came in, and
-        ``person`` who Pebbo assumes is speaking. Tools run for the person only if their own
-        voice was recognised in that turn. Otherwise they run for nobody, as for a guest, and
-        the decision sees nothing Pebbo knows about the person. This is asked again right
-        before each tool runs, because an identification can finish while the model decides.
-        The app's chat has no spoken turn: there the phone's token says who writes.
+        ``person`` is who the sentence surely came from. In the app's chat the phone's token says
+        so, in a voice conversation the person's own voice in that turn (decision 151). A spoken
+        turn in a known person's conversation without their voice is ``unsure``: it is handled
+        for nobody, as a guest's turn is, and what is refused says why.
+
+        When the decision fails, nothing is done and the results hold :data:`UNDECIDED`. A
+        sentence about a routine only does that (see :func:`pebbo.routines.tools.one_step`);
+        anything else the agent picked is left out, noted as :data:`LEFT_OUT`.
         """
+        tool_context = ToolContext(
+            self._state.store, person, self._state, unsure=unsure, allowed=self._allowed
+        )
         last = messages[-1] if messages else {}
         if last.get("role") == "user" and isinstance(last.get("content"), str):
             self._state.last_utterance = last["content"]
         results: list[tuple[str, ToolResult]] = []
-        pending = self._claim_pending_name(self._tool_context(person, turn))
+        pending = self._claim_pending_name(tool_context)
         if pending is not None:
             results.append(("introduce", pending))
         if all(self._decider):
-            for name, arguments in await self._decide(self._tool_context(person, turn).person, messages):
-                context = self._tool_context(person, turn)
-                results.append((name, await self._registry.call(name, arguments, context)))
+            results += await self._decide_and_act(person, messages, tool_context)
         if results:
             logger.info("Actions: {}", ", ".join(f"{name} ({result.outcome})" for name, result in results))
         return results
 
-    def _tool_context(self, person: Person | None, turn: SpokenTurn | None) -> ToolContext:
-        """Who the tools run for at this moment."""
-        speaker = person if turn is None else confirmed(person, turn)
-        return ToolContext(
-            self._state.store,
-            speaker,
-            self._state,
-            unsure=person is not None and speaker is None,
-            allowed=self._allowed,
-        )
+    async def _decide_and_act(
+        self, person: Person | None, messages: list[dict[str, Any]], context: ToolContext
+    ) -> list[tuple[str, ToolResult]]:
+        talk: RoutineTalk = context.talk
+        # Whoever speaks and whatever fails: after this turn, a yes no longer answers what was asked
+        # before it.
+        asked = talk.question
+        try:
+            return await self._decided(person, messages, context)
+        finally:
+            talk.moved_on(asked)
+
+    async def _decided(
+        self, person: Person | None, messages: list[dict[str, Any]], context: ToolContext
+    ) -> list[tuple[str, ToolResult]]:
+        talk: RoutineTalk = context.talk
+        calls = await self._decide(person, messages, talk, unsure=context.unsure)
+        if calls is None:
+            return [("decision", UNDECIDED)]
+        if person is not None:
+            # Deciding takes a moment. The person's role or phone may have changed since.
+            context.person = self._state.store.person(person.id)
+            if context.person is None or self._state.ended:
+                return []
+        chosen, left_out = one_step(calls)
+        results: list[tuple[str, ToolResult]] = [("decision", LEFT_OUT)] if left_out else []
+
+        async def consent(action: str) -> Consent:
+            return await self._consent(person, messages, action)
+
+        context.consent = consent
+        for name, arguments in chosen:
+            result = CUT_OFF
+            if not (talk.ended and name in ROUTINE_TOOLS):
+                result = await self._registry.call(name, arguments, context)
+            # Whoever speaks next must not hear what a conversation that ended meanwhile was about.
+            results.append((name, CUT_OFF if talk.ended and name in ROUTINE_TOOLS else result))
+        return results
+
+    async def _consent(self, person: Person | None, messages: list[dict[str, Any]], action: str) -> Consent:
+        """Read the sentence a second time for one action. Whatever goes wrong, it is no consent."""
+        try:
+            consent = await asyncio.wait_for(
+                asyncio.to_thread(
+                    check_consent, *self._decider, messages, person.name if person else GUEST, action
+                ),
+                _CONSENT_TIMEOUT_SECONDS,
+            )
+        except Exception as error:
+            logger.warning("Could not check whether the person wants it: {}", type(error).__name__)
+            return "failed"
+        logger.info("Second look: {}", consent)
+        # Checked last, because the phone may have been removed while the model was asked.
+        return "unclear" if self._state.ended else consent
 
     async def _decide(
-        self, person: Person | None, messages: list[dict[str, Any]]
-    ) -> list[tuple[str, dict[str, Any]]]:
+        self,
+        person: Person | None,
+        messages: list[dict[str, Any]],
+        talk: RoutineTalk,
+        *,
+        unsure: bool = False,
+    ) -> list[tuple[str, dict[str, Any]]] | None:
+        """The tools to use, or ``None`` if the model failed."""
         store = self._state.store
         facts = known_facts(store, person.id)[:_MAX_FACTS] if person else []
         reminders = [r.text for r in store.reminders(person.id)] if person else []
         # The device names and rooms, so the agent switches the right device. Never for guests.
         devices = await self.source_context(person)
+        question = talk.decision_block(person.name, person.id) if person else ""
+        if person is None and unsure:
+            # That a question is open, so a yes gets its honest answer. Not what it is about.
+            question = talk.unsure_block()
         started = time.monotonic()
         try:
             actions = await asyncio.wait_for(
@@ -389,12 +463,14 @@ class ActionAgent:
                     facts,
                     reminders,
                     devices,
+                    question,
                 ),
                 _DECISION_TIMEOUT_SECONDS,
             )
-        except Exception:  # The conversation goes on without the action.
-            logger.exception("Could not decide on actions")
-            return []
+        except Exception as error:  # The conversation goes on without the action.
+            # No traceback: it would carry what the person said into the log.
+            logger.warning("Could not decide on actions: {}", type(error).__name__)
+            return None
         logger.debug("Decided in {:.2f} s", time.monotonic() - started)
         return actions
 
@@ -425,7 +501,13 @@ class PersonalContext(FrameProcessor):
     Who Pebbo assumes is speaking is a quick guess: it is kept through a short unclear turn
     and while an identification is still running, so the conversation flows. What Pebbo knows
     about the person and does for them needs more: their own voice in the speech of this very
-    turn (``SpokenTurn.confirms``). Without it the turn gets a short answer and nothing else.
+    turn (``SpokenTurn.confirms``), known when the turn is handled. Without it the turn gets a
+    short answer and nothing else.
+
+    That is not left to the model. The language model and the action agent never get the
+    context the aggregators write to, but a list made for the turn (decision 151): a turn that
+    is surely a person's holds their own turns and Pebbo's answers to them, and a turn that is
+    not surely anyone's holds that turn alone. Such a turn and its answer are in no later list.
     """
 
     def __init__(
@@ -452,49 +534,155 @@ class PersonalContext(FrameProcessor):
         self._handled: dict[str, Any] | None = None
         self._turn: dict[str, Any] | None = None
         self._background: set[asyncio.Task[None]] = set()
+        # Who the handled turn is surely from, and whether a known person is only assumed.
+        self._speaker: Person | None = None
+        self._unsure = False
+        # From the person's turn until Pebbo has finished speaking.
+        self._busy = False
+        # Which part of the conversation each message in the context belongs to. Kept with the
+        # message itself, so the number it is filed under stays its own.
+        self._parts: dict[int, tuple[Any, _Part]] = {}
+        # The part the handled turn belongs to.
+        self._part: _Part = _NOBODY
+        # The part Pebbo's sentences belong to that reach the context now. After a turn it
+        # changes to ``_answers`` once Pebbo has stopped saying what it said before that turn.
+        self._said_in: _Part = _NOBODY
+        self._answers: _Part | None = None
+        self._speaking = False
+        self._context: LLMContext | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
-        if isinstance(frame, LLMContextFrame) and not frame.speculation:
-            await self._handle_context(frame, direction)
+        if isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):
+            self._busy = self._speaking = isinstance(frame, BotStartedSpeakingFrame)
+            if self._answers is not None:
+                # What Pebbo was cut off in is in the context by now. From here on it answers
+                # the turn after.
+                self._note_what_pebbo_said()
+                self._said_in, self._answers = self._answers, None
+        elif isinstance(frame, InterruptionFrame) and self._busy:
+            self._state.routines.cut_off()
+        if isinstance(frame, LLMContextFrame):
+            if frame.speculation:
+                await self.push_frame(self._for_a_guess(frame), direction)
+            else:
+                await self._handle_context(frame, direction)
             return
         await self.push_frame(frame, direction)
 
     async def _handle_context(self, frame: LLMContextFrame, direction: FrameDirection) -> None:
-        messages = user_messages(frame.context)
+        context = self._context = frame.context
+        messages = user_messages(context)
         self._turn = messages[-1] if messages else None
-        # Before waiting: a voice heard from now on belongs to the next turn.
-        spoken = self._state.begin_turn(self._turn) if self._turn is not None else None
+        spoken = None
+        if self._turn is not None:
+            if self._busy and self._turn is not self._handled:
+                self._state.routines.cut_off()
+            # Before waiting: a voice heard from now on belongs to the next turn.
+            spoken = self._state.begin_turn(self._turn)
         await self._state.settled()
+        if self._gone(context):
+            return
         # Read once for the whole turn: a voice identified from now on is the next turn's.
         person = self._state.person
         if self._turn is not None:
             logger.log(TRANSCRIPT_LEVEL, "User said: {}", self._turn["content"])
-        if self._is_new_turn():
-            self._keep_history_private(frame.context)
-            self._restore_interrupted_answer(frame.context)
+        new = self._is_new_turn()
+        if new:
+            # Decided once for the turn. A voice identified later does not change what this turn
+            # was told and did: Pebbo has asked to hear it again by then.
+            self._speaker = confirmed(person, spoken)
+            self._unsure = person is not None and self._speaker is None
+            if self._unsure:
+                logger.info("The voice of this turn is not surely the person's, nothing personal is used")
+            self._part = self._speaker.id if self._speaker else _NOBODY if self._unsure else _GUESTS
+            self._note_what_pebbo_said()
+            self._restore_interrupted_answer(context)
+            self._keep_history_private(context)
+            self._file_turn(context)
             if self._turn is not None:
                 # Also when the voice was unclear: not using a quote any more is the safe side.
                 withdraw_if_asked(self._state.store, person, self._turn["content"])
+            self._busy = True
             turn = self._gate.hold() if self._gate is not None else 0
             if self._speech is not None:
                 self._speech.allow_claims(False)
-            task = asyncio.create_task(
-                self._act_and_release(turn, person, conversation_messages(frame.context), spoken)
-            )
+            said = [dict(m) for m in self._view(context) if isinstance(m, dict)]
+            task = asyncio.create_task(self._act_and_release(turn, self._speaker, said, unsure=self._unsure))
             self._background.add(task)
             task.add_done_callback(self._background.discard)
-        speaker = confirmed(person, spoken)
-        if person is not None and speaker is None:
-            logger.info("The voice of this turn is not surely the person's, nothing personal is used")
+        elif self._turn is None:
+            self._speaker, self._unsure, self._part = None, False, _NOBODY
+        speaker, unsure = self._speaker, self._unsure
         text = context_for(
-            self._state.store,
-            speaker,
-            unsure=person is not None and speaker is None,
-            extra=await self._agent.source_context(speaker),
+            self._state.store, speaker, unsure=unsure, extra=await self._agent.source_context(speaker)
         )
-        refresh(frame.context, text)
-        await self.push_frame(frame, direction)
+        if self._gone(context):
+            return
+        # Nothing waits from here to the push, so the model gets what was just put together.
+        self._note_what_pebbo_said()
+        if new:
+            if self._speaking:
+                self._answers = self._part
+            else:
+                self._said_in, self._answers = self._part, None
+        system: LLMContextMessage = {"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{text}"}
+        seen = LLMContext([system, *self._view(context)], context.tools, context.tool_choice)
+        await self.push_frame(LLMContextFrame(seen), direction)
+
+    def _gone(self, context: LLMContext) -> bool:
+        """Whether the conversation ended while Pebbo waited. Its turn is not handled any more."""
+        return self._turn is not None and not any(m is self._turn for m in context.get_messages())
+
+    def _for_a_guess(self, frame: LLMContextFrame) -> LLMContextFrame:
+        """A guess at a turn that is not over is answered like a turn that is nobody's for sure."""
+        turns = user_messages(frame.context)
+        text = context_for(self._state.store, None, unsure=True)
+        system: LLMContextMessage = {"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{text}"}
+        seen = LLMContext([system, *turns[-1:]], frame.context.tools, frame.context.tool_choice)  # type: ignore[list-item]
+        return LLMContextFrame(seen, speculation=True)
+
+    def _note_what_pebbo_said(self) -> None:
+        """File Pebbo's sentences that are new in the context under the part they were said in."""
+        if self._context is None:
+            return
+        for message in self._context.get_messages():
+            if id(message) in self._parts:
+                continue
+            # A person's sentence is filed when its turn is handled.
+            if not (isinstance(message, dict) and message.get("role") == "user"):
+                self._parts[id(message)] = (message, self._said_in)
+
+    def _file_turn(self, context: LLMContext) -> None:
+        """File the turn, and what was said before it without a turn of its own, under its part."""
+        if self._turn is None:
+            return
+        for message in context.get_messages():
+            if id(message) not in self._parts:
+                self._parts[id(message)] = (message, self._part)
+            if message is self._turn:
+                break
+
+    def _view(self, context: LLMContext) -> list[LLMContextMessage]:
+        """What the language model and the action agent get for the handled turn.
+
+        A turn that is nobody's for sure stands alone: nothing said or answered before it is
+        in the list. Any other turn comes after its own part of the conversation, never after
+        what someone else said or what Pebbo answered them.
+        """
+        if self._turn is None:
+            return []
+        turn = cast("LLMContextMessage", self._turn)
+        if self._part == _NOBODY:
+            return [turn]
+        own = [
+            message
+            for message in context.get_messages()
+            if message is not self._turn
+            and self._parts.get(id(message), (None, _NOBODY))[1] == self._part
+            and not _is_context(message)
+        ]
+        return [*own, turn]
 
     async def wait_for_decisions(self) -> None:
         """Wait until the decisions still running in the background are done."""
@@ -509,6 +697,10 @@ class PersonalContext(FrameProcessor):
         person = self._state.history_person()
         messages = self._with_speakers(context.get_messages(), person) if person is not None else []
         context.set_messages([])
+        self._parts.clear()
+        self._speaker, self._unsure, self._part = None, False, _NOBODY
+        # What Pebbo is still saying when the conversation ends is nobody's in the next one.
+        self._said_in, self._answers = _NOBODY, None
         self._state.reset()
         if person is not None and messages and self.on_history_dropped is not None:
             self.on_history_dropped(person, messages)
@@ -518,20 +710,27 @@ class PersonalContext(FrameProcessor):
         return self._state.with_speakers(conversation, person.id)
 
     def _keep_history_private(self, context: LLMContext) -> None:
-        """Remove the turns so far from the context when someone else speaks.
+        """Remove the turns so far from the context when someone else surely speaks.
 
         A recognised person's turns are summarised for them first. A guest's turns are only
-        dropped, so they never end up in the summary of the person who speaks next.
+        dropped, so they never end up in the summary of the person who speaks next. A turn
+        that is nobody's for sure changes nothing: it stands alone, and whoever the
+        conversation belongs to may well go on with it.
         """
-        state, person = self._state, self._state.person
+        state = self._state
+        if self._part == _NOBODY:
+            return
         owner = state.history_owner
-        speaker = person.id if person is not None else None
+        speaker = self._part if isinstance(self._part, int) else None
         if (owner is not None and speaker != owner) or (state.history_guest and speaker is not None):
             previous = state.store.person(owner) if owner is not None else None
-            before = [m for m in context.get_messages() if m is not self._turn]
+            # Everything filed so far. The new turn is not, and neither is a sentence that
+            # arrived while Pebbo was busy with it.
+            before = [m for m in context.get_messages() if id(m) in self._parts]
             earlier = self._with_speakers(before, previous) if previous is not None else []
             state.turns = [turn for turn in state.turns if turn.message is self._turn]
-            context.set_messages([cast("LLMContextMessage", self._turn)] if self._turn is not None else [])
+            context.set_messages([m for m in context.get_messages() if id(m) not in self._parts])
+            self._parts.clear()
             logger.info("Another voice speaks, the conversation so far is set aside")
             if previous is not None and earlier and self.on_history_dropped is not None:
                 self.on_history_dropped(previous, earlier)
@@ -545,8 +744,11 @@ class PersonalContext(FrameProcessor):
         earlier = [m for m in messages[:index] if isinstance(m, dict) and not _is_context(m)]
         if not spoken or not earlier or earlier[-1].get("role") != "user":
             return
-        messages.insert(index, {"role": "assistant", "content": f"{spoken} …"})
+        restored: LLMContextMessage = {"role": "assistant", "content": f"{spoken} …"}
+        messages.insert(index, restored)
         context.set_messages(messages)
+        # It answers the turn before it, whoever that was from.
+        self._parts[id(restored)] = (restored, self._parts.get(id(earlier[-1]), (None, _NOBODY))[1])
 
     def _is_new_turn(self) -> bool:
         if self._turn is None or self._turn is self._handled:
@@ -555,18 +757,16 @@ class PersonalContext(FrameProcessor):
         return True
 
     async def _act_and_release(
-        self, turn: int, person: Person | None, messages: list[dict[str, Any]], spoken: SpokenTurn | None
+        self, turn: int, speaker: Person | None, messages: list[dict[str, Any]], *, unsure: bool
     ) -> None:
-        say = ""
+        say, talk = "", self._state.routines
         try:
-            # Without a turn the agent would trust ``person`` as it does a phone's token.
-            results = await self._agent.act(person, messages, spoken) if spoken is not None else []
-            say = confirmation(results)
+            say = confirmation(await self._agent.act(speaker, messages, unsure=unsure))
         finally:
             if say and self._speech is not None:
                 self._speech.allow(say)
-            if self._gate is not None:
-                await self._gate.release(turn, say)
+            if self._gate is not None and not await self._gate.release(turn, say):
+                talk.cut_off()  # Nobody heard what was just asked.
 
 
 def refresh(context: LLMContext, text: str) -> None:

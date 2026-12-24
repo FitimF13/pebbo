@@ -5,7 +5,7 @@ and add them until a number comes back, also while Pebbo is still thinking about
 """
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -15,8 +15,11 @@ from pebbo import phones
 from pebbo.app import create_app
 from pebbo.chat import ChatModel, NotPaired, TextChat
 from pebbo.routines.storage import routine_book
+from pebbo.routines.tools import NOTHING_OPEN, SAVE_QUESTION
 from pebbo.store import Person, Store
 from pebbo.voice import assistant
+
+pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
 Actions = list[tuple[str, dict[str, Any]]]
 SURPRISE = "Ich plane eine Überraschung für Alex"
@@ -32,6 +35,8 @@ TEACH: Actions = [
     )
 ]
 CONFIRM: Actions = [("confirm_routine", {})]
+# Nothing listens here. Every request to a model is answered by the stand-in below.
+NO_SERVER = "http://127.0.0.1:1/v1"
 
 
 class Model:
@@ -56,8 +61,19 @@ class Model:
             actions, self.actions = self.actions, []
             return actions
 
+        def check_consent(*_asked: Any) -> str:
+            return "given"
+
+        def unexpected(*_request: Any, **_options: Any) -> bytes:
+            self.unexpected += 1
+            raise AssertionError("A request to a model that the test does not stand in for")
+
+        self.unexpected = 0
         monkeypatch.setattr("pebbo.chat.complete", complete)
         monkeypatch.setattr(assistant, "choose_actions", choose_actions)
+        monkeypatch.setattr(assistant, "check_consent", check_consent)
+        monkeypatch.setattr("pebbo.voice.ollama_setup.llm_request", unexpected)
+        monkeypatch.setattr("pebbo.voice.actions.llm_request", unexpected)
 
 
 class Home:
@@ -67,7 +83,7 @@ class Home:
         self.store = store
         self.model = model
         self.alex = store.add_person("Alex", "owner")
-        self.chat = TextChat(store, lambda: ChatModel("http://127.0.0.1:11434/v1", "test", "test"))
+        self.chat = TextChat(store, lambda: ChatModel(NO_SERVER, "test", "test"))
         self.client = local_client(create_app(store=store, chat=self.chat))
 
     def pair(self, person: Person) -> tuple[int, str]:
@@ -98,6 +114,12 @@ def home(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Home:
     monkeypatch.delenv("PEBBO_APP_ADDRESS", raising=False)
     monkeypatch.setattr(phones, "local_addresses", lambda: ["192.168.1.20"])
     return Home(Store(tmp_path / "pebbo.sqlite3"), Model(monkeypatch))
+
+
+@pytest.fixture(autouse=True)
+def only_the_stand_in(home: Home) -> Iterator[None]:
+    yield
+    assert home.model.unexpected == 0
 
 
 @pytest.mark.parametrize("ending", ["app", "control centre", "person removed"])
@@ -194,7 +216,7 @@ def test_ending_a_pairing_while_pebbo_answers_keeps_and_sends_nothing(home: Home
 def test_a_routine_draft_is_not_confirmed_once_the_pairing_ended(home: Home) -> None:
     phone, token = home.pair(home.alex)
     draft = home.write(token, "Sag werktags um sieben Guten Morgen", TEACH).json()
-    assert any("Soll ich die Routine so speichern?" in action for action in draft["actions"])
+    assert SAVE_QUESTION in draft["answer"]
 
     home.model.deciding = lambda: home.store.remove_phone(phone)
     assert home.write(token, "Ja", CONFIRM).status_code == 401
@@ -213,7 +235,7 @@ def test_a_routine_draft_is_gone_with_its_person(home: Home) -> None:
     _phone, new_token = home.pair(mia)
 
     reply = home.write(new_token, "Ja", CONFIRM).json()
-    assert reply["actions"] == ["Ich habe gerade keine neue Routine, die auf ein Ja wartet."]
+    assert reply["answer"] == NOTHING_OPEN
     assert routine_book(home.store).routines() == []
 
 

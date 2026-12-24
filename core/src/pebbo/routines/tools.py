@@ -6,67 +6,169 @@ turns it into a trigger, conditions and actions. That only creates a draft: Pebb
 back in its own words and asks. The routine is saved active only after the person's yes
 (``confirm_routine``). Routines that affect other people, watch someone else or use tools
 only the owner may use also need the owner's approval.
+
+The yes has to answer the question Pebbo asked last in the same conversation
+(``pebbo.routines.talk``), and it is read a second time before it counts
+(``ToolContext.consent``). A model that calls the wrong tool can therefore at most make Pebbo
+ask again. Deleting a saved routine asks first as well, because it cannot be undone.
+
+A voice only suggests who is speaking. So a spoken yes counts only if this very sentence was
+recognised as the person's, and even the owner's voice does not approve what needs the owner:
+that takes their paired phone or the control centre. On the phone, the question says so when a yes
+is also the approval, and Pebbo itself has to know what every device call does.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import time
+from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pebbo import clock
-from pebbo.routines.engine import Firing, RoutineEngine
+from pebbo.routines.engine import Firing, RoutineEngine, approved
 from pebbo.routines.model import (
     ACTION_TYPES,
     CONDITION_TYPES,
+    ROUTINE_TOOLS,
     TRIGGER_TYPES,
     RoutineError,
     describe,
+    describe_limits,
     limits,
     normalise,
     people_referenced,
 )
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
 from pebbo.routines.structure import RoutineRequest, Structurer
+from pebbo.routines.talk import OPEN_SECONDS, OpenQuestion, RoutineTalk
 from pebbo.store import Person, Store
-from pebbo.tools.memory import overlap, similarity
-from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, speaker, text_argument
+from pebbo.tools.memory import similarity
+from pebbo.tools.registry import (
+    NOT_CHECKED,
+    VOICE_UNSURE,
+    Consent,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+    flag,
+    passive,
+    speaker,
+    text_argument,
+)
 
 NEEDS_OWNER = "Weil sie andere betrifft, muss sie danach der Besitzer im Kontrollzentrum freigeben."
+NEEDS_YOU = "Damit sie gilt, musst du sie danach im Kontrollzentrum freigeben."
+UNSURE = "Ich bin nicht sicher, wer das gesagt hat, deshalb habe ich nichts geändert."
 NOT_FOUND = "Diese Routine habe ich nicht gefunden."
-NOT_UNDERSTOOD = "Diese Routine habe ich nicht ganz verstanden. Sag sie mir bitte noch einmal anders."
-ROUTINE_TOOLS = frozenset(
-    {"teach_routine", "confirm_routine", "discard_routine", "list_routines", "pause_routine", "test_routine"}
+NOT_UNDERSTOOD = (
+    "Diese Routine habe ich nicht ganz verstanden, gespeichert ist nichts. Sag sie mir bitte noch einmal "
+    "anders."
 )
+NOTHING_OPEN = "Ich habe gerade keine Routine, die auf ein Ja wartet. Sag sie mir bitte noch einmal."
+DISCARDED = "Okay, die Routine speichere ich nicht."
+NOT_SAVED = "Das hat nicht geklappt, die Routine ist nicht gespeichert."
+NOT_CHANGED = "An deinen Routinen habe ich nichts geändert, weil ich nicht sicher war, ob du das möchtest."
+NOT_CLEAR = "Das war für mich kein klares Ja."
+ANSWER_NOT_CHECKED = "Deine Antwort konnte ich gerade nicht prüfen, geändert ist nichts."
+SAVE_QUESTION = "Soll ich die Routine so speichern?"
+APPROVE_QUESTION = (
+    "Dein Ja ist zugleich deine Freigabe als Besitzer. Soll ich die Routine so speichern und freigeben?"
+)
+NO_STATES = (
+    "Auf den Zustand von Geräten kann ich in Routinen noch nicht reagieren, weil ihn mir nichts meldet. "
+    "Zu einer Uhrzeit oder wenn jemand kommt oder geht, klappt es."
+)
+# Everything about one routine. A sentence that does one of these does nothing else.
+_STEPS = frozenset(ROUTINE_TOOLS) - {"list_routines"}
+_WORD = re.compile(r"\w+")
+# Words that say nothing about which routine is meant.
+_FILLERS = {
+    "die", "der", "das", "den", "dem", "des", "ein", "eine", "einen", "mein", "meine", "meinen", "und", "um",
+    "im", "in", "am", "an", "auf", "bei", "beim", "zum", "zur", "mit", "von", "für", "wenn", "ich", "du",
+    "sie", "es", "mir", "mich", "bitte", "routine", "routinen",
+}  # fmt: skip
 
 
 def routine_text(routine: Routine, store: Store, person: Person | None) -> str:
     """A routine read back in German, addressed to ``person``."""
-    return describe(routine.trigger, routine.conditions, routine.actions, routine.report, store, person)
+    text = describe(routine.trigger, routine.conditions, routine.actions, routine.report, store, person)
+    return " ".join(filter(None, [text, describe_limits(routine.cooldown_minutes, routine.daily_limit)]))
 
 
-def visible(book: RoutineBook, person: Person) -> list[Routine]:
-    """The routines a person may see and manage: their own, the owner all of them."""
-    return book.routines() if person.role == "owner" else book.routines(person.id)
+def saved_routines(book: RoutineBook, person: Person) -> list[Routine]:
+    """The routines a person may see and manage: their own, the owner all of them.
+
+    Drafts are not among them, not even the owner sees them here: only the conversation a draft
+    was taught in can say yes or no to it.
+    """
+    routines = book.routines() if person.role == "owner" else book.routines(person.id)
+    return [r for r in routines if r.status != "draft" or r.confirmed_at is not None]
 
 
-def find(book: RoutineBook, person: Person, name: str, *, drafts_first: bool = False) -> Routine | None:
-    """The routine a person means, by name or words from it. Without a name the newest draft."""
-    candidates = visible(book, person)
-    if not name:
-        drafts = book.drafts(person.id)
-        if drafts_first and drafts:
-            return drafts[0]
-        own = [r for r in candidates if r.person_id == person.id]
-        return own[-1] if own and (len(own) == 1 or drafts_first) else None
+def _shared(text: str, query: str) -> int:
+    """How many telling words of ``query`` are in ``text``, also as the start of a longer word."""
+    known = set(_WORD.findall(text.lower()))
 
-    def score(routine: Routine) -> tuple[int, float]:
-        return overlap(f"{routine.name} {routine.text}", name), similarity(routine.name, name)
+    def matches(word: str) -> bool:
+        return word in known or any(
+            other.startswith(word) or word.startswith(other)
+            for other in known
+            if min(len(word), len(other)) >= 4
+        )
 
-    best = max(candidates, key=score, default=None)
-    if best is None or (score(best)[0] == 0 and score(best)[1] < 0.6):
-        return None
-    return best
+    return sum(1 for word in set(_WORD.findall(query.lower())) - _FILLERS if matches(word))
+
+
+def matching(routines: Sequence[Routine], name: str) -> list[Routine]:
+    """The routines ``name`` fits best. Several mean that Pebbo has to ask which one."""
+    wanted = name.strip().casefold()
+    exact = [r for r in routines if r.name.casefold() == wanted]
+    if exact:
+        return exact
+    scores = {r.id: (_shared(r.name, name), _shared(f"{r.name} {r.text}", name)) for r in routines}
+    best = max(scores.values(), default=(0, 0))
+    if best > (0, 0):
+        return [r for r in routines if scores[r.id] == best]
+    return [r for r in routines if similarity(r.name, name) >= 0.6]
+
+
+def label(routine: Routine, store: Store, person: Person) -> str:
+    """The routine's name in quotes, with whose it is when it is someone else's."""
+    owner = store.person(routine.person_id) if routine.person_id != person.id else None
+    return f"«{routine.name}»" + (f" von {owner.name}" if owner is not None else "")
+
+
+def one_step(calls: Sequence[tuple[str, dict[str, Any]]]) -> tuple[list[tuple[str, dict[str, Any]]], bool]:
+    """What a sentence really does when the action agent picked several tools for it.
+
+    A sentence about a routine does that one thing only. "Wenn ich gehe, schalte die Lichter aus"
+    teaches a routine, it does not switch the lights now. A change wins over a yes or no ("Ja, aber
+    um acht"), and a yes together with a no is no answer, which the second look sorts out. Returns
+    the calls to make and whether something else was left out.
+    """
+    chosen: list[tuple[str, dict[str, Any]]] = []
+    for call in calls:
+        if call not in chosen:
+            chosen.append(call)
+    steps = [call for call in chosen if call[0] in _STEPS]
+    if not steps:
+        return chosen, False
+    left_out = any(name not in ROUTINE_TOOLS and not passive(arguments) for name, arguments in chosen)
+    names = {name for name, _ in steps}
+    taught = [call for call in steps if call[0] == "teach_routine"]
+    if len(taught) > 1:
+        # The agent split the sentence. The structurer reads it as a whole instead.
+        return [("teach_routine", {"text": ". ".join(str(a.get("text", "")) for _, a in taught)})], left_out
+    if taught:
+        return taught, left_out
+    if {"confirm_routine", "discard_routine"} <= names:
+        steps = [call for call in steps if call[0] != "discard_routine"]
+    return steps, left_out
 
 
 def conflicts(book: RoutineBook, trigger: dict[str, Any], exclude: int | None = None) -> list[Routine]:
@@ -82,12 +184,14 @@ def _needs_owner(
     actions: list[dict[str, Any]],
     affects_others: bool,
 ) -> bool:
+    """Whether the owner has to approve. The model may ask for it, but its silence decides nothing."""
+    tools = [a for a in actions if a["type"] == "tool"]
     owner_tools = any(
-        a["type"] == "tool" and (tool := registry.get(a["tool"])) is not None and tool.permission == "owner"
-        for a in actions
+        (tool := registry.get(a["tool"])) is not None and tool.permission == "owner" for a in tools
     )
+    guarded = any(registry.preview(a["tool"], a.get("arguments", {})).needs_owner for a in tools)
     others = bool(people_referenced(trigger, conditions) - {person.id})
-    return affects_others or owner_tools or others
+    return affects_others or owner_tools or guarded or others
 
 
 def _short(description: str) -> str:
@@ -124,6 +228,68 @@ def fit_arguments(arguments: dict[str, Any], parameters: dict[str, Any]) -> dict
     return fitted
 
 
+def _parts(routine: Routine) -> dict[str, Any]:
+    return {
+        "trigger": routine.trigger,
+        "conditions": routine.conditions,
+        "actions": routine.actions,
+        "report": routine.report,
+    }
+
+
+def _talk(context: ToolContext) -> RoutineTalk:
+    """What this conversation is saying about routines. Without a conversation nothing is kept."""
+    return context.talk if isinstance(context.talk, RoutineTalk) else RoutineTalk()
+
+
+async def _agreed(context: ToolContext, action: str) -> Consent | Literal["unsure", "cut off"]:
+    """The second look at the person's sentence. Without one, nothing counts as agreed.
+
+    Even a clear yes does not count if nobody knows for sure who said it, or if someone spoke
+    again while Pebbo was still thinking. Afterwards ``context.person`` is up to date, because
+    their role may have changed since they were asked.
+    """
+    if context.consent is None:
+        return "unclear"
+    talk, person_id = _talk(context), speaker(context).id
+    cuts = talk.cuts
+    consent = await context.consent(action)
+    if talk.cuts != cuts:
+        return "cut off"
+    if consent != "given":
+        return consent
+    person = context.store.person(person_id)
+    if person is None:
+        return "cut off"
+    if context.state is None or not context.state.surely(person_id):
+        return "unsure"
+    context.person = person
+    return "given"
+
+
+def _unsure_yes(context: ToolContext) -> ToolResult:
+    """A yes in a voice that is nobody's for sure (decision 151): nothing changes, the question
+    Pebbo just asked stays open, and nothing about the routine is said again."""
+    talk = _talk(context)
+    question = talk.question
+    if question is None or not question.direct or time.time() - question.asked_at > OPEN_SECONDS:
+        return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
+    talk.ask(replace(question, asked_at=time.time()))
+    whole = "speichere" if question.kind == "save" else "lösch"
+    return ToolResult(
+        f"{UNSURE} Sag bitte im ganzen Satz: Ja, {whole} die Routine.", ok=False, outcome="unsure"
+    )
+
+
+def _unsure_change(_context: ToolContext) -> ToolResult:
+    return ToolResult(UNSURE, ok=False, outcome="unsure")
+
+
+def _may_approve(context: ToolContext, person: Person) -> bool:
+    """Whether the person can approve in this conversation: only the owner on their own paired phone."""
+    return person.role == "owner" and getattr(context.state, "by_phone", False) is True
+
+
 def register_routine_tools(registry: ToolRegistry, structure: Structurer | None = None) -> None:
     """Add the routine tools. They check tool actions against this registry.
 
@@ -131,69 +297,132 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
     needs the trigger, conditions and actions in its arguments, as in tests.
     """
 
-    def tool_exists(name: str) -> bool:
-        return registry.get(name) is not None
+    def open_draft(context: ToolContext, person: Person) -> Routine | None:
+        """The draft this conversation is about, if it still waits for a yes."""
+        question = _talk(context).open(person.id)
+        if question is None or question.kind != "save":
+            return None
+        routine = routine_book(context.store).routine(question.routine_id)
+        waiting = routine is not None and routine.status == "draft" and routine.confirmed_at is None
+        return routine if waiting else None
 
-    async def structured(context: ToolContext, arguments: dict[str, Any]) -> dict[str, Any] | None:
+    def ask_to_save(context: ToolContext, person: Person, routine: Routine) -> str:
+        """Open the question whether to save a routine that is being read out. Returns the question.
+
+        It says what else the routine needs, or that the yes is also the owner's approval. That is
+        only possible if Pebbo worked out itself what each tool does, not from the model's words.
+        """
+        spelled_out = all(
+            registry.preview(action["tool"], action.get("arguments", {})).text
+            for action in routine.actions
+            if action["type"] == "tool"
+        )
+        approves = routine.needs_owner and spelled_out and _may_approve(context, person)
+        text = routine_text(routine, context.store, person)
+        _talk(context).ask(OpenQuestion("save", routine.id, person.id, routine.name, text, approves=approves))
+        if approves:
+            return APPROVE_QUESTION
+        if not routine.needs_owner:
+            return SAVE_QUESTION
+        return f"{NEEDS_YOU if person.role == 'owner' else NEEDS_OWNER} {SAVE_QUESTION}"
+
+    def ask_again(context: ToolContext, question: OpenQuestion, why: str) -> ToolResult:
+        """Read the open question out once more, so the next yes has something to answer."""
+        if question.kind == "delete":
+            _talk(context).ask(replace(question, asked_at=time.time(), direct=True))
+            ask = f"{question.text} Soll ich «{question.name}» wirklich löschen?"
+        else:
+            person, routine = speaker(context), routine_book(context.store).routine(question.routine_id)
+            if routine is None:
+                return ToolResult(NOTHING_OPEN, ok=False, outcome="missing")
+            ask = f"{routine_text(routine, context.store, person)} {ask_to_save(context, person, routine)}"
+        return ToolResult(f"{why} {ask}", ok=False, outcome="asked")
+
+    def which(context: ToolContext, person: Person, name: str) -> Routine | ToolResult:
+        """The saved routine a person means, or what to say when that is not clear.
+
+        Without a name it is the routine talked about last, otherwise the only one there is.
+        """
+        routines = saved_routines(routine_book(context.store), person)
+        last = next((r for r in routines if r.id == _talk(context).last_id), None)
+        found = matching(routines, name) if name else [last] if last is not None else routines
+        if len(found) == 1:
+            return found[0]
+        if not found:
+            return ToolResult(NOT_FOUND, ok=False, outcome="missing")
+        names = [label(r, context.store, person) for r in found[:5]]
+        return ToolResult(f"Welche Routine meinst du: {' oder '.join(names)}?", ok=False, outcome="ambiguous")
+
+    async def structured(
+        context: ToolContext, arguments: dict[str, Any], draft: Routine | None
+    ) -> dict[str, Any] | None:
         if arguments.get("trigger") or structure is None:
             return arguments
         person = speaker(context)
-        text = text_argument(arguments, "text")
+        said = str(getattr(context.state, "last_utterance", "") or "").strip()
+        text = text_argument(arguments, "text") or said
         if not text:
             return None
-        drafts = routine_book(context.store).drafts(person.id)
-        draft = ""
-        if drafts:
-            last = drafts[-1]
-            fields = {
-                "name": last.name,
-                "trigger": last.trigger,
-                "conditions": last.conditions,
-                "actions": last.actions,
-                "report": last.report,
-            }
-            draft = json.dumps(fields, ensure_ascii=False)
+        fields = json.dumps({"name": draft.name, **_parts(draft)}, ensure_ascii=False) if draft else ""
         tools = [
             (tool.name, _short(tool.description) + _arguments(tool.parameters))
             for tool in registry.tools()
             if tool.name not in ROUTINE_TOOLS and registry.denial(tool, context) is None
         ]
         devices = await registry.context(context)
-        request = RoutineRequest(text, person.name, draft, tools, devices)
-        filled = await structure(request, TEACH_SCHEMA)
+        filled = await structure(
+            RoutineRequest(text, person.name, said, fields, tools, devices), TEACH_SCHEMA
+        )
         if filled is None:
             return None
-        for action in filled.get("actions") or []:
-            tool = registry.get(str(action.get("tool", ""))) if isinstance(action, dict) else None
-            if tool is not None and isinstance(action.get("arguments"), dict):
+        actions = filled.get("actions")
+        for action in actions if isinstance(actions, list) else [actions]:
+            if not isinstance(action, dict) or not isinstance(action.get("arguments"), dict):
+                continue
+            tool = registry.get(str(action.get("tool", "")))
+            if tool is not None:
                 action["arguments"] = fit_arguments(action["arguments"], tool.parameters)
-        return {**filled, "text": text}
+        return {**filled, "text": said or text}
+
+    async def check_devices(context: ToolContext, parts: Sequence[dict[str, Any]]) -> None:
+        """Refuse a routine that waits for a device state nobody reports: it would never run."""
+        entities = [str(part["entity"]) for part in parts if part.get("entity")]
+        engine = RoutineEngine(context.store, registry)
+        if entities and not engine.sources:
+            raise RoutineError(NO_STATES)
+        for entity in entities:
+            if await engine.device_state(entity) is None:
+                raise RoutineError(f"Den Zustand von «{entity}» kenne ich nicht.")
 
     async def teach(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
         store = context.store
-        filled = await structured(context, arguments)
-        if filled is None:
-            return ToolResult(NOT_UNDERSTOOD, ok=False, outcome="incomplete")
-        arguments = filled
+        talk = _talk(context)
+        draft = open_draft(context, person)
+        # From here on a yes to the old version saves nothing, also while the model still thinks.
+        talk.moved_on(talk.question)
         try:
+            filled = await structured(context, arguments, draft)
+            if filled is None:
+                return ToolResult(NOT_UNDERSTOOD, ok=False, outcome="incomplete")
+            arguments = filled
             trigger, conditions, actions = normalise(
                 arguments.get("trigger"),
                 arguments.get("conditions"),
                 arguments.get("actions"),
                 store,
                 person,
-                tool_exists,
+                registry.preview,
             )
+            await check_devices(context, [trigger, *conditions])
         except RoutineError as error:
             return ToolResult(f"{error}", ok=False, outcome="incomplete")
+        if talk.ended:
+            return ToolResult(ok=False, outcome="cut off")
         book = routine_book(store)
-        # A new version while the person is still deciding replaces the old draft.
-        for draft in book.drafts(person.id):
-            book.delete(draft.id)
         cooldown, daily = limits(arguments.get("cooldown_minutes"), arguments.get("daily_limit"))
         needs_owner = _needs_owner(
-            registry, person, trigger, conditions, actions, arguments.get("affects_others") is True
+            registry, person, trigger, conditions, actions, flag(arguments, "affects_others")
         )
         routine = book.add(
             person.id,
@@ -202,55 +431,140 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             trigger,
             conditions,
             actions,
-            report=arguments.get("report") is True,
+            report=flag(arguments, "report"),
             needs_owner=needs_owner,
             cooldown_minutes=cooldown,
             daily_limit=daily,
         )
-        parts = [f"Ich habe verstanden: {routine_text(routine, store, person)}"]
+        # A new version replaces the open draft of this conversation, never one of another phone.
+        if draft is not None:
+            book.delete(draft.id)
+        same = draft is not None and routine_text(draft, store, person) == routine_text(
+            routine, store, person
+        )
+        head = "Daran hat sich nichts geändert:" if same else "Ich habe verstanden:"
+        parts = [f"{head} {routine_text(routine, store, person)}"]
         clashes = conflicts(book, trigger)
         if clashes:
             names = ", ".join(f"«{r.name}»" for r in clashes)
             parts.append(f"Achtung, {names} startet auch dann. Sag mir, ob beide gelten sollen.")
-        if needs_owner and person.role != "owner":
-            parts.append(NEEDS_OWNER)
-        parts.append("Soll ich die Routine so speichern?")
+        parts.append(ask_to_save(context, person, routine))
         return ToolResult(" ".join(parts), outcome="draft", data={"routine_id": routine.id})
 
-    async def confirm(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+    async def confirm(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        """The person's yes to the question Pebbo asked last, whether to save or to delete."""
         person = speaker(context)
         book = routine_book(context.store)
-        drafts = book.drafts(person.id)
-        name = text_argument(arguments, "name")
-        routine = find(book, person, name, drafts_first=True) if name else (drafts[0] if drafts else None)
-        if routine is None or routine.status != "draft":
+        talk = _talk(context)
+        question = talk.open(person.id)
+
+        def routine_meant() -> Routine | None:
+            """The routine asked about, if the person may still decide about it."""
+            if question is None:
+                return None
+            routine = book.routine(question.routine_id)
+            if question.kind == "save":
+                return routine if routine is not None and routine.status == "draft" else None
+            mine = [r.id for r in saved_routines(book, speaker(context))]
+            return routine if question.routine_id in mine else None
+
+        if question is None:
+            return ToolResult(NOTHING_OPEN, ok=False, outcome="missing")
+        if routine_meant() is None:
+            talk.question = None
+            return ToolResult(NOTHING_OPEN, ok=False, outcome="missing")
+        if not question.direct:
+            return ask_again(context, question, "Zur Sicherheit noch einmal:")
+        if question.kind == "save":
+            doing = "speichern und als Besitzer freigeben" if question.approves else "speichern"
+            consent = await _agreed(context, f"die Routine genau so {doing}: {question.text}")
+        else:
+            consent = await _agreed(context, f"die Routine «{question.name}» für immer löschen")
+        if consent == "cut off" or talk.question is not question:
+            return ToolResult(ok=False, outcome="unconfirmed")
+        if consent == "question":
+            # The conversation model answers it. The routine stays as it is.
+            return ToolResult(ok=False, outcome="unconfirmed")
+        if consent == "refused":
+            talk.question = None
+            if question.kind == "delete":
+                return ToolResult(f"Okay, «{question.name}» bleibt.", outcome="kept")
+            book.delete(question.routine_id)
+            return ToolResult(DISCARDED, outcome="discarded")
+        if consent == "unsure":
+            talk.ask(replace(question, asked_at=time.time()))
+            whole = "speichere" if question.kind == "save" else "lösch"
             return ToolResult(
-                "Ich habe gerade keine neue Routine, die auf ein Ja wartet.", ok=False, outcome="missing"
+                f"{UNSURE} Sag bitte im ganzen Satz: Ja, {whole} die Routine.", ok=False, outcome="unsure"
             )
-        if routine.needs_owner and person.role != "owner":
+        if consent == "change" and question.kind == "save":
+            return await teach(context, {"text": str(getattr(context.state, "last_utterance", ""))})
+        if consent == "failed":
+            return ask_again(context, question, ANSWER_NOT_CHECKED)
+        # An approval takes a yes without any doubt, so one that also asks something is none, whatever
+        # the second look made of it. This only ever withholds an approval.
+        doubtful = question.approves and "?" in str(getattr(context.state, "last_utterance", ""))
+        if consent != "given" or doubtful:
+            return ask_again(context, question, NOT_CLEAR)
+        # Look again: the routine or the person's role may have changed while the model thought.
+        person, routine = speaker(context), routine_meant()
+        talk.question = None
+        if routine is None:
+            return ToolResult(NOTHING_OPEN, ok=False, outcome="missing")
+        if question.kind == "delete":
+            book.delete(routine.id)
+            return ToolResult(f"Routine gelöscht: «{routine.name}».", outcome="deleted")
+        approving = routine.needs_owner and question.approves and _may_approve(context, person)
+        if routine.needs_owner and not approving:
             book.confirm(routine.id)
-            return ToolResult(
-                f"Danke! «{routine.name}» gilt, sobald der Besitzer sie im Kontrollzentrum freigibt.",
-                outcome="waiting",
-            )
-        book.activate(routine.id, approved_by=person.id if routine.needs_owner else None)
-        return ToolResult(f"Gespeichert: «{routine.name}» gilt ab jetzt.", outcome="active")
+        else:
+            book.activate(routine.id, approved_by=person.id if approving else None)
+        saved = book.routine(routine.id)
+        if saved is None or not (saved.status == "active" or saved.waiting_for_owner):
+            return ToolResult(NOT_SAVED, ok=False, outcome="failed")
+        if saved.waiting_for_owner:
+            who = "du sie im Kontrollzentrum freigibst"
+            if person.role != "owner":
+                who = "der Besitzer sie im Kontrollzentrum freigibt"
+            return ToolResult(f"Danke! «{routine.name}» gilt, sobald {who}.", outcome="waiting")
+        done = "Gespeichert und freigegeben" if approving else "Gespeichert"
+        return ToolResult(f"{done}: «{routine.name}» gilt ab jetzt.", outcome="active")
 
     async def discard(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
-        book = routine_book(context.store)
-        routine = find(book, person, text_argument(arguments, "name"), drafts_first=True)
-        if routine is None:
-            return ToolResult(NOT_FOUND, ok=False, outcome="missing")
-        book.delete(routine.id)
-        if routine.status == "draft" and routine.confirmed_at is None:
-            return ToolResult("Okay, die Routine speichere ich nicht.", outcome="discarded")
-        return ToolResult(f"Routine gelöscht: «{routine.name}».", outcome="deleted")
+        store = context.store
+        book = routine_book(store)
+        talk = _talk(context)
+        name = text_argument(arguments, "name")
+        question = talk.open(person.id)
+        if question is not None and question.kind == "delete":
+            # "Ja, lösch sie" and "Nein, doch nicht" both come here, so the second look decides.
+            return await confirm(context, {})
+        draft = open_draft(context, person)
+        if draft is not None:
+            others = matching(saved_routines(book, person), name) if name else []
+            if not others or matching([draft], name):
+                book.delete(draft.id)
+                talk.question = None
+                return ToolResult(DISCARDED, outcome="discarded")
+        elif not name and talk.last_id is None:
+            return ToolResult("Welche Routine soll ich löschen?", ok=False, outcome="ambiguous")
+        routine = which(context, person, name)
+        if isinstance(routine, ToolResult):
+            return routine
+        dropped = ""
+        if draft is not None:
+            book.delete(draft.id)
+            dropped = f"Den Entwurf «{draft.name}» speichere ich nicht. "
+        text = routine_text(routine, store, person)
+        talk.ask(OpenQuestion("delete", routine.id, person.id, routine.name, text))
+        return ToolResult(
+            f"{dropped}{text} Soll ich {label(routine, store, person)} wirklich löschen?", outcome="asked"
+        )
 
     async def list_all(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
-        book = routine_book(context.store)
-        routines = [r for r in visible(book, person) if r.status != "draft" or r.confirmed_at is not None]
+        routines = saved_routines(routine_book(context.store), person)
         if not routines:
             return ToolResult("Du hast noch keine Routinen.", outcome="empty")
         lines = []
@@ -263,24 +577,64 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
 
     async def pause(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
-        book = routine_book(context.store)
-        routine = find(book, person, text_argument(arguments, "name"))
-        if routine is None or routine.status == "draft":
+        store = context.store
+        book = routine_book(store)
+        routine = which(context, person, text_argument(arguments, "name"))
+        if isinstance(routine, ToolResult):
+            return routine
+        if routine.status == "draft":
+            return ToolResult(f"«{routine.name}» wartet noch auf die Freigabe.", ok=False, outcome="waiting")
+        resume, name = flag(arguments, "resume"), label(routine, store, person)
+        consent = await _agreed(
+            context, f"die Routine {name} {'wieder laufen lassen' if resume else 'pausieren'}"
+        )
+        if consent != "given":
+            say = {"question": "", "cut off": "", "unsure": UNSURE, "failed": NOT_CHECKED}.get(
+                consent, NOT_CHANGED
+            )
+            return ToolResult(say, ok=False, outcome="unwanted")
+        # Look again: the routine or the person's role may have changed while the model thought.
+        current = next((r for r in saved_routines(book, speaker(context)) if r.id == routine.id), None)
+        if current is None:
             return ToolResult(NOT_FOUND, ok=False, outcome="missing")
-        if arguments.get("resume") is True:
-            book.set_status(routine.id, "active")
-            return ToolResult(f"«{routine.name}» läuft wieder.", outcome="active")
-        book.set_status(routine.id, "paused")
-        return ToolResult(f"«{routine.name}» ist pausiert.", outcome="paused")
+        if resume and not approved(store, current):
+            # Only the control centre approves again, whoever asks here.
+            return ToolResult(
+                f"{name} muss zuerst der Besitzer im Kontrollzentrum freigeben.", ok=False, outcome="waiting"
+            )
+        if resume and current.needs_owner and not _may_approve(context, speaker(context)):
+            # The owner may have paused it on purpose.
+            return ToolResult(
+                f"{name} darf nur der Besitzer wieder laufen lassen, im Chat auf dem eigenen Handy oder im "
+                "Kontrollzentrum.",
+                ok=False,
+                outcome="waiting",
+            )
+        _talk(context).last_id = routine.id
+        book.set_status(routine.id, "active" if resume else "paused")
+        if resume:
+            return ToolResult(f"{name} läuft wieder.", outcome="active")
+        return ToolResult(f"{name} ist pausiert.", outcome="paused")
 
     async def test(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         person = speaker(context)
         store = context.store
-        book = routine_book(store)
-        routine = find(book, person, text_argument(arguments, "name"), drafts_first=True)
-        if routine is None:
-            return ToolResult(NOT_FOUND, ok=False, outcome="missing")
-        return ToolResult(await dry_run(RoutineEngine(store, registry), routine), outcome="tested")
+        name = text_argument(arguments, "name")
+        engine = RoutineEngine(store, registry)
+        draft = open_draft(context, person)
+        if draft is not None:
+            others = matching(saved_routines(routine_book(store), person), name) if name else []
+            if not others or matching([draft], name):
+                say = await dry_run(engine, draft)
+                # The dry run leaves out when it starts, which belongs to what the owner approves.
+                whole = f" {routine_text(draft, store, person)}" if draft.needs_owner else ""
+                ask = ask_to_save(context, person, draft)
+                return ToolResult(f"{say} Noch ist sie nicht gespeichert.{whole} {ask}", outcome="tested")
+        routine = which(context, person, name)
+        if isinstance(routine, ToolResult):
+            return routine
+        _talk(context).last_id = routine.id
+        return ToolResult(await dry_run(engine, routine), outcome="tested")
 
     registry.register(
         Tool(
@@ -301,10 +655,12 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             name="confirm_routine",
             description=(
                 "Speichert die Routine, die Pebbo gerade vorgelesen hat, wenn die Person auf die Frage "
-                "'Soll ich die Routine so speichern?' zustimmt (ja, passt, genau so)."
+                "'Soll ich die Routine so speichern?' zustimmt (ja, passt, genau so). Auch wenn sie "
+                "zustimmt, dass Pebbo eine Routine löscht."
             ),
-            parameters=_NAME_ONLY,
+            parameters={"type": "object", "properties": {}},
             run=confirm,
+            unsure=_unsure_yes,
         )
     )
     registry.register(
@@ -312,7 +668,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             name="discard_routine",
             description=(
                 "Verwirft die gerade vorgelesene Routine, wenn die Person sie doch nicht möchte, oder löscht "
-                "eine gespeicherte Routine, wenn die Person das möchte."
+                "eine gespeicherte Routine, wenn die Person das möchte. Vor dem Löschen fragt Pebbo nach."
             ),
             parameters=_NAME_ONLY,
             run=discard,
@@ -342,6 +698,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 "required": ["name"],
             },
             run=pause,
+            unsure=_unsure_change,
         )
     )
     registry.register(

@@ -7,6 +7,10 @@ teaching new phrases. The registry, not the model, checks who may use a tool.
 
 Every tool returns a :class:`ToolResult`. Its ``say`` is a short factual sentence spoken
 after Pebbo's answer, so Pebbo never has to claim an action itself.
+
+Tools that act on the home set ``consent``: before one runs in a conversation, the person's
+sentence is read a second time to check that they want exactly this now. A question about a
+lamp is no wish to switch it, whatever the action agent picked. If in doubt, nothing happens.
 """
 
 from __future__ import annotations
@@ -34,6 +38,19 @@ OWNER_ONLY = "Das darf bei mir nur der Besitzer."
 VOICE_UNSURE = (
     "Ich war mir gerade nicht sicher, wer das gesagt hat. Sag es mir bitte noch einmal in einem ganzen Satz."
 )
+NOT_WANTED = "Getan habe ich nichts, weil ich nicht sicher war, ob du das jetzt möchtest."
+NOT_CHECKED = (
+    "Getan habe ich nichts, weil ich gerade nicht prüfen konnte, ob du das möchtest. Versuch es bitte noch "
+    "einmal."
+)
+
+# What a person's sentence means for something Pebbo is about to do. Only "given" lets it happen.
+# question: they want to know something. change: they want it differently. refused: they do not
+# want it. unclear: anything else. failed: the model gave no usable answer, which says nothing about
+# the person.
+Consent = Literal["given", "question", "change", "refused", "unclear", "failed"]
+# Reads the person's last sentence again for an action, described in German. Never raises.
+ConsentCheck = Callable[[str], Awaitable[Consent]]
 
 
 @dataclass
@@ -44,12 +61,20 @@ class ToolContext:
     person: Person | None
     # The conversation state (pebbo.voice.session.ConversationState), if any.
     state: Any = None
+    # Set in a conversation. A routine runs without it: the person agreed when they saved it.
+    consent: ConsentCheck | None = None
     # Pebbo assumes a known person is speaking, but did not surely hear their voice in this
     # turn. ``person`` is then ``None``: nothing is done for them or read about them.
     unsure: bool = False
     # Asked right before a tool runs. ``False`` once whoever asked lost the right to, for
     # example a phone that was unpaired while the model decided. Then nothing runs.
     allowed: Callable[[], bool] | None = None
+    # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
+    # turn: it may end while a tool still runs, and its question must not reach the next conversation.
+    talk: Any = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.talk = getattr(self.state, "routines", None)
 
 
 @dataclass
@@ -61,6 +86,18 @@ class ToolResult:
     # A short machine-readable outcome, for example "stored", "deleted" or "denied".
     outcome: str = ""
     data: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Preview:
+    """What a call would do, worked out from the call itself and never from the model's words."""
+
+    # German, ending in an infinitive, for example "Küchenlicht (Küche) einschalten".
+    text: str = ""
+    # Why the call cannot work, as a German sentence, for example because of an unknown device.
+    problem: str = ""
+    # Whether a routine with this call needs the owner, for example because it opens a lock.
+    needs_owner: bool = False
 
 
 ToolRun = Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]
@@ -77,6 +114,12 @@ class Tool:
     permission: Permission = "household"
     # Where the tool comes from: "pebbo" or "mcp:<server>".
     source: str = "pebbo"
+    # Whether the person's sentence is read a second time before the tool runs.
+    consent: bool = False
+    preview: Callable[[dict[str, Any]], Preview] | None = None
+    # What the tool says to a voice that is nobody's for sure, in place of the general sentence.
+    # It gets no person and must neither read nor change anything of one.
+    unsure: Callable[[ToolContext], ToolResult] | None = None
 
     def schema(self) -> dict[str, Any]:
         """The tool in the OpenAI function format that Ollama understands."""
@@ -151,6 +194,8 @@ class ToolRegistry:
             return None
         if person is None:
             if context.unsure:
+                if tool.unsure is not None:
+                    return tool.unsure(context)
                 return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
             claimed = bool(getattr(context.state, "claimed_names", None))
             return ToolResult(GUEST_UNCONFIRMED if claimed else GUEST_UNKNOWN, ok=False, outcome="denied")
@@ -158,8 +203,38 @@ class ToolRegistry:
             return ToolResult(OWNER_ONLY, ok=False, outcome="denied")
         return None
 
+    def preview(self, name: str, arguments: dict[str, Any]) -> Preview:
+        """What a call would do and whether it can work, as far as the tool can tell."""
+        tool = self._tools.get(name)
+        if tool is None:
+            return Preview(problem=f"Das kann ich noch nicht: {name or 'unbekannt'}.")
+        required = tool.parameters.get("required") or []
+        missing = [str(key) for key in required if arguments.get(key) in (None, "", [], {})]
+        if missing:
+            return Preview(problem=f"Dafür fehlt mir noch eine Angabe: {', '.join(missing)}.")
+        return tool.preview(arguments) if tool.preview is not None else Preview()
+
+    async def _without_consent(
+        self, tool: Tool, arguments: dict[str, Any], context: ToolContext
+    ) -> ToolResult | None:
+        """The result of not running a tool because the person did not ask for it, else ``None``."""
+        if not tool.consent or context.consent is None:
+            return None
+        plan = self.preview(tool.name, arguments).text
+        if not plan:
+            details = "".join(f", {key}: {value}" for key, value in arguments.items())
+            plan = f"das Werkzeug «{tool.description.split('. ', 1)[0]}» benutzen{details}"
+        consent = await context.consent(plan)
+        if consent == "given":
+            return None
+        if consent == "failed":
+            return ToolResult(NOT_CHECKED, ok=False, outcome="unchecked")
+        # A question gets its answer from the conversation model, so there is nothing to add.
+        return ToolResult("" if consent == "question" else NOT_WANTED, ok=False, outcome="unwanted")
+
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
-        """Run a tool after checking that the context still stands, and the permission. Never raises."""
+        """Run a tool after checking that the context still stands, the permission and, in a
+        conversation, the consent. Never raises."""
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(ok=False, outcome="unknown")
@@ -170,7 +245,8 @@ class ToolRegistry:
             # Something the agent chose on its own is not worth a refusal.
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
         try:
-            return await tool.run(context, arguments)
+            unwanted = await self._without_consent(tool, arguments, context)
+            return unwanted if unwanted is not None else await tool.run(context, arguments)
         except Exception as error:
             logger.exception("Tool {} failed", name)
             return ToolResult(
@@ -183,6 +259,12 @@ def speaker(context: ToolContext) -> Person:
     if context.person is None:
         raise PermissionError("This tool needs a recognised person.")
     return context.person
+
+
+def flag(arguments: dict[str, Any], key: str) -> bool:
+    """A yes or no argument. Models sometimes send "true" as text."""
+    value = arguments.get(key)
+    return value is True or (isinstance(value, str) and value.strip().lower() in ("true", "ja", "1"))
 
 
 def text_argument(arguments: dict[str, Any], key: str) -> str:
