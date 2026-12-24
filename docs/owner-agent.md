@@ -22,7 +22,7 @@ Ask what the owner has before you recommend buying anything. On Windows and Linu
 | Only a small PC without an NVIDIA card | Possible for trying it out, but slow. Speech recognition uses a small model on the CPU. |
 | A Mac | Not supported yet. |
 
-Allow about 20 GB of free disk space. The models take about 8 GB: Ministral 3 8B 6.0 GB, Whisper large-v3-turbo 1.6 GB and the German voice 0.3 GB. The computer must be on whenever Pebbo should listen. For the desk robot itself, see the [shopping list](../hardware/README.md), and suggest it only after Pebbo works on the PC.
+Allow about 20 GB of free disk space. The models take about 8 GB: Ministral 3 8B 6.0 GB, Whisper large-v3-turbo 1.6 GB and the German voice 0.3 GB. The English voice takes another 0.23 GB if the owner wants to prepare it. The computer must be on whenever Pebbo should listen. For the desk robot itself, see the [shopping list](../hardware/README.md), and suggest it only after Pebbo works on the PC.
 
 ## 2. Install the programs
 
@@ -52,6 +52,8 @@ uv run pebbo setup --set instance_name=Home --set timezone=Europe/Zurich
 ```
 
 Every setting is listed in [running Pebbo](running.md#settings). Leave the rest at its default, so it can improve with updates. Repeating setup is safe: it changes only what you name and keeps everything else.
+
+Pebbo listens and speaks in German. `--set language=en` prepares the English speech models, but Pebbo still answers in German, so do not choose it for daily use yet. See [speech language](running.md#speech-language).
 
 Only if phones, a Pebbo body or a second instance should connect, and after asking the owner: `--set host=0.0.0.0`. The operating system may ask whether to allow connections. Allow private networks only.
 
@@ -115,7 +117,7 @@ Reports hide tokens, credentials in addresses, the location and the home directo
 ## What the reports cannot tell
 
 - `doctor` looks for model files and lists Ollama's models. It does not load a model, so a damaged file or too little free GPU memory only shows when Pebbo starts.
-- It does not contact an MCP server with an allowed public address.
+- It does not contact an MCP server with an allowed public address. It does not contact one the core refuses either, and reports that as an error with the correction: the home's Home Assistant with the address for every entity (`/api/mcp`), and an address that can be read as more than one server, see [smart home](smart-home.md#addresses-have-to-be-clear).
 - The network guard covers Pebbo's own Python code. Other programs such as Ollama, and native code inside libraries, open their own connections. Pebbo switches off the known ones, including the native Xet downloader of Hugging Face.
 
 ## Several instances and updates

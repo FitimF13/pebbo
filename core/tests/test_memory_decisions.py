@@ -79,6 +79,7 @@ class Conversation:
             devices: Any = (),
             *_more: Any,
             timeout: float = 30.0,
+            **_options: Any,
         ) -> Decision:
             self.seen.append(
                 {
@@ -101,7 +102,7 @@ class Conversation:
         self.decision = decision
         if self.state.person is not None:
             # What speaker identification finds when the person the test set speaks this turn.
-            self.state._voices.append(Voice(0, fresh=True, done=True, person_id=self.state.person.id))
+            self.state._voices.append(Voice(0, fresh=True, done=True, own_person_id=self.state.person.id))
         self.context.add_message({"role": "user", "content": text})
         self.through_gate.clear()
 
@@ -121,7 +122,7 @@ class Conversation:
         """A sentence arrives and the answer model is asked. Its answer is up to the test."""
         self.decision = decision
         if self.state.person is not None:
-            self.state._voices.append(Voice(0, fresh=True, done=True, person_id=self.state.person.id))
+            self.state._voices.append(Voice(0, fresh=True, done=True, own_person_id=self.state.person.id))
         self.context.add_message({"role": "user", "content": text})
         await self.processor._handle_context(LLMContextFrame(self.context), FrameDirection.DOWNSTREAM)
 

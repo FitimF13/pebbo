@@ -12,6 +12,7 @@ import json
 import sqlite3
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -306,6 +307,26 @@ def held(result: ToolResult) -> int:
 
 
 LOCK = {"name": "Haustür"}
+
+
+def test_a_voice_reset_just_before_writing_leaves_no_request(
+    world: World, sara: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add = world.approvals.book.add
+
+    def reset_then_add(**kwargs: Any) -> tuple[Approval | None, bool]:
+        # Like a synchronous control endpoint running in a worker thread.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(world.store.reset_voice, sara.id).result(timeout=5)
+        return add(**kwargs)
+
+    monkeypatch.setattr(world.approvals.book, "add", reset_then_add)
+    result = world.call(
+        ON, LOCK, person=sara, allowed=lambda: world.store.voice_epoch(sara.id) == sara.voice_epoch
+    )
+    assert world.store.voice_epoch(sara.id) != sara.voice_epoch
+    assert world.waiting() == [] and world.home.calls == []
+    assert result.outcome == "revoked"
 
 
 # What needs an approval -------------------------------------------------------

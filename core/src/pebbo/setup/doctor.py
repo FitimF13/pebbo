@@ -13,7 +13,6 @@ import asyncio
 import errno
 import json
 import os
-import re
 import shutil
 import socket
 import sqlite3
@@ -21,15 +20,16 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
-from importlib import metadata, util
+from importlib import metadata
 from pathlib import Path
 
-from pebbo import restored, settings, vault
+from pebbo import restored, settings, speech_sources, vault
 from pebbo.access import REFUSAL
 from pebbo.config import ServerConfig, VoiceConfig
+from pebbo.languages import DEFAULT
 from pebbo.local_http import NotLocalError, request
 from pebbo.models_router import has_model, listed_models
-from pebbo.setup import credentials, home, models
+from pebbo.setup import credentials, home, models, speech
 from pebbo.setup.home import HomeStack
 from pebbo.setup.install import DATABASE
 from pebbo.setup.report import Item, Report, command, shell_path
@@ -76,9 +76,10 @@ def run_doctor(
         ("data_dir", lambda: _data_dir(data_dir)),
         ("database", lambda: _database(database, data_dir)),
         ("credentials", lambda: credentials.check(database, data_dir)),
+        ("language", lambda: _language(voice, data_dir)),
         ("graphics_card", lambda: _graphics_card(voice, data_dir)),
         ("speech_models", lambda: _speech_models(voice, data_dir)),
-        ("speaker_model", lambda: _speaker_model(data_dir)),
+        ("speaker_model", lambda: _speaker_model(voice, data_dir)),
         ("language_model", lambda: _language_model(voice, database, data_dir)),
         ("port", lambda: _port(server, data_dir)),
         ("web_app", lambda: _web_app(server)),
@@ -199,6 +200,15 @@ def _database(database: Path, data_dir: Path) -> list[Item]:
     return items
 
 
+def _language(voice: VoiceConfig, data_dir: Path) -> list[Item]:
+    language = voice.speech_language
+    if language.code == DEFAULT:
+        return [Item("language", "ok", f"Pebbo listens and speaks in {language.name}.")]
+    message = f"Speech is set to {language.name}, but Pebbo still thinks and answers in German."
+    fix = f"For conversations, go back with {command(f'setup --set language={DEFAULT}', data_dir)}"
+    return [Item("language", "warning", message, fix)]
+
+
 def _graphics_card(voice: VoiceConfig, data_dir: Path) -> list[Item]:
     from pebbo.hardware import has_cuda
 
@@ -260,64 +270,73 @@ def _speech_models(voice: VoiceConfig, data_dir: Path) -> list[Item]:
 
     whisper = speech_model(
         voice.whisper_model, voice.whisper_device, voice.whisper_compute_type, voice.whisper_cpu_model
-    )[0]
-    missing = []
-    if not whisper_downloaded(whisper):
-        missing.append(f"Whisper {whisper}")
-    if not voice_downloaded(voice.tts_voice):
-        missing.append("the German Pocket TTS voice")
-    if missing:
-        message = f"Not downloaded yet: {' and '.join(missing)}."
-        return [Item("speech_models", "error", message, command("setup --download-models", data_dir))]
-    return [Item("speech_models", "ok", "The speech models are on this computer.")]
-
-
-def whisper_downloaded(name: str) -> bool:
-    """Whether the model is in the local cache. Never contacts a server."""
-    from faster_whisper.utils import download_model
-    from huggingface_hub.errors import LocalEntryNotFoundError
-
-    if Path(name).is_dir():
-        return (Path(name) / "model.bin").is_file()
-    try:
-        return (Path(download_model(name, local_files_only=True)) / "model.bin").is_file()
-    except (LocalEntryNotFoundError, ValueError):  # Missing, or no such model.
-        return False
-
-
-def voice_downloaded(voice: str) -> bool:
-    """Whether the German Pocket TTS files are in the local cache. Never contacts a server."""
-    from huggingface_hub import try_to_load_from_cache
-    from huggingface_hub.constants import HF_HUB_CACHE
-
-    # Read the pinned files from the package without importing it, which would load PyTorch.
-    package = util.find_spec("pocket_tts")
-    if package is None or package.origin is None:
-        return False
-    config = (Path(package.origin).parent / "config" / "german.yaml").read_text(encoding="utf-8")
-
-    def cached(key: str) -> bool:
-        match = re.search(rf"^\s*{key}: hf://([^/\s]+/[^/\s]+)/(\S+)@(\w+)\s*$", config, re.MULTILINE)
-        return match is not None and isinstance(
-            try_to_load_from_cache(match[1], match[2], revision=match[3]), str
-        )
-
-    weights = cached("weights_path") or cached("weights_path_without_voice_cloning")
-    repository = Path(HF_HUB_CACHE) / "models--kyutai--pocket-tts-without-voice-cloning"
-    pattern = f"snapshots/*/languages/german/embeddings/{voice}.safetensors"
-    known_voice = Path(voice).is_file() or (
-        re.fullmatch(r"\w+", voice) is not None and any(repository.glob(pattern))
     )
-    return weights and cached("tokenizer_path") and known_voice
+    language, chosen = voice.speech_language, voice.tts_voice
+    if problem := speech.mismatch(language, whisper, chosen):
+        message, setting = problem
+        return [Item("speech_models", "error", message, command(f"setup --set {setting}", data_dir))]
+    source = speech.whisper_source(whisper[0])
+    files, own_folder = speech.missing_whisper_files(whisper[0]), source.kind == "folder"
+    if files and own_folder:
+        message = f"The folder of the Whisper model is incomplete. Missing: {', '.join(files)}."
+        other = command(f"setup --set {speech.multilingual_setting(whisper)}", data_dir)
+        return [Item("speech_models", "error", message, f"Add what is missing, or run {other}")]
+    missing = []
+    if files:
+        part = "" if files == [speech.WHOLE_MODEL] else f" (incomplete, without {', '.join(files)})"
+        missing.append(f"Whisper {whisper[0]}{part}")
+    if not speech.tts_model_downloaded(language, chosen):
+        missing.append(f"the {language.name} Pocket TTS model")
+    if not speech.voice_downloaded(language, chosen):
+        missing.append(f"the voice {chosen} for {language.name}")
+    if missing:
+        message = f"Not downloaded yet: {', '.join(missing)}."
+        return [Item("speech_models", "error", message, _download(voice, data_dir))]
+    message = f"The {language.name} speech models are on this computer."
+    if chosen.endswith(".safetensors"):
+        message += f" Whether the voice file was made for {language.name} cannot be checked."
+    if own_folder:
+        message += f" Whether your own Whisper model understands {language.name} shows when Pebbo starts."
+    if source.kind == "unclear":
+        message += (
+            " The Whisper model is written as owner/name, so Pebbo uses its copy on this computer and "
+            f"never asks for a newer one. To allow that, write {speech_sources.REPOSITORY_FORM}."
+        )
+    return [Item("speech_models", "ok", message)]
 
 
-def _speaker_model(data_dir: Path) -> list[Item]:
+def _before_download(voice: VoiceConfig, data_dir: Path) -> str:
+    """What has to happen before the download can work, as the start of a fix. Mostly nothing.
+
+    The download refuses a Whisper model written as owner/name, also one that is complete on this
+    computer. Advice to download would then lead nowhere, so the way out of that comes first.
+    """
+    from pebbo.hardware import speech_model
+
+    whisper = speech_model(
+        voice.whisper_model, voice.whisper_device, voice.whisper_compute_type, voice.whisper_cpu_model
+    )
+    if speech.whisper_source(whisper[0]).kind != "unclear":
+        return ""
+    usual = speech.multilingual_setting(whisper)
+    named = command(f"setup --set {usual.partition('=')[0]}={speech_sources.REPOSITORY_FORM}", data_dir)
+    return (
+        "The download refuses a Whisper model written as owner/name. First name its repository with "
+        f"{named} or take the usual model with {command(f'setup --set {usual}', data_dir)}. Then: "
+    )
+
+
+def _download(voice: VoiceConfig, data_dir: Path) -> str:
+    return _before_download(voice, data_dir) + command("setup --download-models", data_dir)
+
+
+def _speaker_model(voice: VoiceConfig, data_dir: Path) -> list[Item]:
     from pebbo.people.speaker import MODEL_FILE
 
     if (data_dir / "models" / MODEL_FILE).is_file():
         return [Item("speaker_model", "ok", "The speaker recognition model is on this computer.")]
     message = "Without the speaker recognition model, everyone is a guest."
-    return [Item("speaker_model", "warning", message, command("setup --download-models", data_dir))]
+    return [Item("speaker_model", "warning", message, _download(voice, data_dir))]
 
 
 def _model_state(base_url: str, model: str) -> tuple[str, set[str]]:
@@ -346,9 +365,9 @@ def _language_model(voice: VoiceConfig, database: Path, data_dir: Path) -> list[
         if not here:
             fix = f"Create {model} on that computer or choose one it has, see docs/compute.md."
         elif has_model(installed, base):
-            fix = create
+            fix = _download(voice, data_dir)
         else:
-            fix = f"ollama pull {base}, then {create}"
+            fix = f"{_before_download(voice, data_dir)}ollama pull {base}, then {create}"
     else:
         message = f"No Ollama answers at {where}."
         fix = (
@@ -430,16 +449,39 @@ def _servers(database: Path, report: Report) -> list[Item]:
     if not servers:
         return [Item("home_assistant", "skipped", "No smart home is connected. This is optional.")]
     report.secrets += [server.token for server in servers]
-    return [asyncio.run(_server(server)) for server in servers]
+    try:
+        homes = home.saved_homes(database)
+    except sqlite3.Error:
+        return [Item("home_assistant", "skipped", "The database cannot be read.")]
+    return [asyncio.run(_server(server, homes.get(server.id, ""))) for server in servers]
 
 
-async def _server(server: McpServer) -> Item:
+async def _server(server: McpServer, word: str = "") -> Item:
+    """Check one integration. ``word`` is what the approvals book holds for it, if anything."""
     from pebbo.tools import mcp
 
     # The owner chose the name, so the report uses the number the core logs as well.
     name = f"integration_{server.id}"
     if not server.enabled:
         return Item(name, "skipped", "This integration is switched off.")
+    if mcp.refused_word(word, server):
+        # The core does not connect to it either, so doctor does not.
+        return Item(
+            name,
+            "error",
+            f"This integration is or was named as the home's Home Assistant but uses "
+            f"{mcp.EVERY_ENTITY_PATH}, which reaches every entity. Pebbo does not connect to it.",
+            f"In the control centre, change its address to end in {mcp.ASSIST_PATH}, the devices "
+            "exposed to Assist, and name it as the home's Home Assistant again.",
+        )
+    if not mcp.clear_address(server.url):
+        # The core does not connect to it either, and nothing is looked up for it.
+        return Item(
+            name,
+            "error",
+            "This integration's address can be read as more than one server. Pebbo does not connect to it.",
+            f"In the control centre, write it as {mcp.CLEAR_FORM}.",
+        )
     if server.allow_public:
         return Item(name, "skipped", "Its public address is allowed, so doctor does not contact it.")
     where = models.address(server.url)
