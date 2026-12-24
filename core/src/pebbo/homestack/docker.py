@@ -64,8 +64,8 @@ class Foreign(StateUnknown):
     """Containers under the stack's project name belong to another folder. Safe to show."""
 
 
-class WrongEngine(StateUnknown):
-    """The installation's original daemon could not be confirmed."""
+class WrongEngine(Exception):
+    """The original daemon could not be confirmed. Never retry as for a missing container."""
 
 
 def _refuse(source: str) -> NotLocal:
@@ -279,7 +279,7 @@ class Docker:
 
     def identify(self) -> str:
         """An endpoint alone is insufficient: a different daemon can reuse the same socket."""
-        answer = self._docker("info", "--format", "{{.ID}}")
+        answer = self._run("info", "--format", "{{.ID}}")
         current = answer.output.strip()
         if not answer.ok or not re.fullmatch(r"[a-zA-Z0-9:_-]{1,128}", current):
             raise WrongEngine("The Docker engine did not provide a usable ID. Nothing can be confirmed.")
@@ -288,22 +288,40 @@ class Docker:
         self.identifier = current
         return current
 
-    def _verify(self) -> None:
-        if self.identifier is not None:
-            self.identify()
+    def _run(self, *arguments: str, timeout: float = 30, cwd: Path | None = None) -> Completed:
+        return self._runner(["docker", "--host", self.endpoint, *arguments], cwd, timeout, self._keep)
 
-    def _docker(self, *arguments: str, timeout: float = 30) -> Completed:
-        return self._runner(["docker", "--host", self.endpoint, *arguments], None, timeout, self._keep)
+    def _docker(
+        self, *arguments: str, timeout: float = 30, cwd: Path | None = None, changing: bool = False
+    ) -> Completed:
+        """Check before a change and before trusting its result or any observation.
+
+        Separate CLI calls cannot reserve the daemon behind a socket. A failed check after
+        a command leaves the outcome unknown, even if the command itself reported success.
+        """
+        if changing and self.identifier is not None:
+            self.identify()
+        answer = self._run(*arguments, timeout=timeout, cwd=cwd)
+        if self.identifier is not None:
+            try:
+                self.identify()
+            except WrongEngine as error:
+                if not changing:
+                    raise
+                raise WrongEngine(
+                    f"{error} The last command may have taken effect. Check both engines for running "
+                    "services and helpers before retrying. Leave the data and permits in place."
+                ) from None
+        return answer
 
     def compose(self, *arguments: str, timeout: float = 120) -> Completed:
-        self._verify()
-        command = ["docker", "--host", self.endpoint, "compose", "--project-name", self.project]
+        command = ["compose", "--project-name", self.project]
         command += ["--file", COMPOSE_FILE, "--ansi", "never"]
-        return self._runner([*command, *arguments], self.directory, timeout, self._keep)
+        return self._docker(*command, *arguments, cwd=self.directory, timeout=timeout, changing=True)
 
     def client_problem(self) -> str | None:
         """Why Docker cannot be used at all, or ``None``. Does not contact the engine."""
-        answer = self._docker("compose", "version", "--short")
+        answer = self._run("compose", "version", "--short")
         if answer.code == 127:
             return "Docker is not installed."
         if not answer.ok:
@@ -321,7 +339,7 @@ class Docker:
         Pebbo does not start Docker, and it does not use an engine that may let other
         computers reach a port published on 127.0.0.1.
         """
-        answer = self._docker("version", "--format", "{{.Server.Version}}")
+        answer = self._run("version", "--format", "{{.Server.Version}}")
         if not answer.ok:
             # Docker's words decide what is said, but they are not repeated: they contain paths.
             said = answer.errors.lower()
@@ -349,8 +367,7 @@ class Docker:
 
     def pull(self, reference: str) -> Completed:
         """Download one pinned image. The only command that contacts a host."""
-        self._verify()
-        return self._docker("pull", "--quiet", reference, timeout=3600)
+        return self._docker("pull", "--quiet", reference, timeout=3600, changing=True)
 
     def up(self) -> Completed:
         """Create and start the stack and wait until every service is ready."""
@@ -416,9 +433,7 @@ class Docker:
 
     def exec(self, container: str, *command: str, timeout: float = 60) -> Completed:
         """Run a command in a running container, given by its id."""
-        if self._keep is not None:
-            self._verify()
-        return self._docker("exec", container, *command, timeout=timeout)
+        return self._docker("exec", container, *command, timeout=timeout, changing=True)
 
     def stop(self, containers: Sequence[str], seconds: int | None = None) -> Completed:
         """Stop containers, given by their ids, whatever the compose file says.
@@ -428,8 +443,9 @@ class Docker:
         """
         # The long form was called --time before Docker's client 28. The short one is in all of them.
         limit = [] if seconds is None else ["-t", str(seconds)]
-        self._verify()
-        return self._docker("stop", *limit, *containers, timeout=600 if seconds is None else seconds + 60)
+        return self._docker(
+            "stop", *limit, *containers, timeout=600 if seconds is None else seconds + 60, changing=True
+        )
 
     def tool(self, service: str, *command: str, timeout: float = 3600) -> Completed:
         """Run a one-off service that is not part of the running stack."""

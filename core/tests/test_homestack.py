@@ -847,6 +847,65 @@ def test_engine_change_after_a_stop_never_launches_a_helper(
     assert not helper.left(tmp_path / "home-stack")
 
 
+@pytest.mark.parametrize("operation", ["up", "restart", "helper"])
+def test_an_engine_switch_during_compose_stops_the_command_immediately(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    compose = docker._compose
+    switched = []
+
+    def replacement(args: list[str], cwd: Path) -> Completed:
+        # A different daemon has taken over the same endpoint since the last ID check.
+        switched.append(len(docker.calls))
+        docker.engine_id = "replacement"
+        if operation == "helper":
+            return Completed(1, "")
+        return compose(args, cwd)
+
+    monkeypatch.setattr(docker, "_compose", replacement)
+    actions: dict[str, Callable[[Path], object]] = {
+        "up": stack.start,
+        "restart": stack.restart,
+        "helper": stack.snapshot,
+    }
+    with pytest.raises(HomeStackError, match=r"Docker engine has changed.*may have taken effect"):
+        actions[operation](tmp_path)
+    (after,) = switched
+    assert docker.calls[after:] == [["docker", "info", "--format", "{{.ID}}"]]
+    if operation == "helper":
+        assert helper.left(tmp_path / "home-stack") and not docker.compose("start")
+
+
+@pytest.mark.parametrize("operation", ["start", "status", "check"])
+def test_a_failed_query_is_not_retried_on_a_replacement_engine(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    run = Docker.__call__
+    docker.silent = 1
+    after = len(docker.calls)
+
+    def switch(
+        self: Docker, args: Sequence[str], cwd: Path | None, timeout: float, keep: int | None
+    ) -> Completed:
+        answer = run(self, args, cwd, timeout, keep)
+        if args[3] == "ps":
+            self.engine_id = "replacement"
+        return answer
+
+    monkeypatch.setattr(Docker, "__call__", switch)
+    if operation == "check":
+        assert any("Docker engine has changed" in item.message for item in stack.check(tmp_path))
+    else:
+        with pytest.raises(HomeStackError, match="Docker engine has changed"):
+            getattr(stack, operation)(tmp_path)
+    commands = [line[1] for line in docker.calls[after:]]
+    assert commands[commands.index("ps") :] == ["ps", "info"]
+
+
 def test_every_command_names_the_local_engine(tmp_path: Path, docker: Docker, home: HomeAssistant) -> None:
     stack = make(docker, home)
     stack.install(tmp_path)
@@ -2032,6 +2091,34 @@ def test_an_update_waits_until_the_restore_is_finished(
     assert [entry for entry in stack.snapshots(tmp_path) if entry.endswith("-before-update")]
 
 
+@pytest.mark.parametrize("recovery", [True, False])
+def test_a_helper_image_does_not_identify_the_home_assistant_version(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, recovery: bool
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+    compose = directory / "compose.yaml"
+    current = compose.read_text(encoding="utf-8")
+    prefix, service = current.split("  homeassistant:\n    image: ")
+    earlier = (
+        prefix
+        + "  homeassistant:\n    image: "
+        + service.replace(images.HOME_ASSISTANT.digest, "sha256:" + "0" * 64, 1)
+    )
+    compose.write_text(earlier, encoding="utf-8")
+    if recovery:
+        stack.stop(tmp_path)
+        swap_away(directory, MUSIC_ASSISTANT)
+        before = tree(directory), folders(directory), docker.changes()
+        with pytest.raises(HomeStackError, match="did not finish"):
+            stack.install(tmp_path)
+        assert (tree(directory), folders(directory), docker.changes()) == before
+    else:
+        stack.install(tmp_path)
+        assert any(name.endswith("-before-update") for name in stack.snapshots(tmp_path))
+
+
 def test_repair_cannot_guess_the_versions_of_an_interrupted_pair(
     tmp_path: Path, docker: Docker, home: HomeAssistant
 ) -> None:
@@ -2129,6 +2216,45 @@ def test_no_token_is_made_while_the_first_run_is_not_finished(
     account = dict(home.account)
     connection = make(docker, home).install(tmp_path)
     assert home.account == account and home.onboarded and connection.token in home.long_lived
+
+
+@pytest.mark.parametrize(
+    "extra", ["", "container", "homeassistant/foreign", "backups/previous.tar.gz", "secrets/key"]
+)
+def test_a_first_install_interrupted_between_data_folders(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch, extra: str
+) -> None:
+    directory = tmp_path / "home-stack"
+    mkdir = Path.mkdir
+
+    def interrupt(path: Path, *args: Any, **kwargs: Any) -> None:
+        if path == directory / MUSIC_ASSISTANT:
+            raise OSError("synthetic interruption")
+        mkdir(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "mkdir", interrupt)
+        with pytest.raises(HomeStackError, match="cannot be written"):
+            make(docker, home).install(tmp_path)
+    assert (directory / HOME_ASSISTANT).is_dir() and not (directory / MUSIC_ASSISTANT).exists()
+    assert not docker.containers
+    stack = make(docker, home)
+    if extra:
+        if extra == "container":
+            docker.folder = str(directory)
+            docker.containers[HOME_ASSISTANT] = {"State": "exited", "Health": "", "StartedAt": "synthetic"}
+        else:
+            (directory / extra).write_bytes(b"keep")
+        before = tree(directory), folders(directory), docker.changes()
+        with pytest.raises(HomeStackError, match="both service folders"):
+            stack.install(tmp_path)
+        assert (tree(directory), folders(directory), docker.changes()) == before
+    else:
+        plan = stack.plan(tmp_path)
+        connection = stack.install(tmp_path)
+        assert "Restore" not in " ".join(plan)
+        assert stack.install(tmp_path) == connection
+        assert states(docker) == ["running"] * 2 and not stack.snapshots(tmp_path)
 
 
 def test_an_interrupted_install_is_completed_with_the_same_account(

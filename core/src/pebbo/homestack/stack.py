@@ -371,7 +371,7 @@ class HomeStack:
             return [problem]
         if left := unfinished_restores(directory):
             return [f"{_unfinished(left)} Until it is complete, only Pebbo's own files can be repaired."]
-        if _missing_pair(directory):
+        if _missing_pair(directory) and not layout.between_data_folders(directory):
             return [f"{_MISSING_PAIR} Restore a complete snapshot."]
         steps = []
         try:
@@ -510,6 +510,12 @@ class HomeStack:
 
     def check(self, data_dir: Path) -> list[Check]:
         """Checks for ``pebbo doctor``. Read-only. Empty when the stack is not installed."""
+        try:
+            return self._check(data_dir)
+        except engine.WrongEngine as error:
+            return [Check("home_stack_docker", "error", str(error))]
+
+    def _check(self, data_dir: Path) -> list[Check]:
         directory = layout.stack_directory(data_dir)
         if not self._is_there(directory):
             return []
@@ -625,7 +631,7 @@ class HomeStack:
         docker = self._docker(data_dir)
         try:
             found = self._original_services(docker)
-        except engine.StateUnknown as error:
+        except (engine.StateUnknown, engine.WrongEngine) as error:
             raise HomeStackError(str(error)) from None
         if not any(self._writes(service) for service in found) and self._interrupted(docker.directory):
             raise HomeStackError(
@@ -687,6 +693,8 @@ class HomeStack:
             raise HomeStackError(_NOT_INSTALLED)
         path = lock.path_for(directory)
         try:
+            if layout.inside_stack(directory):
+                raise HomeStackError("Choose a data directory outside the existing home stack.")
             if command == "install":
                 path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             held = lock.acquire(path, command, self._patience)
@@ -702,7 +710,7 @@ class HomeStack:
             ) from None
         try:
             yield held.keep
-        except engine.StateUnknown as error:
+        except (engine.StateUnknown, engine.WrongEngine) as error:
             raise HomeStackError(str(error)) from None
         finally:
             held.release()
@@ -805,7 +813,9 @@ class HomeStack:
         if left and advice:
             message = f"A restore has not finished ({', '.join(left)} is there)."
             checks.append(Check("home_stack_data", "error", message, advice))
-        elif left or _missing_pair(directory):
+        elif left or (
+            _missing_pair(directory) and not (found == [] and layout.between_data_folders(directory))
+        ):
             message = _unfinished(left) if left else _MISSING_PAIR
             advice = advice or (
                 "Use the restore command with a known good snapshot. It first checks that no other "
@@ -906,18 +916,31 @@ class HomeStack:
         noted = _read_text(docker.directory / HOME_ASSISTANT / ".HA_VERSION")
         if noted is None:
             return False
-        named = self._installed_images(docker)
-        if not named:
+        match = self._service_images_match(docker)
+        if match is None:
             return noted != images.HOME_ASSISTANT.version
-        return any(image.reference not in named for image in images.IMAGES)
+        return not match
 
-    def _installed_images(self, docker: engine.Docker) -> list[str]:
-        """Keep the image versions even if a restore needs a missing compose file repaired."""
-        return self._named_images(docker) or [
-            str(_dig(service.details, "Config", "Image"))
-            for service in self._services(docker)
-            if not service.one_off and service.name in snapshots.DATA_DIRECTORIES
+    def _service_images_match(self, docker: engine.Docker) -> bool | None:
+        """Compare each service with its own pin. Helpers also use the Home Assistant image."""
+        expected = [
+            (HOME_ASSISTANT, images.HOME_ASSISTANT.reference),
+            (MUSIC_ASSISTANT, images.MUSIC_ASSISTANT.reference),
         ]
+        text = _read_text(docker.directory / layout.COMPOSE_FILE) or ""
+        if re.search(r"^\s*image\s*:", text, re.MULTILINE):
+            # In Pebbo's generated file the image is the first field of each service.
+            # A partial or ambiguous set of service entries cannot establish a match.
+            entries = re.findall(
+                r'^  (homeassistant|music-assistant):\n    image: "([^"\s]+)"$', text, re.MULTILINE
+            )
+            return sorted(entries) == expected
+        entries = [
+            (service.name, str(_dig(service.details, "Config", "Image")))
+            for service in self._services(docker)
+            if not service.one_off and service.name in (HOME_ASSISTANT, MUSIC_ASSISTANT)
+        ]
+        return sorted(entries) == expected if entries else None
 
     def _named_images(self, docker: engine.Docker) -> list[str]:
         """The images the installed compose file names."""
@@ -1087,11 +1110,12 @@ class HomeStack:
         self._refuse_beside_a_tool(docker)
         left = unfinished_restores(docker.directory)
         if not left:
-            if _missing_pair(docker.directory):
+            if _missing_pair(docker.directory) and not (
+                layout.between_data_folders(docker.directory) and not self._services(docker)
+            ):
                 raise self._failure(docker, _NEED_PAIR)
             return []
-        named = self._installed_images(docker)
-        if any(image.reference not in named for image in images.IMAGES):
+        if not self._service_images_match(docker):
             raise self._incomplete(docker, left)
         return left
 

@@ -448,6 +448,23 @@ def test_render_cannot_fill_in_a_folder_during_a_restore(home: Home) -> None:
     assert not list(home.directory.glob(".restore-*"))
 
 
+def test_a_nested_install_cannot_recreate_a_folder_during_a_restore(home: Home) -> None:
+    name = home.here.snapshot(home.data)
+    gate = killed_with_its_client(home, "swap", "restore", name)
+    missing = home.directory / "homeassistant"
+    try:
+        assert not missing.exists()
+        for target in (missing, missing / "nested", home.directory):
+            with pytest.raises(HomeStackError):
+                home.here.install(target)
+            assert not missing.exists()
+            assert not list(home.directory.glob("*.lock"))
+    finally:
+        gate.unlink()
+        until(lambda: not home.permits(), "the restore ended")
+    assert (missing / ".HA_VERSION").is_file() and not list(home.directory.glob(".restore-*"))
+
+
 @pytest.mark.parametrize("command", ["snapshot", "restore"])
 def test_a_command_that_stops_waiting_starts_nothing_beside_its_container(home: Home, command: str) -> None:
     name = home.here.snapshot(home.data)

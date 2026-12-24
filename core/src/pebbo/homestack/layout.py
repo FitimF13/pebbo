@@ -535,6 +535,37 @@ def open_to_others(directory: Path) -> list[str]:
     return found
 
 
+def between_data_folders(directory: Path) -> bool:
+    """The exact empty layout left by a first install interrupted between the two mkdirs."""
+    empty = (*PRIVATE_DIRECTORIES, HOME_ASSISTANT)
+    try:
+        if {path.name for path in directory.iterdir()} != {ENGINE_FILE, PROJECT_FILE, *empty}:
+            return False
+        for name in empty:
+            path = directory / name
+            if not stat.S_ISDIR(path.lstat().st_mode) or path.is_junction() or any(path.iterdir()):
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def inside_stack(directory: Path) -> bool:
+    """Check before mkdir or taking a lock, including paths missing during a restore."""
+    for target in (directory.absolute(), directory.resolve()):
+        for parent in target.parents:
+            if any(os.path.lexists(parent / marker) for marker in (PROJECT_FILE, ENGINE_FILE)) or (
+                parent.name.lower() == STACK_DIRECTORY
+                and (
+                    os.path.lexists(parent.with_name(parent.name + ".lock"))
+                    or os.path.lexists(parent / COMPOSE_FILE)
+                    or os.path.lexists(parent / SECRETS)
+                )
+            ):
+                return True
+    return False
+
+
 def render(directory: Path, settings: Settings) -> list[str]:
     """Write the files of a new stack to a directory, to read them or to keep a copy.
 
@@ -543,19 +574,8 @@ def render(directory: Path, settings: Settings) -> list[str]:
     """
     refused = "This directory is a home stack in use. Choose an empty one."
     try:
-        # Do this before mkdir or opening another lock. A restore can leave the final
-        # component missing, and a symlink may hide the installation's name.
-        for target in (directory.absolute(), directory.resolve()):
-            for parent in target.parents:
-                if any(os.path.lexists(parent / marker) for marker in (PROJECT_FILE, ENGINE_FILE)) or (
-                    parent.name.lower() == STACK_DIRECTORY
-                    and (
-                        os.path.lexists(parent.with_name(parent.name + ".lock"))
-                        or os.path.lexists(parent / COMPOSE_FILE)
-                        or os.path.lexists(parent / SECRETS)
-                    )
-                ):
-                    raise ValueError(refused)
+        if inside_stack(directory):
+            raise ValueError(refused)
         directory.parent.mkdir(parents=True, exist_ok=True)
         held = lock.acquire(lock.path_for(directory), "render", 0)
     except (lock.Busy, OSError):
