@@ -192,7 +192,7 @@ def test_pairing_again_starts_an_empty_chat(home: Home) -> None:
 
 
 @pytest.mark.parametrize("change", ["role", "voice"])
-def test_a_queued_message_uses_the_current_profile(
+def test_a_queued_message_uses_the_current_role_and_voice(
     home: Home, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     from test_approvals import set_role

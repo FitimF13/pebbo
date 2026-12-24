@@ -853,6 +853,37 @@ def test_words_are_not_said_in_a_further_conversation_once_their_person_is_gone(
     assert said == [("first", words), ("second", words)][: 2 if ends is None else 1]
 
 
+@pytest.mark.parametrize("connected", [False, True], ids=["alone", "connected"])
+@pytest.mark.parametrize("ends", [None, voice_removed, recognition_switched_off])
+def test_words_nobody_heard_name_why(
+    store: Store, ends: Callable[[Store, Person], object] | None, connected: bool
+) -> None:
+    mia = store.add_person("Mia", "adult")
+    announcements, said = ReminderScheduler(store), []
+
+    async def conversation(text: str) -> None:
+        said.append(text)
+
+    async def speak(text: str, allowed: Callable[[], bool]) -> int:
+        # Another thread can change the person after the step began.
+        if ends is not None:
+            ends(store, mia)
+        return await announcements.announce(text, allowed)
+
+    if connected:
+        announcements.connect(conversation)
+    routine = active_routine(store, mia, actions=[{"type": "say", "text": "Hallo"}])
+
+    run = asyncio.run(
+        RoutineEngine(store, ToolRegistry(), speak).run(routine, Firing("Test"), at(MONDAY, 12))
+    )
+
+    spoken = ends is None and connected
+    assert said == (["Hallo"] if spoken else []) and run is not None
+    reason = "no person" if ends is not None else "spoken" if connected else "no Pebbo connected"
+    assert (run.actions[0]["ok"], run.actions[0]["outcome"]) == (spoken, reason)
+
+
 @pytest.mark.parametrize("leaves", ["teacher", "approver"])
 def test_a_number_given_away_while_the_conditions_are_checked_starts_nothing(
     store: Store, leaves: str

@@ -356,7 +356,9 @@ class RoutineEngine:
         if self.speak is None:
             return {"ok": False, "outcome": "no Pebbo connected"}
         heard = await self.speak(text, allowed)
-        return {"ok": heard > 0, "outcome": "spoken" if heard else "no Pebbo connected"}
+        if heard:
+            return {"ok": True, "outcome": "spoken"}
+        return {"ok": False, "outcome": "no Pebbo connected" if allowed() else "no person"}
 
 
 def _result(actions: list[dict[str, Any]]) -> RunResult:

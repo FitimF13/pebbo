@@ -192,7 +192,7 @@ class TextChat:
         return list(session.history) if session else []
 
     def _paired_person(self, phone_id: int, person_id: int, pairing: str) -> Person | None:
-        """The current profile, only while the original token still belongs to this phone and person."""
+        """The person as stored now, only while the original token still belongs to this phone and person."""
         person = self._store.person(person_id)
         # Check the token last. A removed person's number can already belong to someone else.
         phone = self._store.phone_by_token_hash(pairing)
