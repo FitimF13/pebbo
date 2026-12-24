@@ -12,6 +12,7 @@ The sentences are German or English, as the Pebbo they are said at speaks.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Any
 
 from pebbo.timers import MAX_SECONDS, MAX_TIMERS, MIN_SECONDS, LocalTimers, listed, spoken_length, spoken_rest
@@ -21,6 +22,8 @@ from pebbo.tools.registry import Preview, Tool, ToolContext, ToolRegistry, ToolR
 NOT_HERE = "Einen Timer stelle ich nur, wenn du direkt mit einem Pebbo sprichst, nicht hier."
 NOT_IN_A_ROUTINE = "Einen Timer kann ich nur im Gespräch an einem Pebbo stellen, nicht in einer Routine."
 _UNAVAILABLE = ToolResult(NOT_HERE, ok=False, outcome="unavailable")
+# Where a call comes from that was spoken at a Pebbo (``ToolContext.origin``).
+VOICE = "voice"
 # The conversation ended while the model decided. Nobody is there to hear a sentence about it.
 _ENDED = ToolResult(ok=False, outcome="ended")
 _PARTS = (("hours", 3600), ("minutes", 60), ("seconds", 1))
@@ -42,6 +45,7 @@ _SENTENCES: dict[str, dict[str, str]] = {
         "all cancelled": "Alle Timer abgebrochen.",
         "missing": "Einen Timer über {length} gibt es hier nicht.",
         "which": "Hier laufen {count} Timer: {lengths}. Sag mir, welchen ich abbrechen soll, oder alle.",
+        "kept": "Hier laufen {count} Timer: {lengths}. Ich habe keinen abgebrochen.",
     },
     "en": {
         "started": "Timer set: {length}.",
@@ -59,6 +63,7 @@ _SENTENCES: dict[str, dict[str, str]] = {
         "all cancelled": "All timers cancelled.",
         "missing": "There is no timer for {length} here.",
         "which": "{count} timers are running here: {lengths}. Tell me which one to cancel, or all of them.",
+        "kept": "{count} timers are running here: {lengths}. I cancelled none of them.",
     },
 }
 
@@ -66,13 +71,24 @@ _SENTENCES: dict[str, dict[str, str]] = {
 def timers_of(context: ToolContext) -> LocalTimers | None:
     """The timers of the PC app or body the call comes from, or ``None`` if it comes from elsewhere.
 
-    Only a conversation at a Pebbo has any. A phone's chat never does, whatever its state holds.
+    Only a conversation at a Pebbo has any, and only a call that comes from what was said in it
+    reaches them. A phone's chat and a routine never do, whatever state they hold.
     """
     state = context.state
     timers = getattr(state, "timers", None)
     if not isinstance(timers, LocalTimers) or getattr(state, "by_phone", False):
         return None
-    return timers
+    return timers if context.origin == VOICE else None
+
+
+def kept_sentence(timers: LocalTimers, seconds: Sequence[int]) -> str:
+    """What Pebbo says when it was asked to stop "the timer" and several run.
+
+    For a conversation that has ended by then: it tells what is so and asks nothing, because
+    nobody may be listening for the answer.
+    """
+    lengths = [spoken_length(length, timers.language) for length in seconds]
+    return _say(timers, "kept", count=len(lengths), lengths=listed(lengths, timers.language))
 
 
 def _say(timers: LocalTimers, sentence: str, **values: object) -> str:
@@ -126,8 +142,9 @@ async def start_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolRe
         "most": MAX_TIMERS,
     }
     if outcome == "known" and timer is not None:
-        rest = next(left for running, left in timers.status() if running == timer.seconds and left > 0)
-        values["rest"] = spoken_rest(rest, language)
+        # It ran when it was found. The clock may have passed its end since, and then its last
+        # second is what is left to say, which is the least a remaining time is worded as.
+        values["rest"] = spoken_rest(timers.left(timer), language)
     return ToolResult(
         _say(timers, outcome, **values),
         ok=outcome in ("started", "changed", "known"),
@@ -169,15 +186,23 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         seconds = length_of(arguments)
     except ValueError:
         return ToolResult(_say(timers, "unclear"), ok=False, outcome="invalid")
-    outcome, about = timers.cancel(seconds, everything=flag(arguments, "all"))
+    until = arguments.get("until")
+    outcome, about = timers.cancel(
+        seconds,
+        everything=flag(arguments, "all"),
+        # Set by the conversation for a stop word, never part of what a model is offered. A
+        # model that sent it could only cancel less.
+        until=until if isinstance(until, int) and not isinstance(until, bool) else None,
+    )
     if outcome == "ended":
         return _ENDED
     lengths = [spoken_length(timer.seconds, language) for timer in about]
     if outcome == "cancelled":
+        # All are gone only if none is left. Otherwise the lengths say which ones went.
         say = (
-            _say(timers, "cancelled", length=lengths[0])
-            if len(lengths) == 1
-            else _say(timers, "all cancelled")
+            _say(timers, "all cancelled")
+            if len(lengths) > 1 and not timers.running
+            else _say(timers, "cancelled", length=listed(list(dict.fromkeys(lengths)), language))
         )
         return ToolResult(say, outcome=outcome, data={"seconds": [timer.seconds for timer in about]})
     if outcome == "missing" and seconds is not None:
@@ -186,7 +211,9 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         )
     if outcome == "which":
         say = _say(timers, "which", count=len(lengths), lengths=listed(lengths, language))
-        return ToolResult(say, ok=False, outcome=outcome)
+        return ToolResult(
+            say, ok=False, outcome=outcome, data={"seconds": [timer.seconds for timer in about]}
+        )
     return ToolResult(_say(timers, "none"), ok=False, outcome="none")
 
 

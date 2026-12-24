@@ -14,7 +14,8 @@ that conversation and of no other (``pebbo.voice.announce``), which reports what
   the timer ended. After that the timer is dropped without a sound.
 
 "Stopp den Timer" is a stop word and a request at once. :func:`stop_asked` knows the few whole
-sentences that mean a timer, and ``pebbo.voice.timer_stop`` acts on them after the stop.
+sentences that mean a timer, and ``pebbo.voice.timer_stop`` acts on them after the stop, for the
+timers that ran when it was said.
 
 Time comes from a clock that is handed in, so nothing here waits for real time to pass, except
 :meth:`LocalTimers.watch`, which looks at the timers a few times a second while there are any,
@@ -172,6 +173,8 @@ class Timer:
     due: float
     # Not before this moment Pebbo tries to say its end.
     try_at: float
+    # The how-manieth timer of its Pebbo it is. A later one has a higher number.
+    number: int = 0
 
 
 @dataclass(frozen=True)
@@ -206,7 +209,9 @@ class LocalTimers:
         self._announce = announce
         self._now = now
         self._hear_out = hear_out
+        # In the order they were started.
         self._timers: list[Timer] = []
+        self._started = 0
         self._closed = False
         self._round = asyncio.Lock()
         # What is on its way to the loudspeaker: the end of a timer, or a sentence about them all.
@@ -226,12 +231,23 @@ class LocalTimers:
         """Whether there is a timer here, also one whose end is still to be said."""
         return bool(self._timers) and not self._closed
 
+    @property
+    def newest(self) -> int:
+        """The number of the timer that was started last here. See :meth:`cancel`."""
+        return self._started
+
+    def left(self, timer: Timer) -> float:
+        """How long a timer still runs, in seconds. Nothing once it is over."""
+        return max(0.0, timer.due - self._now())
+
     def start(self, seconds: int, *, replace: bool = False) -> tuple[Started, Timer | None]:
         """Start a timer of ``seconds``. Returns what happened and the timer it is about.
 
         A second timer of a length that already runs is not started: asking twice is one timer.
         With ``replace`` the person corrects themselves: the running timer of this length starts
-        over, or else the one that was started last gives way to the new one.
+        over, or else the one that was started last gives way to the new one. A timer of this
+        length that is over makes room for the new one, and its end is not said any more: there
+        is one timer per length, and that sentence would now sound like the new one's.
         """
         if self._closed:
             return "ended", None
@@ -246,12 +262,18 @@ class LocalTimers:
             return "known", same
         replaced = None
         if replace:
-            replaced = same or max(running, key=lambda timer: timer.started, default=None)
-        if replaced is None and len(self._timers) >= MAX_TIMERS:
+            # The last in the list, not the latest by the clock: two calls of one sentence can
+            # fall into the same tick of it.
+            replaced = same or (running[-1] if running else None)
+        over = [timer for timer in self._timers if timer.seconds == seconds and timer.due <= now]
+        if replaced is None and len(self._timers) - len(over) >= MAX_TIMERS:
             return "full", None
-        if replaced is not None:
-            self._timers.remove(replaced)
-        timer = Timer(seconds, now, now + seconds, now + seconds)
+        for gone in (*over, replaced):
+            if gone is not None:
+                self._timers.remove(gone)
+        self._stop_saying_what_is_gone()
+        self._started += 1
+        timer = Timer(seconds, now, now + seconds, now + seconds, self._started)
         self._timers.append(timer)
         self._keep_watch()
         return ("changed" if replaced is not None else "started"), timer
@@ -265,12 +287,16 @@ class LocalTimers:
         return [(timer.seconds, max(0.0, timer.due - now)) for timer in self._by_end()]
 
     def cancel(
-        self, seconds: int | None = None, *, everything: bool = False
+        self, seconds: int | None = None, *, everything: bool = False, until: int | None = None
     ) -> tuple[Cancelled, list[Timer]]:
-        """Cancel the timer of this length, the only one there is, or all of them."""
+        """Cancel the timer of this length, the only one there is, or all of them.
+
+        With ``until`` only timers up to that number count (:attr:`newest` at the moment someone
+        asked). A timer that was started after that is neither cancelled nor counted.
+        """
         if self._closed:
             return "ended", []
-        timers = self._by_end()
+        timers = [timer for timer in self._by_end() if until is None or timer.number <= until]
         if not timers:
             return "none", []
         if everything:

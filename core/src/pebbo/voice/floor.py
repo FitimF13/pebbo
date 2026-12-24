@@ -40,6 +40,8 @@ class Floor:
         self.on_cut: Callable[[bool], None] = lambda _stop: None
         # How often speech was never understood. Only grows.
         self.lost = 0
+        # How many transcripts were heard and sorted. Only grows.
+        self.transcripts = 0
         # Whether a word right before the newest turn was dropped that may have belonged to it.
         self.word_missing = False
         self._speaking = False
@@ -77,6 +79,7 @@ class Floor:
         an earlier one without any never gets it.
         """
         self._given_up = False
+        self.transcripts += 1
         self._unread = max(0, self._unread - 1)
         if last and not self._speaking:
             self.lost += int(self._unread > 0)

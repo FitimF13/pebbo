@@ -268,7 +268,9 @@ async def run_conversation(
         return interruptions.overheard(text) is not None or spoken.recent_words().issuperset(words(text))
 
     # "Stopp den Timer" stops Pebbo like every stop word, and also the timer here (decision 146).
-    timer_stop = TimerStop(timers, services.registry, services.store, state, own_voice=own_voice_in_a_stop)
+    timer_stop = TimerStop(
+        timers, services.registry, services.store, state, own_voice=own_voice_in_a_stop, floor=floor
+    )
     stt = services.stt()
     interruptions = BackchannelAwareTurnStartStrategy(
         spoken=spoken,
