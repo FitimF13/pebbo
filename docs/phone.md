@@ -20,6 +20,7 @@ How it works:
 - The phone exchanges the code once at `POST /api/app/pair` for its own random token (256 bit). The token is kept in the Keychain on iOS and the Keystore on Android (expo-secure-store, only on this device and not in backups). The core stores only a SHA-256 hash of the token and of the code.
 - The app forgets a token only for the pairing it belongs to. An answer that arrives after unpairing, for example from a chat that took long, does not touch a new pairing.
 - Every request of the app carries the token. The core looks it up on every request, so **Entkoppeln** in the control centre ends the phone's access at once. Removing a person removes their phones. **Entkoppeln** in the app's settings removes the phone on the core too.
+- A chat belongs to the pairing it was written in (decision 151). Unpairing, removing the phone or removing its person drops the chat at once, and a new pairing starts with an empty one, whichever phone and person it is for. If the pairing ends while Pebbo is still answering a message, no further action runs, nothing is kept and the answer is `401` like any other request without a pairing.
 - The app connects only to a Pebbo on the local network, for a typed address as well as for a scanned one. It accepts private and loopback addresses (`192.168.x.x`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `127.x.x.x`, IPv6 `fc00::/7` and `::1`), names without a dot such as `pebbo`, and names ending in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.localhost`, with `http://` or `https://`. It refuses everything else before it sends anything, does not follow redirects, and drops a stored address that does not fit. The rule is `localAddress` in [`packages/contracts/src/phone.ts`](../packages/contracts/src/phone.ts).
 - iOS allows plain HTTP only to IP addresses, names without a dot and `.local` names. Under another local name, such as `pebbo.lan`, an iPhone needs HTTPS or the IP address.
 - A phone acts only for its person. It sees only that person's memories and reminders, and Pebbo answers it with that person's context. The person and the permissions are checked by the core, never by the app.
@@ -66,7 +67,7 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 
 Pebbo writes its answer while the action agent decides, as in a voice conversation. In the app, the answer is cleaned like speech (no stage directions such as "*Das System hat …*", emojis or markdown), does not repeat a confirmation that is shown under it, and is replaced by the tool's result when a tool read what was asked, such as "Was habe ich morgen?", "Was steht heute an?" or "Welche Routinen habe ich?".
 
-The chat thinks on the same compute device as a new voice conversation (see [compute](compute.md)). It keeps the last ten messages per phone in the core's memory, so "das" in "vergiss das" refers to the right thing. They are not stored in the database and are gone when the core restarts. Text chats are not summarised yet.
+The chat thinks on the same compute device as a new voice conversation (see [compute](compute.md)). It keeps the last ten messages per pairing in the core's memory, so "das" in "vergiss das" refers to the right thing. They are not stored in the database and are gone when the core restarts. Text chats are not summarised yet.
 
 Pebbo is asked to keep everyday answers to one or two short sentences, as when it speaks. Only closing phrases such as "Wie kann ich dir helfen?" are removed from longer answers, nothing else is cut (decision 101).
 
@@ -83,12 +84,14 @@ All routes are under `/api/app/` and, except pairing, need `Authorization: Beare
 | `DELETE /me` | Unpair this phone |
 | `GET /reminders`, `DELETE /reminders/{id}` | The person's open reminders, cancel one |
 | `GET /memories`, `DELETE /memories/{id}` | The person's memories, delete one |
-| `POST /chat` `{text}` | Pebbo's answer `{answer, emotion, actions}`. `actions` are the confirmations of what Pebbo did. |
+| `POST /chat` `{text}` | Pebbo's answer `{answer, emotion, actions}`. `actions` are the confirmations of what Pebbo did. `text` has 1 to 1000 characters after trimming. |
 | `GET /notifications` | The person's outbox of due reminders |
 | `POST /notifications/ack` `{ids}` | Acknowledge the entries with these numbers, as far as this phone was given them |
 | `GET /delivery`, `PUT /delivery/settings`, `PUT /delivery/away`, `PUT /reminders/{id}/urgent` | The person's delivery settings, place, away switch and urgent reminders, see [delivering reminders](delivery.md#app-api) |
 
 The control centre manages phones with `GET /api/control/phones`, `POST /api/control/phones/pairings` `{person_id}`, `DELETE /api/control/phones/pairings/{id}` and `DELETE /api/control/phones/{id}`. These routes, like the rest of the control centre, answer only on the computer that runs the core.
+
+Ids that no database row can have and an `until` that is not a finite number are refused with `422`.
 
 ### Network access
 
@@ -181,6 +184,7 @@ Also not in this first version: talking to Pebbo by voice in the app, approvals,
 ## Tests
 
 - Core (`core/tests/test_phones.py`, offline with the network guard): pairing, single-use and expiring codes, wrong-code limit, hashed storage, token checks, immediate revocation, the access policy (app API from the home network yes, from public addresses no, control centre from the home network no), chat with a fake model including tools, history and model errors, and scoping of one person's data. The outbox, acknowledgements and delivery settings are covered in `core/tests/test_delivery.py`.
+- Core (`core/tests/test_chat_pairing.py`, offline with a fake model): a chat ends with its pairing however it ends, reused phone and person numbers start an empty chat, a pairing that ends while Pebbo decides or answers stops the action and the answer, routine drafts, the chat's own check of the pairing, and invalid tokens, messages, and ids.
 - Routines in the chat (`core/tests/test_routine_chat.py`, against a scripted model on 127.0.0.1 and a simulated home): teaching to deletion, questions and unclear answers, several phones and people, stale questions, approvals, and failures of every model request.
 - Control centre (`apps/web/src/control/Phones.test.tsx`): creating a pairing with code and local QR code, the warning when the core only listens locally, closing the code once used, and removing a phone.
 - App (`apps/mobile/src`, offline with the network guard and synthetic data):

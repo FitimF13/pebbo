@@ -54,7 +54,8 @@ from starlette.requests import Request
 from pebbo import phones
 from pebbo.app import create_app
 from pebbo.delivery import Delivery, NotPaired, OutboxEvent, Reach, ReachOf, Said, delivery_for, use_delivery
-from pebbo.delivery.book import DeliverySettings
+from pebbo.delivery.book import SCHEMA as BOOK_SCHEMA
+from pebbo.delivery.book import DeliveryBook, DeliverySettings
 from pebbo.delivery.reach import local_reach
 from pebbo.delivery.router import SAY_SECONDS
 from pebbo.delivery.whereabouts import APP_SECONDS, IDENTIFY_SECONDS, SPEAKING_SECONDS, Whereabouts
@@ -475,14 +476,15 @@ def test_pebbo_talking_over_someone_does_not_hide_the_start_of_their_speech() ->
     desk = home.desk()
 
     async def play() -> None:
-        # A guest talks, Pebbo starts to answer, and Sara goes on in the same breath. What
-        # is left for the conversation is Sara alone.
+        # A guest talks, Pebbo starts to answer, and Sara goes on in the same breath. The
+        # stretch stays in one piece, so neither the conversation nor a reminder takes its
+        # end for all of it.
         await desk.begin()
         await desk.sound(GUEST, 2.0)
         await desk.pebbo_speaks(True)
         await desk.sound(home.sara, 2.0)
         await desk.end()
-        assert desk.state.person is not None and desk.state.person.id == home.sara.id
+        assert desk.state.person is None
         assert home.place(home.sara) != "near"
 
     scene(play)
@@ -581,6 +583,38 @@ def test_speech_that_never_ends_is_given_up_as_unclear() -> None:
     clock.advance(10 * MINUTE)
     heard.voice_recognised(_ended(heard, desk), 1)
     assert heard.assess(1).place == "near"
+
+
+def test_an_answer_that_comes_too_late_counts_as_unclear_without_anyone_asking_meanwhile() -> None:
+    clock = Clock()
+    heard = Whereabouts(clock)
+    desk = object()
+    heard.voice_recognised(_ended(heard, desk), 1)
+    assert heard.assess(1).place == "near"
+
+    # Nothing asks where the person is while the identification runs.
+    ticket = _ended(heard, desk)
+    clock.advance(IDENTIFY_SECONDS + 1)
+    heard.voice_recognised(ticket, 1)
+    assert heard.assess(1).place != "near" and heard.assess(1).company
+    # And it stays another voice for the near time, counted from when it was given up.
+    clock.advance(heard.near_after - 2)
+    heard.voice_recognised(_ended(heard, desk), 1)
+    assert heard.assess(1).place != "near"
+    clock.advance(3)
+    heard.voice_recognised(_ended(heard, desk), 1)
+    assert heard.assess(1).place == "near"
+
+
+def test_a_person_was_heard_when_they_spoke_not_when_the_answer_came() -> None:
+    clock = Clock()
+    heard = Whereabouts(clock)
+    ticket = _ended(heard, object())
+    clock.advance(IDENTIFY_SECONDS - 1)
+    heard.voice_recognised(ticket, 1)
+    assert heard.assess(1).place == "near"
+    clock.advance(heard.near_after - IDENTIFY_SECONDS + 2)
+    assert heard.assess(1).place != "near"
 
 
 def _ended(heard: Whereabouts, source: object) -> int:
@@ -2242,3 +2276,41 @@ def test_reminders_a_phone_had_not_acknowledged_before_the_outbox_are_kept(tmp_p
     # Only once: what was acknowledged since does not come back.
     again = Home(path, clock=home.clock)
     assert again.outbox(again.sara) == [] and again.run() == []
+
+
+def test_taking_over_earlier_reminders_happens_whole_or_not_at_all(tmp_path: Path) -> None:
+    path = tmp_path / "pebbo.sqlite3"
+    store = Store(path)
+    sara = store.add_person("Sara", "owner")
+    code, token = phones.token_hash("123456"), phones.token_hash("geheim")
+    store.create_phone_pairing(sara.id, code, NOON + HOUR, now=NOON - 3 * HOUR)
+    assert store.redeem_phone_pairing(code, "Handy", token, 5, now=NOON - 3 * HOUR) is not None
+    said = store.add_reminder(sara.id, "Gesagt, nie bestätigt", NOON - HOUR)
+    store.mark_delivered(said.id)
+    # The tables of the outbox are there already, as after a start that stopped half way,
+    # and this start fails when it notes that the step is done.
+    db, lock = store.extension(BOOK_SCHEMA)
+    with lock, db:
+        db.execute(
+            "CREATE TRIGGER stop BEFORE INSERT ON delivery_steps "
+            "BEGIN SELECT RAISE(ABORT, 'The core stops here.'); END"
+        )
+    with pytest.raises(sqlite3.Error):
+        DeliveryBook(store)
+    with lock, db:
+        # Nothing of the step is left behind, so nothing is taken for done.
+        assert db.execute("SELECT COUNT(*) FROM open_deliveries").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM delivery_steps").fetchone()[0] == 0
+        db.execute("DROP TRIGGER stop")
+    store.close()
+
+    # The next start does all of it.
+    home = Home(path)
+    assert home.outbox(home.sara) == ["Gesagt, nie bestätigt"]
+    api = Phones(home)
+    assert api.acknowledge(bearer("geheim"), [n["id"] for n in api.notifications(bearer("geheim"))]) == 204
+    home.store.close()
+    # And none after it does it again.
+    again = Home(path, clock=home.clock)
+    assert again.outbox(again.sara) == [] and again.run() == []
+    again.store.close()

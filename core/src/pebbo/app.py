@@ -113,15 +113,20 @@ def create_app(
     app.state.routines = routines
     if store is not None and integrations is not None and routines is not None and calendars is not None:
         from pebbo.calendars.api import calendar_router
+        from pebbo.chat import TextChat, current_model
         from pebbo.config import ServerConfig
         from pebbo.control_api import control_router
         from pebbo.devices.gateway import device_router
         from pebbo.instances.api import instance_control_router, peer_router, register_handoff_tool
         from pebbo.instances.peers import Peers
         from pebbo.integrations_api import integrations_router
+        from pebbo.phones import app_router, phone_control_router
         from pebbo.routines.api import routines_router
 
-        app.include_router(control_router(store))
+        if chat is None:
+            chat = TextChat(store, current_model(voice), registry=registry)
+        # A removed person's phones are gone with them, and so is what they wrote.
+        app.include_router(control_router(store, on_person_removed=chat.drop_unpaired))
         app.include_router(device_router(store))
         app.include_router(integrations_router(store, integrations))
         app.include_router(routines_router(store, routines))
@@ -131,11 +136,6 @@ def create_app(
             peers = Peers(store, config.instance_name, config.own_address())
         app.include_router(peer_router(peers))
         app.include_router(instance_control_router(peers))
-        from pebbo.chat import TextChat, current_model
-        from pebbo.phones import app_router, phone_control_router
-
-        if chat is None:
-            chat = TextChat(store, current_model(voice), registry=registry)
         app.include_router(phone_control_router(store, chat))
         app.include_router(app_router(store, chat))
         if voice is not None:

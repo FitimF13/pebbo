@@ -21,12 +21,13 @@ import time
 from dataclasses import dataclass, field
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from pebbo import __version__
 from pebbo.chat import ChatUnavailable, TextChat
+from pebbo.chat import NotPaired as ChatNotPaired
 from pebbo.config import ServerConfig
 from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
 from pebbo.delivery import NotPaired, delivery_for
@@ -96,8 +97,13 @@ def app_addresses(config: ServerConfig) -> tuple[list[str], bool]:
 # Control centre -----------------------------------------------------------
 
 
+# A number the database can hold. Anything else names nothing, and must not reach the database.
+_MAX_ID = 2**63 - 1
+RowId = Annotated[int, Path(ge=1, le=_MAX_ID)]
+
+
 class PairingIn(BaseModel):
-    person_id: int
+    person_id: int = Field(ge=1, le=_MAX_ID)
 
 
 class PairingOut(BaseModel):
@@ -171,12 +177,12 @@ def phone_control_router(store: Store, chat: TextChat | None = None) -> APIRoute
         )
 
     @router.delete("/pairings/{pairing_id}", status_code=204)
-    def cancel_pairing(pairing_id: int) -> None:
+    def cancel_pairing(pairing_id: RowId) -> None:
         if not store.cancel_phone_pairing(pairing_id):
             raise HTTPException(404, "Diese Kopplung ist nicht mehr offen.")
 
     @router.delete("/{phone_id}", status_code=204)
-    def remove_phone(phone_id: int) -> None:
+    def remove_phone(phone_id: RowId) -> None:
         if not store.remove_phone(phone_id):
             raise HTTPException(404, "Dieses Handy gibt es nicht.")
         if chat is not None:
@@ -228,7 +234,7 @@ class MeOut(BaseModel):
 
 
 class ChatIn(BaseModel):
-    text: str = Field(min_length=1, max_length=1000)
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
 class ChatOut(BaseModel):
@@ -311,7 +317,7 @@ def app_router(store: Store, chat: TextChat | None = None) -> APIRouter:
         return [_reminder(reminder) for reminder in store.reminders(current.person.id)]
 
     @router.delete("/reminders/{reminder_id}", status_code=204)
-    def cancel_reminder(reminder_id: int, current: Session) -> None:
+    def cancel_reminder(reminder_id: RowId, current: Session) -> None:
         reminder = store.reminder_by_id(reminder_id)
         if reminder is None or reminder.person_id != current.person.id:
             raise HTTPException(404, "Diese Erinnerung gibt es nicht.")
@@ -323,7 +329,7 @@ def app_router(store: Store, chat: TextChat | None = None) -> APIRouter:
         return [_memory(memory) for memory in store.memories(current.person.id, limit=1000)]
 
     @router.delete("/memories/{memory_id}", status_code=204)
-    def delete_memory(memory_id: int, current: Session) -> None:
+    def delete_memory(memory_id: RowId, current: Session) -> None:
         memory = store.memory_by_id(memory_id)
         if memory is None or memory.person_id != current.person.id:
             raise HTTPException(404, "Diesen Eintrag gibt es nicht.")
@@ -336,9 +342,9 @@ def app_router(store: Store, chat: TextChat | None = None) -> APIRouter:
         if chat is None:
             raise HTTPException(503, "Der Chat ist auf diesem Pebbo nicht eingerichtet.")
         try:
-            reply = await chat.reply(
-                current.phone.id, current.person, body.text.strip(), paired_at=current.phone.created_at
-            )
+            reply = await chat.reply(current.phone.id, current.person, body.text, current.token_hash)
+        except ChatNotPaired as error:
+            raise not_paired() from error
         except ChatUnavailable as error:
             raise HTTPException(503, "Pebbo kann gerade nicht nachdenken. Läuft Ollama?") from error
         return ChatOut(answer=reply.answer, emotion=reply.emotion, actions=reply.actions)

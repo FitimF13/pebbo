@@ -88,14 +88,14 @@ flowchart LR
 
 - **One SQLite database per instance** on the always-on box. Backups are encrypted. Feature modules such as routines and calendars keep their own tables in the same file (`Store.extension`).
 - **Every record belongs to a person or to the household.** Queries are always scoped to the identified person, so personal data cannot leak into a guest or another person's answer.
-- **The conversation context belongs to one person.** When another voice speaks during a conversation, the turns so far are summarised for the person who spoke them and removed from the language model's context (decision 98). A summary only quotes turns in which the person's own voice was recognised. The voices heard are tied to each turn, separately from the quick guess Pebbo answers with (decision 101).
+- **The conversation context belongs to one person.** When another voice speaks during a conversation, the turns so far are summarised for the person who spoke them and removed from the language model's context (decision 98). A summary only quotes turns in which the person's own voice was recognised. The voices heard are tied to each turn, separately from the quick guess Pebbo answers with (decision 101). What Pebbo knows about a person and does for them also needs their voice in that turn, known when the turn is handled. The language model and the action agent get a list made for each turn instead of the shared context: a person's own turns and Pebbo's answers to them, or the turn alone when it is nobody's for sure. Such a turn is acted on as for a guest and appears in no later list (decision 151).
 - **Voice fingerprints** are numeric embeddings. Recordings are never stored.
 - **Credentials** for integrations are encrypted at rest on the always-on box and never sent to the relay.
 - **The relay** stores only encrypted push messages in transit and connection metadata.
 
 ## Security model
 
-- **Pairing:** every phone, body, worker and second instance pairs with a short-lived, single-use code and gets its own revocable credential. A phone is bound to one person, and the core stores only a hash of its token (see [phone app](phone.md#pairing-a-phone)).
+- **Pairing:** every phone, body, worker and second instance pairs with a short-lived, single-use code and gets its own revocable credential. A phone is bound to one person, and the core stores only a hash of its token (see [phone app](phone.md#pairing-a-phone)). A phone's chat belongs to that pairing and ends with it, also while an answer is in the making (decision 151).
 - **Approvals:** device actions marked as risky, messages to other people, routines affecting others and every handoff between instances need an explicit approval in the app.
 - **A model's choice is not consent:** before a tool of an integration runs in a conversation, or a routine is saved, paused or deleted, a second, separate request to the model checks that the person wants exactly that now. If in doubt nothing happens. The registry enforces it for every tool with `consent` (`pebbo.tools.registry`).
 - **Voice is not authentication:** voice identifies who is speaking for personalisation. Sensitive actions always need confirmation in the app. For routines this means: the owner's voice never approves one, and a spoken yes counts only if that sentence was recognised as the person's.

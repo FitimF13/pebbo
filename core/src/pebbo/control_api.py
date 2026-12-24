@@ -6,6 +6,7 @@ Pairing and sign-in for other devices follow in phase 4.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Literal
 
@@ -145,7 +146,8 @@ def _device(device: Device) -> DeviceOut:
     )
 
 
-def control_router(store: Store) -> APIRouter:
+def control_router(store: Store, on_person_removed: Callable[[], None] | None = None) -> APIRouter:
+    """The control centre's API. ``on_person_removed`` runs after a person and their data are gone."""
     router = APIRouter(prefix="/api/control")
 
     def require_person(person_id: int) -> Person:
@@ -196,6 +198,8 @@ def control_router(store: Store) -> APIRouter:
         store.remove_person(person_id)
         # A later person may get the same number and must not inherit where this one was.
         delivery_for(store).forget_person(person_id)
+        if on_person_removed is not None:
+            on_person_removed()
 
     @router.delete("/people/{person_id}/voice", status_code=204)
     def reset_voice(person_id: int) -> None:

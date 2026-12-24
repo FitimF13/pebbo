@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 from collections import deque
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -25,6 +27,9 @@ _MAX_SECONDS = 20
 # The voice activity detector reports speech only after it has heard some of it, and its
 # frame travels back up the pipeline. Keep the audio just before the start as well.
 _PRE_ROLL_SECONDS = 1.0
+# Speech after a longer silence is a new utterance. Without this limit, what a person said a
+# while ago would be identified together with what someone else says now, and sound like them.
+_JOIN_SECONDS = 5.0
 
 
 class SpeakerTap(FrameProcessor):
@@ -32,64 +37,84 @@ class SpeakerTap(FrameProcessor):
 
     A turn often arrives in several short segments ("Hey Pebbo" ... "ich bin Sara"). Short
     segments give weak voice fingerprints, so all segments since Pebbo last spoke are
-    identified together. Audio that was too short to identify is kept for the next turn.
+    identified together, as long as no longer silence lies between them. Audio that was too
+    short to identify is kept for the next turn. A segment that follows others is also
+    identified on its own, so a second voice is not taken for the first.
 
-    Whether Pebbo may say something private is decided per stretch of speech instead
-    (``pebbo.delivery``): the conversation learns of a stretch when it begins, and then gets
-    the whole stretch on its own, also when Pebbo started to speak in the middle of it.
+    Only speech that was heard completely shows who spoke (decision 151). A segment is never
+    identified by a part of it: when Pebbo begins to speak in the middle of one, all of it is
+    kept until it ends. A segment whose start no longer fits, during which a turn was handled
+    or whose audio did not arrive is reported as incomplete.
+
+    Whether Pebbo may say something private is decided per segment as well (``pebbo.delivery``):
+    the conversation learns of a segment when it begins, and of how it ended in every case,
+    also when the conversation ends in the middle of it.
     """
 
-    def __init__(self, state: ConversationState, **kwargs: Any) -> None:
+    def __init__(
+        self, state: ConversationState, clock: Callable[[], float] = time.monotonic, **kwargs: Any
+    ) -> None:
         super().__init__(**kwargs)
         self._state = state
+        self._clock = clock
         self._chunks: list[np.ndarray] = []
-        # The newest stretch of speech alone, from its first sound on.
+        # The newest stretch of speech on its own.
         self._stretch: list[np.ndarray] = []
         # What the conversation gave for the stretch that is being spoken.
         self._ticket: int | None = None
-        # Whether the collected audio is exactly the newest stretch, and whether none of
-        # that stretch had to be dropped.
-        self._exact = True
-        self._whole = True
         self._pre_roll: deque[np.ndarray] = deque()
         self._rate = SAMPLE_RATE
         self._collecting = False
-        # The turn count when the collected audio began.
+        # The turn count when the collected audio and when the newest stretch began.
         self._since = state.turn_count
+        self._stretch_since = state.turn_count
+        # Whether the collected audio holds earlier stretches of speech, and when the last one ended.
+        self._joined = False
+        self._stopped_at = 0.0
+        # Whether the start of the collected audio or of the newest stretch was dropped, and
+        # how many pieces of audio arrived while the newest stretch was spoken.
+        self._cut = False
+        self._stretch_cut = False
+        self._stretch_pieces = 0
+        # Pebbo began to speak while someone was speaking.
+        self._answered = False
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if isinstance(frame, BotStartedSpeakingFrame):
-            if self._collected() >= self._rate * MIN_SECONDS:
-                self._chunks = []
-                self._since = self._state.turn_count
-                # What is collected from here on lacks the beginning of a running stretch.
-                self._exact = False
+            if self._collecting:
+                # Dropping what was said so far would leave only the end of this stretch of
+                # speech to be identified, and its start may be someone else's.
+                self._answered = True
+            else:
+                self._start_over()
         elif isinstance(frame, VADUserStartedSpeakingFrame) and not self._collecting:
             self._collecting = True
-            self._ticket = self._state.speech_started()
-            self._exact = not self._chunks
-            self._whole = True
+            self._ticket = self._state.speech_began()
+            if self._chunks and self._clock() - self._stopped_at > _JOIN_SECONDS:
+                self._chunks = []
+            self._joined = bool(self._chunks)
             if not self._chunks:
-                self._since = self._state.turn_count
+                self._since, self._cut = self._state.turn_count, False
+            self._stretch_since, self._stretch_cut, self._stretch_pieces = self._state.turn_count, False, 0
             self._stretch = list(self._pre_roll)
             self._chunks.extend(self._pre_roll)
             self._pre_roll.clear()
         elif isinstance(frame, VADUserStoppedSpeakingFrame) and self._collecting:
             self._collecting = False
+            self._stopped_at = self._clock()
+            turn = self._state.turn_count
             ticket, self._ticket = self._ticket, None
-            samples = self._samples(self._chunks)
-            if len(samples):
-                self._state.identify_in_background(
-                    samples,
-                    fresh=self._since == self._state.turn_count,
-                    ticket=ticket,
-                    stretch=None if self._exact else self._samples(self._stretch),
-                    whole=self._whole,
-                )
-            elif ticket is not None:
-                self._state.speech_dropped(ticket)
+            self._state.identify_in_background(
+                self._samples(self._chunks),
+                fresh=not self._cut and self._since == turn,
+                alone=self._samples(self._stretch) if self._joined else None,
+                whole=bool(self._stretch_pieces) and not self._stretch_cut and self._stretch_since == turn,
+                ticket=ticket,
+            )
             self._stretch = []
+            if self._answered:
+                self._start_over()
         elif isinstance(frame, (EndFrame, CancelFrame)):
             self._drop()
         elif isinstance(frame, InputAudioRawFrame):
@@ -104,19 +129,30 @@ class SpeakerTap(FrameProcessor):
     def _drop(self) -> None:
         """The conversation ends in the middle of a stretch of speech: nobody learns whose it was."""
         ticket, self._ticket = self._ticket, None
-        self._collecting = False
         if ticket is not None:
             self._state.speech_dropped(ticket)
 
+    def _start_over(self) -> None:
+        """Pebbo speaks: what was identified until now is not identified with later speech again."""
+        self._answered = False
+        if self._collected() >= self._rate * MIN_SECONDS:
+            self._chunks = []
+            self._since, self._cut = self._state.turn_count, False
+            self._joined = False
+
     def _add(self, chunk: np.ndarray) -> None:
         if self._collecting:
+            self._stretch_pieces += 1
             self._chunks.append(chunk)
             self._stretch.append(chunk)
-            while self._collected() > self._rate * _MAX_SECONDS:
+            # What no longer fits is dropped from the start, and then the audio is no longer
+            # all of what was said.
+            while sum(len(c) for c in self._chunks) > self._rate * _MAX_SECONDS:
                 self._chunks.pop(0)
-            while sum(len(part) for part in self._stretch) > self._rate * _MAX_SECONDS:
+                self._cut = True
+            while sum(len(c) for c in self._stretch) > self._rate * _MAX_SECONDS:
                 self._stretch.pop(0)
-                self._whole = False
+                self._stretch_cut = True
             return
         self._pre_roll.append(chunk)
         while sum(len(c) for c in self._pre_roll) > self._rate * _PRE_ROLL_SECONDS:
