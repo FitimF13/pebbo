@@ -11,6 +11,8 @@ names, the devices its arguments reach in the source's own device overview, and 
   overview is refused. Locks, alarms, doors, gates and devices of an unknown kind need the owner.
 - A rule can make anything stricter. It relaxes only what it was made for: the same definition
   of the tool and the same kind of device. A lamp's rule never opens a lock that took its name.
+- No rule lets a lock, an alarm, a door, a gate or a window act without an approval. The owner
+  can let people confirm those on their own phone, but a voice alone never moves them.
 """
 
 from __future__ import annotations
@@ -32,14 +34,21 @@ HARMLESS_DOMAINS = frozenset(
 )
 # Covers that only shade a room. Garage doors, gates and covers of an unknown kind are not among them.
 SHADING = frozenset({"awning", "blind", "curtain", "damper", "shade", "shutter"})
+# What lets someone into the home. A rule relaxes these to a confirmation at most.
+SECURED_DOMAINS = frozenset({"lock", "alarm_control_panel"})
+SECURED_COVERS = frozenset({"door", "garage", "gate", "window"})
 _MEDIA = frozenset({"media_player"})
+_OPENING = frozenset({"cover", "valve"})
 # Home Assistant's intents that act on devices chosen by name, area, domain or device class, with
 # the kinds of devices each can reach (``None``: any kind).
 DEVICE_INTENTS: dict[str, frozenset[str] | None] = {
     "hassturnon": None,
     "hassturnoff": None,
     "hasstoggle": None,
-    "hasssetposition": frozenset({"cover", "valve"}),
+    "hasssetposition": _OPENING,
+    "hassopencover": _OPENING,
+    "hassclosecover": _OPENING,
+    "hassstopmoving": _OPENING,
     "hasslightset": frozenset({"light"}),
     "hassmediapause": _MEDIA,
     "hassmediaunpause": _MEDIA,
@@ -54,10 +63,18 @@ DEVICE_INTENTS: dict[str, frozenset[str] | None] = {
     "hassfansetspeed": frozenset({"fan"}),
     "hassvacuumstart": frozenset({"vacuum"}),
     "hassvacuumreturntobase": frozenset({"vacuum"}),
+    "hasslawnmowerstartmowing": frozenset({"lawn_mower"}),
+    "hasslawnmowerdock": frozenset({"lawn_mower"}),
+    "hasshumidifiersetpoint": frozenset({"humidifier"}),
+    "hasshumidifiermode": frozenset({"humidifier"}),
 }
 # Home Assistant's tools that switch no device and reach nobody else: reads, lists and timers.
 QUIET_TOOLS = frozenset(
     {
+        "hassrespond",
+        "hassnevermind",
+        "hassshoppinglistadditem",
+        "hassshoppinglistcompleteitem",
         "hassgetstate",
         "hassgetweather",
         "hassgetcurrentdate",
@@ -152,6 +169,12 @@ def harmless(target: dict[str, str]) -> bool:
     return domain in HARMLESS_DOMAINS or (domain == "cover" and target.get("kind", "") in SHADING)
 
 
+def secured(target: dict[str, str]) -> bool:
+    """Whether a device lets someone into the home, so it never acts without an approval."""
+    domain = target.get("domain", "")
+    return domain in SECURED_DOMAINS or (domain == "cover" and target.get("kind", "") in SECURED_COVERS)
+
+
 def as_target(device: dict[str, str]) -> dict[str, str]:
     """A device of an overview as an approval stores it: its names, domain, areas and device class."""
     return {
@@ -207,7 +230,9 @@ def _device_policy(
         )
         policy = rule.policy if made_for_this else stricter(rule.policy, default)
         chosen = policy if chosen is None else stricter(chosen, policy)
-    return (default, reason) if chosen is None else (chosen, "rule")
+    if chosen is None:
+        return default, reason
+    return (stricter(chosen, "confirm") if secured(target) else chosen), "rule"
 
 
 def tool_default(tool: Tool, info: ToolInfo | None) -> tuple[Policy, str]:

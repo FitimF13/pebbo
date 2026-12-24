@@ -507,6 +507,22 @@ def test_only_a_yes_without_doubt_approves(home: Home, sara: Person, answer: str
     assert home.statuses() == ["active"] and home.only().approved_by == sara.id
 
 
+def test_a_yes_approves_nothing_pebbo_can_no_longer_check(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    said = phone.says("Schliess um vier die Haustür auf", TEACH, routine=unlocking())
+    assert said.endswith(APPROVE_QUESTION)
+
+    # The device list is gone when Pebbo asks again. The words stay the same, but what they
+    # reach cannot be checked, so the yes saves the routine without approving it.
+    home.devices.devices.clear()
+    said = phone.says("Probier sie aus", ("test_routine", {}))
+    assert said.endswith(f"{NEEDS_YOU} {SAVE_QUESTION}")
+    phone.says("Ja, genau so", YES)
+    assert home.only().approved_by is None
+    home.at("16:00")
+    assert not home.switched
+
+
 def test_a_yes_approves_only_what_pebbo_said_it_would(
     home: Home, store: Store, sara: Person, mia: Person
 ) -> None:

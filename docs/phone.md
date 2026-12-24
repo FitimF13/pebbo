@@ -86,6 +86,8 @@ All routes are under `/api/app/` and, except pairing, need `Authorization: Beare
 | `POST /chat` `{text}` | Pebbo's answer `{answer, emotion, actions}`. `actions` are the confirmations of what Pebbo did. |
 | `GET /notifications` | Reminders that became due since the phone last acknowledged |
 | `POST /notifications/ack` `{until}` | Acknowledge everything due up to `until` (Unix time) |
+| `GET /approvals` | The [approvals](approvals.md) the person asked for or is to decide |
+| `POST /approvals/{id}` `{approve}` | Approve, turn down or withdraw one. The core checks the person and their role again and runs only the call it stored. |
 
 The control centre manages phones with `GET /api/control/phones`, `POST /api/control/phones/pairings` `{person_id}`, `DELETE /api/control/phones/pairings/{id}` and `DELETE /api/control/phones/{id}`. These routes, like the rest of the control centre, answer only on the computer that runs the core.
 
@@ -175,12 +177,13 @@ These parts of phase 4 need external accounts or services and are not built yet:
 - **App Store release** and signed builds through Codemagic (decision 29), with a demo mode for the review (phase 8).
 - **Presence-based delivery:** deciding between speaking and pushing by where the person is.
 
-Also not in this first version: talking to Pebbo by voice in the app, approvals, routines, switching between home and office, widgets and quick actions, and summaries of text chats. The chat can teach and manage routines, but the app has no list of them yet.
+Also not in this first version: talking to Pebbo by voice in the app, a screen for approvals (the core's routes exist, see [approvals](approvals.md), but the app does not use them and their types are not in the contracts package yet), routines, switching between home and office, widgets and quick actions, and summaries of text chats. The chat can teach and manage routines, but the app has no list of them yet.
 
 ## Tests
 
 - Core (`core/tests/test_phones.py`, offline with the network guard): pairing, single-use and expiring codes, wrong-code limit, hashed storage, token checks, immediate revocation, the access policy (app API from the home network yes, from public addresses no, control centre from the home network no), chat with a fake model including tools, history and model errors, scoping of one person's data, and due reminders.
 - Routines in the chat (`core/tests/test_routine_chat.py`, against a scripted model on 127.0.0.1 and a simulated home): teaching to deletion, questions and unclear answers, several phones and people, stale questions, approvals, and failures of every model request.
+- Approvals (`core/tests/test_approvals.py`): which phone may see, approve, turn down or withdraw a request, also after a role changed or the phone was removed.
 - Control centre (`apps/web/src/control/Phones.test.tsx`): creating a pairing with code and local QR code, the warning when the core only listens locally, closing the code once used, and removing a phone.
 - App (`apps/mobile/src`, offline with the network guard and synthetic data):
   - The whole app on react-native-web with a synthetic Pebbo (`App.test.tsx`): pairing, switching the language, chat, reminders, memories, settings and signing out, with their empty, error and offline states and what a screen reader is told.

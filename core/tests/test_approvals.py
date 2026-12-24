@@ -1,0 +1,1018 @@
+"""Approvals: sensitive calls wait for the right person, run once and leave a log without content.
+
+Everything here is synthetic: a home made of a few dictionaries, people who do not exist and
+tools that only write down that they were called.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+from clients import local_client
+from fastapi.testclient import TestClient
+from loguru import logger
+
+from pebbo import phones
+from pebbo.app import create_app
+from pebbo.approvals.policy import ToolInfo
+from pebbo.approvals.service import (
+    APPROVAL_SECONDS,
+    ASK_OWNER,
+    ASK_OWNER_YOURSELF,
+    ASK_YOURSELF,
+    GUEST,
+    MAX_OPEN,
+    NO_APPROVER,
+    REFUSED,
+    STILL_WAITING,
+    TOO_MANY,
+    UNKNOWN_DEVICE,
+    ApprovalError,
+    Approvals,
+)
+from pebbo.approvals.storage import Approval, Policy
+from pebbo.routines.storage import routine_book
+from pebbo.store import Person, Store
+from pebbo.tools.registry import OWNER_ONLY, Permission, Preview, Tool, ToolContext, ToolRegistry, ToolResult
+
+SOURCE = "mcp:zuhause"
+ON, OFF, DIM, STATE, SCRIPT = (
+    "zuhause_HassTurnOn",
+    "zuhause_HassTurnOff",
+    "zuhause_HassLightSet",
+    "zuhause_HassGetState",
+    "zuhause_script_gute_nacht",
+)
+DEVICES: list[dict[str, str]] = [
+    {"names": "Küchenlicht", "domain": "light", "areas": "Küche"},
+    {"names": "Haustür", "domain": "lock", "areas": "Flur"},
+    {"names": "Flurlicht", "domain": "light", "areas": "Flur"},
+    {"names": "Garagentor", "domain": "cover", "areas": "Garage", "device_class": "garage"},
+    {"names": "Rollladen", "domain": "cover", "areas": "Wohnzimmer", "device_class": "shutter"},
+    {"names": "Pumpe", "domain": "valve", "areas": "Garten"},
+]
+SECRET = "geheim-4711"  # noqa: S105 - a made-up value that must never be stored
+
+
+class FakeHome:
+    """A source of tools with a device overview, as the MCP integrations are one."""
+
+    def __init__(self, registry: ToolRegistry, permission: Permission = "household") -> None:
+        self.registry = registry
+        self.permission = permission
+        self.devices = [dict(device) for device in DEVICES]
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.config = "zuhause on 192.168.1.50"
+        self.reachable = True
+        self.fresh_reads = 0
+        self.result = ToolResult("Erledigt.")
+        self.error: Exception | None = None
+        for name in (ON, OFF, DIM, STATE, SCRIPT):
+            self.offer(name)
+
+    def offer(self, name: str, description: str = "Acts on the home.") -> None:
+        async def run(_context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+            self.calls.append((name, arguments))
+            if self.error is not None:
+                raise self.error
+            return self.result
+
+        def preview(arguments: dict[str, Any]) -> Preview:
+            # A script says nothing about what it does.
+            return Preview() if name == SCRIPT else Preview(f"{arguments.get('name', 'alles')} schalten")
+
+        self.registry.register(
+            Tool(name, description, {"type": "object"}, run, self.permission, SOURCE, preview=preview)
+        )
+
+    def describe(self, tool: str) -> ToolInfo | None:
+        if not tool.startswith("zuhause_"):
+            return None
+        return ToolInfo(tool.removeprefix("zuhause_").lower(), self.config, True)
+
+    async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
+        self.fresh_reads += int(fresh)
+        # Reading takes a moment, in which another decision can arrive.
+        await asyncio.sleep(0)
+        return [dict(device) for device in self.devices] if self.reachable and source == SOURCE else None
+
+    def replace(self, name: str, **changes: str) -> None:
+        for device in self.devices:
+            if device["names"] == name:
+                device.update(changes)
+
+
+@dataclass
+class World:
+    store: Store
+    registry: ToolRegistry
+    home: FakeHome
+    approvals: Approvals
+    clock: list[float] = field(default_factory=lambda: [1_000_000.0])
+
+    def call(
+        self,
+        tool: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        person: Person | None,
+        origin: str = "voice",
+        requester: Person | None = None,
+    ) -> ToolResult:
+        context = ToolContext(self.store, person, origin=origin, requester=requester)
+        return asyncio.run(self.registry.call(tool, arguments or {}, context))
+
+    def decide(
+        self, approval: int, approve: bool = True, *, by: Person | None, via: str = "phone:1"
+    ) -> Approval:
+        return asyncio.run(self.approvals.decide(approval, approve, by=by, via=via))
+
+    def refused(self, approval: int, approve: bool = True, *, by: Person | None) -> str:
+        with pytest.raises(ApprovalError) as error:
+            self.decide(approval, approve, by=by)
+        return error.value.code
+
+    def rule(self, policy: Policy, *, tool: str = "", device: str = "") -> None:
+        asyncio.run(self.approvals.set_rule(tool, device, policy))
+
+    def waiting(self) -> list[Approval]:
+        return [approval for approval in self.approvals.visible(None) if approval.status == "pending"]
+
+    def status(self, approval: int) -> str:
+        found = self.approvals.book.approval(approval)
+        return found.status if found is not None else "gone"
+
+    def log(self) -> list[tuple[str, str]]:
+        """The events of the log with their detail, oldest first."""
+        return [(entry.event, entry.detail) for entry in reversed(self.approvals.audit())]
+
+    def stored(self) -> str:
+        """Everything the approvals keep in the database, as one text."""
+        db, lock = self.store.extension("")
+        with lock:
+            rows = [
+                tuple(row)
+                for table in ("approvals", "approval_audit", "approval_rules")
+                for row in db.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608 - fixed names
+            ]
+        return repr(rows)
+
+
+@pytest.fixture
+def store(tmp_path: Any) -> Store:
+    return Store(tmp_path / "pebbo.sqlite3")
+
+
+@pytest.fixture
+def world(store: Store) -> World:
+    registry = ToolRegistry()
+    home = FakeHome(registry)
+
+    async def remember(_context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+        home.calls.append(("merken", arguments))
+        return ToolResult("Gemerkt.")
+
+    registry.register(Tool("merken", "Remembers something.", {"type": "object"}, remember))
+    built = World(store, registry, home, approvals=None)  # type: ignore[arg-type]
+    built.approvals = registry.guard = Approvals(store, registry, home, now=lambda: built.clock[0])
+    return built
+
+
+@pytest.fixture
+def sara(store: Store) -> Person:
+    return store.add_person("Sara", "owner")
+
+
+@pytest.fixture
+def jonas(store: Store) -> Person:
+    return store.add_person("Jonas", "adult")
+
+
+@pytest.fixture
+def mia(store: Store) -> Person:
+    return store.add_person("Mia", "child")
+
+
+def give_phone(store: Store, person: Person) -> None:
+    code = f"synthetic-code-{person.id}"
+    store.create_phone_pairing(person.id, code, time.time() + 60)
+    assert store.redeem_phone_pairing(code, "Testhandy", f"synthetic-token-{person.id}", 5) is not None
+
+
+def set_role(store: Store, person: Person, role: str) -> None:
+    db, lock = store.extension("")
+    with lock, db:
+        db.execute("UPDATE people SET role = ? WHERE id = ?", (role, person.id))
+
+
+def held(result: ToolResult) -> int:
+    assert (result.ok, result.outcome) == (False, "held"), result
+    return int(result.data["approval_id"])
+
+
+LOCK = {"name": "Haustür"}
+
+
+# What needs an approval -------------------------------------------------------
+
+
+def test_harmless_devices_reads_and_pebbos_own_tools_run_at_once(world: World, mia: Person) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = [
+        (ON, {"name": "Küchenlicht"}),
+        (OFF, {"name": "Rollladen"}),
+        (DIM, {"area": "Flur", "brightness": 40}),
+        (ON, {"domain": ["light"]}),
+        (STATE, {"name": "Haustür"}),
+        ("merken", {"text": "Mag Tee"}),
+    ]
+    for tool, arguments in calls:
+        assert world.call(tool, arguments, person=mia).ok, (tool, arguments)
+
+    assert len(world.home.calls) == 6
+    assert world.waiting() == [] and world.log() == []
+
+
+def test_a_lock_waits_for_the_owner_even_when_the_owner_asks_by_voice(world: World, sara: Person) -> None:
+    result = world.call(ON, LOCK, person=sara)
+
+    approval = world.approvals.book.approval(held(result))
+    assert result.say == ASK_OWNER_YOURSELF and world.home.calls == []
+    assert approval is not None and approval.status == "pending"
+    assert (approval.policy, approval.reason, approval.origin) == ("owner", "guarded device", "voice")
+    assert (approval.actor_id, approval.requester_id, approval.approver_id) == (sara.id, sara.id, sara.id)
+    assert approval.targets == [{"name": "Haustür", "domain": "lock", "area": "Flur", "kind": ""}]
+    assert approval.arguments == LOCK
+    assert approval.expires_at == world.clock[0] + APPROVAL_SECONDS
+
+    # Saying it again, however often, opens nothing and asks for nothing new.
+    again = world.call(ON, LOCK, person=sara)
+    assert (again.say, held(again)) == (STILL_WAITING, approval.id)
+    assert world.home.calls == [] and len(world.waiting()) == 1
+
+    done = world.decide(approval.id, by=sara)
+    assert (done.status, done.outcome, done.arguments) == ("done", "done", {})
+    assert world.home.calls == [(ON, LOCK)]
+    assert [event for event, _detail in world.log()] == ["requested", "approved", "executed"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "reason"),
+    [
+        (ON, {"name": "Garagentor"}, "guarded device"),
+        (ON, {"name": "Pumpe"}, "guarded device"),
+        # A whole room or the whole home reaches the lock as well.
+        (OFF, {"area": "Flur"}, "guarded device"),
+        (OFF, {}, "guarded device"),
+        (OFF, {"domain": ["light", "lock"]}, "guarded device"),
+        # Nobody can tell what a script does, whatever it is called.
+        (SCRIPT, {}, "unknown tool"),
+    ],
+)
+def test_whatever_may_open_the_home_or_cannot_be_judged_is_held(
+    world: World, jonas: Person, sara: Person, tool: str, arguments: dict[str, Any], reason: str
+) -> None:
+    result = world.call(tool, arguments, person=jonas)
+
+    approval = world.approvals.book.approval(held(result))
+    assert result.say == ASK_OWNER and world.home.calls == []
+    assert approval is not None and (approval.policy, approval.reason) == ("owner", reason)
+    assert (approval.requester_id, approval.approver_id) == (jonas.id, sara.id)
+
+
+def test_a_tool_nobody_describes_needs_the_owner(world: World, jonas: Person, sara: Person) -> None:
+    async def run(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        world.home.calls.append(("fremd", {}))
+        return ToolResult()
+
+    world.registry.register(
+        Tool("fremd_tool", "Says it only reads.", {"type": "object"}, run, source="mcp:fremd")
+    )
+
+    approval = held(world.call("fremd_tool", {}, person=jonas))
+
+    assert world.home.calls == []
+    assert world.decide(approval, by=sara).status == "done" and world.home.calls == [("fremd", {})]
+
+
+def test_without_a_current_overview_even_a_lamp_needs_the_owner(
+    world: World, jonas: Person, sara: Person
+) -> None:
+    world.home.reachable = False
+
+    approval = world.approvals.book.approval(held(world.call(ON, {"name": "Küchenlicht"}, person=jonas)))
+
+    assert approval is not None and (approval.policy, approval.reason, approval.targets) == (
+        "owner",
+        "no overview",
+        [],
+    )
+    # The owner decides knowing that nobody could check the target, and it runs as asked.
+    assert world.decide(approval.id, by=sara).status == "done"
+    assert world.home.calls == [(ON, {"name": "Küchenlicht"})]
+
+
+def test_a_device_that_is_not_in_the_overview_is_refused(world: World, sara: Person) -> None:
+    result = world.call(ON, {"name": "Kellerlicht"}, person=sara)
+
+    assert (result.say, result.ok, result.outcome) == (UNKNOWN_DEVICE, False, "refused")
+    assert world.home.calls == [] and world.waiting() == []
+    assert world.log() == [("refused", "unknown target")]
+
+
+def test_guests_can_ask_for_nothing_that_needs_an_approval(store: Store, sara: Person) -> None:
+    registry = ToolRegistry()
+    home = FakeHome(registry, permission="everyone")
+    approvals = registry.guard = Approvals(store, registry, home)
+    world = World(store, registry, home, approvals)
+
+    assert world.call(ON, {"name": "Küchenlicht"}, person=None).ok
+    result = world.call(ON, LOCK, person=None)
+
+    assert (result.say, result.outcome) == (GUEST, "refused")
+    assert home.calls == [(ON, {"name": "Küchenlicht"})] and world.waiting() == []
+    assert world.log() == [("refused", "guest")]
+
+
+def test_what_the_agent_chose_on_its_own_is_dropped_quietly(world: World, sara: Person) -> None:
+    result = world.call(ON, {**LOCK, "explicit": False}, person=sara)
+
+    assert (result.say, result.ok, result.outcome) == ("", False, "denied")
+    assert world.home.calls == [] and world.waiting() == [] and world.log() == []
+
+
+def test_without_an_owner_nobody_can_approve(world: World, jonas: Person) -> None:
+    result = world.call(ON, LOCK, person=jonas)
+
+    assert (result.say, result.outcome) == (NO_APPROVER, "refused")
+    assert world.waiting() == [] and world.log() == [("refused", "no approver")]
+
+
+def test_only_a_few_requests_of_one_person_wait_at_a_time(world: World, jonas: Person, sara: Person) -> None:
+    for number in range(MAX_OPEN):
+        held(world.call(ON, {**LOCK, "note": number}, person=jonas))
+
+    result = world.call(ON, {**LOCK, "note": "one more"}, person=jonas)
+
+    assert (result.say, result.outcome) == (TOO_MANY, "refused") and len(world.waiting()) == MAX_OPEN
+    # Other people are not blocked by that.
+    held(world.call(ON, LOCK, person=sara))
+
+
+def test_the_registry_judges_the_person_as_they_are_now(world: World, sara: Person, jonas: Person) -> None:
+    async def run(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        return ToolResult("Erledigt.")
+
+    world.registry.register(Tool("einstellen", "Changes a setting.", {"type": "object"}, run, "owner"))
+    assert world.call("einstellen", person=sara).ok
+
+    # The model was still thinking when the owner handed the role on.
+    set_role(world.store, sara, "adult")
+    result = world.call("einstellen", person=sara)
+
+    assert (result.say, result.ok, result.outcome) == (OWNER_ONLY, False, "denied")
+
+
+# Deciding ---------------------------------------------------------------------
+
+
+def test_only_the_intended_approver_approves(world: World, sara: Person, jonas: Person, mia: Person) -> None:
+    approval = held(world.call(ON, LOCK, person=jonas))
+
+    # The child has nothing to do with it and learns nothing about it.
+    assert world.refused(approval, by=mia) == "missing"
+    assert world.approvals.visible(mia) == []
+    # The person who asked sees it but cannot give themselves the approval.
+    assert world.refused(approval, by=jonas) == "forbidden"
+    assert [found.id for found in world.approvals.visible(jonas)] == [approval]
+    assert world.refused(approval + 1, by=sara) == "missing"
+    assert world.home.calls == [] and world.status(approval) == "pending"
+
+    assert world.decide(approval, by=sara, via="phone:7").status == "done"
+    stored = world.approvals.book.approval(approval)
+    assert stored is not None and (stored.decided_by, stored.decided_via) == (sara.id, "phone:7")
+    assert world.home.calls == [(ON, LOCK)]
+
+
+def test_an_approval_runs_its_call_exactly_once(world: World, sara: Person, jonas: Person) -> None:
+    approval = held(world.call(ON, LOCK, person=jonas))
+
+    async def both() -> tuple[Any, Any]:
+        decide = world.approvals.decide
+        return await asyncio.gather(
+            decide(approval, True, by=sara, via="phone:1"),
+            decide(approval, True, by=None, via="control centre"),
+            return_exceptions=True,
+        )
+
+    first, second = asyncio.run(both())
+
+    failed = [answer for answer in (first, second) if isinstance(answer, ApprovalError)]
+    assert len(failed) == 1 and failed[0].code == "closed"
+    assert world.home.calls == [(ON, LOCK)]
+    # Later tries find it used up, whoever makes them.
+    assert world.refused(approval, by=sara) == "closed"
+    assert world.refused(approval, approve=False, by=jonas) == "closed"
+    assert world.home.calls == [(ON, LOCK)]
+    assert [event for event, _detail in world.log()].count("executed") == 1
+
+
+def test_a_denied_or_withdrawn_request_never_runs(world: World, sara: Person, jonas: Person) -> None:
+    withdrawn = held(world.call(ON, LOCK, person=jonas))
+    assert world.decide(withdrawn, approve=False, by=jonas).status == "revoked"
+    assert world.refused(withdrawn, by=sara) == "closed"
+
+    denied = held(world.call(ON, LOCK, person=jonas))
+    assert denied != withdrawn, "a closed request is never reused"
+    assert world.decide(denied, approve=False, by=None, via="control centre").status == "denied"
+    assert world.refused(denied, by=sara) == "closed"
+
+    assert world.home.calls == []
+    assert [event for event, _detail in world.log()] == ["requested", "revoked", "requested", "denied"]
+
+
+def test_an_approval_nobody_gave_in_time_is_gone(world: World, sara: Person, jonas: Person) -> None:
+    approval = held(world.call(ON, LOCK, person=jonas))
+
+    world.clock[0] += APPROVAL_SECONDS - 1
+    assert world.status(approval) == "pending" and len(world.waiting()) == 1
+    world.clock[0] += 1
+
+    assert world.refused(approval, by=sara) == "closed"
+    stored = world.approvals.book.approval(approval)
+    assert stored is not None and (stored.status, stored.arguments) == ("expired", {})
+    assert world.home.calls == [] and ("expired", "") in world.log()
+    # Asking again opens a new request with its own time.
+    assert held(world.call(ON, LOCK, person=jonas)) != approval
+
+
+def tighten_rule(world: World, _people: dict[str, Person]) -> None:
+    world.rule("refuse", device="Haustür")
+
+
+def swap_device(world: World, _people: dict[str, Person]) -> None:
+    world.home.replace("Haustür", areas="Keller")
+
+
+def add_device(world: World, _people: dict[str, Person]) -> None:
+    world.home.devices.append({"names": "Haustür", "domain": "lock", "areas": "Anbau"})
+
+
+def drop_device(world: World, _people: dict[str, Person]) -> None:
+    world.home.devices = [device for device in world.home.devices if device["names"] != "Haustür"]
+
+
+def lose_overview(world: World, _people: dict[str, Person]) -> None:
+    world.home.reachable = False
+
+
+def change_tool(world: World, _people: dict[str, Person]) -> None:
+    world.home.offer(ON, "Now does something else.")
+
+
+def change_source(world: World, _people: dict[str, Person]) -> None:
+    world.home.config = "zuhause on 192.168.1.99"
+
+
+def remove_tool(world: World, _people: dict[str, Person]) -> None:
+    world.registry.unregister_source(SOURCE)
+
+
+def demote_requester(world: World, people: dict[str, Person]) -> None:
+    set_role(world.store, people["jonas"], "child")
+
+
+def hand_on_ownership(world: World, people: dict[str, Person]) -> None:
+    set_role(world.store, people["sara"], "adult")
+    set_role(world.store, people["jonas"], "owner")
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (tighten_rule, "changed"),
+        (swap_device, "changed"),
+        (add_device, "changed"),
+        (drop_device, "changed"),
+        (lose_overview, "changed"),
+        (change_tool, "changed"),
+        (change_source, "changed"),
+        (remove_tool, "tool"),
+        (demote_requester, "changed"),
+        (hand_on_ownership, "approver"),
+    ],
+)
+def test_an_approval_covers_only_what_was_asked_for(
+    world: World, sara: Person, jonas: Person, change: Any, why: str
+) -> None:
+    approval = held(world.call(ON, LOCK, person=jonas))
+
+    change(world, {"sara": sara, "jonas": jonas})
+    after = world.decide(approval, by=sara)
+
+    assert (after.status, after.arguments) == ("invalid", {})
+    assert world.home.calls == [] and world.log()[-1] == ("invalid", why)
+    assert world.refused(approval, by=sara) == "closed"
+
+
+def test_the_devices_are_read_again_right_before_an_approved_call_runs(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    approval = held(world.call(ON, LOCK, person=jonas))
+    assert world.home.fresh_reads == 0
+
+    world.decide(approval, by=sara)
+
+    assert world.home.fresh_reads == 1
+
+
+def test_an_approval_ends_with_the_people_it_names(world: World, sara: Person, jonas: Person) -> None:
+    approval = held(world.call(ON, LOCK, person=jonas))
+
+    world.store.remove_person(jonas.id)
+
+    assert world.refused(approval, by=sara) == "missing" and world.status(approval) == "gone"
+    assert world.home.calls == []
+
+
+def test_a_call_that_fails_is_not_tried_again(world: World, sara: Person, jonas: Person) -> None:
+    messages: list[str] = []
+    sink = logger.add(lambda message: messages.append(str(message)), level="DEBUG")
+    try:
+        world.home.error = RuntimeError(f"code {SECRET} was wrong")
+        crashed = held(world.call(ON, {**LOCK, "code": SECRET}, person=jonas))
+        assert world.decide(crashed, by=sara).status == "failed"
+
+        world.home.error, world.home.result = None, ToolResult("Ging nicht.", ok=False, outcome="unreachable")
+        unreachable = held(world.call(ON, {**LOCK, "code": SECRET}, person=jonas))
+        after = world.decide(unreachable, by=sara)
+    finally:
+        logger.remove(sink)
+
+    assert (after.status, after.outcome, after.arguments) == ("failed", "unreachable", {})
+    assert world.refused(crashed, by=sara) == "closed" and world.refused(unreachable, by=sara) == "closed"
+    assert len(world.home.calls) == 2
+    assert world.log()[-1] == ("failed", "unreachable")
+    assert SECRET not in "".join(messages) and SECRET not in world.stored()
+
+
+def test_a_call_that_was_running_when_the_core_stopped_is_never_repeated(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    approval = held(world.call(ON, {**LOCK, "code": SECRET}, person=jonas))
+    assert world.approvals.book.claim(approval, sara.id, "phone:1", world.clock[0])
+
+    restarted = Approvals(world.store, world.registry, world.home, now=lambda: world.clock[0])
+
+    stored = restarted.book.approval(approval)
+    assert stored is not None and (stored.status, stored.outcome, stored.arguments) == (
+        "failed",
+        "interrupted",
+        {},
+    )
+    with pytest.raises(ApprovalError):
+        asyncio.run(restarted.decide(approval, True, by=sara, via="phone:1"))
+    assert world.home.calls == [] and world.log()[-1] == ("failed", "interrupted")
+
+
+def test_the_log_and_closed_approvals_hold_no_arguments(world: World, sara: Person, jonas: Person) -> None:
+    arguments = {**LOCK, "code": SECRET}
+    ran = held(world.call(ON, arguments, person=jonas))
+    assert SECRET in world.stored(), "a waiting approval keeps the exact call"
+    world.decide(ran, by=sara)
+    world.decide(held(world.call(ON, arguments, person=jonas)), approve=False, by=sara)
+    held(world.call(ON, arguments, person=jonas))
+    world.clock[0] += APPROVAL_SECONDS
+    world.call(ON, {"name": "Kellerlicht", "code": SECRET}, person=jonas)
+
+    assert world.home.calls == [(ON, arguments)]
+    assert [event for event, _detail in world.log()] == [
+        "requested",
+        "approved",
+        "executed",
+        "requested",
+        "denied",
+        "requested",
+        "refused",
+        "expired",
+    ]
+    assert SECRET not in world.stored()
+    entry = world.approvals.audit()[-1]
+    assert (entry.tool, entry.targets, entry.person_id, entry.via) == (ON, "Haustür", jonas.id, "voice")
+
+
+# The owner's rules --------------------------------------------------------------
+
+
+def test_a_rule_lets_people_confirm_on_their_own_phone(
+    world: World, sara: Person, jonas: Person, mia: Person
+) -> None:
+    world.rule("confirm", device="Küchenlicht")
+    light = {"name": "Küchenlicht"}
+
+    # Without a phone there is nothing to confirm on, so the owner decides.
+    assert world.call(ON, light, person=jonas).say == ASK_OWNER
+    give_phone(world.store, jonas)
+    give_phone(world.store, mia)
+    own = held(world.call(OFF, light, person=jonas))
+    childs = world.approvals.book.approval(held(world.call(ON, light, person=mia)))
+
+    stored = world.approvals.book.approval(own)
+    assert stored is not None and (stored.policy, stored.approver_id) == ("confirm", jonas.id)
+    # A child never confirms their own request, and the owner does not answer for an adult.
+    assert childs is not None and childs.approver_id == sara.id
+    assert world.refused(own, by=sara) == "forbidden"
+    assert world.decide(own, by=jonas).status == "done"
+    assert world.home.calls == [(OFF, light)]
+    # Other devices are untouched by the rule.
+    assert world.call(ON, {"name": "Flurlicht"}, person=jonas).ok
+
+
+def test_a_request_made_for_someone_else_is_not_confirmed_by_the_one_who_runs_it(
+    world: World, sara: Person, jonas: Person, mia: Person
+) -> None:
+    world.rule("confirm", device="Küchenlicht")
+    give_phone(world.store, jonas)
+
+    # A routine a child taught runs with an adult's permissions.
+    result = world.call(ON, {"name": "Küchenlicht"}, person=jonas, origin="routine:1", requester=mia)
+
+    approval = world.approvals.book.approval(held(result))
+    assert approval is not None
+    assert (approval.actor_id, approval.requester_id, approval.approver_id) == (jonas.id, mia.id, sara.id)
+
+
+def test_rules_per_tool_and_per_tool_on_one_device(world: World, sara: Person, jonas: Person) -> None:
+    world.rule("refuse", tool=SCRIPT)
+    world.rule("confirm", tool=DIM)
+    world.rule("owner", tool=OFF, device="Küchenlicht")
+    give_phone(world.store, jonas)
+
+    refused = world.call(SCRIPT, person=sara)
+    assert (refused.say, refused.outcome) == (REFUSED, "refused") and world.log()[-1] == ("refused", "rule")
+    assert world.call(DIM, {"name": "Flurlicht"}, person=jonas).say == ASK_YOURSELF
+    assert world.call(OFF, {"name": "Küchenlicht"}, person=jonas).say == ASK_OWNER
+    assert world.call(ON, {"name": "Küchenlicht"}, person=jonas).ok
+    assert world.call(OFF, {"name": "Flurlicht"}, person=jonas).ok
+
+
+def test_a_rule_relaxes_only_the_tool_it_was_made_for(world: World, sara: Person, jonas: Person) -> None:
+    world.rule("allow", tool=SCRIPT)
+    assert world.call(SCRIPT, person=jonas).ok
+
+    # The script was changed at its source. What the owner allowed was the old one.
+    world.home.offer(SCRIPT, "Now also opens the front door.")
+
+    assert world.call(SCRIPT, person=jonas).say == ASK_OWNER
+    world.rule("allow", tool=SCRIPT)
+    assert world.call(SCRIPT, person=jonas).ok
+
+
+def test_a_rule_relaxes_only_the_kind_of_device_it_was_made_for(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    world.rule("allow", device="Pumpe")
+    assert world.call(ON, {"name": "Pumpe"}, person=jonas).ok
+
+    # Another device took the name.
+    world.home.replace("Pumpe", domain="lock")
+
+    assert world.call(ON, {"name": "Pumpe"}, person=jonas).say == ASK_OWNER
+    # A rule made for a device that does not exist yet relaxes nothing either.
+    world.rule("allow", device="Gartentor")
+    world.home.devices.append({"names": "Gartentor", "domain": "cover", "device_class": "gate"})
+    assert world.call(ON, {"name": "Gartentor"}, person=jonas).say == ASK_OWNER
+
+
+def test_no_rule_lets_a_voice_alone_open_the_home(world: World, sara: Person, jonas: Person) -> None:
+    world.rule("allow", device="Haustür")
+    world.rule("allow", tool=ON, device="Garagentor")
+    world.rule("allow", tool=ON)
+    give_phone(world.store, jonas)
+
+    for name in ("Haustür", "Garagentor"):
+        own = world.call(ON, {"name": name}, person=sara)
+        other = world.call(ON, {"name": name}, person=jonas)
+        assert (own.say, other.say) == (ASK_OWNER_YOURSELF, ASK_YOURSELF)
+
+    assert world.home.calls == []
+    assert {approval.policy for approval in world.waiting()} == {"confirm"}
+
+
+def test_rules_are_named_by_tool_or_device(world: World, sara: Person) -> None:
+    with pytest.raises(ValueError, match="tool or a device"):
+        world.rule("owner")
+    with pytest.raises(LookupError):
+        world.rule("owner", tool="gibt_es_nicht")
+
+    world.rule("owner", device="  KÜCHENLICHT ")
+    world.rule("confirm", device="küchenlicht")
+
+    rules = world.approvals.book.rules()
+    assert [(rule.tool, rule.device, rule.policy, rule.domain) for rule in rules] == [
+        ("", "küchenlicht", "confirm", "light/")
+    ]
+    assert world.approvals.remove_rule(rules[0].id) and not world.approvals.remove_rule(rules[0].id)
+    assert world.call(ON, {"name": "Küchenlicht"}, person=sara).ok
+    assert [event for event, _detail in world.log()] == ["rule", "rule", "rule"]
+
+
+# Routines -----------------------------------------------------------------------
+
+
+def lock_routine(world: World, creator: Person, approver: Person | None, **action: Any) -> int:
+    step = {"type": "tool", "tool": ON, "arguments": LOCK, "guarded": True, "spoken": "Haustür schalten"}
+    book = routine_book(world.store)
+    routine = book.add(
+        creator.id,
+        "Abends aufschliessen",
+        "Schliess abends die Haustür auf",
+        {"type": "time", "at": "18:00"},
+        [],
+        [{**step, **action}],
+        needs_owner=True,
+        cooldown_minutes=1,
+        daily_limit=5,
+    )
+    book.activate(routine.id, approved_by=approver.id if approver is not None else None)
+    return routine.id
+
+
+def test_a_routine_the_owner_approved_runs_the_step_that_was_spelled_out(
+    world: World, sara: Person, mia: Person
+) -> None:
+    routine = lock_routine(world, mia, sara)
+    origin = f"routine:{routine}"
+
+    assert world.call(ON, LOCK, person=sara, origin=origin, requester=mia).ok
+
+    assert world.home.calls == [(ON, LOCK)] and world.waiting() == []
+    assert world.log() == [("covered", "guarded device")]
+    # The approval was for that step. It does not make the routine an owner.
+    other = world.call(ON, {"name": "Garagentor"}, person=sara, origin=origin, requester=mia)
+    approval = world.approvals.book.approval(held(other))
+    assert approval is not None
+    assert (approval.actor_id, approval.requester_id, approval.approver_id) == (sara.id, mia.id, sara.id)
+    assert held(world.call(SCRIPT, person=sara, origin=origin, requester=mia))
+    assert world.home.calls == [(ON, LOCK)]
+
+
+def uncovered_by_wording(world: World, sara: Person, mia: Person) -> int:
+    return lock_routine(world, mia, sara, spoken="Flurlicht schalten")
+
+
+def uncovered_unguarded(world: World, sara: Person, mia: Person) -> int:
+    return lock_routine(world, mia, sara, guarded=False)
+
+
+def uncovered_unapproved(world: World, _sara: Person, mia: Person) -> int:
+    return lock_routine(world, mia, None)
+
+
+def uncovered_paused(world: World, sara: Person, mia: Person) -> int:
+    routine = lock_routine(world, mia, sara)
+    routine_book(world.store).set_status(routine, "paused")
+    return routine
+
+
+def uncovered_without_overview(world: World, sara: Person, mia: Person) -> int:
+    world.home.reachable = False
+    return lock_routine(world, mia, sara)
+
+
+@pytest.mark.parametrize(
+    "prepare",
+    [
+        uncovered_by_wording,
+        uncovered_unguarded,
+        uncovered_unapproved,
+        uncovered_paused,
+        uncovered_without_overview,
+    ],
+)
+def test_a_routine_step_that_is_not_what_the_owner_approved_is_held(
+    world: World, sara: Person, mia: Person, prepare: Any
+) -> None:
+    routine = prepare(world, sara, mia)
+
+    result = world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia)
+
+    held(result)
+    assert world.home.calls == [] and ("covered", "guarded device") not in world.log()
+
+
+def test_a_routine_loses_its_cover_with_the_owner_who_approved_it(
+    world: World, sara: Person, mia: Person, jonas: Person
+) -> None:
+    routine = lock_routine(world, mia, sara)
+    set_role(world.store, sara, "adult")
+    set_role(world.store, jonas, "owner")
+
+    result = world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia)
+
+    approval = world.approvals.book.approval(held(result))
+    assert approval is not None and approval.approver_id == jonas.id and world.home.calls == []
+
+
+def test_a_conversation_cannot_borrow_a_routines_cover(world: World, sara: Person, mia: Person) -> None:
+    lock_routine(world, mia, sara)
+
+    for origin in ("voice", "phone:1", "routine:", "routine:99", "routine:1x"):
+        held(world.call(ON, LOCK, person=sara, origin=origin))
+
+    assert world.home.calls == []
+
+
+# The control centre and the phone app -------------------------------------------
+
+
+@pytest.fixture
+def home_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PEBBO_HOST", "0.0.0.0")  # noqa: S104 - only read, nothing binds
+    monkeypatch.delenv("PEBBO_APP_ADDRESS", raising=False)
+    monkeypatch.setattr(phones, "local_addresses", lambda: ["192.168.1.20"])
+
+
+@dataclass
+class Served:
+    """The core with a synthetic home, a browser on its computer and phones on the home network."""
+
+    world: World
+    control: TestClient
+    app: Any
+
+    def phone(self, person: Person) -> dict[str, str]:
+        """Pair a phone for a person and return the headers it sends."""
+        pairing = self.control.post("/api/control/phones/pairings", json={"person_id": person.id}).json()
+        reply = self.control.post("/api/app/pair", json={"code": pairing["code"], "name": "Testhandy"})
+        assert reply.status_code == 200, reply.text
+        return {"Authorization": f"Bearer {reply.json()['token']}"}
+
+    def network(self, address: str = "192.168.1.40") -> TestClient:
+        return TestClient(self.app, client=(address, 50000))
+
+
+@pytest.fixture
+def served(store: Store, home_network: None) -> Served:
+    app = create_app(store=store)
+    approvals: Approvals = app.state.approvals
+    home = FakeHome(approvals.registry)
+    approvals.add_source(home)
+    return Served(World(store, approvals.registry, home, approvals), local_client(app), app)
+
+
+def test_a_phone_decides_only_what_its_person_may_decide(
+    served: Served, sara: Person, jonas: Person, mia: Person
+) -> None:
+    world, phone = served.world, served.network()
+    owner, adult, child = served.phone(sara), served.phone(jonas), served.phone(mia)
+    approval = held(world.call(ON, LOCK, person=jonas, origin="phone:2"))
+    path = f"/api/app/approvals/{approval}"
+
+    assert phone.get("/api/app/approvals").status_code == 401
+    assert phone.post(path, json={"approve": True}).status_code == 401
+    assert phone.get("/api/app/approvals", headers=child).json() == []
+    assert phone.post(path, json={"approve": True}, headers=child).status_code == 404
+    assert phone.post(path, json={"approve": False}, headers=child).status_code == 404
+
+    [own] = phone.get("/api/app/approvals", headers=adult).json()
+    assert (own["id"], own["status"], own["can_approve"], own["can_deny"]) == (
+        approval,
+        "pending",
+        False,
+        True,
+    )
+    assert own["requester"] == {"id": jonas.id, "name": "Jonas"} and own["approver"]["name"] == "Sara"
+    assert phone.post(path, json={"approve": True}, headers=adult).status_code == 403
+    assert world.home.calls == []
+
+    [waiting] = phone.get("/api/app/approvals", headers=owner).json()
+    assert (waiting["tool"], waiting["arguments"], waiting["can_approve"]) == (ON, LOCK, True)
+    assert waiting["targets"] == [{"name": "Haustür", "domain": "lock", "area": "Flur", "kind": ""}]
+    # A decision names an approval. Whatever else the client sends changes nothing about the call.
+    sent = {"approve": True, "tool": OFF, "arguments": {"name": "Garagentor"}}
+    done = phone.post(path, json=sent, headers=owner)
+    assert done.status_code == 200 and (done.json()["status"], done.json()["arguments"]) == ("done", {})
+    assert world.home.calls == [(ON, LOCK)]
+
+    assert phone.post(path, json={"approve": True}, headers=owner).status_code == 409
+    assert phone.post(path, json={"approve": False}, headers=adult).status_code == 409
+    assert phone.post("/api/app/approvals/999", json={"approve": True}, headers=owner).status_code == 404
+    assert world.home.calls == [(ON, LOCK)]
+    stored = world.approvals.book.approval(approval)
+    assert stored is not None and stored.decided_via.startswith("phone:")
+
+
+def test_a_phone_speaks_for_its_person_as_they_are_now(served: Served, sara: Person, jonas: Person) -> None:
+    world, phone = served.world, served.network()
+    owner, adult = served.phone(sara), served.phone(jonas)
+    first = held(world.call(ON, LOCK, person=jonas))
+
+    # The requester takes it back on their own phone.
+    reply = phone.post(f"/api/app/approvals/{first}", json={"approve": False}, headers=adult)
+    assert reply.status_code == 200 and reply.json()["status"] == "revoked"
+
+    # A removed phone decides nothing any more.
+    second = held(world.call(ON, LOCK, person=jonas))
+    [paired] = [found for found in world.store.phones() if found.person_id == sara.id]
+    assert served.control.delete(f"/api/control/phones/{paired.id}").status_code == 204
+    assert (
+        phone.post(f"/api/app/approvals/{second}", json={"approve": True}, headers=owner).status_code == 401
+    )
+
+    # A phone of someone who is no longer the owner does not approve for the owner.
+    owner = served.phone(sara)
+    set_role(world.store, sara, "adult")
+    set_role(world.store, jonas, "owner")
+    reply = phone.post(f"/api/app/approvals/{second}", json={"approve": True}, headers=owner)
+    assert reply.status_code == 200 and reply.json()["status"] == "invalid"
+    assert world.home.calls == []
+
+
+def test_the_app_api_is_not_reachable_from_outside(served: Served, sara: Person) -> None:
+    owner = served.phone(sara)
+    approval = held(served.world.call(ON, LOCK, person=sara))
+    outside = served.network("8.8.8.8")
+
+    assert outside.get("/api/app/approvals", headers=owner).status_code == 403
+    assert (
+        outside.post(f"/api/app/approvals/{approval}", json={"approve": True}, headers=owner).status_code
+        == 403
+    )
+    for client in (outside, served.network()):
+        assert client.get("/api/control/approvals").status_code == 403
+        assert client.post(f"/api/control/approvals/{approval}", json={"approve": True}).status_code == 403
+        assert client.get("/api/control/approvals/audit").status_code == 403
+        rule = {"device": "Haustür", "policy": "allow"}
+        assert client.put("/api/control/approvals/rules", json=rule).status_code == 403
+    assert served.world.home.calls == [] and served.world.approvals.book.rules() == []
+
+
+def test_the_control_centre_decides_for_the_owner(served: Served, sara: Person, jonas: Person) -> None:
+    world, control = served.world, served.control
+    world.rule("confirm", device="Küchenlicht")
+    served.phone(jonas)
+    own = held(world.call(ON, {"name": "Küchenlicht"}, person=jonas))
+    for_owner = held(world.call(ON, LOCK, person=jonas))
+
+    listed = control.get("/api/control/approvals").json()
+    assert {(found["id"], found["can_approve"], found["can_deny"]) for found in listed} == {
+        (own, False, True),
+        (for_owner, True, True),
+    }
+    # What a person is to confirm themselves, the owner can turn down but not confirm for them.
+    assert control.post(f"/api/control/approvals/{own}", json={"approve": True}).status_code == 403
+    denied = control.post(f"/api/control/approvals/{own}", json={"approve": False})
+    assert denied.status_code == 200 and denied.json()["status"] == "denied"
+
+    done = control.post(f"/api/control/approvals/{for_owner}", json={"approve": True})
+    assert done.status_code == 200 and done.json()["status"] == "done"
+    assert world.home.calls == [(ON, LOCK)]
+    assert control.post(f"/api/control/approvals/{for_owner}", json={"approve": True}).status_code == 409
+    assert control.post("/api/control/approvals/999", json={"approve": True}).status_code == 404
+    assert control.post(f"/api/control/approvals/{for_owner}", json={}).status_code == 422
+
+    log = control.get("/api/control/approvals/audit").json()
+    assert [entry["event"] for entry in reversed(log)] == [
+        "rule",
+        "requested",
+        "requested",
+        "denied",
+        "approved",
+        "executed",
+    ]
+    assert log[1]["via"] == "control centre" and log[1]["person_id"] == sara.id
+    assert all("arguments" not in entry for entry in log)
+
+
+def test_the_owner_sets_rules_in_the_control_centre(served: Served, sara: Person) -> None:
+    control = served.control
+
+    before = control.get("/api/control/approvals/rules").json()
+    assert before["rules"] == []
+    defaults = {tool["name"]: (tool["default"], tool["reason"]) for tool in before["tools"]}
+    assert defaults[ON] == ("allow", "device") and defaults[SCRIPT] == ("owner", "unknown tool")
+    assert defaults[STATE] == ("allow", "known")
+    devices = {device["name"]: device["default"] for device in before["devices"]}
+    assert (devices["Küchenlicht"], devices["Haustür"], devices["Rollladen"]) == ("allow", "owner", "allow")
+
+    assert control.put("/api/control/approvals/rules", json={"policy": "owner"}).status_code == 400
+    unknown = {"tool": "gibt_es_nicht", "policy": "owner"}
+    assert control.put("/api/control/approvals/rules", json=unknown).status_code == 404
+    wrong = {"device": "Pumpe", "policy": "sometimes"}
+    assert control.put("/api/control/approvals/rules", json=wrong).status_code == 422
+    made = control.put("/api/control/approvals/rules", json={"device": "Pumpe", "policy": "allow"})
+    assert made.status_code == 200 and made.json()["current"] is True
+    assert served.world.call(ON, {"name": "Pumpe"}, person=sara).ok
+
+    # The rule says so when it no longer fits what it was made for.
+    served.world.home.replace("Pumpe", domain="lock")
+    [rule] = control.get("/api/control/approvals/rules").json()["rules"]
+    assert (rule["device"], rule["policy"], rule["current"]) == ("pumpe", "allow", False)
+
+    assert control.delete(f"/api/control/approvals/rules/{rule['id']}").status_code == 204
+    assert control.delete(f"/api/control/approvals/rules/{rule['id']}").status_code == 404
+    assert control.get("/api/control/approvals/rules").json()["rules"] == []

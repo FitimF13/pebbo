@@ -20,6 +20,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pebbo import netguard
 from pebbo.app import create_app
+from pebbo.approvals.service import ASK_OWNER, UNKNOWN_DEVICE, Approvals
 from pebbo.store import McpServer, Store
 from pebbo.tools.mcp import (
     DONE,
@@ -298,6 +299,51 @@ def test_a_dead_or_refusing_server_never_raises(store: Store, server_url: str) -
     store.update_mcp_server(good.id, url=f"http://127.0.0.1:{free_port()}/mcp")
     result = asyncio.run(registry.call("home_assistant_Greeting", {}, context(store, "owner")))
     assert (result.say, result.ok) == (FAILED, False)
+
+
+def test_approvals_judge_calls_by_a_current_device_overview(store: Store, server_url: str) -> None:
+    registry = ToolRegistry()
+    integrations = McpTools(store, registry)
+    approvals = registry.guard = Approvals(store, registry, integrations)
+    server = store.add_mcp_server("Home Assistant", server_url, TOKEN)
+    asyncio.run(integrations.refresh_server(server.id))
+    owner, member = context(store, "owner"), context(store, "adult")
+    source = "mcp:Home Assistant"
+
+    info = integrations.describe("home_assistant_HassTurnOn")
+    assert info is not None and (info.intent, info.overview) == ("hassturnon", True)
+    assert server_url in info.config and TOKEN not in info.config
+    assert integrations.describe("remember") is None
+    devices = asyncio.run(integrations.overview(source))
+    assert devices is not None and [device["names"] for device in devices] == [
+        "Stehlampe",
+        "Küche Lautsprecher",
+    ]
+    assert asyncio.run(integrations.overview("mcp:999")) is None
+
+    # A lamp of the overview is switched at once. A device that is not in it is not passed on.
+    lamp = {"name": "Stehlampe"}
+    assert asyncio.run(registry.call("home_assistant_HassTurnOn", lamp, member)).ok
+    missing = asyncio.run(registry.call("home_assistant_HassTurnOn", {"name": "Kellerlicht"}, member))
+    assert (missing.say, missing.outcome) == (UNKNOWN_DEVICE, "refused")
+    # A tool Pebbo does not know is held, whatever its server says about it.
+    for name in ("home_assistant_Greeting", "home_assistant_Broken"):
+        assert asyncio.run(registry.call(name, {}, member)).outcome == "held"
+
+    # The server stops answering. What it listed before is no ground for an approval any more,
+    # so even the lamp now waits for the owner.
+    store.update_mcp_server(server.id, url=f"http://127.0.0.1:{free_port()}/mcp")
+    assert asyncio.run(integrations.overview(source, fresh=True)) is None
+    assert asyncio.run(integrations.overview(source)) is None
+    waiting = asyncio.run(registry.call("home_assistant_HassTurnOn", lamp, member))
+    assert (waiting.say, waiting.outcome) == (ASK_OWNER, "held")
+    [last, *_rest] = approvals.visible(None)
+    assert (last.reason, last.targets) == ("no overview", [])
+    # The settings of the server belong to what an approval is bound to.
+    changed = integrations.describe("home_assistant_HassTurnOn")
+    assert changed is not None and changed.config != info.config
+    assert owner.person is not None
+    assert asyncio.run(approvals.decide(last.id, True, by=owner.person, via="phone:1")).status == "failed"
 
 
 @asynccontextmanager
