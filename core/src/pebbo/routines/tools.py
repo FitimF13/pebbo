@@ -835,7 +835,7 @@ async def dry_run(engine: RoutineEngine, routine: Routine) -> tuple[str, Routine
         return None
     text = _what_it_would_do(routine, run)
     if routine.status == "active":
-        moment = next_occurrence(routine, engine.book, now, days_ahead=366)
+        moment = next_occurrence(routine, now, days_ahead=366)
         if moment is not None:
             text += f" Der nächste Termin ist {clock.spoken_datetime(moment, now)}{fold_label(moment)}."
     return text, run

@@ -7,6 +7,11 @@ the core starts. Its ``uid`` is drawn once and says which routine it is, also af
 Every change names the version it was decided for and happens in one statement that expects it, so
 it reaches exactly that routine in exactly that state, or nothing. The same statement stores when it
 happened, ``changed_at``, so a time that had passed by then does not start the changed routine.
+
+The clock starts a routine once for a planned time. The scheduler writes that time into
+``reserved_start`` before anything can happen, in one statement that expects the version it checked
+and another time than the one it reserves. The value stays with the routine through changes and
+restarts, and does not depend on the run log, which keeps only the newest runs.
 """
 
 from __future__ import annotations
@@ -53,7 +58,9 @@ CREATE TABLE IF NOT EXISTS routines (
     -- Drawn once. Unlike the number, no other routine ever gets it.
     uid TEXT NOT NULL DEFAULT '',
     -- When someone last changed it. 0 in a database from before this was stored.
-    changed_at REAL NOT NULL DEFAULT 0
+    changed_at REAL NOT NULL DEFAULT 0,
+    -- The planned time the clock last started it for. '' if none yet. See RoutineBook.reserve.
+    reserved_start TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS routine_runs (
     id INTEGER PRIMARY KEY,
@@ -100,6 +107,8 @@ class Routine:
     uid: str
     # When it became what it is now. No time up to then starts it.
     changed_at: float
+    # The planned time the clock last started it for. That time does not start it again.
+    reserved_start: str
 
     @property
     def waiting_for_owner(self) -> bool:
@@ -135,9 +144,10 @@ class RoutineBook:
                 ("version", "TEXT NOT NULL DEFAULT ''"),
                 ("uid", "TEXT NOT NULL DEFAULT ''"),
                 ("changed_at", "REAL NOT NULL DEFAULT 0"),
+                ("reserved_start", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if column not in columns:
-                    # A database from before versions existed.
+                    # A database from before this was stored, perhaps from a backup.
                     self._db.execute(f"ALTER TABLE routines ADD COLUMN {column} {kind}")
             # The core just started, perhaps with a restored backup. Nothing shown before counts.
             numbers = [row["id"] for row in self._db.execute("SELECT id FROM routines")]
@@ -316,20 +326,21 @@ class RoutineBook:
             rows = self._db.execute(query, values).fetchall()
         return [_run(row) for row in rows]
 
-    def attempted(self, routine: Routine, start: float, end: float) -> bool:
-        """Did the earlier occurrence already get its chance, even if a condition failed?"""
-        # Even if many dry runs have since pushed the run out of the log, effects still count.
-        if routine.last_run_at is not None and start <= routine.last_run_at < end:
-            return True
-        with self._lock:
+    def reserve(self, routine: Routine, start: str) -> bool:
+        """Take the one start of a planned time for this routine, before it does anything.
+
+        ``False`` if that start was taken before, also by a check that is still running, or if the
+        routine is no longer the active version that was checked. Reserving is no change: the
+        version stays, and so does everything that was decided about the routine.
+        """
+        with self._lock, self._db:
             return (
                 self._db.execute(
-                    "SELECT 1 FROM routine_runs JOIN routines ON routines.id = routine_runs.routine_id "
-                    "WHERE routine_id = ? AND uid = ? AND dry_run = 0 AND started_at >= ? AND started_at < ? "
-                    "LIMIT 1",
-                    (routine.id, routine.uid, start, end),
-                ).fetchone()
-                is not None
+                    "UPDATE routines SET reserved_start = ? "
+                    "WHERE id = ? AND version = ? AND status = 'active' AND reserved_start != ?",
+                    (start, routine.id, routine.version, start),
+                ).rowcount
+                > 0
             )
 
     def executed_since(self, routine_id: int, since: float) -> int:
@@ -386,6 +397,7 @@ def _routine(row: sqlite3.Row) -> Routine:
         version=row["version"],
         uid=row["uid"],
         changed_at=float(row["changed_at"]),
+        reserved_start=row["reserved_start"],
     )
 
 

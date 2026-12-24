@@ -25,7 +25,7 @@ from loguru import logger
 from pebbo import clock
 from pebbo.presence import PresenceEvent, PresenceService, presence_for
 from pebbo.routines.model import Names, describe_action, describe_condition, describe_trigger
-from pebbo.routines.schedule import next_occurrence
+from pebbo.routines.schedule import occurrence
 from pebbo.routines.schedule import scheduled_today as scheduled_today
 from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, RunResult, routine_book
 from pebbo.store import Person, Store
@@ -227,9 +227,26 @@ class RoutineEngine:
         elif not met:
             result = "skipped"
         else:
-            await self._act(routine, firing, moment, outcome)
-            failures = sum(1 for action in outcome.actions if not action["ok"])
-            result = "done" if failures == 0 else "failed" if failures == len(outcome.actions) else "partial"
+            try:
+                await self._act(routine, firing, moment, outcome)
+            except BaseException:
+                # A step raised an error, or the core stops in the middle of it. Whether that step
+                # took effect is not known. The log says so and keeps what ran before it, so the
+                # cooldown and the daily limit count this run. The error goes on to the caller.
+                if len(outcome.actions) < len(routine.actions):
+                    step = describe_action(routine.actions[len(outcome.actions)], True)
+                    outcome.actions.append({"text": step, "ok": False, "outcome": "interrupted"})
+                with contextlib.suppress(sqlite3.Error):
+                    self.book.record_run(
+                        routine,
+                        firing.text,
+                        outcome.conditions,
+                        outcome.actions,
+                        _result(outcome.actions),
+                        started_at=moment.timestamp(),
+                    )
+                raise
+            result = _result(outcome.actions)
         run = self.book.record_run(
             routine,
             firing.text,
@@ -307,6 +324,11 @@ class RoutineEngine:
             return {"ok": False, "outcome": "no Pebbo connected"}
         heard = await self.speak(text)
         return {"ok": heard > 0, "outcome": "spoken" if heard else "no Pebbo connected"}
+
+
+def _result(actions: list[dict[str, Any]]) -> RunResult:
+    failures = sum(1 for action in actions if not action["ok"])
+    return "done" if failures == 0 else "failed" if failures == len(actions) else "partial"
 
 
 class RoutineScheduler:
@@ -387,7 +409,10 @@ class RoutineScheduler:
         previous, self._last_tick = self._last_tick, now
         if previous is not None:
             for routine in active:
-                if next_occurrence(routine, self.book, now, previous=previous) is not None:
+                due = occurrence(routine, now, previous=previous)
+                # Reserved before the routine can do anything. Whatever becomes of this start, no
+                # later or overlapping check and no restart gives the same planned time another.
+                if due is not None and self.book.reserve(routine, due.start):
                     text = describe_trigger(routine.trigger, Names(self.engine.store, None))[0]
                     firing = Firing(text[:1].upper() + text[1:], by_clock=True)
                     runs.append(await self._fire(routine, firing, now))

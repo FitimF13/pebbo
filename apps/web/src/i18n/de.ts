@@ -267,6 +267,7 @@ export const de = {
       failed: 'fehlgeschlagen',
       denied: 'nicht erlaubt',
       held: 'nicht ausgeführt, braucht eine Freigabe',
+      interrupted: 'abgebrochen, Wirkung unbekannt',
       refused: 'abgelehnt',
       changed: 'nicht ausgeführt, das Werkzeug hat sich gerade geändert',
       unknown: 'nicht ausgeführt, das Werkzeug gibt es gerade nicht',

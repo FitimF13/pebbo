@@ -259,6 +259,7 @@ export const en: Messages = {
       failed: 'failed',
       denied: 'not allowed',
       held: 'not carried out, needs an approval',
+      interrupted: 'interrupted, effect unknown',
       refused: 'refused',
       changed: 'not carried out, the tool has just changed',
       unknown: 'not carried out, the tool is not there at the moment',

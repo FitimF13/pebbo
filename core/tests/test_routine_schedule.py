@@ -1,6 +1,7 @@
 """Scheduled effects and previews on both sides of a clock or date change."""
 
 import asyncio
+import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from pebbo.routines.storage import routine_book
 from pebbo.routines.sun import sun_times
 from pebbo.routines.tools import dry_run
 from pebbo.store import Person, Store
+from pebbo.tools.registry import ToolContext, ToolResult
 
 __all__ = ["home", "sara", "store"]
 
@@ -291,3 +293,266 @@ def test_an_approved_lock_waits_for_a_real_time(
     tick(home.scheduler, tomorrow - timedelta(seconds=3))
     tick(home.scheduler, tomorrow + timedelta(seconds=1))
     assert home.switched == [("Haustür", "unlocked")]
+
+
+# One start for a planned time, whatever became of it -------------------------------------
+
+
+class Killed(BaseException):
+    """The core stops in the middle of a run and can no longer write anything."""
+
+
+def refuse(*_: Any, **__: Any) -> None:
+    raise sqlite3.OperationalError("synthetic")
+
+
+@pytest.mark.parametrize("issue", ["error", "cancelled", "killed", "none"])
+@pytest.mark.parametrize("restart", [False, True])
+def test_an_interrupted_run_is_not_repeated_in_the_second_hour(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issue: str, restart: bool
+) -> None:
+    monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
+    monkeypatch.setattr(clock, "in_quiet_hours", lambda moment: False)
+    file = tmp_path / "home.sqlite3"
+    database = Store(file)
+    person = database.add_person("Alex", "owner")
+    actions = [LIGHT, {"type": "say", "text": "Fertig."}]
+    active_routine(
+        database, person, trigger={"type": "time", "at": "02:30"}, actions=actions, cooldown_minutes=15
+    )
+    lights = Lights()
+    said: list[str] = []
+    raised = {"error": RuntimeError, "cancelled": asyncio.CancelledError, "killed": Killed}
+
+    async def speak(text: str) -> int:
+        said.append(text)
+        if len(said) == 1 and issue in raised:
+            raise raised[issue]("synthetic")
+        return 1
+
+    def results() -> list[tuple[str, list[str]]]:
+        return [(r.result, [a["outcome"] for a in r.actions]) for r in routine_book(database).runs()]
+
+    scheduler = RoutineScheduler(database, registry_with_lights(lights), speak)
+    first, second = (datetime.fromisoformat(text) for text in FOLDS[0][2:])
+    tick(scheduler, first - timedelta(seconds=3))
+    with monkeypatch.context() as patch:
+        if issue == "killed":
+            patch.setattr(scheduler.book, "record_run", refuse)
+        if issue in ("cancelled", "killed"):
+            with pytest.raises(raised[issue]):
+                tick(scheduler, first + timedelta(seconds=2))
+        else:
+            tick(scheduler, first + timedelta(seconds=2))
+    assert len(lights.calls) == len(said) == 1
+    # The lamp was switched. Whether the sentence was heard is not known.
+    interrupted = [] if issue == "killed" else [("partial", ["switched", "interrupted"])]
+    assert results() == (interrupted if issue in raised else [("done", ["switched", "spoken"])])
+    before = (second - timedelta(seconds=3)).astimezone(clock.timezone())
+    assert today_routines(database, person, before) == []
+
+    if restart:
+        database.close()
+        database = Store(file)
+        scheduler = RoutineScheduler(database, registry_with_lights(lights), speak)
+    tick(scheduler, second - timedelta(seconds=3))
+    tick(scheduler, second + timedelta(seconds=2))
+    assert len(lights.calls) == len(said) == 1, "the second 02:30 repeated the first"
+
+    monday = datetime.fromisoformat("2027-11-01T01:30Z")
+    tick(scheduler, monday - timedelta(seconds=3))
+    tick(scheduler, monday + timedelta(seconds=2))
+    assert len(lights.calls) == len(said) == 2, "the next day has its own start"
+    assert results()[0] == ("done", ["switched", "spoken"])
+    database.close()
+
+
+class Sensor:
+    state = "off"
+
+    async def get_state(self, entity: str) -> str | None:
+        return self.state
+
+    def subscribe(self, listener: Any) -> None:
+        pass
+
+
+def test_dry_runs_that_displace_the_log_do_not_reopen_the_repeated_time(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
+    person = store.add_person("Alex", "owner")
+    door = {"type": "device_state", "entity": "binary_sensor.door", "state": "on"}
+    routine = active_routine(
+        store, person, trigger={"type": "time", "at": "02:30"}, actions=[LIGHT], conditions=[door]
+    )
+    lights, sensor = Lights(), Sensor()
+    scheduler = RoutineScheduler(store, registry_with_lights(lights))
+    scheduler.add_state_source(sensor)
+    first, second = (datetime.fromisoformat(text) for text in FOLDS[0][2:])
+    tick(scheduler, first - timedelta(seconds=3))
+    tick(scheduler, first + timedelta(seconds=2))
+    assert [r.result for r in scheduler.book.runs()] == ["skipped"]
+
+    for number in range(200):
+        stamp = first.timestamp() + 60 + number
+        scheduler.book.record_run(routine, "Probelauf", [], [], "test", started_at=stamp, dry_run=True)
+    assert {r.result for r in scheduler.book.runs(limit=500)} == {"test"}
+    sensor.state = "on"
+    tick(scheduler, second - timedelta(seconds=3))
+    tick(scheduler, second + timedelta(seconds=2))
+    assert not lights.calls
+
+    monday = datetime.fromisoformat("2027-11-01T01:30Z")
+    tick(scheduler, monday - timedelta(seconds=3))
+    tick(scheduler, monday + timedelta(seconds=2))
+    assert len(lights.calls) == 1
+
+
+class SlowLights(Lights):
+    async def __call__(self, context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+        result = await super().__call__(context, arguments)
+        await asyncio.sleep(0.01)
+        return result
+
+
+@pytest.mark.parametrize("kind", ["time", "sunset"])
+def test_overlapping_checks_start_a_time_once(
+    store: Store, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
+    monkeypatch.setenv("PEBBO_LATITUDE", "47")
+    monkeypatch.setenv("PEBBO_LONGITUDE", "8")
+    zone = clock.timezone()
+    _, sunset = sun_times(date(2027, 7, 5), 47, 8, zone)
+    assert sunset is not None
+    due = (
+        sunset.replace(second=0, microsecond=0)
+        if kind == "sunset"
+        else datetime(2027, 7, 5, 7, 0, tzinfo=zone)
+    )
+    person = store.add_person("Alex", "owner")
+    active_routine(store, person, trigger={"type": kind, "at": "07:00"}, actions=[LIGHT], cooldown_minutes=15)
+    lights = SlowLights()
+    # Two checks that do not know of each other, as when one core is still stopping.
+    schedulers = [RoutineScheduler(store, registry_with_lights(lights)) for _ in range(2)]
+
+    async def check() -> None:
+        for scheduler in schedulers:
+            await scheduler.tick(due - timedelta(seconds=3))
+        await asyncio.gather(*(scheduler.tick(due + timedelta(seconds=2)) for scheduler in schedulers))
+        await asyncio.gather(*(scheduler.tick(due + timedelta(seconds=7)) for scheduler in schedulers))
+
+    asyncio.run(check())
+    assert len(lights.calls) == 1
+    assert [r.result for r in routine_book(store).runs()] == ["done"]
+
+
+def test_a_preview_takes_no_start_and_a_start_is_no_change(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
+    person = store.add_person("Alex", "owner")
+    routine = active_routine(store, person, trigger={"type": "time", "at": "07:00"}, actions=[LIGHT])
+    lights = Lights()
+    scheduler = RoutineScheduler(store, registry_with_lights(lights))
+    due = datetime(2027, 7, 5, 7, 0, tzinfo=clock.timezone())
+    before = due - timedelta(seconds=3)
+    monkeypatch.setattr(clock, "now", lambda: before)
+    for _ in range(2):
+        assert "um 07:00 «Test»" in briefing_text(store, person, before)
+        tried = asyncio.run(dry_run(scheduler.engine, routine))
+        assert tried and "heute um 07:00" in tried[0]
+    assert not lights.calls
+    tick(scheduler, before)
+    tick(scheduler, due + timedelta(seconds=2))
+    assert len(lights.calls) == 1
+    # Whoever was shown the routine before it ran can still decide about it.
+    [current] = scheduler.book.routines()
+    assert current.version == routine.version and scheduler.book.set_status(routine, "paused")
+    # Paused and resumed after its time: today's start stays taken, tomorrow's is free.
+    [paused] = scheduler.book.routines()
+    # Neither the routine as it was nor a paused one takes a start.
+    assert not scheduler.book.reserve(routine, "x") and not scheduler.book.reserve(paused, "x")
+    assert scheduler.book.activate(paused)
+    tick(scheduler, due + timedelta(seconds=7))
+    tick(scheduler, due + timedelta(days=1, seconds=2))
+    assert len(lights.calls) == 2
+
+
+def test_a_database_from_before_starts_were_reserved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
+    file = tmp_path / "home.sqlite3"
+    database = Store(file)
+    person = database.add_person("Alex", "owner")
+    routine = active_routine(database, person, trigger={"type": "time", "at": "02:30"}, actions=[LIGHT])
+    first, second = (datetime.fromisoformat(text) for text in FOLDS[0][2:])
+    yesterday = first.timestamp() - 86400
+    routine_book(database).record_run(routine, "Jeden Tag um 02:30", [], [], "done", started_at=yesterday)
+    database.close()
+    # As an earlier version left it, and as a backup from then holds it.
+    with sqlite3.connect(file) as old:
+        old.execute("ALTER TABLE routines DROP COLUMN reserved_start")
+    old.close()
+
+    lights = Lights()
+    for index, instant in enumerate([first, second, datetime.fromisoformat("2027-11-01T01:30Z")]):
+        database = Store(file)
+        scheduler = RoutineScheduler(database, registry_with_lights(lights))
+        [kept] = scheduler.book.routines()
+        assert (kept.uid, kept.last_run_at) == (
+            routine.uid,
+            yesterday if index == 0 else first.timestamp() + 2,
+        )
+        tick(scheduler, instant - timedelta(seconds=3))
+        tick(scheduler, instant + timedelta(seconds=2))
+        assert len(lights.calls) == (1, 1, 2)[index]
+        database.close()
+
+
+# Where the calendar day runs ahead of the sun's day in UTC -------------------------------
+
+
+def solar_event(kind: str, day: date, latitude: float, longitude: float) -> datetime:
+    """Sunrise or sunset on a local day, whichever day the calculation names it by."""
+    for distance in (-1, 0, 1):
+        events = sun_times(day + timedelta(days=distance), latitude, longitude, clock.timezone())
+        event = events[kind == "sunset"]
+        if event is not None and event.date() == day:
+            return event
+    raise AssertionError
+
+
+@pytest.mark.parametrize(
+    ("zone", "latitude", "longitude"),
+    [("Pacific/Kiritimati", 1.87, -157.4), ("Pacific/Tongatapu", -21.14, -175.2)],
+)
+@pytest.mark.parametrize(("kind", "offset"), [("sunset", 420), ("sunset", 0), ("sunrise", -480)])
+def test_solar_offsets_east_of_the_date_line(
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    zone: str,
+    latitude: float,
+    longitude: float,
+    kind: str,
+    offset: int,
+) -> None:
+    monkeypatch.setenv("PEBBO_TIMEZONE", zone)
+    monkeypatch.setenv("PEBBO_LATITUDE", str(latitude))
+    monkeypatch.setenv("PEBBO_LONGITUDE", str(longitude))
+    monday = date(2027, 7, 5)
+    event = solar_event(kind, monday, latitude, longitude)
+    due = event.replace(second=0, microsecond=0) + timedelta(minutes=offset)
+    assert (due.date() - monday).days == (offset > 0) - (offset < 0)
+    person = store.add_person("Alex", "owner")
+    trigger = {"type": kind, "weekdays": [0], "offset_minutes": offset}
+    active_routine(store, person, trigger=trigger, actions=[LIGHT], cooldown_minutes=15)
+    lights = Lights()
+    scheduler = RoutineScheduler(store, registry_with_lights(lights))
+    for day in (-1, 0, 1):
+        morning = (due + timedelta(days=day)).replace(hour=0, minute=0)
+        found = [moment.timestamp() for moment, _ in today_routines(store, person, morning)]
+        assert found == ([due.timestamp()] if day == 0 else [])
+        tick(scheduler, due + timedelta(days=day, seconds=-3))
+        tick(scheduler, due + timedelta(days=day, seconds=1))
+        assert len(lights.calls) == int(day >= 0)
