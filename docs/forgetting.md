@@ -34,17 +34,17 @@ Words are compared without their endings. In English that can put a person and a
 
 A fact also stays if it shares a word only with another request in the sentence, with the reason for it or with what is to be kept ("..., aber nicht meine Adresse").
 
-In doubt Pebbo deletes nothing, says so and asks to hear in a sentence of its own what to forget. Every fact can also be deleted in the control centre.
+In doubt Pebbo deletes nothing, says so and asks to hear in a sentence of its own what to forget, or suggests asking first what it knows if an earlier sentence may be meant ([below](#what-das-means)). Every fact can also be deleted in the control centre.
 
 ## When quotes are no longer used
 
 All quotes of a person up to then are withdrawn when
 
 - the sentence asks to forget something, also if no fact is deleted because it is not clear which one is meant,
-- it asks to keep something secret or is about who may know it: "Behalt das für dich", "Das geht niemanden etwas an", "Das soll unter uns bleiben", "Halt meine Adresse geheim", "Tom darf nichts davon wissen", "Die Nachbarn müssen das nicht wissen". That deletes no fact. "Tom weiss nicht, wo der Schlüssel ist" only tells something and costs nothing,
+- it asks to keep something secret or is about who may know it: "Behalt das für dich", "Das geht niemanden etwas an", "Das soll unter uns bleiben", "Halt meine Adresse geheim", "Tom darf nichts davon wissen", "Die Nachbarn müssen das nicht wissen". That deletes no fact, and it may go on with a time, a person or a reason ("bis Montag", "vor Tom"). "Tom weiss nicht, wo der Schlüssel ist" only tells something and costs nothing,
 - a fact is deleted, by voice or in the control centre.
 
-The sentence decides this in the same way whether the action agent picks the `forget` tool, another one or none. An ordinary request keeps them, also if the agent picks `forget` for it. "Streich die Adresse" counts as one, because it sounds like "Streich die Milch". "Streich meine Adresse", "Lösch die Adresse" and "Streich das Gespräch" ask to forget. When a fact is corrected, only the quotes that repeat the old version are withdrawn. Withdrawn quotes stay visible and marked. Requests to forget count for the person Pebbo assumes is speaking, also when the voice is short or unclear, because they only reduce what Pebbo uses. Words left over from the conversation before are the exception: they withdraw nothing, whoever speaks now ([whose words count](voices.md)). A guest withdraws nothing, and an unclear or mixed turn is never quoted. A decision that is only in after the conversation ended leaves the quotes of later conversations alone.
+The sentence decides this in the same way whether the action agent picks the `forget` tool, another one or none. An ordinary request keeps them, also if the agent picks `forget` for it. "Streich die Adresse" counts as one, because it sounds like "Streich die Milch". So do "Strike that", "Scrap that" and "Streich das Letzte", which often only take back a request. "Streich meine Adresse", "Lösch die Adresse" and "Streich das Gespräch" ask to forget. When a fact is corrected, only the quotes that repeat the old version are withdrawn. Withdrawn quotes stay visible and marked. Requests to forget count for the person Pebbo assumes is speaking, also when the voice is short or unclear, because they only reduce what Pebbo uses. Words left over from the conversation before are the exception: they withdraw nothing, whoever speaks now ([whose words count](voices.md)). A guest withdraws nothing, and an unclear or mixed turn is never quoted. A decision that is only in after the conversation ended leaves the quotes of later conversations alone.
 
 ## What "das" means
 

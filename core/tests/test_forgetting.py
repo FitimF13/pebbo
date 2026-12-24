@@ -6,7 +6,6 @@ from itertools import product
 import pytest
 
 from pebbo.voice.forgetting import (
-    asks_to_forget,
     gives_up_quotes,
     is_everyday_request,
     is_outdated,
@@ -333,6 +332,12 @@ Streich, was ich gesagt habe.
 Kannst du das Gespräch streichen?
 Das Gespräch kannst du streichen.
 Mach das Licht aus und streich das Gespräch.
+Vergiss es. Ich weiss es selbst nicht genau.
+Vergiss es, ich weiss es selbst nicht genau.
+Vergiss es. Ich bin mir selbst nicht sicher.
+Vergiss es, ich bin mir selbst nicht sicher.
+Forget it. I don't know it myself.
+Forget it, I know that myself.
 Remove this conversation.
 Strike this conversation.
 Scrap this conversation, please.
@@ -762,6 +767,7 @@ Das soll geheim bleiben.
 Ich will, dass das privat bleibt.
 Halt das bitte geheim.
 Behalte das bitte geheim.
+halt meine adresse geheim mach das licht aus
 Halt meine Adresse geheim.
 Halt das mit dem Zahnarzt geheim.
 Halte meine Adresse bitte geheim.
@@ -770,6 +776,8 @@ Halt das bitte privat.
 Die Nachbarn müssen das nicht wissen.
 Das musst du nicht wissen.
 Die Kinder sollen kein Wort davon hören.
+Leon soll nichts von der Lampe hören.
+Anna should not hear about the lamp.
 Lösch die Erinnerung und behalte das geheim.
 Ich will das nicht speichern.
 Das mit dem Kaffee soll weg.
@@ -849,6 +857,16 @@ Forget it, that I can do myself.
 Unter uns wohnt eine Familie.
 Die Familie unter uns bleibt in Bern.
 Die Nachbarn unter uns bleiben bis Mai.
+Die Nachbarn unter uns bleiben, weil es ihnen gefällt.
+Die Familie unter uns bleibt bis zum Geburtstag.
+Unter uns bleibt das Licht an.
+Unter uns bleibt es laut bis Montag.
+Leon soll abends keine Musik von Tom hören.
+Ist das geheim vor Tom?
+Tom ist heute privat bei uns.
+Mein Bruder macht das privat.
+Keep the private road clear.
+Vergiss es, das mach ich bis Montag selbst.
 Die Wohnung unter uns soll leer bleiben.
 Der Hund unter uns bellt.
 Ich sag dir, wer unter uns wohnt.
@@ -925,6 +943,45 @@ WHO = {
     "Ihr": ("dürft", "sollt", "solltet", "müsst", "braucht"),
     "Die Nachbarn": ("dürfen", "sollen", "sollten", "müssen", "brauchen"),
 }
+# What asks to keep something secret, each also with a reason, a time or a person after it.
+CONFIDED = """
+Das ist privat.
+Meine Adresse ist geheim.
+Das ist mein Geheimnis.
+Das soll geheim bleiben.
+Ich will, dass das privat bleibt.
+Halt das geheim.
+Halte das geheim.
+Behalte das geheim.
+Halt das privat.
+Halt meine Adresse geheim.
+Halt das mit dem Zahnarzt geheim.
+Kannst du meine Adresse geheim halten?
+Behalt das für dich.
+Das geht niemanden etwas an.
+Sag das niemandem.
+"""
+ENGLISH_CONFIDED = """
+Keep it secret.
+Keep that private.
+Keep this between us.
+Keep that to yourself.
+That stays between us.
+That's private.
+It's a secret.
+My address is private.
+This should stay secret.
+That's nobody's business.
+Don't tell anyone.
+"""
+ADDED = (
+    "ich will keinen Streit",
+    "bis Montag",
+    "bis zum Geburtstag",
+    "vor Tom",
+    "weil Tom sonst traurig ist",
+)
+ENGLISH_ADDED = ("until Monday", "from Tom", "because Tom would be sad")
 TOLD = (
     "das",
     "es",
@@ -937,7 +994,8 @@ TOLD = (
     "das Gespräch",
     "die ganze Unterhaltung",
 )
-# Every wording that withdrew quotes before decision 111 and is meant as a wish, part by part.
+# Every wording that withdrew quotes before decision 111 and is meant as a wish, part by part. Left out is
+# "streichen" with a plain noun: "Streich die Adresse" sounds like "Streich die Milch" (docs/forgetting.md).
 WISHES = {
     "vergiss": (
         ("Vergiss", "Nein, vergiss", "Vergiss bitte", "Lösch", "Lösche bitte", "Streich", "Streiche bitte"),
@@ -979,12 +1037,12 @@ def lines(*texts: str) -> list[str]:
 
 @pytest.mark.parametrize("text", lines(GERMAN_FORGET, ENGLISH_FORGET, MORE_FORGET))
 def test_requests_to_forget_are_recognised(text: str) -> None:
-    assert asks_to_forget(text)
+    assert gives_up_quotes(text)
 
 
 @pytest.mark.parametrize("text", lines(GERMAN_KEEP, ENGLISH_KEEP, MORE_KEEP))
 def test_other_sentences_are_not_taken_for_one(text: str) -> None:
-    assert not asks_to_forget(text)
+    assert not gives_up_quotes(text) and not read_request(text).asks
 
 
 @pytest.mark.parametrize("text", lines(PRIVATE, GERMAN_FORGET, ENGLISH_FORGET, MORE_FORGET))
@@ -999,6 +1057,19 @@ def test_what_stays_between_us_gives_up_the_quotes_and_no_fact(text: str) -> Non
     for said in (text, f"Hey Pebbo, {text}", text.lower().rstrip(".?")):
         assert gives_up_quotes(said) and read_request(said).gives_up_quotes, said
         assert not read_request(said).asks, said
+
+
+@pytest.mark.parametrize(
+    ("text", "added"),
+    [(text, added) for text in lines(BETWEEN_US, CONFIDED) for added in ADDED]
+    + [(text, added) for text in lines(ENGLISH_CONFIDED) for added in ENGLISH_ADDED],
+)
+def test_a_secret_stays_one_whatever_follows(text: str, added: str) -> None:
+    plain = text.rstrip(".?")
+    for said in (f"{plain} {added}.", f"{plain}, {added}.", f"{plain} {added}".lower().replace(",", "")):
+        request = read_request(said)
+        assert gives_up_quotes(said) and request.gives_up_quotes and not request.asks, said
+        assert not request.keeps, said
 
 
 @pytest.mark.parametrize("wish", WISHES)
@@ -1034,8 +1105,8 @@ def test_a_turn_without_any_words_costs_no_quotes(text: str) -> None:
 @pytest.mark.parametrize("text", ["Lösch sie bitte.", "Ja, lösch ihn.", "Kannst du sie löschen?"])
 def test_a_word_for_something_named_before_is_left_to_the_action_agent(text: str) -> None:
     # After "Soll ich die Erinnerung löschen?" it is the reminder. The sentence alone cannot tell.
-    assert not asks_to_forget(text) and not gives_up_quotes(text)
-    assert asks_to_forget(f"Ach, meine Adresse, {text}")
+    assert not gives_up_quotes(text) and not read_request(text).asks
+    assert gives_up_quotes(f"Ach, meine Adresse, {text}")
 
 
 PEOPLE = ["Meine Eltern", "Die Kinder", "Viele Leute", "Tom und Anna", "Unsere Lehrer", "Meine zwei Brüder"]
@@ -1100,14 +1171,14 @@ def test_telling_who_forgets_something_is_no_request() -> None:
             ]
     for text in texts:
         for said in (text, text.lower().replace(",", "").rstrip(".?")):
-            assert not asks_to_forget(said), said
+            assert not gives_up_quotes(said), said
             assert not read_request(said).asks and not read_request(said).everything, said
 
 
 @pytest.mark.parametrize("text", lines(ABOUT_PEBBO))
 def test_the_same_words_said_to_pebbo_are_a_request(text: str) -> None:
     for said in (text, text.lower().replace(",", "").rstrip(".?")):
-        assert asks_to_forget(said) and read_request(said).asks, said
+        assert gives_up_quotes(said) and read_request(said).asks, said
 
 
 def test_everyday_requests_concern_a_thing_and_nothing_else() -> None:
@@ -1181,7 +1252,6 @@ def test_a_quote_is_outdated_only_if_it_is_about_what_was_corrected() -> None:
 )
 def test_a_long_text_is_checked_quickly(text: str) -> None:
     started = time.perf_counter()
-    asks_to_forget(text * 600)
     read_request(text * 600)
     gives_up_quotes(text * 600)
     assert time.perf_counter() - started < 5
