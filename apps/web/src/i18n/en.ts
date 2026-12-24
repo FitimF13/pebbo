@@ -378,6 +378,13 @@ export const en: Messages = {
     token: 'Access token',
     tokenExample: 'Long-lived access token',
     permission: 'Who may use it',
+    home: 'This is the Home Assistant of this household',
+    homeHint:
+      'Only then does Pebbo judge each action by the devices it reaches: it switches lamps at once, and locks and doors wait for an approval. Without this, every action of this server waits for the owner.',
+    isHome: 'Counts as the Home Assistant of this household',
+    isNotHome: 'Does not count as Home Assistant: every action waits for an approval',
+    nameHome: 'Treat as Home Assistant',
+    notHome: 'No longer treat as Home Assistant',
     allowPublic: 'Allow a public address',
     allowPublicHint: 'Only needed if the server is not on the home network. Pebbo then lets exactly this address through its network guard.',
     added: (name) => `Added and connected: ${name}.`,

@@ -42,6 +42,10 @@ CONDITION_TYPES = (
     "someone_home",
     "device_state",
 )
+# What only the clock decides. Presence comes from recognised voices, and a device may be one that
+# anybody can switch by voice, so neither proves that somebody may do what needs an approval.
+CLOCK_TRIGGERS = frozenset({"time", "sunrise", "sunset"})
+CLOCK_CONDITIONS = frozenset({"weekday", "time_window", "quiet_hours", "outside_quiet_hours"})
 ACTION_TYPES = ("say", "remind", "tool")
 # Tools a routine may not call: teaching routines from routines would loop.
 ROUTINE_TOOLS = (

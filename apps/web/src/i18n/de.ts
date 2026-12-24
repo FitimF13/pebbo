@@ -388,6 +388,13 @@ export const de = {
     token: 'Zugangstoken',
     tokenExample: 'Langlebiger Zugangstoken',
     permission: 'Wer darf es benutzen',
+    home: 'Das ist das Home Assistant dieses Haushalts',
+    homeHint:
+      'Nur dann beurteilt Pebbo jede Aktion nach den Geräten, die sie erreicht: Lampen schaltet es sofort, Schlösser und Türen warten auf eine Freigabe. Ohne diese Angabe wartet jede Aktion dieses Servers auf den Besitzer.',
+    isHome: 'Gilt als Home Assistant dieses Haushalts',
+    isNotHome: 'Gilt nicht als Home Assistant: jede Aktion wartet auf eine Freigabe',
+    nameHome: 'Als Home Assistant führen',
+    notHome: 'Nicht mehr als Home Assistant führen',
     allowPublic: 'Öffentliche Adresse erlauben',
     allowPublicHint: 'Nur nötig, wenn der Server nicht im Heimnetz läuft. Pebbo lässt dann genau diese Adresse durch seine Netzwerksperre.',
     added: (name: string) => `Hinzugefügt und verbunden: ${name}.`,

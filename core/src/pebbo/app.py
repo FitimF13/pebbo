@@ -53,10 +53,15 @@ def create_app(
 
         delivery = delivery_for(store)
     integrations = None
+    approvals = None
     if store is not None and registry is not None:
+        from pebbo.approvals.service import Approvals
         from pebbo.tools.mcp import McpTools
 
         integrations = McpTools(store, registry)
+        # Voice, text chat and routines all run their tools through this registry, so a sensitive
+        # call is held for approval whoever asks for it.
+        approvals = registry.guard = Approvals(store, registry, integrations)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -111,7 +116,16 @@ def create_app(
 
     # Integrations with device states (StateSource) attach to app.state.routines.
     app.state.routines = routines
-    if store is not None and integrations is not None and routines is not None and calendars is not None:
+    # Tool sources that know their own tools and devices attach to app.state.approvals.
+    app.state.approvals = approvals
+    if (
+        store is not None
+        and integrations is not None
+        and approvals is not None
+        and routines is not None
+        and calendars is not None
+    ):
+        from pebbo.approvals.api import approval_control_router
         from pebbo.calendars.api import calendar_router
         from pebbo.chat import TextChat, current_model
         from pebbo.config import ServerConfig
@@ -131,13 +145,14 @@ def create_app(
         app.include_router(integrations_router(store, integrations))
         app.include_router(routines_router(store, routines))
         app.include_router(calendar_router(store, calendars))
+        app.include_router(approval_control_router(store, approvals))
         if peers is None:
             config = ServerConfig()
             peers = Peers(store, config.instance_name, config.own_address())
         app.include_router(peer_router(peers))
         app.include_router(instance_control_router(peers))
         app.include_router(phone_control_router(store, chat))
-        app.include_router(app_router(store, chat))
+        app.include_router(app_router(store, chat, approvals))
         if voice is not None:
             register_handoff_tool(voice.registry, peers)
             if voice.router is not None:

@@ -21,6 +21,7 @@ from pebbo.setup.home import HomeConnection, SetupError
 from pebbo.setup.install import SetupOptions, run_setup
 from pebbo.setup.report import Item, redact, shell_path
 from pebbo.store import Store
+from pebbo.tools.mcp import is_home
 
 TOKEN = "synthetic-home-token"  # noqa: S105 (a fake token)
 OTHER_TOKEN = "another-synthetic-token"  # noqa: S105 (a fake token)
@@ -336,9 +337,12 @@ def test_existing_home_assistant_is_connected(setup: Run, data_dir: Path, token_
     code, report = setup("--home-assistant-url", HOME_URL, "--home-assistant-token-file", str(token_file))
 
     assert code == 0 and statuses(report)["home_assistant"] == "created"
-    [server] = Store(data_dir / "pebbo.sqlite3").mcp_servers()
+    store = Store(data_dir / "pebbo.sqlite3")
+    [server] = store.mcp_servers()
     assert (server.name, server.url, server.token) == ("Home Assistant", ASSIST_URL, TOKEN)
     assert server.permission == "household" and not server.allow_public
+    assert is_home(store, server)
+    store.close()
     assert TOKEN not in (data_dir / "settings.json").read_text("utf-8")
 
 
@@ -411,6 +415,29 @@ def test_an_entry_from_the_control_centre_keeps_its_choices(
     [server] = Store(data_dir / "pebbo.sqlite3").mcp_servers()
     assert (server.name, server.permission, server.enabled) == ("Haus", "owner", False)
     assert server.token == TOKEN
+
+
+def test_setup_names_an_entry_the_owner_had_not_named(setup: Run, data_dir: Path, token_file: Path) -> None:
+    """An entry from before, or from the control centre without the switch, is named once."""
+    setup()
+    store = Store(data_dir / "pebbo.sqlite3")
+    server = store.add_mcp_server("Haus", ASSIST_URL, TOKEN)
+    assert not is_home(store, server)
+    store.close()
+    arguments = ("--home-assistant-url", HOME_URL, "--home-assistant-token-file", str(token_file))
+
+    code, preview = setup("--dry-run", *arguments)
+    assert code == 0 and statuses(preview)["home_assistant"] == "planned"
+    store = Store(data_dir / "pebbo.sqlite3")
+    assert not is_home(store, server)
+    store.close()
+
+    code, report = setup(*arguments)
+    assert code == 0 and statuses(report)["home_assistant"] == "changed"
+    store = Store(data_dir / "pebbo.sqlite3")
+    assert is_home(store, server)
+    store.close()
+    assert statuses(setup(*arguments)[1])["home_assistant"] == "unchanged"
 
 
 def test_a_stored_token_never_goes_to_another_host(setup: Run, data_dir: Path, token_file: Path) -> None:

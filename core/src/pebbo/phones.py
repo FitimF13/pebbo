@@ -19,7 +19,7 @@ import secrets
 import socket
 import time
 from dataclasses import dataclass, field
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request
 from loguru import logger
@@ -33,6 +33,9 @@ from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
 from pebbo.delivery import NotPaired, delivery_for
 from pebbo.delivery.api import OutboxItemOut, ReminderNumber, delivery_routes, outbox_item
 from pebbo.store import Person, Phone, Role, Store
+
+if TYPE_CHECKING:
+    from pebbo.approvals.service import Approvals
 
 PAIRING_SECONDS = 10 * 60
 # Wrong codes in a row after which every open pairing ends.
@@ -257,7 +260,7 @@ def _bearer(value: str) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
-def app_router(store: Store, chat: TextChat | None = None) -> APIRouter:
+def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals | None" = None) -> APIRouter:
     """The API of the phone app. Everything except pairing acts for the phone's person only."""
     router = APIRouter(prefix="/api/app")
     reach = delivery_for(store)
@@ -366,4 +369,8 @@ def app_router(store: Store, chat: TextChat | None = None) -> APIRouter:
             raise not_paired() from error
 
     router.include_router(delivery_routes(reach, session, not_paired))
+    if approvals is not None:
+        from pebbo.approvals.api import add_app_routes
+
+        add_app_routes(router, session, store, approvals)
     return router

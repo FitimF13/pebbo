@@ -327,12 +327,17 @@ class ActionAgent:
         decision_model: str = "",
         registry: ToolRegistry | None = None,
         allowed: Callable[[], bool] | None = None,
+        origin: str = "voice",
+        pairing: str = "",
     ) -> None:
         """``allowed`` is asked right before each tool runs, see :class:`ToolContext`."""
         self._state = state
         self._decider = (llm_base_url, decision_model)
         self._registry = registry or builtin_tools()
         self._allowed = allowed
+        # Where the person's words come from: a voice, or "phone:<id>" for the text chat, then
+        # with the hash of that phone's token.
+        self._origin, self._pairing = origin, pairing
 
     async def source_context(self, person: Person | None) -> list[str]:
         """What the tool sources add to a person's context, for example device states. Never for guests."""
@@ -362,7 +367,13 @@ class ActionAgent:
         anything else the agent picked is left out, noted as :data:`LEFT_OUT`.
         """
         tool_context = ToolContext(
-            self._state.store, person, self._state, unsure=unsure, allowed=self._allowed
+            self._state.store,
+            person,
+            self._state,
+            unsure=unsure,
+            allowed=self._allowed,
+            origin=self._origin,
+            pairing=self._pairing,
         )
         last = messages[-1] if messages else {}
         if last.get("role") == "user" and isinstance(last.get("content"), str):
