@@ -20,6 +20,8 @@ Rules:
 - What a call may do without an approval is decided by ``pebbo.approvals``, from the device
   overview of the server (:meth:`McpTools.overview`) and never from what the server says about
   its own tools.
+- A request to play something is sent only for one available player. The devices are read once
+  more for it in the session that sends it (:meth:`McpTools._player_check`).
 
 Pebbo opens a fresh MCP session for each call. On the home network this costs a few
 milliseconds and avoids stale sessions after the server restarts.
@@ -46,7 +48,14 @@ from mcp.types import CallToolResult, Implementation, TextContent
 from mcp.types import Tool as McpTool
 
 from pebbo import __version__, netguard
-from pebbo.approvals.policy import OPENING, ToolInfo, secured
+from pebbo.approvals.policy import (
+    OPENING,
+    PLAY_INTENTS,
+    PLAYER_PROBLEMS,
+    ToolInfo,
+    player_problem,
+    secured,
+)
 from pebbo.approvals.storage import approval_book
 from pebbo.store import McpServer, Store
 from pebbo.tools.registry import ContextSource, Preview, Tool, ToolContext, ToolRegistry, ToolResult
@@ -86,6 +95,8 @@ LIVE_MAX_CHARS = 1200
 LIVE_WAIT_SECONDS = 1.0
 
 State = Literal["connected", "error", "disabled"]
+# Why a call must not be sent, judged by the devices as they are now (``None``: not readable).
+DeviceCheck = Callable[[list[dict[str, str]] | None], ToolResult | None]
 
 
 class HostNotAllowed(Exception):
@@ -585,7 +596,7 @@ class McpTools:
                     name=name,
                     description=f"{server.name}: {description}",
                     parameters=parameters(tool.input_schema),
-                    run=self._runner(server.id, tool.name, acts=not only_reads),
+                    run=self._runner(server.id, tool.name, key, acts=not only_reads),
                     permission=server.permission,
                     source=source,
                     consent=not only_reads,
@@ -628,30 +639,71 @@ class McpTools:
         name: str,
         arguments: dict[str, Any],
         withdrawn: Callable[[], ToolResult | None] | None = None,
+        check: DeviceCheck | None = None,
     ) -> CallToolResult | ToolResult:
         """Call a tool on a server. Raises if the server is gone or does not answer.
 
         Connecting takes a moment. ``withdrawn`` is asked after that, right before the call is
-        sent. If it returns a result, nothing is sent and that is the result.
+        sent. If it returns a result, nothing is sent and that is the result. With ``check`` the
+        devices are read first in the same session, and it can stop the call in the same way.
         """
         server = self._store.mcp_server(server_id)
         if server is None or not server.enabled:
             raise LookupError("The integration is no longer enabled.")
         async with asyncio.timeout(CALL_TIMEOUT), self._session(server) as client:
+            devices = await self._read_devices(server_id, client) if check is not None else None
+            # Nothing is awaited from here until the call is sent.
             if withdrawn is not None and (stopped := withdrawn()) is not None:
+                return stopped
+            if check is not None and (stopped := check(devices)) is not None:
                 return stopped
             result: CallToolResult = await client.call_tool(name, arguments)
             return result
 
+    async def _read_devices(self, server_id: int, client: Client) -> list[dict[str, str]] | None:
+        """The devices as the server lists them now, or ``None`` if it does not."""
+        live = self._live.get(server_id)
+        if live is None:
+            return None
+        result: CallToolResult = await client.call_tool(live.tool, {})
+        return None if result.is_error else live_devices(_text(result))
+
+    def _player_check(
+        self, server_id: int, intent: str, arguments: dict[str, Any], context: ToolContext
+    ) -> DeviceCheck | None:
+        """For a request to play something at the home's Home Assistant: what may still stop it.
+
+        Between the approvals' look at the devices and the call, a player can go away, or its name
+        can come to mean another one. A server the owner did not name is not judged by its devices.
+        There the owner has approved this very call.
+        """
+        server = self._store.mcp_server(server_id)
+        if intent not in PLAY_INTENTS or server is None or server_id not in self._live:
+            return None
+        if not is_home(self._store, server):
+            return None
+
+        def check(devices: list[dict[str, str]] | None) -> ToolResult | None:
+            stopped = context.rejudge(devices) if context.rejudge is not None else None
+            if problem := player_problem(intent, arguments, devices):
+                stopped = ToolResult(PLAYER_PROBLEMS[problem], ok=False, outcome="refused")
+            live = self._live.get(server_id)
+            if stopped is not None and live is not None:
+                live.fetched_at = -LIVE_SECONDS  # The last overview is no longer right.
+            return stopped
+
+        return check
+
     def _runner(
-        self, server_id: int, name: str, *, acts: bool = True
+        self, server_id: int, name: str, intent: str, *, acts: bool = True
     ) -> Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]:
         async def run(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             logger.debug("MCP server {} tool {} with {}", server_id, name, arguments)
             try:
                 # The registry's own checks. An approved call does not come through the registry.
                 withdrawn = context.still_stands or (context.interrupted if acts else None)
-                result = await self.call(server_id, name, arguments, withdrawn)
+                check = self._player_check(server_id, intent, arguments, context)
+                result = await self.call(server_id, name, arguments, withdrawn, check)
             except Exception as error:
                 # No traceback: it could carry the arguments or the request headers.
                 logger.warning("MCP tool {} on server {} failed: {}", name, server_id, type(error).__name__)

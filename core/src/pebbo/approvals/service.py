@@ -39,6 +39,8 @@ from typing import Any
 from loguru import logger
 
 from pebbo.approvals.policy import (
+    PLAY_INTENTS,
+    PLAYER_PROBLEMS,
     ToolInfo,
     ToolSource,
     Verdict,
@@ -126,7 +128,10 @@ class Approvals:
 
     async def check(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult | None:
         """Let a harmless call run, refuse a forbidden one and hold a sensitive one for approval."""
-        fresh, context.look_again = context.look_again, False
+        fresh, context.look_again, context.rejudge = context.look_again, False, None
+        info = self._info(tool)
+        # Whether a player is available changes at any time, so an earlier reading does not count.
+        fresh = fresh or (info is not None and info.intent in PLAY_INTENTS)
         devices = await self._devices(tool, fresh=fresh)
         # Reading the devices took a moment. Nothing is awaited from here until the call runs or
         # is held, so the tool, the people and their roles are judged as they are now.
@@ -144,6 +149,7 @@ class Approvals:
         if denied is not None:
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
         verdict = self._verdict(tool, arguments, devices)
+        context.rejudge = self._rejudge(tool, arguments, verdict.policy, verdict.targets, context)
         if verdict.policy == "allow":
             return None
         if verdict.policy != "refuse" and self._routine_covers(tool, arguments, verdict, context):
@@ -154,7 +160,8 @@ class Approvals:
         person_id = requester.id if requester else None
         if verdict.policy == "refuse":
             self._refused(tool, verdict, person_id, context.origin, verdict.reason)
-            say = UNKNOWN_DEVICE if verdict.reason == "unknown target" else REFUSED
+            unknown = verdict.reason == "unknown target"
+            say = UNKNOWN_DEVICE if unknown else PLAYER_PROBLEMS.get(verdict.reason, REFUSED)
             return ToolResult(say, ok=False, outcome="refused")
         if actor is None or requester is None:
             self._refused(tool, verdict, None, context.origin, "guest")
@@ -194,6 +201,32 @@ class Approvals:
         else:
             say = ASK_OWNER_YOURSELF if requester.role == "owner" else ASK_YOURSELF
         return ToolResult(say, ok=False, outcome="held", data={"approval_id": approval.id})
+
+    def _rejudge(
+        self,
+        tool: Tool,
+        arguments: dict[str, Any],
+        policy: Policy,
+        targets: list[dict[str, str]],
+        context: ToolContext,
+    ) -> Callable[[list[dict[str, str]] | None], ToolResult | None]:
+        """Judges a call that may run once more, by a later reading of the devices.
+
+        It still may only if it reaches the same devices with the same need, and if the person
+        still may use the tool. Waits for nothing.
+        """
+
+        def rejudge(devices: list[dict[str, str]] | None) -> ToolResult | None:
+            context.person = self._person(context.person)
+            denied = self.registry.denial(tool, context)
+            if denied is not None:
+                return denied
+            now = self._verdict(tool, arguments, devices)
+            if self.registry.get(tool.name) is tool and (now.policy, now.targets) == (policy, targets):
+                return None
+            return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+
+        return rejudge
 
     def _routine_covers(
         self, tool: Tool, arguments: dict[str, Any], verdict: Verdict, context: ToolContext
@@ -397,6 +430,7 @@ class Approvals:
     async def _run(self, tool: Tool, approval: Approval, actor: Person, requester: Person) -> None:
         """Run the approved call once. A failure is final: the approval is used up either way."""
         context = ToolContext(self.store, actor, origin=f"approval:{approval.id}", requester=requester)
+        context.rejudge = self._rejudge(tool, approval.arguments, approval.policy, approval.targets, context)
         try:
             result = await tool.run(context, dict(approval.arguments))
         except asyncio.CancelledError:

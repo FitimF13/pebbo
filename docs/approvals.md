@@ -34,8 +34,9 @@ Pebbo judges a call by the tool, by the devices its arguments reach in the integ
 - **A call that reaches several devices** needs what its strictest device needs. "Mach im Flur alles aus" reaches the lock in the hall, so it is held. Arguments Pebbo cannot check against the device list are ignored, which can only make a call reach more devices in Pebbo's eyes, never fewer.
 - **Reads, lists and timers** of Home Assistant run at once.
 - **Scripts, and tools Pebbo does not know**, need the owner. This includes every tool of another MCP server, also one the server marks as read-only: Pebbo cannot verify that.
-- **Without a current device list**, every device action needs the owner, even for a lamp and whatever the rules say. A list is current for 30 seconds. If reading it fails, the devices read earlier are not used for this decision.
+- **Without a current device list**, every device action except a request to play something needs the owner, even for a lamp and whatever the rules say. A list is current for 30 seconds. If reading it fails, the devices read earlier are not used for this decision.
 - **A device that is not in the list** is refused ("Dieses Gerät finde ich nicht.").
+- **A request to play something** has to reach exactly one available player of the list, otherwise it is refused with the reason and nobody is asked to approve it, also when the list cannot be read. See [choosing a player](smart-home.md#choosing-a-player).
 - **Guests** are refused as soon as a call would need an approval. No request is stored for them.
 - **Actions the agent chose on its own**, without the person asking, are dropped quietly instead of opening a request.
 
