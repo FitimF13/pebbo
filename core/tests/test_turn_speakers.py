@@ -132,9 +132,10 @@ class Decisions:
         self.told.append((name, [*facts, *reminders, *devices]))
         self.seen.append([str(message["content"]) for message in messages])
         self.questions.append(question)
+        # Taken before the wait: a later decision must not get what this one is meant to do.
+        actions, self.next = self.next, []
         if self.waiting is not None:
             assert self.waiting.wait(10)
-        actions, self.next = self.next, []
         return actions
 
     def _look_again(self, _url: str, _model: str, messages: Any, _name: str, _action: str) -> str:
