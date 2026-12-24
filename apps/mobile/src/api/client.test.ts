@@ -112,6 +112,26 @@ describe('createClient', () => {
     await Promise.all([chat, list]);
   });
 
+  test('gives up on an answer that begins but never ends', async () => {
+    vi.useFakeTimers();
+    const stalled = clientFor(async (_, init) => {
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"version":'));
+          init?.signal?.addEventListener('abort', () => controller.error(new Error('Aborted')));
+        },
+      });
+      return new Response(body);
+    });
+    const settled: string[] = [];
+    const check = stalled.me().catch((error: ApiError) => settled.push(error.code));
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(settled).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toEqual(['timeout']);
+    await check;
+  });
+
   test('follows no redirect', async () => {
     const core = fakeCore(() => Response.json([]));
     await clientFor(core.fetch).reminders();

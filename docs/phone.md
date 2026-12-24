@@ -46,6 +46,7 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 | --- | --- |
 | Nothing there yet | Pebbo's face, one sentence on how to start and a button to the chat |
 | Pebbo cannot be reached, or answers too late | The reason and **Nochmals versuchen** (**Try again**), which shows that it is loading and asks only once at a time. A list that was loaded before stays, marked as the last state. |
+| The connection is checked in the settings | That it is connecting, then the result. **Verbindung prüfen** (**Check connection**) is off while a check is under way. An answer that has not arrived completely after 15 seconds (90 in the chat) counts as too late, also if it had begun. |
 | A message was not answered | The reason under the message and **Nochmals senden** (**Send again**) |
 | The language model is not running | What to check on the computer |
 | The phone was removed in the control centre | Pairing, with the reason |
@@ -56,7 +57,7 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 
 ### Accessibility
 
-- **Screen readers** (VoiceOver, TalkBack): every control has a label and a role. A message is read as one, with who wrote it and what Pebbo did. New answers, due reminders, errors, a lost connection, finished actions and the reason for being back at pairing are announced. Pebbo's face says its feeling. The app's own texts carry their language, so German is not read with an English voice.
+- **Screen readers** (VoiceOver, TalkBack): every control has a label and a role. A message is read as one, with who wrote it and what Pebbo did. New answers, due reminders, errors, a lost connection, finished actions, the result of a connection check someone asked for and the reason for being back at pairing are announced. Pebbo's face says its feeling. The app's own texts carry their language, so German is not read with an English voice.
 - **Large text:** all text follows the phone's text size without a limit, except the step numbers on the pairing screen. From 1.35 times the normal size on, the values in the settings move below their labels.
 - **Reduced motion:** Pebbo does not blink, the glow line does not breathe and lists jump instead of gliding.
 - **Contrast:** every text colour has at least 4.5 to 1 on its background, in light and dark, also in the native buttons. Tests check it. Buttons that are switched off get the system's paler colours.
@@ -191,7 +192,7 @@ Also not in this first version: talking to Pebbo by voice in the app, a screen f
 - Approvals (`core/tests/test_approvals.py`): which phone may see, approve, turn down or withdraw a request, also after a role changed or the phone was removed.
 - Control centre (`apps/web/src/control/Phones.test.tsx`): creating a pairing with code and local QR code, the warning when the core only listens locally, closing the code once used, and removing a phone.
 - App (`apps/mobile/src`, offline with the network guard and synthetic data):
-  - The whole app on react-native-web with a synthetic Pebbo (`App.test.tsx`): pairing, switching the language, chat, reminders, memories, settings and signing out, with their empty, error and offline states and what a screen reader is told.
+  - The whole app on react-native-web with a synthetic Pebbo (`App.test.tsx`): pairing, switching the language, chat, reminders, memories, settings and signing out, with their empty, error and offline states and what a screen reader is told. The stand-in for the native buttons must take a tap as soon as it looks free. A `Pressable` of react-native-web does not, because it learns about `disabled` only in an effect after the render, and tests then fail on a busy computer. `onceShown` in `test/phone.tsx` acts in exactly that moment.
   - What the native buttons hand to SwiftUI and Compose (`NativeButton.test.tsx`), with stand-ins for the native views.
   - The API client, stored credentials, the choice of language, dates, complete texts in both languages and the contrast of the colours.
 - Contracts (`packages/contracts/src/phone.test.ts`): the pairing link and which addresses count as local.

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   announced,
   answerDialog,
@@ -9,6 +9,7 @@ import {
   FakePebbo,
   later,
   memoryStore,
+  onceShown,
   openUrl,
   setPhoneLanguage,
   startApp,
@@ -17,6 +18,10 @@ import {
 const button = (name: string) => screen.getByRole('button', { name });
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const openTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${name}`) }));
+
+const UNREACHABLE = 'Pebbo ist gerade nicht erreichbar. Bist du im gleichen WLAN wie Pebbo?';
+
+afterEach(() => vi.useRealTimers());
 
 /** A reminder due tomorrow at eight in the phone's time zone. */
 function tomorrowAtEight(id = 1, text = 'Paket abholen') {
@@ -92,6 +97,20 @@ describe('pairing', () => {
     pebbo.offline = false;
     fireEvent.click(button('Koppeln'));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/nicht sicher speichern/));
+  });
+
+  test('takes a second try in the moment the first one failed', async () => {
+    const pebbo = new FakePebbo();
+    pebbo.offline = true;
+    await startApp({ paired: false, pebbo });
+    type('Adresse von Pebbo', '192.168.1.20');
+    type('Code', '042817');
+    fireEvent.click(button('Koppeln'));
+    onceShown('Koppeln', () => {
+      pebbo.offline = false;
+      button('Koppeln').click();
+    });
+    expect(await screen.findByText('Hoi Sara!')).toBeDefined();
   });
 
   test('does not hang when the stored access cannot be read', async () => {
@@ -219,7 +238,7 @@ describe('chat', () => {
     pebbo.offline = true;
     await startApp({ pebbo });
     expect(await screen.findByText('Nicht erreichbar')).toBeDefined();
-    expect(announced).toEqual(['Pebbo ist gerade nicht erreichbar. Bist du im gleichen WLAN wie Pebbo?']);
+    expect(announced).toEqual([UNREACHABLE]);
   });
 });
 
@@ -349,13 +368,117 @@ describe('settings and signing out', () => {
     expect(await screen.findByLabelText('Status: Verbunden')).toBeDefined();
     expect(screen.getByLabelText('Version: 9.8.7')).toBeDefined();
     expect(screen.getByLabelText('Person: Sara (Erwachsen)')).toBeDefined();
-    // react-native-web takes a press only once the effects after the last render ran. Until then
-    // the button already looks free but still ignores a tap.
-    await act(async () => undefined);
+    expect(announced).toEqual([]);
     pebbo.offline = true;
     fireEvent.click(button('Verbindung prüfen'));
     expect(await screen.findByLabelText('Status: Nicht verbunden')).toBeDefined();
-    expect(announced.at(-1)).toMatch(/nicht erreichbar/);
+    expect(screen.getByText(UNREACHABLE)).toBeDefined();
+    expect(screen.queryByLabelText('Version: 9.8.7')).toBeNull();
+    expect(announced).toEqual([UNREACHABLE]);
+
+    pebbo.offline = false;
+    fireEvent.click(button('Verbindung prüfen'));
+    expect(await screen.findByLabelText('Status: Verbunden')).toBeDefined();
+    expect(screen.queryByText(UNREACHABLE)).toBeNull();
+    expect(announced).toEqual([UNREACHABLE, 'Verbunden']);
+  });
+
+  test('takes a tap on the check in the moment the screen offers it', async () => {
+    const { pebbo } = await startApp();
+    openTab('Einstellungen');
+    onceShown('Status: Verbunden', () => {
+      pebbo.offline = true;
+      button('Verbindung prüfen').click();
+    });
+    expect(await screen.findByLabelText('Status: Nicht verbunden')).toBeDefined();
+    expect(announced).toEqual([UNREACHABLE]);
+  });
+
+  test('checks once at a time, and shows that it is still waiting', async () => {
+    const { pebbo } = await startApp();
+    const checks = () => pebbo.calls.filter((call) => call === 'GET /me').length;
+    const first = later();
+    pebbo.gate = first.promise;
+    openTab('Einstellungen');
+    expect(screen.getByLabelText('Status: Verbinde …')).toBeDefined();
+    expect(button('Verbindung prüfen').getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(button('Verbindung prüfen'));
+    // Coming back to the tab does not ask a second time either.
+    openTab('Chat');
+    openTab('Einstellungen');
+    expect(checks()).toBe(1);
+    await first.arrive();
+    expect(await screen.findByLabelText('Status: Verbunden')).toBeDefined();
+    // Nobody asked for the check on opening the screen, so its good result is not read out.
+    expect(announced).toEqual([]);
+
+    const second = later();
+    pebbo.gate = second.promise;
+    fireEvent.click(button('Verbindung prüfen'));
+    expect(screen.getByLabelText('Status: Verbinde …')).toBeDefined();
+    expect(screen.queryByLabelText('Version: 9.8.7')).toBeNull();
+    fireEvent.click(button('Verbindung prüfen'));
+    expect(checks()).toBe(2);
+    pebbo.offline = true;
+    await second.arrive();
+    expect(await screen.findByLabelText('Status: Nicht verbunden')).toBeDefined();
+    expect(announced).toEqual([UNREACHABLE]);
+  });
+
+  test('gives up on a check without an answer, and only the next one counts', async () => {
+    const { pebbo } = await startApp();
+    openTab('Einstellungen');
+    await screen.findByLabelText('Status: Verbunden');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const lost = later();
+    pebbo.gate = lost.promise;
+    fireEvent.click(button('Verbindung prüfen'));
+    await act(() => vi.advanceTimersByTimeAsync(14_999));
+    expect(screen.getByLabelText('Status: Verbinde …')).toBeDefined();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.getByLabelText('Status: Nicht verbunden')).toBeDefined();
+    expect(announced).toEqual([expect.stringMatching(/nicht rechtzeitig geantwortet/)]);
+
+    const next = later();
+    pebbo.gate = next.promise;
+    fireEvent.click(button('Verbindung prüfen'));
+    // The answer to the check before arrives after all.
+    await lost.arrive();
+    expect(screen.getByLabelText('Status: Verbinde …')).toBeDefined();
+    pebbo.offline = true;
+    await next.arrive();
+    vi.useRealTimers();
+    expect(await screen.findByLabelText('Status: Nicht verbunden')).toBeDefined();
+    expect(announced).toEqual([expect.stringMatching(/nicht rechtzeitig geantwortet/), UNREACHABLE]);
+  });
+
+  test('says the result of a check in the language of that moment', async () => {
+    const { pebbo } = await startApp();
+    openTab('Einstellungen');
+    await screen.findByLabelText('Status: Verbunden');
+    const gate = later();
+    pebbo.gate = gate.promise;
+    fireEvent.click(button('Verbindung prüfen'));
+    setPhoneLanguage('en-GB');
+    await gate.arrive();
+    expect(await screen.findByLabelText('Status: Connected')).toBeDefined();
+    expect(announced).toEqual(['Connected']);
+  });
+
+  test('a check that ends after unpairing says nothing any more', async () => {
+    const { pebbo } = await startApp();
+    openTab('Einstellungen');
+    await screen.findByLabelText('Status: Verbunden');
+    const gate = later();
+    pebbo.gate = gate.promise;
+    fireEvent.click(button('Verbindung prüfen'));
+    pebbo.gate = undefined;
+    fireEvent.click(button('Entkoppeln'));
+    await answerDialog('Entkoppeln');
+    await screen.findByText('Hoi! Ich bin Pebbo.');
+    await gate.arrive();
+    await waitFor(() => expect(announced).toContain('Handy entkoppelt'));
+    expect(announced).toEqual(['Handy entkoppelt']);
   });
 
   test('unpairs after asking and forgets the token', async () => {
