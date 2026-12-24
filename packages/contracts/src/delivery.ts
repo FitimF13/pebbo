@@ -14,10 +14,14 @@ export interface OutboxItem extends AppNotification {
   queued_at: number;
 }
 
+/** How many entries one acknowledgement may name. A longer list is sent in several. */
+export const ACKNOWLEDGE_LIMIT = 500;
+
 /**
- * `POST /api/app/notifications/ack`: the entries the person saw on this phone, at most 500.
- * A phone can only acknowledge entries it was given, and an acknowledged entry is gone for
- * every phone of the person. Nothing else acknowledges a reminder.
+ * `POST /api/app/notifications/ack`: the entries the person saw on this phone, at most
+ * `ACKNOWLEDGE_LIMIT`. A phone can only acknowledge entries it was given, and an
+ * acknowledged entry is gone for every phone of the person. Nothing else acknowledges a
+ * reminder.
  */
 export interface AcknowledgeRequest {
   ids: number[];

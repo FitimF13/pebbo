@@ -31,6 +31,8 @@ from collections.abc import Callable, Collection, Hashable
 from dataclasses import dataclass
 from typing import Literal
 
+from loguru import logger
+
 from pebbo.presence import away_after_seconds
 
 # near: the person's voice was just recognised and nobody else was heard.
@@ -124,6 +126,8 @@ class Whereabouts:
         self._void: dict[int, int] = {}
         # Person -> pairing -> when and how the phone last reached the core.
         self._app: dict[int, dict[Hashable, tuple[float, Reach]]] = {}
+        # Told at once when someone begins to speak at any Pebbo.
+        self._listeners: list[Callable[[], None]] = []
 
     # Voice ----------------------------------------------------------------
 
@@ -135,15 +139,40 @@ class Whereabouts:
         """
         with self._lock:
             self._tickets += 1
-            self._open[self._tickets] = _Speech(source, self._now())
-            return self._tickets
+            ticket = self._tickets
+            self._open[ticket] = _Speech(source, self._now())
+            listeners = list(self._listeners)
+        for listener in listeners:
+            try:
+                listener()
+            except Exception as error:
+                logger.warning("A listener for speech failed: {}", type(error).__name__)
+        return ticket
+
+    def subscribe(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Tell ``listener`` the moment someone begins to speak at any Pebbo.
+
+        Whatever private is being said anywhere has to stop then. The listener must not
+        block. Returns a function that ends the subscription.
+        """
+        with self._lock:
+            self._listeners.append(listener)
+
+        def unsubscribe() -> None:
+            with self._lock:
+                if listener in self._listeners:
+                    self._listeners.remove(listener)
+
+        return unsubscribe
 
     def voice_ended(self, ticket: int) -> None:
         """The speech ended. Who it was must be known within ``IDENTIFY_SECONDS``."""
         with self._lock:
+            now = self._now()
+            self._expire(now)
             speech = self._open.get(ticket)
             if speech is not None and speech.ended_at is None:
-                speech.ended_at = self._now()
+                speech.ended_at = now
 
     def voice_recognised(self, ticket: int, person_id: int, *, clean: bool = True) -> None:
         """The stretch of speech matched a person.
@@ -152,19 +181,23 @@ class Whereabouts:
         it holds more than this one stretch.
         """
         with self._lock:
+            at = self._now()
+            # An answer that comes too late counts as unclear, also if nobody asked meanwhile.
+            self._expire(at)
             speech = self._open.pop(ticket, None)
             if speech is None:
                 # Given up on, and counted as unclear, before the answer came.
                 return
-            at = self._now()
             if ticket <= self._void.get(person_id, 0):
                 self._other(at)
                 return
-            self._matched[person_id] = at
-            if clean:
-                self._confirmed[person_id] = _Confirmed(at, speech.source)
-            else:
+            # The person was heard when they spoke, not when the answer arrived.
+            heard_at = at if speech.ended_at is None else min(at, speech.ended_at)
+            self._matched[person_id] = max(heard_at, self._matched.get(person_id, heard_at))
+            if not clean:
                 self._other(at)
+            elif person_id not in self._confirmed or self._confirmed[person_id].at <= heard_at:
+                self._confirmed[person_id] = _Confirmed(heard_at, speech.source)
 
     def voice_unclear(self, ticket: int) -> None:
         """Nobody knows for sure whose speech it was.
@@ -173,8 +206,10 @@ class Whereabouts:
         identification that failed: someone else may be listening.
         """
         with self._lock:
+            now = self._now()
+            self._expire(now)
             if self._open.pop(ticket, None) is not None:
-                self._other(self._now())
+                self._other(now)
 
     def _other(self, at: float) -> None:
         self._other_at = at if self._other_at is None else max(at, self._other_at)

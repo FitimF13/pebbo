@@ -7,8 +7,13 @@ happened, and the values of variables are never added to a traceback. For troubl
 ``PEBBO_LOG_LEVEL=DEBUG`` adds the messages of such errors, like it adds transcripts
 (decision 106).
 
-The text of a log line is not changed. An error that a library or a module writes into its
-message still appears in full, for example when the application fails to start.
+The text of a log line is not changed, with one exception. An error that a library or a
+module writes into its message still appears in full, for example when the application fails
+to start.
+
+The exception are texts that are for one person only, such as a due reminder Pebbo is about
+to say. Whoever hands such a text to a library names it with :func:`keep_out_of_logs`, and
+for a while no log line of this process shows it, at any level, whoever writes the line.
 """
 
 from __future__ import annotations
@@ -16,6 +21,8 @@ from __future__ import annotations
 import logging
 import sys
 import textwrap
+import threading
+import time
 import traceback
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +35,52 @@ _LINE = (
 )
 # Levels at which the owner asked for details to find a fault.
 _DETAILED_LEVELS = ("TRACE", "DEBUG")
+
+
+# How long a private text is kept out of the logs. It is held in memory only for that long.
+_PRIVATE_SECONDS = 15 * 60.0
+_HIDDEN = "[private]"
+_private: dict[str, float] = {}
+_private_lock = threading.Lock()
+_patched = False
+
+
+def keep_out_of_logs(text: str) -> None:
+    """From now on and for a while, no log line of this process shows this text.
+
+    For texts meant for one person that pass through code which logs what it works on, such
+    as speech synthesis. Lines are matched by the text itself, so a text that a library
+    changed before logging it has to be named again in its changed form.
+    """
+    global _patched
+    text = text.strip()
+    if not text:
+        return
+    now = time.monotonic()
+    with _private_lock:
+        for known in [known for known, until in _private.items() if until < now]:
+            del _private[known]
+        _private[text] = now + _PRIVATE_SECONDS
+        if not _patched:
+            from loguru import logger
+
+            # Applied to every line before any sink sees it, also sinks added later.
+            logger.configure(patcher=_hide_private)
+            _patched = True
+
+
+def _hide_private(record: loguru.Record) -> None:
+    if not _private:
+        return
+    now = time.monotonic()
+    with _private_lock:
+        texts = [text for text, until in _private.items() if until >= now]
+    message = record["message"]
+    # Longest first, so that a text that contains another one is hidden as a whole.
+    for text in sorted(texts, key=len, reverse=True):
+        if text in message:
+            message = message.replace(text, _HIDDEN)
+    record["message"] = message
 
 
 def describe_error(error: BaseException | None) -> str:

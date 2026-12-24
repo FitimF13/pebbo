@@ -13,6 +13,7 @@ import type {
   MeResponse,
   PairResponse,
 } from '@pebbo/contracts';
+import { ACKNOWLEDGE_LIMIT } from '@pebbo/contracts';
 import { AppError, type ErrorCode } from '../errors';
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -110,6 +111,13 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
     deleteMemory: (id: number) => remove(`/memories/${id}`),
     chat: (text: string) => request<ChatResponse>('POST', '/chat', { text }, CHAT_TIMEOUT_MS),
     notifications: () => request<AppNotification[]>('GET', '/notifications'),
-    acknowledge: (ids: number[]) => request<void>('POST', '/notifications/ack', { ids } satisfies AcknowledgeRequest),
+    acknowledge: async (ids: number[]) => {
+      // The core takes a limited number at once. If a part fails, the rest stays in the
+      // outbox and comes back with the next question.
+      for (let start = 0; start < ids.length; start += ACKNOWLEDGE_LIMIT) {
+        const part = { ids: ids.slice(start, start + ACKNOWLEDGE_LIMIT) } satisfies AcknowledgeRequest;
+        await request<void>('POST', '/notifications/ack', part);
+      }
+    },
   };
 }

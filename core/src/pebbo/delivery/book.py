@@ -10,6 +10,8 @@ The tables live in the instance database (``Store.extension``):
   so no record of when and how someone was reached stays behind.
 - ``served_deliveries``: which paired phone was given which outbox entry. A phone can only
   acknowledge what it was given.
+- ``delivery_steps``: one-time steps on this database that are done, such as taking over the
+  reminders from before the outbox existed.
 """
 
 from __future__ import annotations
@@ -58,6 +60,9 @@ CREATE TABLE IF NOT EXISTS served_deliveries (
     reminder_id INTEGER NOT NULL REFERENCES open_deliveries(reminder_id) ON DELETE CASCADE,
     phone_id INTEGER NOT NULL REFERENCES phones(id) ON DELETE CASCADE,
     PRIMARY KEY (reminder_id, phone_id)
+);
+CREATE TABLE IF NOT EXISTS delivery_steps (
+    name TEXT PRIMARY KEY
 );
 """
 
@@ -157,14 +162,8 @@ class DeliveryBook:
     """
 
     def __init__(self, store: Store) -> None:
-        self._db, self._lock = store.extension("")
-        with self._lock:
-            known = self._db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'open_deliveries'"
-            ).fetchone()
-        store.extension(SCHEMA)
-        if known is None:
-            self._adopt_earlier_reminders()
+        self._db, self._lock = store.extension(SCHEMA)
+        self._adopt_earlier_reminders()
 
     def _adopt_earlier_reminders(self) -> None:
         """Keep what phones had not acknowledged before the outbox existed.
@@ -172,14 +171,24 @@ class DeliveryBook:
         Until then a phone was shown every due reminder since its last acknowledgement,
         also those Pebbo had said out loud. They enter the outbox of their person, marked
         as begun so that Pebbo does not say them a second time.
+
+        The step and the note that it is done are written together. If the core stops in
+        between, the step runs again at the next start, and once done it never repeats, so
+        an entry that was acknowledged since does not come back.
         """
         with self._lock, self._db:
+            done = self._db.execute(
+                "SELECT 1 FROM delivery_steps WHERE name = 'earlier_reminders'"
+            ).fetchone()
+            if done is not None:
+                return
             self._db.execute(
                 "INSERT OR IGNORE INTO open_deliveries (reminder_id, person_id, spoken_at, queued_at) "
                 "SELECT r.id, r.person_id, COALESCE(r.delivered_at, r.due_at), r.due_at FROM reminders r "
                 "WHERE r.status = 'delivered' AND EXISTS (SELECT 1 FROM phones p "
                 "WHERE p.person_id = r.person_id AND r.due_at > p.notified_until)"
             )
+            self._db.execute("INSERT INTO delivery_steps (name) VALUES ('earlier_reminders')")
 
     def _pairing(self, token_hash: str) -> sqlite3.Row:
         """The phone and person of a pairing. Call it inside the transaction that acts for it."""

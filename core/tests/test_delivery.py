@@ -20,22 +20,35 @@ import numpy as np
 import pytest
 from clients import local_client
 from fastapi.testclient import TestClient
+from loguru import logger
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
     CancelFrame,
-    EndFrame,
+    ErrorFrame,
     Frame,
     InputAudioRawFrame,
     InterruptionFrame,
+    OutputAudioRawFrame,
+    StartFrame,
+    TextFrame,
     TTSAudioRawFrame,
     TTSSpeakFrame,
+    TTSTextFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import LLMAssistantAggregator
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
-from pipecat.tests.utils import run_test
+from pipecat.services.settings import TTSSettings
+from pipecat.services.tts_service import TTSService
+from pipecat.transports.base_output import BaseOutputTransport
+from pipecat.transports.base_transport import TransportParams
+from pipecat.utils.text.base_text_aggregator import TextType
+from pipecat.workers.runner import WorkerRunner
 from starlette.requests import Request
 
 from pebbo import phones
@@ -45,16 +58,19 @@ from pebbo.delivery.book import DeliverySettings
 from pebbo.delivery.reach import local_reach
 from pebbo.delivery.router import SAY_SECONDS
 from pebbo.delivery.whereabouts import APP_SECONDS, IDENTIFY_SECONDS, SPEAKING_SECONDS, Whereabouts
+from pebbo.logs import keep_out_of_logs
 from pebbo.people.speaker import MIN_SECONDS, SAMPLE_RATE, Identification
 from pebbo.reminders import ReminderScheduler
 from pebbo.store import Person, Reminder, Store
 from pebbo.voice.announce import (
     AnnouncementEndFrame,
     AnnouncementGate,
+    AnnouncementHold,
+    AnnouncementProbeFrame,
     Announcements,
     AnnouncementStartFrame,
     PlaybackReceipt,
-    PrivateAnnouncementFrame,
+    private_speech_path,
 )
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
@@ -126,11 +142,12 @@ async def _nowhere(frame: Frame, direction: FrameDirection = DOWN) -> None:
 
 
 class Desk:
-    """A PC app or body in one room, wired like a real conversation.
+    """A PC app or body in one room, wired like a real conversation but without a pipeline.
 
     Speech goes through the real speaker tap into the conversation state. What Pebbo says
-    goes through the real announcement gate, then a loudspeaker the test controls, then the
-    real playback receipt.
+    goes through the real announcement gate, a voice that makes two pieces of audio, the real
+    hold, a loudspeaker the test controls, and the real playback receipt. The tests further
+    down run the same parts inside a real pipeline.
     """
 
     def __init__(self, home: "Home", name: str) -> None:
@@ -140,14 +157,24 @@ class Desk:
         self.tap = SpeakerTap(self.state, enable_direct_mode=True)
         self.announcements = Announcements()
         self.gate = AnnouncementGate(self.announcements, enable_direct_mode=True)
+        self.hold = AnnouncementHold(self.announcements, self._played, enable_direct_mode=True)
         self.receipt = PlaybackReceipt(self.announcements, enable_direct_mode=True)
+        self.announcements.cutter = self._cut
         self.tap.push_frame = _nowhere  # type: ignore[method-assign]
-        self.gate.push_frame = self._to_loudspeaker  # type: ignore[method-assign]
-        self.receipt.push_frame = _nowhere  # type: ignore[method-assign]
+        self.gate.push_frame = self._synthesis  # type: ignore[method-assign]
+        self.hold.push_frame = self._output  # type: ignore[method-assign]
+        self.receipt.push_frame = self._behind_the_output  # type: ignore[method-assign]
         # plays: to the end. cut: someone interrupts it. silent: speech synthesis gives no
-        # audio. stuck: nothing ever comes back. gone: the connection fails at once.
+        # audio. stuck: the body takes nothing any more. gone: the connection fails at once.
         self.loudspeaker: Literal["plays", "cut", "silent", "stuck", "gone"] = "plays"
+        # Happens once, after the first piece of a private announcement was played.
+        self.meanwhile: Callable[[], Awaitable[None]] | None = None
+        # Pebbo is saying something else, such as an answer, and what waits behind it.
+        self._speaking = False
+        self._behind: Frame | None = None
+        self._stopped = False
         home.delivery.router.connect(self.announce, self.source)
+        home.delivery.whereabouts.subscribe(self.announcements.hush)
 
     # What Pebbo says ---------------------------------------------------------
 
@@ -155,36 +182,71 @@ class Desk:
         """What ``run_conversation`` gives the scheduler for private announcements."""
         if self.loudspeaker == "gone":
             raise RuntimeError("The connection is gone.")
-        frame, said = self.announcements.begin(text, allowed)
-        try:
-            await self.gate.process_frame(frame, DOWN)
-            return await said
-        finally:
-            self.announcements.forget(frame.number)
 
-    async def _to_loudspeaker(self, frame: Frame, direction: FrameDirection = DOWN) -> None:
-        """Speech synthesis and the audio output: they keep the marks in order with the audio."""
-        if self.loudspeaker == "stuck":
-            return
+        async def queue(frame: Frame) -> None:
+            await self.gate.process_frame(frame, DOWN)
+
+        return await self.announcements.say(text, allowed, queue)
+
+    async def _synthesis(self, frame: Frame, direction: FrameDirection = DOWN) -> None:
+        """Speech synthesis: it keeps the marks in order with the audio it makes."""
         if isinstance(frame, (AnnouncementStartFrame, AnnouncementEndFrame)):
-            await self.receipt.process_frame(frame, DOWN)
-        elif isinstance(frame, TTSSpeakFrame) and self.loudspeaker != "silent":
-            self.home.said.append((self.name, frame.text))
-            audio = TTSAudioRawFrame(audio=b"\x01\x00" * 160, sample_rate=SAMPLE_RATE, num_channels=1)
-            await self.receipt.process_frame(audio, DOWN)
+            await self.hold.process_frame(frame, DOWN)
+        elif isinstance(frame, TTSSpeakFrame):
+            # Whatever Pebbo says to one person only stays out of the model's context.
+            assert frame.append_to_context is False
+            for part in [TTSTextFrame(frame.text, TextType.SENTENCE), _tone(), _tone()]:
+                if self.loudspeaker != "silent" or isinstance(part, TTSTextFrame):
+                    await self.hold.process_frame(part, DOWN)
+
+    async def _output(self, frame: Frame, direction: FrameDirection = DOWN) -> None:
+        """The audio output: one thing after the other, and nothing once it was stopped."""
+        # The text of a private announcement never gets as far as the output.
+        assert not isinstance(frame, TextFrame)
+        if isinstance(frame, AnnouncementProbeFrame):
+            if self.loudspeaker == "stuck" or self._speaking:
+                self._behind = frame
+            else:
+                await self.receipt.process_frame(frame, DOWN)
+            return
+        if isinstance(frame, AnnouncementStartFrame):
+            self._stopped = False
+        if self._stopped:
+            return
+        await self.receipt.process_frame(frame, DOWN)
+        if isinstance(frame, TTSAudioRawFrame):
             if self.loudspeaker == "cut":
                 await self.interrupt()
+            meanwhile, self.meanwhile = self.meanwhile, None
+            if meanwhile is not None:
+                await meanwhile()
+
+    async def _behind_the_output(self, frame: Frame, direction: FrameDirection = DOWN) -> None:
+        if isinstance(frame, AnnouncementProbeFrame) and direction == FrameDirection.UPSTREAM:
+            await self.hold.process_frame(frame, direction)
+
+    async def _played(self, text: str) -> None:
+        self.home.said.append((self.name, text))
+
+    def _cut(self) -> None:
+        """What was not handed to the body yet is dropped."""
+        self._stopped = True
 
     async def interrupt(self) -> None:
         """Someone talks over Pebbo: the pipeline drops what was not played yet."""
-        for processor in (self.gate, self.receipt):
+        self._stopped, self._behind = True, None
+        for processor in (self.gate, self.hold, self.receipt):
             await processor.process_frame(InterruptionFrame(), DOWN)
 
     async def pebbo_speaks(self, speaking: bool) -> None:
         """Pebbo starts or stops saying something else, such as an answer."""
+        self._speaking = speaking
         frame = BotStartedSpeakingFrame() if speaking else BotStoppedSpeakingFrame()
-        for processor in (self.tap, self.gate):
-            await processor.process_frame(frame, FrameDirection.UPSTREAM)
+        await self.tap.process_frame(frame, FrameDirection.UPSTREAM)
+        behind, self._behind = self._behind, None
+        if not speaking and behind is not None and self.loudspeaker != "stuck":
+            # Whatever waited behind the answer is next at the loudspeaker now.
+            await self.receipt.process_frame(behind, DOWN)
 
     # What Pebbo hears --------------------------------------------------------
 
@@ -192,10 +254,7 @@ class Desk:
         await self.tap.process_frame(VADUserStartedSpeakingFrame(), DOWN)
 
     async def sound(self, who: Who, seconds: float = 2.0) -> None:
-        level = who.id if isinstance(who, Person) else who
-        samples = np.full(int(SAMPLE_RATE * seconds), level * 327, dtype=np.int16)
-        frame = InputAudioRawFrame(audio=samples.tobytes(), sample_rate=SAMPLE_RATE, num_channels=1)
-        await self.tap.process_frame(frame, DOWN)
+        await self.tap.process_frame(_speech(who, seconds), DOWN)
 
     async def end(self, *, wait: bool = True) -> None:
         await self.tap.process_frame(VADUserStoppedSpeakingFrame(), DOWN)
@@ -217,8 +276,19 @@ class Desk:
     async def hang_up(self, frame: Frame | None = None) -> None:
         """The client disconnects and the pipeline is cancelled."""
         self.home.delivery.router.disconnect(self.announce)
-        for processor in (self.tap, self.gate, self.receipt):
+        for processor in (self.tap, self.gate, self.hold, self.receipt):
             await processor.process_frame(frame or CancelFrame(), DOWN)
+
+
+def _tone(value: int = 1, seconds: float = 0.1) -> TTSAudioRawFrame:
+    samples = np.full(int(SAMPLE_RATE * seconds), value, dtype=np.int16)
+    return TTSAudioRawFrame(audio=samples.tobytes(), sample_rate=SAMPLE_RATE, num_channels=1)
+
+
+def _speech(who: Who, seconds: float = 2.0) -> InputAudioRawFrame:
+    level = who.id if isinstance(who, Person) else who
+    samples = np.full(int(SAMPLE_RATE * seconds), level * 327, dtype=np.int16)
+    return InputAudioRawFrame(audio=samples.tobytes(), sample_rate=SAMPLE_RATE, num_channels=1)
 
 
 @pytest.fixture(autouse=True)
@@ -1134,94 +1204,512 @@ def test_a_push_sender_learns_about_the_outbox_without_any_text() -> None:
     assert "Arzt" not in repr(events)
 
 
-# The gate and the receipt in a real pipeline -------------------------------------
+# In a real pipeline -----------------------------------------------------------------
+#
+# The same gate, hold and receipt, now between the real speech synthesis service class and
+# the real audio output class of the pipeline, in the order ``run_conversation`` uses. Only
+# the voice model and the connection to the body are stand-ins. Time on the way to the
+# loudspeaker is real, the time of the router stays the fake clock.
+
+REMINDER_SECONDS = 1.0
+CHUNK_SECONDS = 0.04
+TEE = "Sara, ich soll dich erinnern: Tee."
+# The form in which the stand-in voice gets it, see ``Voice``.
+SPELLED = "Sara, ich soll dich erinnern: T-E-E."
 
 
-class Synthesis(FrameProcessor):
-    """Stands in for speech synthesis and the audio output: text becomes audio, in order."""
+class Voice(TTSService):
+    """Stands in for the voice model. Each text becomes a tone of its own height.
 
-    def __init__(self, *, audio: bool = True) -> None:
+    The service around it is the real one: it orders text, audio and other frames, writes
+    what it works on into the log and reports errors.
+    """
+
+    def __init__(self, announcements: Announcements) -> None:
+        async def spelled(text: str, _text_type: object) -> str:
+            # What a transform does: the voice gets the text in another form.
+            return text.replace("Tee", "T-E-E")
+
+        super().__init__(
+            push_start_frame=True,
+            push_stop_frames=True,
+            sample_rate=SAMPLE_RATE,
+            text_transforms=announcements.watched([spelled]),
+            settings=TTSSettings(model=None, voice="test", language=None),
+        )
+        self.texts: list[str] = []
+        # Set to make the voice wait before it makes any audio.
+        self.wait: asyncio.Event | None = None
+        # silent: no audio at all. breaks: an error after the first half.
+        self.fault: Literal["silent", "breaks"] | None = None
+
+    def can_generate_metrics(self) -> bool:
+        return False
+
+    async def run_tts(self, text: str, context_id: str) -> Any:
+        self.texts.append(text.strip())
+        logger.debug("The voice says [{}]", text)
+        height = len(self.texts)
+        if self.wait is not None:
+            await self.wait.wait()
+        if self.fault == "silent":
+            return
+        seconds = REMINDER_SECONDS if "erinnern" in text else 0.6
+        pieces = round(seconds / 0.1)
+        for piece in range(pieces):
+            if self.fault == "breaks" and piece == pieces // 2:
+                yield ErrorFrame("The voice model stopped.")
+                return
+            tone = _tone(height)
+            tone.context_id = context_id
+            yield tone
+
+
+class Loudspeaker(BaseOutputTransport):
+    """Stands in for the connection to a body. It takes audio at the speed it is played."""
+
+    def __init__(self) -> None:
+        super().__init__(TransportParams(audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE))
+        self.ready = asyncio.Event()
+        # Cleared while the body takes no audio.
+        self.reading = asyncio.Event()
+        self.reading.set()
+        # After this much audio the body refuses the rest.
+        self.takes = float("inf")
+        self._taken: dict[int, int] = {}
+
+    async def start(self, frame: StartFrame) -> None:
+        await super().start(frame)
+        await self.set_transport_ready(frame)
+        self.ready.set()
+
+    async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
+        await self.reading.wait()
+        if sum(self._taken.values()) / SAMPLE_RATE >= self.takes:
+            return False
+        heights, counts = np.unique(np.frombuffer(frame.audio, dtype=np.int16), return_counts=True)
+        for height, count in zip(heights.tolist(), counts.tolist(), strict=True):
+            self._taken[height] = self._taken.get(height, 0) + count
+        await asyncio.sleep(len(frame.audio) / 2 / SAMPLE_RATE)
+        return True
+
+    def heard(self, height: int) -> float:
+        """How many seconds of the tone of this height the body was handed."""
+        return self._taken.get(height, 0) / SAMPLE_RATE
+
+
+class Witness(FrameProcessor):
+    """Sees what the rest of a conversation sees of what Pebbo says: captions and context."""
+
+    def __init__(self) -> None:
         super().__init__()
-        self._audio = audio
+        self.texts: list[str] = []
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
-        if not isinstance(frame, TTSSpeakFrame):
-            await self.push_frame(frame, direction)
-        elif self._audio:
-            sound = TTSAudioRawFrame(audio=b"\x01\x00" * 160, sample_rate=SAMPLE_RATE, num_channels=1)
-            await self.push_frame(sound, direction)
+        if isinstance(frame, TextFrame):
+            self.texts.append(frame.text)
+        await self.push_frame(frame, direction)
 
 
-@pytest.mark.parametrize(
-    ("allowed", "audio", "expected", "heard"),
-    [(True, True, "played", 1), (True, False, "lost", 0), (False, True, "withheld", 0)],
-)
-def test_a_pipeline_reports_what_became_of_a_private_announcement(
-    allowed: bool, audio: bool, expected: str, heard: int
-) -> None:
-    async def play() -> tuple[str, list[Frame]]:
-        announcements = Announcements()
-        opened: list[str] = []
+class Stage:
+    """A PC app or body whose conversation runs in a real pipeline."""
 
-        async def on_say(text: str) -> None:
-            opened.append(text)
+    def __init__(self, home: Home) -> None:
+        self.home = home
+        self.state = ConversationState(home.store, home.voices)  # type: ignore[arg-type]
+        self.announcements = Announcements()
+        self.voice = Voice(self.announcements)
+        self.loudspeaker = Loudspeaker()
+        self.before, self.after = Witness(), Witness()
+        self.context = LLMContext()
+        self.played: list[str] = []
+        assistant = LLMAssistantAggregator(self.context)
 
-        frame, said = announcements.begin("Sara, ich soll dich erinnern: Tee.", lambda: allowed)
-        assert "Tee" not in repr(frame)
+        async def on_play(text: str) -> None:
+            self.played.append(text)
+
         pipeline = Pipeline(
-            [AnnouncementGate(announcements, on_say), Synthesis(audio=audio), PlaybackReceipt(announcements)]
+            [
+                SpeakerTap(self.state),
+                *private_speech_path(
+                    self.announcements, [self.voice], [self.before, self.loudspeaker], on_play=on_play
+                ),
+                self.after,
+                assistant,
+            ]
         )
-        down, _ = await run_test(pipeline, frames_to_send=[frame])
-        assert opened == (["Sara, ich soll dich erinnern: Tee."] if allowed else [])
-        return said.result(), list(down)
+        self.worker = PipelineWorker(pipeline, params=PipelineParams())
+        self.runner = WorkerRunner(handle_sigint=False)
+        self._running: asyncio.Task[None] | None = None
+        self._unsubscribe: Callable[[], None] | None = None
 
-    result, down = scene(play)
-    assert result == expected
-    # Neither the announcement itself nor its marks travel on to the rest of the pipeline.
-    assert [type(frame) for frame in down] == [TTSAudioRawFrame] * heard
+    async def __aenter__(self) -> "Stage":
+        await self.runner.add_workers(self.worker)
+        self._running = asyncio.create_task(self.runner.run())
+        await asyncio.wait_for(self.loudspeaker.ready.wait(), 10)
+        self._unsubscribe = self.home.delivery.whereabouts.subscribe(self.announcements.hush)
+        self.home.delivery.router.connect(self.announce, self.state.voice_source)
+        return self
+
+    async def __aexit__(self, *_error: object) -> None:
+        self.home.delivery.router.disconnect(self.announce)
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+        await self.runner.cancel()
+        if self._running is not None:
+            await asyncio.wait([self._running], timeout=10)
+
+    async def announce(self, text: str, allowed: Callable[[], bool]) -> Said:
+        async def queue(frame: Frame) -> None:
+            await self.worker.queue_frames([frame])
+
+        return await self.announcements.say(text, allowed, queue)
+
+    async def answer(self, text: str) -> None:
+        """Pebbo says something that is not private, such as an answer."""
+        await self.worker.queue_frames([TTSSpeakFrame(text)])
+
+    async def begins_to_speak(self) -> None:
+        """Someone starts to speak here. Pebbo is asleep, so nothing interrupts it."""
+        open_before = len(self.home.delivery.whereabouts._open)
+        await self.worker.queue_frames([VADUserStartedSpeakingFrame()])
+        await until(lambda: len(self.home.delivery.whereabouts._open) > open_before)
+
+    async def hears(self, who: Who, seconds: float = 2.0) -> None:
+        """One stretch of speech here, from its first sound to the finished identification."""
+        await self.begins_to_speak()
+        await self.stops_speaking(who, seconds)
+
+    async def stops_speaking(self, who: Who, seconds: float = 2.0) -> None:
+        await self.worker.queue_frames([_speech(who, seconds), VADUserStoppedSpeakingFrame()])
+        await until(lambda: not self.home.delivery.whereabouts._open)
+
+    async def interrupt(self) -> None:
+        """Someone talks over Pebbo while it is awake."""
+        await self.worker.queue_frames([InterruptionFrame()])
 
 
-def test_an_announcement_nobody_waits_for_any_more_is_never_said() -> None:
-    async def play() -> list[type]:
-        announcements = Announcements()
-        gate = AnnouncementGate(announcements, enable_direct_mode=True)
-        out: list[type] = []
+async def until(done: Callable[[], bool], seconds: float = 10.0) -> None:
+    """Wait in real time until something happened in a pipeline."""
+    async with asyncio.timeout(seconds):
+        while not done():
+            await asyncio.sleep(0.01)
 
-        async def push(frame: Frame, direction: FrameDirection = DOWN) -> None:
-            out.append(type(frame))
 
-        gate.push_frame = push  # type: ignore[method-assign]
-        frame, said = announcements.begin("Geheim", lambda: True)
-        # The router stopped waiting before the frame reached the gate.
-        announcements.forget(frame.number)
-        await gate.process_frame(frame, DOWN)
-        await gate.process_frame(PrivateAnnouncementFrame(999, "Unbekannt"), DOWN)
+async def rounds(home: Home, expected: int, seconds: float = 10.0) -> list[tuple[str, str | None]]:
+    """Run the router until it has taken this many steps."""
+    steps: list[tuple[str, str | None]] = []
+    async with asyncio.timeout(seconds):
+        while len(steps) < expected:
+            steps += [(step.kind, step.reason) for step in await home.delivery.router.run()]
+            await asyncio.sleep(0.01)
+    return steps
 
-        def fails() -> bool:
-            raise RuntimeError("The database is gone.")
 
-        frame, said = announcements.begin("Geheim", fails)
-        await gate.process_frame(frame, DOWN)
-        assert said.result() == "withheld"
+@pytest.fixture
+def log() -> Any:
+    """Every line the core and the pipeline write while a test runs, at the lowest level."""
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="TRACE", format="{message}")
+    yield lines
+    logger.remove(sink)
 
-        # An orderly end lets what is playing finish and drops what was still held.
-        playing, played = announcements.begin("Läuft", lambda: True)
-        await gate.process_frame(playing, DOWN)
-        await gate.process_frame(BotStartedSpeakingFrame(), DOWN)
-        held, kept = announcements.begin("Wartet", lambda: True)
-        await gate.process_frame(held, DOWN)
-        await gate.process_frame(EndFrame(), DOWN)
-        assert kept.result() == "withheld" and not played.done()
-        return out
 
-    assert scene(play) == [
-        AnnouncementStartFrame,
-        TTSSpeakFrame,
-        AnnouncementEndFrame,
-        BotStartedSpeakingFrame,
-        EndFrame,
-    ]
+def test_a_reminder_in_a_pipeline_is_played_whole_and_leaves_no_text_behind(log: list[str]) -> None:
+    home = Home()
+    api = Phones(home)
+    _, sara = api.pair(home.sara)
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            await stage.answer("Guten Morgen zusammen.")
+            reminder = home.remind(home.sara)
+            assert await rounds(home, 1) == [("spoken", None)]
+            assert stage.voice.texts == ["Guten Morgen zusammen.", SPELLED] and stage.played == [TEE]
+            # All of it was handed to the body, after the answer and not on top of it.
+            assert stage.loudspeaker.heard(1) == pytest.approx(0.6, abs=CHUNK_SECONDS)
+            assert stage.loudspeaker.heard(2) == pytest.approx(REMINDER_SECONDS, abs=CHUNK_SECONDS)
+            assert home.delivery.book.find(reminder.id).played_at == NOON  # type: ignore[union-attr]
+
+            # A guest wakes Pebbo afterwards. Neither the captions on the screen nor the
+            # conversation the model sees hold the reminder, only what was said to everyone.
+            await stage.hears(GUEST)
+            await until(lambda: "Guten Morgen" in str(stage.context.get_messages()))
+            shown = " ".join(stage.before.texts + stage.after.texts)
+            assert "Guten Morgen" in shown and "Tee" not in shown and "erinnern" not in shown
+            assert "Tee" not in str(stage.context.get_messages())
+
+    scene(play)
+    # The pipeline wrote about the text it synthesised, but not the text.
+    written = "\n".join(log)
+    assert "Guten Morgen zusammen." in written and "[private]" in written
+    assert "Tee" not in written and "T-E-E" not in written and "erinnern" not in written
+    assert [n["spoken"] for n in api.notifications(sara)] == []
+
+
+def test_the_second_of_two_reminders_is_never_heard_when_a_guest_speaks_during_the_first() -> None:
+    home = Home()
+    kitchen = home.desk("kitchen")
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            home.remind(home.sara, "Tee")
+            home.remind(home.sara, "Tabletten")
+            assert await home.delivery.router.run() == []
+            await until(lambda: stage.loudspeaker.heard(1) > 0)
+            # Only the first one was synthesised. The second waits for its own check.
+            assert stage.voice.texts == [SPELLED]
+            # A guest starts to speak at another Pebbo, which interrupts nothing here.
+            await kitchen.begin()
+            assert await rounds(home, 2) == [("queued", "speech_failed"), ("queued", "withdrawn")]
+            await asyncio.sleep(0.3)
+            assert 0 < stage.loudspeaker.heard(1) < REMINDER_SECONDS / 2
+            assert stage.voice.texts == [SPELLED] and stage.loudspeaker.heard(2) == 0
+
+    scene(play)
+    assert home.outbox(home.sara) == ["Tee", "Tabletten"]
+    assert [item.played_at for item in home.delivery.book.outbox(home.sara.id)] == [None, None]
+
+
+def test_someone_who_starts_to_speak_during_synthesis_keeps_a_sleeping_pebbo_silent() -> None:
+    home = Home()
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            stage.voice.wait = asyncio.Event()
+            home.remind(home.sara)
+            assert await home.delivery.router.run() == []
+            await until(lambda: stage.voice.texts == [SPELLED])
+            # The check before synthesis passed. Now someone starts to speak at this Pebbo.
+            await stage.begins_to_speak()
+            stage.voice.wait.set()
+            assert await rounds(home, 1) == [("queued", "withdrawn")]
+            await stage.stops_speaking(GUEST)
+            await asyncio.sleep(0.3)
+            assert stage.loudspeaker.heard(1) == 0 and stage.played == []
+            # The guest may still be there: also the next reminder stays silent.
+            await stage.hears(home.sara)
+            home.remind(home.sara, "Tabletten")
+            assert await rounds(home, 1) == [("queued", "others_present")]
+            assert stage.voice.texts == [SPELLED]
+
+    scene(play)
+    assert home.outbox(home.sara) == ["Tee", "Tabletten"]
+
+
+def test_someone_who_starts_to_speak_during_a_reminder_stops_a_sleeping_pebbo() -> None:
+    home = Home()
+    api = Phones(home)
+    _, sara = api.pair(home.sara)
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            reminder = home.remind(home.sara)
+            assert await home.delivery.router.run() == []
+            await until(lambda: stage.loudspeaker.heard(1) > 0)
+            await stage.begins_to_speak()
+            assert await rounds(home, 1) == [("queued", "speech_failed")]
+            await stage.stops_speaking(home.sara)
+            await asyncio.sleep(0.3)
+            assert 0 < stage.loudspeaker.heard(1) < REMINDER_SECONDS / 2
+            # It was Sara herself, and she is alone again later. It is still not started again.
+            home.clock.advance(10 * MINUTE + 1)
+            await stage.hears(home.sara)
+            assert home.place(home.sara) == "near"
+            assert await home.round() == [] and stage.voice.texts == [SPELLED]
+            assert [(n["id"], n["spoken"]) for n in api.notifications(sara)] == [(reminder.id, False)]
+
+    scene(play)
+
+
+def test_a_reminder_waits_for_the_answer_before_it_and_is_checked_when_the_answer_ended() -> None:
+    home = Home()
+    kitchen = home.desk("kitchen")
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            await stage.answer("Das ist eine etwas längere Antwort.")
+            home.remind(home.sara)
+            assert await home.delivery.router.run() == []
+            # The reminder is synthesised while the answer is still being played.
+            await until(lambda: stage.voice.texts[1:] == [SPELLED] and 0 < stage.loudspeaker.heard(1) < 0.5)
+            await kitchen.begin()
+            assert await rounds(home, 1) == [("queued", "withdrawn")]
+            await asyncio.sleep(0.3)
+            # The answer is for everyone and was played to its end. The reminder was not.
+            assert stage.loudspeaker.heard(1) == pytest.approx(0.6, abs=CHUNK_SECONDS)
+            assert stage.loudspeaker.heard(2) == 0 and stage.played == []
+
+    scene(play)
+
+
+def test_talking_over_a_reminder_sends_it_to_the_phone_and_it_is_not_started_again() -> None:
+    home = Home()
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            home.remind(home.sara)
+            assert await home.delivery.router.run() == []
+            await until(lambda: stage.loudspeaker.heard(1) > 0)
+            await stage.interrupt()
+            assert await rounds(home, 1) == [("queued", "speech_failed")]
+            await asyncio.sleep(0.3)
+            assert 0 < stage.loudspeaker.heard(1) < REMINDER_SECONDS / 2
+            assert await home.round() == [] and stage.voice.texts == [SPELLED]
+
+    scene(play)
+    assert home.delivery.book.outbox(home.sara.id)[0].played_at is None
+
+
+def test_a_body_that_stops_taking_audio_never_plays_a_reminder_later() -> None:
+    home = Home()
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            # The body stops reading in the middle of an answer.
+            await stage.answer("Eine Antwort für alle.")
+            await until(lambda: stage.loudspeaker.heard(1) > 0)
+            stage.loudspeaker.reading.clear()
+            home.remind(home.sara)
+            assert await home.delivery.router.run() == []
+            await until(lambda: stage.voice.texts[1:] == [SPELLED])
+            await asyncio.sleep(0.2)
+            assert await home.delivery.router.run() == []
+            # The router stops waiting. Whatever the body does later, the reminder stays unheard.
+            home.clock.advance(SAY_SECONDS)
+            assert await rounds(home, 1) == [("queued", "speech_failed")]
+            stage.loudspeaker.reading.set()
+            await until(lambda: stage.loudspeaker.heard(1) >= 0.5)
+            await asyncio.sleep(0.3)
+            assert stage.loudspeaker.heard(2) == 0 and stage.played == []
+
+    scene(play)
+    assert home.delivery.book.outbox(home.sara.id)[0].played_at is None
+
+
+def test_a_body_that_stops_taking_audio_in_the_middle_of_a_reminder_gets_no_more_of_it() -> None:
+    home = Home()
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            home.remind(home.sara)
+            assert await home.delivery.router.run() == []
+            await until(lambda: stage.loudspeaker.heard(1) > 0)
+            stage.loudspeaker.reading.clear()
+            await asyncio.sleep(0.1)
+            taken = stage.loudspeaker.heard(1)
+            home.clock.advance(SAY_SECONDS)
+            assert await rounds(home, 1) == [("queued", "speech_failed")]
+            await asyncio.sleep(0.1)
+            stage.loudspeaker.reading.set()
+            await asyncio.sleep(0.4)
+            # Only the piece that was already on its way to the body when it stopped.
+            assert stage.loudspeaker.heard(1) <= taken + CHUNK_SECONDS
+
+    scene(play)
+
+
+def test_a_body_that_refuses_part_of_a_reminder_did_not_play_it() -> None:
+    home = Home()
+    api = Phones(home)
+    _, sara = api.pair(home.sara)
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            stage.loudspeaker.takes = REMINDER_SECONDS / 2
+            reminder = home.remind(home.sara)
+            # The end of the reminder arrives, but not all of its audio was taken.
+            assert await rounds(home, 1) == [("queued", "speech_failed")]
+            assert [(n["id"], n["spoken"]) for n in api.notifications(sara)] == [(reminder.id, False)]
+
+    scene(play)
+
+
+@pytest.mark.parametrize("fault", ["silent", "breaks"])
+def test_a_voice_that_fails_plays_nothing_and_writes_no_text(
+    fault: Literal["silent", "breaks"], log: list[str]
+) -> None:
+    home = Home()
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            stage.voice.fault = fault
+            home.remind(home.sara)
+            assert await rounds(home, 1) == [("queued", "speech_failed")]
+            await asyncio.sleep(0.3)
+            # Half a reminder is not played either.
+            assert stage.loudspeaker.heard(1) == 0 and stage.played == []
+            stage.voice.fault = None
+            assert await home.round() == [] and stage.voice.texts == [SPELLED]
+
+    scene(play)
+    written = "\n".join(log)
+    assert "[private]" in written and "Tee" not in written and "T-E-E" not in written
+    assert "erinnern" not in written
+
+
+def test_a_body_that_reports_it_stopped_playing_did_not_play_the_reminder() -> None:
+    home = Home()
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            home.remind(home.sara)
+            assert await home.delivery.router.run() == []
+            await until(lambda: stage.loudspeaker.heard(1) > 0)
+            # What the body's gateway calls when the body says that it stopped.
+            stage.announcements.hush()
+            assert await rounds(home, 1) == [("queued", "speech_failed")]
+            await asyncio.sleep(0.3)
+            assert stage.loudspeaker.heard(1) < REMINDER_SECONDS / 2
+
+    scene(play)
+
+
+def test_a_voice_that_is_too_slow_is_not_heard_after_the_router_gave_up() -> None:
+    home = Home()
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            await stage.hears(home.sara)
+            stage.voice.wait = asyncio.Event()
+            home.remind(home.sara)
+            assert await home.delivery.router.run() == []
+            await until(lambda: stage.voice.texts == [SPELLED])
+            home.clock.advance(SAY_SECONDS)
+            assert await rounds(home, 1) == [("queued", "speech_failed")]
+            stage.voice.wait.set()
+            await asyncio.sleep(0.5)
+            assert stage.loudspeaker.heard(1) == 0 and stage.played == []
+
+    scene(play)
+
+
+def test_private_text_stays_out_of_the_logs_whoever_writes_the_line() -> None:
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="TRACE", format="{message}")
+    try:
+        keep_out_of_logs("  Zahnarzt um drei  ")
+        keep_out_of_logs("Zahnarzt")
+        keep_out_of_logs("")
+        logger.warning("Synthese ohne Ton für [Zahnarzt um drei], nicht im Kontext")
+        logger.opt(exception=RuntimeError("x")).error("Fehler bei 'Zahnarzt um drei '")
+        logger.info("Etwas anderes")
+    finally:
+        logger.remove(sink)
+    written = "".join(lines)
+    assert "Zahnarzt" not in written and written.count("[private]") == 2 and "Etwas anderes" in written
 
 
 # Phones ------------------------------------------------------------------------
