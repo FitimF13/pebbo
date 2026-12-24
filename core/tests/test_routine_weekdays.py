@@ -567,7 +567,10 @@ def test_the_known_fields_are_those_the_model_is_told_about() -> None:
 
 def lamp(extra: dict[str, Any]) -> dict[str, Any]:
     """A lamp every day at two, with more arguments than the tool takes."""
-    arguments = {"name": "Küchenlicht", **extra}
+    return lamp_with({"name": "Küchenlicht", **extra})
+
+
+def lamp_with(arguments: object) -> dict[str, Any]:
     return light("14:00", actions=[{"type": "tool", "tool": TURN_ON, "arguments": arguments}])
 
 
@@ -577,9 +580,13 @@ LOST: list[dict[str, Any]] = [
     light(trigger={"type": "time", "at": "14:00", "conditions": [{"type": "weekday", "days": ["Mo"]}]}),
     lamp({"weekdays": ["Mo"]}),
     lamp({"repeat": "jeden Montag"}),
+    lamp({"weekday": 0}),
+    lamp({"sunday": False}),
+    lamp_with('{"name": "Küchenlicht", "weekdays": ["Mo"]}'),
+    lamp_with([{"name": "Küchenlicht"}, {"weekdays": ["Mo"]}]),
     light(trigger={"type": "time", "at": "14:00", "from": "Mo", "to": "Fr"}),
 ]
-LOST_WHERE = ["beside", "singular", "inside", "tool", "tool words", "range"]
+LOST_WHERE = ["beside", "singular", "inside", "tool", "tool words", "zero", "false", "text", "list", "range"]
 
 
 @pytest.mark.parametrize("routine", LOST, ids=LOST_WHERE)
@@ -648,7 +655,9 @@ def test_days_in_a_field_of_another_kind_are_never_dropped(
 
 
 @pytest.mark.parametrize(
-    "extra", [{"date": "2027-02-01"}, {"every": "2 weeks"}, {"interval": 2}, {"except": "Feiertage"}], ids=str
+    "extra",
+    [{"date": "2027-02-01"}, {"every": "2 weeks"}, {"interval": 2}, {"except": "Feiertage"}, {"once": False}],
+    ids=str,
 )
 def test_a_trigger_or_condition_with_an_unknown_field_is_refused(
     store: Store, sara: Person, door: Door, extra: dict[str, Any]
@@ -661,8 +670,14 @@ def test_a_trigger_or_condition_with_an_unknown_field_is_refused(
         assert said == "Eine Bedingung habe ich nicht verstanden."
 
 
+@pytest.mark.parametrize("trigger", CLOCKS, ids=by_type)
+def test_a_range_on_a_clock_trigger_is_refused(store: Store, sara: Person, trigger: dict[str, Any]) -> None:
+    said = taught(store, sara, trigger=trigger | {"from": 1, "to": 5})
+    assert said == "Eine Angabe zum Start habe ich nicht verstanden. Wann soll die Routine laufen?"
+
+
 @pytest.mark.parametrize(
-    "extra", [{"date": ""}, {"once": False}, {"rule": {}}, {"repeat": "täglich"}, {"who": "ich"}], ids=str
+    "extra", [{"date": ""}, {"once": None}, {"rule": {}}, {"repeat": "täglich"}, {"who": "ich"}], ids=str
 )
 def test_a_field_that_limits_nothing_needs_no_question(
     store: Store, sara: Person, extra: dict[str, Any]
@@ -703,3 +718,149 @@ def test_the_day_a_tool_asks_for_reaches_the_tool_through_the_chat(
     )
     assert said.endswith(SAVE_QUESTION)
     assert home.only().actions[0]["arguments"] == {"day": day}
+
+
+UNCLEAR_ACTION = "Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal."
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    ['{"name": "Küchenlicht"}', [{"name": "Küchenlicht"}], ["Küchenlicht"], "Küchenlicht", 0, False],
+)
+def test_arguments_that_are_no_object_never_reach_every_device(
+    home: Home, sara: Person, arguments: object
+) -> None:
+    phone = home.phone(sara)
+    assert phone.says("Um zwei das Küchenlicht an", TEACH, routine=lamp_with(arguments)) == UNCLEAR_ACTION
+    assert phone.says("Ja", YES) == NOTHING_OPEN
+    assert not home.statuses() and not switched_days(home)
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"trigger": 1},
+        {"trigger": ["time", "14:00"]},
+        {"trigger": '{"type": "time", "at": "14:00"}'},
+        {"conditions": 0},
+        {"conditions": False},
+        {"conditions": '[{"type": "quiet_hours"}]'},
+        {"conditions": [{}]},
+        {"conditions": [None]},
+        {"conditions": [[{"type": "quiet_hours"}]]},
+        {"actions": 0},
+        {"actions": '[{"type": "say", "text": "Hallo"}]'},
+        {"actions": [{"type": "say", "text": "Hallo"}, None]},
+        {"actions": [{"type": "say", "text": "Hallo"}, {}]},
+        {"actions": [[{"type": "say", "text": "Hallo"}]]},
+    ],
+    ids=str,
+)
+def test_a_part_of_the_wrong_kind_is_never_taken_for_an_empty_one(
+    store: Store, sara: Person, part: dict[str, Any]
+) -> None:
+    assert taught(store, sara, **({"trigger": CLOCKS[0]} | part)) != SAVE_QUESTION
+    assert not routine_book(store).routines()
+
+
+SAME: list[dict[str, Any]] = [
+    {"description": "Jeden Montag um zwei"},
+    {"description": "Schaltet am Montag das Küchenlicht ein"},
+    {"repeat": "montags"},
+    {"weekday": [1]},
+    {"days": ["Mo"]},
+]
+
+
+@pytest.mark.parametrize("extra", SAME, ids=str)
+def test_days_that_were_understood_already_need_no_question(
+    home: Home, sara: Person, extra: dict[str, Any]
+) -> None:
+    phone = home.phone(sara)
+    monday_only = {"type": "time", "at": "14:00", "weekdays": ["Mo"]}
+    for routine in (
+        light(trigger=monday_only, **extra),
+        light(trigger=monday_only | extra),
+        lamp(extra) | {"trigger": monday_only},
+    ):
+        said = phone.says("Jeden Montag um zwei das Licht an", TEACH, routine=routine)
+        assert "Am Montag um 14:00" in said and said.endswith(SAVE_QUESTION)
+    phone.says("Ja", YES)
+    assert switched_days(home) == [0]
+
+
+def test_days_understood_in_a_condition_need_no_question_either(store: Store, sara: Person) -> None:
+    said = taught(
+        store,
+        sara,
+        trigger=EVENTS[0],
+        conditions=[{"type": "weekday", "days": ["Mo"]}],
+        description="Wenn ich am Montag heimkomme",
+    )
+    assert said == SAVE_QUESTION
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Jeden Dienstag um zwei",
+        "Montag und Freitag um zwei",
+        "Täglich ausser Montag",
+        "Nicht am Montag",
+        "Jeden zweiten Montag",
+        "Jeden 1. Montag im Monat",
+        "werktags um zwei",
+    ],
+)
+def test_days_that_differ_from_the_understood_ones_still_need_a_question(
+    store: Store, sara: Person, words: str
+) -> None:
+    trigger = CLOCKS[0] | {"weekdays": ["Mo"]}
+    assert taught(store, sara, trigger=trigger, description=words) == WORDS
+    assert taught(store, sara, trigger=trigger | {"description": words}) == WORDS
+
+
+@pytest.mark.parametrize("extra", [{"every": 2}, {"every": "2"}, {"interval": [2]}], ids=str)
+def test_a_number_beside_the_days_is_not_taken_for_one(
+    store: Store, sara: Person, extra: dict[str, Any]
+) -> None:
+    trigger = CLOCKS[0] | {"weekdays": ["Di"]} | extra
+    assert taught(store, sara, trigger=trigger).startswith("Eine Angabe zum Start")
+
+
+@pytest.mark.parametrize("extra", [{"friday": 1}, {"onFriday": "Mo"}, {"weekend": [1]}], ids=str)
+def test_a_field_named_after_another_day_does_not_repeat_the_days(
+    store: Store, sara: Person, extra: dict[str, Any]
+) -> None:
+    trigger = CLOCKS[0] | {"weekdays": ["Mo"]}
+    assert taught(store, sara, trigger=trigger | extra) == WORDS
+    assert taught(store, sara, trigger=trigger, **extra) == WORDS
+
+
+@pytest.mark.parametrize("words", ["Mo bis Fr um zwei", "Mo - Fr um zwei"])
+def test_a_range_is_not_its_two_ends(store: Store, sara: Person, words: str) -> None:
+    trigger = CLOCKS[0] | {"weekdays": ["Mo", "Fr"]}
+    assert taught(store, sara, trigger=trigger, description=words) == WORDS
+
+
+@pytest.mark.parametrize("words", ["So wie immer", "Licht für die Montage"])
+def test_ordinary_words_are_no_days(store: Store, sara: Person, words: str) -> None:
+    assert taught(store, sara, trigger=CLOCKS[0], note=words) == SAVE_QUESTION
+
+
+@pytest.mark.parametrize("words", ["So um zwei", "So", "Mo wie immer"])
+def test_a_short_day_is_still_one(store: Store, sara: Person, words: str) -> None:
+    assert taught(store, sara, trigger=CLOCKS[0], note=words) == WORDS
+
+
+def test_the_next_attempt_knows_why_the_last_one_was_refused(home: Home, sara: Person) -> None:
+    def asked() -> str:
+        return str(home.ollama.asked("structure")[-1]["messages"][0]["content"])
+
+    phone = home.phone(sara)
+    phone.says("Montags um zwei das Licht an", TEACH, routine=LOST[0])
+    assert WORDS not in asked()
+    said = phone.says("Am Montag", TEACH, routine=light(trigger=CLOCKS[0] | {"weekdays": ["Mo"]}))
+    assert WORDS in asked() and said.endswith(SAVE_QUESTION)
+    phone.says("Lieber um drei", TEACH, routine=light("15:00"))
+    assert WORDS not in asked()
