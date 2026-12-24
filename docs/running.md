@@ -75,7 +75,7 @@ Details and more examples are in [routines, calendar and the morning briefing](r
 
 Pebbo controls lights, switches and media players through Home Assistant's MCP server, and music through Music Assistant inside Home Assistant. Add Home Assistant in the control centre, tab **Integrationen**, with its address (for example `http://192.168.1.20:8123/api/mcp/assist`) and a long-lived access token. Then say what you want, in any words: "Mach das Licht im Wohnzimmer an", "Ist die Stehlampe noch an?" or "Pause die Musik". Pebbo knows the current state of the exposed devices for recognised household members, never for guests. MCP servers must be on the home network unless the owner explicitly allows a public address. See [smart home and music](smart-home.md) for the step-by-step setup.
 
-No Home Assistant yet? `uv run python -m pebbo.homestack install` in `core/` sets one up with Music Assistant in containers that only this PC reaches and that have no way to the internet. It needs a running Docker and downloads about 1.5 GB once. Read [home stack](home-stack.md) first: its first start with the real images has not been recorded yet.
+No Home Assistant yet? `uv run python -m pebbo.homestack install` in `core/` sets one up with Music Assistant in containers that only this PC reaches and that have no way to the internet. It needs a running Docker Engine 28.3.3 or newer on this PC and downloads about 1.5 GB once. Read [home stack](home-stack.md) first: its first start with the real images has not been recorded yet, and the browser that shows its pages is not protected yet.
 
 ## A Pebbo body
 

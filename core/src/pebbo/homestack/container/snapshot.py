@@ -1,8 +1,11 @@
 """Snapshots of the home stack's data, taken while its services are stopped.
 
 Runs in a container without any network. The stack directory is mounted at ``/stack``;
-archives are kept in ``/stack/backups``. Nothing is ever deleted: a restore moves the
-current data to ``/stack/replaced`` first.
+archives are kept in ``/stack/backups``. Nothing of the owner's is ever deleted: a restore
+moves the current data to ``/stack/replaced`` first.
+
+A snapshot holds Home Assistant's accounts and sign-ins. Archives and the folders around them
+are created for their owner only (mode 0600 and 0700).
 
     snapshot.py create NAME
     snapshot.py restore NAME [--stamp STAMP]
@@ -12,12 +15,15 @@ current data to ``/stack/replaced`` first.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
+import shutil
 import sys
 import tarfile
 import time
+import zlib
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
@@ -27,6 +33,7 @@ SKIPPED = ("music-assistant/.cache",)
 BACKUPS = "backups"
 REPLACED = "replaced"
 SUFFIX = ".tar.gz"
+_BINARY = getattr(os, "O_BINARY", 0)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 
 
@@ -57,12 +64,15 @@ def create(root: Path, name: str) -> Path:
     directories = [directory for directory in DATA_DIRECTORIES if (root / directory).is_dir()]
     if not directories:
         raise SnapshotError("There is no data to snapshot yet.")
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     partial = target.with_name("." + target.name + ".partial")
     try:
-        with tarfile.open(partial, "w:gz") as archive:
+        # Private from the first byte, not only once it is complete.
+        descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _BINARY, 0o600)
+        with os.fdopen(descriptor, "wb") as file, tarfile.open(fileobj=file, mode="w:gz") as archive:
             for directory in directories:
                 archive.add(root / directory, arcname=directory, filter=_kept)
+        os.chmod(partial, 0o600)
         os.replace(partial, target)
     finally:
         partial.unlink(missing_ok=True)
@@ -100,17 +110,43 @@ def restore(root: Path, name: str, stamp: str) -> list[str]:
             directories = sorted(_top_level(archive))
             if not directories:
                 raise SnapshotError("This snapshot is empty.")
-            staging.mkdir()
+            staging.mkdir(mode=0o700)
             archive.extractall(staging, filter="data")
-    except (tarfile.TarError, OSError) as error:
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as error:
+        # Only the half-unpacked copy made a moment ago. The data itself was not touched yet.
+        shutil.rmtree(staging, ignore_errors=True)
         raise SnapshotError(f"The snapshot cannot be read ({type(error).__name__}).") from None
-    for directory in directories:
-        current = root / directory
-        if current.exists():
-            kept.mkdir(parents=True, exist_ok=True)
-            os.replace(current, kept / directory)
-        os.replace(staging / directory, current)
-    staging.rmdir()
+    moved: list[str] = []
+    placed: list[str] = []
+    try:
+        (root / REPLACED).mkdir(mode=0o700, exist_ok=True)
+        for directory in directories:
+            if (root / directory).exists():
+                kept.mkdir(mode=0o700, exist_ok=True)
+                os.replace(root / directory, kept / directory)
+                moved.append(directory)
+        for directory in directories:
+            os.replace(staging / directory, root / directory)
+            placed.append(directory)
+    except OSError as error:
+        try:
+            # Undo in reverse, so the stack is as it was before.
+            for directory in placed:
+                os.replace(root / directory, staging / directory)
+            for directory in moved:
+                os.replace(kept / directory, root / directory)
+            outcome = "The data is as it was."
+        except OSError:
+            outcome = f"Parts of the data are in {REPLACED}/{stamp} and .restore-{stamp}."
+        else:
+            shutil.rmtree(staging, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                kept.rmdir()
+        raise SnapshotError(
+            f"The snapshot could not be put in place ({type(error).__name__}). {outcome}"
+        ) from None
+    with contextlib.suppress(OSError):
+        staging.rmdir()
     return directories
 
 

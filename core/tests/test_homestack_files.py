@@ -1,15 +1,20 @@
 """The home stack's files: pinned images, the compose project and the scripts in its containers."""
 
 import asyncio
+import hashlib
 import io
 import json
+import os
 import re
+import sys
 import tarfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from pebbo.homestack import docker as engine
 from pebbo.homestack import images, layout
 from pebbo.homestack.container import forward, netcheck, snapshot
 from pebbo.homestack.layout import (
@@ -80,6 +85,9 @@ def test_the_services_share_a_network_without_a_way_out() -> None:
         # Neither starts before the sandbox proved that it is sealed.
         assert service["depends_on"] == {SANDBOX: {"condition": "service_healthy"}}
     assert services()[SANDBOX]["healthcheck"]["test"][-1] == "/opt/pebbo/netcheck.py"
+    # One slow answer on a busy computer is not yet an open network.
+    assert services()[SANDBOX]["healthcheck"]["retries"] == 3
+    assert services()[SANDBOX]["healthcheck"]["timeout"] == "10s"
     assert services()[SNAPSHOT]["network_mode"] == "none"
     # The gateway is the only container that also sits on a network with a way out.
     assert [name for name, service in services().items() if "edge" in service.get("networks", [])] == [
@@ -186,11 +194,32 @@ def test_write_creates_the_stack_and_is_repeatable(tmp_path: Path) -> None:
     directory = tmp_path / "home-stack"
     changed = layout.write(directory, Settings(), "20270101T000000Z")
     assert "compose.yaml" in changed and "homeassistant/.storage/onboarding" in changed
-    for name in (*layout.DIRECTORIES, layout.SECRETS):
+    assert layout.PRIVATE_DIRECTORIES == ("secrets", "backups", "replaced")
+    for name in (*layout.DIRECTORIES, *layout.PRIVATE_DIRECTORIES):
         assert (directory / name).is_dir()
     assert b"\r" not in (directory / "compose.yaml").read_bytes()
     assert layout.write(directory, Settings(), "20270101T000001Z") == []
     assert list((directory / layout.REPLACED).iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs POSIX access rights")
+def test_write_keeps_the_stack_to_its_owner_and_closes_it_again(tmp_path: Path) -> None:
+    directory = tmp_path / "home-stack"
+    for folder in (directory, directory / "backups"):
+        folder.mkdir()
+        folder.chmod(0o755)
+    assert layout.open_to_others(directory) == ["the folder itself", "backups"]
+
+    layout.write(directory, Settings(), "20270101T000000Z")
+
+    for private in (directory, *(directory / name for name in layout.PRIVATE_DIRECTORIES)):
+        assert private.stat().st_mode & 0o777 == 0o700, private
+    assert layout.open_to_others(directory) == []
+    # What the containers' unprivileged user reads stays readable: Docker mounts each file by itself.
+    assert (directory / "tools" / "netcheck.py").stat().st_mode & 0o044 == 0o044
+    (directory / "replaced").chmod(0o750)
+    assert layout.open_to_others(directory) == ["replaced"]
+    assert layout.open_to_others(tmp_path / "missing") == []
 
 
 def test_write_keeps_what_the_owner_changed_and_what_it_replaces(tmp_path: Path) -> None:
@@ -397,6 +426,90 @@ def test_a_restore_moves_the_current_data_aside_instead_of_deleting_it(tmp_path:
         snapshot.restore(tmp_path, "before", "20270102T000000Z")
 
 
+@pytest.mark.skipif(os.name != "posix", reason="needs POSIX access rights")
+def test_snapshots_and_what_a_restore_keeps_are_for_their_owner_only(tmp_path: Path) -> None:
+    _stack(tmp_path)
+    previous = os.umask(0o022)
+    try:
+        target = snapshot.create(tmp_path, "before")
+        snapshot.restore(tmp_path, "before", "20270102T000000Z")
+    finally:
+        os.umask(previous)
+    assert target.stat().st_mode & 0o777 == 0o600
+    for folder in ("backups", "replaced", "replaced/20270102T000000Z"):
+        assert (tmp_path / folder).stat().st_mode & 0o777 == 0o700, folder
+
+
+def test_a_snapshot_that_ends_early_is_refused_and_leaves_nothing_behind(tmp_path: Path) -> None:
+    _stack(tmp_path)
+    (tmp_path / "homeassistant" / "large.bin").write_bytes(os.urandom(200_000))
+    target = snapshot.create(tmp_path, "cut")
+    target.write_bytes(target.read_bytes()[: target.stat().st_size // 2])
+    before = _files(tmp_path)
+
+    with pytest.raises(snapshot.SnapshotError, match="cannot be read"):
+        snapshot.restore(tmp_path, "cut", "20270102T000000Z")
+
+    assert _files(tmp_path) == before
+    assert not list(tmp_path.glob(".restore-*")) and not (tmp_path / "replaced").exists()
+
+
+def _files(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()
+    }
+
+
+def _failing_replace(monkeypatch: pytest.MonkeyPatch, fails: set[int]) -> None:
+    """Let chosen moves of a restore fail, counted from 1."""
+    real, count = os.replace, [0]
+
+    def replace(source: Any, target: Any) -> None:
+        count[0] += 1
+        if count[0] in fails:
+            raise PermissionError("synthetic")
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+def test_a_restore_that_cannot_finish_puts_everything_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stack(tmp_path)
+    snapshot.create(tmp_path, "before")
+    (tmp_path / "homeassistant" / "configuration.yaml").write_text("later: 1\n", encoding="utf-8")
+    before = _files(tmp_path)
+
+    # Both folders are moved aside, the first is put in place, the second cannot be.
+    _failing_replace(monkeypatch, {4})
+    with pytest.raises(snapshot.SnapshotError) as raised:
+        snapshot.restore(tmp_path, "before", "20270102T000000Z")
+
+    assert str(raised.value) == (
+        "The snapshot could not be put in place (PermissionError). The data is as it was."
+    )
+    assert _files(tmp_path) == before
+    assert not list(tmp_path.glob(".restore-*")) and list((tmp_path / "replaced").iterdir()) == []
+
+
+def test_a_restore_that_cannot_be_undone_says_where_the_data_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stack(tmp_path)
+    snapshot.create(tmp_path, "before")
+    (tmp_path / "homeassistant" / "configuration.yaml").write_text("later: 1\n", encoding="utf-8")
+    before = {name: data for name, data in _files(tmp_path).items() if not name.startswith("backups/")}
+
+    _failing_replace(monkeypatch, {4, 5})
+    with pytest.raises(snapshot.SnapshotError, match=r"replaced/20270102T000000Z and \.restore-20270102T"):
+        snapshot.restore(tmp_path, "before", "20270102T000000Z")
+
+    # Nothing was deleted: every file of before is in the folder of what was replaced.
+    kept = _files(tmp_path / "replaced" / "20270102T000000Z")
+    assert {name: data for name, data in before.items() if not name.startswith("secrets/")} == kept
+
+
 def _archive(target: Path, member: str) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(target, "w:gz") as archive:
@@ -442,3 +555,180 @@ def test_the_snapshot_tool_reports_in_json(tmp_path: Path, capsys: pytest.Captur
     }
     assert snapshot.main(["restore", "missing"], tmp_path) == 1
     assert "no snapshot named missing" in json.loads(capsys.readouterr().out)["error"]
+
+
+# --- only this computer's own Docker ---
+
+SOCKET = "unix:///var/run/docker.sock"
+PIPE = "npipe:////./pipe/docker_engine"
+
+
+def _docker_settings(home: Path, current: object = None, contexts: dict[str, object] | None = None) -> Path:
+    """The files a Docker client keeps: its configuration and its named contexts."""
+    folder = home / ".docker"
+    folder.mkdir(parents=True, exist_ok=True)
+    if current is not None:
+        (folder / "config.json").write_text(json.dumps({"currentContext": current}), encoding="utf-8")
+    for name, host in (contexts or {}).items():
+        meta = folder / "contexts" / "meta" / hashlib.sha256(name.encode()).hexdigest()
+        meta.mkdir(parents=True)
+        described = {"Name": name, "Metadata": {}, "Endpoints": {"docker": {"Host": host}}}
+        (meta / "meta.json").write_text(json.dumps(described), encoding="utf-8")
+    return folder
+
+
+def test_without_a_setting_docker_is_the_default_engine_of_this_computer(tmp_path: Path) -> None:
+    assert engine.local_endpoint({}, tmp_path, windows=False) == SOCKET
+    assert engine.local_endpoint({}, tmp_path, windows=True) == PIPE
+    empty = {"DOCKER_HOST": "  ", "DOCKER_CONTEXT": "default"}
+    assert engine.local_endpoint(empty, tmp_path, windows=False) == SOCKET
+    _docker_settings(tmp_path, current="default")
+    assert engine.local_endpoint({}, tmp_path, windows=True) == PIPE
+    (tmp_path / ".docker" / "config.json").write_text("{}", encoding="utf-8")
+    assert engine.local_endpoint({}, tmp_path, windows=True) == PIPE
+
+
+@pytest.mark.parametrize(
+    ("host", "windows"),
+    [
+        ("unix:///run/user/1000/docker.sock", False),
+        ("unix:///home/synthetic/.docker/desktop/docker.sock", False),
+        ("npipe:////./pipe/docker_engine", True),
+        ("npipe:////./pipe/dockerDesktopLinuxEngine", True),
+    ],
+)
+def test_a_local_socket_or_pipe_is_used_wherever_it_is_set(tmp_path: Path, host: str, windows: bool) -> None:
+    assert engine.local_endpoint({"DOCKER_HOST": f" {host} "}, tmp_path, windows=windows) == host
+    _docker_settings(
+        tmp_path, current="desktop", contexts={"desktop": host, "other": "tcp://192.0.2.10:2376"}
+    )
+    assert engine.local_endpoint({}, tmp_path, windows=windows) == host
+    assert engine.local_endpoint({"DOCKER_CONTEXT": "desktop"}, tmp_path, windows=windows) == host
+    elsewhere = _docker_settings(tmp_path / "elsewhere", current="rootless", contexts={"rootless": host})
+    assert engine.local_endpoint({"DOCKER_CONFIG": str(elsewhere)}, tmp_path / "unused", windows) == host
+
+
+@pytest.mark.parametrize(
+    ("host", "windows"),
+    [
+        ("tcp://192.0.2.10:2376", False),
+        ("tcp://192.0.2.10:2376", True),
+        ("tcp://127.0.0.1:2375", False),  # may be a tunnel to another computer
+        ("tcp://localhost:2375", True),
+        ("ssh://synthetic@192.0.2.10", False),
+        ("https://docker.example:2376", False),
+        ("192.0.2.10:2375", False),
+        ("fd://", False),
+        ("npipe:////192.0.2.10/pipe/docker_engine", True),  # a pipe on another computer
+        ("npipe:////fileserver/pipe/docker_engine", True),
+        ("npipe:////./pipe/docker_engine/../../../192.0.2.10/pipe/docker_engine", True),
+        ("npipe:////./pipe/", True),
+        ("npipe://./pipe/docker_engine", True),
+        ("npipe:////./pipe/docker_engine", False),
+        ("unix:///var/run/docker.sock", True),
+        ("unix://docker.sock", False),
+        ("unix://", False),
+        ("unix:///var/run/docker.sock tcp://192.0.2.10:2376", False),
+    ],
+)
+def test_an_engine_that_is_not_a_local_socket_or_pipe_is_refused(
+    tmp_path: Path, host: str, windows: bool
+) -> None:
+    _docker_settings(tmp_path, current="work", contexts={"work": host, "local": SOCKET})
+    settings: list[dict[str, str]] = [{"DOCKER_HOST": host}, {"DOCKER_CONTEXT": "work"}, {}]
+    for environment in settings:
+        with pytest.raises(engine.NotLocal, match="not on this computer") as raised:
+            engine.local_endpoint(environment, tmp_path, windows=windows)
+        # Safe to show: neither the address nor the name of the context is repeated.
+        assert host not in str(raised.value) and "work" not in str(raised.value)
+
+
+def test_the_setting_that_docker_itself_would_follow_decides(tmp_path: Path) -> None:
+    remote = "tcp://192.0.2.10:2376"
+    _docker_settings(tmp_path, current="work", contexts={"work": remote, "local": SOCKET})
+
+    assert engine.local_endpoint({"DOCKER_CONTEXT": "local"}, tmp_path, windows=False) == SOCKET
+    both = {"DOCKER_HOST": "unix:///run/docker.sock", "DOCKER_CONTEXT": "work"}
+    assert engine.local_endpoint(both, tmp_path, windows=False) == "unix:///run/docker.sock"
+    with pytest.raises(engine.NotLocal):
+        engine.local_endpoint({"DOCKER_HOST": remote, "DOCKER_CONTEXT": "local"}, tmp_path, windows=False)
+
+
+@pytest.mark.parametrize("damage", ["no such context", "no address", "not JSON", "configuration not JSON"])
+def test_settings_that_cannot_be_read_are_never_replaced_by_a_guess(tmp_path: Path, damage: str) -> None:
+    folder = _docker_settings(tmp_path, current="work", contexts={"work": SOCKET})
+    meta = folder / "contexts" / "meta" / hashlib.sha256(b"work").hexdigest() / "meta.json"
+    if damage == "no such context":
+        meta.unlink()
+    elif damage == "no address":
+        meta.write_text(
+            json.dumps({"Name": "work", "Endpoints": {"docker": {"Host": None}}}), encoding="utf-8"
+        )
+    elif damage == "not JSON":
+        meta.write_text("{", encoding="utf-8")
+    else:
+        (folder / "config.json").write_text("{", encoding="utf-8")
+
+    with pytest.raises(engine.NotLocal, match="cannot be read, so its engine is unknown"):
+        engine.local_endpoint({}, tmp_path, windows=False)
+
+
+def test_every_docker_command_names_its_engine(tmp_path: Path) -> None:
+    seen: list[tuple[list[str], Path | None]] = []
+
+    def runner(arguments: Sequence[str], cwd: Path | None, timeout: float) -> engine.Completed:
+        seen.append((list(arguments), cwd))
+        return engine.Completed(0, "")
+
+    docker = engine.Docker(tmp_path, "pebbo-home", SOCKET, runner)
+    docker.client_problem()
+    docker.engine_problem()
+    docker.has_image("synthetic")
+    docker.pull("synthetic")
+    docker.inspect("container", "synthetic")
+    docker.up()
+    docker.services()
+    docker.exec(SANDBOX, "true")
+    docker.tool(SNAPSHOT, "list")
+    docker.compose("stop")
+
+    assert len(seen) == 10
+    for line, _ in seen:
+        assert line[:3] == ["docker", "--host", SOCKET]
+        assert line.count("--host") == 1 and "--context" not in line
+    project = ["compose", "--project-name", "pebbo-home", "--file", "compose.yaml", "--ansi", "never"]
+    assert [line[3:10] == project and cwd == tmp_path for line, cwd in seen[5:]] == [True] * 5
+
+
+def test_a_command_inherits_no_setting_for_another_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DOCKER_HOST", "tcp://192.0.2.10:2376")
+    monkeypatch.setenv("DOCKER_CONTEXT", "work")
+    monkeypatch.setenv("DOCKER_TLS_VERIFY", "1")
+    monkeypatch.setenv("DOCKER_CERT_PATH", "synthetic")
+    monkeypatch.setenv("PEBBO_SYNTHETIC", "kept")
+    names = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CLI_HINTS")
+    script = f"import os; print([os.environ.get(name) for name in {(*names, 'PEBBO_SYNTHETIC')!r}])"
+
+    done = engine.run([sys.executable, "-c", script], None, 60)
+
+    assert done.ok and done.output.strip() == "[None, None, None, None, 'false', 'kept']"
+    assert engine.run(["pebbo-synthetic-program-that-does-not-exist"], None, 5).code == 127
+
+
+@pytest.mark.parametrize(
+    ("answer", "problem"),
+    [
+        (engine.Completed(1, "", "Cannot connect"), "Docker is not running."),
+        (engine.Completed(0, "\n"), "The version of the Docker engine cannot be read."),
+        (engine.Completed(0, "27.5.1\n"), "Docker Engine 27.5.1 is older than 28.3.3."),
+        (engine.Completed(0, "28.3.2\n"), "Docker Engine 28.3.2 is older than 28.3.3."),
+        (engine.Completed(0, "28.3.3\n"), None),
+        (engine.Completed(0, "v29.1.0-rc.2\n"), None),
+    ],
+)
+def test_the_engine_must_keep_local_ports_local(
+    tmp_path: Path, answer: engine.Completed, problem: str | None
+) -> None:
+    docker = engine.Docker(tmp_path, "pebbo-home", SOCKET, lambda arguments, cwd, timeout: answer)
+    found = docker.engine_problem()
+    assert found == problem or (found is not None and problem is not None and found.startswith(problem))

@@ -252,7 +252,27 @@ class Client:
         finally:
             connection.close()
 
+    def long_lived_tokens(self, access_token: str) -> list[tuple[str, str]]:
+        """The account's long-lived access tokens, each as its id and its name."""
+        (answer,) = self._commands(access_token, {"type": "auth/refresh_tokens"})
+        listed = answer.get("result")
+        if not answer.get("success") or not isinstance(listed, list):
+            raise HomeAssistantError("Home Assistant did not list its access tokens.")
+        return [
+            (str(token.get("id")), str(token.get("client_name")))
+            for token in listed
+            if isinstance(token, dict) and token.get("type") == "long_lived_access_token"
+        ]
+
+    def delete_token(self, access_token: str, token_id: str) -> None:
+        """Revoke one access token of the account by its id."""
+        command = {"type": "auth/delete_refresh_token", "refresh_token_id": token_id}
+        (answer,) = self._commands(access_token, command)
+        if not answer.get("success"):
+            raise HomeAssistantError("Home Assistant did not revoke Pebbo's earlier access token.")
+
     def long_lived_token(self, access_token: str, name: str) -> str:
+        """Create a long-lived access token. Home Assistant refuses a name the account has already."""
         command = {"type": "auth/long_lived_access_token", "client_name": name}
         (answer,) = self._commands(access_token, {**command, "lifespan": TOKEN_LIFESPAN_DAYS})
         token = answer.get("result")

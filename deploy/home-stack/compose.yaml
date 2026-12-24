@@ -41,8 +41,8 @@ services:
         - "-P"
         - "/opt/pebbo/netcheck.py"
       interval: "10s"
-      timeout: "5s"
-      retries: 1
+      timeout: "10s"
+      retries: 3
   gateway:
     image: "ghcr.io/home-assistant/home-assistant:2026.12.2@sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d"
     pull_policy: "never"

@@ -13,6 +13,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import time
 from collections.abc import Callable
@@ -42,9 +43,16 @@ from pebbo.homestack.layout import (
 MCP_PATH = "/api/mcp/assist"
 OWNER_NAME = "Owner"
 OWNER_USERNAME = "owner"
-TOKEN_NAME = "Pebbo"  # noqa: S105 - a label, not a secret
+# Pebbo's access token is named after this stack: the prefix and eight random characters that
+# are made once. Only a token with exactly that name is ever replaced.
+TOKEN_PREFIX = "Pebbo"  # noqa: S105 - a label, not a secret
 TOKEN_FILE = "home-assistant-token"  # noqa: S105 - a file name
+TOKEN_NAME_FILE = "home-assistant-token-name"  # noqa: S105 - a file name
 LOGIN_FILE = "home-assistant-first-login.txt"
+# The first-run steps of the audited Home Assistant, and the two that the stack's files mark
+# as done, so that Home Assistant never asks for a location or for analytics.
+FIRST_RUN_STEPS = frozenset({"user", "core_config", "analytics", "integration"})
+PREPARED_STEPS = ("core_config", "analytics")
 _LABELS = {
     SANDBOX: "the sealed network",
     GATEWAY: "the local gateway",
@@ -53,10 +61,17 @@ _LABELS = {
 }
 # Top-level entries of Home Assistant's configuration that make it call out by itself.
 OUTBOUND_ENTRIES = ("default_config", "cloud", "homeassistant_alerts", "my")
+_REQUIREMENTS = "Docker Engine 28.3.3 or newer with Docker Compose 2.20 or newer"
 _RECONNECT = (
     "Home Assistant has an account already, but Pebbo has no valid access token for it. Create a "
     "long-lived access token in Home Assistant under your profile > Security and connect it as an "
     "existing Home Assistant."
+)
+_UNPREPARED = (
+    "Home Assistant's first run is not in the state Pebbo prepares: it would still ask for a "
+    "location or for analytics, or it has a step this version of Pebbo does not know. Pebbo "
+    "created no account. Finish the first run yourself and connect it as an existing Home "
+    "Assistant, or install the home stack into an empty folder."
 )
 
 
@@ -88,11 +103,19 @@ def _stamp() -> str:
 
 def _port_free(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        # Where it exists, this makes the bind fail next to a listener on every address too.
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:
+            probe.setsockopt(socket.SOL_SOCKET, exclusive, 1)
         try:
             probe.bind((LOOPBACK, port))
         except OSError:
             return False
     return True
+
+
+def _has_docker() -> bool:
+    return shutil.which("docker") is not None
 
 
 def _last_json(text: str) -> dict[str, Any]:
@@ -148,9 +171,12 @@ class HomeStack:
         *,
         language: str = "de",
         runner: engine.Runner = engine.run,
+        endpoint: Callable[[], str] = engine.local_endpoint,
+        has_docker: Callable[[], bool] = _has_docker,
         port_free: Callable[[int], bool] = _port_free,
         stamp: Callable[[], str] = _stamp,
         sleep: Callable[[float], None] = time.sleep,
+        posix: bool | None = None,
     ) -> None:
         self.settings = settings or Settings()
         self.language = language
@@ -158,52 +184,72 @@ class HomeStack:
         self.home_assistant_url = layout.home_assistant_url(self.settings)
         self.music_assistant_url = layout.music_assistant_url()
         self._runner = runner
+        self._endpoint = endpoint
+        self._has_docker = has_docker
         self._port_free = port_free
         self._stamp = stamp
         self._sleep = sleep
+        self._posix = os.name == "posix" if posix is None else posix
 
     # --- what setup and doctor call ---
 
     def plan(self, data_dir: Path) -> list[str]:
         """What :meth:`install` would do, one sentence per step, with every download and its
-        hosts. Changes nothing and contacts no host. Empty when nothing is left to do."""
+        hosts. Empty when nothing is left to do.
+
+        Changes nothing, runs no Docker command and contacts no other computer. It reads the
+        stack's files and Docker's client settings, and asks the stack on this computer's
+        loopback address whether it answers and still accepts Pebbo's access token. Because it
+        does not ask the engine which images it has, it names a download whenever one is possible.
+        """
         directory = layout.stack_directory(data_dir)
-        docker = self._docker(data_dir)
         steps = []
-        problem = docker.client_problem()
-        running = problem is None and docker.running()
-        if problem is not None:
-            steps.append(f"{problem} Install Docker with Docker Compose 2.20 or newer; Pebbo does not.")
-        elif not running:
-            steps.append("Docker is not running. Start it yourself; Pebbo does not start Docker.")
+        try:
+            self._endpoint()
+        except engine.NotLocal as error:
+            steps.append(str(error))
+        if not self._has_docker():
+            steps.append(f"Docker is not installed. Install {_REQUIREMENTS}; Pebbo does not.")
         managed, seeded = layout.pending(directory, self.settings)
         if managed or seeded:
             steps.append(f"Write the home stack's files to {directory}.")
+        elif self._posix and layout.open_to_others(directory):
+            steps.append("Close the home stack's folder to the other accounts on this computer.")
+        answering = responds(self.settings.port, "/manifest.json", 2.0) and responds(
+            MUSIC_ASSISTANT_PORT, "/info", 2.0
+        )
+        # The compose file only names an image once that image is on this computer.
+        deployed = _read_text(directory / layout.COMPOSE_FILE) or ""
         hosts = " and ".join(images.REGISTRY_HOSTS)
         for image in images.IMAGES:
-            known_missing = running and not docker.has_image(image.reference)
-            if known_missing or (not running and layout.COMPOSE_FILE in managed):
+            if image.reference not in deployed or not answering:
                 steps.append(
-                    f"Download {image.name} {image.version} (about {image.download_mb} MB) from {hosts}."
+                    f"Download {image.name} {image.version} (about {image.download_mb} MB) from {hosts}, "
+                    "unless Docker has it already."
                 )
-        if not running or managed or not self._ready(docker):
+        if managed or not answering:
             steps.append(
                 "Start Home Assistant and Music Assistant for this computer only, on "
                 f"{self.home_assistant_url} and {self.music_assistant_url}, without a way to the internet."
             )
-        if not (directory / SECRETS / TOKEN_FILE).is_file():
+        token = _read_text(directory / SECRETS / TOKEN_FILE)
+        started = (directory / HOME_ASSISTANT / ".HA_VERSION").exists()
+        if token is None and not started:
             steps.append(
                 f'Create the Home Assistant account "{OWNER_USERNAME}", keep its first password in '
                 f"{directory / SECRETS / LOGIN_FILE}, switch on its MCP server and give Pebbo its own "
                 "access token."
             )
+        elif token is None or (answering and not managed and not self._accepted(token)):
+            steps.append("Give Pebbo a new access token for Home Assistant, because it has no valid one.")
         return steps
 
     def install(self, data_dir: Path) -> Connection:
         """Install, or complete an earlier installation, and return how to reach it.
 
         Running it again keeps data and customisations and returns the same connection. Only
-        missing images are downloaded, from the registry of the pinned images.
+        missing images are downloaded, from the registry of the pinned images, and before
+        anything else changes: if a download fails, a stack that runs keeps running as it is.
         """
         directory = layout.stack_directory(data_dir)
         docker = self._docker(data_dir)
@@ -218,21 +264,24 @@ class HomeStack:
                         f"Port {port} on this computer is in use. If a Home Assistant or Music Assistant "
                         "runs here already, connect that one instead of installing a managed one."
                     )
-        stamp = self._stamp()
-        if self._images_change(directory):
-            self._snapshot(docker, f"{stamp}-before-update", resume=False)
-        try:
-            layout.write(directory, self.settings, stamp)
-        except OSError as error:
-            raise HomeStackError(
-                f"The home stack's files cannot be written to {directory} ({type(error).__name__})."
-            ) from None
         for image in images.IMAGES:
             if not docker.has_image(image.reference) and not docker.pull(image.reference).ok:
                 raise HomeStackError(
-                    f"{image.name} could not be downloaded from {images.REGISTRY_HOSTS[0]}. Check the "
-                    "internet connection and run setup again; nothing is lost."
+                    f"{image.name} could not be downloaded from {images.REGISTRY_HOSTS[0]}. Nothing was "
+                    "changed. Check the internet connection and run setup again."
                 )
+        stamp = self._stamp()
+        stopped = []
+        if self._images_change(directory):
+            stopped = self._snapshot(docker, f"{stamp}-before-update", resume=False)
+        try:
+            layout.write(directory, self.settings, stamp)
+        except OSError as error:
+            if stopped:
+                docker.compose("start", *stopped, timeout=300)
+            raise HomeStackError(
+                f"The home stack's files cannot be written to {directory} ({type(error).__name__})."
+            ) from None
         self._up(docker)
         try:
             token = self._token(directory)
@@ -272,14 +321,17 @@ class HomeStack:
                     "Remove these entries from configuration.yaml unless you need them.",
                 )
             )
-        docker = self._docker(data_dir)
-        problem = docker.client_problem()
-        if problem is not None or not docker.running():
-            message = problem or "Docker is not running, so the home stack is stopped."
-            return [
-                *items,
-                Check("home_stack_docker", "error", message, "Start Docker, then start the stack."),
-            ]
+        items.append(self._privacy_check(directory, repeat))
+        try:
+            docker = self._docker(data_dir)
+        except HomeStackError as error:
+            return [*items, Check("home_stack_docker", "error", str(error))]
+        problem = docker.client_problem() or docker.engine_problem()
+        if problem == engine.NOT_RUNNING:
+            message, fix = "Docker is not running, so the home stack is stopped.", "Start Docker."
+            return [*items, Check("home_stack_docker", "error", message, fix)]
+        if problem is not None:
+            return [*items, Check("home_stack_docker", "error", problem, f"Install {_REQUIREMENTS}.")]
         waiting = self._not_ready(docker)
         if waiting:
             names = ", ".join(_LABELS[name] for name in waiting)
@@ -294,12 +346,12 @@ class HomeStack:
         items.append(
             Check("home_stack_network", "error", " ".join(network), repeat)
             if network
-            else Check("home_stack_network", "ok", "The home stack has no route to the internet.")
+            else Check("home_stack_network", "ok", "The home stack's containers have no route out.")
         )
         items.append(
             Check("home_stack_access", "error", " ".join(access), repeat)
             if access
-            else Check("home_stack_access", "ok", "Only this computer reaches the home stack.")
+            else Check("home_stack_access", "ok", "The home stack's ports are open to this computer only.")
         )
         return [*items, self._home_assistant_check(directory), self._music_assistant_check()]
 
@@ -313,7 +365,7 @@ class HomeStack:
 
     def stop(self, data_dir: Path) -> None:
         """Stop the stack. Containers, data and images stay."""
-        docker = self._installed(data_dir)
+        docker = self._installed(data_dir, starts=False)
         if not docker.compose("stop", timeout=600).ok:
             raise HomeStackError("The home stack could not be stopped.")
 
@@ -355,32 +407,43 @@ class HomeStack:
         docker = self._installed(data_dir)
         if name not in self.snapshots(data_dir):
             raise HomeStackError(f"There is no snapshot named {name}.")
-        self._stop_services(docker)
+        stopped = self._stop_services(docker)
         done = docker.tool(SNAPSHOT, "restore", name, "--stamp", self._stamp())
         result = _last_json(done.output)
         if not done.ok or "restored" not in result:
+            # The data is as it was, so what ran before runs again.
+            if stopped:
+                docker.compose("start", *stopped, timeout=300)
             raise HomeStackError(str(result.get("error") or "The snapshot could not be restored."))
         self._up(docker)
 
     # --- parts ---
 
     def _docker(self, data_dir: Path) -> engine.Docker:
-        return engine.Docker(layout.stack_directory(data_dir), self.settings.project, self._runner)
+        """Docker for this stack, on this computer's own engine and on no other."""
+        try:
+            endpoint = self._endpoint()
+        except engine.NotLocal as error:
+            raise HomeStackError(str(error)) from None
+        return engine.Docker(layout.stack_directory(data_dir), self.settings.project, endpoint, self._runner)
 
-    def _require_docker(self, docker: engine.Docker) -> None:
+    def _require_docker(self, docker: engine.Docker, *, starts: bool = True) -> None:
+        """Refuse without a usable Docker, and before anything starts on an engine that may
+        open a port for this computer to other computers too."""
         problem = docker.client_problem()
         if problem is not None:
-            raise HomeStackError(f"{problem} Install Docker with Docker Compose 2.20 or newer first.")
-        if not docker.running():
-            raise HomeStackError(
-                "Docker is not running. Start it and try again; Pebbo does not start Docker."
-            )
+            raise HomeStackError(f"{problem} Install {_REQUIREMENTS} first.")
+        problem = docker.engine_problem()
+        if problem == engine.NOT_RUNNING:
+            raise HomeStackError(f"{problem} Start it and try again; Pebbo does not start Docker.")
+        if problem is not None and starts:
+            raise HomeStackError(f"{problem} Pebbo started nothing. Install {_REQUIREMENTS} first.")
 
-    def _installed(self, data_dir: Path) -> engine.Docker:
+    def _installed(self, data_dir: Path, *, starts: bool = True) -> engine.Docker:
         if not (layout.stack_directory(data_dir) / layout.COMPOSE_FILE).is_file():
             raise HomeStackError("The home stack is not installed here.")
         docker = self._docker(data_dir)
-        self._require_docker(docker)
+        self._require_docker(docker, starts=starts)
         return docker
 
     def _start_fix(self) -> str:
@@ -390,8 +453,12 @@ class HomeStack:
         found = {service.name: service for service in docker.services()}
         return [name for name in SERVICES if name not in found or not found[name].ready]
 
-    def _ready(self, docker: engine.Docker) -> bool:
-        return not self._not_ready(docker)
+    def _accepted(self, token: str) -> bool:
+        """Whether Home Assistant takes the stored token. No answer counts as yes."""
+        try:
+            return Client(self.settings.port, timeout=5.0).token_valid(token)
+        except HomeAssistantError:
+            return True
 
     def _images_change(self, directory: Path) -> bool:
         """Whether an installation with data is about to get other image versions."""
@@ -438,16 +505,21 @@ class HomeStack:
         if cut_off and not docker.compose("restart", *cut_off, timeout=900).ok:
             raise HomeStackError("Home Assistant and Music Assistant could not be restarted.")
 
-    def _snapshot(self, docker: engine.Docker, name: str, *, resume: bool) -> None:
+    def _snapshot(self, docker: engine.Docker, name: str, *, resume: bool) -> list[str]:
+        """Archive the data while both services are stopped. Returns the services it stopped.
+
+        They start again if ``resume`` says so, and always when no snapshot was made: a failure
+        must not leave a stack stopped that ran before.
+        """
         stopped = self._stop_services(docker)
-        try:
-            done = docker.tool(SNAPSHOT, "create", name)
-        finally:
-            if resume and stopped:
-                docker.compose("start", *stopped, timeout=300)
+        done = docker.tool(SNAPSHOT, "create", name)
         result = _last_json(done.output)
-        if not done.ok or "snapshot" not in result:
+        made = done.ok and "snapshot" in result
+        if stopped and (resume or not made):
+            docker.compose("start", *stopped, timeout=300)
+        if not made:
             raise HomeStackError(str(result.get("error") or "The snapshot could not be made."))
+        return stopped
 
     def _up(self, docker: engine.Docker) -> None:
         """Start the stack and confirm from the outside that it is sealed."""
@@ -531,6 +603,15 @@ class HomeStack:
         )
         return OWNER_USERNAME, password
 
+    def _token_name(self, directory: Path) -> str:
+        """What this stack's access token is called in Home Assistant, decided once."""
+        path = directory / SECRETS / TOKEN_NAME_FILE
+        name = _read_text(path)
+        if name is None or not re.fullmatch(rf"{TOKEN_PREFIX} [0-9a-f]{{8}}", name):
+            name = f"{TOKEN_PREFIX} {secrets.token_hex(4)}"
+            _write_secret(path, name + "\n")
+        return name
+
     def _token(self, directory: Path) -> str:
         """Pebbo's access token for Home Assistant, creating account and token on the first run."""
         client = Client(self.settings.port)
@@ -547,8 +628,13 @@ class HomeStack:
 
     def _new_token(self, client: Client, directory: Path) -> str:
         steps = client.onboarding()
+        if steps is not None and (
+            set(steps) != FIRST_RUN_STEPS or not all(steps[step] for step in PREPARED_STEPS)
+        ):
+            # Creating the account would lead Home Assistant on to steps that call out.
+            raise HomeStackError(_UNPREPARED)
         login = self._login(directory)
-        fresh = steps is not None and not steps.get("user", True)
+        fresh = steps is not None and not steps["user"]
         if fresh:
             # Written before the account exists, so the password cannot get lost in between.
             username, password = login or self._new_login(directory)
@@ -560,13 +646,35 @@ class HomeStack:
             code = signed_in
         access, refresh = client.tokens(code)
         try:
-            if steps is not None and not steps.get("integration", True):
-                client.finish_onboarding(access)
-            if fresh:
+            if steps is not None:
+                if not steps["integration"]:
+                    client.finish_onboarding(access)
+                if client.onboarding() is not None:
+                    raise HomeStackError("Home Assistant did not finish its first run.")
+                # Only while the first run was still open. Later these are the owner's settings.
                 client.set_region(access, self.settings.timezone, self.language)
-            return client.long_lived_token(access, TOKEN_NAME)
+            name = self._token_name(directory)
+            for token_id, existing in client.long_lived_tokens(access):
+                if existing == name:
+                    # This stack's own earlier token, whose value is lost. Home Assistant allows
+                    # a name once per account. A token with any other name is not touched.
+                    client.delete_token(access, token_id)
+            return client.long_lived_token(access, name)
         finally:
             client.revoke(refresh)
+
+    def _privacy_check(self, directory: Path, fix: str) -> Check:
+        name = "home_stack_privacy"
+        if not self._posix:
+            return Check(
+                name, "skipped", "Access rights of the stack's folder are not checked on this system."
+            )
+        found = layout.open_to_others(directory)
+        if found:
+            listed = ", ".join(found)
+            message = f"Other accounts on this computer can enter these folders of the home stack: {listed}."
+            return Check(name, "warning", message, fix)
+        return Check(name, "ok", "The home stack's folder is closed to the other accounts on this computer.")
 
     def _home_assistant_check(self, directory: Path) -> Check:
         name = "home_stack_home_assistant"
@@ -578,7 +686,12 @@ class HomeStack:
                     name, "error", f"Home Assistant does not answer on {client.url}.", self._start_fix()
                 )
             if token is None or not client.token_valid(token):
-                return Check(name, "error", "Pebbo has no valid access token for Home Assistant.", _RECONNECT)
+                return Check(
+                    name,
+                    "error",
+                    "Pebbo has no valid access token for Home Assistant.",
+                    "Run setup with the managed home stack again.",
+                )
             configuration = client.configuration(token)
         except HomeAssistantError as error:
             return Check(name, "error", str(error), self._start_fix())

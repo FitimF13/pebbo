@@ -8,6 +8,8 @@ import contextlib
 import hashlib
 import io
 import json
+import os
+import re
 import struct
 import threading
 from collections.abc import Callable, Iterator, Sequence
@@ -24,7 +26,7 @@ from pebbo.homestack import HomeStack, HomeStackError, Settings, images, layout
 from pebbo.homestack import __main__ as cli
 from pebbo.homestack import stack as stack_module
 from pebbo.homestack.container import snapshot
-from pebbo.homestack.docker import Completed, Service
+from pebbo.homestack.docker import Completed, NotLocal, Service
 from pebbo.homestack.homeassistant import Client, HomeAssistantError, responds
 
 PROJECT = "pebbo-home"
@@ -32,6 +34,9 @@ SANDBOX, GATEWAY, HOME_ASSISTANT, MUSIC_ASSISTANT = layout.SERVICES
 SEALED = f"{PROJECT}_sealed"
 REFERENCES = [image.reference for image in images.IMAGES]
 ROUTE = "There is a route to 203.0.113.1."
+ENDPOINT = "unix:///run/synthetic/docker.sock"
+REQUIREMENTS = "Docker Engine 28.3.3 or newer with Docker Compose 2.20 or newer"
+OWN_NAME = re.compile(r"Pebbo [0-9a-f]{8}")
 
 
 # --- a Home Assistant that answers what setup asks ---
@@ -50,6 +55,9 @@ class HomeAssistant:
         self.sessions: dict[str, str] = {}
         self.revoked: list[str] = []
         self.long_lived: dict[str, dict[str, Any]] = {}
+        self.deleted: list[str] = []
+        # Whether the last first-run step completes when asked to.
+        self.finishes = True
         self.components = ["frontend", "conversation"]
         self.region: dict[str, str] = {}
         self.client_ids: set[str] = set()
@@ -64,6 +72,15 @@ class HomeAssistant:
     @property
     def onboarded(self) -> bool:
         return all(self.done.values())
+
+    def names(self) -> list[str]:
+        return [entry["name"] for entry in self.long_lived.values()]
+
+    def add_token(self, name: str) -> str:
+        """A long-lived access token someone made in Home Assistant, not Pebbo."""
+        token = self.fresh("long-lived")
+        self.long_lived[token] = {"id": self.fresh("id"), "name": name, "lifespan": 365}
+        return token
 
 
 _WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -158,7 +175,7 @@ def _handler(home: HomeAssistant) -> type[BaseHTTPRequestHandler]:
                 }
                 self._json(200)
             elif self.path == "/api/onboarding/integration" and self._bearer() in home.sessions:
-                home.done["integration"] = True
+                home.done["integration"] = home.finishes
                 self._json(200, {"auth_code": self._code()})
             elif self.path == "/api/config/config_entries/flow" and self._signed_in():
                 if body.get("handler") != "mcp_server":
@@ -225,10 +242,29 @@ def _handler(home: HomeAssistant) -> type[BaseHTTPRequestHandler]:
             while (command := self._receive()) is not None:
                 answer: dict[str, Any] = {"id": command.get("id"), "type": "result", "success": True}
                 if command.get("type") == "auth/long_lived_access_token":
-                    token = home.fresh("long-lived")
-                    home.long_lived[token] = {"name": command["client_name"], "lifespan": command["lifespan"]}
-                    answer["result"] = token
                     self._send({"id": 4711, "type": "event"})  # something unrelated in between
+                    if command["client_name"] in home.names():
+                        # Home Assistant allows a name once per account.
+                        answer.update(success=False, error={"code": "unknown_error"})
+                    else:
+                        token = home.fresh("long-lived")
+                        entry = {"name": command["client_name"], "lifespan": command["lifespan"]}
+                        home.long_lived[token] = {"id": home.fresh("id"), **entry}
+                        answer["result"] = token
+                elif command.get("type") == "auth/refresh_tokens":
+                    listed = [
+                        {"id": entry["id"], "client_name": entry["name"], "type": "long_lived_access_token"}
+                        for entry in home.long_lived.values()
+                    ]
+                    session = {"id": "session", "client_name": None, "type": "normal", "is_current": True}
+                    answer["result"] = [session, *listed]
+                elif command.get("type") == "auth/delete_refresh_token":
+                    wanted = command["refresh_token_id"]
+                    kept = {token: entry for token, entry in home.long_lived.items() if entry["id"] != wanted}
+                    if len(kept) == len(home.long_lived):
+                        answer.update(success=False, error={"code": "invalid_token_id"})
+                    home.long_lived = kept
+                    home.deleted.append(wanted)
                 elif command.get("type") == "config/core/update":
                     home.region = {"time_zone": command["time_zone"], "language": command["language"]}
                 else:
@@ -257,9 +293,12 @@ class Docker:
     """Keeps every command line and answers like Docker would, without running anything."""
 
     def __init__(self) -> None:
+        # Every command line, without the engine it names, which is kept in ``hosts``.
         self.calls: list[list[str]] = []
+        self.hosts: list[str] = []
         self.compose_version: str | None = "2.39.1"  # None: Docker is not installed
         self.engine = True
+        self.engine_version = "28.3.3"
         self.registry = True
         self.images: set[str] = set()
         self.containers: dict[str, dict[str, str]] = {}
@@ -302,9 +341,11 @@ class Docker:
         self.containers[name]["StartedAt"] = self._started()
 
     def __call__(self, arguments: Sequence[str], cwd: Path | None, timeout: float) -> Completed:
-        line = list(arguments)
+        # No command goes to the engine that the client's own settings would choose.
+        assert list(arguments[:2]) == ["docker", "--host"] and timeout > 0
+        self.hosts.append(arguments[2])
+        line = ["docker", *arguments[3:]]
         self.calls.append(line)
-        assert line[0] == "docker" and timeout > 0
         if self.compose_version is None:
             return Completed(127, "", "not installed")
         if line[1:3] == ["compose", "version"]:
@@ -312,7 +353,7 @@ class Docker:
         if not self.engine:
             return Completed(1, "", "Cannot connect to the Docker daemon.")
         if line[1] == "version":
-            return Completed(0, "28.3.2\n")
+            return Completed(0, self.engine_version + "\n")
         if line[1:3] == ["image", "inspect"]:
             return Completed(0 if line[-1] in self.images else 1, "")
         if line[1] == "pull":
@@ -423,13 +464,18 @@ def docker() -> Docker:
 
 
 @pytest.fixture(autouse=True)
-def music(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
-    """Whether Music Assistant answers on its fixed port, which no test may really use."""
+def music(monkeypatch: pytest.MonkeyPatch, docker: Docker) -> dict[str, bool]:
+    """What answers on loopback: a service whose container runs, and Music Assistant only if ``up``.
+
+    Music Assistant's port is fixed, so no test may really use it.
+    """
     answers = {"up": True}
 
     def fake(port: int, path: str, timeout: float = 5.0) -> bool:
-        assert (port, path) == (8095, "/info")
-        return answers["up"]
+        name = MUSIC_ASSISTANT if (port, path) == (8095, "/info") else HOME_ASSISTANT
+        assert name == MUSIC_ASSISTANT or path == "/manifest.json"
+        running = docker.containers.get(name, {}).get("State") == "running"
+        return running and (answers["up"] or name == HOME_ASSISTANT)
 
     monkeypatch.setattr(stack_module, "responds", fake)
     return answers
@@ -440,15 +486,30 @@ def stamps() -> Callable[[], str]:
     return lambda: f"20270101T{next(count):06d}Z"
 
 
-def make(docker: Docker, home: HomeAssistant, *, free: bool = True, language: str = "de") -> HomeStack:
+def make(
+    docker: Docker,
+    home: HomeAssistant,
+    *,
+    free: bool = True,
+    language: str = "de",
+    endpoint: Callable[[], str] = lambda: ENDPOINT,
+    posix: bool | None = None,
+) -> HomeStack:
     return HomeStack(
         Settings(port=home.port),
         language=language,
         runner=docker,
+        endpoint=endpoint,
+        has_docker=lambda: docker.compose_version is not None,
         port_free=lambda port: free,
         stamp=stamps(),
         sleep=lambda seconds: None,
+        posix=posix,
     )
+
+
+def remote() -> str:
+    raise NotLocal("Docker is set to an engine that is not on this computer (a synthetic setting).")
 
 
 def tree(root: Path) -> dict[str, bytes]:
@@ -472,10 +533,12 @@ def test_plan_names_every_step_and_download_and_changes_nothing(
 
     hosts = "ghcr.io and pkg-containers.githubusercontent.com"
     assert steps == [
-        "Docker is not installed. Install Docker with Docker Compose 2.20 or newer; Pebbo does not.",
+        f"Docker is not installed. Install {REQUIREMENTS}; Pebbo does not.",
         f"Write the home stack's files to {tmp_path / 'home-stack'}.",
-        f"Download Home Assistant {images.HOME_ASSISTANT.version} (about 692 MB) from {hosts}.",
-        f"Download Music Assistant {images.MUSIC_ASSISTANT.version} (about 758 MB) from {hosts}.",
+        f"Download Home Assistant {images.HOME_ASSISTANT.version} (about 692 MB) from {hosts}, "
+        "unless Docker has it already.",
+        f"Download Music Assistant {images.MUSIC_ASSISTANT.version} (about 758 MB) from {hosts}, "
+        "unless Docker has it already.",
         "Start Home Assistant and Music Assistant for this computer only, on "
         f"http://127.0.0.1:{home.port} and http://127.0.0.1:8095, without a way to the internet.",
         'Create the Home Assistant account "owner", keep its first password in '
@@ -483,23 +546,106 @@ def test_plan_names_every_step_and_download_and_changes_nothing(
         "server and give Pebbo its own access token.",
     ]
     assert list(tmp_path.iterdir()) == []
-    assert docker.changes() == []
+    assert docker.calls == []
     assert home.account == {} and home.client_ids == set()
 
 
-def test_plan_downloads_only_what_docker_does_not_have(
+def test_plan_runs_no_docker_command_and_names_every_possible_download(
     tmp_path: Path, docker: Docker, home: HomeAssistant
 ) -> None:
     stack = make(docker, home)
-    docker.images.add(images.HOME_ASSISTANT.reference)
-    downloads = [step for step in stack.plan(tmp_path) if step.startswith("Download")]
-    assert len(downloads) == 1 and downloads[0].startswith("Download Music Assistant")
+    stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+    asked, before = len(docker.calls), tree(tmp_path)
 
-    docker.engine = False
+    assert stack.plan(tmp_path) == []
+
+    # A stopped stack: the plan cannot know what Docker still has, so it says what may happen.
+    for container in docker.containers.values():
+        container.update(State="exited", Health="")
     steps = stack.plan(tmp_path)
-    assert steps[0] == "Docker is not running. Start it yourself; Pebbo does not start Docker."
-    assert len([step for step in steps if step.startswith("Download")]) == 2
-    assert docker.changes() == []
+    assert [step.split(" (")[0] for step in steps] == [
+        f"Download Home Assistant {images.HOME_ASSISTANT.version}",
+        f"Download Music Assistant {images.MUSIC_ASSISTANT.version}",
+        "Start Home Assistant and Music Assistant for this computer only, on "
+        f"http://127.0.0.1:{home.port} and http://127.0.0.1:8095, without a way to the internet.",
+    ]
+    assert all(step.endswith("unless Docker has it already.") for step in steps[:2])
+
+    # A running stack that an update of Pebbo gives another Home Assistant.
+    for name in docker.containers:
+        docker.containers[name].update(State="running", Health="healthy")
+    compose = directory / "compose.yaml"
+    earlier = compose.read_text(encoding="utf-8").replace(images.HOME_ASSISTANT.digest, "sha256:" + "0" * 64)
+    compose.write_text(earlier, encoding="utf-8", newline="\n")
+    steps = stack.plan(tmp_path)
+    assert [step.split(" (")[0] for step in steps] == [
+        f"Write the home stack's files to {directory}.",
+        f"Download Home Assistant {images.HOME_ASSISTANT.version}",
+        "Start Home Assistant and Music Assistant for this computer only, on "
+        f"http://127.0.0.1:{home.port} and http://127.0.0.1:8095, without a way to the internet.",
+    ]
+
+    assert len(docker.calls) == asked
+    compose.write_text(before["home-stack/compose.yaml"].decode(), encoding="utf-8", newline="\n")
+    assert tree(tmp_path) == before
+
+
+def test_plan_notices_a_token_that_home_assistant_no_longer_accepts(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    renew = ["Give Pebbo a new access token for Home Assistant, because it has no valid one."]
+
+    home.long_lived.clear()  # revoked in Home Assistant
+    assert stack.plan(tmp_path) == renew
+    assert home.sessions == {} and home.long_lived == {}  # asking changed nothing
+
+    stack.install(tmp_path)
+    assert stack.plan(tmp_path) == []
+    (tmp_path / "home-stack" / "secrets" / "home-assistant-token").unlink()
+    assert stack.plan(tmp_path) == renew
+
+
+# --- only this computer's own Docker ---
+
+
+def test_no_command_reaches_docker_when_its_engine_is_not_on_this_computer(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    make(docker, home).install(tmp_path)
+    asked, before = len(docker.calls), tree(tmp_path)
+    stack = make(docker, home, endpoint=remote)
+
+    assert stack.plan(tmp_path)[0].startswith("Docker is set to an engine that is not on this computer")
+    for action in ("install", "start", "stop", "restart", "status", "snapshot"):
+        with pytest.raises(HomeStackError, match="not on this computer"):
+            getattr(stack, action)(tmp_path)
+    with pytest.raises(HomeStackError, match="not on this computer"):
+        stack.restore(tmp_path, "any")
+    (check,) = [check for check in stack.check(tmp_path) if check.id == "home_stack_docker"]
+    assert check.status == "error" and "not on this computer" in check.message
+    assert stack.check(tmp_path)[-1] == check
+
+    assert len(docker.calls) == asked
+    assert tree(tmp_path) == before
+    assert all(container["State"] == "running" for container in docker.containers.values())
+
+
+def test_every_command_names_the_local_engine(tmp_path: Path, docker: Docker, home: HomeAssistant) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    name = stack.snapshot(tmp_path)
+    stack.restore(tmp_path, name)
+    stack.restart(tmp_path)
+    stack.stop(tmp_path)
+    stack.start(tmp_path)
+    stack.check(tmp_path)
+
+    # The recorded Docker refuses a command line without ``--host``.
+    assert len(docker.hosts) == len(docker.calls) > 20
+    assert set(docker.hosts) == {ENDPOINT}
 
 
 @pytest.mark.parametrize("version", ["1.29.2", "2.19.1", "unknown"])
@@ -507,11 +653,52 @@ def test_an_old_docker_compose_is_refused(
     tmp_path: Path, docker: Docker, home: HomeAssistant, version: str
 ) -> None:
     docker.compose_version = version
-    stack = make(docker, home)
-    assert "Docker Compose" in stack.plan(tmp_path)[0]
     with pytest.raises(HomeStackError, match="Docker Compose"):
-        stack.install(tmp_path)
+        make(docker, home).install(tmp_path)
     assert list(tmp_path.iterdir()) == []
+    assert docker.changes() == []
+
+
+@pytest.mark.parametrize("version", ["20.10.24", "27.5.1", "28.0.0", "28.3.2", "unknown"])
+def test_an_engine_that_may_open_local_ports_to_the_network_is_refused(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, version: str
+) -> None:
+    docker.engine_version = version
+    expected = "cannot be read" if version == "unknown" else f"Docker Engine {version} is older than 28.3.3"
+    with pytest.raises(HomeStackError, match=re.escape(expected)) as raised:
+        make(docker, home).install(tmp_path)
+
+    assert "Pebbo started nothing" in str(raised.value) and REQUIREMENTS in str(raised.value)
+    assert list(tmp_path.iterdir()) == []
+    assert docker.changes() == []
+    assert home.account == {}
+
+
+@pytest.mark.parametrize("version", ["28.3.3", "28.4.0", "28.10.1", "29.0.0-rc.1"])
+def test_a_current_engine_is_used(tmp_path: Path, docker: Docker, home: HomeAssistant, version: str) -> None:
+    docker.engine_version = version
+    assert make(docker, home).install(tmp_path).token in home.long_lived
+
+
+def test_an_engine_that_became_too_old_starts_nothing_but_can_still_stop(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    docker.engine_version = "27.5.1"
+
+    (check,) = [check for check in stack.check(tmp_path) if check.id == "home_stack_docker"]
+    assert (
+        check.status == "error" and "reach a port that is published for this computer only" in check.message
+    )
+    assert check.fix == f"Install {REQUIREMENTS}."
+    for action in ("start", "restart", "snapshot"):
+        with pytest.raises(HomeStackError, match=r"older than 28\.3\.3"):
+            getattr(stack, action)(tmp_path)
+    assert len(docker.compose("up")) == 1 and docker.compose("restart") == []
+
+    stack.stop(tmp_path)
+    assert [service.state for service in stack.status(tmp_path)] == ["exited"] * 4
 
 
 # --- install ---
@@ -525,7 +712,10 @@ def test_install_starts_a_sealed_stack_and_prepares_home_assistant(
     directory = tmp_path / "home-stack"
 
     assert connection.url == stack.url == f"http://127.0.0.1:{home.port}/api/mcp/assist"
-    assert home.long_lived == {connection.token: {"name": "Pebbo", "lifespan": 3650}}
+    (entry,) = home.long_lived.values()
+    assert list(home.long_lived) == [connection.token] and entry["lifespan"] == 3650
+    assert OWN_NAME.fullmatch(entry["name"])
+    assert secret(directory, "home-assistant-token-name") == entry["name"] + "\n"
     assert connection.token not in repr(connection)
     assert secret(directory, "home-assistant-token") == connection.token + "\n"
 
@@ -541,8 +731,9 @@ def test_install_starts_a_sealed_stack_and_prepares_home_assistant(
     assert len(home.revoked) == 1 and home.sessions == {}  # the session of setup is gone again
     assert home.client_ids == {f"http://127.0.0.1:{home.port}/"}
     assert home.masked and all(home.masked)
+    assert home.deleted == []
 
-    # Docker downloaded exactly the two pinned images and nothing while starting.
+    # Docker downloaded exactly the two pinned images, before anything was written or started.
     assert [line[-1] for line in docker.calls if line[1] == "pull"] == REFERENCES
     (up,) = docker.compose("up")
     assert up == ["--detach", "--pull", "never", "--no-build", "--wait", "--wait-timeout", "900"]
@@ -565,7 +756,7 @@ def test_installing_again_keeps_everything_and_returns_the_same_connection(
 
     assert second == first
     assert tree(directory) == before
-    assert home.account == account and len(home.long_lived) == 1
+    assert home.account == account and len(home.long_lived) == 1 and home.deleted == []
     assert len([line for line in docker.calls if line[1] == "pull"]) == 2
     assert docker.warm == []  # no snapshot, because no version changed
 
@@ -592,13 +783,67 @@ def test_install_stops_when_an_image_cannot_be_downloaded(
     tmp_path: Path, docker: Docker, home: HomeAssistant
 ) -> None:
     docker.registry = False
-    with pytest.raises(HomeStackError, match=r"could not be downloaded from ghcr\.io"):
+    with pytest.raises(HomeStackError, match=r"could not be downloaded from ghcr\.io\. Nothing was changed"):
         make(docker, home).install(tmp_path)
+    assert list(tmp_path.iterdir()) == []
     assert docker.compose("up") == []
     assert home.account == {}
 
     docker.registry = True
     assert make(docker, home).install(tmp_path).token in home.long_lived
+
+
+def outdated(directory: Path, docker: Docker) -> str:
+    """Make an installed stack look like one of an earlier Pebbo with another Home Assistant."""
+    compose = directory / "compose.yaml"
+    earlier = compose.read_text(encoding="utf-8").replace(images.HOME_ASSISTANT.digest, "sha256:" + "0" * 64)
+    compose.write_text(earlier, encoding="utf-8", newline="\n")
+    docker.images.discard(images.HOME_ASSISTANT.reference)
+    return earlier
+
+
+def test_a_failed_download_leaves_a_running_stack_as_it_is(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    first = make(docker, home).install(tmp_path)
+    directory = tmp_path / "home-stack"
+    outdated(directory, docker)
+    before, changes = tree(directory), len(docker.changes())
+    docker.registry = False
+
+    with pytest.raises(HomeStackError, match="Home Assistant could not be downloaded"):
+        make(docker, home).install(tmp_path)
+
+    # Only the refused download was tried: nothing stopped, no snapshot, no file replaced.
+    assert [line[1] for line in docker.changes()[changes:]] == ["pull"]
+    assert tree(directory) == before
+    assert all(container["State"] == "running" for container in docker.containers.values())
+    assert docker.warm == [] and snapshot.names(directory) == []
+    assert list(home.long_lived) == [first.token]
+
+    docker.registry = True
+    assert make(docker, home).install(tmp_path) == first
+    assert snapshot.names(directory) == ["20270101T000001Z-before-update"]
+
+
+def test_an_update_whose_snapshot_fails_changes_nothing_and_starts_the_services_again(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    make(docker, home).install(tmp_path)
+    directory = tmp_path / "home-stack"
+    earlier = outdated(directory, docker)
+    taken = directory / "backups" / "20270101T000001Z-before-update.tar.gz"
+    taken.write_bytes(b"a snapshot of this name exists")
+    before = tree(directory)
+
+    with pytest.raises(HomeStackError, match="exists already"):
+        make(docker, home).install(tmp_path)
+
+    assert tree(directory) == before
+    assert (directory / "compose.yaml").read_text(encoding="utf-8") == earlier
+    assert docker.compose("start") == [[HOME_ASSISTANT, MUSIC_ASSISTANT]]
+    assert all(container["State"] == "running" for container in docker.containers.values())
+    assert len(docker.compose("up")) == 1
 
 
 def test_the_services_never_start_on_a_network_that_is_not_sealed(
@@ -638,6 +883,50 @@ def test_a_stack_that_is_not_sealed_is_stopped_before_it_gets_an_account(
     assert not (tmp_path / "home-stack" / "secrets" / "home-assistant-token").exists()
 
 
+# --- the first run of Home Assistant ---
+
+
+@pytest.mark.parametrize(
+    "done",
+    [
+        {"user": False, "core_config": False, "analytics": True, "integration": False},  # asks for a location
+        {"user": False, "core_config": True, "analytics": False, "integration": False},  # asks for analytics
+        {"user": True, "core_config": False, "analytics": True, "integration": False},
+        {"user": False, "core_config": True, "analytics": True, "integration": False, "cloud": False},
+        {"user": False, "core_config": True, "analytics": True},
+        {"user": False},
+    ],
+)
+def test_no_account_is_created_when_the_first_run_is_not_the_prepared_one(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, done: dict[str, bool]
+) -> None:
+    home.done = dict(done)
+
+    with pytest.raises(HomeStackError, match="not in the state Pebbo prepares"):
+        make(docker, home).install(tmp_path)
+
+    assert home.account == {} and home.client_ids == set()
+    assert home.done == done and home.long_lived == {} and home.sessions == {}
+    assert not (tmp_path / "home-stack" / "secrets").exists() or not list(
+        (tmp_path / "home-stack" / "secrets").iterdir()
+    )
+
+
+def test_no_token_is_made_while_the_first_run_is_not_finished(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    home.finishes = False
+    with pytest.raises(HomeStackError, match="did not finish its first run"):
+        make(docker, home).install(tmp_path)
+    assert home.long_lived == {} and home.sessions == {}
+    assert not (tmp_path / "home-stack" / "secrets" / "home-assistant-token").exists()
+
+    home.finishes = True
+    account = dict(home.account)
+    connection = make(docker, home).install(tmp_path)
+    assert home.account == account and home.onboarded and connection.token in home.long_lived
+
+
 def test_an_interrupted_install_is_completed_with_the_same_account(
     tmp_path: Path, docker: Docker, home: HomeAssistant
 ) -> None:
@@ -655,18 +944,81 @@ def test_an_interrupted_install_is_completed_with_the_same_account(
     assert home.onboarded and home.sessions == {}
 
 
+# --- Pebbo's access token ---
+
+
+def test_home_assistant_allows_a_token_name_only_once(home: HomeAssistant) -> None:
+    client = Client(home.port)
+    access, _ = client.tokens(client.create_owner("Owner", "owner", "a synthetic password", "en"))
+
+    first = client.long_lived_token(access, "Synthetic")
+    with pytest.raises(HomeAssistantError, match="did not create an access token"):
+        client.long_lived_token(access, "Synthetic")
+    assert client.long_lived_tokens(access) == [(home.long_lived[first]["id"], "Synthetic")]
+
+    with pytest.raises(HomeAssistantError, match="did not revoke"):
+        client.delete_token(access, "unknown")
+    client.delete_token(access, home.long_lived[first]["id"])
+    assert home.long_lived == {} and client.long_lived_tokens(access) == []
+    assert client.long_lived_token(access, "Synthetic") != first
+
+
 def test_a_lost_token_is_replaced_with_the_first_sign_in(
     tmp_path: Path, docker: Docker, home: HomeAssistant
 ) -> None:
     first = make(docker, home).install(tmp_path)
+    (name,) = home.names()
+    earlier = home.long_lived[first.token]["id"]
+
+    # The file is gone, but Home Assistant still has the token of that name.
     (tmp_path / "home-stack" / "secrets" / "home-assistant-token").unlink()
     second = make(docker, home).install(tmp_path)
-    assert second.token != first.token and second.token in home.long_lived
+    assert second.token != first.token
+    assert list(home.long_lived) == [second.token] and home.names() == [name]
+    assert home.deleted == [earlier]
 
     home.long_lived.clear()  # revoked in Home Assistant
     third = make(docker, home).install(tmp_path)
-    assert list(home.long_lived) == [third.token]
+    assert list(home.long_lived) == [third.token] and home.names() == [name]
+    assert home.deleted == [earlier]
     assert secret(tmp_path / "home-stack", "home-assistant-token") == third.token + "\n"
+
+
+def test_only_the_token_of_this_stack_is_ever_replaced(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    first = make(docker, home).install(tmp_path)
+    (name,) = home.names()
+    earlier = home.long_lived[first.token]["id"]
+    other = "Pebbo 0a1b2c3d" if name != "Pebbo 0a1b2c3d" else "Pebbo 3d2c1b0a"
+    # Tokens of the owner, of another Pebbo and of another instance, with names close to this one.
+    foreign = {home.add_token(label): label for label in ("Pebbo", other, name.upper(), name + " ", "Phone")}
+    kept = {token: dict(home.long_lived[token]) for token in foreign}
+
+    (tmp_path / "home-stack" / "secrets" / "home-assistant-token").unlink()
+    second = make(docker, home).install(tmp_path)
+
+    assert home.deleted == [earlier] and first.token not in home.long_lived
+    assert {token: home.long_lived[token] for token in foreign} == kept
+    assert home.long_lived[second.token]["name"] == name
+    assert sorted(home.names()) == sorted([*foreign.values(), name])
+
+
+def test_a_stack_that_lost_its_name_makes_a_new_one_and_touches_no_token(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    first = make(docker, home).install(tmp_path)
+    (name,) = home.names()
+    secrets = tmp_path / "home-stack" / "secrets"
+    (secrets / "home-assistant-token").unlink()
+    (secrets / "home-assistant-token-name").write_text("Pebbo\n", encoding="utf-8")  # not a name of a stack
+
+    second = make(docker, home).install(tmp_path)
+
+    renamed = secret(tmp_path / "home-stack", "home-assistant-token-name").strip()
+    assert OWN_NAME.fullmatch(renamed) and renamed != name
+    assert home.deleted == [] and set(home.long_lived) == {first.token, second.token}
+    assert home.long_lived[second.token]["name"] == renamed
 
 
 def test_an_account_pebbo_cannot_use_is_left_alone(
@@ -682,7 +1034,7 @@ def test_an_account_pebbo_cannot_use_is_left_alone(
 
     assert "changed by the owner" not in str(raised.value)
     assert tree(tmp_path / "home-stack") == before
-    assert home.long_lived == {}
+    assert home.long_lived == {} and home.deleted == []
 
 
 def test_a_new_version_gets_a_snapshot_first_and_keeps_the_old_file(
@@ -690,12 +1042,7 @@ def test_a_new_version_gets_a_snapshot_first_and_keeps_the_old_file(
 ) -> None:
     first = make(docker, home).install(tmp_path)
     directory = tmp_path / "home-stack"
-    earlier = (
-        (directory / "compose.yaml")
-        .read_text(encoding="utf-8")
-        .replace(images.HOME_ASSISTANT.digest, "sha256:" + "0" * 64)
-    )
-    (directory / "compose.yaml").write_text(earlier, encoding="utf-8", newline="\n")
+    earlier = outdated(directory, docker)
 
     second = make(docker, home).install(tmp_path)
 
@@ -707,9 +1054,17 @@ def test_a_new_version_gets_a_snapshot_first_and_keeps_the_old_file(
     ) == earlier
     assert images.HOME_ASSISTANT.digest in (directory / "compose.yaml").read_text(encoding="utf-8")
     assert all(container["State"] == "running" for container in docker.containers.values())
+    # The download came first, then the snapshot, then the new file and the start.
+    order = [line[1] if line[1] == "pull" else line[8:11] for line in docker.changes()[-4:]]
+    assert order[0] == "pull" and order[1] == ["stop", HOME_ASSISTANT, MUSIC_ASSISTANT]
+    assert order[2][:2] == ["--profile", "tools"] and order[3][:1] == ["up"]
 
 
 # --- check ---
+
+
+def privacy() -> str:
+    return "ok" if os.name == "posix" else "skipped"
 
 
 def test_check_is_empty_without_a_stack_and_all_ok_with_one(
@@ -725,6 +1080,7 @@ def test_check_is_empty_without_a_stack_and_all_ok_with_one(
 
     assert [(check.id, check.status) for check in checks] == [
         ("home_stack_files", "ok"),
+        ("home_stack_privacy", privacy()),
         ("home_stack_services", "ok"),
         ("home_stack_network", "ok"),
         ("home_stack_access", "ok"),
@@ -757,9 +1113,11 @@ def test_check_names_what_is_wrong_and_how_to_correct_it(
     home.components.remove("mcp_server")
     assert found("home_stack_home_assistant")[:2] == ("error", "Home Assistant's MCP server is switched off.")
     home.long_lived.clear()
-    status, message, fix = found("home_stack_home_assistant")
-    assert (status, message) == ("error", "Pebbo has no valid access token for Home Assistant.")
-    assert "long-lived access token" in fix
+    assert found("home_stack_home_assistant") == (
+        "error",
+        "Pebbo has no valid access token for Home Assistant.",
+        "Run setup with the managed home stack again.",
+    )
 
     docker.host_ip = "0.0.0.0"  # noqa: S104
     assert found("home_stack_access")[:2] == (
@@ -786,7 +1144,69 @@ def test_check_names_what_is_wrong_and_how_to_correct_it(
     assert stack.check(tmp_path)[-1].id == "home_stack_services"  # nothing is asked of a stopped stack
 
     docker.engine = False
-    assert found("home_stack_docker")[:2] == ("error", "Docker is not running, so the home stack is stopped.")
+    assert found("home_stack_docker") == (
+        "error",
+        "Docker is not running, so the home stack is stopped.",
+        "Start Docker.",
+    )
+
+
+def test_a_folder_that_other_accounts_can_enter_is_reported_and_closed_again(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack = make(docker, home, posix=True)
+    stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+    asked: list[Path] = []
+
+    def opened(folder: Path) -> list[str]:
+        asked.append(folder)
+        return ["the folder itself", "backups"]
+
+    monkeypatch.setattr(layout, "open_to_others", opened)
+    (check,) = [check for check in stack.check(tmp_path) if check.id == "home_stack_privacy"]
+    assert (check.status, check.fix) == ("warning", "Run setup with the managed home stack again.")
+    assert check.message.endswith("these folders of the home stack: the folder itself, backups.")
+    assert stack.plan(tmp_path) == ["Close the home stack's folder to the other accounts on this computer."]
+    assert asked == [directory, directory]
+
+    monkeypatch.setattr(layout, "open_to_others", lambda folder: [])
+    (check,) = [check for check in stack.check(tmp_path) if check.id == "home_stack_privacy"]
+    assert check.status == "ok" and stack.plan(tmp_path) == []
+
+    elsewhere = make(docker, home, posix=False)
+    (check,) = [check for check in elsewhere.check(tmp_path) if check.id == "home_stack_privacy"]
+    assert check.status == "skipped" and elsewhere.plan(tmp_path) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs POSIX access rights")
+def test_sign_ins_and_snapshots_are_for_the_owner_only(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    name = stack.snapshot(tmp_path)
+    stack.restore(tmp_path, name)
+    directory = tmp_path / "home-stack"
+
+    def mode(path: Path) -> int:
+        return path.stat().st_mode & 0o777
+
+    (kept,) = [path for path in (directory / "replaced").iterdir() if (path / "homeassistant").is_dir()]
+    for folder in (directory, directory / "secrets", directory / "backups", directory / "replaced", kept):
+        assert mode(folder) == 0o700, folder
+    private = [*(directory / "secrets").iterdir(), directory / "backups" / f"{name}.tar.gz"]
+    assert len(private) == 4 and all(mode(path) == 0o600 for path in private)
+
+    # Opened by hand: reported, planned and closed again by the next install.
+    for folder in (directory, directory / "backups"):
+        folder.chmod(0o755)
+    assert layout.open_to_others(directory) == ["the folder itself", "backups"]
+    (check,) = [check for check in stack.check(tmp_path) if check.id == "home_stack_privacy"]
+    assert check.status == "warning"
+    assert stack.plan(tmp_path) == ["Close the home stack's folder to the other accounts on this computer."]
+    stack.install(tmp_path)
+    assert layout.open_to_others(directory) == [] and stack.plan(tmp_path) == []
 
 
 # --- start, stop, restart ---
@@ -882,6 +1302,26 @@ def test_a_snapshot_is_cold_and_a_restore_keeps_what_it_replaces(
         stack.restore(tmp_path, "missing")
 
 
+def test_a_restore_that_fails_leaves_the_data_and_starts_the_services_again(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+    (directory / "backups" / "damaged.tar.gz").write_bytes(b"not an archive")
+    before = tree(directory)
+
+    with pytest.raises(HomeStackError, match="The snapshot cannot be read"):
+        stack.restore(tmp_path, "damaged")
+
+    assert tree(directory) == before
+    assert sorted(path.name for path in directory.iterdir() if path.name.startswith(".restore")) == []
+    assert list((directory / "replaced").iterdir()) == []
+    assert docker.warm == [[]]
+    assert docker.compose("start") == [[HOME_ASSISTANT, MUSIC_ASSISTANT]]
+    assert all(container["State"] == "running" for container in docker.containers.values())
+
+
 @contextlib.contextmanager
 def tarfile_names(path: Path) -> Iterator[list[str]]:
     import tarfile
@@ -971,7 +1411,7 @@ def test_the_command_line_walks_through_the_whole_life_of_a_stack(
     assert command("plan") == 0
     assert capsys.readouterr().out == "Nothing to do.\n"
     assert command("check", "--json") == 0
-    assert {item["status"] for item in json.loads(capsys.readouterr().out)} == {"ok"}
+    assert {item["status"] for item in json.loads(capsys.readouterr().out)} == {"ok", privacy()}
     assert command("status") == 0
     assert "homeassistant: running healthy" in capsys.readouterr().out
 

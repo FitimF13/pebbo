@@ -1,15 +1,21 @@
 """The few Docker commands the home stack needs, behind one small interface.
 
 Pebbo never starts or configures Docker itself and never changes the computer's firewall.
-Only :meth:`Docker.pull` contacts a host: the registry of the pinned images.
+Every command names the engine it talks to, and that engine is always one on this computer:
+:func:`local_endpoint` works it out from the owner's Docker settings without running anything
+and refuses whatever is not a local socket or a local named pipe. Only :meth:`Docker.pull`
+makes that engine contact another host: the registry of the pinned images.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import subprocess
-from collections.abc import Sequence
+import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -17,6 +23,92 @@ from typing import Any, Protocol
 from pebbo.homestack.layout import COMPOSE_FILE
 
 MINIMUM_COMPOSE = (2, 20)
+# Older engines let other computers on the same network reach a port published on 127.0.0.1:
+# fixed in 28.0.0, and for hosts that reload firewalld in 28.3.3 (CVE-2025-54388).
+MINIMUM_ENGINE = (28, 3, 3)
+# Settings that would make the Docker client talk to another engine than the one named, or
+# talk to a local socket or pipe the way it talks to an engine on another computer.
+_ENDPOINT_VARIABLES = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")
+NOT_RUNNING = "Docker is not running."
+_DEFAULT_CONTEXT = "default"
+_LOCAL_SOCKET = re.compile(r"unix://(/[^\s\x00]+)")
+# Only the pipe server "." is this computer. Any other name is another one.
+_LOCAL_PIPE = re.compile(r"npipe:////\./pipe/[A-Za-z0-9_.-]+")
+
+
+class NotLocal(Exception):
+    """Docker is set to an engine that is not provably on this computer. Safe to show."""
+
+
+def _refuse(source: str) -> NotLocal:
+    return NotLocal(
+        f"Docker is set to an engine that is not on this computer ({source}). The home stack only "
+        "uses this computer's own Docker: choose a local Docker context, or remove the setting for "
+        "Pebbo."
+    )
+
+
+def local_endpoint(
+    environment: Mapping[str, str] | None = None,
+    home: Path | None = None,
+    windows: bool | None = None,
+) -> str:
+    """The engine the owner's Docker settings select, if it is on this computer.
+
+    Follows the Docker client: ``DOCKER_HOST``, then ``DOCKER_CONTEXT``, then the current
+    context of the client's configuration, then the default socket or pipe. It only reads the
+    environment and the client's files and never runs or contacts anything. Whatever is not a
+    local socket or a local named pipe, or cannot be read, raises :class:`NotLocal`; there is
+    no falling back to another engine.
+    """
+    environment = os.environ if environment is None else environment
+    windows = sys.platform == "win32" if windows is None else windows
+    host = environment.get("DOCKER_HOST", "").strip()
+    source = "the variable DOCKER_HOST"
+    if not host:
+        folder = environment.get("DOCKER_CONFIG", "").strip()
+        configuration = Path(folder) if folder else (home or Path.home()) / ".docker"
+        name = environment.get("DOCKER_CONTEXT", "").strip() or _current_context(configuration)
+        if name == _DEFAULT_CONTEXT:
+            return "npipe:////./pipe/docker_engine" if windows else "unix:///var/run/docker.sock"
+        host, source = _context_host(configuration, name), "the selected Docker context"
+    pattern = _LOCAL_PIPE if windows else _LOCAL_SOCKET
+    if not pattern.fullmatch(host):
+        raise _refuse(source)
+    return host
+
+
+def _current_context(configuration: Path) -> str:
+    """The context the client's configuration selects, or the default one."""
+    try:
+        loaded = json.loads((configuration / "config.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return _DEFAULT_CONTEXT
+    except (OSError, ValueError):
+        raise NotLocal("Docker's client configuration cannot be read, so its engine is unknown.") from None
+    name = loaded.get("currentContext") if isinstance(loaded, dict) else None
+    return name if isinstance(name, str) and name else _DEFAULT_CONTEXT
+
+
+def _context_host(configuration: Path, name: str) -> str:
+    """The address a named context stores for its engine."""
+    folder = hashlib.sha256(name.encode()).hexdigest()
+    try:
+        loaded = json.loads(
+            (configuration / "contexts" / "meta" / folder / "meta.json").read_text(encoding="utf-8")
+        )
+        host = loaded["Endpoints"]["docker"]["Host"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise NotLocal("The selected Docker context cannot be read, so its engine is unknown.") from None
+    if not isinstance(host, str):
+        raise NotLocal("The selected Docker context cannot be read, so its engine is unknown.")
+    return host.strip()
+
+
+def _version(text: str) -> tuple[int, ...] | None:
+    """The leading numbers of a version such as ``v2.39.1-desktop.1``."""
+    found = re.match(r"v?(\d+)\.(\d+)(?:\.(\d+))?", text.strip())
+    return tuple(int(part) for part in found.groups("0")) if found else None
 
 
 @dataclass(frozen=True)
@@ -39,8 +131,13 @@ class Runner(Protocol):
 
 
 def run(arguments: Sequence[str], cwd: Path | None, timeout: float) -> Completed:
-    """Run a command without a shell and without ever asking for input."""
-    environment = {**os.environ, "DOCKER_CLI_HINTS": "false"}
+    """Run a command without a shell and without ever asking for input.
+
+    The engine is the one named on the command line. Settings in the environment that could
+    name another one are not passed on.
+    """
+    environment = {name: value for name, value in os.environ.items() if name not in _ENDPOINT_VARIABLES}
+    environment["DOCKER_CLI_HINTS"] = "false"
     try:
         finished = subprocess.run(  # noqa: S603 - a fixed program with arguments, no shell
             list(arguments),
@@ -93,38 +190,59 @@ class Service:
 
 
 class Docker:
-    """Docker for one stack directory and one compose project."""
+    """Docker for one stack directory, one compose project and one local engine.
 
-    def __init__(self, directory: Path, project: str, runner: Runner = run) -> None:
+    ``endpoint`` comes from :func:`local_endpoint`. Every command line carries it, so no
+    setting of the client can lead a command to another engine.
+    """
+
+    def __init__(self, directory: Path, project: str, endpoint: str, runner: Runner = run) -> None:
         self.directory = directory
         self.project = project
+        self.endpoint = endpoint
         self._runner = runner
 
     def _docker(self, *arguments: str, timeout: float = 30) -> Completed:
-        return self._runner(["docker", *arguments], None, timeout)
+        return self._runner(["docker", "--host", self.endpoint, *arguments], None, timeout)
 
     def compose(self, *arguments: str, timeout: float = 120) -> Completed:
-        command = ["docker", "compose", "--project-name", self.project, "--file", COMPOSE_FILE]
-        return self._runner([*command, "--ansi", "never", *arguments], self.directory, timeout)
+        command = ["docker", "--host", self.endpoint, "compose", "--project-name", self.project]
+        command += ["--file", COMPOSE_FILE, "--ansi", "never"]
+        return self._runner([*command, *arguments], self.directory, timeout)
 
     def client_problem(self) -> str | None:
-        """Why Docker cannot be used at all, or ``None``."""
-        version = self._docker("compose", "version", "--short")
-        if version.code == 127:
+        """Why Docker cannot be used at all, or ``None``. Does not contact the engine."""
+        answer = self._docker("compose", "version", "--short")
+        if answer.code == 127:
             return "Docker is not installed."
-        if not version.ok:
+        if not answer.ok:
             return "Docker Compose is not available."
-        try:
-            major, minor = (int(part) for part in version.output.strip().lstrip("v").split(".")[:2])
-        except ValueError:
+        version = _version(answer.output)
+        if version is None:
             return "The Docker Compose version cannot be read."
-        if (major, minor) < MINIMUM_COMPOSE:
+        if version[:2] < MINIMUM_COMPOSE:
             return "Docker Compose is older than 2.20."
         return None
 
-    def running(self) -> bool:
-        """Whether the Docker engine answers. Pebbo does not start it."""
-        return self._docker("version", "--format", "{{.Server.Version}}").ok
+    def engine_problem(self) -> str | None:
+        """Why this computer's engine cannot run the stack safely, or ``None``.
+
+        Pebbo does not start Docker, and it does not use an engine that may let other
+        computers reach a port published on 127.0.0.1.
+        """
+        answer = self._docker("version", "--format", "{{.Server.Version}}")
+        if not answer.ok:
+            return NOT_RUNNING
+        version = _version(answer.output)
+        if version is None:
+            return "The version of the Docker engine cannot be read."
+        if version < MINIMUM_ENGINE:
+            wanted = ".".join(str(part) for part in MINIMUM_ENGINE)
+            return (
+                f"Docker Engine {answer.output.strip()} is older than {wanted}. Older engines can let "
+                "other computers on the network reach a port that is published for this computer only."
+            )
+        return None
 
     def has_image(self, reference: str) -> bool:
         return self._docker("image", "inspect", "--format", "{{.Id}}", reference).ok

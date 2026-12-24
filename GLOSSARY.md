@@ -51,7 +51,7 @@ Optional extra hardware or an external provider that an instance uses for heavie
 _Avoid_: Node, GPU server
 
 **Home stack**:
-The Home Assistant and Music Assistant that Pebbo installs and runs itself for an instance, reachable only from the instance's computer and without a way to the internet. An owner who already runs Home Assistant connects that one instead.
+The Home Assistant and Music Assistant that Pebbo installs and runs itself for an instance, in containers that only the instance's computer reaches and that have no way to the internet. An owner who already runs Home Assistant connects that one instead.
 _Avoid_: Smart home server, bundle, add-on
 
 **Relay**:

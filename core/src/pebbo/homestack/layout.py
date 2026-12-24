@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib import resources
@@ -38,9 +39,12 @@ SANDBOX, GATEWAY, HOME_ASSISTANT, MUSIC_ASSISTANT, SNAPSHOT = (
 SERVICES = (SANDBOX, GATEWAY, HOME_ASSISTANT, MUSIC_ASSISTANT)
 SEALED_NETWORK, EDGE_NETWORK = "sealed", "edge"
 SECRETS = "secrets"
+BACKUPS = "backups"
 REPLACED = "replaced"
 # Created empty, so that neither Docker nor a container creates them as root.
-DIRECTORIES = (HOME_ASSISTANT, MUSIC_ASSISTANT, "backups", "tools", REPLACED)
+DIRECTORIES = (HOME_ASSISTANT, MUSIC_ASSISTANT, "tools")
+# Hold sign-ins or copies of Home Assistant's accounts: for the owner's account only.
+PRIVATE_DIRECTORIES = (SECRETS, BACKUPS, REPLACED)
 
 _HEADER = """\
 # Pebbo's home stack: Home Assistant and Music Assistant without a way to the internet.
@@ -133,11 +137,12 @@ def compose(settings: Settings) -> dict[str, Any]:
                 "command": ["--hold"],
                 "networks": [SEALED_NETWORK],
                 "volumes": ["./tools/netcheck.py:/opt/pebbo/netcheck.py:ro"],
+                # A busy computer may answer late. Only repeated failures count.
                 "healthcheck": {
                     "test": ["CMD", "python3", "-P", "/opt/pebbo/netcheck.py"],
                     "interval": "10s",
-                    "timeout": "5s",
-                    "retries": 1,
+                    "timeout": "10s",
+                    "retries": 3,
                 },
             },
             # The only container with a published port, on this computer's loopback only.
@@ -322,12 +327,16 @@ def write(directory: Path, settings: Settings, stamp: str) -> list[str]:
     """Create the stack directory and bring its files up to date. Returns what changed.
 
     A managed file that differs is moved to ``replaced/<stamp>/`` before the new one is
-    written. Nothing is deleted.
+    written. Nothing is deleted. The stack's folder is kept to the owner's account.
     """
     managed, seeded = pending(directory, settings)
+    # Other accounts on this computer get no way into the stack's folder. The containers do
+    # not need one: Docker mounts each folder and file by itself.
+    for private in (directory, *(directory / name for name in PRIVATE_DIRECTORIES)):
+        private.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(private, 0o700)
     for name in DIRECTORIES:
         (directory / name).mkdir(parents=True, exist_ok=True)
-    (directory / SECRETS).mkdir(mode=0o700, exist_ok=True)
     texts = managed_files(settings)
     for name in managed:
         target = directory / name
@@ -340,6 +349,23 @@ def write(directory: Path, settings: Settings, stamp: str) -> list[str]:
     for name in seeded:
         _write(directory / name, seeded_files()[name], 0o644)
     return [*managed, *seeded]
+
+
+def open_to_others(directory: Path) -> list[str]:
+    """The stack's folders with sign-ins or snapshots that other accounts on this computer can enter.
+
+    Only meaningful where the file system records access rights the POSIX way.
+    """
+    found = []
+    folders = [("the folder itself", directory), *((name, directory / name) for name in PRIVATE_DIRECTORIES)]
+    for name, folder in folders:
+        try:
+            mode = stat.S_IMODE(folder.stat().st_mode)
+        except OSError:
+            continue
+        if mode & 0o077:
+            found.append(name)
+    return found
 
 
 def render(directory: Path, settings: Settings) -> list[str]:
