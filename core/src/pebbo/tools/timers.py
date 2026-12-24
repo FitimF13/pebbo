@@ -25,7 +25,7 @@ from pebbo.timers import (
     spoken_length,
     spoken_rest,
 )
-from pebbo.tools.registry import Preview, Tool, ToolContext, ToolRegistry, ToolResult, flag
+from pebbo.tools.registry import CUT_OFF, Preview, Tool, ToolContext, ToolRegistry, ToolResult, flag
 
 # Said where there is no Pebbo to say the end at. German like everything else there.
 NOT_HERE = "Einen Timer stelle ich nur, wenn du direkt mit einem Pebbo sprichst, nicht hier."
@@ -35,6 +35,10 @@ _UNAVAILABLE = ToolResult(NOT_HERE, ok=False, outcome="unavailable")
 VOICE = "voice"
 # The conversation ended while the model decided. Nobody is there to hear a sentence about it.
 _ENDED = ToolResult(ok=False, outcome="ended")
+# The person spoke again, said stop or left since the sentence that asked for it. A stop word only
+# reaches the timers that run when it is heard, so none is started or cancelled after it for a
+# sentence from before it: nobody would hear what became of it.
+_LEFT_ALONE = ToolResult(ok=False, outcome=CUT_OFF)
 _PARTS = (("hours", 3600), ("minutes", 60), ("seconds", 1))
 
 _SENTENCES: dict[str, dict[str, str]] = {
@@ -131,6 +135,8 @@ async def start_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolRe
     timers = timers_of(context)
     if timers is None:
         return _UNAVAILABLE
+    if context.cut_off():
+        return _LEFT_ALONE
     language = timers.language
     try:
         seconds = length_of(arguments)
@@ -185,6 +191,8 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     timers = timers_of(context)
     if timers is None:
         return _UNAVAILABLE
+    if context.cut_off():
+        return _LEFT_ALONE
     language = timers.language
     try:
         seconds = length_of(arguments)
