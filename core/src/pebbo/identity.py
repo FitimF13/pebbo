@@ -24,6 +24,14 @@ Prepared and not in use: nothing in Pebbo listens with it, hands it out or reads
   database, as every change to its key file does (decision 109). So two of them happen one after
   the other, also from two processes, and what a change checked is still true when it replaces
   the file. Nothing is written to the database.
+- **Not before a restored instance is released.** An instance that was restored from a backup and
+  waits for the owner's review (decision 120) has no identity and gets none: :func:`load` and
+  both steps of a change refuse it, also if someone put an identity into its directory. The same
+  holds while nobody can tell, because the database is missing or cannot be read.
+- **Only in a directory that is closed to others.** The identity directory is created for the
+  instance's user only. One that the file system does not keep that way, or that takes its rights
+  over from the directory above, as on Windows after a copy, is neither used nor written to, and
+  its rights are never changed here.
 - **A failure says what it left.** :class:`ChangeRefused` and other errors of a change mean that
   the identity is as it was. Only :class:`ChangeUnclear` means that the new one is in place and
   the disk did not confirm it. Files that a failed step began are removed again.
@@ -58,7 +66,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from pebbo import netguard, vault
+from pebbo import netguard, restored, vault
 
 IDENTITY_DIR = "identity"
 IDENTITY_FILE = "identity.json"
@@ -96,6 +104,22 @@ class IdentityMissing(IdentityError):
 class IdentityDamaged(IdentityError):
     def __init__(self) -> None:
         super().__init__("The identity of this instance cannot be read. It was not replaced.")
+
+
+class IdentityHeld(IdentityError):
+    def __init__(self) -> None:
+        super().__init__(
+            "This instance was restored from a backup and is not released yet. It has no identity and "
+            "gets none before its review."
+        )
+
+
+class IdentityExposed(IdentityError):
+    def __init__(self) -> None:
+        super().__init__(
+            "The identity directory is not closed to other users of this computer. It was not used "
+            "and not changed."
+        )
 
 
 class IdentityExpired(IdentityError):
@@ -434,13 +458,40 @@ def default_directory(data_dir: Path) -> Path:
     return data_dir / IDENTITY_DIR
 
 
-def load(directory: Path) -> Identity:
-    """The identity of the instance. Changes nothing, also when there is none or it is damaged.
+def load(database: Path, directory: Path | None = None) -> Identity:
+    """The identity of the instance with this database. Changes nothing, whatever it finds.
+
+    The identity directory is ``identity`` next to the database.
 
     Raises:
+        IdentityHeld: The instance was restored from a backup and is not released yet.
         IdentityMissing: The instance has none, as before the owner gave it one and after a restore.
         IdentityDamaged: There is an identity file, but it cannot be used.
+        IdentityExposed: The directory of the identity is not closed to other users.
+        IdentityError: The database is missing or cannot be read, so nobody can tell whether the
+            instance may use an identity.
     """
+    directory = directory or default_directory(database.parent)
+    if not database.exists():
+        raise IdentityError("The database of this instance cannot be opened.")
+    found = restored.standing(database)
+    if found == "held":
+        raise IdentityHeld
+    if found != "free":
+        raise IdentityError(
+            "The database of this instance cannot be read, so Pebbo cannot tell whether it may use an "
+            "identity."
+        )
+    document = _read(directory, IDENTITY_FILE)
+    if document is None:
+        raise IdentityMissing
+    if not _is_private(directory):
+        raise IdentityExposed
+    return Identity.parse(document)
+
+
+def _stored(directory: Path) -> Identity:
+    """What the identity file holds, for a change that already holds the write lock."""
     document = _read(directory, IDENTITY_FILE)
     if document is None:
         raise IdentityMissing
@@ -468,7 +519,7 @@ def _read(directory: Path, name: str) -> bytes | None:
 def _seen(directory: Path) -> str:
     """What stands in the place of the identity right now, as a requested change is bound to it."""
     try:
-        return load(directory).fingerprint
+        return _stored(directory).fingerprint
     except IdentityMissing:
         return "none"
     except IdentityDamaged:
@@ -566,9 +617,9 @@ def confirm_change(
             raise ChangeRefused("This is not the code of the request. Request the change again.")
         if moment >= expires_at:
             raise ChangeRefused("The request is too old. Request the change again.")
+        _private(directory)
         if _seen(directory) != seen:
             raise ChangeRefused("The identity changed after the request. Request the change again.")
-        _private(directory)
         identity = Identity.generate(moment)
         temporary = _temporary(directory, ".identity-", identity.document())
         target = directory / IDENTITY_FILE
@@ -602,8 +653,11 @@ def _write_lock(database: Path) -> Iterator[None]:
     The lock every change to the instance's key file takes as well, instead of one of our own.
 
     Raises:
+        IdentityHeld: The instance was restored from a backup and is not released yet.
         IdentityError: There is no such database, or it stayed locked for too long.
     """
+    if restored.is_work_directory(database.absolute().parent):
+        raise IdentityHeld
     try:
         uri = f"{database.absolute().as_uri()}?mode=rw"
         db = sqlite3.connect(uri, uri=True, timeout=WAIT_SECONDS, isolation_level=None)
@@ -617,6 +671,14 @@ def _write_lock(database: Path) -> Iterator[None]:
                 "The database of this instance is in use or cannot be opened. Nothing was changed."
             ) from None
         try:
+            try:
+                found = restored.found_in(db)
+            except sqlite3.Error:
+                raise IdentityError(
+                    "The database of this instance cannot be read. Nothing was changed."
+                ) from None
+            if found is not None and found.state != "released":
+                raise IdentityHeld
             yield
         finally:
             with contextlib.suppress(sqlite3.Error):
@@ -648,16 +710,32 @@ def _claim(directory: Path) -> dict[str, Any]:
 
 
 def _private(directory: Path) -> None:
-    """Make sure the identity directory is there and closed to other users of this computer."""
+    """Make sure the identity directory is there and really closed to other users of this computer.
+
+    A directory that exists is taken as it is: its rights are checked and never changed.
+
+    Raises:
+        IdentityExposed: The directory is not kept for this user only.
+        IdentityError: It is a link, or it could not be created.
+    """
+    if directory.is_symlink() or directory.is_junction():
+        raise IdentityError("The identity directory is a link. Nothing was written through it.")
     try:
-        if directory.is_symlink() or directory.is_junction():
-            raise IdentityError("The identity directory is a link. Nothing was written through it.")
-        vault.private_directory(directory)
-        exposed = vault.others_have_access(directory)
-    except (OSError, vault.VaultError):
+        with contextlib.suppress(FileExistsError):
+            vault.new_private_directory(directory)
+            vault.sync_directory(directory.parent)
+    except OSError:
         raise IdentityError("The identity directory could not be created for this user only.") from None
-    if exposed:
-        raise IdentityError("Other users of this computer can read the identity directory.")
+    if not _is_private(directory):
+        raise IdentityExposed
+
+
+def _is_private(directory: Path) -> bool:
+    """Whether the directory is kept for this user only. One that cannot be asked is not."""
+    try:
+        return vault.is_private_directory(directory)
+    except OSError:
+        return False
 
 
 def _sweep(directory: Path) -> None:

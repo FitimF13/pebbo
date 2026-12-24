@@ -12,6 +12,8 @@ import errno
 import json
 import logging
 import os
+import re
+import shutil
 import sqlite3
 import ssl
 import sys
@@ -29,8 +31,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
-from pebbo import archive, identity, settings, vault
-from pebbo.setup import backup
+from pebbo import archive, identity, restored, settings, vault
+from pebbo.setup import backup, restore
 from pebbo.store import Store
 
 DAY = 86400.0
@@ -374,7 +376,7 @@ def test_a_renewed_server_certificate_keeps_the_phone_connected(tmp_path: Path) 
     assert [attempt.arrived for attempt in served] == [TOKEN, TOKEN]
     assert served[0].certificate != served[1].certificate
     # The same anchor is in place, and no server key was stored next to it.
-    assert identity.load(directory) == own
+    assert identity.load(database) == own
     assert files(directory) == [identity.IDENTITY_FILE]
 
 
@@ -522,7 +524,7 @@ def test_an_instance_has_no_identity_until_the_owner_gives_it_one(tmp_path: Path
     directory = identity.default_directory(database.parent)
 
     with pytest.raises(identity.IdentityMissing):
-        identity.load(directory)
+        identity.load(database)
     with pytest.raises(identity.ChangeRefused):
         identity.confirm_change(database, "0000-0000-0000")
 
@@ -535,17 +537,17 @@ def test_the_owners_code_gives_the_instance_its_identity_once(tmp_path: Path) ->
     change = identity.request_change(database)
     assert change.replaces == "none"
     with pytest.raises(identity.IdentityMissing):
-        identity.load(directory)
+        identity.load(database)
 
     own = identity.confirm_change(database, f" {change.code.upper()} ")
 
-    assert identity.load(directory) == own
+    assert identity.load(database) == own
     assert files(directory) == [identity.IDENTITY_FILE]
     assert not vault.others_have_access(directory)
     assert not vault.others_have_access(directory / identity.IDENTITY_FILE)
     with pytest.raises(identity.ChangeRefused, match="No change"):
         identity.confirm_change(database, change.code)
-    assert identity.load(directory) == own
+    assert identity.load(database) == own
 
 
 def test_a_wrong_code_changes_nothing_and_ends_the_request(home: Instance) -> None:
@@ -557,7 +559,7 @@ def test_a_wrong_code_changes_nothing_and_ends_the_request(home: Instance) -> No
     with pytest.raises(identity.ChangeRefused, match="No change"):
         identity.confirm_change(home.database, change.code)
 
-    assert identity.load(home.directory) == home.identity
+    assert identity.load(home.database) == home.identity
     assert files(home.directory) == [identity.IDENTITY_FILE]
 
 
@@ -573,7 +575,7 @@ def test_a_request_lasts_ten_minutes_and_ends_with_the_next_one(home: Instance) 
     with pytest.raises(identity.ChangeRefused, match="not the code"):
         identity.confirm_change(home.database, earlier.code, now=now)
 
-    assert identity.load(home.directory) == home.identity
+    assert identity.load(home.database) == home.identity
 
 
 def test_a_request_is_only_for_the_identity_it_saw(tmp_path: Path, home: Instance) -> None:
@@ -584,13 +586,13 @@ def test_a_request_is_only_for_the_identity_it_saw(tmp_path: Path, home: Instanc
     (directory / identity.IDENTITY_FILE).write_bytes(placed.document())
     with pytest.raises(identity.ChangeRefused, match="changed after"):
         identity.confirm_change(database, for_none.code)
-    assert identity.load(directory) == placed
+    assert identity.load(database) == placed
 
     for_home = identity.request_change(home.database)
     (home.directory / identity.IDENTITY_FILE).write_bytes(placed.document())
     with pytest.raises(identity.ChangeRefused, match="changed after"):
         identity.confirm_change(home.database, for_home.code)
-    assert identity.load(home.directory) == placed
+    assert identity.load(home.database) == placed
 
 
 def damaged(document: bytes, how: str) -> bytes:
@@ -634,7 +636,7 @@ def test_a_damaged_identity_is_reported_and_only_the_owner_replaces_it(home: Ins
     path.write_bytes(broken)
 
     with pytest.raises(identity.IdentityDamaged, match="not replaced"):
-        identity.load(home.directory)
+        identity.load(home.database)
     assert path.read_bytes() == broken
 
     change = identity.request_change(home.database)
@@ -642,7 +644,7 @@ def test_a_damaged_identity_is_reported_and_only_the_owner_replaces_it(home: Ins
     assert path.read_bytes() == broken
     own = identity.confirm_change(home.database, change.code)
 
-    assert identity.load(home.directory) == own
+    assert identity.load(home.database) == own
     assert own.fingerprint != home.identity.fingerprint
     assert files(home.directory) == [identity.IDENTITY_FILE]
 
@@ -671,7 +673,7 @@ def test_a_changed_identity_ends_the_trust_of_before(home: Instance) -> None:
     changed = Instance(home.database, after)
 
     assert after.fingerprint != before.fingerprint
-    assert identity.load(home.directory) == after
+    assert identity.load(home.database) == after
     assert reason(talk(changed.serve(), paired_before, ADDRESS)) in UNKNOWN_ISSUER
     assert reason(talk(kept_copy, changed.phone(), ADDRESS)) in UNKNOWN_ISSUER
     assert talk(changed.serve(), changed.phone(), ADDRESS).arrived == TOKEN
@@ -692,25 +694,193 @@ def test_a_link_in_the_place_of_the_identity_is_not_followed(tmp_path: Path, hom
         elsewhere.symlink_to(home.directory, target_is_directory=True)
 
     with pytest.raises(identity.IdentityDamaged):
-        identity.load(elsewhere)
+        identity.load(other)
     with pytest.raises(identity.IdentityError, match="link"):
         identity.request_change(other)
 
     assert files(home.directory) == [identity.IDENTITY_FILE]
-    assert identity.load(home.directory) == home.identity
+    assert identity.load(home.database) == home.identity
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Access rights by mode exist on POSIX only.")
-def test_a_directory_others_can_read_gets_no_identity(tmp_path: Path) -> None:
+def rights(directory: Path) -> str:
+    """Who may use a directory, as the system records it."""
+    if sys.platform == "win32":
+        return vault._access_list(directory)
+    return oct(directory.stat().st_mode)
+
+
+def open_to_others(directory: Path) -> None:
+    """A directory as a copy or a file manager makes it: with the rights of the one above, or for all."""
+    directory.mkdir()
+    if sys.platform != "win32":
+        os.chmod(directory, 0o755)  # noqa: S103 (the unsafe rights are what is tested)
+    assert not vault.is_private_directory(directory)
+
+
+def test_a_directory_that_is_not_kept_for_this_user_gets_no_identity_and_keeps_its_rights(
+    tmp_path: Path,
+) -> None:
     database = new_instance(tmp_path / "Pebbo Zuhause")
     directory = identity.default_directory(database.parent)
-    directory.mkdir()
-    os.chmod(directory, 0o755)  # noqa: S103 (the unsafe rights are what is tested)
+    open_to_others(directory)
+    before = rights(directory)
 
-    with pytest.raises(identity.IdentityError, match="Other users"):
+    with pytest.raises(identity.IdentityExposed, match="not closed to other users"):
         identity.request_change(database)
 
     assert files(directory) == []
+    assert rights(directory) == before
+
+
+def test_an_identity_in_a_directory_that_is_not_kept_for_this_user_is_not_used(home: Instance) -> None:
+    """As after copying the data directory by hand on Windows, where a copy takes the rights of
+    the directory it is put into."""
+    change = identity.request_change(home.database)
+    kept = home.directory.with_name("identity of before")
+    home.directory.rename(kept)
+    open_to_others(home.directory)
+    for path in kept.iterdir():
+        shutil.copy(path, home.directory / path.name)
+    before = rights(home.directory)
+
+    with pytest.raises(identity.IdentityExposed):
+        identity.load(home.database)
+    with pytest.raises(identity.IdentityExposed):
+        identity.confirm_change(home.database, change.code)
+    with pytest.raises(identity.IdentityExposed):
+        identity.request_change(home.database)
+
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+    assert rights(home.directory) == before
+    # In the directory that was made for it, the same file is the identity again.
+    shutil.rmtree(home.directory)
+    kept.rename(home.directory)
+    assert identity.load(home.database) == home.identity
+
+
+# A restored instance ---------------------------------------------------------
+
+
+def hold(database: Path, state: str) -> None:
+    """Mark a database as restored from a backup, as ``pebbo.setup.restore`` does."""
+    with closing(sqlite3.connect(database)) as db, db:
+        db.executescript(restored.SCHEMA)
+        restored.mark_in(db, time.time() - DAY, time.time())
+        restored.set_state(db, state, time.time() if state == "released" else None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("state", ["unfinished", "review"])
+def test_an_instance_that_waits_for_its_release_neither_uses_nor_gets_an_identity(
+    home: Instance, state: str
+) -> None:
+    """Also not the one somebody put into its directory: the trust of before does not come back
+    before the owner has reviewed what was restored."""
+    change = identity.request_change(home.database)
+    hold(home.database, state)
+
+    with pytest.raises(identity.IdentityHeld, match="not released"):
+        identity.load(home.database)
+    with pytest.raises(identity.IdentityHeld):
+        identity.request_change(home.database)
+    with pytest.raises(identity.IdentityHeld):
+        identity.confirm_change(home.database, change.code)
+
+    # Nothing was touched: the file is as it was, and so is the request.
+    assert files(home.directory) == [identity.CHANGE_FILE, identity.IDENTITY_FILE]
+    hold(home.database, "released")
+    assert identity.load(home.database) == home.identity
+
+
+def test_an_unfinished_restore_is_held_by_its_directory_alone(tmp_path: Path) -> None:
+    work = restored.work_directory(tmp_path / "Pebbo Kopie")
+    database = new_unchecked_instance(work)
+    assert restored.is_work_directory(work)
+
+    with pytest.raises(identity.IdentityHeld):
+        identity.load(database)
+    with pytest.raises(identity.IdentityHeld):
+        identity.request_change(database)
+    with pytest.raises(identity.IdentityHeld):
+        identity.confirm_change(database, "0000-0000-0000")
+
+    assert files(work) == ["pebbo.sqlite3"]
+
+
+def new_unchecked_instance(data_dir: Path) -> Path:
+    """A database where ``Store`` itself refuses to make one."""
+    data_dir.mkdir(parents=True)
+    database = data_dir / "pebbo.sqlite3"
+    sqlite3.connect(database).close()
+    return database
+
+
+def test_a_restored_backup_brings_no_identity_and_gets_a_new_one_only_after_its_release(
+    tmp_path: Path, home: Instance
+) -> None:
+    """The real path: ``pebbo backup create``, ``restore``, ``review`` and ``release``."""
+    password_file, target = tmp_path / "password.txt", tmp_path / "usb" / "pebbo.backup"
+    password_file.write_text(PASSWORD + "\n", encoding="utf-8")
+    target.parent.mkdir()
+    assert backup.create(home.database.parent, target, {}, password_file).ok
+    into = tmp_path / "Pebbo Kopie"
+
+    assert restore.restore(target, into, password_file).ok
+
+    copy = into / "pebbo.sqlite3"
+    directory = identity.default_directory(into)
+    assert not directory.exists()
+    with pytest.raises(identity.IdentityHeld):
+        identity.load(copy)
+    with pytest.raises(identity.IdentityHeld):
+        identity.request_change(copy)
+    assert not directory.exists()
+    # Putting the identity of before next to it does not bring it back either.
+    shutil.copytree(home.directory, directory)
+    with pytest.raises(identity.IdentityHeld):
+        identity.load(copy)
+    shutil.rmtree(directory)
+
+    review = restore.review(into, {})
+    code = re.search(r"--reviewed (\S+)", review.next[0])
+    assert code
+    assert restore.release(into, code[1]).ok
+
+    with pytest.raises(identity.IdentityMissing):
+        identity.load(copy)
+    restored_instance = Instance(copy, give_identity(copy))
+    assert restored_instance.identity.fingerprint != home.identity.fingerprint
+    assert reason(talk(restored_instance.serve(), home.phone(), ADDRESS)) in UNKNOWN_ISSUER
+    assert talk(restored_instance.serve(), restored_instance.phone(), ADDRESS).arrived == TOKEN
+
+
+def test_a_database_that_is_missing_or_cannot_be_read_gives_no_identity(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody can tell then whether the instance waits for its release."""
+    moved = home.database.with_name("moved.sqlite3")
+    home.database.rename(moved)
+    with pytest.raises(identity.IdentityError, match="cannot be opened"):
+        identity.load(home.database)
+    assert files(home.database.parent) == [identity.IDENTITY_DIR, "moved.sqlite3"]
+    moved.rename(home.database)
+
+    def impatient(database: Path) -> sqlite3.Connection:
+        return sqlite3.connect(f"{database.absolute().as_uri()}?mode=ro", uri=True, timeout=0.1)
+
+    monkeypatch.setattr(vault, "read_only", impatient)
+    with closing(sqlite3.connect(home.database, isolation_level=None)) as db:
+        db.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(identity.IdentityError, match="cannot be read") as unknown:
+            identity.load(home.database)
+        db.execute("ROLLBACK")
+    assert not isinstance(unknown.value, identity.IdentityMissing | identity.IdentityHeld)
+
+    home.database.write_bytes(b"not a database, " * 64)
+    with pytest.raises(identity.IdentityError, match="cannot be read"):
+        identity.load(home.database)
+    with pytest.raises(identity.IdentityError, match="cannot be"):
+        identity.request_change(home.database)
+    assert files(home.directory) == [identity.IDENTITY_FILE]
 
 
 # One change at a time -------------------------------------------------------
@@ -755,7 +925,7 @@ def test_a_change_waits_for_the_write_lock_of_the_database(
         identity.confirm_change(home.database, change.code)
 
     # Nothing was changed: the identity is in place, and so is the request, which still works.
-    assert identity.load(home.directory) == home.identity
+    assert identity.load(home.database) == home.identity
     assert files(home.directory) == [identity.CHANGE_FILE, identity.IDENTITY_FILE]
     assert identity.confirm_change(home.database, change.code).fingerprint != home.identity.fingerprint
 
@@ -790,9 +960,9 @@ def test_a_request_during_a_change_sees_its_result_and_not_the_identity_of_befor
     assert isinstance(after_first, identity.Identity)
     assert isinstance(second, identity.Change)
     assert second.replaces == after_first.fingerprint
-    assert identity.load(home.directory) == after_first
+    assert identity.load(home.database) == after_first
     after_second = identity.confirm_change(home.database, second.code)
-    assert identity.load(home.directory) == after_second
+    assert identity.load(home.database) == after_second
     assert files(home.directory) == [identity.IDENTITY_FILE]
 
 
@@ -812,7 +982,7 @@ def test_one_code_gives_one_identity_also_when_it_is_used_twice_at_once(home: In
     [given] = [outcome for outcome in outcomes if isinstance(outcome, identity.Identity)]
     [refused] = [outcome for outcome in outcomes if not isinstance(outcome, identity.Identity)]
     assert isinstance(refused, identity.ChangeRefused)
-    assert identity.load(home.directory) == given
+    assert identity.load(home.database) == given
     assert files(home.directory) == [identity.IDENTITY_FILE]
 
 
@@ -859,7 +1029,7 @@ def test_a_new_identity_that_could_not_be_written_leaves_no_key_behind(
 
     assert files(identity.default_directory(fresh.parent)) == []
     assert files(home.directory) == [identity.IDENTITY_FILE]
-    assert identity.load(home.directory) == home.identity
+    assert identity.load(home.database) == home.identity
 
 
 def test_a_request_or_a_server_certificate_that_could_not_be_written_leaves_nothing_behind(
@@ -902,7 +1072,7 @@ def test_an_identity_that_could_not_take_its_place_leaves_the_one_of_before(
         identity.confirm_change(home.database, change.code)
 
     assert not isinstance(failed.value, identity.ChangeUnclear | identity.ChangeRefused)
-    assert identity.load(home.directory) == home.identity
+    assert identity.load(home.database) == home.identity
     assert files(home.directory) == [identity.IDENTITY_FILE]
 
 
@@ -922,7 +1092,7 @@ def test_an_unconfirmed_disk_after_the_change_is_not_reported_as_nothing_changed
 
     assert not isinstance(unclear.value, identity.ChangeRefused)
     assert "as it was" not in str(unclear.value)
-    in_place = identity.load(directory)
+    in_place = identity.load(database)
     assert in_place.fingerprint == unclear.value.fingerprint
     assert before is None or in_place.fingerprint != before.fingerprint
     assert files(directory) == [identity.IDENTITY_FILE]
@@ -944,7 +1114,7 @@ def test_a_request_the_disk_did_not_confirm_is_not_left_open(
 
     assert not isinstance(failed.value, identity.ChangeUnclear)
     assert files(home.directory) == [identity.IDENTITY_FILE]
-    assert identity.load(home.directory) == home.identity
+    assert identity.load(home.database) == home.identity
 
 
 def test_what_a_killed_change_left_is_removed_by_the_next_one(home: Instance) -> None:
@@ -1021,6 +1191,6 @@ def test_a_backup_holds_no_identity_and_a_copy_made_from_it_has_none(tmp_path: P
     assert contents.settings is not None
     (copy / settings.FILE_NAME).write_bytes(contents.settings)
     with pytest.raises(identity.IdentityMissing):
-        identity.load(identity.default_directory(copy))
+        identity.load(copy / "pebbo.sqlite3")
     # No setting can point an instance at an identity somewhere else.
     assert not any("identity" in name for name in settings.SETTINGS)
