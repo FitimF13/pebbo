@@ -128,9 +128,17 @@ class Peers:
             cursor = self.store._db.execute(sql, params)
             return int(cursor.lastrowid or 0)
 
-    def _seal(self, token: str) -> str:
+    def _add_peer(
+        self, name: str, address: str, outgoing_token: str, incoming_token: str, now: float, code: str = ""
+    ) -> int:
+        """Store a paired instance in one change, together with using up the code it paired with."""
         try:
-            return self.store.vault.seal(token)
+            with self.store.vault.writing() as seal:
+                sealed = seal(outgoing_token)  # A failure undoes the change, so the code stays valid.
+                if code:
+                    self.store._db.execute("DELETE FROM peer_invites WHERE code = ?", (code,))
+                values = (name, address, sealed, _hash(incoming_token), now)
+                return int(self.store._db.execute(_INSERT_PEER, values).lastrowid or 0)
         except VaultError as error:
             raise PeerError(NOT_STORED) from error
 
@@ -164,12 +172,9 @@ class Peers:
                 logger.warning("Too many wrong pairing codes, open invitations were withdrawn")
             raise PeerError("Dieser Code ist ungültig oder abgelaufen.")
         self._failed_attempts = 0
-        sealed = self._seal(token_for_them)  # Before the code is used up, so a failure keeps it valid.
-        self._write("DELETE FROM peer_invites WHERE code = ?", (code.strip(),))
         token_for_us = secrets.token_urlsafe(32)
-        self._write(
-            _INSERT_PEER,
-            (name.strip()[:40] or "Pebbo", address.rstrip("/"), sealed, _hash(token_for_us), now),
+        self._add_peer(
+            name.strip()[:40] or "Pebbo", address.rstrip("/"), token_for_them, token_for_us, now, code.strip()
         )
         logger.info("Paired with another Pebbo instance")
         return token_for_us
@@ -194,10 +199,7 @@ class Peers:
         token_for_us, their_name = str(reply.get("token", "")), str(reply.get("name", "Pebbo"))
         if not token_for_us:
             raise PeerError(str(reply.get("detail", "Die Kopplung hat nicht geklappt.")))
-        peer_id = self._write(
-            _INSERT_PEER,
-            (their_name[:40], address, self._seal(token_for_us), _hash(token_for_them), time.time()),
-        )
+        peer_id = self._add_peer(their_name[:40], address, token_for_us, token_for_them, time.time())
         peer = self.peer(peer_id)
         if peer is None:
             raise PeerError("Die Kopplung hat nicht geklappt.")

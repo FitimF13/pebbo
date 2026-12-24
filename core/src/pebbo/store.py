@@ -171,6 +171,8 @@ class Store:
         self._lock = threading.Lock()
         with self._lock:
             self._db.execute("PRAGMA foreign_keys = ON")
+            # What a changed or removed row held is overwritten in its place instead of only released.
+            self._db.execute("PRAGMA secure_delete = ON")
             self._db.executescript(SCHEMA)
             self._db.executescript(INTEGRATIONS_SCHEMA)
             self._db.executescript(PHONE_SCHEMA)
@@ -573,12 +575,19 @@ class Store:
         allow_public: bool = False,
     ) -> McpServer:
         """Add a server. Raises ``VaultError`` if its token cannot be stored safely."""
-        sealed = self.vault.seal(token)
-        with self._lock, self._db:
+        with self.vault.writing() as seal:
             cursor = self._db.execute(
                 "INSERT INTO mcp_servers (name, url, token, permission, enabled, allow_public, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (name.strip(), url.strip(), sealed, permission, int(enabled), int(allow_public), time.time()),
+                (
+                    name.strip(),
+                    url.strip(),
+                    seal(token),
+                    permission,
+                    int(enabled),
+                    int(allow_public),
+                    time.time(),
+                ),
             )
         server = self.mcp_server(int(cursor.lastrowid or 0))
         if server is None:
@@ -613,7 +622,7 @@ class Store:
         changes: dict[str, object] = {
             "name": name.strip() if name is not None else None,
             "url": url.strip() if url is not None else None,
-            "token": self.vault.seal(token) if token is not None else None,
+            "token": token,
             "permission": permission,
             "enabled": int(enabled) if enabled is not None else None,
             "allow_public": int(allow_public) if allow_public is not None else None,
@@ -622,7 +631,9 @@ class Store:
         if not changes:
             return
         assignments = ", ".join(f"{column} = ?" for column in changes)
-        with self._lock, self._db:
+        with self.vault.writing() as seal:
+            if token is not None:
+                changes["token"] = seal(token)
             self._db.execute(
                 f"UPDATE mcp_servers SET {assignments} WHERE id = ?",  # noqa: S608 (fixed column names)
                 (*changes.values(), server_id),

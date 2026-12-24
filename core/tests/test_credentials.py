@@ -6,6 +6,7 @@ Every instance here is a fresh temporary directory with made-up credentials.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import shutil
@@ -13,6 +14,8 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
+import urllib.error
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
@@ -26,9 +29,10 @@ from pebbo import netguard, vault
 from pebbo.__main__ import main
 from pebbo.app import create_app
 from pebbo.calendars.storage import calendar_book
-from pebbo.calendars.sync import LOCKED, sync_source
+from pebbo.calendars.sync import LOCKED, FeedError, sync_source
 from pebbo.instances.peers import Peers
 from pebbo.setup import credentials, home
+from pebbo.setup.report import Report
 from pebbo.store import Store
 from pebbo.tools.mcp import TOKEN_LOCKED
 
@@ -37,6 +41,8 @@ OTHER_TOKEN = "synthetic-integration-token-0004"  # noqa: S105 (a fake token)
 FEED = "https://calendar.test/private/synthetic-feed-0002/basic.ics"
 PEER_TOKEN = "synthetic-peer-token-0003-abcdefgh"  # noqa: S105 (a fake token)
 SECRETS = (TOKEN, OTHER_TOKEN, FEED, PEER_TOKEN)
+# Parts of credentials that only the tests about the bytes of the database file store.
+LONG_MARK, BULK_MARK, GONE_MARK = "synthetic-long-feed-0005", "synthetic-bulk-token-", "synthetic-gone-0006"
 PEER_HASH = hashlib.sha256(b"synthetic-incoming-token").hexdigest()
 SERVER_URL = "http://127.0.0.1:9/api/mcp/assist"
 ADDRESS = "http://192.168.1.10:8100"
@@ -170,6 +176,42 @@ def check(database: Path) -> dict[str, tuple[str, str]]:
     return {item.id: (item.status, item.fix) for item in credentials.check(database, database.parent)}
 
 
+def instance_bytes(data_dir: Path) -> bytes:
+    """Every file of an instance as it is on the disk, except its key and its backups."""
+    files = [path for path in sorted(data_dir.rglob("*")) if path.is_file()]
+    return b"".join(path.read_bytes() for path in files if path.parent.name not in ("keys", "backups"))
+
+
+class Pause:
+    """Holds the first call of a function at its start until the test lets it go on."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, owner: Any, name: str) -> None:
+        self.reached, self.go_on = threading.Event(), threading.Event()
+        original = getattr(owner, name)
+
+        def paused(*arguments: Any, **options: Any) -> Any:
+            if not self.reached.is_set():
+                self.reached.set()
+                assert self.go_on.wait(30)
+            return original(*arguments, **options)
+
+        monkeypatch.setattr(owner, name, paused)
+
+
+def background(work: Callable[[], Any]) -> tuple[threading.Thread, list[Any]]:
+    """Start something as another process would run it. Its result arrives in the list."""
+    results: list[Any] = []
+    thread = threading.Thread(target=lambda: results.append(work()), daemon=True)
+    thread.start()
+    return thread, results
+
+
+def finished(*threads: threading.Thread) -> bool:
+    for thread in threads:
+        thread.join(30)
+    return not any(thread.is_alive() for thread in threads)
+
+
 # A fresh instance -----------------------------------------------------------
 
 
@@ -208,7 +250,10 @@ def test_a_token_that_is_only_checked_stays_a_hash(database: Path) -> None:
 
 def test_the_same_credential_looks_different_in_every_instance_and_every_time(tmp_path: Path) -> None:
     first, second = Store(tmp_path / "a" / "pebbo.sqlite3"), Store(tmp_path / "b" / "pebbo.sqlite3")
-    values = [first.vault.seal(TOKEN), first.vault.seal(TOKEN), second.vault.seal(TOKEN)]
+    values = []
+    for store in (first, first, second):
+        with store.vault.writing() as seal:
+            values.append(seal(TOKEN))
 
     assert len(set(values)) == 3
     assert vault.sealed_with(values[0]) != vault.sealed_with(values[2])
@@ -298,6 +343,7 @@ def test_migration_makes_a_backup_first_and_then_encrypts_everything(
     assert [(item["id"], item["status"]) for item in report["items"]] == [
         ("backup", "created"),
         ("credentials", "changed"),
+        ("cleanup", "changed"),
     ]
     assert all(vault.is_sealed(value) for value in stored(database)) and len(stored(database)) == 3
     assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
@@ -358,6 +404,8 @@ def test_a_failed_migration_changes_nothing_and_can_be_repeated(
     assert stored(database) == before and usable(database) == (TOKEN, FEED, PEER_TOKEN)
     [backup] = (data_dir / "backups").iterdir()
     assert stored(backup) == before
+    # The copy stays, so the report says where it is and what it holds, also after a failure.
+    assert [note for note in report["notes"] if backup.name in note and "unencrypted" in note]
 
     monkeypatch.setattr(vault.Keyring, "seal", seal)
     code, _report = run("secrets", "migrate")
@@ -773,6 +821,363 @@ def test_a_readable_key_is_a_warning_with_a_working_fix(database: Path, data_dir
     assert status == "warning"
     subprocess.run(["/bin/sh", "-c", fix], check=True)  # noqa: S603
     assert "key_access" not in check(database) and usable(database) == (TOKEN, FEED, PEER_TOKEN)
+
+
+# What stays in the database file ------------------------------------------------
+
+
+def test_after_the_migration_the_database_file_holds_no_credential_as_entered(
+    database: Path, data_dir: Path, run: Run
+) -> None:
+    legacy_instance(database)
+    long_feed = "https://calendar.test/private/" + f"{LONG_MARK}-" * 400  # Longer than a database page.
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            "INSERT INTO calendar_sources (name, url, host, external, allow_external, created_at) "
+            "VALUES ('Lang', ?, 'calendar.test', 1, 1, 0)",
+            (long_feed,),
+        )
+        db.executemany(  # Enough rows that encrypting them moves rows between pages.
+            "INSERT INTO mcp_servers (name, url, token, created_at) "
+            "VALUES (?, 'http://127.0.0.1:9/bulk', ?, 0)",
+            [(f"Dienst {number}", f"{BULK_MARK}{number:04d}") for number in range(60)],
+        )
+    marks = [mark.encode() for mark in (TOKEN, FEED, PEER_TOKEN, LONG_MARK, BULK_MARK)]
+    assert all(mark in database.read_bytes() for mark in marks)
+
+    code, report = run("secrets", "migrate")
+
+    assert code == 0 and vault.inspect(database) == vault.Protection("ready", current=64)
+    assert [path.name for path in data_dir.iterdir() if path.is_file()] == [
+        "pebbo.sqlite3"
+    ]  # No journal left.
+    assert not [mark for mark in marks if mark in instance_bytes(data_dir)]
+    # The copy from before the change is complete and still holds them, as the report says.
+    [backup] = (data_dir / "backups").iterdir()
+    assert all(mark in backup.read_bytes() for mark in marks)
+    with closing(sqlite3.connect(backup)) as copy:
+        assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert copy.execute("SELECT count(*) FROM mcp_servers").fetchone()[0] == 62
+    assert [note for note in report["notes"] if "unencrypted" in note]
+    store = Store(database)
+    assert [source.url for source in calendar_book(store).sources()] == [FEED, long_feed]
+    assert len({server.token for server in store.mcp_servers()}) == 62
+    store.close()
+
+
+def test_a_database_file_that_could_not_be_rewritten_is_remembered_and_finished_later(
+    database: Path, data_dir: Path, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy_instance(database)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.executemany(
+            "INSERT INTO mcp_servers (name, url, token, created_at) "
+            "VALUES (?, 'http://127.0.0.1:9/bulk', ?, 0)",
+            [(f"Dienst {number}", f"{BULK_MARK}{number:04d}") for number in range(60)],
+        )
+    clean_up = credentials._clean_up
+    busy = sqlite3.connect(database, isolation_level=None)
+
+    def while_in_use(*arguments: Any) -> None:
+        busy.execute("BEGIN IMMEDIATE")  # Something else is writing just when the file is to be rewritten.
+        clean_up(*arguments)
+
+    monkeypatch.setattr(credentials, "_clean_up", while_in_use)
+    monkeypatch.setattr(credentials, "WAIT_SECONDS", 0.2)
+    code, report = run("secrets", "migrate")
+    busy.execute("ROLLBACK")
+    busy.close()
+
+    assert code == 1 and [(item["id"], item["status"]) for item in report["items"]] == [
+        ("backup", "created"),
+        ("credentials", "changed"),
+        ("cleanup", "failed"),
+    ]
+    assert vault.inspect(database) == vault.Protection("ready", current=63, residue=True)
+    assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
+    status, fix = check(database)["credentials"]
+    assert status == "warning" and "secrets migrate" in fix
+
+    monkeypatch.setattr(credentials, "_clean_up", clean_up)
+    code, preview = run("secrets", "migrate", "--dry-run")
+    assert code == 0 and [(item["id"], item["status"]) for item in preview["items"]] == [
+        ("cleanup", "planned")
+    ]
+    assert vault.inspect(database).residue
+    code, report = run("secrets", "migrate")
+
+    assert code == 0 and [(item["id"], item["status"]) for item in report["items"]] == [
+        ("cleanup", "changed")
+    ]
+    assert vault.inspect(database) == vault.Protection("ready", current=63)
+    assert len(list((data_dir / "backups").iterdir())) == 1  # No second copy: no value was changed.
+    marks = [mark.encode() for mark in (TOKEN, FEED, PEER_TOKEN, BULK_MARK)]
+    assert not [mark for mark in marks if mark in instance_bytes(data_dir)]
+    assert usable(database) == (TOKEN, FEED, PEER_TOKEN) and check(database) == {"credentials": ("ok", "")}
+
+
+def test_a_changed_or_removed_credential_does_not_stay_in_the_database_file(
+    database: Path, data_dir: Path
+) -> None:
+    legacy_instance(database)  # Stores credentials as they are entered, until it is migrated.
+    store = Store(database)
+    gone = store.add_mcp_server("Musik", "http://127.0.0.1:9/music", f"{GONE_MARK}-token")
+    assert GONE_MARK.encode() in instance_bytes(data_dir)
+
+    store.update_mcp_server(gone.id, token=OTHER_TOKEN)
+    assert GONE_MARK.encode() not in instance_bytes(data_dir)
+    store.remove_mcp_server(gone.id)
+    assert OTHER_TOKEN.encode() not in instance_bytes(data_dir)
+    calendar_book(store).delete_source(calendar_book(store).sources()[0].id)
+    assert FEED.encode() not in instance_bytes(data_dir)
+    store.close()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ValueError(f"unknown url type: {FEED!r}"),
+        http.client.InvalidURL(f"URL can't contain control characters. {FEED!r}"),
+        urllib.error.URLError(f"no host given: {FEED}"),
+        urllib.error.HTTPError(FEED, 404, f"Not Found: {FEED}", http.client.HTTPMessage(), None),
+        RuntimeError(FEED),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_a_failed_calendar_sync_never_stores_or_shows_the_address(database: Path, error: Exception) -> None:
+    protected_instance(database)
+    store = Store(database)
+    [source] = calendar_book(store).sources()
+
+    def fetch(_url: str) -> str:
+        raise error
+
+    with pytest.raises(type(error)):
+        sync_source(store, source, fetch)
+
+    message = calendar_book(store).sources()[0].last_error
+    assert message and "calendar.test" not in message and "synthetic" not in message
+    assert ("404" in message) == isinstance(error, urllib.error.HTTPError)
+    store.close()
+    assert not [secret for secret in SECRETS if secret.encode() in instance_bytes(database.parent)]
+
+
+def test_a_calendar_that_pebbo_refuses_says_why(database: Path) -> None:
+    protected_instance(database)
+    store = Store(database)
+    [source] = calendar_book(store).sources()
+
+    def fetch(_url: str) -> str:
+        raise FeedError("Der Kalender ist zu gross.")
+
+    with pytest.raises(FeedError):
+        sync_source(store, source, fetch)
+    assert calendar_book(store).sources()[0].last_error == "Der Kalender ist zu gross."
+    store.close()
+
+
+# Several processes at once -------------------------------------------------------
+
+
+def test_two_key_changes_at_once_run_one_after_the_other_and_lose_no_key(
+    database: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    protected_instance(database)
+    first_key = key_material(data_dir)
+    pause = Pause(monkeypatch, vault, "replace_keyring")  # The first change stops before it saves its key.
+
+    first, first_report = background(lambda: credentials.run("rotate", data_dir))
+    assert pause.reached.wait(30)
+    second, second_report = background(lambda: credentials.run("rotate", data_dir))
+    second.join(0.5)
+    assert second.is_alive()  # It waits instead of working with the key file the first is replacing.
+    assert key_material(data_dir) == first_key
+    pause.go_on.set()
+
+    assert finished(first, second) and first_report[0].ok and second_report[0].ok
+    keys = key_material(data_dir)
+    assert len(keys) == 3 and keys[2:] == first_key and len(set(keys)) == 3
+    assert vault.inspect(database) == vault.Protection("ready", current=3)
+    assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
+
+
+@pytest.mark.parametrize("action", ["migrate", "rotate"])
+def test_a_command_changes_nothing_while_another_connection_is_writing(
+    database: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    legacy_instance(database) if action == "migrate" else protected_instance(database)
+    keys, before = key_material(data_dir), stored(database)
+    monkeypatch.setattr(credentials, "WAIT_SECONDS", 0.2)
+    with closing(sqlite3.connect(database, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        other.execute("UPDATE mcp_servers SET enabled = 0 WHERE token = ''")
+
+        report = credentials.run(action, data_dir)
+
+        assert not report.ok and [item.id for item in report.items] == ["credentials"]
+        assert "Stop Pebbo" in report.items[0].fix
+        # Neither a new key nor a copy: both are only made once the database is this command's.
+        assert key_material(data_dir) == keys and not (data_dir / "backups").exists()
+        other.execute("COMMIT")
+    assert stored(database) == before
+
+    report = credentials.run(action, data_dir)
+
+    assert report.ok and vault.inspect(database) == vault.Protection("ready", current=3)
+    assert len(key_material(data_dir)) == len(keys) + 1
+    assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
+
+
+def test_a_running_core_waits_for_a_migration_and_then_stores_encrypted(
+    database: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy_instance(database)
+    store = Store(database)
+    pause = Pause(monkeypatch, credentials, "snapshot")  # The migration stops after taking the database.
+
+    migration, report = background(lambda: credentials.run("migrate", data_dir))
+    assert pause.reached.wait(30)
+    assert store.mcp_servers()[0].token == TOKEN  # Reading goes on while the migration works.
+    adding, _added = background(
+        lambda: store.add_mcp_server("Musik", "http://127.0.0.1:9/music", OTHER_TOKEN)
+    )
+    adding.join(0.5)
+    assert adding.is_alive()  # Not stored as entered behind the back of the migration.
+    pause.go_on.set()
+
+    assert finished(migration, adding) and report[0].ok
+    assert vault.inspect(database) == vault.Protection("ready", current=4)
+    assert sorted(server.token for server in store.mcp_servers()) == sorted([TOKEN, "", OTHER_TOKEN])
+    [backup] = (data_dir / "backups").iterdir()
+    assert stored(backup) == [TOKEN, FEED, PEER_TOKEN]  # The state the migration started from.
+    store.close()
+
+
+@pytest.mark.parametrize("action", ["migrate", "rotate"])
+def test_a_command_waits_for_what_a_running_core_is_storing(
+    database: Path, data_dir: Path, action: str
+) -> None:
+    legacy_instance(database) if action == "migrate" else protected_instance(database)
+    store = Store(database)
+
+    with store.vault.writing() as seal:
+        value = seal(OTHER_TOKEN)  # As entered before the migration, or with the key before the change.
+        command, report = background(lambda: credentials.run(action, data_dir))
+        command.join(0.5)
+        assert command.is_alive()
+        store._db.execute(
+            "INSERT INTO mcp_servers (name, url, token, created_at) "
+            "VALUES ('Musik', 'http://127.0.0.1:9', ?, 0)",
+            (value,),
+        )
+
+    assert finished(command) and report[0].ok
+    assert vault.inspect(database) == vault.Protection("ready", current=4)  # The new value was included.
+    assert OTHER_TOKEN in [server.token for server in store.mcp_servers()]
+    store.close()
+
+
+@pytest.mark.parametrize("action", ["migrate", "rotate"])
+def test_a_command_that_is_stopped_halfway_leaves_everything_readable(
+    database: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    legacy_instance(database) if action == "migrate" else protected_instance(database)
+    before = stored(database)
+    seal = vault.Keyring.seal
+    calls: list[str] = []
+
+    def stopped(self: vault.Keyring, value: str) -> str:
+        calls.append("seal")
+        if len(calls) == 2:
+            raise KeyboardInterrupt  # The owner stops the command after the key was saved.
+        return seal(self, value)
+
+    monkeypatch.setattr(vault.Keyring, "seal", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        credentials.run(action, data_dir)
+    monkeypatch.setattr(vault.Keyring, "seal", seal)
+
+    assert stored(database) == before and usable(database) == (TOKEN, FEED, PEER_TOKEN)
+    halfway = (
+        vault.Protection("ready", plain=3) if action == "migrate" else vault.Protection("ready", retired=3)
+    )
+    assert vault.inspect(database) == halfway
+    keys = key_material(data_dir)
+    store = Store(database)  # A core that starts now stores new credentials with the key that is there.
+    store.add_mcp_server("Musik", "http://127.0.0.1:9/music", OTHER_TOKEN)
+    store.close()
+
+    first, second = credentials.run(action, data_dir), credentials.run(action, data_dir)
+
+    assert first.ok and second.ok and vault.inspect(database) == vault.Protection("ready", current=4)
+    assert key_material(data_dir)[-len(keys) :] == keys  # No key was lost on the way.
+    assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
+
+
+def test_a_change_that_fails_while_storing_is_undone_completely(database: Path) -> None:
+    store = Store(database)
+    peers = Peers(store, "Zuhause", ADDRESS, transport=unreachable)
+    code = peers.invite()
+
+    with pytest.raises(sqlite3.IntegrityError), store.vault.writing() as seal:
+        store._db.execute("DELETE FROM peer_invites")
+        store._db.execute(
+            "INSERT INTO mcp_servers (name, url, token, created_at) "
+            "VALUES ('Musik', 'http://127.0.0.1:9', ?, 0)",
+            (seal(TOKEN),),
+        )
+        store._db.execute("INSERT INTO mcp_servers (name, url, token, created_at) VALUES (NULL, NULL, '', 0)")
+
+    assert stored(database) == [] and store.mcp_servers() == []
+    assert peers.accept(code, "Büro", "http://10.0.0.5:8100", PEER_TOKEN)  # The code was not used up.
+    store.close()
+
+
+# Power failures and backups ---------------------------------------------------------
+
+
+def test_the_key_and_the_copy_are_written_to_the_disk_before_they_are_needed(
+    database: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy_instance(database)
+    events: list[str] = []
+    sync, reseal = vault.sync_directory, credentials._reseal
+
+    def synced(path: Path) -> None:
+        events.append(path.name)
+        sync(path)
+
+    def resealing(*arguments: Any) -> int:
+        events.append("values")
+        return reseal(*arguments)
+
+    monkeypatch.setattr(vault, "sync_directory", synced)
+    monkeypatch.setattr(credentials, "_reseal", resealing)
+
+    assert credentials.run("migrate", data_dir).ok
+    assert events.index("backups") < events.index("keys") < events.index("values")
+    assert events.count("values") == 1 and events[-1] == "values"
+
+    events.clear()
+    assert credentials.run("rotate", data_dir).ok
+    assert events == ["keys", "values"]
+
+
+def test_the_interface_for_backups_takes_relative_paths(
+    database: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    protected_instance(database)
+    monkeypatch.chdir(data_dir)
+    relative = Path("pebbo.sqlite3")
+
+    assert vault.inspect(relative) == vault.Protection("ready", current=3)
+    assert vault.inspect(relative, Path("keys")) == vault.Protection("ready", current=3)
+    copy = credentials.snapshot(relative, "manual")
+    assert copy.parent == Path("backups") and stored(copy) == stored(database)
+    assert vault.export_keyring(Path("keys")) == (data_dir / "keys" / "keyring.json").read_bytes()
+    assert vault.inspect(Path("nothing-here.sqlite3")) == vault.Protection("ready")
+    report: Report = credentials.run("rotate", Path("."))
+    assert report.ok and vault.inspect(relative) == vault.Protection("ready", current=3)
 
 
 # The command line ---------------------------------------------------------------

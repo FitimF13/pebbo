@@ -222,12 +222,11 @@ class CalendarBook:
         self, person_id: int | None, name: str, url: str, host: str, *, external: bool
     ) -> CalendarSource:
         """Add a subscription. Raises ``VaultError`` if its address cannot be stored safely."""
-        sealed = self._vault.seal(url)
-        with self._lock, self._db:
+        with self._vault.writing() as seal:
             cursor = self._db.execute(
                 "INSERT INTO calendar_sources (person_id, name, url, host, external, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (person_id, name.strip() or host, sealed, host, int(external), time.time()),
+                (person_id, name.strip() or host, seal(url), host, int(external), time.time()),
             )
         source = self.source(int(cursor.lastrowid or 0))
         if source is None:

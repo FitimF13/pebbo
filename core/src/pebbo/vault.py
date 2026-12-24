@@ -13,6 +13,9 @@ stay hashes and never come here.
   it could strand what is already stored.
 - Values from before this existed stay as they are until ``pebbo secrets migrate`` encrypts them
   after a backup (``pebbo.setup.credentials``). Until then such an instance keeps working as before.
+- Whoever stores a secret, encrypts earlier ones or changes the key first takes the write lock of
+  the database and reads the key file under it (:meth:`Vault.writing`). The key file only ever
+  changes under that lock, so two processes never work with different versions of it.
 
 For backups (:func:`export_keyring`, :func:`install_keyring`, :func:`inspect`): a database is only
 complete together with its keyring.
@@ -34,7 +37,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,11 +55,17 @@ PREFIX = "sealed-v1:"
 # may not exist yet. A new secret column must be added here, so migration, rotation and the
 # checks cover it.
 SECRET_COLUMNS = (("mcp_servers", "token"), ("calendar_sources", "url"), ("peers", "outgoing_token"))
+# This empty table exists from the moment earlier values are encrypted until the database file was
+# rewritten without the places that held them (``pebbo secrets migrate``).
+RESIDUE_TABLE = "credentials_cleanup_pending"
 
 # What the control centre says when a secret cannot be stored. Its texts are German.
 NOT_STORED = "Zugangsdaten können gerade nicht sicher gespeichert werden. «pebbo doctor» sagt, was fehlt."
 
 _KEY_ID = re.compile(r"[0-9a-f]{16}")
+
+# Seals one secret for storing. Handed out by :meth:`Vault.writing`.
+Seal = Callable[[str], str]
 
 
 class VaultError(Exception):
@@ -245,14 +254,19 @@ def install_keyring(key_dir: Path, document: bytes) -> None:
 
 
 def replace_keyring(key_dir: Path, keyring: Keyring) -> None:
-    """Swap the key file for a newer version of itself in one step. For key rotation only."""
+    """Swap the key file for a newer version of itself in one step. For key rotation only.
+
+    Call it only while holding the write lock of the instance's database, with a keyring that was
+    read under that lock. Otherwise two changes at the same time can lose a key.
+    """
     target = key_dir / KEY_FILE
     temporary = _temporary(key_dir, keyring)
     try:
         os.replace(temporary, target)
+        sync_directory(key_dir)
     except OSError:
         temporary.unlink(missing_ok=True)
-        raise VaultError("The new key could not be saved. The earlier key is still in place.") from None
+        raise VaultError("The new key could not be saved.") from None
 
 
 def _temporary(key_dir: Path, keyring: Keyring) -> Path:
@@ -286,6 +300,10 @@ def _write_new(key_dir: Path, keyring: Keyring) -> Keyring:
         raise VaultError("The key could not be saved in the data directory.") from None
     finally:
         temporary.unlink(missing_ok=True)
+    try:
+        sync_directory(key_dir)
+    except OSError:
+        raise VaultError("The key could not be saved in the data directory.") from None
     return keyring
 
 
@@ -303,12 +321,40 @@ def private_directory(path: Path) -> None:
                 _create_private_directory(path)
             else:
                 os.mkdir(path, 0o700)
+        sync_directory(path.parent)
     except OSError:
         raise VaultError("A private directory could not be created in the data directory.") from None
 
 
+def sync_directory(path: Path) -> None:
+    """Make a new or renamed file in a directory survive a power failure.
+
+    Windows offers no way to do that for a directory, so there this does nothing.
+
+    Raises:
+        OSError: The directory could not be written to the disk.
+    """
+    if sys.platform == "win32":
+        return
+    handle = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+
+
+def read_only(database: Path) -> sqlite3.Connection:
+    """Open a database without being able to change or create it. The path may be relative."""
+    return sqlite3.connect(f"{database.absolute().as_uri()}?mode=ro", uri=True)
+
+
 def others_have_access(path: Path) -> bool:
-    """Whether other ordinary users of this computer can read a file or directory."""
+    """Whether the access rights of a file or directory let other users of this computer read it.
+
+    On Linux these are the rights for the group and for everyone. On Windows these are the groups
+    that stand for many accounts, such as Everyone and Users. Access that was given to one other
+    named account, or through a list of extended rights on Linux, is not recognised.
+    """
     if sys.platform == "win32":
         return bool(_BROAD_ACCESS.search(_access_list(path)))
     return bool(stat.S_IMODE(path.stat().st_mode) & 0o077)
@@ -408,11 +454,15 @@ if sys.platform == "win32":
 # The secrets in a database ----------------------------------------------------
 
 
+def _has_table(db: sqlite3.Connection, name: str) -> bool:
+    known = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,))
+    return known.fetchone() is not None
+
+
 def stored_secrets(db: sqlite3.Connection) -> Iterator[tuple[str, str, int, str]]:
     """Every stored secret as (table, column, row id, stored value). Empty values are skipped."""
     for table, column in SECRET_COLUMNS:
-        known = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,))
-        if known.fetchone() is None:
+        if not _has_table(db, table):
             continue
         query = f"SELECT rowid, {column} FROM {table} WHERE {column} != '' ORDER BY rowid"  # noqa: S608
         for row_id, value in db.execute(query).fetchall():
@@ -433,8 +483,11 @@ class Protection:
     retired: int = 0
     # Sealed, but no key opens them.
     locked: int = 0
-    # Other users of this computer can read the key.
+    # The access rights let other users of this computer read the key (see ``others_have_access``).
     exposed: bool = False
+    # Every value is encrypted, but parts of the database file that are no longer in use can still
+    # hold values as they were entered: the migration did not get to rewrite the file.
+    residue: bool = False
 
     @property
     def usable(self) -> bool:
@@ -446,11 +499,24 @@ def inspect(database: Path, key_dir: Path | None = None) -> Protection:
     """Check the credentials of an instance without changing anything.
 
     A backup uses it to verify that a database and a keyring belong together before they go live.
+    The path of the database may be relative.
 
     Raises:
         sqlite3.Error: The database cannot be read.
     """
     key_dir = key_dir or default_key_dir(database)
+    if not database.exists():
+        return survey(None, key_dir)
+    with closing(read_only(database)) as db:
+        return survey(db, key_dir)
+
+
+def survey(db: sqlite3.Connection | None, key_dir: Path) -> Protection:
+    """What :func:`inspect` reports, for a database that is already open. Changes nothing.
+
+    While the connection holds the write lock of the database, the result stays true until the
+    lock is released.
+    """
     try:
         keyring, key = load_keyring(key_dir), "ready"
     except KeyDamaged:
@@ -458,14 +524,15 @@ def inspect(database: Path, key_dir: Path | None = None) -> Protection:
     if keyring is None and key == "ready":
         key = "none"
     counts = {"plain": 0, "current": 0, "retired": 0, "locked": 0}
-    if database.exists():
-        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
-            for _table, _column, _row, stored in stored_secrets(db):
-                counts[_state(stored, keyring)] += 1
+    residue = False
+    if db is not None:
+        for _table, _column, _row, stored in stored_secrets(db):
+            counts[_state(stored, keyring)] += 1
+        residue = _has_table(db, RESIDUE_TABLE)
     exposed = False
     with contextlib.suppress(OSError):
         exposed = any(others_have_access(path) for path in (key_dir, key_dir / KEY_FILE) if path.exists())
-    return Protection(key, exposed=exposed, **counts)
+    return Protection(key, exposed=exposed, residue=residue, **counts)
 
 
 def _state(stored: str, keyring: Keyring | None) -> str:
@@ -495,10 +562,13 @@ class Vault:
         return self._keyring
 
     def _for_writing(self) -> Keyring | None:
-        """The keyring that seals a new value, or ``None`` while this instance stores values as before."""
+        """The keyring that seals a new value, or ``None`` while this instance stores values as before.
+
+        Only inside :meth:`writing`: what it reads from the key file and from the database then
+        stays true until the change is committed.
+        """
         keyring = self._load()
-        with self._db_lock:
-            stored = [value for _table, _column, _row, value in stored_secrets(self._db)]
+        stored = [value for _table, _column, _row, value in stored_secrets(self._db)]
         sealed = {sealed_with(value) for value in stored if is_sealed(value)}
         if keyring is None:
             if sealed:
@@ -512,18 +582,7 @@ class Vault:
             raise WrongKey
         return keyring
 
-    def ensure_writable(self) -> None:
-        """Raise :class:`VaultError` now if a secret could not be stored. May create the first key."""
-        self._for_writing()
-
-    def seal(self, value: str) -> str:
-        """A secret as it is stored. An empty value stays empty.
-
-        Call it without holding the database lock.
-
-        Raises:
-            VaultError: Storing the value could strand it or values that are already stored.
-        """
+    def _seal(self, value: str) -> str:
         if not value:
             return ""
         keyring = self._for_writing()
@@ -532,6 +591,38 @@ class Vault:
         if is_sealed(value):
             raise VaultError("This value cannot be stored before the stored credentials are encrypted.")
         return value
+
+    @contextlib.contextmanager
+    def writing(self) -> Iterator[Seal]:
+        """One change to the database that may store secrets.
+
+        Run the statements of the change inside the block, with the store's connection and without
+        taking the store's lock again. The block gets the function that turns a secret into what
+        is stored: an empty value stays empty, and it raises :class:`VaultError` if storing the
+        value could strand it or values that are already stored. The change is committed when the
+        block ends and undone completely if anything in it raises.
+
+        The block holds the write lock of the database, and the key file is read under it. So a
+        migration or a key change by another process happens completely before or completely
+        after this change, and a value is never stored with a key or in a form that just went
+        out of use. Keep the block short and do not wait for anything in it.
+
+        Raises:
+            sqlite3.OperationalError: Another process kept the database locked for too long.
+        """
+        with self._db_lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                yield self._seal
+                self._db.commit()
+            except BaseException:
+                self._db.rollback()
+                raise
+
+    def ensure_writable(self) -> None:
+        """Raise :class:`VaultError` now if a secret could not be stored. May create the first key."""
+        with self.writing():
+            self._for_writing()
 
     def open(self, stored: str) -> str:
         """A stored secret as the core uses it.

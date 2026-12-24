@@ -54,7 +54,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 ### Security and privacy
 
 - A network guard blocks every outbound connection in tests. Third-party software is audited for telemetry, see [third-party software](third-party.md).
-- Access tokens of integrations, private calendar addresses and the token for a second instance are stored encrypted with a key that each instance keeps outside its database. `pebbo secrets migrate` encrypts what an earlier version stored, after a backup, and `pebbo secrets rotate` changes the key. See [stored credentials](running.md#stored-credentials-and-their-key).
+- Access tokens of integrations, private calendar addresses and the token for a second instance are stored encrypted with a key that each instance keeps outside its database. `pebbo secrets migrate` encrypts what an earlier version stored, after a backup, and rewrites the database file so that it no longer holds the earlier values. `pebbo secrets rotate` changes the key. See [stored credentials](running.md#stored-credentials-and-their-key).
 - Requests to the language model and to another instance use no proxy, follow no redirect and connect only to addresses at home that were checked for that request. This holds for spoken answers, the app chat, decisions and handoffs.
 - The control centre answers only on this computer and refuses requests from foreign web pages and requests with forwarding headers. A reverse proxy in front of the core is not supported: one that adds no such headers is not recognised. Validation errors do not repeat what was submitted, and an error attached to a log line shows only its type and code location. Bodies, phones and instances pair with single-use codes; guessing a code withdraws it. On Windows the network guard also covers asyncio connections.
 
@@ -62,6 +62,8 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - The body firmware and case are not yet verified on a printed and assembled unit.
 - The PC app was tested in jsdom and in a browser with a synthetic core and microphone, not yet with a real screen reader. A screen reader on loudspeakers can wake Pebbo and be taken for a person in an open conversation, so use headphones.
+- The token of a Pebbo body is stored in the database as it was issued, not encrypted or hashed. Protecting it is part of the privacy review in [issue 41](https://github.com/FitimF13/pebbo/issues/41).
+- The key for the stored credentials is protected by the access rights of its file only. `pebbo secrets migrate` cannot remove earlier values from backups made before it, or from places of the disk the database once used, see [stored credentials](running.md#after-updating-from-an-earlier-version).
 - A handoff that was not delivered cannot be sent again. An invitation code for another instance is no longer shown after leaving the section.
 - The iOS app store submission follows later. The phone app works only on the home network and has no push notifications yet. Its native tab bar, headers and buttons are not yet checked on a device, and Pebbo's own answers are German in both languages of the app.
 - Home Assistant, the routines and ICS subscriptions are tested against local fakes only, not yet against a real Home Assistant or a real calendar feed. Device-state triggers for routines are not yet connected to Home Assistant.

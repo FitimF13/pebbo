@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from urllib.parse import urlsplit
@@ -37,6 +38,10 @@ _LOCAL_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal", ".localdomain")
 
 class CalendarAddressError(ValueError):
     """An address Pebbo will not subscribe to. The message is German."""
+
+
+class FeedError(ValueError):
+    """A feed Pebbo will not read. The message is German and says nothing about the address."""
 
 
 def check_address(url: str) -> tuple[str, str, bool]:
@@ -73,7 +78,7 @@ def fetch_url(url: str) -> str:
     with opener.open(request, timeout=20) as response:
         data: bytes = response.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
-        raise ValueError("Der Kalender ist zu gross.")
+        raise FeedError("Der Kalender ist zu gross.")
     return data.decode("utf-8", errors="replace")
 
 
@@ -104,13 +109,27 @@ def sync_source(store: Store, source: CalendarSource, fetch: Fetch = fetch_url) 
     try:
         events = parse_ics(fetch(source.url), clock.timezone())
     except Exception as error:
-        message = str(error) or type(error).__name__
-        book.synced(source.id, message[:200])
+        book.synced(source.id, _failure(error))
         raise
     count = book.replace_source_events(source.id, source.person_id, events)
     book.synced(source.id, None)
     logger.info("Calendar source {} synced with {} events", source.id, count)
     return count
+
+
+def _failure(error: Exception) -> str:
+    """What the control centre shows after a failed sync.
+
+    Never the text of an error from elsewhere: it can quote the address, which is as secret as a
+    password and is stored encrypted for that reason.
+    """
+    if isinstance(error, CalendarAddressError | FeedError):
+        return str(error)
+    if isinstance(error, urllib.error.HTTPError):
+        return f"Der Server antwortet mit dem Fehler {error.code}."
+    if isinstance(error, OSError):
+        return "Der Kalender ist nicht erreichbar."
+    return "Der Kalender konnte nicht gelesen werden."
 
 
 class CalendarSync:

@@ -87,16 +87,17 @@ Start the core with `PEBBO_HOST=0.0.0.0`, open the control centre, go to **Gerä
 
 ## Stored credentials and their key
 
-Pebbo encrypts the credentials it has to use again: access tokens of integrations, the addresses of calendar subscriptions (a private calendar link contains a secret) and the token for a second instance. Tokens that Pebbo only checks, such as a phone's, are stored as hashes. The key is created with the first credential and lives outside the database, in the `keys` directory of the data directory:
+Pebbo encrypts the credentials it has to use again: access tokens of integrations, the addresses of calendar subscriptions (a private calendar link contains a secret) and the token for a second instance. Tokens that Pebbo only checks, such as a phone's, are stored as hashes. One credential is not covered yet: the token of a Pebbo body stays in the database as it was issued, because the core hands it back to the body. Protecting it is part of the privacy review in [issue 41](https://github.com/FitimF13/pebbo/issues/41). The key is created with the first credential and lives outside the database, in the `keys` directory of the data directory:
 
 | | Windows | Linux |
 | --- | --- | --- |
 | Key file | `%LOCALAPPDATA%\Pebbo\keys\keyring.json` | `~/.local/share/pebbo/keys/keyring.json` |
 | Who can read it | Your user, the system and administrators. The `keys` directory takes over no access rights from the directory above. | Only your user: the directory has mode 700, the file mode 600. |
 
-With `--data-dir` or `PEBBO_DATA_DIR` the `keys` directory is inside that directory. `pebbo doctor` checks the stored credentials and warns when other users of the computer can read the key. A `keys` directory you copy or restore yourself keeps the access rights you give it.
+With `--data-dir` or `PEBBO_DATA_DIR` the `keys` directory is inside that directory. `pebbo doctor` checks the stored credentials and warns when the access rights of the key let other users of the computer read it. On Linux it looks at the rights for the group and for everyone, not at extended access lists. On Windows it recognises access for groups that stand for many accounts, such as Everyone or Users, but not access that was given to one other named account. A `keys` directory you copy or restore yourself keeps the access rights you give it. On Linux the data directory must be on a file system with hard links, otherwise no key can be created and Pebbo refuses to store credentials.
 
-- **Back up the `keys` directory together with the database.** The database alone does not reveal the credentials, and without the key nobody can read them, including you. Keep a copy of the key as safe as a password.
+- **Back up the `keys` directory together with the database.** The database alone does not reveal the encrypted credentials, and without the key nobody can read them, including you. Keep a copy of the key as safe as a password.
+- **The key is protected by the access rights of its file only,** not by a passphrase. Whoever can read your data directory as your user can read both the key and the database.
 - **If the key is missing, damaged or from another instance,** Pebbo still starts and talks. The integrations, calendars and handoffs that need a stored credential are off, new credentials are refused, and nothing is overwritten. `pebbo doctor` says what is wrong. Restore the `keys` directory from your backup. If the key is lost for good, remove the affected integrations, calendar subscriptions and the other instance in the control centre and add them again. Pebbo makes a new key only when no stored credential needs the old one.
 
 ### After updating from an earlier version
@@ -108,7 +109,24 @@ uv run pebbo secrets migrate --dry-run   # shows what would happen
 uv run pebbo secrets migrate
 ```
 
-The command first copies the database to `backups` in the data directory and checks the copy. Then it encrypts all credentials in one step. If anything fails, none is changed and the command can be repeated. A running Pebbo keeps working. The copy still contains the credentials unencrypted, so delete it once Pebbo works. To go back instead, stop Pebbo and put the copy in the place of `pebbo.sqlite3`.
+The command works in this order:
+
+1. It takes the database for itself. A running Pebbo keeps working and reading. If it wants to store a credential in that moment, it waits for the command and then stores it encrypted. If Pebbo or a second command holds the database for longer than ten seconds, the command stops without changing anything.
+2. It copies the database to `backups` in the data directory and checks the copy as it is on the disk.
+3. It encrypts all credentials in one step. If anything fails, or the command is stopped, none is changed and the command can be repeated.
+4. It rewrites the database file. SQLite keeps what a row held before in places of the file that are no longer in use, so until this step the file can still contain credentials as they were entered. If the step fails, for example because the disk is full, the command and `pebbo doctor` say so, and running `pebbo secrets migrate` again does it.
+
+With a small database all of this takes a moment. With a large one, a running Pebbo waits a few seconds in steps 2 and 4, and something you do in that moment can fail and has to be repeated. Stop Pebbo first to avoid that.
+
+The copy in `backups` still contains the credentials unencrypted, so delete it once Pebbo works. To go back instead, stop Pebbo and put the copy in the place of `pebbo.sqlite3`.
+
+What the command cannot clean up:
+
+- **Other copies:** the copy in `backups`, and every backup, synced folder or snapshot that holds the database from before.
+- **The disk itself:** while SQLite changes the database it writes the earlier contents into a journal file next to it, or into a write-ahead log if someone switched that on, and deletes that file afterwards without overwriting it. The places the database file used before are released the same way. A solid-state drive, a file system that copies on write and a virtual disk keep earlier contents for an unknown time. Pebbo cannot erase any of that.
+- **Before the migration** a credential you change or remove is overwritten in its row, but an earlier copy of it can remain elsewhere in the file until the migration rewrites it.
+
+If someone else may have had access to the computer, the disk or such a copy, replace the credentials where they were issued, for example in Home Assistant.
 
 ### A new key
 
@@ -116,9 +134,9 @@ The command first copies the database to `backups` in the data directory and che
 uv run pebbo secrets rotate
 ```
 
-This adds a new key and encrypts every stored credential with it, again all or none. Earlier keys stay in `keyring.json`, so a backup of the database from before the change can still be read. If the command is interrupted, every credential stays readable and running it again finishes the change. Back up the `keys` directory afterwards. If someone may have copied the key and the database, also replace the tokens where they were issued, for example in Home Assistant.
+This adds a new key and encrypts every stored credential with it, again all or none and with the database taken for itself as above. Two such commands at the same time run one after the other, and each keeps the keys of the other. Earlier keys stay in `keyring.json`, so a backup of the database from before the change can still be read. If the command is interrupted, every credential stays readable and running it again finishes the change. Back up the `keys` directory afterwards. If someone may have copied the key and the database, also replace the tokens where they were issued, for example in Home Assistant.
 
-Both commands accept `--json` and `--data-dir`, contact nothing and never print a credential or a key.
+Both commands accept `--json` and `--data-dir`, contact nothing and never print a credential or a key. A new key and a new copy are written to the disk before anything depends on them. On Linux this includes the directory entry. Windows offers no such step for a directory, so there a power failure in that moment is covered by the file system's own journal only.
 
 ## For smooth conversations
 
