@@ -186,7 +186,7 @@ uv run pebbo setup --set port=8200 --set timezone=Europe/Berlin
 uv run pebbo setup --unset port
 ```
 
-They are kept in `settings.json` in the data directory, with the previous version in `settings.json.bak`. An environment variable wins over the file, and `serve` refuses to start with a value it cannot use. `PEBBO_DATA_DIR` and `PEBBO_LOG_TRANSCRIPTS` exist only as variables. Use `--data-dir` to choose the data directory for one command.
+They are kept in `settings.json` in the data directory, with the previous version in `settings.json.bak`. An environment variable wins over the file, and `serve` refuses to start with a value it cannot use. `PEBBO_DATA_DIR`, `PEBBO_LOG_TRANSCRIPTS` and `PEBBO_PRESENCE_NEAR_MINUTES` exist only as variables. Use `--data-dir` to choose the data directory for one command.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

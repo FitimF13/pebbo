@@ -54,6 +54,7 @@ from pebbo.calendars.storage import calendar_book
 from pebbo.calendars.sync import sync_source
 from pebbo.instances.peers import Peers
 from pebbo.setup import backup, credentials, doctor
+from pebbo.setup.report import Report
 from pebbo.store import Store
 from pebbo.tools.mcp import McpTools
 from pebbo.tools.registry import ToolRegistry
@@ -496,7 +497,7 @@ def test_a_backup_after_a_key_change_that_stopped_halfway_is_complete_and_says_s
     assert vault.inspect(database) == vault.Protection("ready", retired=4)
 
     with monkeypatch.context() as broken:
-        broken.setattr(backup, "_publish", disk_full)
+        broken.setattr(backup, "_give_name", disk_full)
         code, report = run("create")
     assert code == 1 and report["notes"] == []  # Nothing about a backup that does not exist.
 
@@ -823,7 +824,7 @@ def test_a_name_that_is_taken_while_the_backup_is_written_is_left_alone(
 
 @pytest.mark.parametrize("removable", [True, False])
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), OSError("disk full")])
-@pytest.mark.parametrize("step", [(os, "fsync"), (backup, "_publish")], ids=["writing", "naming"])
+@pytest.mark.parametrize("step", [(os, "fsync"), (backup, "_give_name")], ids=["writing", "naming"])
 def test_a_backup_that_fails_or_is_stopped_is_removed_or_named(
     database: Path, target: Path, run: Run, error: BaseException, removable: bool, step: tuple[Any, str]
 ) -> None:
@@ -847,56 +848,47 @@ def test_a_backup_that_fails_or_is_stopped_is_removed_or_named(
     assert run("create", file=target.with_name("again"))[0] == 0
 
 
-def test_a_disk_that_does_not_confirm_the_name_leaves_the_backup_and_names_it(
-    database: Path, target: Path, run: Run, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    protected_instance(database)
+def _renameat2(_from: int, source: bytes, _to: int, goal: bytes, flags: int) -> int:
+    """A stand-in for the function of Linux: with the flag 1 it renames, but never replaces."""
+    assert flags == 1
+    if os.path.lexists(os.fsdecode(goal)):
+        ctypes.set_errno(errno.EEXIST)
+        return -1
+    try:
+        os.rename(os.fsdecode(source), os.fsdecode(goal))
+    except OSError as error:
+        ctypes.set_errno(error.errno or errno.EIO)
+        return -1
+    return 0
 
-    def fail(_path: Path) -> None:
-        raise OSError
 
-    monkeypatch.setattr(vault, "sync_directory", fail)
-    code, report = run("create")
+@pytest.fixture(params=["link", "renameat2", *(["windows"] if sys.platform == "win32" else [])])
+def way(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Every way a backup gets its name. On Windows the two of Linux run as well, one with a stand-in."""
+    chosen = str(request.param)
+    if chosen != "windows":
+        monkeypatch.setattr(backup, "_give_name", backup._link)
+    if chosen == "renameat2":
+        link = os.link
 
-    assert code == 0 and any(target.name in note for note in report["notes"])
-    assert archive.read(target, PASSWORD).sealed == 3
+        def no_links(source: Path, goal: Path) -> None:
+            if Path(source).name.endswith(".unfinished"):
+                raise PermissionError(errno.EPERM, "synthetic")
+            link(source, goal)
 
-
-@pytest.mark.parametrize("error", [KeyboardInterrupt(), OSError("disk"), RuntimeError("synthetic")])
-@pytest.mark.parametrize("moment", ["renamed", "confirmed", "described"])
-def test_what_goes_wrong_after_the_backup_has_its_name_never_takes_it_away(
-    database: Path, target: Path, run: Run, moment: str, error: BaseException
-) -> None:
-    protected_instance(database)
-    publish = backup._publish
-
-    def fail(*arguments: Any) -> None:
-        if moment == "renamed":
-            publish(*arguments)
-        raise error
-
-    with pytest.MonkeyPatch.context() as broken:
-        place: tuple[Any, str] = {
-            "renamed": (backup, "_publish"),
-            "confirmed": (vault, "sync_directory"),
-            "described": (backup, "_describe"),
-        }[moment]
-        broken.setattr(*place, fail)
-        code, report = run("create")
-
-    assert code == 0 and items(report)["backup"] == "created" and target.name in text(report)
-    assert "No backup was made" not in text(report) and "synthetic" not in text(report)
-    unconfirmed = moment == "confirmed" and isinstance(error, OSError)
-    assert items(report).get("after_backup") == (None if unconfirmed else "warning")
-    assert list(target.parent.iterdir()) == [target] and run("verify")[0] == 0
+        monkeypatch.setattr(os, "link", no_links)
+        if sys.platform != "linux":
+            monkeypatch.setattr(backup, "_renameat2", lambda: _renameat2)
+    return chosen
 
 
 class Drive:
-    """A stand-in for a drive that stops answering while a backup gets its name, and what was deleted."""
+    """The place of a backup: what is deleted there, and whether the drive still answers."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, directory: Path, *, deletes: bool) -> None:
-        self.gone, self.deleted = False, list[Path]()
-        lstat, unlink = Path.lstat, Path.unlink
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, directory: Path) -> None:
+        self.gone, self.refuses = False, False
+        self.events: list[str] = []
+        lstat, unlink, sync = Path.lstat, Path.unlink, vault.sync_directory
 
         def looked_at(path: Path) -> os.stat_result:
             if self.gone and path.parent == directory:
@@ -905,131 +897,206 @@ class Drive:
 
         def removed(path: Path, missing_ok: bool = False) -> None:
             if path.parent == directory:
-                self.deleted.append(path)
-                if self.gone and not deletes:
+                self.events.append(f"remove {path.suffix}")
+                if self.refuses:
                     raise PermissionError
             unlink(path, missing_ok=missing_ok)
 
+        def confirmed(path: Path) -> None:
+            self.events.append(f"confirm {sorted(file.suffix for file in directory.iterdir())}")
+            sync(path)
+
         monkeypatch.setattr(Path, "lstat", looked_at)
         monkeypatch.setattr(Path, "unlink", removed)
+        monkeypatch.setattr(vault, "sync_directory", confirmed)
 
 
-@pytest.mark.parametrize("deletes", [True, False])
-@pytest.mark.parametrize("error", [KeyboardInterrupt(), OSError(errno.EIO, "synthetic")])
-@pytest.mark.parametrize("renamed", [True, False])
-def test_a_drive_that_is_gone_while_the_backup_gets_its_name_loses_no_file(
+def assert_unclear(report: Report, target: Path) -> None:
+    """The report claims neither a backup nor that there is none, and tells nobody to delete one."""
+    [item] = report.items
+    assert not report.ok and (item.id, item.status, report.notes) == ("backup", "failed", [])
+    first, second = report.next
+    assert "backup verify" in first and f'{target.name}"' in first.replace("'", '"') + '"'
+    assert "backup verify" in second and ".unfinished" in second
+    for shown in (report.as_text(), report.as_json()):
+        assert "did not confirm" in shown and "backup verify" in shown and "Keep both" in shown
+        assert shown.count(target.name) >= 4  # Both paths, in the message and in the commands.
+        assert not [claim for claim in ("No backup", "elete", "created", "omplete") if claim in shown]
+
+
+def test_the_first_name_goes_only_after_the_disk_confirmed_the_new_one(
+    database: Path, target: Path, run: Run, way: str
+) -> None:
+    protected_instance(database)
+
+    with pytest.MonkeyPatch.context() as watched:
+        drive = Drive(watched, target.parent)
+        code, report = run("create")
+
+    names = [".backup", ".unfinished"] if way == "link" else [".backup"]
+    assert drive.events[:2] == [f"confirm {names}", "remove .unfinished"]
+    assert code == 0 and items(report)["backup"] == "created"
+    assert list(target.parent.iterdir()) == [target] and run("verify")[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("moment", "error", "gone", "refuses"),
+    [
+        ("named", KeyboardInterrupt(), False, False),  # Between the new name and the end of the first.
+        ("named", OSError(errno.EIO, "synthetic"), True, True),
+        ("confirming", KeyboardInterrupt(), True, False),
+        # The new name can still be read, from memory, but nothing can be written any more.
+        ("confirming", OSError(errno.EIO, "synthetic"), False, True),
+    ],
+)
+def test_a_name_the_disk_did_not_confirm_costs_no_file_and_is_no_success(
     database: Path,
     data_dir: Path,
     target: Path,
     password_file: Path,
     run: Run,
-    renamed: bool,
+    way: str,
+    moment: str,
     error: BaseException,
-    deletes: bool,
+    gone: bool,
+    refuses: bool,
 ) -> None:
     protected_instance(database)
-    publish = backup._publish
+    give_name = backup._give_name
 
     with pytest.MonkeyPatch.context() as broken:
-        drive = Drive(broken, target.parent, deletes=deletes)
+        drive = Drive(broken, target.parent)
 
-        def pulled_out(unfinished: Path, goal: Path) -> None:
-            if renamed:
-                publish(unfinished, goal)
-                drive.deleted.clear()  # On Linux the second name goes as part of that step.
+        def fail(*arguments: Path) -> None:
+            if moment == "named":
+                give_name(*arguments)
+            drive.gone, drive.refuses = gone, refuses
+            raise error
+
+        if moment == "named":
+            broken.setattr(backup, "_give_name", fail)
+        else:
+            broken.setattr(vault, "sync_directory", fail)
+        report = backup.create(data_dir, target, {}, password_file)
+        assert drive.events == []  # Nothing was removed or even tried to be.
+
+    assert_unclear(report, target)
+    left = sorted(target.parent.iterdir())  # The drive is back.
+    assert left[0] == target and len(left) == (2 if way == "link" else 1)
+    assert all(run("verify", file=file)[0] == 0 for file in left)
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), OSError(errno.EIO, "synthetic")])
+def test_a_drive_that_is_gone_before_the_backup_got_its_name_costs_no_file(
+    database: Path, data_dir: Path, target: Path, password_file: Path, run: Run, error: BaseException
+) -> None:
+    protected_instance(database)
+
+    with pytest.MonkeyPatch.context() as broken:
+        drive = Drive(broken, target.parent)
+
+        def pulled_out(*_arguments: Path) -> None:
             drive.gone = True
             raise error
 
-        broken.setattr(backup, "_publish", pulled_out)
+        broken.setattr(backup, "_give_name", pulled_out)
         report = backup.create(data_dir, target, {}, password_file)
-        assert drive.deleted == []
+        assert drive.events == []
 
-    [item] = report.items
-    assert not report.ok and (item.id, item.status) == ("backup", "failed")
-    [left] = target.parent.iterdir()  # The drive is back.
-    assert left == target if renamed else left.name.endswith(".unfinished")
-    for shown in (report.as_text(), report.as_json()):
-        assert "not clear" in shown and target.name in shown and left.name in shown
-        assert "backup verify" in shown
-        assert not [claim for claim in ("No backup", "delete", "created", "complete") if claim in shown]
-    assert run("verify", file=left)[0] == 0
+    assert_unclear(report, target)
+    [left] = target.parent.iterdir()
+    assert left.name.endswith(".unfinished") and run("verify", file=left)[0] == 0
 
 
-@pytest.mark.parametrize("same_size", [True, False])
-@pytest.mark.parametrize("unfinished_kept", [True, False])
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), OSError("disk"), RuntimeError("synthetic")])
+@pytest.mark.parametrize("moment", ["confirmed", "described"])
+def test_what_goes_wrong_after_the_disk_confirmed_the_backup_never_takes_it_away(
+    database: Path, target: Path, run: Run, moment: str, error: BaseException
+) -> None:
+    protected_instance(database)
+    unlink, failures = Path.unlink, [error]
+
+    def fail(*_arguments: Any) -> None:
+        raise error
+
+    def fail_once(path: Path, missing_ok: bool = False) -> None:
+        if failures and path.name.endswith(".unfinished"):
+            raise failures.pop()
+        unlink(path, missing_ok=missing_ok)
+
+    with pytest.MonkeyPatch.context() as broken:
+        if moment == "confirmed":
+            broken.setattr(Path, "unlink", fail_once)
+        else:
+            broken.setattr(backup, "_describe", fail)
+        code, report = run("create")
+
+    assert code == 0 and items(report) == {"backup": "created", "after_backup": "warning"}
+    assert target.name in text(report)
+    assert "No backup was made" not in text(report) and "synthetic" not in text(report)
+    assert list(target.parent.iterdir()) == [target] and run("verify")[0] == 0
+
+
+def test_a_second_name_that_cannot_be_removed_is_reported_next_to_the_backup(
+    database: Path, target: Path, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    protected_instance(database)
+    monkeypatch.setattr(backup, "_give_name", backup._link)
+
+    with pytest.MonkeyPatch.context() as broken:
+        Drive(broken, target.parent).refuses = True
+        code, report = run("create")
+
+    assert code == 0 and items(report)["backup"] == "created" and items(report)["unfinished"] == "warning"
+    assert "second name" in text(report) and "elete" not in text(report)
+    left = list(target.parent.iterdir())
+    assert len(left) == 2 and all(run("verify", file=file)[0] == 0 for file in left)
+
+
+@pytest.mark.parametrize(("same_size", "unfinished_kept"), [(True, True), (False, False)])
 def test_a_file_of_someone_else_is_never_touched(
     database: Path,
     target: Path,
     run: Run,
     monkeypatch: pytest.MonkeyPatch,
+    way: str,
     same_size: bool,
     unfinished_kept: bool,
 ) -> None:
     protected_instance(database)
-    publish, foreign = backup._publish, [b""]
+    give_name, foreign = backup._give_name, [b""]
 
     def overtaken(unfinished: Path, goal: Path) -> None:
         foreign[0] = b"x" * (unfinished.stat().st_size if same_size else 5)
         goal.write_bytes(foreign[0])
         if not unfinished_kept:
             unfinished.unlink()
-        publish(unfinished, goal)
+        give_name(unfinished, goal)
 
-    monkeypatch.setattr(backup, "_publish", overtaken)
+    monkeypatch.setattr(backup, "_give_name", overtaken)
     code, report = run("create")
 
     assert code == 1 and items(report) == {"backup": "failed"}
     assert target.read_bytes() == foreign[0] and list(target.parent.iterdir()) == [target]
     # Without its unfinished file the command cannot know what became of the backup.
-    assert ("No backup was made" in text(report)) == unfinished_kept
-    assert ("not clear" in text(report)) != unfinished_kept
+    assert ("Another file took the name" in text(report)) == unfinished_kept
+    assert ("did not confirm" in text(report)) != unfinished_kept
 
 
-def test_a_stopped_command_also_says_that_the_disk_did_not_confirm_the_name(
-    database: Path, target: Path, run: Run, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    protected_instance(database)
-    publish = backup._publish
-
-    def stopped(*arguments: Path) -> None:
-        publish(*arguments)
-        monkeypatch.setattr(vault, "sync_directory", unconfirmed)
-        raise KeyboardInterrupt
-
-    def unconfirmed(_path: Path) -> None:
-        raise OSError
-
-    monkeypatch.setattr(backup, "_publish", stopped)
-    code, report = run("create")
-
-    assert code == 0 and items(report) == {"backup": "created", "after_backup": "warning"}
-    assert any("did not confirm" in note and target.name in note for note in report["notes"])
-    assert run("verify")[0] == 0
+def test_only_a_file_with_nothing_but_its_unfinished_name_is_surely_not_named(tmp_path: Path) -> None:
+    unfinished, target, document = tmp_path / "a.unfinished", tmp_path / "a", b"synthetic document"
+    assert not backup._surely_unnamed(unfinished, target, document)  # Neither is there: a drive that is gone.
+    unfinished.write_bytes(document)
+    assert backup._surely_unnamed(unfinished, target, document)
+    target.write_bytes(document[::-1])
+    assert backup._surely_unnamed(unfinished, target, document)
+    target.write_bytes(document)  # As on a network drive that does not count names.
+    assert not backup._surely_unnamed(unfinished, target, document)
+    target.unlink()
+    os.link(unfinished, tmp_path / "moved")
+    assert not backup._surely_unnamed(unfinished, target, document)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows renames without replacing by itself")
-@pytest.mark.parametrize("taken", [True, False])
-def test_a_drive_without_hard_links_gets_a_backup_and_loses_no_file(
-    database: Path, target: Path, run: Run, monkeypatch: pytest.MonkeyPatch, taken: bool
-) -> None:
-    protected_instance(database)
-
-    def no_links(*_arguments: Any) -> None:
-        if taken:
-            target.write_bytes(b"someone else was faster")
-        raise PermissionError(errno.EPERM, "synthetic")
-
-    monkeypatch.setattr(os, "link", no_links)
-    code, _report = run("create")
-
-    assert code == int(taken) and list(target.parent.iterdir()) == [target]
-    if taken:
-        assert target.read_bytes() == b"someone else was faster"
-    else:
-        assert run("verify")[0] == 0
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows renames without replacing by itself")
 def test_a_place_that_cannot_protect_existing_files_is_refused(
     database: Path, target: Path, run: Run, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1038,28 +1105,12 @@ def test_a_place_that_cannot_protect_existing_files_is_refused(
     def no_links(*_arguments: Any) -> None:
         raise PermissionError(errno.EPERM, "synthetic")
 
+    monkeypatch.setattr(backup, "_give_name", backup._link)
     monkeypatch.setattr(os, "link", no_links)
-    monkeypatch.setattr(ctypes, "CDLL", lambda *_arguments, **_options: object())
+    monkeypatch.setattr(backup, "_renameat2", lambda: None)
     code, report = run("create")
 
     assert code == 1 and "another drive" in text(report) and not list(target.parent.iterdir())
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="Only a link gives a file two names")
-def test_a_second_name_that_cannot_be_removed_is_reported_next_to_the_backup(
-    database: Path, target: Path, run: Run
-) -> None:
-    protected_instance(database)
-
-    def refuse(*_arguments: Any, **_options: Any) -> None:
-        raise PermissionError
-
-    with pytest.MonkeyPatch.context() as broken:
-        broken.setattr(Path, "unlink", refuse)
-        code, report = run("create")
-
-    assert code == 0 and items(report)["backup"] == "created" and items(report)["unfinished"] == "warning"
-    assert len(list(target.parent.iterdir())) == 2 and run("verify")[0] == 0
 
 
 KILLED = """
