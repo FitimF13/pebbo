@@ -40,7 +40,8 @@ class SpeakerTap(FrameProcessor):
     identified together, as long as no longer silence lies between them. Audio that was too
     short to identify is kept for the next turn. That is a guess at who is speaking. A segment
     that follows others is also identified on its own, and only that counts as evidence, so a
-    second voice is not taken for the first (decision 160).
+    second voice is not taken for the first (decision 160). If it matches a person on its own,
+    the guess follows it as well: what came before may be Pebbo's echo or words it dropped.
 
     Only speech that was heard completely shows who spoke (decision 151). A segment is never
     identified by a part of it: when Pebbo begins to speak in the middle of one, all of it is
