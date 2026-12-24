@@ -209,6 +209,22 @@ SETTINGS = {
 }
 
 
+# The only settings that are valid together or not at all. Every other one is checked by itself.
+PAIR = ("latitude", "longitude")
+
+
+def named_together(names: Iterable[str]) -> list[str]:
+    """The settings one call has to name to correct these: both halves of the pair, whichever is wrong.
+
+    Storing both always leaves a pair, and removing both leaves none. Naming only one works for some
+    files and leaves half a pair in others.
+    """
+    named = set(names)
+    if named.intersection(PAIR):
+        named.update(PAIR)
+    return [name for name in SETTINGS if name in named]
+
+
 def _normalised(name: str) -> str:
     """Accept a setting by its own name and by its variable, in any case."""
     return name.strip().lower().removeprefix("pebbo_")
@@ -339,12 +355,11 @@ def _parsed(path: Path, document: Any, exists: bool, replacing: Collection[str] 
                 unusable.append(name)
     # Whether both are stored, not whether both are accepted: an unusable half has its own problem
     # above. While the owner replaces or removes one of them, only the result has to be a pair.
-    pair = ("latitude", "longitude")
-    if ("latitude" in stored) != ("longitude" in stored) and not any(name in replacing for name in pair):
-        problems.append("latitude and longitude must be set together.")
+    if sum(name in stored for name in PAIR) == 1 and not any(name in replacing for name in PAIR):
+        problems.append(f"{' and '.join(PAIR)} must be set together.")
         # The half that is there cannot be used alone. Setup completes or removes it like the others,
         # unless it was written by hand as something no version stored.
-        unusable += [name for name in pair if name in values and name not in unusable]
+        unusable += [name for name in PAIR if name in values and name not in unusable]
     if problems:
         raise SettingsError(problems, () if by_hand else unusable)
     return SettingsFile(path, exists, document, values, [name for name in stored if name not in SETTINGS])

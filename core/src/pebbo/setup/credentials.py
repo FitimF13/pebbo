@@ -39,7 +39,7 @@ from contextlib import closing
 from pathlib import Path
 
 from pebbo import restored, vault
-from pebbo.setup.install import DATABASE
+from pebbo.setup.install import DATABASE, prepare
 from pebbo.setup.report import Item, Report, command, shell_path
 
 BACKUP_DIR = "backups"
@@ -140,9 +140,7 @@ def run(action: str, data_dir: Path, *, dry_run: bool = False) -> Report:
     report = Report(f"secrets {action}", data_dir, dry_run=dry_run)
     database = data_dir / DATABASE
     if not database.exists():
-        report.items.append(
-            Item("database", "failed", "There is no database yet.", command("setup", data_dir))
-        )
+        report.items.append(Item("database", "failed", "There is no database yet.", prepare(data_dir)))
         return report
     try:
         (_migrate if action == "migrate" else _rotate)(database, report)

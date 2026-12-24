@@ -506,7 +506,7 @@ def test_a_stored_setting_that_is_no_longer_accepted_stops_serve_the_download_an
         assert main([*arguments, "--data-dir", str(tmp_path)]) == 2
         printed = capsys.readouterr()
         assert "llm_base_url" in printed.out + printed.err and EVERYWHERE not in printed.out + printed.err
-        assert "pebbo setup --unset NAME" in printed.out + printed.err
+        assert "pebbo setup --unset llm_base_url" in printed.out + printed.err
     assert path.read_bytes() == content and not (tmp_path / "pebbo.sqlite3").exists()
 
 
@@ -519,7 +519,7 @@ def test_the_owner_replaces_a_stored_setting_that_is_no_longer_accepted(
     # The doctor names the setting and the command, changes nothing and asks nothing in its place.
     code, items, printed = run_doctor(tmp_path, capsys)
     assert code == 1 and items["settings"]["status"] == "error" and EVERYWHERE not in printed
-    assert "setup --set NAME=VALUE" in items["settings"]["fix"] and path.read_bytes() == content
+    assert "setup --set llm_base_url=VALUE" in items["settings"]["fix"] and path.read_bytes() == content
     assert probes == [] and items["not_checked"]["status"] == "error"
 
     # A new value that is not accepted either changes nothing.

@@ -25,8 +25,9 @@ from pebbo.setup.report import Item, Report, command
 from pebbo.store import Store
 
 DATABASE = "pebbo.sqlite3"
-# In these states setup saves a change of the settings. In the others nobody can tell whether the
-# instance is held back, and _settings_step refuses it.
+# In these states setup saves a change of the settings, see _settings_step. An unreadable database
+# always stops it. After a change that was cut off, it undoes that change first and then saves the
+# settings of an instance that is held back, but not of another one. Nobody can tell in advance.
 CHANGEABLE: tuple[restored.Standing, ...] = ("free", "held")
 
 
@@ -43,18 +44,37 @@ def replace_unusable(
 ) -> str:
     """How the owner corrects settings Pebbo cannot use: with setup, if it can do that, or ``otherwise``.
 
-    The values themselves are not repeated. Without ``data_dir`` nobody knows yet where they will be, so
-    the commands leave a place for it.
+    The values themselves are not repeated. The commands name every setting that has to be in the same
+    call, so each of them works as it is. Without ``data_dir`` the settings are those of a backup.
     """
-    if not error.unusable:
+    if not (names := settings.named_together(error.unusable)):
         return otherwise
     put, remove = (
         f"pebbo {words} --data-dir DIRECTORY" if data_dir is None else command(words, data_dir)
-        for words in ("setup --set NAME=VALUE", "setup --unset NAME")
+        for words in (
+            " ".join(["setup", *(f"--set {name}=VALUE" for name in names)]),
+            " ".join(["setup", *(f"--unset {name}" for name in names)]),
+        )
     )
-    together = " Name every setting that is not accepted in the same call." if len(error.unusable) > 1 else ""
-    advice = f"Store a value Pebbo accepts with {put} or remove the setting with {remove}.{together}"
+    what, it = ("a value", "it") if len(names) == 1 else ("values", "them")
+    advice = f"Store {what} Pebbo accepts with {put} or remove {it} with {remove}."
+    if data_dir is None:
+        advice += " DIRECTORY is the restored directory."
     return once_changeable(f"{advice} Or: {otherwise}" if otherwise else advice, standing)
+
+
+def by_hand(data_dir: Path) -> str:
+    return f"Correct {data_dir / settings.FILE_NAME}. An earlier version may be in the .bak file."
+
+
+def prepare(data_dir: Path) -> str:
+    """The advice to run setup where something is missing, after what setup would refuse to go on with."""
+    call = command("setup", data_dir)
+    try:
+        settings.load(data_dir)
+    except settings.SettingsError as error:
+        return f"{replace_unusable(error, data_dir, otherwise=by_hand(data_dir))} Then run {call}"
+    return call
 
 
 @dataclass(frozen=True)

@@ -1278,7 +1278,9 @@ def test_a_restored_network_path_is_replaced_with_setup_or_by_hand(tmp_path: Pat
 
     # Setup replaces or removes a value it does not accept when the call names that setting.
     assert item.status == "warning" and "tts_voice must be" in item.message
-    assert "pebbo setup --set NAME=VALUE" in item.fix and "--unset NAME" in item.fix
+    assert "pebbo setup --set tts_voice=VALUE --data-dir DIRECTORY" in item.fix
+    assert "pebbo setup --unset tts_voice --data-dir DIRECTORY" in item.fix
+    assert "DIRECTORY is the restored directory" in item.fix
     assert "by hand" in item.fix and "settings.json" in item.fix
     assert "synthetic.invalid" not in item.message + item.fix
 

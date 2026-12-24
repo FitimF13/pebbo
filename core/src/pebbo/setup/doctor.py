@@ -39,7 +39,14 @@ from pebbo.local_http import NotLocalError, request
 from pebbo.models_router import has_model, listed_models
 from pebbo.setup import credentials, home, models, speech
 from pebbo.setup.home import HomeStack
-from pebbo.setup.install import CHANGEABLE, DATABASE, once_changeable, replace_unusable
+from pebbo.setup.install import (
+    CHANGEABLE,
+    DATABASE,
+    by_hand,
+    once_changeable,
+    prepare,
+    replace_unusable,
+)
 from pebbo.setup.report import Item, Report, command, shell_path
 from pebbo.store import McpServer
 
@@ -54,7 +61,7 @@ _TIMEOUT = 3.0
 _OWN_FILES = ("settings", "data_dir", "database", "credentials")
 # These only say what the configuration means and how to change it. They look at no path, advise
 # nothing a held instance refuses, and need settings that can be used, because a default is not the
-# owner's choice. While the database cannot be read, setup changes no setting, so they do not run.
+# owner's choice. While the database cannot be read, setup may refuse a change, so they do not run.
 _FROM_CONFIGURATION = ("language",)
 
 
@@ -193,8 +200,7 @@ def _settings(data_dir: Path, environ: Mapping[str, str], invalid: Sequence[str]
     try:
         stored = settings.load(data_dir)
     except settings.SettingsError as error:
-        by_hand = f"Correct {data_dir / settings.FILE_NAME}. An earlier version may be in the .bak file."
-        fix = replace_unusable(error, data_dir, standing, by_hand)
+        fix = replace_unusable(error, data_dir, standing, by_hand(data_dir))
         return [*items, *(Item("settings", "error", problem, fix) for problem in error.problems)]
     if not stored.exists:
         fix = once_changeable(command("setup", data_dir), standing)
@@ -219,7 +225,7 @@ def _data_dir(data_dir: Path) -> list[Item]:
 
 def _database(database: Path, data_dir: Path) -> list[Item]:
     if not database.exists():
-        return [Item("database", "error", "There is no database yet.", command("setup", data_dir))]
+        return [Item("database", "error", "There is no database yet.", prepare(data_dir))]
     try:
         with closing(home.read_only(database)) as connection:
             healthy = connection.execute("PRAGMA quick_check").fetchone()[0] == "ok"
