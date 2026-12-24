@@ -13,7 +13,7 @@ from pebbo.app import create_app
 from pebbo.presence import PresenceService
 from pebbo.routines.engine import Firing, RoutineEngine, RoutineScheduler, StateChange
 from pebbo.routines.model import RoutineError, describe, parse_weekdays
-from pebbo.routines.storage import Routine, routine_book
+from pebbo.routines.storage import Routine, RoutineRun, routine_book
 from pebbo.routines.sun import sun_times
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
@@ -108,6 +108,12 @@ def call(
 
 def at(day: datetime, hour: int, minute: int = 0, second: int = 0) -> datetime:
     return day.replace(hour=hour, minute=minute, second=second)
+
+
+def ran(engine: RoutineEngine, routine: Routine, moment: datetime) -> RoutineRun:
+    run = asyncio.run(engine.run(routine, Firing("Test"), moment))
+    assert run is not None
+    return run
 
 
 def active_routine(store: Store, person: Person, **overrides: Any) -> Routine:
@@ -330,9 +336,9 @@ def test_conditions_are_checked_and_logged(store: Store) -> None:
     )
     evening = at(MONDAY, 19)
 
-    assert asyncio.run(engine.run(routine, Firing("Test"), evening)).result == "done"
+    assert ran(engine, routine, evening).result == "done"
     presence.heard(sara.id, evening.timestamp())
-    skipped = asyncio.run(engine.run(routine, Firing("Test"), evening))
+    skipped = ran(engine, routine, evening)
     assert skipped.result == "skipped"
     assert skipped.conditions == [
         {"text": "es Montag ist", "ok": True},
@@ -370,7 +376,7 @@ def test_actions_call_tools_with_the_runners_permissions_and_report(store: Store
     )
     noon = at(MONDAY, 12)
 
-    run = asyncio.run(engine.run(routine, Firing("Test"), noon))
+    run = ran(engine, routine, noon)
 
     assert lights.calls == [("Mia", {"area": "alle"})], "an owner-only tool is refused to Mia"
     assert run.result == "partial"
@@ -384,7 +390,7 @@ def test_actions_call_tools_with_the_runners_permissions_and_report(store: Store
     routine_book(store).activate(routine, approved_by=alex.id)
     approved = routine_book(store).routine(routine.id)
     assert approved is not None
-    asyncio.run(engine.run(approved, Firing("Test"), noon))
+    ran(engine, approved, noon)
     assert lights.calls[-1] == ("Alex", {}), "after the owner's approval it runs with the owner's permissions"
 
 
@@ -393,12 +399,8 @@ def test_routines_stay_quiet_in_quiet_hours_and_without_a_connected_pebbo(store:
     routine = active_routine(store, alex)
     speaker = Speaker()
 
-    night = asyncio.run(
-        RoutineEngine(store, builtin_tools(), speaker).run(routine, Firing("Test"), at(MONDAY, 23))
-    )
-    alone = asyncio.run(
-        RoutineEngine(store, builtin_tools(), None).run(routine, Firing("Test"), at(MONDAY, 12))
-    )
+    night = ran(RoutineEngine(store, builtin_tools(), speaker), routine, at(MONDAY, 23))
+    alone = ran(RoutineEngine(store, builtin_tools(), None), routine, at(MONDAY, 12))
 
     assert speaker.said == []
     assert night.actions[0]["outcome"] == "quiet hours" and night.result == "done"

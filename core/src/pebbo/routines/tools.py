@@ -28,7 +28,6 @@ import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import datetime
 from typing import Any, Literal
 
 from pebbo import clock
@@ -45,7 +44,7 @@ from pebbo.routines.model import (
     normalise,
     people_referenced,
 )
-from pebbo.routines.storage import Routine, RoutineBook, routine_book
+from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, routine_book
 from pebbo.routines.structure import RoutineRequest, Structurer
 from pebbo.routines.talk import OPEN_SECONDS, OpenQuestion, RoutineTalk
 from pebbo.store import Person, Store
@@ -175,7 +174,7 @@ def question_about(
         routine.name,
         text,
         version=routine.version,
-        taught_at=routine.created_at,
+        uid=routine.uid,
         approves=approves,
     )
 
@@ -401,7 +400,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         Without a name it is the routine talked about last, otherwise the only one there is.
         """
         routines, meant = saved_routines(routine_book(context.store), person), _talk(context).last
-        last = next((r for r in routines if (r.id, r.created_at) == meant), None)
+        last = next((r for r in routines if r.uid == meant), None)
         found = matching(routines, name) if name else [last] if last is not None else routines
         # "Sie" is not simply the one that is left, or that has the number now.
         lost = not name and meant is not None and last is None
@@ -702,7 +701,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         changed = book.set_status(routine, "active" if resume else "paused")
         if changed is None:
             return ToolResult(ROUTINE_CHANGED, ok=False, outcome="changed")
-        _talk(context).last = (changed.id, changed.created_at)
+        _talk(context).last = changed.uid
         if resume:
             return ToolResult(f"{name} läuft wieder.", outcome="active")
         return ToolResult(f"{name} ist pausiert.", outcome="paused")
@@ -716,16 +715,23 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if draft is not None:
             others = matching(saved_routines(routine_book(store), person), name) if name else []
             if not others or matching([draft], name):
-                say = await dry_run(engine, draft)
+                tried = await dry_run(engine, draft)
+                if tried is None:
+                    return ToolResult(NOTHING_OPEN, ok=False, outcome="missing")
                 # The dry run leaves out when it starts, which belongs to what the owner approves.
                 whole = f" {routine_text(draft, store, person)}" if draft.needs_owner else ""
                 ask = ask_to_save(context, person, draft)
-                return ToolResult(f"{say} Noch ist sie nicht gespeichert.{whole} {ask}", outcome="tested")
+                return ToolResult(
+                    f"{tried[0]} Noch ist sie nicht gespeichert.{whole} {ask}", outcome="tested"
+                )
         routine = which(context, person, name)
         if isinstance(routine, ToolResult):
             return routine
-        _talk(context).last = (routine.id, routine.created_at)
-        return ToolResult(await dry_run(engine, routine), outcome="tested")
+        _talk(context).last = routine.uid
+        tried = await dry_run(engine, routine)
+        if tried is None:
+            return ToolResult(NOT_FOUND, ok=False, outcome="missing")
+        return ToolResult(tried[0], outcome="tested")
 
     registry.register(
         Tool(
@@ -805,9 +811,18 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
     )
 
 
-async def dry_run(engine: RoutineEngine, routine: Routine, moment: datetime | None = None) -> str:
-    """Check a routine now and say what it would do, without doing it. The run is logged."""
-    run = await engine.run(routine, Firing("Probelauf"), moment or clock.now(), dry_run=True)
+async def dry_run(engine: RoutineEngine, routine: Routine) -> tuple[str, RoutineRun] | None:
+    """Check a routine now and say what it would do, without doing it. The run is logged.
+
+    ``None`` if the routine was deleted in the meantime.
+    """
+    run = await engine.run(routine, Firing("Probelauf"), clock.now(), dry_run=True)
+    if run is None:
+        return None
+    return _what_it_would_do(routine, run), run
+
+
+def _what_it_would_do(routine: Routine, run: RoutineRun) -> str:
     failed = [c["text"] for c in run.conditions if not c["ok"]]
     doing = [a["text"] for a in run.actions]
     if failed:

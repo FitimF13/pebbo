@@ -11,13 +11,14 @@ import asyncio
 import shutil
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 from clients import local_client
 from fake_ollama import Call, Kind, tool_calls, verdict
+from routine_probe import TURN_OFF
 from test_routine_chat import TEACH, YES, Home, Phone, Script, home, light, mia, sara, store, unlocking
 
 from pebbo.app import create_app
@@ -25,6 +26,7 @@ from pebbo.routines.engine import Firing
 from pebbo.routines.storage import Routine, RoutineStatus, routine_book
 from pebbo.routines.tools import NOTHING_OPEN
 from pebbo.store import Person, Store
+from pebbo.tools.registry import ToolContext
 
 __all__ = ["home", "mia", "sara", "store"]  # The fixtures of the chat tests.
 
@@ -506,11 +508,14 @@ def test_a_routine_replaced_during_the_second_look_is_not_paused_or_resumed(
     assert "geändert" in said and stored(home.store) == [("Neu", status, None)]
 
 
-def test_sie_is_not_a_routine_that_got_the_number(home: Home, sara: Person) -> None:
+@pytest.mark.parametrize("same_time", [False, True])
+def test_sie_is_not_a_routine_that_got_the_number(home: Home, sara: Person, same_time: bool) -> None:
     phone = home.phone(sara)
     routine = saved(home, phone)
     drop(home.store, routine.id)
     assert put(home.store, sara, "active", "Neu").id == routine.id
+    if same_time:
+        sql(home.store, "UPDATE routines SET created_at = ?", routine.created_at)
 
     said = phone.says("Pausier sie", ("pause_routine", {"name": ""}), consent="bitte")
 
@@ -574,23 +579,119 @@ def test_a_start_meant_for_a_deleted_routine_does_not_start_the_one_with_its_num
     assert home.spoken == [] and home.book.runs() == []
 
 
-def test_a_running_routine_does_not_use_the_approval_of_the_one_with_its_number(
-    home: Home, sara: Person, mia: Person
-) -> None:
-    # The old routine runs at four, its first step takes a while, and the door comes second.
-    waiting_unlock(home, mia)
-    assert decide(home.client, views(home.client)[0], "approve").status_code == 200
-    old = home.only()
+async def approved_unlock(home: Home, owner: Person, name: str, *before: dict[str, Any]) -> Routine:
+    """A routine that unlocks the front door at four, approved by the owner as it is now."""
+    arguments = {"name": "Haustür"}
+    spoken = home.registry.preview(TURN_OFF, arguments).text
+    door = {"type": "tool", "tool": TURN_OFF, "arguments": arguments, "guarded": True, "spoken": spoken}
+    routine = home.book.add(
+        owner.id,
+        name,
+        "",
+        {"type": "time", "at": "16:00", "weekdays": []},
+        [],
+        [*before, door],
+        needs_owner=True,
+        cooldown_minutes=15,
+        daily_limit=6,
+    )
+    return await approve_again(home, owner, routine)
 
+
+async def approve_again(home: Home, owner: Person, routine: Routine) -> Routine:
+    active = await home.approvals.approve_routine(routine, lambda: home.store.person(owner.id))
+    assert active is not None and active.status == "active"
+    return active
+
+
+Change = Callable[[Home, Person, Routine], Awaitable[None]]
+
+
+async def replaced(home: Home, owner: Person, old: Routine) -> None:
     drop(home.store, old.id)
-    later = unlocking() | {"trigger": {"type": "time", "at": "20:00"}, "name": "Später"}
-    home.phone(mia).says("Schliess um acht die Haustür auf", TEACH, routine=later)
-    sql(home.store, "UPDATE routines SET confirmed_at = 1")
-    assert home.only().id == old.id
-    assert decide(home.client, views(home.client)[0], "approve").status_code == 200
+    new = await approved_unlock(home, owner, "Neu")
+    assert new.id == old.id and new.trigger == old.trigger
 
-    run = asyncio.run(home.scheduler.engine.run(old, Firing("Jeden Tag um 16:00", by_clock=True)))
 
-    assert [action["outcome"] for action in run.actions] == ["held"] and not home.switched
-    home.at("20:00")
+async def replaced_at_the_same_moment(home: Home, owner: Person, old: Routine) -> None:
+    await replaced(home, owner, old)
+    # The clock of the computer was set back.
+    sql(home.store, "UPDATE routines SET created_at = ? WHERE id = ?", old.created_at, old.id)
+    [new] = [routine for routine in home.book.routines() if routine.id == old.id]
+    await approved_anew(home, owner, new)
+
+
+async def approved_anew(home: Home, owner: Person, old: Routine) -> None:
+    paused = home.book.set_status(old, "paused")
+    assert paused is not None
+    await approve_again(home, owner, paused)
+
+
+def while_speaking(home: Home, happens: Callable[[], Awaitable[None]]) -> None:
+    """Let something happen once while a routine says something."""
+    waiting = [happens]
+
+    async def slow(text: str) -> int:
+        home.spoken.append(text)
+        if waiting:
+            await waiting.pop()()
+        return 1
+
+    home.scheduler.engine.speak = slow
+
+
+FOUR = {"type": "time", "at": "16:00", "weekdays": []}
+
+
+@pytest.mark.parametrize("change", [replaced, replaced_at_the_same_moment, approved_anew])
+def test_a_start_is_not_passed_on_while_an_earlier_routine_runs(
+    home: Home, sara: Person, change: Change
+) -> None:
+    # Both are due at four. The first one takes a while, in which the second one changes.
+    put(home.store, sara, "active", "Vorher", trigger=FOUR)
+    old = asyncio.run(approved_unlock(home, sara, "Alt"))
+    while_speaking(home, lambda: change(home, sara, old))
+
+    home.at("16:00")
+
+    assert home.spoken == ["Vorher"] and not home.switched
+    assert home.book.runs(old.id) == [], "nobody approved this start"
+    # Its own next date is not affected.
+    home.at("16:00", day=2)
+    assert home.switched == [("Haustür", "unlocked")]
+    assert [run.result for run in home.book.runs(old.id)] == ["done"]
+
+
+@pytest.mark.parametrize("change", [replaced, approved_anew])
+def test_a_start_is_not_passed_on_while_the_routine_is_checked(
+    home: Home, sara: Person, change: Change
+) -> None:
+    old = asyncio.run(approved_unlock(home, sara, "Alt", {"type": "say", "text": "Offen"}))
+    context, waiting = home.registry.context, [change]
+
+    async def slow(asked: ToolContext) -> list[str]:
+        if waiting:
+            await waiting.pop()(home, sara, old)
+        return await context(asked)
+
+    home.registry.context = slow  # type: ignore[method-assign, assignment]
+    home.at("16:00")
+
+    assert not waiting and home.spoken == [] and not home.switched and home.book.runs(old.id) == []
+    home.at("16:00", day=2)
+    assert home.switched == [("Haustür", "unlocked")]
+
+
+def test_a_running_routine_does_not_use_the_approval_of_the_one_with_its_number(
+    home: Home, sara: Person
+) -> None:
+    old = asyncio.run(approved_unlock(home, sara, "Alt", {"type": "say", "text": "Offen"}))
+    while_speaking(home, lambda: replaced(home, sara, old))
+
+    home.at("16:00")
+
+    assert home.spoken == ["Offen"] and not home.switched
+    [waiting] = [found for found in home.approvals.visible(None) if found.status == "pending"]
+    assert waiting.origin == f"routine:{old.id}"
+    home.at("16:00", day=2)
     assert home.switched == [("Haustür", "unlocked")]

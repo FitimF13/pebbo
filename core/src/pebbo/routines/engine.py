@@ -165,15 +165,16 @@ class RoutineEngine:
     ) -> RoutineRun | None:
         """Run a routine because its trigger fired, respecting its cooldown and daily limit.
 
-        Returns ``None`` if it was paused, deleted or replaced in the meantime.
+        ``routine`` is the version whose trigger fired. Returns ``None`` if it was changed, deleted
+        or replaced since: a start is never passed on, also not to a routine with the same number
+        and time or to one that was approved again.
         """
         moment = moment or clock.now()
         stamp = moment.timestamp()
         # Read it again: an earlier event in the same check may just have run it, and someone may
-        # have paused or deleted it.
-        current = self.book.routine(routine.id)
-        if current is None or current.status != "active" or current.trigger != routine.trigger:
-            # Also when its number belongs to another routine by now, which did not start.
+        # have changed it while an earlier routine ran.
+        current = self._unchanged(routine)
+        if current is None or current.status != "active":
             return None
         routine = current
         if routine.last_run_at is not None and stamp - routine.last_run_at < routine.cooldown_minutes * 60:
@@ -183,10 +184,19 @@ class RoutineEngine:
             return self.book.record_run(routine.id, firing.text, [], [], "limit", started_at=stamp)
         return await self.run(routine, firing, moment)
 
+    def _unchanged(self, routine: Routine) -> Routine | None:
+        """The routine as it is stored now, if it still is this version."""
+        current = self.book.routine(routine.id)
+        return current if current is not None and current.version == routine.version else None
+
     async def run(
         self, routine: Routine, firing: Firing, moment: datetime | None = None, *, dry_run: bool = False
-    ) -> RoutineRun:
-        """Check the conditions and act, or with ``dry_run`` only show what would happen."""
+    ) -> RoutineRun | None:
+        """Check the conditions and act, or with ``dry_run`` only show what would happen.
+
+        Returns ``None`` if the routine was changed, deleted or replaced during the checks. Then
+        it does nothing.
+        """
         moment = moment or clock.now()
         names = Names(self.store, self.store.person(routine.person_id))
         outcome = _Outcome()
@@ -208,6 +218,9 @@ class RoutineEngine:
                 for action in routine.actions
             ]
             result = "test"
+        elif self._unchanged(routine) is None:
+            # Checking devices took a moment. Nothing is awaited between this and the first action.
+            return None
         elif not met:
             result = "skipped"
         else:

@@ -3,8 +3,9 @@
 A person decides about a routine they were shown or read, and that can be a while ago. Its number
 does not say which one that was: SQLite gives the number of a deleted routine out again. So every
 routine also has a ``version``, a random value that is drawn again with every change and whenever
-the core starts. Every change names the version it was decided for and happens in one statement
-that expects it, so it reaches exactly that routine in exactly that state, or nothing.
+the core starts. Its ``uid`` is drawn once and says which routine it is, also after a change.
+Every change names the version it was decided for and happens in one statement that expects it, so
+it reaches exactly that routine in exactly that state, or nothing.
 """
 
 from __future__ import annotations
@@ -47,7 +48,9 @@ CREATE TABLE IF NOT EXISTS routines (
     created_at REAL NOT NULL,
     last_run_at REAL,
     -- Drawn again with every change, see RoutineBook. A run is no change.
-    version TEXT NOT NULL DEFAULT ''
+    version TEXT NOT NULL DEFAULT '',
+    -- Drawn once. Unlike the number, no other routine ever gets it.
+    uid TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS routine_runs (
     id INTEGER PRIMARY KEY,
@@ -63,8 +66,8 @@ CREATE INDEX IF NOT EXISTS routine_runs_by_routine ON routine_runs (routine_id, 
 """
 
 
-def new_version() -> str:
-    """A version no routine ever had, also none that a restored backup does not know."""
+def _random() -> str:
+    """A value no routine ever had, also none that a restored backup does not know."""
     return secrets.token_hex(16)
 
 
@@ -90,6 +93,8 @@ class Routine:
     last_run_at: float | None
     # Names this routine in this state. Another routine, and this one after a change, has another.
     version: str
+    # Names this routine, whatever changes about it.
+    uid: str
 
     @property
     def waiting_for_owner(self) -> bool:
@@ -121,14 +126,19 @@ class RoutineBook:
         self._db, self._lock = store.extension(SCHEMA)
         with self._lock, self._db:
             columns = [row["name"] for row in self._db.execute("PRAGMA table_info(routines)")]
-            if "version" not in columns:
-                # A database from before versions existed.
-                self._db.execute("ALTER TABLE routines ADD COLUMN version TEXT NOT NULL DEFAULT ''")
+            for column in ("version", "uid"):
+                if column not in columns:
+                    # A database from before versions existed.
+                    self._db.execute(f"ALTER TABLE routines ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
             # The core just started, perhaps with a restored backup. Nothing shown before counts.
             numbers = [row["id"] for row in self._db.execute("SELECT id FROM routines")]
             self._db.executemany(
                 "UPDATE routines SET version = ? WHERE id = ?",
-                [(new_version(), number) for number in numbers],
+                [(_random(), number) for number in numbers],
+            )
+            self._db.executemany(
+                "UPDATE routines SET uid = ? WHERE id = ? AND uid = ''",
+                [(_random(), number) for number in numbers],
             )
 
     def add(
@@ -149,8 +159,8 @@ class RoutineBook:
         with self._lock, self._db:
             cursor = self._db.execute(
                 "INSERT INTO routines (person_id, name, text, trigger, conditions, actions, report, status, "
-                "needs_owner, cooldown_minutes, daily_limit, created_at, version) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "needs_owner, cooldown_minutes, daily_limit, created_at, version, uid) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     person_id,
                     name.strip() or "Routine",
@@ -164,7 +174,8 @@ class RoutineBook:
                     cooldown_minutes,
                     daily_limit,
                     time.time(),
-                    new_version(),
+                    _random(),
+                    _random(),
                 ),
             )
         routine = self.routine(int(cursor.lastrowid or 0))
@@ -286,7 +297,7 @@ def _change(db: sqlite3.Connection, shown: Routine, assignments: str, *values: o
     """Change exactly the version ``shown`` and return the routine as it is then."""
     rows = db.execute(
         f"UPDATE routines SET {assignments}, version = ? WHERE id = ? AND version = ? RETURNING *",  # noqa: S608
-        (*values, new_version(), shown.id, shown.version),
+        (*values, _random(), shown.id, shown.version),
     ).fetchall()
     return _routine(rows[0]) if rows else None
 
@@ -321,6 +332,7 @@ def _routine(row: sqlite3.Row) -> Routine:
         created_at=row["created_at"],
         last_run_at=row["last_run_at"],
         version=row["version"],
+        uid=row["uid"],
     )
 
 

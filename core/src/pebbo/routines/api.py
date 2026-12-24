@@ -168,8 +168,11 @@ def routines_router(store: Store, scheduler: RoutineScheduler) -> APIRouter:
     @router.post("/routines/{routine_id}/test")
     async def test(routine_id: int) -> RoutineTestOut:
         routine = require(routine_id)
-        say = await dry_run(scheduler.engine, routine)
-        return RoutineTestOut(say=say, run=_run(book.runs(routine_id, limit=1)[0]))
+        tried = await dry_run(scheduler.engine, routine)
+        if tried is None:
+            raise HTTPException(404, GONE)
+        say, run = tried
+        return RoutineTestOut(say=say, run=_run(run))
 
     @router.get("/routine-runs")
     def runs(routine_id: int | None = None, limit: int = 50) -> list[RoutineRunOut]:

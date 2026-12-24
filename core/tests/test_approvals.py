@@ -1458,7 +1458,7 @@ def test_a_routine_started_by_hand_does_not_rest_on_its_approval(
     engine = RoutineScheduler(world.store, world.registry, presence=PresenceService()).engine
     run = asyncio.run(engine.run(routine, Firing("Von Hand")))
 
-    assert run.actions[0]["outcome"] == "held" and world.home.calls == []
+    assert run is not None and run.actions[0]["outcome"] == "held" and world.home.calls == []
 
 
 # What happens while Pebbo waits ---------------------------------------------------
