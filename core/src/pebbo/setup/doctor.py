@@ -455,6 +455,15 @@ async def _server(server: McpServer, word: str = "") -> Item:
             f"In the control centre, change its address to end in {mcp.ASSIST_PATH}, the devices "
             "exposed to Assist, and name it as the home's Home Assistant again.",
         )
+    if not mcp.clear_address(server.url):
+        # The core does not connect to it either, and nothing is looked up for it.
+        return Item(
+            name,
+            "error",
+            "This integration's address can be read as more than one server. Pebbo does not connect to it.",
+            "In the control centre, write it as http://host:port/path, with a host name of letters, "
+            "digits, dots and hyphens or an IP address in its usual notation.",
+        )
     if server.allow_public:
         return Item(name, "skipped", "Its public address is allowed, so doctor does not contact it.")
     where = models.address(server.url)

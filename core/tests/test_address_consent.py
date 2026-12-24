@@ -1,5 +1,7 @@
 """What the owner allowed for one address does not go along to another one.
 
+An address that can be read as more than one server is not taken and not used either.
+
 The addresses here are reserved ones that no server has, and nothing is ever sent to them: the
 session is a stand-in that checks the address as the real one does and then counts. The
 network guard stays closed for the whole test. What Pebbo would let through is only noted.
@@ -7,9 +9,11 @@ network guard stays closed for the whole test. What Pebbo would let through is o
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -21,8 +25,20 @@ from test_mcp import TOKEN
 
 from pebbo import netguard
 from pebbo.integrations_api import TOKEN_STAYS, integrations_router
+from pebbo.setup import doctor
+from pebbo.setup.home import SetupError, assist_url, connect
+from pebbo.setup.report import Report
 from pebbo.store import McpServer, Store
-from pebbo.tools.mcp import NOT_LOCAL, UNREACHABLE, McpTools, check_address, home_anchor
+from pebbo.tools.mcp import (
+    NOT_LOCAL,
+    UNCLEAR,
+    UNREACHABLE,
+    McpTools,
+    check_address,
+    clear_address,
+    home_anchor,
+    same_host,
+)
 from pebbo.tools.registry import ToolRegistry
 
 # Not at home for the network guard, and nobody's: the dummy address of RFC 7600 and the relay
@@ -65,11 +81,16 @@ class Home:
 
 
 @pytest.fixture
-def at_home(monkeypatch: pytest.MonkeyPatch) -> Home:
+def seen(monkeypatch: pytest.MonkeyPatch) -> Seen:
     seen = Seen()
     # Nothing is let through for real. A test that reads the guard sees it closed.
     monkeypatch.setattr(netguard, "allow", lambda hosts: seen.guard.append(("allow", sorted(hosts))))
     monkeypatch.setattr(netguard, "revoke", lambda hosts: seen.guard.append(("revoke", sorted(hosts))))
+    return seen
+
+
+def started(store: Store, seen: Seen) -> Home:
+    """The core's integrations and their API on a database, as after a start."""
 
     @asynccontextmanager
     async def counted(server: McpServer) -> AsyncIterator[Any]:
@@ -78,11 +99,15 @@ def at_home(monkeypatch: pytest.MonkeyPatch) -> Home:
         raise ConnectionRefusedError("No network in tests.")
         yield  # pragma: no cover
 
-    store = Store(":memory:")
     integrations = McpTools(store, ToolRegistry(), session=counted)
     app = FastAPI()
     app.include_router(integrations_router(store, integrations))
     return Home(store, integrations, local_client(app), seen)
+
+
+@pytest.fixture
+def at_home(seen: Seen) -> Home:
+    return started(Store(":memory:"), seen)
 
 
 def allowed(home: Home, entry: dict[str, Any]) -> tuple[bool, str | None, set[str]]:
@@ -215,3 +240,162 @@ def test_a_refused_change_leaves_address_token_and_permission_together(at_home: 
         assert stored(at_home.store, entry["id"]) == before, change
         assert allowed(at_home, entry) == (True, HOST, {HOST})
     assert at_home.seen.take() == ([], [])
+
+
+def test_what_was_allowed_does_not_come_back_after_a_restart(tmp_path: Path, seen: Seen) -> None:
+    database = tmp_path / "pebbo.sqlite3"
+    home = started(Store(database), seen)
+    entry = home.add(token=TOKEN, allow_public=True)
+    assert home.change(entry, url=THERE, token=OTHER_TOKEN).status_code == 200
+    assert allowed(home, entry) == (False, None, set())
+    home.store.close()
+    assert seen.take() == ([HERE], [("allow", [HOST]), ("revoke", [HOST])])
+
+    # Started again, the entry is asked nowhere, and the way back opens nothing either.
+    home = started(Store(database), seen)
+    asyncio.run(home.integrations.refresh())
+    assert allowed(home, entry) == (False, None, set()) and seen.take() == ([], [])
+    back = home.change(entry, url=HERE, token=TOKEN)
+    assert back.status_code == 200 and back.json()["status"]["message"] == NOT_LOCAL
+    assert allowed(home, entry) == (False, None, set())
+    home.store.close()
+
+    home = started(Store(database), seen)
+    asyncio.run(home.integrations.refresh())
+    assert allowed(home, entry) == (False, None, set()) and seen.take() == ([], [])
+    # Allowed again by the owner, it holds through the next start.
+    assert home.change(entry, allow_public=True).status_code == 200
+    home.store.close()
+    seen.take()
+    home = started(Store(database), seen)
+    asyncio.run(home.integrations.refresh())
+    assert allowed(home, entry) == (True, HOST, {HOST})
+    assert seen.take() == ([HERE], [("allow", [HOST])])
+    home.store.close()
+
+
+# Addresses that can be read as more than one server ------------------------------
+
+CLEAR = [
+    "http://192.168.1.20:8123/api/mcp/assist",
+    "http://homeassistant.local:8123/api/mcp/assist",
+    "https://ha.example.org/mcp?set=1#top",
+    "http://[::1]:8123/mcp",
+    "http://[fd00::20]/mcp",
+    "http://someone@127.0.0.1:8123/mcp",
+    "http://my_ha-2.lan/mcp",
+    "http://localhost:8123//api//mcp",
+    "http://127.0.0.1:1/api/%6Dcp",
+    "https://xn--bcher-kva.example/mcp",
+    f"https://{HOST}/mcp",
+]
+
+UNCLEAR_ADDRESSES = [
+    # A browser reads the host before the backslash, Python the one after the @.
+    f"https://{HOST}\\@{OTHER}/mcp",
+    f"https://{HOST}\\mcp",
+    f"https://{HOST}/api\\mcp",
+    # Numbers a browser and the system read as an IP address, written in an unusual way.
+    "http://0x7f.1/mcp",
+    "http://2130706433/mcp",
+    "http://127.1/mcp",
+    "http://010.0.0.1/mcp",
+    "http://1.2.3.4.5/mcp",
+    # Not an address at all, or one with a part that is read differently.
+    "http://[::1/mcp",
+    "http://[fe80::1%25eth0]/mcp",
+    "http://[::ffff:127.0.0.1]/mcp",
+    "http://b\u00fccher.example/mcp",
+    "http://host%2e.example/mcp",
+    "http://host.example./mcp",
+    "http://host..example/mcp",
+    "http://host.example:/mcp",
+    "http://host.example:99999/mcp",
+    "http://host.example:80a/mcp",
+    "http:///mcp",
+    "http://one@two@192.0.0.8/mcp",
+    "http://host.example\x7f/mcp",
+]
+
+
+@pytest.mark.parametrize("address", CLEAR)
+def test_usual_addresses_are_read_in_one_way(address: str) -> None:
+    assert clear_address(address) and clear_address(f"  {address} ")
+
+
+@pytest.mark.parametrize("address", UNCLEAR_ADDRESSES)
+def test_an_address_that_can_be_read_in_two_ways_is_not_taken(at_home: Home, address: str) -> None:
+    assert not clear_address(address)
+    entry = at_home.add(token=TOKEN, allow_public=True)
+    before = stored(at_home.store, entry["id"])
+    at_home.seen.take()
+
+    for more in ({}, {"token": OTHER_TOKEN}, {"token": "", "allow_public": True, "home_assistant": True}):
+        assert refused(at_home.change(entry, url=address, **more), UNCLEAR), more
+    new = {"name": "Neu", "url": address, "token": OTHER_TOKEN, "allow_public": True}
+    assert refused(at_home.client.post(ROUTE, json=new), UNCLEAR)
+
+    assert stored(at_home.store, entry["id"]) == before and len(at_home.store.mcp_servers()) == 1
+    assert allowed(at_home, entry) == (True, HOST, {HOST}) and at_home.seen.take() == ([], [])
+
+
+@pytest.mark.parametrize("address", ["http://[::1/mcp", f"https://{HOST}\\@{OTHER}/mcp", "http://0x7f.1/mcp"])
+def test_an_address_like_this_from_earlier_is_not_used_and_breaks_nothing(
+    tmp_path: Path, seen: Seen, address: str
+) -> None:
+    database = tmp_path / "pebbo.sqlite3"
+    store = Store(database)
+    store.add_mcp_server("Werkstatt", HERE, TOKEN, allow_public=True)
+    old = store.add_mcp_server("Alt", address, TOKEN, allow_public=True)
+    path = f"{ROUTE}/{old.id}"
+
+    home = started(store, seen)
+    asyncio.run(home.integrations.refresh())
+    usual, entry = home.client.get(ROUTE).json()
+    assert usual["public_host"] == HOST and home.integrations.public_hosts() == {HOST}
+    assert (entry["status"]["state"], entry["status"]["message"]) == ("error", UNCLEAR)
+    assert entry["url"] == address and entry["public_host"] is None and entry["has_token"]
+    assert seen.take() == ([HERE], [("allow", [HOST])])
+
+    # Nothing that would use it gets through to a server or to the network guard.
+    for change in ({"enabled": True}, {"token": OTHER_TOKEN}, {"allow_public": True}, {"url": address}):
+        answer = home.client.patch(path, json=change)
+        assert answer.status_code == 200 and answer.json()["status"]["message"] == UNCLEAR, change
+    again = home.client.post(f"{path}/refresh").json()
+    assert again["status"]["message"] == UNCLEAR and again["public_host"] is None
+    assert home.integrations.public_hosts() == {HOST} and seen.take() == ([], [])
+    renamed = home.client.patch(path, json={"name": "Keller", "permission": "owner", "enabled": False}).json()
+    assert (renamed["name"], renamed["status"]["state"]) == ("Keller", "disabled")
+    store.close()
+
+    # Doctor says how to write it and contacts nothing. Setup does not take such an address.
+    items = doctor._servers(database, Report("doctor", tmp_path))
+    assert [item.status for item in items] == ["skipped", "skipped"]
+    store = Store(database)
+    store.update_mcp_server(old.id, enabled=True, allow_public=False)
+    store.close()
+    _usual, item = doctor._servers(database, Report("doctor", tmp_path))
+    assert item.status == "error" and "http://host:port/path" in item.fix
+    assert TOKEN not in item.message + item.fix and seen.take() == ([], [])
+    with pytest.raises(SetupError):
+        assist_url(address)
+
+    # The owner corrects it, with its token typed again, and removes it.
+    store = Store(database)
+    home = started(store, seen)
+    corrected = home.client.patch(path, json={"url": THERE, "token": OTHER_TOKEN, "allow_public": True})
+    assert corrected.status_code == 200 and corrected.json()["public_host"] == OTHER
+    assert home.client.delete(path).status_code == 204
+    store.close()
+
+
+def test_setup_meets_an_earlier_address_it_cannot_read() -> None:
+    old = McpServer(1, "Home Assistant", "http://[::1/api/mcp/assist", TOKEN, "household", True, False, 1.5)
+    with pytest.raises(SetupError, match="token"):
+        connect([old], "http://192.168.1.20:8123/api/mcp/assist", None)
+
+
+def test_a_dot_after_the_host_is_no_other_host() -> None:
+    assert same_host("https://ha.example/mcp", "https://HA.example./other")
+    assert not same_host("https://ha.example/mcp", "https://ha.example.org/mcp")
+    assert not same_host("http://[::1/mcp", "http://[::1/mcp")

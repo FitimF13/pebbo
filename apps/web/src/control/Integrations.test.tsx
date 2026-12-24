@@ -169,13 +169,13 @@ test('corrects the address of an entry that an earlier version stored', async ()
   expect(await screen.findByText(/In Home Assistant this address reaches every entity\./)).toBeDefined();
 
   fireEvent.click(button('Change address: Home Assistant'));
-  const address = screen.getByLabelText('New address for Home Assistant') as HTMLInputElement;
+  const address = screen.getByLabelText('New address for this integration') as HTMLInputElement;
   expect(address.value).toBe('http://192.168.1.20:8123/api/mcp');
   expect(button('Save').disabled).toBe(true);
   fireEvent.change(address, { target: { value: ' http://192.168.1.20:8123/api/mcp/assist ' } });
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/1', { url: 'http://192.168.1.20:8123/api/mcp/assist', allow_public: false });
-  await waitFor(() => expect(screen.queryByLabelText('New address for Home Assistant')).toBeNull());
+  await core.received('PATCH', '/integrations/1', { url: 'http://192.168.1.20:8123/api/mcp/assist' });
+  await waitFor(() => expect(screen.queryByLabelText('New address for this integration')).toBeNull());
 });
 
 test('never sends an address elsewhere with the stored token unnoticed', async () => {
@@ -186,13 +186,13 @@ test('never sends an address elsewhere with the stored token unnoticed', async (
 
   // The page sends the address alone, and the core says that the stored token does not go along.
   fireEvent.click(await screen.findByRole('button', { name: 'Change address: Home Assistant' }));
-  const address = screen.getByLabelText('New address for Home Assistant') as HTMLInputElement;
+  const address = screen.getByLabelText('New address for this integration') as HTMLInputElement;
   const token = screen.getByLabelText('Access token for the new address of Home Assistant') as HTMLInputElement;
   expect(token.type).toBe('password');
   expect(token.value).toBe('');
   fireEvent.change(address, { target: { value: 'http://192.168.1.99:8123/api/mcp/assist' } });
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/1', { url: 'http://192.168.1.99:8123/api/mcp/assist', allow_public: false });
+  await core.received('PATCH', '/integrations/1', { url: 'http://192.168.1.99:8123/api/mcp/assist' });
   expect((await screen.findByRole('alert')).textContent).toContain('Enter the access token for the new address again.');
   expect(address.value).toBe('http://192.168.1.99:8123/api/mcp/assist');
 
@@ -200,12 +200,8 @@ test('never sends an address elsewhere with the stored token unnoticed', async (
   delete core.answers['PATCH /integrations/1'];
   fireEvent.change(token, { target: { value: ' new-token ' } });
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/1', {
-    url: 'http://192.168.1.99:8123/api/mcp/assist',
-    allow_public: false,
-    token: 'new-token',
-  });
-  await waitFor(() => expect(screen.queryByLabelText('New address for Home Assistant')).toBeNull());
+  await core.received('PATCH', '/integrations/1', { url: 'http://192.168.1.99:8123/api/mcp/assist', token: 'new-token' });
+  await waitFor(() => expect(screen.queryByLabelText('New address for this integration')).toBeNull());
   fireEvent.click(button('Change address: Home Assistant'));
   expect((screen.getByLabelText('Access token for the new address of Home Assistant') as HTMLInputElement).value).toBe('');
 
@@ -218,7 +214,7 @@ test('allows a public address only for the host it was allowed for', async () =>
   const core = mockCore({ '/integrations': [homeAssistant, broken] });
   renderPanel(<Integrations />, 'en');
   fireEvent.click(await screen.findByRole('button', { name: 'Change address: Werkstatt' }));
-  const address = screen.getByLabelText('New address for Werkstatt') as HTMLInputElement;
+  const address = screen.getByLabelText('New address for this integration') as HTMLInputElement;
   const allowed = () => screen.getByRole('switch', { name: 'Allow a public address: Werkstatt' }) as HTMLInputElement;
   expect(allowed().checked).toBe(true);
   expect(screen.getByText('Applies only to the host of this address. For another host it is off until you allow it again.')).toBeDefined();
@@ -226,15 +222,16 @@ test('allows a public address only for the host it was allowed for', async () =>
   // Another path on the same host keeps what the owner allowed for that host.
   fireEvent.change(address, { target: { value: 'https://203.0.113.9/other' } });
   expect(allowed().checked).toBe(true);
-  // Another host does not: the switch is off, and the page says so to the core.
+  // Another host does not: the switch is off. The page says nothing about it as long as the
+  // owner has not used the switch, so the core decides by the address as it reads it.
   fireEvent.change(address, { target: { value: 'https://198.51.100.7/mcp' } });
   expect(allowed().checked).toBe(false);
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: 'https://198.51.100.7/mcp', allow_public: false });
+  await core.received('PATCH', '/integrations/2', { url: 'https://198.51.100.7/mcp' });
 
   // Switched on for one host, it is off again as soon as the address names another one.
   fireEvent.click(button('Change address: Werkstatt'));
-  const again = screen.getByLabelText('New address for Werkstatt') as HTMLInputElement;
+  const again = screen.getByLabelText('New address for this integration') as HTMLInputElement;
   fireEvent.change(again, { target: { value: 'https://198.51.100.7/mcp' } });
   fireEvent.click(allowed());
   expect(allowed().checked).toBe(true);
@@ -243,6 +240,15 @@ test('allows a public address only for the host it was allowed for', async () =>
   fireEvent.click(allowed());
   fireEvent.click(button('Save'));
   await core.received('PATCH', '/integrations/2', { url: 'https://198.51.100.8/mcp', allow_public: true });
+
+  // A choice for one host is not sent for another host that is typed after it.
+  fireEvent.click(button('Change address: Werkstatt'));
+  const third = screen.getByLabelText('New address for this integration') as HTMLInputElement;
+  fireEvent.change(third, { target: { value: 'https://198.51.100.7/mcp' } });
+  fireEvent.click(allowed());
+  fireEvent.change(third, { target: { value: 'https://198.51.100.9/mcp' } });
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/2', { url: 'https://198.51.100.9/mcp' });
 
   // The address as it is can be allowed, or no longer allowed, on its own.
   fireEvent.click(button('Change address: Werkstatt'));

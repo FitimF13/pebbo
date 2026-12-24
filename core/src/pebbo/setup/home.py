@@ -72,12 +72,18 @@ def assist_url(url: str) -> str:
     Whoever runs setup names the address as the home's Home Assistant, so the address that
     reaches every entity is refused here by the same rule as in the control centre.
     """
-    from pebbo.tools.mcp import every_entity
+    from pebbo.tools.mcp import clear_address, every_entity
 
     try:
         url = local_url(url)
     except ValueError as error:
         raise SetupError(f"The Home Assistant address {error}.") from None
+    if not clear_address(url):
+        raise SetupError(
+            "The Home Assistant address can be read as more than one server. Write it as "
+            "http://host:port/path, with a host name of letters, digits, dots and hyphens or an "
+            "IP address in its usual notation."
+        )
     path = urlsplit(url).path
     if not path:
         return url + MCP_PATH
@@ -141,7 +147,10 @@ def saved_homes(database: Path) -> dict[int, str]:
 
 
 def _origin(url: str) -> tuple[str, str]:
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "", ""  # An entry from earlier that cannot be read is no host a token goes on to.
     return parts.scheme, parts.netloc.lower()
 
 

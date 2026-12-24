@@ -17,10 +17,12 @@ from pebbo.approvals.storage import approval_book
 from pebbo.store import IntegrationPermission, McpServer, Store
 from pebbo.tools.mcp import (
     EVERY_ENTITY,
+    UNCLEAR,
     McpTools,
     ServerStatus,
     assist_on_the_same_server,
     beyond_assist,
+    clear_address,
     every_entity,
     forget_home,
     is_home,
@@ -155,9 +157,9 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
         it back, whatever else the request says, so the network guard never opens for a host
         nobody allowed. The way back to the first host does not bring it back either.
         """
-        if body.allow_public is not None or body.url is None or same_host(server.url, body.url):
+        if body.allow_public is not None or body.url is None or body.url.strip() == server.url:
             return body.allow_public
-        return False
+        return None if same_host(server.url, body.url) else False
 
     def check_token(body: IntegrationPatch, server: McpServer) -> None:
         """Refuse to send a stored token to another address than the one it was stored for.
@@ -183,6 +185,8 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
 
     @router.post("", status_code=201)
     async def add_integration(body: IntegrationIn) -> IntegrationOut:
+        if not clear_address(body.url):
+            raise HTTPException(400, UNCLEAR)
         if body.home_assistant and every_entity(body.url):
             raise HTTPException(400, EVERY_ENTITY)
         check_name(body.name)
@@ -206,6 +210,9 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
     @router.patch("/{server_id}")
     async def update_integration(server_id: int, body: IntegrationPatch) -> IntegrationOut:
         server = require(server_id)
+        if body.url is not None and body.url.strip() != server.url and not clear_address(body.url):
+            # An address stored earlier stays for correction. A new one has to be clear.
+            raise HTTPException(400, UNCLEAR)
         book = approval_book(store)
         word = check_address(body, server)
         check_token(body, server)

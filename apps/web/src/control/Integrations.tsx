@@ -94,15 +94,20 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
    * A new address is a server the owner has not named yet, so the core drops that word with it.
    * The stored token is never sent along: the core keeps it with its address and asks for the
    * token of the new one, unless only the path for Assist on the same server is corrected.
-   * Whether a public address is allowed is always said as the switch shows it. The core takes
-   * it back by itself when a request moves to another host without saying so.
+   * Whether a public address is allowed is said only when the owner used the switch for the
+   * host that is typed here. Otherwise the core decides with its own reading of the address:
+   * it keeps what was allowed on the same host and takes it back on another one.
    */
   async function saveAddress(event: FormEvent) {
     event.preventDefault();
     const next = address?.trim();
     if (!next || !isAddress(next)) return;
     const given = addressToken.trim();
-    const change = { url: next, allow_public: allowPublic, ...(given ? { token: given } : {}) };
+    const change = {
+      url: next,
+      ...(addressPublic === undefined ? {} : { allow_public: addressPublic }),
+      ...(given ? { token: given } : {}),
+    };
     if (await run(() => integrationsApi.update(id, change), t.common.saved)) closeAddress();
   }
 
@@ -174,7 +179,7 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
       {address !== undefined && (
         <form className="inline-form" onSubmit={(event) => void saveAddress(event)}>
           <input
-            aria-label={t.integrations.newAddress(name)}
+            aria-label={t.integrations.newAddress}
             value={address}
             onChange={(event) => typeAddress(event.target.value)}
             maxLength={300}

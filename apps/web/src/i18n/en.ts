@@ -376,7 +376,7 @@ export const en: Messages = {
     turnOff: 'Turn off',
     turnOn: 'Turn on',
     changeAddress: 'Change address',
-    newAddress: (name) => `New address for ${name}`,
+    newAddress: 'New address for this integration',
     addressToken: (name) => `Access token for the new address of ${name}`,
     addressTokenExample: 'Token for the new address',
     addressPublicHint: 'Applies only to the host of this address. For another host it is off until you allow it again.',

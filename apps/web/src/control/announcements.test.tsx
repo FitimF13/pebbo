@@ -6,11 +6,12 @@
 import { act, fireEvent, screen } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { MESSAGES, type Language } from '../i18n';
-import { confirm, mockCore, press, refuse, renderPanel } from '../test/core';
+import { confirm, mockCore, press, refuse, renderPanel, type Call } from '../test/core';
 import { joined, listen } from '../test/speech';
 import { wakesPebbo } from '../test/wake';
 import { Devices } from './Devices';
 import { Instances } from './Instances';
+import { Integrations } from './Integrations';
 
 const languages: Language[] = ['de', 'en'];
 const wait = (ms = 10) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -100,4 +101,45 @@ test.each(languages)('handing over to an instance and disconnecting it in %s', a
     expectQuiet(said, texts.disconnectQuestion('Pebbo'), disconnect, texts.disconnected('Pebbo'), next);
     await wait(6000);
   }
+});
+
+test.each(languages)('changing the address of an integration in %s', async (language) => {
+  const { common, integrations: texts } = MESSAGES[language];
+  // Someone called the integration like Pebbo, and its computer is called like that as well.
+  const address = 'http://pebbo.local:8123/api/mcp';
+  let integration = {
+    id: 1,
+    name: 'Pebbo',
+    url: address,
+    permission: 'household',
+    enabled: true,
+    allow_public: false,
+    home_assistant: false,
+    has_token: false,
+    public_host: null,
+    status: { state: 'connected', message: '', tools: [], live_context: false, checked_at: 0 },
+  };
+  mockCore({
+    '/integrations': () => [integration],
+    'PATCH /integrations/1': ({ body }: Call) => (integration = { ...integration, ...(body as object) }),
+  });
+  renderPanel(<Integrations />, language);
+  await wait();
+
+  const said = listen(language);
+  press(common.actionOn(texts.changeAddress, 'Pebbo'));
+  await wait();
+  // The page puts the focus into the field. A screen reader says its name and what is in it.
+  const field = document.activeElement as HTMLInputElement;
+  expect(field.value).toBe(address);
+  const spoken = said.findIndex((text) => text.endsWith(address));
+  expect(said[spoken]).toBe(`${field.getAttribute('aria-label')}, ${address}`);
+  expect(field.getAttribute('aria-label')).not.toContain('Pebbo');
+
+  fireEvent.change(field, { target: { value: `${address}/assist` } });
+  fireEvent.submit(field.closest('form')!);
+  await wait();
+  expect(said.some((text) => text.includes(common.saved))).toBe(true);
+  // From the field on, nothing that is said wakes Pebbo, alone or with what follows.
+  expect(joined(said.slice(spoken)).filter(wakesPebbo)).toEqual([]);
 });

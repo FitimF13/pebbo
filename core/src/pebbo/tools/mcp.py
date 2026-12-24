@@ -31,6 +31,7 @@ milliseconds and avoids stale sessions after the server restarts.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import re
 import socket
@@ -61,6 +62,11 @@ NOT_LOCAL = (
     "wenn du ihr vertraust."
 )
 BAD_URL = "Die Adresse muss mit http:// oder https:// beginnen."
+UNCLEAR = (
+    "Diese Adresse lässt sich nicht eindeutig lesen. Schreibe sie in der Form http://host:port/pfad: "
+    "als Host einen Namen aus Buchstaben, Ziffern, Punkten und Bindestrichen oder eine IP-Adresse "
+    "in üblicher Schreibweise, ohne Rückstrich."
+)
 NOT_FOUND = "Diese Adresse finde ich nicht."
 UNREACHABLE = "Nicht erreichbar. Läuft der Server und stimmt die Adresse?"
 TOKEN_REFUSED = "Der Server hat den Zugangstoken abgelehnt."  # noqa: S105 (a message)
@@ -172,6 +178,58 @@ def every_entity(url: str) -> bool:
     return segments == EVERY_ENTITY_PATH.strip("/").split("/")
 
 
+_HOST_LABEL = r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?"
+_HOST_NAME = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*", re.IGNORECASE)
+_USER = re.compile(r"[a-z0-9._~!$&'()*+,;=:%-]*", re.IGNORECASE)
+
+
+def clear_address(url: str) -> bool:
+    """Whether everyone who reads an address finds the same server in it.
+
+    A browser, Python and the system do not read every address alike: a backslash, a host
+    that is a number in an unusual notation, letters outside ASCII or an escaped character
+    in the host, a dot at its end, an address in an IPv6 address, a zone or an empty port.
+    What the owner sees in the control centre, what Pebbo compares and where a request goes
+    could then be three different things. So the host is a name of letters, digits, hyphens
+    and dots or an IP address as it is usually written, and the port a number. Nothing is
+    looked up for this. The path is the owner's own, as before.
+    """
+    url = url.strip()
+    if "\\" in url or " " in url or not url.isprintable():
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not parts.netloc.isascii():
+        return False
+    user, _, where = parts.netloc.rpartition("@")
+    if not _USER.fullmatch(user):
+        return False
+    if where.startswith("["):
+        host, _, rest = where[1:].partition("]")
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return False
+        if "." in host or "%" in host:
+            return False
+    else:
+        host, colon, number = where.partition(":")
+        rest = colon + number
+        if not _HOST_NAME.fullmatch(host):
+            return False
+        last = host.rsplit(".", 1)[-1].lower()
+        if last.isdigit() or last.startswith("0x"):
+            # A browser reads a host that ends in a number as an IPv4 address, in any notation.
+            try:
+                ipaddress.IPv4Address(host)
+            except ValueError:
+                return False
+    return rest == "" or (rest[1:].isdigit() and bool(port))
+
+
 def home_anchor(server: McpServer) -> str:
     """What the owner's word "this is my Home Assistant" is tied to: this entry at this address.
 
@@ -276,18 +334,25 @@ def _server_of(url: str) -> tuple[str, str | None, str | None, str | None, int |
 
 
 def same_host(before: str, after: str) -> bool:
-    """Whether two addresses have the same host, which is what the network guard lets through."""
+    """Whether two addresses have the same host, which is what the network guard lets through.
+
+    Compared as written, in lower case and without a dot at the end. Nothing is looked up,
+    so a name and the IP address behind it are two hosts.
+    """
     try:
-        hosts = [urlsplit(url.strip()).hostname for url in (before, after)]
+        hosts = [(urlsplit(url.strip()).hostname or "").rstrip(".") for url in (before, after)]
     except ValueError:
         return False
-    return hosts[0] is not None and hosts[0] == hosts[1]
+    return hosts[0] != "" and hosts[0] == hosts[1]
 
 
 def _host_of(url: str) -> tuple[str | None, int | None] | None:
-    """The host and the port a request to an address goes to."""
+    """The host and the port a request to an address goes to, as written (see :func:`same_host`)."""
     server = _server_of(url)
-    return server[3:] if server is not None else None
+    if server is None:
+        return None
+    host, port = server[3:]
+    return host.rstrip(".") if host else host, port
 
 
 def assist_on_the_same_server(before: str, after: str) -> bool:
@@ -563,9 +628,15 @@ def live_summary(server_name: str, raw: str) -> str:
 
 async def check_address(server: McpServer) -> None:
     """Refuse servers outside the home network unless the owner allowed a public host."""
-    parts = urlsplit(server.url)
+    try:
+        parts = urlsplit(server.url)
+    except ValueError:
+        raise HostNotAllowed(UNCLEAR) from None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise HostNotAllowed(BAD_URL)
+    if not clear_address(server.url):
+        # Also for an address stored earlier: nothing is looked up or asked for it.
+        raise HostNotAllowed(UNCLEAR)
     if server.allow_public:
         return
     port = parts.port or (443 if parts.scheme == "https" else 80)
@@ -579,7 +650,7 @@ async def check_address(server: McpServer) -> None:
 
 def public_host(server: McpServer) -> str | None:
     """The host the network guard lets through for this server, if the owner allowed it."""
-    if not (server.enabled and server.allow_public):
+    if not (server.enabled and server.allow_public and clear_address(server.url)):
         return None
     host = urlsplit(server.url).hostname
     return host.lower() if host else None
@@ -712,6 +783,8 @@ class McpTools:
         """A session with the server, unless its address is one Pebbo does not connect to."""
         if beyond_assist(self._store, server):
             raise HostNotAllowed(EVERY_ENTITY)
+        if not clear_address(server.url):
+            raise HostNotAllowed(UNCLEAR)
         return self._session(server)
 
     async def _list(self, server: McpServer) -> list[McpTool]:

@@ -364,6 +364,45 @@ def test_the_word_does_not_come_back_with_the_address_it_was_said_for(store: Sto
     assert stored(store, created["id"]) == (named, "")
 
 
+def test_the_word_does_not_come_back_after_a_restart_either(tmp_path: Path, home: StandIn) -> None:
+    database = tmp_path / "pebbo.sqlite3"
+    first, second = home.url(ASSIST), home.url(CUSTOM)
+
+    def restarted(change: dict[str, Any] | None = None) -> tuple[dict[str, Any], str]:
+        """Start on the database, change the entry if asked, and stop: the entry and its word."""
+        store = Store(database)
+        with local_client(create_app(store=store)) as client:
+            if not store.mcp_servers():
+                body = {"name": "Home Assistant", "url": first, "token": TOKEN, "home_assistant": True}
+                assert client.post(ROUTE, json=body).status_code == 201
+            [entry] = wait_for_status(client)
+            if change is not None:
+                answer = client.patch(f"{ROUTE}/{entry['id']}", json=change)
+                assert answer.status_code == 200 and TOKEN not in answer.text
+                entry = answer.json()
+            assert entry["status"]["state"] == "connected"
+            server, word = stored(store, entry["id"])
+            assert server is not None and entry["home_assistant"] == is_home(store, server)
+        store.close()
+        return entry, word
+
+    named, word = restarted()
+    assert named["home_assistant"] and word
+    # There, a restart, and back: the entry is at its first address and nobody named it.
+    there, left = restarted({"url": second, "token": TOKEN})
+    assert not there["home_assistant"] and left == ""
+    back, left = restarted({"url": first, "token": TOKEN})
+    assert not back["home_assistant"] and left == ""
+    home.take()
+    still, left = restarted()
+    assert not still["home_assistant"] and left == "" and home.take() == home.listed(ASSIST)
+    # Named again by the owner, it holds through the next start.
+    again, said = restarted({"home_assistant": True})
+    assert again["home_assistant"] and said == word
+    after, said = restarted()
+    assert after["home_assistant"] and said == word
+
+
 def test_a_corrected_address_does_not_go_back_to_every_entity(tmp_path: Path, home: StandIn) -> None:
     database = tmp_path / "pebbo.sqlite3"
     server_id = saved_earlier(database, home)
