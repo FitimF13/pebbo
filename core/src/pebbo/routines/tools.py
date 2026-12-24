@@ -299,7 +299,7 @@ async def _agreed(context: ToolContext, action: str) -> Consent | Literal["unsur
     talk, person_id = _talk(context), speaker(context).id
     cuts = talk.cuts
     consent = await context.consent(action)
-    if talk.cuts != cuts:
+    if talk.cuts != cuts or not context.stands():
         return "cut off"
     if consent != "given":
         return consent
@@ -481,7 +481,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             await check_devices(context, [trigger, *conditions])
         except RoutineError as error:
             return ToolResult(f"{error}", ok=False, outcome="incomplete")
-        if talk.ended:
+        if talk.ended or not context.stands():
             return ToolResult(ok=False, outcome="cut off")
         book = routine_book(store)
         cooldown, daily = limits(arguments.get("cooldown_minutes"), arguments.get("daily_limit"))

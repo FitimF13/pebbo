@@ -52,7 +52,7 @@ from pipecat.transports.websocket.fastapi import (
 from pebbo import clock
 from pebbo.devices.opus import OpusDecoder, OpusEncoder
 from pebbo.devices.sessions import FAILED, NORMAL, NOT_ALLOWED, NOT_PAIRED, BodySession, sessions_for
-from pebbo.store import Device, Store
+from pebbo.store import Device, Store, hash_of_token
 
 if TYPE_CHECKING:
     from pebbo.voice.pipeline import VoiceServices
@@ -481,7 +481,14 @@ async def _talk(session: BodySession, voice: VoiceServices) -> None:
         await _until_over(
             session,
             run_conversation(
-                transport, voice, events=events, on_wake_handler=wake.append, on_abort_handler=aborted.append
+                transport,
+                voice,
+                events=events,
+                on_wake_handler=wake.append,
+                on_abort_handler=aborted.append,
+                # Hearing and answering is not all that ends with the session: so does acting.
+                allowed=session.alive,
+                pairing=hash_of_token(session.device.token or ""),
             ),
         )
 

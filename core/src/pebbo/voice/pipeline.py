@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -181,6 +182,8 @@ async def run_conversation(
     events: Events | None = None,
     on_wake_handler: Callable[[WakeHandler], None] | None = None,
     on_abort_handler: Callable[[AbortHandler], None] | None = None,
+    allowed: Callable[[], bool] | None = None,
+    pairing: str = "",
 ) -> None:
     """Run one conversation until the client disconnects.
 
@@ -192,6 +195,9 @@ async def run_conversation(
             wake word.
         on_abort_handler: Receives a function to call when the client stopped playing on
             its own, so that nothing private counts as played.
+        allowed: Whether the client may still have something done, asked up to the moment a tool
+            runs. Without it, as for the PC app, the end of the conversation is all that counts.
+        pairing: The hash of the client's token. An approval asked for here ends with it.
     """
     config = services.config
     device = services.device()
@@ -308,6 +314,8 @@ async def run_conversation(
         on_history_dropped=summarise,
         answer=answer,
         floor=floor,
+        allowed=allowed,
+        pairing=pairing,
     )
     pipeline = Pipeline(
         [
@@ -339,23 +347,39 @@ async def run_conversation(
     if on_abort_handler is not None:
         on_abort_handler(announcements.hush)
 
+    finished = False
+
     @transport.event_handler("on_client_connected")
     async def on_connected(_transport: object, _client: object) -> None:
         logger.info("Client connected")
         await send({"type": "wake", "state": "asleep" if config.require_wake_phrase else "awake"})
+        if finished:  # The client left in the meantime. Nobody would take it off the list again.
+            return
         services.scheduler.connect(speak, state.voice_source, announce)
         await services.scheduler.deliver_due()
 
     @transport.event_handler("on_client_disconnected")
     async def on_disconnected(_transport: object, _client: object) -> None:
         logger.info("Client disconnected")
-        services.scheduler.disconnect(speak)
-        await end_conversation()
+        await finish()
         await runner.cancel()
+
+    async def finish() -> None:
+        """Let go of everything the conversation holds. Only the first call does something."""
+        nonlocal finished
+        if finished:
+            return
+        finished = True
+        # What is still being said to one person counts as lost, so it goes to their phone.
+        services.scheduler.disconnect(speak)
+        unsubscribe()
+        try:
+            await end_conversation()
+        except sqlite3.Error as error:  # The core may be stopping.
+            logger.warning("A conversation could not be kept: {}", type(error).__name__)
 
     try:
         await runner.run()
     finally:
         # Also when the conversation ended before its client was seen to disconnect.
-        services.scheduler.disconnect(speak)
-        unsubscribe()
+        await finish()

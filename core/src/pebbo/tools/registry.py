@@ -57,6 +57,8 @@ NOT_CHECKED = (
 NOT_HEARD = "Getan habe ich nichts, weil ich dich gerade nicht verstanden habe. Sag es mir bitte noch einmal."
 # The outcome of a tool that was not started because the person spoke again or left.
 CUT_OFF = "cut off"
+# The outcome of a tool that was not started because whoever asked lost the right to.
+REVOKED = "revoked"
 # How often a call may start over because someone began to speak while it was being checked.
 _ATTEMPTS = 3
 
@@ -97,8 +99,9 @@ class ToolContext:
     # Pebbo assumes a known person is speaking, but did not surely hear their voice in this
     # turn. ``person`` is then ``None``: nothing is done for them or read about them.
     unsure: bool = False
-    # Asked right before a tool runs. ``False`` once whoever asked lost the right to, for
-    # example a phone that was unpaired while the model decided. Then nothing runs.
+    # Asked right before a tool runs, see :meth:`stands`. ``False`` once whoever asked lost the
+    # right to, for example a phone or body that was unpaired, or a body's connection that a newer
+    # one replaced, while the model decided. Then nothing runs.
     allowed: Callable[[], bool] | None = None
     # Whether someone is speaking right now, in a voice conversation.
     floor: Listening | None = None
@@ -121,8 +124,8 @@ class ToolContext:
     by_clock: bool = False
     # The version of the routine that runs. Its number alone could be another routine's by now.
     routine_version: str = ""
-    # The hash of the token of the phone the call comes from, if it comes from one. An approval
-    # asked for through a phone is void once that pairing ends.
+    # The hash of the token of the phone or body the call comes from, if it comes from one. An
+    # approval asked for through it is void once that pairing ends.
     pairing: str = ""
     # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
     # turn: it may end while a tool still runs, and its question must not reach the next conversation.
@@ -140,12 +143,22 @@ class ToolContext:
         if self.cuts is None:
             self.cuts = self._cuts_now()
 
+    def stands(self) -> bool:
+        """Whether whoever asked still may. Ask again after every wait, right before acting."""
+        return self.allowed is None or self.allowed()
+
     def _cuts_now(self) -> int:
         return int(getattr(self.talk, "cuts", 0))
 
     def cut_off(self) -> bool:
         """Whether someone spoke again, or the conversation ended, since this turn began."""
         return self._cuts_now() != self.cuts
+
+    def stopped(self) -> ToolResult | None:
+        """The result if whoever asked lost the right to, or spoke again or left, else ``None``."""
+        if not self.stands():
+            return ToolResult(ok=False, outcome=REVOKED)
+        return ToolResult(ok=False, outcome=CUT_OFF) if self.cut_off() else None
 
     def interrupted(self) -> ToolResult | None:
         """Why something the person agreed to must not be sent or saved at this very moment, or
@@ -155,10 +168,8 @@ class ToolContext:
         was said since the turn began was never understood. Whoever gets it does nothing and hands
         it back. The registry starts over once the words are understood, or gives the turn up.
         """
-        if self.cut_off():
-            return ToolResult(ok=False, outcome=CUT_OFF)
-        if self.allowed is not None and not self.allowed():
-            return ToolResult(ok=False, outcome="revoked")
+        if (stopped := self.stopped()) is not None:
+            return stopped
         if self.floor is not None and (self.floor.open or self.floor.lost != self.lost):
             return LISTEN_FIRST
         return None
@@ -169,10 +180,10 @@ class ToolContext:
         Nobody knows whether they said stop before their words are understood. If they never are,
         nothing is done. Returns without waiting when nobody is speaking.
         """
-        if self.floor is not None and not self.cut_off():
+        if self.floor is not None and self.stopped() is None:
             self.look_again = self.look_again or self.floor.open
             if not await self.floor.understood(self.lost):
-                return self.interrupted() if self.cut_off() else self.not_heard()
+                return self.stopped() or self.not_heard()
         stopped = self.interrupted()
         return self.not_heard() if stopped is LISTEN_FIRST else stopped
 
@@ -349,15 +360,15 @@ class ToolRegistry:
         """
         if not tool.consent or context.consent is None:
             return None
-        if context.cut_off():
-            return ToolResult(ok=False, outcome=CUT_OFF)
+        if (stopped := context.stopped()) is not None:
+            return stopped
         plan = self.preview(tool.name, arguments).text
         if not plan:
             details = "".join(f", {key}: {value}" for key, value in arguments.items())
             plan = f"das Werkzeug «{tool.description.split('. ', 1)[0]}» benutzen{details}"
         consent = await context.consent(plan)
-        if context.cut_off():
-            return ToolResult(ok=False, outcome=CUT_OFF)
+        if (stopped := context.stopped()) is not None:
+            return stopped
         if consent == "given":
             return None
         if consent == "failed":
@@ -387,8 +398,8 @@ class ToolRegistry:
         """
         if self._tools.get(tool.name) is not tool:
             return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
-        if context.allowed is not None and not context.allowed():
-            return ToolResult(ok=False, outcome="revoked")
+        if not context.stands():
+            return ToolResult(ok=False, outcome=REVOKED)
         if context.person is not None:
             context.person = context.store.person(context.person.id)
         denied = self.denial(tool, context)
@@ -406,8 +417,8 @@ class ToolRegistry:
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(ok=False, outcome="unknown")
-        if context.allowed is not None and not context.allowed():
-            return ToolResult(ok=False, outcome="revoked")
+        if not context.stands():
+            return ToolResult(ok=False, outcome=REVOKED)
         if context.person is not None:
             # The model took its time to decide. The person may have been removed or have another
             # role by now, so the permission is checked for who they are at this moment.

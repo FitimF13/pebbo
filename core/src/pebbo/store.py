@@ -6,6 +6,7 @@ fingerprints are stored as numeric embeddings, never as recordings.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 import sys
@@ -152,6 +153,11 @@ def default_data_dir() -> Path:
     if sys.platform == "win32":
         return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Pebbo"
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "pebbo"
+
+
+def hash_of_token(token: str) -> str:
+    """Names a pairing without giving away its token. Tokens are random, so a fast hash is enough."""
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def _vector(blob: bytes) -> np.ndarray:
@@ -534,6 +540,13 @@ class Store:
                 (device.id, device.device_id, device.client_id, device.token),
             ).fetchone()
         return row is not None
+
+    def is_paired_by_hash(self, token_hash: str) -> bool:
+        """Whether the pairing whose token has this hash still stands."""
+        return any(
+            device.status == "paired" and device.token and hash_of_token(device.token) == token_hash
+            for device in self.devices()
+        )
 
     def touch_device(self, device: Device) -> None:
         """Note that a paired device was here. A later device with its number is not touched."""

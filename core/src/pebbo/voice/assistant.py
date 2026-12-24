@@ -509,8 +509,8 @@ class ActionAgent:
         self._registry = registry or builtin_tools()
         self._allowed = allowed
         self._floor = floor
-        # Where the person's words come from: a voice, or "phone:<id>" for the text chat, then
-        # with the hash of that phone's token.
+        # Where the person's words come from: a voice, or "phone:<id>" for the text chat. With the
+        # hash of the token of the phone or body they came through.
         self._origin, self._pairing = origin, pairing
 
     async def source_context(self, person: Person | None) -> list[str]:
@@ -635,8 +635,11 @@ class ActionAgent:
             result = CUT_OFF
             if not (talk.ended and name in ROUTINE_TOOLS):
                 result = await self._registry.call(name, arguments, context)
-            # Whoever speaks next must not hear what a conversation that ended meanwhile was about.
-            results.append((name, CUT_OFF if talk.ended and name in ROUTINE_TOOLS else result))
+            if talk.ended and name in ROUTINE_TOOLS:
+                # Whoever speaks next must not hear what a conversation that ended meanwhile was
+                # about. What was done stays noted as done.
+                result = ToolResult(ok=result.ok, outcome=result.outcome)
+            results.append((name, result))
         return results
 
     async def _consent(self, person: Person | None, messages: list[dict[str, Any]], action: str) -> Consent:
@@ -709,6 +712,8 @@ class ActionAgent:
             state.pending_name = None
             return None
         name = state.pending_name
+        if not context.stands():
+            return None
         if name is None or state.unknown_embedding is None or name in state.claimed_names:
             return None
         return claim_voice(context, name)
@@ -750,14 +755,27 @@ class PersonalContext(FrameProcessor):
         on_history_dropped: Callable[[Person, list[dict[str, Any]]], None] | None = None,
         answer: SpokenAnswer | None = None,
         floor: Floor | None = None,
+        allowed: Callable[[], bool] | None = None,
+        pairing: str = "",
     ) -> None:
+        """``allowed`` says whether the client may still have something done, and ``pairing`` is
+        the hash of its token, see :class:`ToolContext`. The PC app has neither."""
         super().__init__()
         self._state = state
+        self._allowed = allowed
         self.on_history_dropped = on_history_dropped
         self._floor = floor
         if floor is not None:
             floor.owes, floor.on_cut = self._owes, self._cut_off
-        self._agent = ActionAgent(state, llm_base_url, decision_model or llm_model, registry, floor=floor)
+        self._agent = ActionAgent(
+            state,
+            llm_base_url,
+            decision_model or llm_model,
+            registry,
+            allowed=allowed,
+            floor=floor,
+            pairing=pairing,
+        )
         self._speech = speech
         self._gate = gate
         if gate is not None:
@@ -899,7 +917,10 @@ class PersonalContext(FrameProcessor):
         await self.push_frame(LLMContextFrame(seen), direction)
 
     def _gone(self, context: LLMContext) -> bool:
-        """Whether the conversation ended while Pebbo waited. Its turn is not handled any more."""
+        """Whether the conversation, or the client's right to it, ended while Pebbo waited. Its turn
+        is not handled any more."""
+        if self._allowed is not None and not self._allowed():
+            return True
         return self._turn is not None and not any(m is self._turn for m in context.get_messages())
 
     def _for_a_guess(self, frame: LLMContextFrame) -> LLMContextFrame:

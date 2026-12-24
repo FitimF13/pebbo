@@ -56,7 +56,7 @@ from pebbo.approvals.storage import Approval, ApprovalBook, AuditEntry, Policy, 
 from pebbo.routines.model import CLOCK_CONDITIONS, CLOCK_TRIGGERS
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import Person, Store
-from pebbo.tools.registry import TOOL_CHANGED, Tool, ToolContext, ToolRegistry, ToolResult, passive
+from pebbo.tools.registry import REVOKED, TOOL_CHANGED, Tool, ToolContext, ToolRegistry, ToolResult, passive
 
 # How long an approval can be given. After that the request is gone and must be made again.
 APPROVAL_SECONDS = 5 * 60
@@ -135,9 +135,9 @@ class Approvals:
         if tool.consent and (interrupted := context.interrupted()) is not None:
             # The person spoke again while the devices were read. Nothing is asked for in their name.
             return interrupted
-        if context.allowed is not None and not context.allowed():
-            # The phone the request came from was unpaired in the meantime.
-            return ToolResult(ok=False, outcome="revoked")
+        if not context.stands():
+            # The phone or body the request came from was unpaired in the meantime.
+            return ToolResult(ok=False, outcome=REVOKED)
         actor = context.person = self._person(context.person)
         requester = self._person(context.requester) if context.requester is not None else actor
         denied = self.registry.denial(tool, context)
@@ -375,13 +375,8 @@ class Approvals:
             return "tool"
         if actor is None or requester is None:
             return "person"
-        if approval.pairing:
-            # Asked for through a phone: that pairing must still stand, for the same person. It
-            # is found by the hash of its token, never by the phone's number, which a later
-            # phone may get.
-            phone = self.store.phone_by_token_hash(approval.pairing)
-            if phone is None or phone.person_id != requester.id:
-                return "pairing"
+        if not self._pairing_stands(approval, requester):
+            return "pairing"
         verdict = self._verdict(tool, approval.arguments, devices)
         binding = self._bind(
             tool, approval.arguments, verdict, actor, requester, approval.origin, approval.pairing
@@ -394,9 +389,26 @@ class Approvals:
             return "permission"
         return ""
 
+    def _pairing_stands(self, approval: Approval, requester: Person) -> bool:
+        """Whether the phone or body the approval was asked for through is still paired.
+
+        It is found by the hash of its token, never by its number, which a later one may get. A
+        phone must also still be the same person's. A body is nobody's: it only has to be paired,
+        and may have connected again since.
+        """
+        if not approval.pairing:
+            return True
+        if approval.origin == "voice":
+            return self.store.is_paired_by_hash(approval.pairing)
+        phone = self.store.phone_by_token_hash(approval.pairing)
+        return phone is not None and phone.person_id == requester.id
+
     async def _run(self, tool: Tool, approval: Approval, actor: Person, requester: Person) -> None:
         """Run the approved call once. A failure is final: the approval is used up either way."""
         context = ToolContext(self.store, actor, origin=f"approval:{approval.id}", requester=requester)
+        if approval.origin == "voice" and approval.pairing:
+            # Reaching the device takes a moment, in which the body may be removed.
+            context.allowed = lambda: self._pairing_stands(approval, requester)
         try:
             result = await tool.run(context, dict(approval.arguments))
         except asyncio.CancelledError:

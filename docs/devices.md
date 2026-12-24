@@ -55,24 +55,25 @@ uv run python tools/device_sim.py script.json --pair --out reply.wav
 A body has at most one connection that counts, and it belongs to one pairing in one instance (decision 150, `pebbo.devices.sessions`). The core asks its database whether that pairing still stands before each message it sends and after each one it receives.
 
 - **Removing a body** in the control centre ends its connection at once, also while Pebbo speaks or while the body is still connecting. The core sends no more sound, faces or answers and ignores what the body still sends. A private reminder that was being said counts as not played and goes to the person's phone. The control centre does not wait for the body.
+- **What was asked for before that:** the pairing and the session are also the right to have something done. They are asked again after every wait on the way to a tool: after the model decided, after the second look at the sentence, after the approvals check and, for integrations, once the connection to the server stands, right before the call is sent. If the body was removed, its connection ended or was replaced, or the database cannot be asked, the tool does not run. A call that was sent before that cannot be taken back. It stays noted as done in the log, and nobody hears its result. A request that waits for [approval](approvals.md#what-an-approval-is-bound-to) becomes invalid when the body it came from is removed. It outlasts a mere reconnect, because the approver decides about that exact call.
 - **Connecting again:** the newest connection of a body replaces the earlier one, for example after a Wi-Fi failure. The new conversation starts when the earlier one has stopped, after five seconds at the latest. The late end of an earlier connection changes nothing for a later one, also not for another body that got the same number in the database.
-- **Restart of the core:** pairings stay, connections do not. Each body connects again with its token. A body that was removed while it or the core was off is refused and has to pair again.
+- **Restart of the core:** pairings stay, connections do not. The core accepts a paired body again with its token. A body that was removed while it or the core was off is refused and has to pair again.
 - **Body without power or Wi-Fi:** the core notices within about 40 seconds and shows it as online until then. If the body connects again earlier, that takes effect at once.
 
 | Limit | Value | What happens beyond it |
 | --- | --- | --- |
-| Conversations at the same time, with those still stopping | 8 per instance | The body is turned away and tries again by itself |
+| Conversations at the same time, with those still stopping | 8 per instance | The body is turned away |
 | Time to say hello after connecting | 10 seconds | Disconnected |
 | One message with sound, one text message | 8 KiB, 16,384 characters | Disconnected |
 | Sound the core has not worked through yet | 60 seconds | Disconnected, so that it does not pile up |
 | Time for the body to take a message | 5 seconds | Disconnected |
 | What a body says about itself at its start | 32 KiB within 10 seconds | The request is refused |
 
-Broken messages below these limits are skipped. A body that was disconnected connects again by itself.
+Broken messages below these limits are skipped. The core never calls a body back: after a disconnect it only accepts a new connection, and it does not tell the body when a place is free. When the body tries again is up to its firmware, which waits longer between attempts after several failures. Do not count on endless attempts without a restart: firmware may restart after several refusals in a row, to ask whether it is still paired. The core gives different close codes for "not paired" and "no place", but whether a firmware tells them apart is not settled here.
 
-What the core cannot do: take back sound that already left it. If the network was slow, the body may still get and play what was on its way when it was removed.
+What the core cannot do: take back sound that already left it. If the network was slow, the body may still get and play what was on its way when it was removed. A conversation that hangs keeps its place among the eight until it stops, at worst until the core restarts, and only the log shows it. Two programs that use the token of the same body replace each other again and again.
 
-`core/tests/test_body_sessions.py` covers this offline, with synthetic bodies in two instances and stand-ins for the models. It was not checked with a real body yet.
+`core/tests/test_body_sessions.py` covers this offline, with synthetic bodies in two instances and stand-ins for the models, in part through the core's own route and the whole voice conversation. It was not checked with the firmware or a real body yet.
 
 ## What the firmware can reach
 

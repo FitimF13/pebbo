@@ -12,7 +12,6 @@ only on this computer. Details: docs/phone.md.
 """
 
 # No "from __future__ import annotations": FastAPI must see the local Session dependency type.
-import hashlib
 import ipaddress
 import os
 import secrets
@@ -32,7 +31,7 @@ from pebbo.config import ServerConfig
 from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
 from pebbo.delivery import NotPaired, delivery_for
 from pebbo.delivery.api import OutboxItemOut, ReminderNumber, delivery_routes, outbox_item
-from pebbo.store import Person, Phone, Role, Store
+from pebbo.store import Person, Phone, Role, Store, hash_of_token
 
 if TYPE_CHECKING:
     from pebbo.approvals.service import Approvals
@@ -47,7 +46,7 @@ NOT_PAIRED = "Dieses Handy ist nicht mehr gekoppelt."
 
 def token_hash(secret: str) -> str:
     """Tokens and codes are stored only as hashes. Tokens are random, so a fast hash is enough."""
-    return hashlib.sha256(secret.encode()).hexdigest()
+    return hash_of_token(secret)
 
 
 def _new_code() -> str:
