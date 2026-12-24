@@ -70,7 +70,7 @@ Pebbo writes its answer while the action agent decides, as in a voice conversati
 
 The chat thinks on the same compute device as a new voice conversation (see [compute](compute.md)). It keeps the last ten messages per pairing in the core's memory, so "das" in "vergiss das" refers to the right thing. They are not stored in the database and are gone when the core restarts. Text chats are not summarised yet.
 
-After waiting for device states, the core checks that the original token still belongs to the same phone and person before starting the answer and the action decision. The answer checks again when a worker becomes available. A request already sent to a model cannot be recalled. If the pairing ends while the model is working, the core discards the result, starts no further action and returns `401`. Even if the next pairing gets the same phone number, its chat stays separate.
+After waiting for device states, the core checks that the original token still belongs to the same phone and person before starting the answer and the action decision. It checks again when a worker becomes available. Both requests check the pairing once more after connecting, including any TLS handshake, before sending the first HTTP header. A request already sent to a model cannot be recalled. If the pairing ends while the model is working, the core discards the result, starts no further action and returns `401`. Even if the next pairing gets the same phone number, its chat stays separate.
 
 Pebbo is asked to keep everyday answers to one or two short sentences, as when it speaks. Only closing phrases such as "Wie kann ich dir helfen?" are removed from longer answers, nothing else is cut (decision 101).
 

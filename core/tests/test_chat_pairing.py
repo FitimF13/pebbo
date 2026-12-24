@@ -54,7 +54,7 @@ class Model:
         self.deciding: Callable[[], object] | None = None
         self.answering: Callable[[], object] | None = None
 
-        def complete(_base_url: str, _model: str, messages: list[dict[str, Any]]) -> str:
+        def complete(_base_url: str, _model: str, messages: list[dict[str, Any]], **_options: Any) -> str:
             self.prompts.append(messages)
             if self.answering is not None:
                 self.answering()

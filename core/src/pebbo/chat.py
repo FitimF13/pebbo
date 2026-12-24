@@ -105,14 +105,21 @@ class ChatReply:
     actions: list[str]
 
 
-def complete(base_url: str, model: str, messages: list[dict[str, Any]]) -> str:
+def complete(
+    base_url: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    *,
+    allowed: Callable[[], bool] | None = None,
+) -> str:
     """Ask the model for Pebbo's answer, on this computer or a compute device at home.
 
     Like every request to the model, it goes straight to an address at home, without proxies
-    or redirects (see ``pebbo.local_http``). Raises ``OSError`` or ``ValueError``.
+    or redirects (see ``pebbo.local_http``). The chat supplies ``allowed`` to check its pairing
+    after connecting, before sending any HTTP data. Raises ``OSError`` or ``ValueError``.
     """
     body = {"model": model, "stream": False, "max_tokens": MAX_ANSWER_TOKENS, "messages": messages}
-    reply = json.loads(fetch(f"{base_url.rstrip('/')}/chat/completions", body, timeout=60))
+    reply = json.loads(fetch(f"{base_url.rstrip('/')}/chat/completions", body, timeout=60, allowed=allowed))
     return str(reply.get("choices", [{}])[0].get("message", {}).get("content") or "")
 
 
@@ -249,7 +256,7 @@ class TextChat:
                 # The pairing can end while this job waits for a worker.
                 if not paired():
                     raise NotPaired
-                return complete(model.base_url, model.model, prompt)
+                return complete(model.base_url, model.model, prompt, allowed=paired)
 
             # Deciding and answering run at the same time, as in the voice conversation.
             results, answer = await asyncio.gather(
