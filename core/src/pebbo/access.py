@@ -53,6 +53,10 @@ RELAY_HEADERS = (b"forwarded", b"x-forwarded-for", b"x-forwarded-host", b"x-real
 # A Host header under which the control centre and the PC app are opened on this computer.
 _LOCAL_HOST = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?")
 
+# What a refused request gets as its answer, with status 403. ``pebbo doctor`` knows a running
+# core by it when the core listens on a network address and so refuses doctor's own request.
+REFUSAL = b"Not available from this address."
+
 # Headers for every answer: no other site may frame a page of Pebbo, load its answers as a
 # resource, guess their type or learn its addresses from a link.
 _ANSWER_HEADERS = (
@@ -163,11 +167,10 @@ class LocalAccess:
             return
         if scope["type"] != "http":
             return
-        body = b"Not available from this address."
         headers = [
             (b"content-type", b"text/plain"),
-            (b"content-length", str(len(body)).encode()),
+            (b"content-length", str(len(REFUSAL)).encode()),
             *_ANSWER_HEADERS,
         ]
         await send({"type": "http.response.start", "status": 403, "headers": headers})
-        await send({"type": "http.response.body", "body": body})
+        await send({"type": "http.response.body", "body": REFUSAL})

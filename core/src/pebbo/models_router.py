@@ -16,12 +16,12 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from loguru import logger
 
 from pebbo.local_http import fetch
-from pebbo.netguard import is_local_address
+from pebbo.netguard import is_home_address
 from pebbo.store import Store
 
 SCHEMA = """
@@ -47,6 +47,28 @@ class ComputeDevice:
     base_url: str
     model: str
     position: int
+
+
+def device_address(base_url: str) -> str:
+    """The address of a compute device as it is stored. The messages never repeat the address.
+
+    Raises:
+        ValueError: It is not a plain http(s) address of this computer, the home network or a
+            private VPN. The message is shown to the owner.
+    """
+    base_url = base_url.strip()
+    if "@" in base_url or "?" in base_url or "#" in base_url:  # Also when a password breaks the address.
+        raise ValueError("Die Adresse darf weder Benutzername, Passwort noch Zusätze mit ? oder # enthalten.")
+    try:
+        parts = urlsplit(base_url)
+        host, _port = parts.hostname or "", parts.port
+    except ValueError:
+        raise ValueError("Die Adresse muss mit http:// beginnen.") from None
+    if parts.scheme not in ("http", "https") or not host or not base_url.isprintable() or " " in base_url:
+        raise ValueError("Die Adresse muss mit http:// beginnen.")
+    if host != "localhost" and not is_home_address(host):
+        raise ValueError("Rechner müssen im Heimnetz oder im privaten VPN sein.")
+    return base_url.rstrip("/")
 
 
 def listed_models(base_url: str, timeout: float = _TIMEOUT) -> set[str]:
@@ -95,11 +117,7 @@ class ModelRouter:
         return [self.default, *(self._device(row) for row in rows)]
 
     def add(self, name: str, base_url: str, model: str) -> ComputeDevice:
-        host = urlparse(base_url).hostname or ""
-        if not base_url.startswith(("http://", "https://")) or not host:
-            raise ValueError("Die Adresse muss mit http:// beginnen.")
-        if not is_local_address(host) and host != "localhost":
-            raise ValueError("Rechner müssen im Heimnetz oder im privaten VPN sein.")
+        base_url = device_address(base_url)
         with self.store._lock, self.store._db:
             position = int(
                 self.store._db.execute(
@@ -109,7 +127,7 @@ class ModelRouter:
             cursor = self.store._db.execute(
                 "INSERT INTO compute_devices (name, base_url, model, position, created_at) "
                 "VALUES (?, ?, ?, ?, ?)",
-                (name.strip()[:40], base_url.rstrip("/"), model.strip(), position, time.time()),
+                (name.strip()[:40], base_url, model.strip(), position, time.time()),
             )
             row = self.store._db.execute(
                 "SELECT * FROM compute_devices WHERE id = ?", (cursor.lastrowid,)

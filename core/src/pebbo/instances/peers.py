@@ -13,13 +13,13 @@ import secrets
 import sqlite3
 import time
 import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
 
+from pebbo.local_http import fetch
 from pebbo.store import Store
 
 INVITE_SECONDS = 10 * 60
@@ -62,17 +62,16 @@ def _hash(token: str) -> str:
 
 
 def http_transport(url: str, body: dict[str, Any], token: str) -> dict[str, Any]:
-    if not url.startswith(("http://", "https://")):
-        raise ValueError("Only http and https addresses are allowed.")
-    request = urllib.request.Request(  # noqa: S310 - the scheme is checked above
-        url,
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
-        method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - peer address checked
-        reply: dict[str, Any] = json.loads(response.read() or b"{}")
-        return reply
+    """Send to another instance in the home network or a private VPN, and nowhere else.
+
+    The token and the handoff go straight to the address that was checked, without proxies or
+    redirects (see ``pebbo.local_http``). Raises ``OSError`` or ``ValueError``.
+    """
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    reply = json.loads(fetch(url, body, timeout=10, headers=headers) or b"{}")
+    if not isinstance(reply, dict):
+        raise ValueError("The other instance did not answer with a JSON object.")
+    return reply
 
 
 @dataclass(frozen=True)

@@ -410,5 +410,5 @@ def test_the_chat_model_must_be_at_home() -> None:
 
     with pytest.raises(ValueError, match="home network"):
         complete("http://8.8.8.8:11434/v1", "pebbo-ministral", [])
-    with pytest.raises(ValueError, match="home network"):
+    with pytest.raises(ValueError, match="http://"):
         complete("file:///etc/passwd", "pebbo-ministral", [])

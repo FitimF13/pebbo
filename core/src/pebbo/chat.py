@@ -16,18 +16,16 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import urllib.request
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 
 from loguru import logger
 from pipecat.processors.aggregators.llm_context import LLMContext
 
 from pebbo.config import VoiceConfig
-from pebbo.netguard import is_local_address
+from pebbo.local_http import fetch
 from pebbo.routines.model import ROUTINE_TOOLS
 from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolRegistry, ToolResult
@@ -102,20 +100,11 @@ class ChatReply:
 def complete(base_url: str, model: str, messages: list[dict[str, Any]]) -> str:
     """Ask the model for Pebbo's answer, on this computer or a compute device at home.
 
-    Like the model router, only addresses that are not on the public internet are allowed.
+    Like every request to the model, it goes straight to an address at home, without proxies
+    or redirects (see ``pebbo.local_http``). Raises ``OSError`` or ``ValueError``.
     """
-    parts = urlsplit(base_url)
-    host = parts.hostname or ""
-    if parts.scheme not in ("http", "https") or not (host == "localhost" or is_local_address(host)):
-        raise ValueError("Pebbo only talks to a model on this computer or in the home network.")
     body = {"model": model, "stream": False, "max_tokens": MAX_ANSWER_TOKENS, "messages": messages}
-    request = urllib.request.Request(  # noqa: S310 - the scheme and host are checked above
-        f"{base_url.rstrip('/')}/chat/completions",
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
-        reply = json.loads(response.read())
+    reply = json.loads(fetch(f"{base_url.rstrip('/')}/chat/completions", body, timeout=60))
     return str(reply.get("choices", [{}])[0].get("message", {}).get("content") or "")
 
 
