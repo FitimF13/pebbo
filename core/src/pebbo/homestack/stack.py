@@ -104,6 +104,8 @@ _FINISH = (
 _HANDS_OFF = "Do not move or delete anything in the home stack's folder until then."
 _WAIT = f"Wait until it has ended, then check again. {_HANDS_OFF}"
 _AT_WORK = "A snapshot or a restore still runs in Docker."
+_MISSING_PAIR = "Pebbo cannot confirm both service folders, homeassistant/ and music-assistant/."
+_NEED_PAIR = f"{_MISSING_PAIR} Nothing was started. Restore a complete snapshot."
 _OTHER_DOCKER = (
     "An earlier snapshot or restore was interrupted. It ran in another Docker engine or under another "
     "project name than the ones set now, so Pebbo cannot see whether it has ended. Set Docker back to "
@@ -220,9 +222,19 @@ def _proxies(described: dict[str, Any]) -> list[str]:
 def unfinished_restores(directory: Path) -> list[str]:
     """The folders that a restore leaves behind only when it did not finish."""
     try:
-        return sorted(path.name for path in directory.glob(".restore-*"))
-    except OSError:
+        return [path.name for path in snapshots.unfinished(directory)]
+    except FileNotFoundError:
         return []
+    except OSError as error:
+        raise HomeStackError(f"Cannot check for an unfinished restore ({type(error).__name__}).") from None
+
+
+def _missing_pair(directory: Path) -> bool:
+    """A new installation has no data folders yet. Never fill a gap in an existing one."""
+    return not snapshots.has_pair(directory) and any(
+        os.path.lexists(directory / name)
+        for name in (layout.COMPOSE_FILE, HOME_ASSISTANT, MUSIC_ASSISTANT, f"{SECRETS}/{TOKEN_FILE}")
+    )
 
 
 def _unfinished(left: list[str]) -> str:
@@ -359,6 +371,8 @@ class HomeStack:
             return [problem]
         if left := unfinished_restores(directory):
             return [f"{_unfinished(left)} Until it is complete, only Pebbo's own files can be repaired."]
+        if _missing_pair(directory):
+            return [f"{_MISSING_PAIR} Restore a complete snapshot."]
         steps = []
         try:
             endpoint = self._endpoint()
@@ -640,10 +654,10 @@ class HomeStack:
             docker = self._installed(data_dir, keep)
             if name not in self.snapshots(data_dir):
                 raise HomeStackError(f"There is no snapshot named {name}.")
-            stopped = self._halt(docker)
+            stopped = self._halt(docker, replacing=True)
             done = self._tool(docker, "restore", name, "--stamp", self._stamp())
             result = _last_json(done.output)
-            if not done.ok or "restored" not in result:
+            if not done.ok or result.get("restored") != list(snapshots.DATA_DIRECTORIES):
                 message = str(result.get("error") or "The snapshot could not be restored.")
                 if result.get("intact") is not True:
                     # Nothing starts on data that may be half in place, and nobody is told to move a
@@ -791,12 +805,13 @@ class HomeStack:
         if left and advice:
             message = f"A restore has not finished ({', '.join(left)} is there)."
             checks.append(Check("home_stack_data", "error", message, advice))
-        elif left:
-            advice = (
+        elif left or _missing_pair(directory):
+            message = _unfinished(left) if left else _MISSING_PAIR
+            advice = advice or (
                 "Use the restore command with a known good snapshot. It first checks that no other "
                 f"helper can write. {_HANDS_OFF}"
             )
-            checks.append(Check("home_stack_data", "error", _unfinished(left), advice))
+            checks.append(Check("home_stack_data", "error", message, advice))
         return checks, advice
 
     def _permit_problem(self, docker: engine.Docker | None, permits: list[helper.Permit]) -> str:
@@ -891,14 +906,18 @@ class HomeStack:
         noted = _read_text(docker.directory / HOME_ASSISTANT / ".HA_VERSION")
         if noted is None:
             return False
-        named = self._named_images(docker)
-        if not named:
-            services = (HOME_ASSISTANT, MUSIC_ASSISTANT)
-            found = [service for service in self._services(docker) if service.name in services]
-            named = [str(_dig(service.details, "Config", "Image")) for service in found]
+        named = self._installed_images(docker)
         if not named:
             return noted != images.HOME_ASSISTANT.version
         return any(image.reference not in named for image in images.IMAGES)
+
+    def _installed_images(self, docker: engine.Docker) -> list[str]:
+        """Keep the image versions even if a restore needs a missing compose file repaired."""
+        return self._named_images(docker) or [
+            str(_dig(service.details, "Config", "Image"))
+            for service in self._services(docker)
+            if not service.one_off and service.name in snapshots.DATA_DIRECTORIES
+        ]
 
     def _named_images(self, docker: engine.Docker) -> list[str]:
         """The images the installed compose file names."""
@@ -946,12 +965,14 @@ class HomeStack:
                 docker.stop([service.container for service in active], URGENT_STOP_SECONDS)
         return _NOT_CONFIRMED
 
-    def _halt(self, docker: engine.Docker) -> list[str]:
+    def _halt(self, docker: engine.Docker, *, replacing: bool) -> list[str]:
         """Stop the two services before their data is archived or replaced, and return which ran.
 
         Returns only when Docker reports both as ended and no other snapshot or restore at work.
         """
         self._require_no_tool(docker)
+        if not replacing:
+            self._require_complete_data(docker)
         active = _active(self._services(docker))
         names = list(dict.fromkeys(service.name for service in active))
         if not active:
@@ -983,6 +1004,7 @@ class HomeStack:
         # Last, right before the start: its command may have given up while the tool works on.
         try:
             self._require_no_tool(docker)
+            self._require_complete_data(docker)
         except HomeStackError as error:
             return [again, str(error)]
         docker.compose("start", *names, timeout=300)
@@ -1064,8 +1086,12 @@ class HomeStack:
         """
         self._refuse_beside_a_tool(docker)
         left = unfinished_restores(docker.directory)
-        named = self._named_images(docker)
-        if left and named and any(image.reference not in named for image in images.IMAGES):
+        if not left:
+            if _missing_pair(docker.directory):
+                raise self._failure(docker, _NEED_PAIR)
+            return []
+        named = self._installed_images(docker)
+        if any(image.reference not in named for image in images.IMAGES):
             raise self._incomplete(docker, left)
         return left
 
@@ -1116,11 +1142,10 @@ class HomeStack:
     def _require_complete_data(self, docker: engine.Docker) -> None:
         """Refuse to start a service while a restore is unfinished: its data may be half in place."""
         left = unfinished_restores(docker.directory)
-        if not left:
-            return
-        running = {service.name for service in self._services(docker) if service.state == "running"}
-        if not {HOME_ASSISTANT, MUSIC_ASSISTANT} <= running:
+        if left:
             raise self._incomplete(docker, left)
+        if not snapshots.has_pair(docker.directory):
+            raise self._failure(docker, _NEED_PAIR)
 
     def _rejoin(self, docker: engine.Docker) -> bool:
         """Restart a service that still holds on to the network of a sandbox that restarted since,
@@ -1148,8 +1173,10 @@ class HomeStack:
             for service in _active(found)
             if (moment := started(service)) is not None and moment < sandbox
         ]
-        if cut_off and not docker.compose("restart", *cut_off, timeout=900).ok:
-            raise self._failure(docker, f"{_names(cut_off)} could not be restarted.")
+        if cut_off:
+            self._require_data_at_rest(docker)
+            if not docker.compose("restart", *cut_off, timeout=900).ok:
+                raise self._failure(docker, f"{_names(cut_off)} could not be restarted.")
         return bool(cut_off)
 
     def _snapshot(self, docker: engine.Docker, name: str, *, resume: bool) -> list[str]:
@@ -1158,7 +1185,7 @@ class HomeStack:
         They start again if ``resume`` says so, and always when no snapshot was made: a failure
         must not leave a stack stopped that ran before.
         """
-        stopped = self._halt(docker)
+        stopped = self._halt(docker, replacing=False)
         done = self._tool(docker, "create", name)
         result = _last_json(done.output)
         made = done.ok and "snapshot" in result
@@ -1192,6 +1219,7 @@ class HomeStack:
         waiting = self._not_ready(docker)
         if SANDBOX not in waiting and self._rejoin(docker):
             # They were restarted, so this waits for them once more.
+            self._require_data_at_rest(docker)
             started = docker.up()
             waiting = self._not_ready(docker)
         # Before anything else is said: whatever failed, the services may be running by now.

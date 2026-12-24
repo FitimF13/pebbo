@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import struct
+import tarfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta
@@ -2031,6 +2032,28 @@ def test_an_update_waits_until_the_restore_is_finished(
     assert [entry for entry in stack.snapshots(tmp_path) if entry.endswith("-before-update")]
 
 
+def test_repair_cannot_guess_the_versions_of_an_interrupted_pair(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    name = stack.snapshot(tmp_path)
+    stack.stop(tmp_path)
+    directory = tmp_path / "home-stack"
+    swap_away(directory, HOME_ASSISTANT)
+    docker.containers.pop(MUSIC_ASSISTANT)
+    compose = directory / "compose.yaml"
+    original = compose.read_bytes()
+    compose.unlink()
+    before = tree(directory), folders(directory), docker.changes()
+    with pytest.raises(HomeStackError, match="did not finish"):
+        stack.install(tmp_path)
+    assert (tree(directory), folders(directory), docker.changes()) == before
+    compose.write_bytes(original)
+    stack.restore(tmp_path, name)
+    assert states(docker) == ["running"] * 2
+
+
 def test_restart_names_the_tool_at_work_before_what_it_left_so_far(
     tmp_path: Path, docker: Docker, home: HomeAssistant
 ) -> None:
@@ -2517,6 +2540,80 @@ def test_a_snapshot_is_cold_and_a_restore_keeps_what_it_replaces(
         stack.restore(tmp_path, "missing")
 
 
+def test_only_a_full_snapshot_can_finish_an_interrupted_restore(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+    for service in snapshot.DATA_DIRECTORIES:
+        (directory / service / "example").write_bytes(b"first")
+    # An earlier complete archive has no extra metadata or manifest.
+    with tarfile.open(snapshot.archive_path(directory, "full"), "w:gz") as archive:
+        for service in snapshot.DATA_DIRECTORIES:
+            archive.add(directory / service, arcname=service)
+    stack.stop(tmp_path)
+    swap_away(directory, HOME_ASSISTANT)
+    (directory / MUSIC_ASSISTANT / "example").write_bytes(b"second")
+    with tarfile.open(snapshot.archive_path(directory, "single"), "w:gz") as archive:
+        archive.add(directory / ".restore-synthetic" / HOME_ASSISTANT, arcname=HOME_ASSISTANT)
+    before = tree(directory), folders(directory)
+    ups = len(docker.compose("up"))
+    with pytest.raises(HomeStackError, match="did not finish"):
+        stack.snapshot(tmp_path)
+    assert not docker.tools()
+    with pytest.raises(HomeStackError, match="both"):
+        stack.restore(tmp_path, "single")
+    assert (tree(directory), folders(directory)) == before
+    assert len(docker.compose("up")) == ups and not docker.compose("start")
+
+    stack.restore(tmp_path, "full")
+    assert not list(directory.glob(".restore-*")) and len(docker.compose("up")) == ups + 1
+    assert all(
+        (directory / service / "example").read_bytes() == b"first" for service in snapshot.DATA_DIRECTORIES
+    )
+    (old,) = (directory / "replaced").glob("*/restore-synthetic")
+    assert (old / HOME_ASSISTANT / "example").read_bytes() == b"first"
+    assert (old.parent / MUSIC_ASSISTANT / "example").read_bytes() == b"second"
+    assert stack.snapshots(tmp_path) == ["full", "single"]
+
+
+def test_a_missing_folder_blocks_starts_and_snapshots_even_without_a_marker(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    name = stack.snapshot(tmp_path)
+    stack.stop(tmp_path)
+    directory = tmp_path / "home-stack"
+    move_folder(directory / MUSIC_ASSISTANT, directory / "held")
+    before = tree(directory), folders(directory), docker.changes()
+    for action in (stack.start, stack.restart, stack.install, stack.snapshot):
+        with pytest.raises(HomeStackError, match="both"):
+            action(tmp_path)
+    assert (tree(directory), folders(directory), docker.changes()) == before
+    assert any(check.id == "home_stack_data" for check in stack.check(tmp_path))
+    stack.restore(tmp_path, name)
+    assert (directory / MUSIC_ASSISTANT).is_dir()
+
+
+def test_an_intact_reply_cannot_resume_an_already_unfinished_pair(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+    (directory / ".restore-earlier").mkdir()
+    snapshot.archive_path(directory, "damaged").write_bytes(b"damaged")
+    for action in (stack.start, stack.restart, stack.snapshot):
+        with pytest.raises(HomeStackError, match="did not finish"):
+            action(tmp_path)
+    with pytest.raises(HomeStackError, match=r"cannot be read.*not started again"):
+        stack.restore(tmp_path, "damaged")
+    assert states(docker) == ["exited"] * 2 and not docker.compose("start")
+    assert (directory / ".restore-earlier").is_dir()
+
+
 def test_a_restore_that_fails_leaves_the_data_and_starts_the_services_again(
     tmp_path: Path, docker: Docker, home: HomeAssistant
 ) -> None:
@@ -2613,8 +2710,6 @@ def test_nothing_starts_while_a_restore_is_unfinished(
 
 @contextlib.contextmanager
 def tarfile_names(path: Path) -> Iterator[list[str]]:
-    import tarfile
-
     with tarfile.open(path) as archive:
         yield archive.getnames()
 

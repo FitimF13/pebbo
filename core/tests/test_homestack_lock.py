@@ -382,8 +382,8 @@ def test_nothing_starts_while_the_container_of_a_killed_command_works(
     assert home.permits() == [True] and home.states() == ["exited"] * 2
     assert any(service.name == "snapshot" and not service.ended for service in home.here.status(home.data))
 
-    for other in ("start", "restart", "install", "snapshot"):
-        answer = home.run(other)
+    for other in (("start",), ("restart",), ("install",), ("snapshot",), ("restore", name)):
+        answer = home.run(*other)
         assert "A snapshot or a restore still runs in Docker." in answer and HANDS_OFF in answer
         assert ".restore-" not in answer
     # Reading says the same, and nobody is told to move a folder the container still needs.

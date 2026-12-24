@@ -134,22 +134,45 @@ def _kept(member: tarfile.TarInfo) -> tarfile.TarInfo | None:
     return None if skipped else member
 
 
+def has_pair(root: Path) -> bool:
+    """Both service folders must be here, even when one is empty."""
+    try:
+        for directory in DATA_DIRECTORIES:
+            folder = root / directory
+            if not stat.S_ISDIR(folder.lstat().st_mode) or (os.name == "nt" and folder.is_junction()):
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def unfinished(root: Path) -> list[Path]:
+    """A restore in progress or interrupted, even with both folders in place."""
+    return sorted(path for path in root.iterdir() if path.match(".restore-*"))
+
+
+def _require_source(root: Path) -> None:
+    if not has_pair(root):
+        raise SnapshotError("There is no data to snapshot until both service folders are present.")
+    if unfinished(root):
+        raise SnapshotError("A restore has not finished. Its data cannot be used for a snapshot.")
+
+
 def create(root: Path, name: str) -> Path:
     """Archive the data directories. An existing snapshot is never overwritten."""
     target = archive_path(root, name)
     if target.exists():
         raise SnapshotError(f"The snapshot {name} exists already.")
-    directories = [directory for directory in DATA_DIRECTORIES if (root / directory).is_dir()]
-    if not directories:
-        raise SnapshotError("There is no data to snapshot yet.")
+    _require_source(root)
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     partial = target.with_name("." + target.name + ".partial")
     try:
         # Private from the first byte, not only once it is complete.
         descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _BINARY, 0o600)
         with os.fdopen(descriptor, "wb") as file, tarfile.open(fileobj=file, mode="w:gz") as archive:
-            for directory in directories:
+            for directory in DATA_DIRECTORIES:
                 archive.add(root / directory, arcname=directory, filter=_kept)
+        _require_source(root)
         os.chmod(partial, 0o600)
         os.replace(partial, target)
     finally:
@@ -157,15 +180,19 @@ def create(root: Path, name: str) -> Path:
     return target
 
 
-def _top_level(archive: tarfile.TarFile) -> set[str]:
-    """The data directories in an archive. Refuses anything that is not one of them."""
-    found = set()
+def _check_archive(archive: tarfile.TarFile) -> None:
+    """Require the two directory entries written by both current and earlier versions."""
+    folders = set()
     for member in archive:
         parts = PurePosixPath(member.name).parts
         if not parts or parts[0] not in DATA_DIRECTORIES or ".." in parts:
             raise SnapshotError("This archive is not a snapshot of the home stack.")
-        found.add(parts[0])
-    return found
+        if len(parts) == 1:
+            if not member.isdir():
+                raise SnapshotError("The snapshot must contain both service folders.")
+            folders.add(parts[0])
+    if folders != set(DATA_DIRECTORIES):
+        raise SnapshotError("The snapshot must contain both service folders.")
 
 
 def move(source: Path, target: Path, until: float) -> None:
@@ -204,11 +231,11 @@ def restore(root: Path, name: str, stamp: str) -> list[str]:
         raise SnapshotError("A restore with this time stamp exists already. Try again.")
     try:
         with tarfile.open(source, "r:gz") as archive:
-            directories = sorted(_top_level(archive))
-            if not directories:
-                raise SnapshotError("This snapshot is empty.")
+            _check_archive(archive)
             staging.mkdir(mode=0o700)
             archive.extractall(staging, filter="data")
+            if not has_pair(staging):
+                raise tarfile.ExtractError("Missing service folder")
     except (tarfile.TarError, OSError, EOFError, zlib.error) as error:
         # Only the half-unpacked copy made a moment ago. The data itself was not touched yet.
         shutil.rmtree(staging, ignore_errors=True)
@@ -218,12 +245,12 @@ def restore(root: Path, name: str, stamp: str) -> list[str]:
     until = time.monotonic() + MOVE_SECONDS
     try:
         (root / REPLACED).mkdir(mode=0o700, exist_ok=True)
-        for directory in directories:
+        for directory in DATA_DIRECTORIES:
             if (root / directory).exists():
                 kept.mkdir(mode=0o700, exist_ok=True)
                 move(root / directory, kept / directory, until)
                 moved.append(directory)
-        for directory in directories:
+        for directory in DATA_DIRECTORIES:
             move(staging / directory, root / directory, until)
             placed.append(directory)
     except OSError as error:
@@ -247,15 +274,19 @@ def restore(root: Path, name: str, stamp: str) -> list[str]:
         raise SnapshotError(
             f"The snapshot could not be put in place ({type(error).__name__}). {outcome}", intact
         ) from None
-    with contextlib.suppress(OSError):
-        staging.rmdir()
-    # What an earlier restore that did not finish left behind is kept as well, out of the way:
-    # the data is complete again, and such a folder says that it may not be.
-    for leftover in sorted(root.glob(".restore-*")):
-        with contextlib.suppress(OSError):
+    # Keep this attempt's marker until both folders are in place and all earlier copies are safe.
+    if not has_pair(root):
+        raise SnapshotError("The restore could not confirm both service folders.", intact=False)
+    try:
+        for leftover in unfinished(root):
+            if leftover == staging:
+                continue
             kept.mkdir(mode=0o700, exist_ok=True)
             move(leftover, kept / leftover.name.lstrip("."), until)
-    return directories
+        staging.rmdir()
+    except OSError as error:
+        raise SnapshotError(f"The restore did not finish ({type(error).__name__}).", intact=False) from None
+    return list(DATA_DIRECTORIES)
 
 
 def names(root: Path) -> list[str]:

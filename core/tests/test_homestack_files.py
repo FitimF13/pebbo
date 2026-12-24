@@ -525,6 +525,39 @@ def test_a_snapshot_holds_the_data_but_no_cache_and_no_secrets(tmp_path: Path) -
     assert not list((tmp_path / "backups").glob("*.partial"))
 
 
+@pytest.mark.parametrize("absent", [*snapshot.DATA_DIRECTORIES, None])
+def test_no_snapshot_of_an_incomplete_or_unfinished_pair(tmp_path: Path, absent: str | None) -> None:
+    _stack(tmp_path)
+    if absent:
+        move_folder(tmp_path / absent, tmp_path / "held")
+    else:
+        (tmp_path / ".restore-interrupted").mkdir()
+    before = _files(tmp_path)
+    with pytest.raises(snapshot.SnapshotError):
+        snapshot.create(tmp_path, "mixed")
+    assert snapshot.names(tmp_path) == [] and _files(tmp_path) == before
+
+
+@pytest.mark.parametrize("contents", ["homeassistant", "music-assistant", "files"])
+def test_only_a_pair_of_folders_can_replace_the_data(tmp_path: Path, contents: str) -> None:
+    _stack(tmp_path)
+    marker = tmp_path / ".restore-interrupted"
+    marker.mkdir()
+    (marker / "waiting").write_bytes(b"keep")
+    (tmp_path / "backups").mkdir()
+    with tarfile.open(snapshot.archive_path(tmp_path, "old"), "w:gz") as archive:
+        if contents == "files":
+            for directory in snapshot.DATA_DIRECTORIES:
+                archive.addfile(tarfile.TarInfo(directory))
+        else:
+            archive.add(tmp_path / contents, arcname=contents)
+    before = _files(tmp_path)
+    with pytest.raises(snapshot.SnapshotError) as raised:
+        snapshot.restore(tmp_path, "old", "attempt")
+    assert raised.value.intact and _files(tmp_path) == before
+    assert not (tmp_path / "replaced").exists() and not (tmp_path / ".restore-attempt").exists()
+
+
 def test_a_restore_moves_the_current_data_aside_instead_of_deleting_it(tmp_path: Path) -> None:
     _stack(tmp_path)
     snapshot.create(tmp_path, "before")
@@ -609,6 +642,56 @@ def _refused_moves(monkeypatch: pytest.MonkeyPatch, refused: dict[int, float]) -
     )
     monkeypatch.setattr(snapshot, "time", clock)
     return waits
+
+
+@pytest.mark.parametrize("unconfirmed", ["staging", "installed"])
+def test_a_restore_requires_both_folders_before_each_handover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unconfirmed: str
+) -> None:
+    _changed_after_snapshot(tmp_path)
+    earlier = tmp_path / ".restore-earlier"
+    earlier.mkdir()
+    (earlier / "waiting").write_bytes(b"keep")
+    staging = tmp_path / ".restore-attempt"
+    previous = tmp_path / "replaced" / "attempt"
+    folder = (staging if unconfirmed == "staging" else tmp_path) / "music-assistant"
+    before, data = _files(tmp_path), _data(tmp_path)
+    lstat = Path.lstat
+
+    def cannot_confirm(path: Path) -> os.stat_result:
+        if path == folder:
+            raise PermissionError("synthetic")
+        return lstat(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", cannot_confirm)
+        with pytest.raises(snapshot.SnapshotError) as raised:
+            snapshot.restore(tmp_path, "before", "attempt")
+    if unconfirmed == "staging":
+        assert raised.value.intact and not previous.exists() and not staging.exists()
+        assert _files(tmp_path) == before
+    else:
+        assert not raised.value.intact and staging.is_dir()
+        assert (earlier / "waiting").read_bytes() == b"keep"
+        assert _data(previous) == data
+        assert snapshot.names(tmp_path) == ["before"]
+
+
+def test_a_restore_keeps_its_marker_if_it_cannot_retire_an_earlier_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _changed_after_snapshot(tmp_path)
+    marker = tmp_path / ".restore-earlier"
+    marker.mkdir()
+    (marker / "waiting").write_bytes(b"keep")
+    _refused_moves(monkeypatch, {5: FOR_GOOD})
+    with pytest.raises(snapshot.SnapshotError) as raised:
+        snapshot.restore(tmp_path, "before", "attempt")
+    assert not raised.value.intact and (tmp_path / ".restore-attempt").is_dir()
+    assert (marker / "waiting").read_bytes() == b"keep"
+    previous = tmp_path / "replaced" / "attempt" / "homeassistant" / "configuration.yaml"
+    assert previous.read_bytes().splitlines() == [b"later: 1"]
+    assert snapshot.names(tmp_path) == ["before"]
 
 
 def _changed_after_snapshot(root: Path) -> None:
