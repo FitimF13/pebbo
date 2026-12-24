@@ -56,7 +56,9 @@ class Model:
                 self.answering()
             return "[neutral] Gern."
 
-        def choose_actions(_base_url: str, _model: str, _tools: Any, *_known: Any) -> Actions:
+        def choose_actions(
+            _base_url: str, _model: str, _tools: Any, *_known: Any, timeout: float = 30.0
+        ) -> Actions:
             if self.deciding is not None:
                 self.deciding()
             actions, self.actions = self.actions, []

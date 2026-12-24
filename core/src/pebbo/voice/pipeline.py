@@ -39,12 +39,15 @@ from pebbo.voice.announce import Announcements, DiscreetTTSService, TextTransfor
 from pebbo.voice.assistant import (
     TRANSCRIPT_LEVEL,
     ActionGate,
+    HeardConfirmation,
     PersonalContext,
     SpokenAnswer,
 )
-from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, SpokenTextMemory
+from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, Overheard, SpokenTextMemory
 from pebbo.voice.brevity import ShortAnswerFilter
 from pebbo.voice.emotion import EmotionTagProcessor
+from pebbo.voice.first_words import FirstClauseAggregator
+from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.local_llm import LocalOllamaLLMService
 from pebbo.voice.models import SharedWhisperSTTService, speech_model
@@ -112,7 +115,7 @@ class VoiceServices:
 
     def stt(self) -> SharedWhisperSTTService:
         name, device, compute_type = self.speech
-        return SharedWhisperSTTService(
+        stt = SharedWhisperSTTService(
             device=device,
             compute_type=compute_type,
             settings=SharedWhisperSTTService.Settings(
@@ -121,6 +124,8 @@ class VoiceServices:
                 hotwords=RECOGNITION_HOTWORDS,
             ),
         )
+        stt.keep_gpu_awake = self.config.keep_gpu_awake and device != "cpu"
+        return stt
 
     def tts(self, honest: HonestSpeech, announcements: Announcements | None = None) -> SpeechService:
         """Speech synthesis for one conversation.
@@ -129,7 +134,7 @@ class VoiceServices:
         stays out of the logs in every form it takes.
         """
         transforms: list[TextTransform] = [honest.transform, speech_transform]
-        return SpeechService(
+        tts = SpeechService(
             settings=SpeechService.Settings(voice=self.config.tts_voice, language=self.language),
             text_transforms=(
                 announcements.watched(transforms)
@@ -137,6 +142,10 @@ class VoiceServices:
                 else [("*", transform) for transform in transforms]
             ),
         )
+        if self.config.speak_first_clause:
+            # Pipecat has no parameter for the aggregator that cuts the answer into sentences.
+            tts._text_aggregator = FirstClauseAggregator(language=tts.text_aggregation_language)
+        return tts
 
     def device(self) -> ComputeDevice:
         """The compute device for a new conversation."""
@@ -191,9 +200,11 @@ async def run_conversation(
     spoken = SpokenTextMemory()
     answer = SpokenAnswer()
     honest = HonestSpeech()
-    gate = ActionGate()
+    floor = Floor()
+    gate = ActionGate(floor)
     state = ConversationState(services.store, services.recognizer)
     announcements = Announcements()
+    announcements.on_over = spoken.private_over
     worker: PipelineWorker | None = None
 
     async def send(data: dict[str, str]) -> None:
@@ -227,8 +238,10 @@ async def run_conversation(
         return await announcements.say(text, allowed, queue)
 
     async def on_private_played(text: str) -> None:
-        # Its echo in the microphone is Pebbo's own voice, like that of any answer.
-        spoken.add(text)
+        # Its echo in the microphone is Pebbo's own voice, like that of any answer, and must not
+        # become part of the conversation.
+        spoken.add_private(text)
+        state.routines.spoke_of_something_else(asked=gate.played)
         await send({"type": "emotion", "emotion": "curious"})
 
     def summarise(person: Person, messages: list[dict[str, Any]]) -> None:
@@ -240,9 +253,15 @@ async def run_conversation(
         personal.end_conversation(context)
 
     stt = services.stt()
-    start_strategies: list[object] = [BackchannelAwareTurnStartStrategy(spoken=spoken)]
+    interruptions = BackchannelAwareTurnStartStrategy(
+        spoken=spoken, floor=floor, ends_speech=not config.require_wake_phrase
+    )
+    start_strategies: list[object] = [interruptions]
     if config.require_wake_phrase:
-        wake = PebboWakeStrategy(timeout=config.conversation_timeout)
+        wake = PebboWakeStrategy(
+            timeout=config.conversation_timeout,
+            own_voice=lambda text: interruptions.overheard(text) is Overheard.ECHO,
+        )
         stt.asleep = lambda: wake.asleep
 
         @wake.event_handler("on_wake_phrase_detected")
@@ -288,6 +307,7 @@ async def run_conversation(
         gate=gate,
         on_history_dropped=summarise,
         answer=answer,
+        floor=floor,
     )
     pipeline = Pipeline(
         [
@@ -304,7 +324,7 @@ async def run_conversation(
             *private_speech_path(
                 announcements,
                 [services.tts(honest, announcements), PitchShifter(config.tts_pitch)],
-                [SpokenTextRecorder(spoken, answer), transport.output()],
+                [SpokenTextRecorder(spoken, answer), transport.output(), HeardConfirmation(gate)],
                 on_say=honest.allow,
                 on_play=on_private_played,
             ),

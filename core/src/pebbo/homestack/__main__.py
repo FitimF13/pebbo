@@ -22,6 +22,7 @@ def _arguments(arguments: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m pebbo.homestack", description=__doc__)
     parser.add_argument("--data-dir", type=Path, help="Pebbo's data directory (default: the usual one)")
     parser.add_argument("--port", type=int, default=layout.HOME_ASSISTANT_PORT, help="Home Assistant's port")
+    parser.add_argument("--page-port", type=int, default=layout.PAGE_PORT, help="The local page's port")
     parser.add_argument("--timezone", default="Europe/Zurich")
     parser.add_argument("--language", default="de", help="Language of the Home Assistant account")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -45,7 +46,7 @@ def _run(options: argparse.Namespace) -> int:
     from pebbo.store import default_data_dir
 
     data_dir: Path = options.data_dir or default_data_dir()
-    settings = layout.Settings(port=options.port, timezone=options.timezone)
+    settings = layout.Settings(port=options.port, page_port=options.page_port, timezone=options.timezone)
     stack = HomeStack(settings, language=options.language)
     command = options.command
     if command == "render":
@@ -55,6 +56,7 @@ def _run(options: argparse.Namespace) -> int:
     elif command == "install":
         connection = stack.install(data_dir)
         print(f"Home Assistant is ready. Pebbo reaches it at {connection.url}.")
+        print(f"Open {stack.page_url} in a browser on this computer.")
         print(f"Your first sign-in is in {layout.stack_directory(data_dir) / layout.SECRETS / LOGIN_FILE}.")
     elif command == "check":
         checks = stack.check(data_dir)

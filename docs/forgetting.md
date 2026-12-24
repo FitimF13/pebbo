@@ -48,7 +48,7 @@ An ordinary request keeps them, also if the action agent picks the `forget` tool
 
 Deciding takes a moment, and a later decision may be in before an earlier one. So every tool goes by the sentence and the turn it was chosen for, kept in `ToolContext`. `pebbo.voice.sentences` keeps the last 50 sentences of a conversation in the order they were said, each with the facts stored because of it. "Vergiss das" means the last fact before that sentence. It is not certain, and Pebbo asks, if
 
-- an earlier sentence of the person is still being decided, or failed and nothing was stored since,
+- an earlier sentence of the person is still being decided, or failed and nothing was stored since. A sentence that asked to remember or forget something, but was not acted on because a word before it was missing (decision 100), counts as failed,
 - someone else spoke in between,
 - or the open sentence belongs to the conversation before.
 

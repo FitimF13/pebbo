@@ -6,6 +6,9 @@ of all registered tools (see ``pebbo.tools``), and chooses the actions itself, l
 attentive person would. Small local models call tools reliably in such a short, focused
 request, but rarely while chatting, so the conversation model itself has no tools. It runs
 in the background while Pebbo answers.
+
+The system prompt and the tool list never change between turns, so the model server keeps
+them in its cache. :func:`warm_up` fills that cache before the first conversation.
 """
 
 from __future__ import annotations
@@ -170,11 +173,15 @@ def choose_actions(
     reminders: Sequence[str] = (),
     devices: Sequence[str] = (),
     open_question: str = "",
+    timeout: float = 30.0,
 ) -> list[tuple[str, dict[str, Any]]]:
     """Ask the model what to do after the person's last sentence. Returns ``(name, arguments)`` pairs.
 
     Raises ``ValueError`` if the reply is damaged, also in part: half of a correction, such as
     forgetting the old fact without storing the new one, is worse than doing nothing.
+
+    The request ends after ``timeout`` seconds. The model server then stops working on it, so
+    a decision nobody waits for any more does not keep the model busy.
     """
     body = {
         "model": model,
@@ -191,8 +198,16 @@ def choose_actions(
             },
         ],
     }
-    reply = json.loads(llm_request(base_url, "/v1/chat/completions", body, timeout=30))
+    reply = json.loads(llm_request(base_url, "/v1/chat/completions", body, timeout=timeout))
     return parse_tool_calls(reply, strict=True)
+
+
+def warm_up(base_url: str, model: str, tools: Sequence[dict[str, Any]]) -> None:
+    """Let the model read the action agent's prompt and tools once, before anyone speaks.
+
+    Reading them the first time takes several seconds, longer than Pebbo waits for a decision.
+    """
+    choose_actions(base_url, model, tools, [{"role": "user", "content": "Hallo"}], GUEST, timeout=120)
 
 
 def _message(reply: Any) -> dict[str, Any]:

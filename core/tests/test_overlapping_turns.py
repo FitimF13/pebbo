@@ -15,6 +15,7 @@ from test_turn_speakers import (
     COFFEE,
     DENTIST,
     GUEST,
+    NO_SERVER,
     SEASIDE,
     TEA,
     Actions,
@@ -65,7 +66,7 @@ class Slow(Decisions):
 
         monkeypatch.setattr(ActionAgent, "act", counted)
 
-    def _choose(self, _url: str, _model: str, _tools: Any, messages: Any, *_known: Any) -> Actions:
+    def _choose(self, _url: str, _model: str, _tools: Any, messages: Any, *_known: Any, **_: Any) -> Actions:
         actions, event = self.scripts.get(str(messages[-1]["content"]), ([], None))
         self.asked.append(str(messages[-1]["content"]))
         if event is not None:
@@ -93,8 +94,9 @@ async def begin(room: Room, slow: Slow, who: int, text: str, actions: Actions) -
     deciding = threading.Event()
     slow.scripts[text] = (actions, deciding)
     await say(room, who, text)
-    while text not in slow.asked:
-        await asyncio.sleep(0.001)
+    async with asyncio.timeout(10):
+        while text not in slow.asked:
+            await asyncio.sleep(0.001)
     return deciding
 
 
@@ -368,6 +370,31 @@ def test_a_bare_request_to_forget_never_costs_an_older_memory(
     room = scene(play, slow)
     assert set(room.facts(room.sara)) == {DENTIST, OLD, "Mag Tee"} - {gone}
     assert said == [f"Okay, vergessen: {gone}." if gone else f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}"]
+
+
+@pytest.mark.parametrize(
+    ("missed", "gone"),
+    [(TEA_FACT, set()), ([("weather", {})], {OLD}), ([], {OLD})],
+)
+def test_a_sentence_without_its_beginning_counts_only_if_it_was_to_be_remembered(
+    slow: Slow, missed: Actions, gone: set[str]
+) -> None:
+    """Pebbo does nothing when a word before the sentence is missing (decision 100)."""
+    room = Room()
+    state = ConversationState(room.store, recognizer=None, person=room.sara, by_phone=True)
+    agent = ActionAgent(state, NO_SERVER, "test")
+
+    async def hear(text: str, actions: Actions, word_missing: bool = False) -> None:
+        slow.scripts[text] = (actions, None)
+        await agent.act(room.sara, [{"role": "user", "content": text}], word_missing=word_missing)
+
+    async def play() -> None:
+        await hear("Merk dir, dass ich Kaffee mag.", [("remember", {"text": OLD, "explicit": True})])
+        await hear(KEEP_TEA, missed, word_missing=True)
+        await hear(FORGET_IT, forget("das"))
+
+    asyncio.run(play())
+    assert set(room.facts(room.sara)) == {OLD} - gone
 
 
 @pytest.mark.parametrize("stored_since", [False, True])

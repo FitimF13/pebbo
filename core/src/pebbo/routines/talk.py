@@ -4,7 +4,8 @@ A yes is only worth something as the answer to a question. Pebbo keeps the quest
 the conversation it asked it in, one voice conversation or the chat of one phone, and in memory
 only. So a "ja" on another phone, by another person, after a restart, ten minutes later or after
 talking about something else saves nothing. In the last case Pebbo reads the routine again, and
-also when it was cut off, because then nobody knows what was heard.
+also when it was cut off, because then nobody knows what was heard. In a voice conversation a
+question counts only once it was played to its end, so one that was never heard is never answered.
 """
 
 from __future__ import annotations
@@ -34,7 +35,8 @@ class OpenQuestion:
     asked_at: float = field(default_factory=time.time)
     # Whether Pebbo said that a yes is also the owner's approval. Only then it is one.
     approves: bool = False
-    # Whether it was the last thing Pebbo asked. Only then a yes counts without reading it again.
+    # Whether it was the last thing Pebbo asked, and in a voice conversation was heard. Only then
+    # a yes counts without reading it again.
     direct: bool = True
 
 
@@ -48,6 +50,10 @@ class RoutineTalk:
     last: str | None = None
     # Grows whenever Pebbo is cut off, so a yes still being thought about is no longer taken.
     cuts: int = 0
+    # A voice conversation: a question can be answered only after :meth:`heard`.
+    aloud: bool = False
+    # The question that is still to be spoken.
+    unspoken: OpenQuestion | None = None
     # The conversation is over. What is still being thought about is neither done nor said.
     ended: bool = False
 
@@ -60,17 +66,43 @@ class RoutineTalk:
 
     def ask(self, question: OpenQuestion) -> None:
         self.question, self.last = question, question.uid
+        if self.aloud:
+            question.direct, self.unspoken = False, question
+
+    def heard(self) -> None:
+        """Pebbo has said everything it had to say. The question in it can now be answered."""
+        if self.unspoken is not None and self.unspoken is self.question:
+            self.unspoken.direct = True
+        self.unspoken = None
 
     def moved_on(self, before: OpenQuestion | None) -> None:
         """A turn ended. The question asked before it is no longer what a bare yes answers."""
         if before is not None and self.question is before:
             before.direct = False
+            if self.unspoken is before:
+                self.unspoken = None
 
     def cut_off(self) -> None:
         """Someone spoke, or the conversation ended, before Pebbo had finished thinking and speaking."""
         self.cuts += 1
+        self.unheard()
+
+    def spoke_of_something_else(self, *, asked: bool) -> None:
+        """Pebbo says something else, which a bare yes may now be about.
+
+        ``asked`` if its question was played before that. Then the question stays unanswered, also if
+        what someone said into it is understood only now. One still to be played can be answered later.
+        """
         if self.question is not None:
             self.question.direct = False
+        if asked:
+            self.unspoken = None
+
+    def unheard(self) -> None:
+        """What Pebbo was about to say was never spoken. A bare yes does not answer its question."""
+        if self.question is not None:
+            self.question.direct = False
+        self.unspoken = None
 
     def end(self) -> None:
         """The conversation is over, and with it everything Pebbo asked in it."""
