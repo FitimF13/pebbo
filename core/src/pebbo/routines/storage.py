@@ -157,9 +157,13 @@ class RoutineBook:
             rows = self._db.execute(query + " ORDER BY id", values).fetchall()
         return [_routine(row) for row in rows]
 
-    def drafts(self, person_id: int) -> list[Routine]:
-        """The person's drafts still waiting for their own yes, newest first."""
-        return [r for r in reversed(self.routines(person_id, "draft")) if r.confirmed_at is None]
+    def expire_drafts(self, before: float) -> int:
+        """Remove drafts from before a point in time that never got their person's yes."""
+        with self._lock, self._db:
+            return self._db.execute(
+                "DELETE FROM routines WHERE status = 'draft' AND confirmed_at IS NULL AND created_at < ?",
+                (before,),
+            ).rowcount
 
     def confirm(self, routine_id: int) -> None:
         """The person said yes, the routine now waits for the owner."""

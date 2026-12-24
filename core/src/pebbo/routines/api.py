@@ -112,6 +112,8 @@ def routines_router(store: Store, scheduler: RoutineScheduler) -> APIRouter:
             if routine.status == "draft" and not routine.waiting_for_owner:
                 raise HTTPException(400, "Diese Routine hat die Person noch nicht bestätigt.")
             owner = next((p for p in store.people() if p.role == "owner"), None)
+            if routine.needs_owner and owner is None:
+                raise HTTPException(409, "Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.")
             book.activate(routine_id, approved_by=owner.id if routine.needs_owner and owner else None)
         else:
             if routine.status == "draft":

@@ -90,7 +90,7 @@ Safety rules:
 - Every run is logged with its trigger, the checked conditions and the actions taken.
 - Each routine has a cooldown and a daily limit.
 
-Current state: teaching, confirming, pausing, trying and the run log work as described, see [routines](routines.md). Triggers are a time, sunrise or sunset, someone arriving or leaving (from voice presence only for now), and device changes reported by an integration. Calendar event triggers, push actions and requests to the other instance are still open. Pebbo points out an active routine with the same trigger while teaching. The control centre can pause, resume, approve, test and delete routines; editing a saved routine there is still open.
+Current state: teaching, confirming, pausing, trying and the run log work as described, see [routines](routines.md). Triggers are a time, sunrise or sunset, someone arriving or leaving (from voice presence only for now), and device changes reported by an integration. Calendar event triggers, push actions and requests to the other instance are still open. Pebbo points out an active routine with the same trigger while teaching. A yes counts only for the question Pebbo just asked in the same conversation. The control centre can pause, resume, approve, test and delete routines; editing a saved routine there is still open.
 
 ## People, voices and guests
 

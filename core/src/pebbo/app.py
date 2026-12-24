@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from pebbo.instances.peers import Peers
     from pebbo.routines.engine import RoutineScheduler
     from pebbo.store import Store
+    from pebbo.tools.registry import ToolRegistry
     from pebbo.voice.pipeline import VoiceServices
 
 
@@ -44,13 +45,13 @@ def create_app(
     """
 
     store = store or (voice.store if voice is not None else None)
-    routines, calendars = _planning(store, voice)
+    registry = voice.registry if voice is not None else _registry() if store is not None else None
+    routines, calendars = _planning(store, voice, registry)
     integrations = None
-    if store is not None:
+    if store is not None and registry is not None:
         from pebbo.tools.mcp import McpTools
-        from pebbo.tools.registry import ToolRegistry
 
-        integrations = McpTools(store, voice.registry if voice is not None else ToolRegistry())
+        integrations = McpTools(store, registry)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -124,7 +125,6 @@ def create_app(
         from pebbo.phones import app_router, phone_control_router
 
         if chat is None:
-            registry = voice.registry if voice is not None else None
             chat = TextChat(store, current_model(voice), registry=registry)
         app.include_router(phone_control_router(store, chat))
         app.include_router(app_router(store, chat))
@@ -141,17 +141,26 @@ def create_app(
     return app
 
 
+def _registry() -> "ToolRegistry":
+    """The tools of a core without voice services. Everything shares them, as with voice: the chat
+    teaches routines against the same tools the scheduler later runs them with."""
+    from pebbo.chat import current_model
+    from pebbo.routines.structure import llm_structurer
+    from pebbo.tools import builtin_tools
+
+    model = current_model(None)
+    return builtin_tools(llm_structurer(lambda: (model().base_url, model().model)))
+
+
 def _planning(
-    store: "Store | None", voice: "VoiceServices | None"
+    store: "Store | None", voice: "VoiceServices | None", registry: "ToolRegistry | None"
 ) -> "tuple[RoutineScheduler | None, CalendarSync | None]":
     """The routine scheduler and the calendar sync. They need no language model."""
-    if store is None:
+    if store is None or registry is None:
         return None, None
     from pebbo.calendars.sync import CalendarSync
     from pebbo.routines.engine import RoutineScheduler
-    from pebbo.tools import builtin_tools
 
-    registry = voice.registry if voice is not None else builtin_tools()
     speak = voice.scheduler.announce if voice is not None else None
     return RoutineScheduler(store, registry, speak), CalendarSync(store)
 
