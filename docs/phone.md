@@ -55,6 +55,19 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 | A QR code that is incomplete | Pairing, with the hint to create a new one |
 | A QR code while the phone is already paired | A dialog that says to unpair first |
 
+### Late answers
+
+An answer can take up to 15 seconds, in the chat up to 90. Meanwhile the language, the tab or the pairing may have changed.
+
+- **Language:** what the app shows follows the current language, and what it has the screen reader say is in the language of the moment the answer arrives, whether the language was changed in the app or on the phone. This covers pairing, unpairing, removing an entry, the chat, errors, the connection check and due reminders. Pebbo's own words are never translated.
+- **Another tab:** the result of something the person started is said once, also if they have moved to another tab.
+- **Coming back to a tab:** the settings, the reminders and the memories ask again each time they are opened. Until the new answer arrives, the previous status or list stays on the screen, also a previous error. **Verbindung prüfen** shows **Verbinde …** instead. The good result of such a refresh is not said, an error is. The result of a check someone tapped is always said.
+- **Coming back to the app:** it asks for due reminders at once. An older question that ends after a newer one changes nothing.
+- **After unpairing or removal:** nothing that was still on its way is shown, said or signalled by vibration, neither on the pairing screen nor in the next pairing. The only messages left are that the phone was unpaired or removed, each said once. A confirmation to unpair that was still open does not end the next pairing.
+- **While pairing:** if another QR code is scanned before an attempt has failed, its error is not shown, because the form holds the new code.
+
+The app cannot close a dialog of the phone that is already open. It keeps its language, and a question about removing an entry keeps the entry's text until someone answers it, even if the phone is removed meanwhile. The app also cannot take back a sentence the screen reader has already been given.
+
 ### Accessibility
 
 - **Screen readers** (VoiceOver, TalkBack): every control has a label and a role. A message is read as one, with who wrote it and what Pebbo did. New answers, due reminders, errors, a lost connection, finished actions, the result of a connection check someone asked for and the reason for being back at pairing are announced. Pebbo's face says its feeling. The app's own texts carry their language, so German is not read with an English voice.
@@ -193,6 +206,7 @@ Also not in this first version: talking to Pebbo by voice in the app, a screen f
 - Control centre (`apps/web/src/control/Phones.test.tsx`): creating a pairing with code and local QR code, the warning when the core only listens locally, closing the code once used, and removing a phone.
 - App (`apps/mobile/src`, offline with the network guard and synthetic data):
   - The whole app on react-native-web with a synthetic Pebbo (`App.test.tsx`): pairing, switching the language, chat, reminders, memories, settings and signing out, with their empty, error and offline states and what a screen reader is told. The stand-in for the native buttons must take a tap as soon as it looks free. A `Pressable` of react-native-web does not, because it learns about `disabled` only in an effect after the render, and tests then fail on a busy computer. `onceShown` in `test/phone.tsx` acts in exactly that moment.
+  - Late answers (`App.late.test.tsx`), held back until the test releases them: a change of language in both directions, another tab, the background, unpairing, removal and a new pairing, with what is shown, what a screen reader is told and how the phone vibrates.
   - What the native buttons hand to SwiftUI and Compose (`NativeButton.test.tsx`), with stand-ins for the native views.
   - The API client, stored credentials, the choice of language, dates, complete texts in both languages and the contrast of the colours.
 - Contracts (`packages/contracts/src/phone.test.ts`): the pairing link and which addresses count as local.
@@ -211,3 +225,4 @@ The tests do not compile or run any native view. The native tab bar, headers, bu
 7. The largest text size: nothing is cut off or overlaps, also in the native buttons.
 8. Reduced motion, dark mode, and a tablet or landscape window.
 9. Unpair with Pebbo running and with Pebbo off.
+10. Change the language with VoiceOver and TalkBack on while an answer in the chat is on its way, and unpair during another one: the first is announced in the new language, the second not at all.

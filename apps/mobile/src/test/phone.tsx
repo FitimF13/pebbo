@@ -12,6 +12,7 @@ import type { ValueStore } from '../storage';
 const native = vi.hoisted(() => ({
   locales: [{ languageTag: 'de-CH', languageCode: 'de' }] as { languageTag: string; languageCode: string }[],
   localeListeners: new Set<() => void>(),
+  vibrations: [] as string[],
 }));
 
 vi.mock('expo-localization', async () => {
@@ -29,7 +30,7 @@ vi.mock('expo-localization', async () => {
 });
 vi.mock('expo-haptics', () => ({
   impactAsync: async () => undefined,
-  notificationAsync: async () => undefined,
+  notificationAsync: async (type: string) => void native.vibrations.push(type),
   ImpactFeedbackStyle: { Light: 'light' },
   NotificationFeedbackType: { Success: 'success', Warning: 'warning', Error: 'error' },
 }));
@@ -76,6 +77,12 @@ export function setPhoneLanguage(...tags: string[]): void {
     native.locales = tags.map((languageTag) => ({ languageTag, languageCode: languageTag.split('-')[0] ?? '' }));
     native.localeListeners.forEach((listener) => listener());
   });
+}
+
+/** Put the app into the background, or bring it back. */
+export function setInBackground(hidden: boolean): void {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+  act(() => void document.dispatchEvent(new Event('visibilitychange')));
 }
 
 export type MemoryStore = ValueStore & { value: string | null };
@@ -188,6 +195,8 @@ export function onceShown(label: string, action: () => void): void {
 
 /** What the screen reader was asked to say. */
 export const announced: string[] = [];
+/** How the phone vibrated for a success, a warning or an error. */
+export const vibrations = native.vibrations;
 /** The last native dialog. */
 export const dialog: { title: string; text: string; buttons: AlertButton[] } = { title: '', text: '', buttons: [] };
 let openLink: ((event: { url: string }) => void) | undefined;
@@ -237,6 +246,8 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   announced.length = 0;
+  vibrations.length = 0;
+  Reflect.deleteProperty(document, 'visibilityState');
   Object.assign(dialog, { title: '', text: '', buttons: [] });
   native.locales = [{ languageTag: 'de-CH', languageCode: 'de' }];
 });

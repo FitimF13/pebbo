@@ -44,6 +44,8 @@ export function PairingScreen({ target, notice, fetch, store, onPaired }: Props)
   const codeInput = useRef<TextInputInstance>(null);
   const nameInput = useRef<TextInputInstance>(null);
   const latest = useLatestStrings();
+  const latestTarget = useRef(target);
+  latestTarget.current = target;
 
   useEffect(() => {
     if (!target) return;
@@ -66,14 +68,16 @@ export function PairingScreen({ target, notice, fetch, store, onPaired }: Props)
     try {
       const credentials = await pairPhone({ address, code, name: name.trim() || texts.defaultName }, { fetch, store });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      announce(texts.done(credentials.person.name));
+      announce(latest.current.pairing.done(credentials.person.name));
       onPaired(credentials);
     } catch (cause) {
+      setBusy(false);
+      // A code scanned meanwhile is in the form now. It is not the one that failed.
+      if (latestTarget.current !== target) return;
       const problem = errorCode(cause);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      announce(strings.errors[problem]);
+      announce(latest.current.errors[problem]);
       setError(problem);
-      setBusy(false);
     }
   }
 

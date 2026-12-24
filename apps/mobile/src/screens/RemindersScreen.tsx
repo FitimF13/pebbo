@@ -7,14 +7,14 @@ import { ListScreen } from './ListScreen';
 
 export function RemindersScreen() {
   const { client } = useSession();
-  const { strings, due } = useLocalisation();
+  const { due } = useLocalisation();
   const load = useCallback(() => client.reminders(), [client]);
   return (
     <ListScreen<AppReminder>
       load={load}
       toItem={(reminder) => ({ id: reminder.id, title: reminder.text, meta: due(reminder.due_at) })}
       remove={(reminder) => client.cancelReminder(reminder.id)}
-      texts={strings.reminders}
+      area="reminders"
       header={<DueReminders />}
     />
   );
