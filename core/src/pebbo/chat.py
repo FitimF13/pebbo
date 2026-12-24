@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 from pipecat.processors.aggregators.llm_context import LLMContext
 
+from pebbo.calendars.storage import calendar_book
 from pebbo.config import VoiceConfig
 from pebbo.local_http import fetch
 from pebbo.routines.model import ROUTINE_TOOLS
@@ -132,6 +133,8 @@ def honest_answer(text: str, allowed: list[str]) -> str:
 
 def _answers(name: str, result: ToolResult) -> bool:
     """Whether a tool's sentence is the answer itself, so the model's own answer is dropped."""
+    if name == "delete_event":
+        return bool(result.say) and not result.ok
     if not result.say:
         return False
     return name in ROUTINE_TOOLS or (result.ok and result.outcome in ANSWERING_OUTCOMES)
@@ -214,6 +217,8 @@ class TextChat:
         def paired() -> bool:
             return self._paired(phone_id, person, pairing)
 
+        # A previous message or a context source may keep this request waiting.
+        calendar = calendar_book(self._store).view(person.id)
         async with session.lock:
             state = session.state
             # An earlier message of this phone may have held the lock for a while.
@@ -241,7 +246,7 @@ class TextChat:
             prompt = [dict(message) for message in context.get_messages() if isinstance(message, dict)]
             # Deciding and answering run at the same time, as in the voice conversation.
             results, answer = await asyncio.gather(
-                agent.act(person, messages),
+                agent.act(person, messages, calendar=calendar),
                 asyncio.to_thread(complete, model.base_url, model.model, prompt),
                 return_exceptions=True,
             )

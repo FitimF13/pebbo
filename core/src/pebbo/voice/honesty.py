@@ -18,6 +18,23 @@ from __future__ import annotations
 import re
 from collections import deque
 
+_CALENDAR_CLAIM = re.compile(
+    r"\b(?:termin(?:e)?|appointments?|events?)\b[^.!?]{0,60}"
+    r"\b(?:abgesagt|storniert|gelöscht|entfernt|cancelled|canceled|deleted|removed)\b"
+    r"|\bi(?:['’]ve| have)?\s+(?:cancelled|canceled|deleted|removed)\s+"
+    r"[^.!?]{0,40}\b(?:appointments?|events?)\b",
+    re.IGNORECASE,
+)
+
+
+def _calendar_claim(text: str) -> bool:
+    return bool(
+        _CALENDAR_CLAIM.search(text)
+        and "?" not in text
+        and not re.search(r"\b(?:nicht|nie|kein\w*|not|never)\b|n['’]t\b", text, re.IGNORECASE)
+    )
+
+
 _CLAIMS = [
     # "Ich hab's mir gemerkt", "Habe ich notiert", "hab das gelöscht"
     r"\b(?:hab|habe|hab's|habs|hab ich|habe ich)\b.{0,30}?"
@@ -124,6 +141,10 @@ class HonestSpeech:
 
         Called before each answer, so a clause of an interrupted answer is forgotten too.
         """
+        # A confirmation for an earlier appointment cannot authorise a new turn.
+        self._allowed = deque(
+            (s for s in self._allowed if not _calendar_claim(s)), maxlen=self._allowed.maxlen
+        )
         self._claims_allowed = allowed
         self._clause = ("", False)
 
@@ -156,7 +177,9 @@ class HonestSpeech:
         return "" if drop else text
 
     def _claims(self, text: str) -> bool:
-        return claims_to_eat(text) or (claims_action(text) and not self._claims_allowed)
+        return (
+            _calendar_claim(text) or claims_to_eat(text) or (claims_action(text) and not self._claims_allowed)
+        )
 
     async def transform(self, text: str, _text_type: object) -> str:
         """Pipecat text transform, applied to each piece right before it is spoken."""

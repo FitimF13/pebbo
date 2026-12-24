@@ -16,6 +16,7 @@ from pebbo.vault import NOT_STORED, VaultError
 
 class OccurrenceOut(BaseModel):
     event_id: int
+    version: str
     person_id: int | None
     source_id: int | None
     title: str
@@ -62,6 +63,7 @@ class SyncOut(BaseModel):
 def _occurrence(occurrence: Occurrence) -> OccurrenceOut:
     return OccurrenceOut(
         event_id=occurrence.event.id,
+        version=occurrence.event.version if occurrence.event.source_id is None else "",
         person_id=occurrence.event.person_id,
         source_id=occurrence.event.source_id,
         title=occurrence.title,
@@ -111,9 +113,11 @@ def calendar_router(store: Store, sync: CalendarSync) -> APIRouter:
         return source
 
     @router.get("/events")
-    def events(days: int = 14) -> list[OccurrenceOut]:
-        start = datetime.combine(clock.now().date(), time(), clock.timezone())
-        end = start + timedelta(days=max(1, min(days, 366)))
+    def events(days: int = 14, day: date | None = None) -> list[OccurrenceOut]:
+        if day in (date.min, date.max):
+            raise HTTPException(400, "Dieses Datum kann ich nicht anzeigen.")
+        start = datetime.combine(day or clock.now().date(), time(), clock.timezone())
+        end = start + timedelta(days=1 if day else max(1, min(days, 366)))
         return [_occurrence(o) for o in book.occurrences(start, end)]
 
     @router.post("/events", status_code=201)
@@ -133,13 +137,16 @@ def calendar_router(store: Store, sync: CalendarSync) -> APIRouter:
         return _occurrence(match)
 
     @router.delete("/events/{event_id}", status_code=204)
-    def delete_event(event_id: int) -> None:
+    def delete_event(event_id: int, version: str | None = None, entire_series: bool = False) -> None:
         event = book.event(event_id)
         if event is None:
             raise HTTPException(404, "Diesen Termin gibt es nicht mehr.")
         if event.source_id is not None:
             raise HTTPException(400, "Termine aus einem abonnierten Kalender sind nur lesbar.")
-        book.delete_event(event_id)
+        if event.rrule and (not entire_series or version is None):
+            raise HTTPException(400, "Bitte bestätige das Löschen der ganzen Serie.")
+        if not book.delete_event(event_id, version=event.version if version is None else version):
+            raise HTTPException(409, "Dieser Termin hat sich geändert. Bitte prüfe ihn noch einmal.")
 
     @router.get("/sources")
     def sources() -> list[SourceOut]:

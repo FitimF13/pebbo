@@ -6,6 +6,7 @@ from a subscription (an ICS address the owner entered) are replaced on every syn
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -14,6 +15,7 @@ import weakref
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
+from datetime import time as wall_time
 from zoneinfo import ZoneInfo
 
 from pebbo import clock
@@ -66,6 +68,11 @@ class CalendarEvent:
     exdates: tuple[float, ...]
     created_at: float
 
+    @property
+    def version(self) -> str:
+        """Bind the control centre's confirmation to the local row it displayed."""
+        return hashlib.sha256(repr(self).encode()).hexdigest()
+
 
 @dataclass(frozen=True)
 class Occurrence:
@@ -85,13 +92,19 @@ class Occurrence:
 
 
 @dataclass(frozen=True)
-class CancellationCandidates:
-    """Visible events with the requested title, including subscriptions and series."""
+class CalendarView:
+    """The speaker's calendar when the turn began, before any model or consent check."""
 
+    reference: datetime
     person_id: int
-    person_created_at: float
-    title: str
-    events: tuple[CalendarEvent, ...]
+    person_created_at: float | None
+    person_name: str
+    # Defer decoding until a cancellation actually names an event.
+    rows: tuple[sqlite3.Row, ...]
+
+    def named(self, title: str) -> tuple[CalendarEvent, ...]:
+        key = " ".join(title.split()).casefold()
+        return tuple(_event(row) for row in self.rows if " ".join(row["title"].split()).casefold() == key)
 
 
 @dataclass(frozen=True)
@@ -166,40 +179,77 @@ class CalendarBook:
             row = self._db.execute("SELECT * FROM calendar_events WHERE id = ?", (event_id,)).fetchone()
         return _event(row) if row else None
 
-    def delete_event(self, event_id: int) -> bool:
+    def delete_event(self, event_id: int, *, version: str | None = None) -> bool:
         with self._lock, self._db:
-            return self._db.execute("DELETE FROM calendar_events WHERE id = ?", (event_id,)).rowcount > 0
+            self._db.execute("BEGIN IMMEDIATE")
+            row = self._db.execute("SELECT * FROM calendar_events WHERE id = ?", (event_id,)).fetchone()
+            if row is None or row["source_id"] is not None:
+                return False
+            event = _event(row)
+            return (version is None or event.version == version) and self._delete_local(event)
 
-    def cancellation_candidates(self, person_id: int, title: str) -> CancellationCandidates | None:
-        with self._lock:
-            return self._candidates(person_id, title)
-
-    def _candidates(self, person_id: int, title: str) -> CancellationCandidates | None:
-        person = self._db.execute("SELECT created_at FROM people WHERE id = ?", (person_id,)).fetchone()
-        if person is None:
-            return None
-        rows = self._db.execute(
-            "SELECT * FROM calendar_events WHERE person_id = ? OR person_id IS NULL ORDER BY id",
-            (person_id,),
+    def _delete_local(self, event: CalendarEvent) -> bool:
+        """Called under the write lock after checking the exact row and the caller's access."""
+        deleted = self._db.execute(
+            "DELETE FROM calendar_events WHERE id = ? AND uid = ? AND source_id IS NULL AND person_id IS ?",
+            (event.id, event.uid, event.person_id),
         )
-        key = " ".join(title.split()).casefold()
-        events = tuple(_event(row) for row in rows if " ".join(row["title"].split()).casefold() == key)
-        return CancellationCandidates(person_id, person["created_at"], title, events)
+        if (
+            deleted.rowcount != 1
+            or self._db.execute("SELECT 1 FROM calendar_events WHERE id = ?", (event.id,)).fetchone()
+        ):
+            self._db.rollback()
+            return False
+        return True
 
-    def cancel_event(self, seen: CancellationCandidates, event: CalendarEvent) -> bool:
+    def view(self, person_id: int) -> CalendarView:
+        with self._lock:
+            return self._view(person_id)
+
+    def _view(self, person_id: int) -> CalendarView:
+        now = clock.now()
+        person = self._db.execute("SELECT created_at, name FROM people WHERE id = ?", (person_id,)).fetchone()
+        if person is None:
+            return CalendarView(now, person_id, None, "", ())
+        today = datetime.combine(now.date(), wall_time(), now.tzinfo)
+        rows = self._db.execute(
+            "SELECT * FROM calendar_events WHERE (person_id = ? OR person_id IS NULL) "
+            "AND (starts_at >= ? OR rrule IS NOT NULL) ORDER BY id",
+            (person_id, today.timestamp()),
+        )
+        return CalendarView(now, person_id, person["created_at"], person["name"], tuple(rows))
+
+    def cancel_event(self, seen: CalendarView, event: CalendarEvent, *, origin: str, pairing: str) -> bool:
         """Keep the selection valid through the delete, including when SQLite reuses an id."""
-        if event not in seen.events or event.source_id is not None or event.rrule:
+        candidates = seen.named(event.title)
+        if event not in candidates or event.source_id is not None or event.rrule:
             return False
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            if self._candidates(seen.person_id, seen.title) != seen:
+            if origin == "voice":
+                if not self._db.execute(
+                    "SELECT 1 FROM people WHERE id = ? AND voice_enabled = 1", (seen.person_id,)
+                ).fetchone():
+                    return False
+            elif origin.startswith("phone:"):
+                phone = self._db.execute(
+                    "SELECT id FROM phones WHERE person_id = ? AND token_hash = ?",
+                    (seen.person_id, pairing),
+                ).fetchone()
+                if not pairing or phone is None or origin != f"phone:{phone['id']}":
+                    return False
+            elif origin and not origin.startswith("routine:"):
                 return False
-            deleted = self._db.execute(
-                "DELETE FROM calendar_events WHERE id = ? AND uid = ? AND source_id IS NULL "
-                "AND (person_id = ? OR person_id IS NULL)",
-                (event.id, event.uid, seen.person_id),
-            )
-            return deleted.rowcount == 1
+            current = self._view(seen.person_id)
+            if (
+                current.person_created_at != seen.person_created_at
+                or current.person_name != seen.person_name
+                or current.named(event.title) != candidates
+                or current.reference.date() != seen.reference.date()
+                or (not event.all_day and event.starts_at < current.reference.timestamp())
+            ):
+                return False
+            return self._delete_local(event)
 
     def events(self, person_ids: tuple[int | None, ...] | None = None) -> list[CalendarEvent]:
         """All events, or those of some people (``None`` in the tuple means the household)."""
@@ -223,7 +273,9 @@ class CalendarBook:
         return self.expand(self.events(person_ids), start, end)
 
     @staticmethod
-    def expand(events: Iterable[CalendarEvent], start: datetime, end: datetime) -> list[Occurrence]:
+    def expand(
+        events: Iterable[CalendarEvent], start: datetime, end: datetime, *, require_complete: bool = False
+    ) -> list[Occurrence]:
         zone = start.tzinfo or clock.timezone()
         found: list[Occurrence] = []
         for event in events:
@@ -231,7 +283,15 @@ class CalendarBook:
             first = datetime.fromtimestamp(event.starts_at, event_zone)
             duration = timedelta(seconds=(event.ends_at - event.starts_at)) if event.ends_at else timedelta(0)
             skipped = tuple(datetime.fromtimestamp(stamp, event_zone) for stamp in event.exdates)
-            for moment in occurrences(first, event.rrule, start, end, duration=duration, exdates=skipped):
+            for moment in occurrences(
+                first,
+                event.rrule,
+                start,
+                end,
+                duration=duration,
+                exdates=skipped,
+                require_complete=require_complete,
+            ):
                 local = moment.astimezone(zone)
                 found.append(Occurrence(event, local, local + duration if event.ends_at else None))
         return sorted(found, key=lambda o: (not o.all_day, o.start))

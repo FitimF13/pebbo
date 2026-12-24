@@ -2,17 +2,25 @@
 
 import asyncio
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
+from clients import local_client
 
 from pebbo import clock
-from pebbo.calendars.storage import CalendarEvent, CancellationCandidates, calendar_book
+from pebbo.app import create_app
+from pebbo.calendars.storage import CalendarEvent, CalendarView, calendar_book
+from pebbo.chat import ChatModel, NotPaired, TextChat
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
-from pebbo.tools.registry import ToolContext, ToolResult
+from pebbo.tools.registry import Consent, ToolContext, ToolResult
+from pebbo.voice import assistant
+from pebbo.voice.honesty import HonestSpeech
+from pebbo.voice.session import ConversationState
 
 NOW = datetime(2027, 1, 12, 12, tzinfo=ZoneInfo("Europe/Zurich"))
 TOMORROW = NOW.replace(day=13, hour=9)
@@ -167,7 +175,7 @@ def test_change_between_selection_and_delete(
     execute = book.cancel_event
     expected: list[CalendarEvent] = []
 
-    def change_first(seen: CancellationCandidates, selected: CalendarEvent) -> bool:
+    def change_first(seen: CalendarView, selected: CalendarEvent, **access: str) -> bool:
         assert selected == original
         if change in {"gone", "reused", "recreated"}:
             assert book.delete_event(original.id)
@@ -183,7 +191,7 @@ def test_change_between_selection_and_delete(
             monkeypatch.setattr("pebbo.store.time.time", lambda: NOW.timestamp() + 1)
             assert store.add_person("Lou", "adult").id == person.id
         expected.extend(book.events())
-        return execute(seen, selected)
+        return execute(seen, selected, **access)
 
     monkeypatch.setattr(book, "cancel_event", change_first)
     result = cancel(store, person, day="morgen")
@@ -196,14 +204,14 @@ def test_permission_withdrawn_after_selection(store: Store, monkeypatch: pytest.
     book = calendar_book(store)
     event = book.add_event(None, "Training", TOMORROW)
     context = ToolContext(store, person, allowed=lambda: True)
-    select = book.cancellation_candidates
+    select = book.view
 
-    def revoke(person_id: int, title: str) -> CancellationCandidates | None:
-        seen = select(person_id, title)
+    def revoke(person_id: int) -> CalendarView:
+        seen = select(person_id)
         context.allowed = lambda: False
         return seen
 
-    monkeypatch.setattr(book, "cancellation_candidates", revoke)
+    monkeypatch.setattr(book, "view", revoke)
     result = asyncio.run(builtin_tools().call("delete_event", {"what": "Training"}, context))
     assert not result.ok and result.outcome == "revoked"
     assert book.events() == [event]
@@ -219,3 +227,216 @@ def test_no_success_when_the_database_deletes_nothing(store: Store) -> None:
     result = cancel(store, person)
     assert not result.ok and result.outcome == "changed" and not result.data
     assert book.events() == [event]
+
+
+def test_a_later_match_outside_the_agenda_still_counts(store: Store) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    near = book.add_event(person.id, "Training", TOMORROW)
+    book.add_event(None, "Training", TOMORROW.replace(month=3, day=20))
+    before = book.events()
+    assert cancel(store, person).outcome == "ambiguous"
+    assert book.events() == before
+    assert cancel(store, person, day="2027-03-20").ok
+    assert book.events() == [near]
+
+
+@pytest.mark.parametrize(
+    "rule", ["FREQ=DAILY;COUNT=3000", "FREQ=HOURLY", "FREQ=DAILY;UNTIL=20210101T000000X"]
+)
+def test_incomplete_series_cannot_make_a_single_event_unique(store: Store, rule: str) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    book.add_event(person.id, "Training", TOMORROW - timedelta(days=2000), rrule=rule)
+    book.add_event(None, "Training", TOMORROW)
+    before = book.events()
+    result = cancel(store, person, day="tomorrow", time="09:00")
+    assert not result.ok and result.say and book.events() == before
+    assert cancel(store, person, day="tomorrow", household=True).ok
+    assert book.events() == before[:1]
+
+
+def test_registry_binds_before_consent_even_without_a_model(store: Store) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    event = book.add_event(person.id, "Training", TOMORROW)
+
+    async def agree(plan: str) -> Consent:
+        assert "Training" in plan and "09:00" in plan
+        book.delete_event(event.id)
+        book.add_event(None, event.title, TOMORROW)
+        return "given"
+
+    context = ToolContext(store, person, consent=agree)
+    args = {"what": "Training", "day": "tomorrow", "time": "09:00"}
+    result = asyncio.run(builtin_tools().call("delete_event", args, context))
+    assert not result.ok and result.outcome == "changed"
+    assert [row.person_id for row in book.events()] == [None]
+
+
+@pytest.mark.parametrize("change", ["midnight", "voice off", "wrong phone", "unsure"])
+def test_channel_and_time_still_apply_at_deletion(
+    store: Store, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    event = book.add_event(None, "Training", TOMORROW)
+    context = ToolContext(store, person, origin="voice", unsure=change == "unsure")
+    if change == "wrong phone":
+        store.create_phone_pairing(person.id, "code", expires_at=100, now=1)
+        phone = store.redeem_phone_pairing("code", "Test", "pairing", 3, now=2)
+        assert phone is not None
+        context.origin, context.pairing = f"phone:{phone.id + 1}", "pairing"
+    execute = book.cancel_event
+
+    def change_first(*args: Any, **kwargs: Any) -> bool:
+        if change == "midnight":
+            monkeypatch.setattr(clock, "now", lambda: TOMORROW.replace(hour=0))
+        if change == "voice off":
+            store.update_person(person.id, voice_enabled=False)
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(book, "cancel_event", change_first)
+    args = {"what": "Training", "day": "tomorrow"}
+    result = asyncio.run(builtin_tools().call("delete_event", args, context))
+    assert not result.ok and not result.data and book.events() == [event]
+
+
+@pytest.fixture
+def scripted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pebbo.chat.complete", lambda *_: "Appointment cancelled.")
+    monkeypatch.setattr(assistant, "check_consent", lambda *_: "given")
+    monkeypatch.setattr(
+        assistant, "choose_actions", lambda *_, **kw: [("delete_event", {"what": "Training"})]
+    )
+
+
+@pytest.mark.usefixtures("scripted")
+@pytest.mark.parametrize("change", ["replacement", "profile", "consent", "interrupted", "question"])
+def test_voice_cancellation_stays_with_the_original_request(
+    store: Store, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    event = book.add_event(person.id, "Training", TOMORROW)
+    state = ConversationState(store, recognizer=None, person=person)
+
+    def decide(*args: Any, **kwargs: Any) -> list[tuple[str, dict[str, str]]]:
+        if change == "replacement":
+            book.delete_event(event.id)
+            book.add_event(None, event.title, TOMORROW)
+        if change == "profile":
+            store.remove_person(person.id)
+            new = store.add_person("Lou", "adult")
+            assert new.id == person.id
+            book.add_event(new.id, event.title, TOMORROW)
+        if change == "interrupted":
+            state.reset()
+        return [("delete_event", {"what": "Training"})]
+
+    def consent(*args: Any) -> str:
+        if change == "consent":
+            book.delete_event(event.id)
+            book.add_event(None, event.title, TOMORROW)
+        return "question" if change == "question" else "given"
+
+    monkeypatch.setattr(assistant, "choose_actions", decide)
+    monkeypatch.setattr(assistant, "check_consent", consent)
+    agent = assistant.ActionAgent(state, "unused", "scripted")
+    message = "When is training?" if change == "question" else "Sag das Training ab."
+    results = asyncio.run(agent.act(person, [{"role": "user", "content": message}]))
+    assert len(book.events()) == 1
+    assert not any(result.ok for _, result in results)
+
+
+@pytest.mark.usefixtures("scripted")
+@pytest.mark.parametrize("unpair", [True, False])
+def test_chat_persists_only_authorised_deletion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unpair: bool
+) -> None:
+    path = tmp_path / "synthetic.db"
+    monkeypatch.setattr(clock, "now", lambda: NOW)
+    with closing(Store(path)) as store:
+        person = store.add_person("Kai", "adult")
+        book = calendar_book(store)
+        event = book.add_event(None, "Training", TOMORROW)
+        store.create_phone_pairing(person.id, "code", expires_at=100, now=1)
+        phone = store.redeem_phone_pairing("code", "Test", "pairing", 3, now=2)
+        assert phone is not None
+        execute = book.cancel_event
+
+        def revoke(*args: Any, **kwargs: Any) -> bool:
+            assert store.remove_phone(phone.id)
+            return execute(*args, **kwargs)
+
+        chat = TextChat(store, lambda: ChatModel("unused", "test", "test"))
+        reply = chat.reply(phone.id, person, "Cancel training.", "pairing")
+        if unpair:
+            monkeypatch.setattr(book, "cancel_event", revoke)
+            with pytest.raises(NotPaired):
+                asyncio.run(reply)
+        else:
+            assert asyncio.run(reply).actions == ["Termin gelöscht: Training."]
+    with closing(Store(path)) as reopened:
+        assert calendar_book(reopened).events() == ([event] if unpair else [])
+
+
+@pytest.mark.usefixtures("scripted")
+def test_chat_clarification_replaces_the_models_guess(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    first = book.add_event(person.id, "Training", TOMORROW)
+    book.add_event(person.id, "Training", TOMORROW.replace(hour=15))
+    store.create_phone_pairing(person.id, "code", expires_at=100, now=1)
+    phone = store.redeem_phone_pairing("code", "Test", "pairing", 3, now=2)
+    assert phone is not None
+    chat = TextChat(store, lambda: ChatModel("unused", "test", "test"))
+    ask = asyncio.run(chat.reply(phone.id, person, "Cancel training.", "pairing"))
+    assert "Mehrere Termine" in ask.answer and not ask.actions and len(book.events()) == 2
+    args = {"what": "Training", "day": "tomorrow", "time": "15:00"}
+    monkeypatch.setattr(assistant, "choose_actions", lambda *_, **kw: [("delete_event", args)])
+    done = asyncio.run(chat.reply(phone.id, person, "Tomorrow at 15:00.", "pairing"))
+    assert done.actions == ["Termin gelöscht: Training."] and "cancelled" not in done.answer
+    assert book.events() == [first]
+
+
+@pytest.mark.parametrize("claim", ["Termin gelöscht: Training.", "Appointment cancelled."])
+def test_only_verified_calendar_confirmations_pass_the_speech_filter(claim: str) -> None:
+    speech = HonestSpeech()
+    assert not speech.speak(claim)
+    speech.allow(claim)
+    assert speech.speak(claim) == claim
+    speech.allow_claims(False)
+    assert not speech.speak(claim)
+
+
+def test_control_centre_can_select_one_of_two_identical_later_events(store: Store) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    later = NOW + timedelta(days=20)
+    first = book.add_event(person.id, "Training", later)
+    second = book.add_event(person.id, "Training", later)
+    client = local_client(create_app(store=store))
+    route = "/api/control/calendar/events"
+    assert not client.get(route).json()
+    rows = client.get(route, params={"day": later.date().isoformat()}).json()
+    assert [row["event_id"] for row in rows] == [first.id, second.id]
+    chosen = f"{route}/{second.id}?version={rows[1]['version']}"
+    assert client.delete(chosen).status_code == 204
+    assert book.events() == [first]
+    replacement = book.add_event(None, "Training", later)
+    assert replacement.id == second.id
+    assert client.delete(chosen).status_code == 409
+    assert book.events() == [first, replacement]
+
+
+def test_control_centre_needs_an_explicit_whole_series_confirmation(store: Store) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    series = book.add_event(person.id, "Training", TOMORROW, rrule="FREQ=WEEKLY")
+    client = local_client(create_app(store=store))
+    route = f"/api/control/calendar/events/{series.id}?version={series.version}"
+    assert client.delete(route).status_code == 400
+    assert book.events() == [series]
+    assert client.delete(f"{route}&entire_series=true").status_code == 204
+    assert not book.events()

@@ -38,6 +38,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from pebbo import clock
 from pebbo.briefing import personal_lines
+from pebbo.calendars.storage import CalendarView, calendar_book
 from pebbo.routines.model import ROUTINE_TOOLS
 from pebbo.routines.talk import RoutineTalk
 from pebbo.routines.tools import one_step
@@ -535,6 +536,7 @@ class ActionAgent:
         cuts: int | None = None,
         lost: int | None = None,
         word_missing: bool = False,
+        calendar: CalendarView | None = None,
     ) -> list[tuple[str, ToolResult]]:
         """Decide what to do after a sentence and do it.
 
@@ -565,6 +567,7 @@ class ActionAgent:
             lost=lost,
             origin=self._origin,
             pairing=self._pairing,
+            calendar=calendar,
         )
         last = messages[-1] if messages else {}
         if last.get("role") == "user" and isinstance(last.get("content"), str):
@@ -574,6 +577,8 @@ class ActionAgent:
         if pending is not None:
             results.append(("introduce", pending))
         if all(self._decider):
+            if person is not None and not unsure and tool_context.calendar is None:
+                tool_context.calendar = calendar_book(self._state.store).view(person.id)
             results += await self._decide_and_act(person, messages, tool_context, word_missing)
         if results:
             logger.info("Actions: {}", ", ".join(f"{name} ({result.outcome})" for name, result in results))
@@ -874,6 +879,9 @@ class PersonalContext(FrameProcessor):
                     cuts=cuts,
                     lost=lost,
                     word_missing=word_missing,
+                    calendar=calendar_book(self._state.store).view(self._speaker.id)
+                    if self._speaker
+                    else None,
                 )
             )
             self._acting = task
@@ -1068,12 +1076,19 @@ class PersonalContext(FrameProcessor):
         cuts: int,
         lost: int | None,
         word_missing: bool,
+        calendar: CalendarView | None,
     ) -> None:
         results: list[tuple[str, ToolResult]] = []
         talk = self._state.routines
         try:
             results = await self._agent.act(
-                speaker, messages, unsure=unsure, cuts=cuts, lost=lost, word_missing=word_missing
+                speaker,
+                messages,
+                unsure=unsure,
+                cuts=cuts,
+                lost=lost,
+                word_missing=word_missing,
+                calendar=calendar,
             )
         finally:
             say = confirmation(results)

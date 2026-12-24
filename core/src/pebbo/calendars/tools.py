@@ -7,7 +7,7 @@ from typing import Any
 
 from pebbo import clock
 from pebbo.calendars.ics import day_window
-from pebbo.calendars.storage import Occurrence, calendar_book, spoken_occurrence
+from pebbo.calendars.storage import CalendarBook, CalendarEvent, Occurrence, calendar_book, spoken_occurrence
 from pebbo.store import Person, Store
 from pebbo.tools.memory import similarity
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, speaker, text_argument
@@ -134,9 +134,33 @@ def _cancel_day(value: str, reference: datetime) -> date:
     return day
 
 
+def _prepare_cancellation(context: ToolContext) -> None:
+    if context.calendar is None and not context.unsure:
+        context.calendar = calendar_book(context.store).view(speaker(context).id)
+
+
+def _matching_events(
+    events: tuple[CalendarEvent, ...], reference: datetime, day: date | None, at: time | None
+) -> list[CalendarEvent]:
+    if day is None:
+        # No horizon can prove a series has no later occurrence. Ask for a date when one competes.
+        return list(events)
+    window = day_window(day, reference.tzinfo or clock.timezone())
+    return [
+        item.event
+        for item in CalendarBook.expand(events, *window, require_complete=True)
+        if item.start.date() == day and (at is None or (not item.all_day and item.start.time() == at))
+    ]
+
+
 async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     person = speaker(context)
-    reference = clock.now()
+    seen = context.calendar
+    if context.unsure or seen is None or seen.person_id != person.id or seen.person_name != person.name:
+        return ToolResult(ok=False, outcome="denied")
+    if getattr(context.state, "by_phone", False) and not context.origin.startswith("phone:"):
+        return ToolResult(ok=False, outcome="revoked")
+    reference = seen.reference
     what = arguments.get("what")
     household = arguments.get("household")
     try:
@@ -162,24 +186,22 @@ async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolR
             outcome="invalid",
         )
 
-    book = calendar_book(context.store)
-    seen = book.cancellation_candidates(person.id, what)
-    if seen is None:
-        return ToolResult(ok=False, outcome="denied")
-    start = datetime.combine(reference.date(), time(), reference.tzinfo)
-    matches = [
-        item
-        for item in book.expand(seen.events, start, start + timedelta(days=60))
-        if item.start >= start
-        and (day is None or item.start.date() == day)
-        and (at is None or (not item.all_day and item.start.time() == at))
-        and (household is None or (item.event.person_id is None) == household)
-    ]
+    events = tuple(
+        event for event in seen.named(what) if household is None or (event.person_id is None) == household
+    )
+    try:
+        matches = _matching_events(events, reference, day, at)
+    except (ValueError, OverflowError):
+        return ToolResult(
+            "Ich kann die Termine nicht sicher prüfen. Bitte wähle den Tag im Kontrollzentrum aus.",
+            ok=False,
+            outcome="incomplete",
+        )
     if context.still_stands is not None and (stopped := context.still_stands()) is not None:
         return stopped
     if not matches:
         return ToolResult(
-            "In den nächsten 60 Tagen finde ich keinen passenden Termin. Bitte prüfe Titel und Tag.",
+            "Ich finde keinen passenden Termin. Bitte prüfe Titel und Tag.",
             ok=False,
             outcome="missing",
         )
@@ -191,19 +213,21 @@ async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolR
             outcome="ambiguous",
         )
     item = matches[0]
-    if item.event.source_id is not None:
+    if item.source_id is not None:
         return ToolResult(
             "Dieser Termin kommt aus einem abonnierten Kalender. Den kann ich nur lesen.",
             ok=False,
             outcome="read-only",
         )
-    if item.event.rrule:
+    if item.rrule:
         return ToolResult(
             "Einzelne Termine einer Serie kann ich nicht löschen.", ok=False, outcome="recurring"
         )
-    if not item.all_day and item.start.timestamp() < reference.timestamp():
+    if not item.all_day and item.starts_at < reference.timestamp():
         return ToolResult("Dieser Termin hat schon begonnen.", ok=False, outcome="invalid")
-    if not book.cancel_event(seen, item.event):
+    if not calendar_book(context.store).cancel_event(
+        seen, item, origin=context.origin, pairing=context.pairing
+    ):
         return ToolResult(
             "Ich konnte diesen Termin nicht löschen. Bitte prüfe ihn noch einmal.",
             ok=False,
@@ -278,6 +302,8 @@ def register_calendar_tools(registry: ToolRegistry) -> None:
                 "additionalProperties": False,
                 "required": ["what"],
             },
+            consent=True,
+            prepare=_prepare_cancellation,
             run=delete_event,
         )
     )
