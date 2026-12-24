@@ -26,6 +26,7 @@ from clients import local_client
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from loguru import logger
+from ports import silent_port
 
 from pebbo import netguard, settings
 from pebbo.__main__ import main
@@ -122,14 +123,8 @@ def clean_process() -> Iterator[None]:
     logger.remove()  # A command may have added this test's own standard error.
 
 
-def closed_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
 def this_computer() -> ComputeDevice:
-    return ComputeDevice(0, "Dieser Rechner", f"http://127.0.0.1:{closed_port()}/v1", MODEL, 0)
+    return ComputeDevice(0, "Dieser Rechner", f"http://127.0.0.1:{silent_port()}/v1", MODEL, 0)
 
 
 def store_as_before(store: Store, address: str, name: str = "Worker") -> int:
@@ -315,7 +310,7 @@ def test_a_check_only_counts_for_the_address_it_was_made_for(worker: Worker) -> 
     router.refresh()
     assert router.current().id == device.id
 
-    moved = router.set_address(device.id, f"http://127.0.0.1:{closed_port()}/v1")
+    moved = router.set_address(device.id, f"http://127.0.0.1:{silent_port()}/v1")
 
     # Until the new address answered, Pebbo does not send a conversation there.
     assert moved is not None and router.reachable(moved) is None and router.current().id == 0
@@ -328,11 +323,15 @@ def test_a_check_only_counts_for_the_address_it_was_made_for(worker: Worker) -> 
 
 @pytest.fixture
 def instance(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Path:
-    """A synthetic instance whose own language model does not answer."""
+    """A synthetic instance whose own language model does not answer.
+
+    Its port and the one of its language model are held without listening until the test ends, so
+    nothing else on this computer can appear there. The doctor finds the port taken and unanswered.
+    """
     data_dir = tmp_path / "Pebbo Büro"
-    values = (f"llm_base_url=http://127.0.0.1:{closed_port()}/v1", f"llm_model={MODEL}", "whisper_device=cpu")
+    values = (f"llm_base_url=http://127.0.0.1:{silent_port()}/v1", f"llm_model={MODEL}", "whisper_device=cpu")
     arguments = [part for value in values for part in ("--set", value)]
-    assert main(["setup", "--data-dir", str(data_dir), "--set", f"port={closed_port()}", *arguments]) == 0
+    assert main(["setup", "--data-dir", str(data_dir), "--set", f"port={silent_port()}", *arguments]) == 0
     capsys.readouterr()
     return data_dir
 
@@ -419,7 +418,7 @@ def test_the_model_download_does_not_ask_a_stored_address_that_is_no_longer_acce
     store_as_before(store, f"http://127.0.0.1:{worker.port}/v1?key={SECRET}")
     store_as_before(store, f"http://worker.test:{worker.port}/v1")
     store.close()
-    config = VoiceConfig(llm_base_url=f"http://127.0.0.1:{closed_port()}/v1", llm_model=MODEL)
+    config = VoiceConfig(llm_base_url=f"http://127.0.0.1:{silent_port()}/v1", llm_model=MODEL)
 
     with pytest.raises(SetupError, match="No Ollama answers") as refused:
         prepare_language_model(config, database)
@@ -447,7 +446,7 @@ def setup(data_dir: Path, capsys: pytest.CaptureFixture[str], *arguments: str) -
 BEFORE = f"http://{EVERYWHERE}:11434/v1"
 
 
-def test_a_stored_setting_that_is_no_longer_accepted_stops_every_command_without_being_used(
+def test_a_stored_setting_that_is_no_longer_accepted_stops_serve_the_download_and_setup(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = write_settings(tmp_path, llm_base_url=BEFORE, port="8123")
@@ -638,21 +637,24 @@ def test_doctor_names_where_the_control_centre_opens(
 def test_doctor_finds_the_real_core_of_a_synthetic_instance(
     instance: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    port = port_of(instance)
-    options = {**SERVER_OPTIONS, "host": "127.0.0.1", "port": port}
-    server = uvicorn.Server(uvicorn.Config(create_app(), **options))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    try:
-        deadline = time.monotonic() + 10
-        while not server.started and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert server.started
+    # The core gets a socket the test already owns, so the port is never free in between.
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = int(listener.getsockname()[1])
+        assert setup(instance, capsys, "--set", f"port={port}")[0] == 0
+        server = uvicorn.Server(uvicorn.Config(create_app(), **SERVER_OPTIONS))
+        thread = threading.Thread(target=server.run, args=([listener],), daemon=True)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not server.started and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert server.started
 
-        _code, items, _printed = run_doctor(instance, capsys)
-    finally:
-        server.should_exit = True
-        thread.join(10)
+            _code, items, _printed = run_doctor(instance, capsys)
+        finally:
+            server.should_exit = True
+            thread.join(10)
+            assert not thread.is_alive()
 
     assert items["port"]["status"] == "ok" and "is running" in items["port"]["message"]
     assert items["control_centre"]["status"] == "ok"

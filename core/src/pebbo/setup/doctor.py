@@ -10,8 +10,9 @@ cannot be read, because it can be the one of such an instance.
 It never checks a default in place of what was configured. While the settings file or a ``PEBBO_*``
 variable is not usable, the doctor cannot tell which addresses, models and files this instance
 uses. It then reports that, contacts and probes nothing and calls nothing fine that it did not
-look at. That is stricter than ``pebbo serve``, which refuses only what ``_check_configuration``
-in :mod:`pebbo.__main__` names and reads every other variable in its own way.
+look at. That is stricter than ``pebbo serve`` and ``download-models``, which check only a few
+variables before they start (``_check_configuration`` in :mod:`pebbo.__main__`). What becomes of
+another variable after that is not something the doctor can tell.
 """
 
 from __future__ import annotations

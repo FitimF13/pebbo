@@ -60,7 +60,10 @@ def hold(
             store_as_before(store, f"http://worker.test:{worker.port}/v1?key={SECRET}", "Gaming-PC")
         content = json.dumps({"version": 1, "settings": stored})
         (data_dir / "settings.json").write_text(content, encoding="utf-8")
+        # Making, checking and restoring a backup go on with settings Pebbo cannot use, and say so.
         code, report = cli("create", target, "--data-dir", data_dir)
+        assert code == 0 and items(report)["settings"] == "warning" and unseen(text(report))
+        code, report = cli("verify", target, "--data-dir", data_dir)
         assert code == 0 and items(report)["settings"] == "warning" and unseen(text(report))
         code, report = cli("restore", target, "--into", into)
         assert code == 0 and items(report)["settings"] == "warning" and unseen(text(report))
