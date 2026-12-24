@@ -1,0 +1,394 @@
+/* Pebbo's light. Set on the stage, so the ring also lights the room. */
+.stage {
+  --light: #e8b98a;
+  --strength: 0.12;
+  transition:
+    --light 700ms ease,
+    --strength 700ms ease;
+}
+.stage[data-mode='waking'] {
+  --light: #ffcf96;
+  --strength: 0.5;
+}
+.stage[data-mode='dozing'] {
+  --light: #ffcf96;
+  --strength: 0.32;
+}
+.stage[data-mode='idle'] {
+  --light: #ffcf96;
+  --strength: 0.62;
+}
+.stage[data-mode='listening'] {
+  --light: #ffe7ad;
+  --strength: 1;
+}
+.stage[data-mode='thinking'] {
+  --light: #b797ff;
+  --strength: 0.85;
+}
+.stage[data-mode='speaking'] {
+  --light: #ffb05f;
+  --strength: 0.85;
+}
+.stage[data-mode='muted'] {
+  --light: #ff6464;
+  --strength: 0.7;
+}
+.stage[data-mode='failed'] {
+  --light: #8d8296;
+  --strength: 0;
+}
+
+.robot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.cream-light {
+  stop-color: var(--shell-light);
+}
+.cream-mid {
+  stop-color: var(--shell-mid);
+}
+.cream-shade {
+  stop-color: var(--shell-shade);
+}
+.plum-light {
+  stop-color: var(--plum-light);
+}
+.plum-mid {
+  stop-color: var(--plum-mid);
+}
+.plum-shade {
+  stop-color: var(--plum-shade);
+}
+
+.ground {
+  fill: light-dark(rgb(74 50 70 / 0.35), rgb(0 0 0 / 0.65));
+}
+.ring-halo {
+  fill: var(--light);
+  opacity: calc(var(--strength) * (0.9 + var(--level) * 0.6));
+}
+.ring {
+  fill: color-mix(in oklab, var(--light) calc(30% + var(--strength) * 90%), var(--plum-shade));
+}
+.ring-core {
+  fill: none;
+  stroke: color-mix(in oklab, var(--light), #fffaf0 65%);
+  stroke-width: 5;
+  opacity: calc(var(--strength) * (0.7 + var(--level) * 0.3));
+}
+.torso-light {
+  fill: var(--light);
+  opacity: calc(var(--strength) * 0.35);
+}
+.speaker circle,
+.mics circle {
+  fill: light-dark(#5b4c55, #2b2231);
+}
+.neck {
+  fill: light-dark(#8a7368, #2c2230);
+  opacity: 0.5;
+}
+.bezel {
+  fill: light-dark(#dccabb, #7d6d74);
+}
+.reflection {
+  fill: #fff;
+  opacity: 0.07;
+}
+.hinge {
+  fill: var(--plum-mid);
+}
+.wing-light,
+.sparks path {
+  transition: opacity 400ms;
+  opacity: calc(0.3 + var(--strength) * 0.7);
+}
+.wing-light {
+  fill: color-mix(in oklab, var(--light), #fff2dc 45%);
+}
+.sparks path {
+  fill: none;
+  stroke: color-mix(in oklab, var(--light), #fff2dc 45%);
+  stroke-width: 7;
+  stroke-linecap: round;
+}
+
+/* Posture ---------------------------------------------------------------- */
+
+.robot :is(.upper, .head, .cap, .wing) {
+  transition: transform 600ms var(--spring);
+}
+.upper {
+  transform-origin: 200px 350px;
+}
+.head {
+  transform-origin: 200px 256px;
+}
+.cap {
+  transform-origin: 200px 92px;
+}
+.wing {
+  transform-origin: 0 8px;
+}
+
+/* Asleep: the head sinks, the cap slides over the brow like a night cap, the wings hang. */
+.robot:is([data-mode='asleep'], [data-mode='dozing']) {
+  .head {
+    transform: translateY(7px) rotate(-3deg);
+  }
+  .cap {
+    transform: translate(-7px, 7px) rotate(-8deg);
+  }
+  .wing {
+    transform: rotate(-24deg);
+  }
+  .upper {
+    animation: breathe 5s ease-in-out infinite;
+  }
+}
+/* Dozing keeps an ear open for "Hey Pebbo". */
+.robot[data-mode='dozing'] {
+  .wing {
+    transform: rotate(-10deg);
+  }
+  .ring-core {
+    animation: glimmer 4s ease-in-out infinite;
+  }
+}
+.robot[data-mode='waking'] {
+  .cap {
+    animation: hop 900ms var(--spring) infinite;
+  }
+  .head {
+    animation: shake-off 1800ms ease-in-out infinite;
+  }
+}
+.robot[data-mode='idle'] {
+  .head {
+    animation: look-around 9s ease-in-out infinite;
+  }
+  .upper {
+    animation: breathe 4.2s ease-in-out infinite;
+  }
+}
+.robot[data-mode='listening'] {
+  .head {
+    transform: translateY(-3px) rotate(4deg);
+  }
+  .wing {
+    transform: rotate(14deg) scale(1.05);
+  }
+}
+.robot[data-mode='thinking'] {
+  .head {
+    transform: rotate(-5deg);
+  }
+  .ring-core {
+    animation: glimmer 1.3s ease-in-out infinite;
+  }
+  .sparks path {
+    animation: spark 1.2s ease-in-out infinite;
+  }
+  .sparks path:nth-child(2) {
+    animation-delay: 160ms;
+  }
+  .sparks path:nth-child(3) {
+    animation-delay: 320ms;
+  }
+}
+.robot[data-mode='speaking'] {
+  .head {
+    transform: translateY(calc(var(--level) * -4px));
+    transition-duration: 120ms;
+  }
+  .wing {
+    animation: flutter 760ms ease-in-out infinite alternate;
+  }
+}
+.robot[data-mode='muted'] .wing {
+  transform: rotate(-30deg) scale(0.94);
+}
+.robot[data-mode='failed'] {
+  .head {
+    transform: translateY(5px) rotate(6deg);
+  }
+  .cap {
+    transform: translate(6px, 3px) rotate(9deg);
+  }
+  .wing {
+    transform: rotate(-32deg);
+  }
+}
+
+@keyframes breathe {
+  50% {
+    transform: scale(1.012, 0.985);
+  }
+}
+@keyframes glimmer {
+  50% {
+    opacity: 0.12;
+  }
+}
+@keyframes spark {
+  50% {
+    opacity: 0.2;
+  }
+}
+@keyframes hop {
+  40% {
+    transform: translateY(-9px) rotate(4deg);
+  }
+}
+@keyframes shake-off {
+  25% {
+    transform: rotate(-4deg);
+  }
+  75% {
+    transform: rotate(4deg);
+  }
+}
+@keyframes look-around {
+  20%,
+  34% {
+    transform: rotate(-3.5deg);
+  }
+  56%,
+  72% {
+    transform: rotate(3deg) translateY(-2px);
+  }
+}
+@keyframes flutter {
+  from {
+    transform: rotate(-3deg);
+  }
+  to {
+    transform: rotate(10deg);
+  }
+}
+
+/* Face ------------------------------------------------------------------- */
+
+.face {
+  display: block;
+  overflow: visible;
+}
+.face-features {
+  transition: transform 500ms var(--spring);
+}
+.eye {
+  fill: none;
+  stroke: #fff1dc;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition:
+    d 260ms ease,
+    stroke-width 260ms ease,
+    transform 110ms ease;
+}
+.mouth {
+  fill: #ff98a2;
+  stroke: #ff98a2;
+  stroke-width: 3;
+  stroke-linejoin: round;
+  transition:
+    d 260ms ease,
+    stroke 260ms,
+    stroke-width 260ms;
+}
+.mouth[data-speaking='true'] {
+  transition-duration: 70ms;
+}
+.mouth-line {
+  fill: none;
+  stroke: #fff1dc;
+  stroke-width: 6;
+}
+.tongue {
+  fill: #ffc3c6;
+  transition: opacity 160ms;
+}
+.blush {
+  fill: #ff8fa3;
+  transition: opacity 400ms;
+}
+.blush-lines {
+  fill: none;
+  stroke: #ffd3bd;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  transition: opacity 300ms;
+}
+
+.sign {
+  fill: none;
+  stroke: #fff1dc;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sign-thinking {
+  fill: #d9c6ff;
+  stroke: none;
+}
+.sign-muted {
+  stroke: #ff8585;
+}
+.sign-offline {
+  stroke: #c9bdd4;
+}
+.sign-sleeping path {
+  animation: drift 3.6s ease-in-out infinite;
+}
+.sign-sleeping path:last-child {
+  animation-delay: 1.2s;
+}
+.sign-listening path {
+  animation: hear 1.5s ease-in-out infinite;
+}
+.sign-listening path:last-child {
+  animation-delay: 220ms;
+}
+.sign-thinking circle {
+  animation: think 1.5s ease-in-out infinite;
+}
+.sign-thinking circle:nth-child(2) {
+  animation-delay: 200ms;
+}
+.sign-thinking circle:nth-child(3) {
+  animation-delay: 400ms;
+}
+
+@keyframes drift {
+  0% {
+    opacity: 0;
+    transform: translate(-4px, 6px);
+  }
+  45% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(4px, -7px);
+  }
+}
+@keyframes hear {
+  50% {
+    opacity: 0.25;
+  }
+}
+@keyframes think {
+  0%,
+  100% {
+    opacity: 0.3;
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
