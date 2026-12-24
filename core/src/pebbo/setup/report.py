@@ -1,7 +1,8 @@
 """The result of a setup or doctor run, for people and as JSON for agents.
 
-Reports are meant to be shared, so the home directory, credentials in addresses and known
-secrets are removed from every text in one place.
+All reports remove the home directory, credentials in addresses and known secrets. This does
+not make them public. In particular a backup review names people, roles, devices and services
+and gives the release code. It belongs only in the owner's terminal.
 """
 
 from __future__ import annotations
