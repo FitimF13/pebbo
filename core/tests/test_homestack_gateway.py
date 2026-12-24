@@ -10,11 +10,13 @@ import gzip
 import http.client
 import socket
 from collections.abc import Iterator
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 
 import pytest
 from home_pages import Answer, StandIn, gateway
+from ports import silent_port
 
 from pebbo.homestack import browser, layout
 from pebbo.homestack.container import gateway as script
@@ -62,6 +64,18 @@ def home() -> Iterator[StandIn]:
 def origins(home: StandIn) -> Iterator[Origins]:
     with gateway(home.port, home.port) as running:
         yield running
+
+
+def test_the_gateway_keeps_its_ports_during_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def start(self: script.Gateway, host: str, page: int, ports: dict[str, int]) -> None:
+        for port in (page, *ports.values()):
+            with socket.socket() as second, pytest.raises(OSError):
+                second.bind((host, port))
+        raise TimeoutError
+
+    monkeypatch.setattr(script.Gateway, "listen", start)
+    with pytest.raises(TimeoutError), gateway(silent_port(), silent_port()):
+        pytest.fail("the gateway never started")
 
 
 def ask(
@@ -284,9 +298,9 @@ def test_it_is_no_proxy_and_passes_on_nothing_unclear(
     assert home.seen == []
 
 
-def test_a_service_that_does_not_answer_is_named(home: StandIn) -> None:
-    home.close()
-    with gateway(home.port, home.port) as origins:
+def test_a_service_that_does_not_answer_is_named() -> None:
+    port = silent_port()
+    with gateway(port, port) as origins:
         status, headers, body = ask(origins.home_assistant, "/page", {"Sec-Fetch-Dest": "iframe"})
         assert (status, body) == (502, b"This service does not answer.")
         assert policy(headers)["default-src"] == "'self' data: blob:"
@@ -327,10 +341,7 @@ def test_the_command_line(capsys: pytest.CaptureFixture[str]) -> None:
 def test_the_probe_wants_every_port(home: StandIn) -> None:
     async def scenario() -> tuple[bool, bool]:
         open_port = ("127.0.0.1", home.port)
-        closed = await asyncio.start_server(lambda reader, writer: None, "127.0.0.1", 0)
-        port = closed.sockets[0].getsockname()[1]
-        closed.close()
-        await closed.wait_closed()
+        port = silent_port()
         return await script.probe([open_port]), await script.probe([open_port, ("127.0.0.1", port)])
 
     assert asyncio.run(scenario()) == (True, False)
@@ -377,5 +388,5 @@ def test_the_check_notices_services_without_the_gateway(
     assert "Home Assistant opens in a browser outside the local page." in found
     lacking = "this version's Content-Security-Policy and Permissions-Policy."
     assert f"Home Assistant's pages do not carry {lacking}" in found
-    (gone,) = browser.problems(settings)
+    (gone,) = browser.problems(replace(settings, page_port=silent_port()))
     assert gone.startswith("The local page or a service does not answer a browser (")
