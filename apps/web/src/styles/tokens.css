@@ -1,0 +1,66 @@
+/*
+ * Pebbo's palette from the concept art: cream shell, plum pebbles, a dark screen and warm light.
+ * Every text colour keeps a contrast of at least 4.5:1 on its background in both schemes,
+ * styles/styles.test.ts checks it.
+ */
+:root {
+  color-scheme: light dark;
+
+  --page: light-dark(#f6efe8, #15111a);
+  --surface: light-dark(#fffcf8, #221c2a);
+  --surface-sunk: light-dark(#ede2d8, #1b1621);
+  --line: light-dark(#e0d2c5, #372e42);
+  --field-line: light-dark(#85778f, #83759a);
+
+  --text: light-dark(#2f2637, #f6eee6);
+  --text-muted: light-dark(#5f536c, #b9acc6);
+  --accent: light-dark(#5f4c7a, #cdbbe8);
+  --on-accent: light-dark(#ffffff, #1c1524);
+  --accent-soft: light-dark(#e6dcee, #352b43);
+
+  --danger: light-dark(#96222f, #ffb1b1);
+  --danger-soft: light-dark(#fbe2df, #42212a);
+  --success: light-dark(#1c6341, #8adfb2);
+  --success-soft: light-dark(#dcefe2, #1c3529);
+  --notice: light-dark(#6b4310, #ffd7a1);
+  --notice-soft: light-dark(#fdeace, #3b2d1a);
+
+  /* The room behind Pebbo. */
+  --wall: light-dark(#e9dfe8, #17121e);
+  --wall-high: light-dark(#f7f1f1, #0f0c14);
+  --desk: light-dark(#e8d4c2, #211925);
+  --desk-near: light-dark(#f1e4d7, #15101a);
+  --desk-edge: light-dark(#d5bca7, #33273a);
+
+  /* Pebbo's screen, dark in both schemes. The navigation is made of it, too. */
+  --screen: #17131c;
+  --screen-raised: #2b2434;
+  --screen-text: #f6eee6;
+  --screen-muted: #b9acc6;
+  --glow: #ffd9a8;
+
+  --shell-light: light-dark(#fffaf3, #cfc0b6);
+  --shell-mid: light-dark(#f0e4d8, #a8988f);
+  --shell-shade: light-dark(#cdb9a7, #665764);
+  --plum-light: light-dark(#a893c1, #8672a0);
+  --plum-mid: light-dark(#8a75a4, #64527c);
+  --plum-shade: light-dark(#5d4a76, #352a45);
+
+  --radius: 1.25rem;
+  --radius-small: 0.8rem;
+  --pebble: 58% 42% 52% 48% / 54% 56% 44% 46%;
+  --shadow: 0 1px 2px light-dark(rgb(60 40 70 / 0.08), rgb(0 0 0 / 0.4)), 0 10px 30px light-dark(rgb(60 40 70 / 0.07), rgb(0 0 0 / 0.25));
+  --spring: cubic-bezier(0.34, 1.5, 0.5, 1);
+}
+
+/* Registered so the light of the room can fade from one colour to the next. */
+@property --light {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #ffcf96;
+}
+@property --strength {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0.5;
+}

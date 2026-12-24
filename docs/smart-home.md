@@ -35,7 +35,7 @@ The MCP server's option **Require an administrator account** is on by default. I
 
 ## 4. Add it in Pebbo
 
-1. Open Pebbo's control centre, tab **Integrationen**.
+1. Open Pebbo's control centre, section **Integrationen**.
 2. Enter a name (for example "Home Assistant"), the address from step 1 (for example `http://192.168.1.20:8123/api/mcp/assist`) and the token from step 3.
 3. Choose who may use it:
    - **Haushalt** (default): recognised household members.
@@ -73,12 +73,13 @@ Any MCP server with Streamable HTTP can be added the same way. Pebbo applies the
 
 ### Public addresses
 
-An MCP server outside the home network is refused unless **Öffentliche Adresse erlauben** is ticked for it. Only then does Pebbo add exactly that host to its network guard. The control centre shows every allowed public host next to its server ("Öffentliche Adresse erlaubt: …"), and the host is removed from the guard again when the server is switched off, changed or removed. This is off by default and not needed for Home Assistant at home.
+An MCP server outside the home network is refused unless **Öffentliche Adresse erlauben** is switched on for it. Only then does Pebbo add exactly that host to its network guard. The control centre shows every allowed public host next to its server ("Öffentliche Adresse erlaubt: …"), and the host is removed from the guard again when the server is switched off, changed or removed. This is off by default and not needed for Home Assistant at home.
 
 ## Troubleshooting
 
 | Shown in the control centre | Meaning |
 | --- | --- |
+| Noch nicht verbunden. | Pebbo has just started and has not reached the server yet. The page updates by itself. |
 | Nicht erreichbar | Pebbo could not connect. Check the address, the port and that Home Assistant is running. |
 | Der Server hat den Zugangstoken abgelehnt. | The token is wrong, revoked, or its user is not an administrator while the server requires one. |
 | Diese Adresse liegt nicht im Heimnetz. | The address resolves to a public IP. Use the local address of Home Assistant. |
