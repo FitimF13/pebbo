@@ -87,6 +87,12 @@ class AnnouncementEndFrame(DataFrame):
 
 
 @dataclass
+class AnnouncementStopFrame(InterruptionFrame):
+    """Stops an announcement that is being played. Unlike any other interruption it does not mean
+    that the person cut Pebbo off: a cough, or someone at another Pebbo, is enough for it."""
+
+
+@dataclass
 class AnnouncementProbeFrame(DataFrame):
     """Travels through the audio output and back, behind everything that is still to play."""
 
@@ -121,6 +127,8 @@ class Announcements:
         self._loop: asyncio.AbstractEventLoop | None = None
         # Stops the audio output at once. Set by whoever sits at the output.
         self.cutter: Callable[[], None] | None = None
+        # Told when an announcement that was being played is over, whatever became of it.
+        self.on_over: Callable[[], None] = lambda: None
 
     async def say(self, text: str, allowed: Allowed, queue: Callable[[Frame], Awaitable[None]]) -> Said:
         """Say one private announcement and report what became of it.
@@ -234,13 +242,19 @@ class Announcements:
         self.resolve(number, "played" if whole else "lost")
 
     def resolve(self, number: int, said: Said) -> None:
-        announcement = self._waiting.pop(number, None)
+        announcement = self._take(number)
         if announcement is not None and not announcement.said.done():
             announcement.said.set_result(said)
 
+    def _take(self, number: int) -> _Announcement | None:
+        announcement = self._waiting.pop(number, None)
+        if announcement is not None and announcement.stage == "playing":
+            self.on_over()
+        return announcement
+
     def _abort(self, number: int) -> None:
         """Nobody waits for this announcement any more. It must not be heard after this."""
-        announcement = self._waiting.pop(number, None)
+        announcement = self._take(number)
         if announcement is not None and announcement.stage == "playing":
             self._cut()
 
@@ -303,7 +317,7 @@ def private_speech_path(
     Args:
         announcements: The private announcements of the conversation.
         synthesis: Speech synthesis and whatever shapes its audio, in order.
-        output: The audio output last. Before it only processors that pass speech on at once.
+        output: The audio output, with only processors around it that pass everything on at once.
         on_say: Told the text before it is handed to speech synthesis.
         on_play: Told the text once its audio was let go to the body.
     """
@@ -481,7 +495,7 @@ class AnnouncementHold(FrameProcessor):
 class PlaybackReceipt(FrameProcessor):
     """Reports a private announcement as played once all of its audio left for the body.
 
-    Sits right after the audio output, which passes a frame on only after the audio before
+    Sits behind the audio output, which passes a frame on only after the audio before
     it was written, passes audio on only if the body took it, and drops what an
     interruption cut off.
     """
@@ -497,6 +511,11 @@ class PlaybackReceipt(FrameProcessor):
     def cut(self) -> None:
         """Stop the audio output: what was not handed to the body yet is dropped."""
         self._cutting = self.create_task(self.broadcast_interruption(), "stop a private announcement")
+
+    async def broadcast_frame(self, frame_cls: type[Frame], **kwargs: Any) -> None:
+        # The only interruption that begins here is the one of ``cut``.
+        stops = frame_cls is InterruptionFrame
+        await super().broadcast_frame(AnnouncementStopFrame if stops else frame_cls, **kwargs)
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)

@@ -17,7 +17,7 @@ Pebbo keeps listening while it speaks and distinguishes:
 
 | The person says | Pebbo |
 | --- | --- |
-| A backchannel such as "mhm", "ja", "genau" (yes, exactly) | Keeps talking |
+| A backchannel such as "mhm", "ja", "genau" (yes, exactly) or "danke" (thanks) | Keeps talking, and still does what was asked for |
 | A stop word or a real correction such as "stopp" or "nein, morgen" (no, tomorrow) | Stops at once and listens |
 | Only "warte mal" or "Moment" (hold on) | Stops and listens without answering |
 | Something while music plays | Lowers the music when it hears the wake word |
@@ -94,7 +94,7 @@ Safety rules:
 - Every run is logged with its trigger, the checked conditions and the actions taken.
 - Each routine has a cooldown and a daily limit.
 
-Current state: teaching, confirming, pausing, trying and the run log work as described, see [routines](routines.md). Triggers are a time, sunrise or sunset, someone arriving or leaving (from voice presence only for now), and device changes reported by an integration. Calendar event triggers, push actions and requests to the other instance are still open. Pebbo points out an active routine with the same trigger while teaching. A yes counts only for the question Pebbo just asked in the same conversation. The control centre can pause, resume, approve, test and delete routines; editing a saved routine there is still open.
+Current state: teaching, confirming, pausing, trying and the run log work as described, see [routines](routines.md). Triggers are a time, sunrise or sunset, someone arriving or leaving (from voice presence only for now), and device changes reported by an integration. Calendar event triggers, push actions and requests to the other instance are still open. Pebbo points out an active routine with the same trigger while teaching. A yes counts only for the question Pebbo just asked in the same conversation. The control centre can pause, resume, approve, test and delete routines; editing a saved routine there is still open. What needs the owner can also be approved in the chat of the owner's paired phone while teaching it, see [safety rules](routines.md#safety-rules).
 
 ## People, voices and guests
 
@@ -184,11 +184,11 @@ The full control centre runs in the browser and is served by the core. It manage
 
 - **Languages:** German and English with a switch that the browser remembers. Dates follow the region of the browser. Texts that Pebbo wrote itself, such as routine descriptions, stay German for now (decision 105).
 - **Every section** has its own address, for example `#/control/calendar`, and says when it is loading, empty, not allowed or shows the last known state because the core does not answer.
-- **Safe to use:** deleting, removing and disconnecting ask first and name what is lost with it. Every error stays in view until it is read, no other error or success message covers it, and what was typed is kept. A double click cannot decide about the next voice or handoff, which nobody has read yet.
+- **Safe to use:** deleting, removing and disconnecting ask first and name what is lost with it. The error of an action names its area, for example "Handys:", and so does the button that closes it. It stays in view until someone closes it, until the next action in the same area works or fails for another reason, or until someone leaves the section. An error about people or new voices stays in every section, because these requests appear in all of them. No other error or success message covers it, and what was typed is kept. A double click cannot decide about the next voice or handoff, which nobody has read yet.
 - **Voices need a yes:** for a voice nobody knows, the control centre suggests no one. Turning voice recognition off asks first, because the core deletes the stored voice; turning it on again does not bring it back.
 - **Says what really happened:** a handoff counts as delivered only when the other instance confirmed it, and "Neu verbinden" says whether the connection came about.
 - **Mute everywhere:** while Pebbo is awake, the control centre has a mute button too.
-- **Accessible:** everything works with the keyboard, keeps the focus close by when something disappears, also when the page refreshes by itself, or an error is closed, has a name for screen readers and keeps a contrast of at least 4.5:1 for text, in light and dark colours. On narrow windows the navigation folds into a menu.
+- **Accessible:** everything works with the keyboard, keeps the focus close by when something disappears, also when the page refreshes by itself, an error is closed or the entry behind an open question is gone, and leaves it where someone has put it since. Everything has a name for screen readers and keeps a contrast of at least 4.5:1 for text, in light and dark colours. On narrow windows the navigation folds into a menu, which closes when the keyboard moves on. In a window of 320 CSS pixels with text at 200 %, nothing scrolls the page sideways and every control stays in reach, see [what was measured](development.md#layout-check-in-a-browser).
 
 ## Settings: compute devices and providers
 

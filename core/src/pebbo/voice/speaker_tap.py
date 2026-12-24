@@ -29,7 +29,7 @@ _MAX_SECONDS = 20
 _PRE_ROLL_SECONDS = 1.0
 # Speech after a longer silence is a new utterance. Without this limit, what a person said a
 # while ago would be identified together with what someone else says now, and sound like them.
-_JOIN_SECONDS = 5.0
+JOIN_SECONDS = 5.0
 
 
 class SpeakerTap(FrameProcessor):
@@ -91,7 +91,7 @@ class SpeakerTap(FrameProcessor):
         elif isinstance(frame, VADUserStartedSpeakingFrame) and not self._collecting:
             self._collecting = True
             self._ticket = self._state.speech_began()
-            if self._chunks and self._clock() - self._stopped_at > _JOIN_SECONDS:
+            if self._chunks and self._clock() - self._stopped_at > JOIN_SECONDS:
                 self._chunks = []
             self._joined = bool(self._chunks)
             if not self._chunks:

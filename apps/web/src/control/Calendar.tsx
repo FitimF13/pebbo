@@ -24,7 +24,7 @@ export function Calendar({ people }: { people: Person[] }) {
   const { t } = useI18n();
   const resource = useResource(readCalendar, REFRESH_MS);
   return (
-    <Panel resource={resource}>
+    <Panel area={t.control.sections.calendar.label} resource={resource}>
       {({ events, sources }) => (
         <>
           <Agenda events={events} people={people} run={resource.run} />

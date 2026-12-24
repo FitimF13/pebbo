@@ -1,10 +1,19 @@
 """How a conversation flows: ending turns, holding on and interruptions."""
 
 import asyncio
+import time
 from typing import Any
 
 import pytest
-from pipecat.frames.frames import Frame, InterruptionFrame, LLMContextFrame, TranscriptionFrame
+from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
+from pipecat.frames.frames import (
+    Frame,
+    InterruptionFrame,
+    LLMContextFrame,
+    TranscriptionFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
+)
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.utils.asyncio.task_manager import TaskManager
@@ -13,7 +22,7 @@ from pebbo.store import Store
 from pebbo.voice.assistant import PersonalContext, SpokenAnswer, conversation_messages
 from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, SpokenTextMemory, is_hold_command
 from pebbo.voice.session import ConversationState
-from pebbo.voice.turn_end import TranscriptTurnStopStrategy
+from pebbo.voice.turn_end import UNFINISHED_PAUSE_SECONDS, TranscriptTurnStopStrategy
 
 
 @pytest.mark.parametrize("text", ["Warte mal", "Moment bitte", "Warte, warte!", "Moment mal kurz"])
@@ -52,7 +61,13 @@ def test_hold_on_stops_pebbo_without_an_answer() -> None:
 
 
 class _Analyzer:
-    """Stands in for Smart Turn, which the strategy only stores here."""
+    """Stands in for Smart Turn: it finds every sentence unfinished."""
+
+    async def analyze_end_of_turn(self) -> tuple[EndOfTurnState, None]:
+        return EndOfTurnState.INCOMPLETE, None
+
+    def update_vad_start_secs(self, _seconds: float) -> None:
+        return None
 
 
 def stop_strategy() -> tuple[TranscriptTurnStopStrategy, list[str]]:
@@ -93,6 +108,54 @@ def test_an_unfinished_sentence_still_waits_for_more_speech() -> None:
         await strategy.task_manager.cancel_task(strategy._timeout_task)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("speech_ended_ago", "longest_wait"), [(0.9, 0.3), (3.0, 0.0)])
+def test_the_pause_after_an_unfinished_sentence_counts_from_the_end_of_the_speech(
+    speech_ended_ago: float, longest_wait: float
+) -> None:
+    strategy, stopped = stop_strategy()
+    waits: list[float] = []
+
+    async def wait(timeout: float) -> None:
+        waits.append(timeout)
+
+    strategy._timeout_handler = wait  # type: ignore[method-assign]
+
+    async def run() -> None:
+        strategy._task_manager = TaskManager(loop=asyncio.get_running_loop())
+        strategy._stt_timeout = 1.0
+        # Voice activity detection reports the stop after 0.2 s of silence. Smart Turn and
+        # speech recognition then take their time, and only the transcript starts the turn.
+        reported = time.time() - (speech_ended_ago - 0.2)
+        await strategy.process_frame(VADUserStoppedSpeakingFrame(stop_secs=0.2, timestamp=reported))
+        await strategy.handle_user_turn_started()
+        await strategy.process_frame(TranscriptionFrame("Merk dir bitte", "user", "now", finalized=True))
+        await asyncio.sleep(0)
+
+    asyncio.run(run())
+    # Pipecat would wait another 0.8 s from the transcript on. The person has already been
+    # silent since the end of the speech, so only the rest of the pause is left.
+    assert stopped == [] and UNFINISHED_PAUSE_SECONDS == 1.2
+    assert max(0.0, longest_wait - 0.25) <= waits[-1] <= longest_wait + 0.01
+
+
+def test_a_sentence_that_goes_on_does_not_end_the_turn() -> None:
+    strategy, stopped = stop_strategy()
+
+    async def run() -> None:
+        strategy._task_manager = TaskManager(loop=asyncio.get_running_loop())
+        strategy._stt_timeout = 1.0
+        await strategy.process_frame(VADUserStoppedSpeakingFrame(stop_secs=0.2, timestamp=time.time() - 0.9))
+        await strategy.handle_user_turn_started()
+        await strategy.process_frame(TranscriptionFrame("Merk dir bitte", "user", "now", finalized=True))
+        assert strategy._timeout_task is not None
+        # The person goes on speaking within the pause: the wait is over, the turn stays open.
+        await strategy.process_frame(VADUserStartedSpeakingFrame(start_secs=0.2))
+        await asyncio.sleep(0.4)
+
+    asyncio.run(run())
+    assert stopped == [] and strategy._timeout_task is None
 
 
 def test_an_interrupted_answer_stays_in_the_conversation() -> None:
