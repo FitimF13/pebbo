@@ -13,7 +13,7 @@ import conftest
 import pytest
 import pytest_socket
 from conftest import LOCAL_MODEL_PORT, refused_model_connections
-from guard_phases import resolve, unexpected
+from guard_phases import every_refusal, resolve, unexpected
 from loguru import logger
 from pytest_socket import SocketConnectBlockedError
 
@@ -36,7 +36,7 @@ def test_guard_covers_the_whole_pytest_process(tmp_path: Path) -> None:
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert report.read_text(encoding="utf-8").splitlines() == [
+    phases = [
         "start",
         "module import",
         "collection",
@@ -52,6 +52,7 @@ def test_guard_covers_the_whole_pytest_process(tmp_path: Path) -> None:
         "unconfigure",
         "exit",
     ]
+    assert report.read_text(encoding="utf-8").splitlines() == every_refusal(phases)
 
 
 @pytest.mark.parametrize(("family", "host"), [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")])
