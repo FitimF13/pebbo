@@ -15,7 +15,7 @@ from clients import local_client
 
 from pebbo import phones
 from pebbo.app import create_app
-from pebbo.chat import ChatModel, ChatReply, NotPaired, TextChat
+from pebbo.chat import ROLE_CHANGED, ChatModel, ChatReply, NotPaired, TextChat
 from pebbo.delivery import delivery_for
 from pebbo.routines.storage import routine_book
 from pebbo.routines.tools import NOTHING_OPEN, SAVE_QUESTION
@@ -23,6 +23,7 @@ from pebbo.store import QUOTED_SUMMARY, WITHDRAWN_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ContextSource, ToolContext
 from pebbo.voice import assistant
+from pebbo.voice.brevity import shorten
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
@@ -270,6 +271,32 @@ def test_a_role_change_during_the_decision_lookup_blocks_its_owner_context(home:
     assert decisions == []
     assert home.write(token, "Hallo").status_code == 200
     assert "Schreibtischlampe" not in home.asked()[0]
+
+
+@pytest.mark.parametrize("change", ["role", "pairing"])
+def test_what_ends_while_the_answer_is_prepared_leaves_nothing_in_the_chat(
+    home: Home, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from test_approvals import set_role
+
+    phone, token = home.pair(home.alex)
+
+    def change_then_shorten(text: str) -> str:
+        # The first look after the models is over. Another request can still change something.
+        if change == "role":
+            set_role(home.store, home.alex, "adult")
+        else:
+            home.store.remove_phone(phone)
+        return shorten(text)
+
+    monkeypatch.setattr("pebbo.chat.shorten", change_then_shorten)
+    reply = home.write(token, SURPRISE)
+
+    assert "Gern" not in reply.text and home.chat.history(phone) == []
+    if change == "role":
+        assert reply.status_code == 200 and reply.json()["answer"] == ROLE_CHANGED
+    else:
+        assert reply.status_code == 401
 
 
 @pytest.mark.parametrize("remove_person", [False, True], ids=["phone", "person"])

@@ -25,6 +25,7 @@ from pebbo.chat import (
     NOT_POSSIBLE,
     NOTHING_DONE,
     ONLY_THE_ROUTINE,
+    ROLE_CHANGED,
     TRY_AGAIN,
     ChatModel,
     NotPaired,
@@ -736,6 +737,10 @@ def test_a_role_lost_after_the_question_counts(home: Home, store: Store, sara: P
         return think(kind, body)
 
     home.ollama.brain = demoted_meanwhile
+    # The message was begun as the owner, so its answer is not shown either (decision 138).
+    assert phone.says("Ja", YES) == ROLE_CHANGED
+    assert home.statuses() == ["active"]
+    # Nor does the yes count when it is said again in the new role.
     assert phone.says("Ja", YES) == NOTHING_OPEN
     assert home.statuses() == ["active"]
 
