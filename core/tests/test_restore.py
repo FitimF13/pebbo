@@ -71,14 +71,14 @@ from pebbo.instances.peers import Peers
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import SAMPLE_RATE, SpeakerRecognizer, normalise
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
-from pebbo.setup import backup, credentials, doctor, home, models, restore
+from pebbo.setup import backup, credentials, doctor, home, models, restore, speech
 from pebbo.setup.home import SetupError
 from pebbo.setup.install import SetupOptions, run_setup
 from pebbo.store import Store
 from pebbo.tools import mcp
 from pebbo.tools.memory import introduce
 from pebbo.tools.registry import ToolContext
-from pebbo.voice.session import ConversationState
+from pebbo.voice.session import ConversationState, SpokenTurn, Voice
 
 # The fixtures of the backup tests.
 __all__ = ["clean_process", "data_dir", "database", "password_file", "services", "target"]
@@ -188,7 +188,7 @@ def lived_in(database: Path, services: Services) -> SimpleNamespace:
     assert client.post("/api/control/devices/pair", json={"code": body_code}).status_code == 200
     body = client.post("/xiaozhi/ota/", json=BOOT, headers=BODY).json()["websocket"]["token"]
     open_body = client.post("/xiaozhi/ota/", json=BOOT, headers=NEW_BODY).json()["activation"]["code"]
-    peer = peers.accept(peers.invite(), "Werkstatt", services.url, PEER_TOKEN)
+    peer = peers.accept(peers.invite(), "Werkstatt", "http://192.168.51.12:8100", PEER_TOKEN)
     invite = peers.invite()
     handoff = peers.prepare("Alex", "synthetic open handoff", "Büro").id
     claim = store.add_voice_claim("Mia", np.ones(4, dtype=np.float32)).id
@@ -237,6 +237,7 @@ def lived_in(database: Path, services: Services) -> SimpleNamespace:
             now=now,
             expires_at=now + 9000,
             max_open=5,
+            voice_epoch=None,
         )
         assert approval is not None
         return approval.id
@@ -290,7 +291,8 @@ def test_a_backup_becomes_an_instance_only_after_its_review(
     code, report = cli("restore", target, "--into", into)
     assert code == 0 and items(report) == items(preview) | {"instance": "created"}
     assert "1 phone(s), 1 body or bodies, 2 other instance(s) and 3 pairing(s)" in message(report, "pairings")
-    assert "2 request(s) or call(s) and 1 handoff(s)" in message(report, "decisions")
+    assert message(report, "decisions") == "Closed without an effect: 2 request(s) or call(s)."
+    assert message(report, "handoffs").startswith("Closed as not confirmed: 1 handoff(s)")
     assert "1 voice fingerprint(s) and 1 question(s)" in message(report, "voices")
     assert "2 routine(s)" in message(report, "routines")
     assert len(report["next"]) == 1 and "pebbo backup review --data-dir" in report["next"][0]
@@ -411,10 +413,15 @@ def test_nothing_a_client_kept_from_before_works_at_the_same_address(
     assert client.post("/api/app/pair", json={"code": old.phone_code}).status_code == 404
     # A body and another instance.
     assert store.device_by_token(old.body) is None and store.devices() == []
-    handoff = {"person": "Alex", "content": "synthetic late handoff"}
-    assert client.post("/api/peer/handoff", headers=bearer(old.peer), json=handoff).status_code == 401
+    handoff = {
+        "person": "Alex",
+        "content": "synthetic late handoff",
+        "destination": "Zuhause",
+        "delivery": "1" * 32,
+    }
+    assert client.post("/api/peer/v2/handoff", headers=bearer(old.peer), json=handoff).status_code == 401
     pairing = {"code": old.invite, "name": "X", "address": services.url, "token": PEER_TOKEN}
-    assert client.post("/api/peer/pair", json=pairing).status_code == 403
+    assert client.post("/api/peer/v2/pair", json=pairing).status_code == 403
 
     # The control centre: a page of before the restore changes nothing, whatever it sends.
     current = client.get("/api/control/people").headers[HEADER]
@@ -523,6 +530,12 @@ def introduced(store: Store, name: str, spoken: np.ndarray) -> int:
     """Someone Pebbo does not know says their name. Returns the question that waits for a yes."""
     state = heard(store, spoken)
     state.last_utterance = f"Ich bin {name}"
+    # A name is only stored with the voice that said it in that very turn.
+    own = Ears(store).identify(np.resize(spoken, SAMPLE_RATE * 4))
+    assert own is not None and own.person_id is None
+    revision, _epochs = store.voice_snapshot()
+    voice = Voice(1, fresh=True, done=True, unknown_print=own.embedding, people_revision=revision)
+    state.turns = [SpokenTurn({"role": "user"}, [voice])]
     said = asyncio.run(introduce(ToolContext(store, state.person, state), {"name": name}))
     assert said.outcome == "claimed"
     return store.voice_claims()[-1].id
@@ -690,7 +703,7 @@ def test_a_page_of_one_restore_changes_nothing_in_the_next(
     assert marks[0][0][0] != marks[1][0][0] and {mark[0][1] for mark in marks} == {"released"}
     store = Store(second)
     client = local_client(create_app(store=store))
-    body = {"name": "Alex", "role": "owner"}
+    body = {"name": "Another", "role": "adult"}
     for mark, status in ((marks[0], 409), (marks[1], 201)):
         assert (
             client.post("/api/control/people", json=body, headers={HEADER: mark[0][0]}).status_code == status
@@ -935,16 +948,16 @@ def test_the_database_of_an_earlier_pebbo_is_brought_up_to_date(
     """As before routine versions, private delivery and encrypted credentials."""
     legacy_instance(database)
     store = Store(database)
-    mia = store.add_person("Mia", "owner")
-    told = store.add_reminder(mia.id, "Synthetisch gesagt", 1000.0)
-    routine(routine_book(store), mia.id, "Alt", status="active")
+    [owner] = store.people()
+    told = store.add_reminder(owner.id, "Synthetisch gesagt", 1000.0)
+    routine(routine_book(store), owner.id, "Alt", status="active")
     store.mark_delivered(told.id)
     store.close()
     sql(
         database,
         "INSERT INTO phones (person_id, name, token_hash, created_at, notified_until) "
         "VALUES (?, 'Alt', 'synthetic-hash', 1, 500)",
-        mia.id,
+        owner.id,
     )
     # The table as it was then: the same without what follows the comment about versions.
     [(schema,)] = sql(database, "SELECT sql FROM sqlite_master WHERE name = 'routines'")
@@ -966,7 +979,7 @@ def test_the_database_of_an_earlier_pebbo_is_brought_up_to_date(
     store = Store(into / "pebbo.sqlite3")
     [found] = routine_book(store).routines()
     assert (found.status, bool(found.version)) == ("paused", True)
-    assert [entry.reminder_id for entry in delivery_for(store).book.outbox(mia.id)] == [told.id]
+    assert [entry.reminder_id for entry in delivery_for(store).book.outbox(owner.id)] == [told.id]
     store.close()
     assert credentials.run("migrate", into).ok
 
@@ -984,13 +997,13 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
         restore._bring_up_to_date(db)
         known = set(restore._tables(db))
     ended = {"phones", "phone_pairings", "devices", "peers", "peer_invites", "voiceprints", "voice_claims"}
-    ended |= {"approval_grants", "served_deliveries"}
+    ended |= {"approval_grants", "served_deliveries", "handoff_people"}
     changed = {"approvals", "approval_audit", "handoffs", "routines", "open_deliveries", "urgent_reminders"}
     shown = {"people", "approval_rules", "approval_homes", "mcp_servers", "calendar_sources"}
     shown |= {"compute_devices"}
     # What people told Pebbo, and what follows from it.
     kept = {"memories", "reminders", "routine_runs", "calendar_events", "delivery_settings"}
-    kept |= {"delivery_steps", "briefing_offers", restored.TABLE}
+    kept |= {"delivery_steps", "briefing_offers", "handoff_ids", restored.TABLE}
     assert known == ended | changed | shown | kept
     assert named <= known
 
@@ -1662,8 +1675,10 @@ def nothing_is_contacted(directory: Path, services: Services, monkeypatch: pytes
     services.calls.clear()
     with monkeypatch.context() as patch:
         patch.setenv("PEBBO_LLM_BASE_URL", f"{services.url}/v1")
-        for name in ("_model_state", "_bind_problem", "whisper_downloaded", "voice_downloaded"):
+        for name in ("_model_state", "_bind_problem"):
             patch.setattr(doctor, name, touched)
+        for name in ("mismatch", "missing_whisper_files", "tts_model_downloaded", "voice_downloaded"):
+            patch.setattr(speech, name, touched)
         patch.setattr("pebbo.__main__._download_models", touched)
         patch.setattr(home, "check_local", touched)
         report = doctor.run_doctor(directory, os.environ, stack=Stack())
@@ -1979,12 +1994,14 @@ def test_a_model_from_the_earlier_computer_is_named_and_not_looked_for(
 
     assert code == 0
     for name in names:
-        assert (items(review).get(f"setting-{name}") == "warning") == is_path
-        shown = message(review, f"setting-{name}" if is_path else "settings")
-        assert f"{name}={value}" in shown and ("has not looked for it" in shown) == is_path
+        # A voice is a file unless Pocket TTS brings it, whatever its name looks like.
+        named = is_path or (name == "tts_voice" and value != "vera")
+        assert (items(review).get(f"setting-{name}") == "warning") == named
+        shown = message(review, f"setting-{name}" if named else "settings")
+        assert f"{name}={value}" in shown and ("has not looked for it" in shown) == named
     code, report = release(cli, into)
     notes = " ".join(report["notes"])
-    assert code == 0 and ("before you download models" in notes) == is_path
+    assert code == 0 and ("before you download models" in notes) == (value != "vera")
     assert not [path for path in looked if value in path or Path(value).name == Path(path).name]
     assert (into / "settings.json").read_text("utf-8") == content  # The choice of a voice comes back.
 

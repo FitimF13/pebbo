@@ -286,7 +286,7 @@ Pebbo's token belongs to this account and can be revoked on its own under profil
 
 `pebbo setup` will store the connection that `install` returns. Until then, add it by hand in the control centre, section **Integrationen**: name "Home Assistant", address `http://127.0.0.1:8123/api/mcp/assist`, and the token from `secrets/home-assistant-token`. Switch on **Das ist das Home Assistant dieses Haushalts** there: the home stack does not name itself, and without it every device action waits for the owner's approval, see [approvals](approvals.md#naming-the-homes-home-assistant). The other steps and what Pebbo does with the tools are in [smart home and music](smart-home.md#4-add-it-in-pebbo).
 
-`/api/mcp/assist` offers only the devices exposed to Assist. Do not give Pebbo `/api/mcp`, which reaches every entity.
+`/api/mcp/assist` offers only the devices exposed to Assist. Do not give Pebbo `/api/mcp`, which reaches every entity. For the entry named as the home's Home Assistant Pebbo refuses that address.
 
 ## Music Assistant and media players
 
