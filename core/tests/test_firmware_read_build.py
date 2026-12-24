@@ -3,7 +3,9 @@
 import hashlib
 import json
 import struct
+import subprocess
 import sys
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
@@ -238,7 +240,10 @@ def test_check_compares_with_the_kept_lists_and_write_makes_them(
     assert not list(kept.iterdir())
     run(reader, monkeypatch, build, "--write")
     run(reader, monkeypatch, build, "--check")
-    assert "The lists in notices/ are those of this build" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "The lists in notices/ are those of this build" in said
+    # Both source files here are empty, and that is not counted as a notice that was found.
+    assert "The notices of 0 source files are in the entries of their objects; 2 more have no notice." in said
     # A source file with a notice that the entry of its object does not have.
     source = sources.folders["esp-idf"] / "a.c"
     source.write_text(MIT.replace("MIT", "Zlib"), encoding="utf-8")
@@ -410,6 +415,35 @@ def test_readelf_is_only_taken_from_the_compiler_package(reader: ModuleType, tmp
         list(reader.dump_lines(tmp_path / "a.elf", tmp_path))
 
 
+@pytest.mark.parametrize("complaint", [0, 1, 1_000_000])
+def test_a_complaint_of_readelf_is_an_error_and_never_stops_the_reading(
+    reader: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, complaint: int
+) -> None:
+    tool = tmp_path / reader.READELF[0]
+    tool.parent.mkdir()
+    tool.write_text("", encoding="utf-8")
+    # More than a pipe holds, written before the first line of the table.
+    code = f"import sys; sys.stderr.write('x' * {complaint}); sys.stderr.flush(); print('one'); print('two')"
+    popen = subprocess.Popen
+
+    def fake(command: list[str], **options: Any) -> Any:
+        assert command[0] == str(tool)
+        process = popen([sys.executable, "-c", code], **options)
+        stop = threading.Timer(20, process.kill)
+        stop.daemon = True
+        stop.start()
+        return process
+
+    monkeypatch.setattr(reader.subprocess, "Popen", fake)
+    lines = reader.dump_lines(tmp_path / "a.elf", tmp_path)
+    assert [next(lines).strip(), next(lines).strip()] == ["one", "two"]
+    if complaint:
+        with pytest.raises(ValueError, match=r"readelf did not read a\.elf without a complaint"):
+            next(lines)
+    else:
+        assert list(lines) == []
+
+
 # -- notices --------------------------------------------------------------------------------
 
 
@@ -474,6 +508,18 @@ def test_readelf_is_only_taken_from_the_compiler_package(reader: ModuleType, tmp
         ),
         ("/* the GNU General Public License */\n", ["GPL"], []),
         (
+            "/* SPDX-License-Identifier: LicenseRef-Espressif-MIT */\n"
+            "/* Permission is hereby granted, free of charge, to any person */\n",
+            ["LicenseRef-Espressif-MIT", "MIT"],
+            [],
+        ),
+        (
+            "/* SPDX-License-Identifier: BSD-3-Clause\n"
+            " * Redistribution and use in source and binary forms */\n",
+            ["BSD-3-Clause"],
+            [],
+        ),
+        (
             "/* Distributed under the Boost\n * Software License, Version 1.0. */\n"
             "/* Permission to use, copy, modify, distribute and\n * sell this software */\n",
             ["BSL-1.0", "HPND-sell-variant"],
@@ -485,6 +531,73 @@ def test_what_a_header_states_itself(
     reader: ModuleType, text: str, licences: list[str], copyrights: list[str]
 ) -> None:
     assert reader.own_notice(text) == (licences, copyrights)
+
+
+SPDX = "SPDX-License-Identifier"
+
+
+@pytest.mark.parametrize(
+    ("line", "licences"),
+    [
+        (f"// {SPDX}: MIT", ["MIT"]),
+        (f"/* {SPDX}: MIT */", ["MIT"]),
+        (f"# {SPDX}:\tMIT \r", ["MIT"]),
+        (f" * {SPDX}:GPL-2.0-only", ["GPL-2.0-only"]),
+        (f" * {SPDX} :  (GPL-2.0-only)", ["GPL-2.0-only"]),
+        (f" * {SPDX.lower()}: MIT  OR  Apache-2.0", ["MIT OR Apache-2.0"]),
+        (f"// {SPDX}: ((MIT OR Apache-2.0))", ["MIT OR Apache-2.0"]),
+        (f"// {SPDX}: (MIT) OR (Zlib)", ["(MIT) OR (Zlib)"]),
+        (
+            f"// {SPDX}: MIT AND (BSD-3-Clause OR GPL-2.0-only)",
+            ["MIT AND (BSD-3-Clause OR GPL-2.0-only)"],
+        ),
+        (f"/* {SPDX}: MIT */ /* {SPDX}: GPL-2.0-only */", ["GPL-2.0-only", "MIT"]),
+        (f"// {SPDX}: MIT\n// {SPDX}: MIT GPL-2.0-only", ["MIT", "not recognised"]),
+        # Whatever is not understood is said, and not left out.
+        (f"// {SPDX}:", ["not recognised"]),
+        (f"// {SPDX}: MIT or Zlib", ["not recognised"]),
+        (f"// {SPDX}: MIT, Zlib", ["not recognised"]),
+        (f"// {SPDX}: MIT AND (Zlib", ["not recognised"]),
+        (f"// {SPDX}: MIT AND", ["not recognised"]),
+        (f"// {SPDX}: MIT WITH (Zlib)", ["not recognised"]),
+        (f"// {SPDX}: MIT\n//   AND GPL-2.0-only", ["not recognised"]),
+        ("// SPDX-Licence-Identifer: MIT", ["not recognised"]),
+        ("// SPDX-FileContributor: 2020 Example Ltd", []),
+    ],
+)
+@pytest.mark.parametrize("holder", ["", "// Copyright (c) 2020 Example Ltd\n"])
+def test_a_licence_identifier_is_read_whole_or_reported(
+    reader: ModuleType, line: str, licences: list[str], holder: str
+) -> None:
+    own = reader.own_notice(f"{holder}{line}\nint x;\n")
+    assert own.licences == (licences or (["no terms"] if holder else []))
+    assert len(own.copyrights) == bool(holder)
+
+
+@pytest.mark.parametrize("file", ["a.c", "mit.h"])
+@pytest.mark.parametrize("holder", ["", " Copyright (c) 2020 Example Ltd\n"])
+@pytest.mark.parametrize(
+    ("said", "found"),
+    [
+        (": (GPL-2.0-only)", "GPL-2.0-only"),
+        (":GPL-2.0-only", "GPL-2.0-only"),
+        (": MIT AND (BSD-3-Clause OR GPL-2.0-only)", "MIT AND (BSD-3-Clause OR GPL-2.0-only)"),
+        (": MIT, GPL-2.0-only", "not recognised"),
+    ],
+)
+def test_no_licence_identifier_of_a_header_or_source_is_passed_over(
+    reader: ModuleType, build: Path, sources: Any, file: str, holder: str, said: str, found: str
+) -> None:
+    text = f"/*{holder} * {SPDX}{said}\n */\n"
+    (sources.folders["esp-idf"] / file).write_text(text, encoding="utf-8")
+    entry = {"objects": ["liba.a"], "licence": "MIT", "copyright": "", "texts": ["mit.txt"]}
+    lists, _, compiled, _ = reader.read_build(build, sources, {})
+    if file == "mit.h":
+        assert f"esp-idf/mit.h\t{found}\t2" in lists["headers.txt"].splitlines()
+        assert f"\tlicence\t{found}" in lists["header-code.txt"].splitlines()
+        return
+    problems = reader.compare_sources({"image": [entry]}, compiled, sources)
+    assert f"esp-idf/a.c: no entry for its licence: {found}" in problems
 
 
 def test_the_notices_of_headers_are_grouped_by_their_words(reader: ModuleType) -> None:

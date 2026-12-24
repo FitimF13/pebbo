@@ -33,6 +33,7 @@ import json
 import re
 import struct
 import subprocess
+import tempfile
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from itertools import pairwise
@@ -90,6 +91,8 @@ NOTICE = re.compile(
 )
 # A header with these words has no terms of its own either: they are in its package's file.
 POINTER = "This file is subject to the terms and conditions defined in file 'LICENSE'"
+# Lines with SPDX that name no licence. Any other has to be one that is understood.
+OTHER_TAG = re.compile(r"SPDX-(?:FileCopyrightText|FileContributor):", re.IGNORECASE)
 COMMENT = re.compile(r"/\*.*?\*/|(?:^[ \t]*//[^\n]*(?:\n|\Z))+", re.DOTALL | re.MULTILINE)
 # The steps of a line table that readelf writes, without those that move neither address nor file.
 STEP = re.compile(
@@ -409,20 +412,50 @@ def has_name(line: str) -> bool:
     return bool(re.search(r"[A-Za-z]{3}", re.sub(r"copyright|\(c\)", "", line, flags=re.IGNORECASE)))
 
 
+def identifiers(text: str) -> set[str]:
+    """The licence expressions in the SPDX lines of a file, and UNKNOWN for a line that is not understood."""
+    found = set()
+    lines = text.split("\n")
+    for number, line in enumerate(lines):
+        for tag in re.split(r"(?=SPDX)", line, flags=re.IGNORECASE)[1:]:
+            if OTHER_TAG.match(tag):
+                continue
+            said = re.match(r"SPDX-License-Identifier\s*:(.*?)(?:\*/|$)", tag.rstrip(), re.IGNORECASE)
+            following = plain(lines[number + 1]) if number + 1 < len(lines) else ""
+            expression = " ".join(said[1].strip(" \t*").split()) if said else ""
+            try:
+                notices.offers(expression)
+                if re.match(r"(?:AND|OR|WITH)\b|\)", following):
+                    raise fail("The expression goes on in the next line")
+            except ValueError:
+                found.add(UNKNOWN)
+                continue
+            # Brackets around the whole expression say nothing.
+            while expression.startswith("(") and bare(expression[1:-1]):
+                expression = expression[1:-1].strip()
+            found.add(expression)
+    return found
+
+
+def bare(expression: str) -> bool:
+    try:
+        return bool(notices.offers(expression))
+    except ValueError:
+        return False
+
+
 def own_notice(text: str) -> Header:
     """The licences and copyright lines that a file states."""
     words = plain(text)
-    licences = {
-        found.strip()
-        for found in re.findall(r"SPDX-License-Identifier: ([\w.+-]+(?: (?:AND|OR|WITH) [\w.+-]+)*)", words)
-    }
+    licences = identifiers(text)
     stated = {licence for phrase, licence in LICENCE_WORDS.items() if phrase in words}
     if stated & {notices.RUNTIME_LICENCE, DUAL}:
         stated.discard("GPL")  # it is part of these
     if DUAL in stated and not re.search(BSD_ALONE, words):
         stated.discard("BSD")
+    # "BSD" is already said by BSD-3-Clause, but MIT is not said by LicenseRef-Espressif-MIT.
     named = " ".join(licences)
-    licences |= {licence for licence in stated if licence not in named}
+    licences |= {licence for licence in stated if not re.search(rf"(?<![\w.+-]){re.escape(licence)}(?!\w)", named)}
     copyrights = []
     lines = text.split("\n")
     for number, raw in enumerate(lines):
@@ -514,9 +547,10 @@ def code_list(code: dict[tuple[str, str], int], own: dict[str, Header]) -> str:
     for (name, item), size in code.items():
         by_header[name][item] = size
     lines = [
-        "# The headers whose instructions are in the checked image. Written by read_build.py.",
-        "# Below each: the licences and copyright lines it states itself, then every object with such",
-        "# instructions and their bytes. Constants, macros and data layouts do not show here.",
+        "# The headers whose instructions are in the checked image, the program and the bootloader together.",
+        "# Written by read_build.py. Below each: the licences and copyright lines it states itself, then",
+        "# every object with such instructions and their bytes, those of both programs added up. Constants,",
+        "# macros and data layouts do not show here.",
     ]
     for name in sorted(by_header):
         lines.append(name)
@@ -604,12 +638,17 @@ def dump_lines(elf: Path, compiler: Path) -> Iterator[str]:
     if readelf is None:
         raise fail("The compiler package has no readelf")
     command = [str(readelf), "--wide", "--debug-dump=rawline", str(elf)]
-    with subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace"
-    ) as process:
-        assert process.stdout is not None and process.stderr is not None
+    # Complaints go to a file: a second pipe that nobody reads yet could fill up and stop both programs.
+    with (
+        tempfile.TemporaryFile() as complaints,
+        subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=complaints, encoding="utf-8", errors="replace"
+        ) as process,
+    ):
+        assert process.stdout is not None
         yield from process.stdout
-        said = process.stderr.read()
+        process.wait()
+        said = complaints.seek(0, 2)
     if process.returncode or said:
         raise fail(f"readelf did not read {elf.name} without a complaint")
 
@@ -742,7 +781,12 @@ def main() -> None:
     print("\n".join(facts))
     if problems:
         raise SystemExit("The build and the notices do not match:\n" + "\n".join(f"- {line}" for line in problems))
-    print(f"The notices of {len(set().union(*compiled.values()))} source files are in the entries of their objects.")
+    notices_in = [own_notice(sources.text(file)) for file in set().union(*compiled.values())]
+    silent = sum(not any(own) for own in notices_in)
+    print(
+        f"The notices of {len(notices_in) - silent} source files are in the entries of their objects;"
+        f" {silent} more have no notice."
+    )
     compared = sum("compared" in record for record in inventory["texts"].values())
     print(f"The lists in notices/ are those of this build, and {compared} texts have the wording of its sources.")
 

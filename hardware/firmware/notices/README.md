@@ -25,20 +25,20 @@ A new object file therefore stops the check even in a known library. Look up wha
 
 The same holds for headers. An object compiled here can contain code from a header of another package, so every line of `header-code.txt` must be covered by an entry:
 
-- `headers` in an entry names the headers it stands for, or their folder. The licences that a header states must be those of its entries, and of alternatives (`OR`) one is enough. Its copyright lines must be in their texts. For Apache-2.0 the holder's name in the entry is enough.
+- `headers` in an entry names the headers it stands for, or their folder. The licences that a header states must be those of its entries, and of alternatives (`OR`) one is enough. If one of the alternatives is under the GPL, the entry must also name the open point about the choice; between permissive ones, such as `Apache-2.0 OR MIT`, the check does not ask for that. Its copyright lines must be in their texts. For Apache-2.0 the holder's name in the entry is enough.
 - `header_objects` names the objects that contain code from these headers and that `objects` of the same entry does not name. It must be exactly the list that `header-code.txt` gives.
 
 A header with a copyright line but no terms of its own (`no terms` in `headers.txt`) must be under `headers_without_terms` in the inventory, with the place of its terms.
 
-`evidence` says only what was read. What is concluded from a name, a compiler mark or a likeness is in the open points, and `open` in the entry names the point. The check stops at words of doubt in `evidence`, but it cannot tell whether a sentence is true. All of them were held against their sources by hand on 2026-12-24.
+`evidence` says only what was read. What is concluded from a name, a compiler mark or a likeness is in the open points, and `open` in the entry names the point. The check stops at words of doubt in `evidence`, and at an entry whose `evidence` calls something open without naming a point, but it cannot tell whether a sentence is true. All of them were held against their sources by hand on 2026-12-24.
 
 ## Fonts and symbols in the image
 
 | Font | Where | Licence |
 | --- | --- | --- |
-| Noto Sans, Noto Sans SC, TC, JP, KR, Thai and Arabic, 20 px | Basic characters in the program, the common ones in the assets | OFL-1.1 |
-| Noto Emoji (one colour), 30 px, 21 characters | Program | OFL-1.1 |
-| Material Symbols Outlined, 20 and 30 px | Program | Apache-2.0 |
+| Noto Sans, Noto Sans SC, TC, JP, KR, Thai and Arabic, 20 px | Basic characters in the program, the common ones in the assets | OFL-1.1, if they are the published fonts (open) |
+| Noto Emoji (one colour), 30 px, 21 characters | Program | OFL-1.1, if it is the published font (open) |
+| Material Symbols Outlined, 20 and 30 px | Program | Apache-2.0, if it is the published font (open) |
 | Montserrat Medium with Font Awesome 5 Free, 14 px | Program, LVGL's default font | OFL-1.1 |
 | Four icons with the drawings of Feather's | Wi-Fi setup page | MIT, if they are Feather's (open) |
 
@@ -65,7 +65,7 @@ The `gaps` in the inventory are open, among them the versions of the Noto and Ma
 | this project | The files are here, but nobody has read them for this yet |
 | the owner | A decision of Pebbo's owner, such as whether code under the GCC runtime exception or Boost's licence is accepted at all, and which licence is used where a file offers several |
 
-No image may be passed on while a point is open. The check says so every time and refuses an inventory without open points, or with a point that names nobody.
+No image may be passed on while a point is open. The check says so every time and refuses a point that names nobody. The list of points may only be empty if no entry names one, no finding is left and every text was compared; a missing list is an error. To accept a finding, or to settle the choice of a licence, the check itself has to be changed, with a decision.
 
 Several of Espressif's libraries may only be used with Espressif's chips. Three parts need care:
 
@@ -75,7 +75,7 @@ Several of Espressif's libraries may only be used with Espressif's chips. Three 
 
 ## How the check build was read
 
-[read_build.py](../read_build.py) reads the records of a finished build and makes the three lists of headers. It works offline, changes nothing in the build and needs the sources the build was made from: the folder of the firmware, the pinned ESP-IDF and the pinned compiler package. It finds them through the build's own `project_description.json` and refuses others. It runs `git` to check the pinned commits and `readelf` from that compiler package, and no other program.
+[read_build.py](../read_build.py) reads the records of a finished build and makes the three lists of headers. It works offline, changes nothing in the build and needs the sources the build was made from: the folder of the firmware, the pinned ESP-IDF and the pinned compiler package. It finds them through the build's own `project_description.json`. It refuses a firmware or an ESP-IDF at another commit, and an ESP-IDF with changed tracked files. The compiler package is only recognised by the version in its `package.json`, and changed files in the firmware's folder are not noticed. It runs `git` to check the pinned commits and `readelf` from that compiler package, and no other program.
 
 ```sh
 python hardware/firmware/read_build.py --build hardware/firmware/build/xiaozhi --check
@@ -86,7 +86,7 @@ python hardware/firmware/read_build.py --build hardware/firmware/build/xiaozhi -
 1. **Headers read.** Ninja's records (`.ninja_deps`) name the headers the compiler read for each object: 1830 headers for the 740 objects compiled in the check build, in `headers.txt`.
 2. **Headers with code.** The line tables (`.debug_line` of the program and the bootloader) say which file each instruction came from, and the linker's records in which object it lies: 150924 bytes from 221 headers in 361 objects, in `header-code.txt`. An inline function that several objects brought along is in the image once and counts once.
 3. **Words of the headers.** The paragraphs of all these headers that state terms are compared with the texts, in `header-notices.txt`. Five paragraphs and 64 copyright lines are in no text, all from headers without code in the image.
-4. **Source files.** The licences and copyright lines of the files compiled here must be in the entries of their objects.
+4. **Source files.** The licences and copyright lines of the files compiled here must be in the entries of their objects: 546 of the 723 files have some, 177 have none.
 5. **Runtime objects.** The files that the line tables name for the 32 runtime objects of GCC must be those in the inventory.
 6. **Wording of the texts.** Each text with a `compared` record in the inventory must have the wording of the local files named there, which are identified by git blob or SHA-256. A caption above a section, or a name in brackets behind a line, says which file it is from.
 
@@ -95,7 +95,7 @@ Limits of the line tables:
 - They show instructions only. A constant, a macro or the layout of a structure taken from a header leaves no trace of the header, so one that is only in `headers.txt` may still have shaped the image.
 - For code from a macro they name the file that uses the macro, not the header that defines it.
 - 631 of the 1371 objects came compiled, from Espressif's libraries and the compiler package. Which headers were read for them is not known, and some of them have no line tables.
-- A header's licence is read from its own words. 20 of the headers read have a copyright line or a pointer to a file `LICENSE`, but no terms, and 386 say nothing at all. That these are under the licence of their package is concluded from where they are. A header with terms that are not known is `not recognised`, and the check refuses it.
+- A header's licence is read from its own words. 20 of the headers read have a copyright line or a pointer to a file `LICENSE`, but no terms, and 386 say nothing at all. That these are under the licence of their package is concluded from where they are. A header with terms that are not known, or with an SPDX line that is not fully understood, is `not recognised`, and the check refuses it. The same holds for source files.
 
 The compiler mark (`.comment`), the names of functions and the text in the data of compiled libraries were read once by hand. A mark or a name is what a file says about itself, not proof of an origin.
 

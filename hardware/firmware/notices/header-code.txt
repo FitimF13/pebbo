@@ -1,6 +1,7 @@
-# The headers whose instructions are in the checked image. Written by read_build.py.
-# Below each: the licences and copyright lines it states itself, then every object with such
-# instructions and their bytes. Constants, macros and data layouts do not show here.
+# The headers whose instructions are in the checked image, the program and the bootloader together.
+# Written by read_build.py. Below each: the licences and copyright lines it states itself, then
+# every object with such instructions and their bytes, those of both programs added up. Constants,
+# macros and data layouts do not show here.
 compiler/picolibc/include/ctype.h
 	licence	BSD
 	copyright	Copyright (c) 1991, 1993 The Regents of the University of California. All rights reserved.

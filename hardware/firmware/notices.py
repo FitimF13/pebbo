@@ -104,6 +104,8 @@ UNKNOWN = "not recognised"
 # Which of the licences that a file offers is used is the owner's choice, whatever the entry says.
 CHOICE_GAP = "Choice between offered licences"
 TEXTS_GAP = "Texts without a local source"
+# Evidence that calls something open needs an open point, or it would not stop an image.
+OPEN = re.compile(r"\bopen\b(?! source)")
 REQUIRED = ("name", "licence", "source", "evidence", "texts")
 CONTRIBUTION = re.compile(r"^ (\S+)? +0x([0-9a-f]+) +0x([0-9a-f]+) (\S.*)$")
 NOT_LOADED = (".debug", ".comment", ".xt")
@@ -242,6 +244,56 @@ def covers(entry: dict[str, Any], header: str) -> bool:
     )
 
 
+def offers(expression: str) -> list[frozenset[str]]:
+    """The choices that a licence expression leaves, each with all licences that then apply.
+
+    WITH binds before AND, and AND before OR. Anything that is no such expression is an error.
+    """
+    tokens = re.findall(r"[()]|[^\s()]+", expression)
+
+    def take(*wanted: str) -> bool:
+        return bool(tokens) and tokens[0] in wanted and bool(tokens.pop(0))
+
+    def name() -> str:
+        if not tokens or tokens[0] in ("AND", "OR", "WITH") or not re.fullmatch(r"[A-Za-z0-9][\w.+-]*", tokens[0]):
+            raise ValueError(f"Not a licence expression: {expression}")
+        return tokens.pop(0)
+
+    def single() -> list[frozenset[str]]:
+        if take("("):
+            inner = alternatives()
+            if not take(")"):
+                raise ValueError(f"Not a licence expression: {expression}")
+            return inner
+        licence = name()
+        return [frozenset({f"{licence} WITH {name()}" if take("WITH") else licence})]
+
+    def together() -> list[frozenset[str]]:
+        found = single()
+        while take("AND"):
+            found = [one | other for other in single() for one in found]
+        return found
+
+    def alternatives() -> list[frozenset[str]]:
+        found = together()
+        while take("OR"):
+            found += together()
+        return found
+
+    result = alternatives()
+    if tokens:
+        raise ValueError(f"Not a licence expression: {expression}")
+    return result
+
+
+def stated_offers(stated: str) -> list[frozenset[str]]:
+    """The choices of what read_build.py wrote for a file, none for its words such as "not recognised"."""
+    try:
+        return offers(stated)
+    except ValueError:
+        return []
+
+
 def licence_covered(stated: str, licences: set[str]) -> bool:
     """Whether the licences of the entries are what a header states: of alternatives, one is enough."""
 
@@ -251,7 +303,7 @@ def licence_covered(stated: str, licences: set[str]) -> bool:
         # Picolibc's text covers many licences, which it names one by one.
         return licence in licences or (licence.startswith("LicenseRef-Picolibc-") and "LicenseRef-Picolibc" in licences)
 
-    return any(all(has(part) for part in choice.split(" AND ")) for choice in stated.split(" OR "))
+    return any(all(has(part) for part in choice) for choice in stated_offers(stated))
 
 
 def words(text: str) -> str:
@@ -280,14 +332,15 @@ def check_notice(
         f"{file}: no entry for its licence: {stated}" for stated in licences if not licence_covered(stated, accepted)
     ]
     # An offer of the GPL as well leaves a choice, and the entry must say who has to make it.
-    if any("GPL-" in choice and " OR " in stated for stated in licences for choice in stated.split(" OR ")) and not any(
+    choices = [found for stated in licences if len(found := stated_offers(stated)) > 1]
+    if any("GPL-" in part for found in choices for choice in found for part in choice) and not any(
         CHOICE_GAP in entry.get("open", []) for entry in entries
     ):
         problems.append(f"{file}: offers a choice of licences that no entry names as open")
     own_texts = [texts.get(name, "") for entry in entries for name in entry.get("texts", [])]
     named = words("\n".join(entry.get("copyright", "") for entry in entries))
     # Apache-2.0 asks for no list of the lines in each file: the name in the entry is enough.
-    apache = any("Apache-2.0" in stated.split(" OR ") for stated in licences)
+    apache = any({"Apache-2.0"} in stated_offers(stated) for stated in licences)
     return problems + [
         f"{file}: not in the texts of its entries: {line}"
         for line in copyrights
@@ -364,6 +417,8 @@ def check_entries(inventory: dict[str, Any], contents: dict[str, str]) -> list[s
             continue
         if guess := GUESS.search(entry["evidence"]):
             problems.append(f"{title}: a guess in the evidence: {guess[0]}")
+        if OPEN.search(entry["evidence"]) and not entry.get("open"):
+            problems.append(f"{title}: something is open in the evidence, but no open point is named")
         texts = "\n".join(contents.get(name, "") for name in entry["texts"])
         licence = entry["licence"]
         if licence in FINDINGS:
@@ -451,9 +506,11 @@ def check_inventory(inventory: dict[str, Any], lock: str) -> list[str]:
     problems += [f"No entry for {asset} in the assets" for asset in sorted(packed - named)]
     problems += [f"{asset} is not in the assets" for asset in sorted(named - packed)]
 
-    # The runtime libraries alone leave open points, so an empty list is a mistake.
-    if not inventory["gaps"] or not all(gap.get("about") and gap.get("missing") for gap in inventory["gaps"]):
-        problems.append("The open points are missing or empty")
+    # An empty list is a statement that nothing is open. It only holds if no entry, finding or text below
+    # needs a point, and a list that is not there says nothing.
+    gaps = inventory.get("gaps")
+    if not isinstance(gaps, list) or not all(gap.get("about") and gap.get("missing") for gap in gaps):
+        problems.append("The open points are missing, or one says nothing")
     else:
         for gap in inventory["gaps"]:
             who = gap.get("who")
@@ -479,6 +536,8 @@ def check_inventory(inventory: dict[str, Any], lock: str) -> list[str]:
 
 def open_points(inventory: dict[str, Any]) -> str:
     """The open points, who can settle each, and what they mean for passing an image on."""
+    if not inventory["gaps"]:
+        return f"No point is open. {NO_CLEARANCE}"
     lines = [
         f"- {gap['about']}: {gap['missing']} Can be settled by: {', '.join(gap['who'])}." for gap in inventory["gaps"]
     ]

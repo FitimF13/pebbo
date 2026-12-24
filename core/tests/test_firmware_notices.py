@@ -226,12 +226,152 @@ def test_an_empty_inventory_or_object_list_does_not_pass(
     assert any(problem.startswith("Entry 1: without") for problem in notices.check_inventory(inventory, LOCK))
 
 
-@pytest.mark.parametrize("gaps", [[], [{}], [{"about": "Fonts", "missing": ""}]])
-def test_open_points_cannot_be_left_out(
-    notices: ModuleType, inventory: dict[str, Any], gaps: list[dict[str, str]]
+@pytest.mark.parametrize("gaps", [None, {}, "none", [{}], [{"about": "Fonts", "missing": ""}]])
+def test_a_missing_or_silent_list_of_open_points_is_an_error(
+    notices: ModuleType, inventory: dict[str, Any], gaps: Any
 ) -> None:
+    said = ["The open points are missing, or one says nothing"]
     inventory["gaps"] = gaps
-    assert notices.check_inventory(inventory, LOCK) == ["The open points are missing or empty"]
+    assert notices.check_inventory(inventory, LOCK) == said
+    del inventory["gaps"]
+    assert notices.check_inventory(inventory, LOCK) == said
+
+
+def test_todays_open_points_cannot_be_left_out(notices: ModuleType, inventory: dict[str, Any]) -> None:
+    named = {point for entry in inventory["image"] for point in entry.get("open", [])}
+    inventory["gaps"] = []
+    problems = notices.check_inventory(inventory, LOCK)
+    assert {f"An open point is missing: {point}" for point in named} <= set(problems)
+    # Leaving them out of the entries as well does not help: the findings, the choice, the texts
+    # without a source and the evidence still need them.
+    for entry in inventory["image"]:
+        entry.pop("open", None)
+    said = "\n".join(notices.check_inventory(inventory, LOCK))
+    for reason in (
+        f"does not name its open point: {notices.RUNTIME_GAP}",
+        f"does not name its open point: {notices.BOOST_GAP}",
+        f"An open point is missing: {notices.RUNTIME_GAP}",
+        "offers a choice of licences that no entry names as open",
+        "Not compared with a local source, and not an open point: opus.txt",
+        "espressif/esp_audio_codec: something is open in the evidence, but no open point is named",
+    ):
+        assert reason in said
+
+
+def settled(notices: ModuleType, inventory: dict[str, Any], folder: Path) -> None:
+    """Turn the inventory and its lists into those of an image without findings and open points."""
+    gone = [entry for entry in inventory["image"] if entry.get("status") == "finding"]
+    inventory["image"] = [entry for entry in inventory["image"] if entry not in gone]
+    dropped = {
+        header
+        for header, found in notices.checked_headers().items()
+        if any("GPL-" in licence for licence in found.licences)
+        or any(notices.covers(entry, header) for entry in gone)
+    }
+    kept: list[str] = []
+    header = ""
+    for line in (folder / "header-code.txt").read_text(encoding="utf-8").split("\n"):
+        header = header if line.startswith("\t") else line
+        kept += [] if header in dropped else [line]
+    (folder / "header-code.txt").write_text("\n".join(kept), encoding="utf-8")
+    objects = notices.checked_objects() - notices.RUNTIME_OBJECTS
+    (folder / "objects.txt").write_text("\n".join(sorted(objects)) + "\n", encoding="utf-8")
+    code = notices.checked_headers()
+    possible = {claim for item in objects for claim in notices.claim_for(item)}
+    for entry in inventory["image"]:
+        entry["open"] = []
+        entry["objects"] = [claim for claim in entry.get("objects", []) if claim in possible]
+        entry["evidence"] = notices.OPEN.sub("settled", entry["evidence"])
+        claims = [
+            claim
+            for claim in entry.get("headers", [])
+            if any(notices.covers({"headers": [claim]}, header) for header in code)
+        ]
+        entry["headers"] = claims
+        used = {
+            item for header, found in code.items() if notices.covers(entry, header) for item in found.objects
+        }
+        entry["header_objects"] = sorted(
+            item for item in used if not notices.claim_for(item) & set(entry.get("objects", []))
+        )
+    inventory["image"] = [
+        entry
+        for entry in inventory["image"]
+        if entry.get("objects") or entry.get("assets") or entry.get("headers")
+    ]
+    inventory["gaps"] = []
+    used_texts = {name for entry in inventory["image"] for name in entry["texts"]}
+    for name in inventory["texts"].keys() - used_texts:
+        del inventory["texts"][name]
+        (folder / "texts" / name).unlink()
+    for text in inventory["texts"].values():
+        text.setdefault("compared", {"a local file": "read"})
+
+
+def test_an_image_without_open_points_and_findings_could_be_released(
+    notices: ModuleType, inventory: dict[str, Any], own_notices: Path
+) -> None:
+    settled(notices, inventory, own_notices)
+    assert notices.check_inventory(inventory, LOCK) == []
+    assert notices.release_blocks(inventory, True) == []
+    assert notices.release_blocks(inventory, False) == ["No build was compared: use --build"]
+    assert notices.open_points(inventory).startswith("No point is open. This is neither a proof")
+    # One point that an entry names is enough to stop it again.
+    inventory["image"][0]["open"] = ["Fonts"]
+    assert notices.check_inventory(inventory, LOCK) == ["An open point is missing: Fonts"]
+    inventory["gaps"] = [{"about": "Fonts", "missing": "Their version.", "who": ["the maker"]}]
+    assert notices.check_inventory(inventory, LOCK) == []
+    assert notices.release_blocks(inventory, True) == ["Open point: Fonts"]
+
+
+def test_evidence_that_calls_something_open_needs_an_open_point(
+    notices: ModuleType, inventory: dict[str, Any]
+) -> None:
+    entry = next(entry for entry in inventory["image"] if entry["name"] == "LVGL")
+    entry["evidence"] += " Its version is open."
+    assert notices.check_inventory(inventory, LOCK) == [
+        "LVGL: something is open in the evidence, but no open point is named"
+    ]
+    entry["evidence"] = "LICENCE.txt of the package, which calls itself open source."
+    assert notices.check_inventory(inventory, LOCK) == []
+
+
+def test_third_party_code_in_the_audio_and_picture_libraries_is_open(inventory: dict[str, Any]) -> None:
+    about = "Compiled audio and picture libraries"
+    names = {entry["name"] for entry in inventory["image"] if about in entry.get("open", [])}
+    packages = ("esp_audio_codec", "esp_audio_effects", "esp_image_effects", "esp_new_jpeg")
+    assert names == {f"espressif/{name}" for name in packages}
+    gap = next(gap for gap in inventory["gaps"] if gap["about"] == about)
+    assert "belong to which codec" in gap["missing"]
+
+
+@pytest.mark.parametrize(
+    ("expression", "choices"),
+    [
+        ("MIT", [{"MIT"}]),
+        ("(MIT)", [{"MIT"}]),
+        ("MIT OR Zlib AND BSD-3-Clause", [{"MIT"}, {"Zlib", "BSD-3-Clause"}]),
+        ("MIT AND (Zlib OR GPL-2.0-only)", [{"MIT", "Zlib"}, {"MIT", "GPL-2.0-only"}]),
+        ("GPL-3.0-or-later WITH GCC-exception-3.1", [{"GPL-3.0-or-later WITH GCC-exception-3.1"}]),
+    ],
+)
+def test_a_licence_expression_leaves_these_choices(
+    notices: ModuleType, expression: str, choices: list[set[str]]
+) -> None:
+    assert notices.offers(expression) == choices
+    # Each choice is enough, but only as a whole.
+    for choice in choices:
+        assert notices.licence_covered(expression, choice)
+        assert not notices.licence_covered(expression, {"Apache-2.0", *list(choice)[1:]})
+
+
+@pytest.mark.parametrize(
+    "expression", ["", "MIT Zlib", "MIT AND", "OR MIT", "(MIT", "MIT)", "()", "MIT, Zlib"]
+)
+def test_what_is_no_licence_expression_is_never_covered(notices: ModuleType, expression: str) -> None:
+    with pytest.raises(ValueError, match="Not a licence expression"):
+        notices.offers(expression)
+    assert not notices.licence_covered(expression, {"MIT", "Zlib", ""})
 
 
 def test_the_flash_source_has_its_evidence_and_cannot_drop_out(
@@ -417,6 +557,10 @@ def test_a_header_of_an_unknown_package_is_found(
             ["licence\tApache-2.0 OR GPL-2.0-or-later"],
             "offers a choice of licences that no entry names as open",
         ),
+        (
+            ["licence\tApache-2.0 AND (Apache-2.0 OR GPL-2.0-only)"],
+            "offers a choice of licences that no entry names as open",
+        ),
         ([], None),
         (["licence\tMIT"], "no entry for its licence: MIT"),
         (["licence\tApache-2.0 AND MIT"], "no entry for its licence: Apache-2.0 AND MIT"),
@@ -454,8 +598,10 @@ def test_the_choice_between_licences_stays_open(notices: ModuleType, inventory: 
     assert {path.split("/")[-1] for path in offers} >= {"list.h", "os.h", "wpabuf.h"}
     for entry in inventory["image"]:
         entry["open"] = [point for point in entry.get("open", []) if point != notices.CHOICE_GAP]
+    # The evidence for Mbed TLS calls the choice open as well.
     assert notices.check_inventory(inventory, LOCK) == [
-        f"{path}: offers a choice of licences that no entry names as open" for path in offers
+        "Mbed TLS and TF-PSA-Crypto: something is open in the evidence, but no open point is named",
+        *(f"{path}: offers a choice of licences that no entry names as open" for path in offers),
     ]
 
 
@@ -790,7 +936,7 @@ def test_passing_an_image_on_stays_blocked_while_points_are_open(
     monkeypatch.setattr(sys.stdout, "reconfigure", lambda **_: None, raising=False)
     notices.main()
     blocked = f"{len(inventory['gaps'])} points are open. No image may be passed on while one of them is."
-    assert len(inventory["gaps"]) == 17
+    assert len(inventory["gaps"]) == 18
     for said in (target.read_text(encoding="utf-8"), capsys.readouterr().out):
         assert blocked in said
         for gap in inventory["gaps"]:

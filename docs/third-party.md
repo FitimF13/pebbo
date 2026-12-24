@@ -60,7 +60,7 @@ The app has no in-app QR scanner: expo-camera scans codes on Android with Google
 
 | Component | Used for | Licence | Source |
 | --- | --- | --- | --- |
-| xiaozhi-esp32 firmware | Firmware of Pebbo bodies, built with Pebbo's board code | MIT. Its GIF decoder gifdec is in the public domain, from which version is open. The origin of its sounds is open | [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) |
+| xiaozhi-esp32 firmware | Firmware of Pebbo bodies, built with Pebbo's board code | MIT. The text beside its GIF decoder gifdec releases that into the public domain; which version it is, and whether it has changes by LVGL under MIT, is open. The origin of its sounds is open | [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) |
 | ESP-IDF 6.1 | Building the firmware, and its libraries inside it | Apache-2.0, with parts under other permissive licences | [Espressif](https://github.com/espressif/esp-idf) |
 | esp-wifi-connect, esp-ml307 | Wi-Fi setup, HTTP and WebSocket in the firmware | esp-wifi-connect MIT, esp-ml307 Apache-2.0 | [78](https://github.com/78) |
 | Feather (origin concluded from the drawings, the package names none) | Four icons in the Wi-Fi setup page of esp-wifi-connect | MIT, if they are Feather's | [Feather](https://github.com/feathericons/feather) |

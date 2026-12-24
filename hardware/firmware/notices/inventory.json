@@ -511,7 +511,7 @@
       "name": "WebRTC audio processing in esp-sr",
       "licence": "BSD-3-Clause",
       "copyright": "2011 The WebRTC project authors",
-      "source": "https://webrtc.googlesource.com/src/+/refs/heads/main/LICENSE",
+      "source": "https://github.com/webrtc-sdk/webrtc/blob/m125_release/LICENSE",
       "objects": [
         "libesp_audio_processor.a(webrtc_ns.c.obj)",
         "libesp_audio_processor.a(webrtc_vad.c.obj)"
@@ -539,7 +539,8 @@
       ],
       "evidence": "LICENSE of the package. Its settings and headers offer several codecs. The linked objects have no copyright line, so which of them belong to which codec is an open point.",
       "open": [
-        "Opus in esp_audio_codec"
+        "Opus in esp_audio_codec",
+        "Compiled audio and picture libraries"
       ]
     },
     {
@@ -572,7 +573,10 @@
       "texts": [
         "esp-audio.txt"
       ],
-      "evidence": "LICENSE of the package, the same text as that of esp_audio_codec."
+      "evidence": "LICENSE of the package, the same text as that of esp_audio_codec.",
+      "open": [
+        "Compiled audio and picture libraries"
+      ]
     },
     {
       "name": "espressif/esp_image_effects",
@@ -587,7 +591,10 @@
       "texts": [
         "esp-image-effects.txt"
       ],
-      "evidence": "LICENSE of the package."
+      "evidence": "LICENSE of the package.",
+      "open": [
+        "Compiled audio and picture libraries"
+      ]
     },
     {
       "name": "espressif/esp_new_jpeg",
@@ -602,7 +609,10 @@
       "texts": [
         "esp-new-jpeg.txt"
       ],
-      "evidence": "LICENSE of the package. It came compiled. Two of its headers, which were only read, name the same holder without terms."
+      "evidence": "LICENSE of the package. It came compiled. Two of its headers, which were only read, name the same holder without terms.",
+      "open": [
+        "Compiled audio and picture libraries"
+      ]
     },
     {
       "name": "espressif/dl_fft",
@@ -1605,6 +1615,15 @@
       ]
     },
     {
+      "about": "Compiled audio and picture libraries",
+      "known": "Linked are 123 objects of libesp_audio_codec.a, 6 of libesp_audio_effects.a, 3 of libesp_image_effects.a and 9 of libesp_new_jpeg.a. Their data holds no copyright or licence line. The LICENSE of each package names only Espressif. README.md of esp_audio_codec lists several codecs besides Opus and refers to a web page of Espressif for third-party licences. docs/README_SONIC.md of esp_audio_effects names one third-party part, Sonic, copyright 2010 Bill Cox, under Apache-2.0; no linked object has sonic in its name.",
+      "missing": "Which linked objects of esp_audio_codec belong to which codec, and which third-party code is in the linked objects of the four libraries, with its licences and notices. Espressif's web page was not read.",
+      "who": [
+        "a download after an audit",
+        "the maker"
+      ]
+    },
+    {
       "about": "FreeBSD code in the Wi-Fi library",
       "known": "Named in ESP-IDF's list of copyrights. 25 of the 33 linked objects of libnet80211.a define functions named ieee80211_, as FreeBSD's net80211 does. All 33 carry the mark of GCC 11.2.0 (esp-2022r1).",
       "missing": "Which files and versions of FreeBSD were used, and which objects come from them. The text is the header of ieee80211.c, chosen without a proof; it names other years and one more holder than Espressif's list. The objects have no line tables and no copyright line, and the package holds compiled libraries only.",
@@ -1638,8 +1657,8 @@
     },
     {
       "about": "Choice between offered licences",
-      "known": "Three headers of wpa_supplicant with code in the image, list.h, os.h and wpabuf.h, offer GPL-2.0-only or BSD. Mbed TLS and TF-PSA-Crypto offer Apache-2.0 or GPL-2.0-or-later. The entries have the texts of BSD-3-Clause and Apache-2.0.",
-      "missing": "The decision to use the BSD licence for the three headers and Apache-2.0 for Mbed TLS.",
+      "known": "Three headers of wpa_supplicant with code in the image, list.h, os.h and wpabuf.h, and four of its source files, os_xtensa.c, wpa.c, wpa_ie.c and wpabuf.c, offer GPL-2.0-only or BSD. Mbed TLS and TF-PSA-Crypto offer Apache-2.0 or GPL-2.0-or-later. The entries have the texts of BSD-3-Clause and Apache-2.0. Without the GPL, 83 headers of ESP-IDF that have no instructions in the image and four of its source files offer Apache-2.0 or MIT; the entry of ESP-IDF names Apache-2.0.",
+      "missing": "The decision to use the BSD licence for the files of wpa_supplicant and Apache-2.0 for Mbed TLS, and Apache-2.0 for the files that offer it or MIT.",
       "who": [
         "the owner"
       ]
