@@ -197,7 +197,7 @@ def _home_steps(options: SetupOptions, stack: HomeStack | None, report: Report) 
     if token:
         report.secrets.append(token)
         notes.append("The access token is in the local database. The token file is no longer needed.")
-    status, message, change = home.connect(servers, url, token)
+    status, message, change = home.connect(servers, url, token, home.saved_homes(database))
     if change is None:
         return [_Step("home_assistant", status, message, notes=tuple(notes))]
     notes.append("Restart Pebbo if it is running, so it connects again.")
@@ -226,7 +226,9 @@ def _managed_steps(options: SetupOptions, stack: HomeStack | None, report: Repor
         if home.assist_url(connection.url) != url:
             raise SetupError("The managed home stack answered with an unexpected address.")
         home.check_local(url)
-        _status, _message, change = home.connect(home.saved_servers(database), url, connection.token)
+        _status, _message, change = home.connect(
+            home.saved_servers(database), url, connection.token, home.saved_homes(database)
+        )
         if change is not None:
             _in_store(database, change)()
 

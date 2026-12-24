@@ -20,6 +20,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pebbo import netguard
 from pebbo.app import create_app
+from pebbo.approvals.service import ASK_OWNER, UNKNOWN_DEVICE, Approvals
 from pebbo.store import McpServer, Store
 from pebbo.tools.mcp import (
     DONE,
@@ -32,8 +33,11 @@ from pebbo.tools.mcp import (
     McpTools,
     check_address,
     device_preview,
+    is_home,
     live_devices,
     live_summary,
+    open_session,
+    set_home,
     spoken_result,
     tool_name,
 )
@@ -300,6 +304,118 @@ def test_a_dead_or_refusing_server_never_raises(store: Store, server_url: str) -
     assert (result.say, result.ok) == (FAILED, False)
 
 
+def test_approvals_judge_calls_by_a_current_device_overview(store: Store, server_url: str) -> None:
+    down: list[bool] = []
+
+    @asynccontextmanager
+    async def session(server: McpServer) -> AsyncIterator[Any]:
+        if down:
+            raise ConnectionRefusedError("The fake server is switched off.")
+        async with open_session(server) as client:
+            yield client
+
+    registry = ToolRegistry()
+    integrations = McpTools(store, registry, session)
+    approvals = registry.guard = Approvals(store, registry, integrations)
+    server = store.add_mcp_server("Home Assistant", server_url, TOKEN)
+    asyncio.run(integrations.refresh_server(server.id))
+    owner, member = context(store, "owner"), context(store, "adult")
+    source, turn_on, lamp = "mcp:Home Assistant", "home_assistant_HassTurnOn", {"name": "Stehlampe"}
+
+    # Home Assistant's tool names, its name and a device list earn a server nothing. Until the
+    # owner says that this is the home's Home Assistant, each of its calls waits.
+    info = integrations.describe(turn_on)
+    assert info is not None and (info.intent, info.judged) == ("hassturnon", False)
+    assert asyncio.run(integrations.overview(source)) is None
+    waiting = asyncio.run(registry.call(turn_on, lamp, member))
+    assert (waiting.say, waiting.outcome) == (ASK_OWNER, "held")
+    assert approvals.visible(None)[0].reason == "unknown source"
+
+    set_home(store, server, True)
+    info = integrations.describe(turn_on)
+    assert info is not None and info.judged and is_home(store, server)
+    assert server_url in info.config and TOKEN not in info.config
+    assert integrations.describe("remember") is None
+    devices = asyncio.run(integrations.overview(source))
+    assert devices is not None and [device["names"] for device in devices] == [
+        "Stehlampe",
+        "Küche Lautsprecher",
+    ]
+    assert asyncio.run(integrations.overview("mcp:999")) is None
+
+    # A lamp of the overview is switched at once. A device that is not in it is not passed on.
+    assert asyncio.run(registry.call(turn_on, lamp, member)).ok
+    missing = asyncio.run(registry.call(turn_on, {"name": "Kellerlicht"}, member))
+    assert (missing.say, missing.outcome) == (UNKNOWN_DEVICE, "refused")
+    # A tool Pebbo does not know is held, whatever its server says about it.
+    for name in ("home_assistant_Greeting", "home_assistant_Broken"):
+        assert asyncio.run(registry.call(name, {}, member)).outcome == "held"
+
+    # The server stops answering. What it listed before is no ground for an approval any more,
+    # so even the lamp now waits for the owner.
+    down.append(True)
+    assert asyncio.run(integrations.overview(source, fresh=True)) is None
+    assert asyncio.run(integrations.overview(source)) is None
+    waiting = asyncio.run(registry.call(turn_on, {**lamp, "area": "Wohnzimmer"}, member))
+    assert (waiting.say, waiting.outcome) == (ASK_OWNER, "held")
+    last = approvals.visible(None)[0]
+    assert (last.reason, last.targets) == ("no overview", [])
+    assert owner.person is not None
+    assert asyncio.run(approvals.decide(last.id, True, by=None, via="control centre")).status == "failed"
+
+    # The owner's word is for this entry at this address. At another address it is not given,
+    # and the settings of the server belong to what an approval is bound to.
+    down.clear()
+    store.update_mcp_server(server.id, url=server_url.replace("127.0.0.1", "localhost"))
+    moved = store.mcp_server(server.id)
+    changed = integrations.describe(turn_on)
+    assert moved is not None and not is_home(store, moved)
+    assert changed is not None and not changed.judged and changed.config != info.config
+
+
+def test_no_rule_opens_a_door_at_a_home_assistant_that_lists_no_devices(
+    store: Store, server_url: str
+) -> None:
+    class WithoutDevices:
+        """The fake server's session without the tool that lists the devices."""
+
+        def __init__(self, client: Any) -> None:
+            self.client = client
+
+        async def list_tools(self, cursor: str | None = None) -> Any:
+            page = await self.client.list_tools(cursor=cursor)
+            page.tools = [tool for tool in page.tools if tool.name != "GetLiveContext"]
+            return page
+
+        async def call_tool(self, *arguments: Any, **options: Any) -> Any:
+            return await self.client.call_tool(*arguments, **options)
+
+    @asynccontextmanager
+    async def session(server: McpServer) -> AsyncIterator[Any]:
+        async with open_session(server) as client:
+            yield WithoutDevices(client)
+
+    registry = ToolRegistry()
+    integrations = McpTools(store, registry, session)
+    approvals = registry.guard = Approvals(store, registry, integrations)
+    server = store.add_mcp_server("Home Assistant", server_url, TOKEN)
+    asyncio.run(integrations.refresh_server(server.id))
+    owner, member = context(store, "owner"), context(store, "adult")
+    turn_on, greeting = "home_assistant_HassTurnOn", "home_assistant_Greeting"
+
+    # First as an integration the owner has not named yet, then as the home's Home Assistant.
+    for named in (False, True):
+        set_home(store, server, named)
+        for tool in (turn_on, greeting):
+            asyncio.run(approvals.set_rule(tool, "", "allow"))
+        for who in (owner, member):
+            result = asyncio.run(registry.call(turn_on, {"name": "Haustür"}, who))
+            assert result.outcome == "held"
+            asyncio.run(approvals.decide(result.data["approval_id"], False, by=None, via="control centre"))
+        # A tool that is no device action stays the owner's to allow.
+        assert asyncio.run(registry.call(greeting, {}, member)).ok
+
+
 @asynccontextmanager
 async def no_network(server: McpServer) -> AsyncIterator[Any]:
     """Checks the address like a real session, then fails without opening any connection.
@@ -385,6 +501,33 @@ def test_control_api_never_returns_the_token(store: Store, server_url: str) -> N
     assert client.delete(f"/api/control/integrations/{server_id}").status_code == 204
     assert client.get("/api/control/integrations").json() == []
     assert client.delete(f"/api/control/integrations/{server_id}").status_code == 404
+
+
+def test_only_the_owners_word_makes_a_server_the_homes_home_assistant(store: Store, server_url: str) -> None:
+    client = local_client(create_app(store=store))
+    route = "/api/control/integrations"
+
+    plain = client.post(route, json={"name": "Home Assistant", "url": server_url, "token": TOKEN}).json()
+    assert plain["status"]["state"] == "connected" and not plain["home_assistant"]
+    path = f"{route}/{plain['id']}"
+    assert client.patch(path, json={"home_assistant": True}).json()["home_assistant"]
+    # Other changes leave the owner's word alone, a new address does not inherit it.
+    assert client.patch(path, json={"permission": "owner"}).json()["home_assistant"]
+    moved = client.patch(path, json={"url": server_url.replace("/mcp", "/other")}).json()
+    assert not moved["home_assistant"]
+    assert client.patch(path, json={"url": server_url, "home_assistant": True}).json()["home_assistant"]
+    assert not client.patch(path, json={"home_assistant": False}).json()["home_assistant"]
+
+    # A removed entry leaves no word behind for one that gets its number later.
+    client.patch(path, json={"home_assistant": True})
+    assert client.delete(path).status_code == 204
+    again = client.post(route, json={"name": "Haus", "url": server_url, "token": TOKEN}).json()
+    assert not again["home_assistant"]
+    assert client.delete(f"{route}/{again['id']}").status_code == 204
+    named = client.post(
+        route, json={"name": "Haus", "url": server_url, "token": TOKEN, "home_assistant": True}
+    ).json()
+    assert named["home_assistant"] and named["status"]["state"] == "connected"
 
 
 def test_tool_names_are_valid_and_unique_per_server() -> None:

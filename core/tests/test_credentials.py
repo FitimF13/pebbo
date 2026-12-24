@@ -34,7 +34,7 @@ from pebbo.instances.peers import Peers
 from pebbo.setup import credentials, doctor, home
 from pebbo.setup.report import Report
 from pebbo.store import Store
-from pebbo.tools.mcp import TOKEN_LOCKED
+from pebbo.tools.mcp import TOKEN_LOCKED, is_home, set_home
 
 TOKEN = "synthetic-integration-token-0001"  # noqa: S105 (a fake token)
 OTHER_TOKEN = "synthetic-integration-token-0004"  # noqa: S105 (a fake token)
@@ -611,6 +611,80 @@ def test_without_its_key_an_instance_runs_but_uses_and_stores_no_credential(
 
     (tmp_path / "keys elsewhere").rename(data_dir / "keys")
     assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
+
+
+def test_without_its_key_nothing_is_named_the_homes_home_assistant_by_halves(
+    database: Path, data_dir: Path, tmp_path: Path
+) -> None:
+    """A change whose token cannot be stored leaves the owner's word about a server as it was."""
+    protected_instance(database)
+    store = Store(database)
+    named, plain = store.mcp_servers()
+    set_home(store, named, True)
+    store.close()
+    (data_dir / "keys").rename(tmp_path / "keys elsewhere")
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="DEBUG")
+    store = Store(database)
+    client = local_client(create_app(store=store))
+    route = "/api/control/integrations"
+
+    def listed() -> dict[str, tuple[bool, bool, str]]:
+        return {
+            entry["name"]: (entry["has_token"], entry["home_assistant"], entry["url"])
+            for entry in client.get(route).json()
+        }
+
+    before = listed()
+    # The token cannot be read, but there is one, and the owner's word does not depend on it.
+    assert before == {
+        "Home Assistant": (True, True, SERVER_URL),
+        "Offen": (False, False, "http://127.0.0.1:9/mcp"),
+    }
+    new = {"name": "Neu", "url": "http://127.0.0.1:9/new", "token": OTHER_TOKEN, "home_assistant": True}
+    refused = [
+        client.post(route, json=new),
+        client.patch(f"{route}/{plain.id}", json={"token": OTHER_TOKEN, "home_assistant": True}),
+        client.patch(f"{route}/{named.id}", json={"token": OTHER_TOKEN, "home_assistant": False}),
+        client.patch(f"{route}/{named.id}", json={"token": OTHER_TOKEN, "url": "http://127.0.0.1:9/moved"}),
+    ]
+    assert [answer.status_code for answer in refused] == [409] * 4
+    assert {answer.json()["detail"] for answer in refused} == {vault.NOT_STORED}
+    assert listed() == before
+
+    # What needs no key still works, and only the server that was meant changes.
+    taken = client.patch(f"{route}/{named.id}", json={"home_assistant": False})
+    assert taken.status_code == 200 and taken.json()["has_token"] and not taken.json()["home_assistant"]
+    given = client.patch(f"{route}/{named.id}", json={"home_assistant": True}).json()
+    assert given["home_assistant"] and given["status"]["message"] == TOKEN_LOCKED
+    assert listed() == before
+    store.close()
+    logger.remove(sink)
+    shown = "".join([*messages, *(answer.text for answer in refused), taken.text])
+    assert not [secret for secret in SECRETS if secret in shown]
+    assert not (data_dir / "keys").exists()
+
+    (tmp_path / "keys elsewhere").rename(data_dir / "keys")
+    [found, _plain] = home.saved_servers(database)
+    assert (found.token, found.locked) == (TOKEN, False)
+
+
+def test_setup_names_no_home_assistant_whose_token_it_cannot_store(
+    database: Path, data_dir: Path, tmp_path: Path, run: Run
+) -> None:
+    protected_instance(database)
+    (data_dir / "keys").rename(tmp_path / "keys elsewhere")
+    token_file = tmp_path / "token.txt"
+    token_file.write_text(OTHER_TOKEN, encoding="utf-8")
+    url = SERVER_URL.removesuffix("/api/mcp/assist")
+
+    code, report = run("setup", "--home-assistant-url", url, "--home-assistant-token-file", str(token_file))
+
+    assert code == 1
+    assert {item["id"]: item["status"] for item in report["items"]}["home_assistant"] == "failed"
+    store = Store(database)
+    assert not [server for server in store.mcp_servers() if is_home(store, server)]
+    store.close()
 
 
 def stored_in(content: bytes, tmp_path: Path) -> list[str]:

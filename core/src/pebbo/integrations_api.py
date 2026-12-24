@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from pebbo.store import IntegrationPermission, McpServer, Store
-from pebbo.tools.mcp import McpTools, ServerStatus, public_host, slug
+from pebbo.tools.mcp import McpTools, ServerStatus, is_home, public_host, set_home, slug
 from pebbo.vault import NOT_STORED, VaultError
 
 _URL = r"^https?://\S+$"
@@ -34,6 +34,9 @@ class IntegrationOut(BaseModel):
     permission: IntegrationPermission
     enabled: bool
     allow_public: bool
+    # Whether the owner named this server as the home's Home Assistant. Only then are its device
+    # tools judged by the devices they reach; otherwise each call waits for an approval.
+    home_assistant: bool
     has_token: bool
     # The public host the network guard lets through for this server, if the owner allowed one.
     public_host: str | None
@@ -47,6 +50,7 @@ class IntegrationIn(BaseModel):
     permission: IntegrationPermission = "household"
     enabled: bool = True
     allow_public: bool = False
+    home_assistant: bool = False
 
 
 class IntegrationPatch(BaseModel):
@@ -57,6 +61,7 @@ class IntegrationPatch(BaseModel):
     permission: IntegrationPermission | None = None
     enabled: bool | None = None
     allow_public: bool | None = None
+    home_assistant: bool | None = None
 
 
 def _status(status: ServerStatus) -> IntegrationStatusOut:
@@ -80,6 +85,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             permission=server.permission,
             enabled=server.enabled,
             allow_public=server.allow_public,
+            home_assistant=is_home(store, server),
             has_token=bool(server.token) or server.locked,
             public_host=public_host(server),
             status=_status(integrations.status(server.id)),
@@ -116,6 +122,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.") from error
         except VaultError as error:
             raise HTTPException(409, NOT_STORED) from error
+        set_home(store, server, body.home_assistant)
         await integrations.refresh_server(server.id)
         return out(require(server.id))
 
@@ -138,6 +145,10 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.") from error
         except VaultError as error:
             raise HTTPException(409, NOT_STORED) from error
+        if body.home_assistant is not None:
+            # Said for the entry as it is after this change. A new address without this word is
+            # a server the owner has not named, so the old word does not carry over.
+            set_home(store, require(server_id), body.home_assistant)
         await integrations.refresh_server(server_id)
         return out(require(server_id))
 
@@ -149,8 +160,10 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
 
     @router.delete("/{server_id}", status_code=204)
     def remove_integration(server_id: int) -> None:
-        if not store.remove_mcp_server(server_id):
+        server = store.mcp_server(server_id)
+        if server is None or not store.remove_mcp_server(server_id):
             raise HTTPException(404, "Diese Integration gibt es nicht.")
+        set_home(store, server, False)
         integrations.forget(server_id)
 
     return router
