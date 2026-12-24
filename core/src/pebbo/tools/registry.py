@@ -40,6 +40,9 @@ GUEST_UNCONFIRMED = (
 )
 OWNER_ONLY = "Das darf bei mir nur der Besitzer."
 TOOL_CHANGED = "Das hat sich gerade geändert. Sag es bitte noch einmal."
+VOICE_UNSURE = (
+    "Ich war mir gerade nicht sicher, wer das gesagt hat. Sag es mir bitte noch einmal in einem ganzen Satz."
+)
 NOT_WANTED = "Getan habe ich nichts, weil ich nicht sicher war, ob du das jetzt möchtest."
 NOT_CHECKED = (
     "Getan habe ich nichts, weil ich gerade nicht prüfen konnte, ob du das möchtest. Versuch es bitte noch "
@@ -65,6 +68,12 @@ class ToolContext:
     state: Any = None
     # Set in a conversation. A routine runs without it: the person agreed when they saved it.
     consent: ConsentCheck | None = None
+    # Pebbo assumes a known person is speaking, but did not surely hear their voice in this
+    # turn. ``person`` is then ``None``: nothing is done for them or read about them.
+    unsure: bool = False
+    # Asked right before a tool runs. ``False`` once whoever asked lost the right to, for
+    # example a phone that was unpaired while the model decided. Then nothing runs.
+    allowed: Callable[[], bool] | None = None
     # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
     # carries the call out sets it, never a model or a client. It names the channel in approvals
     # and their log. For a routine it also says which routine's approval the call may rest on,
@@ -73,6 +82,9 @@ class ToolContext:
     # Who asked for the call when that is not the person whose permissions it uses, for example
     # the person who taught a routine that runs with the owner's approval.
     requester: Person | None = None
+    # The hash of the token of the phone the call comes from, if it comes from one. An approval
+    # asked for through a phone is void once that pairing ends.
+    pairing: str = ""
     # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
     # turn: it may end while a tool still runs, and its question must not reach the next conversation.
     talk: Any = field(init=False)
@@ -121,6 +133,9 @@ class Tool:
     # Whether the person's sentence is read a second time before the tool runs.
     consent: bool = False
     preview: Callable[[dict[str, Any]], Preview] | None = None
+    # What the tool says to a voice that is nobody's for sure, in place of the general sentence.
+    # It gets no person and must neither read nor change anything of one.
+    unsure: Callable[[ToolContext], ToolResult] | None = None
 
     def schema(self) -> dict[str, Any]:
         """The tool in the OpenAI function format that Ollama understands."""
@@ -205,6 +220,10 @@ class ToolRegistry:
         if tool.permission == "everyone":
             return None
         if person is None:
+            if context.unsure:
+                if tool.unsure is not None:
+                    return tool.unsure(context)
+                return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
             claimed = bool(getattr(context.state, "claimed_names", None))
             return ToolResult(GUEST_UNCONFIRMED if claimed else GUEST_UNKNOWN, ok=False, outcome="denied")
         if tool.permission == "owner" and person.role != "owner":
@@ -241,10 +260,13 @@ class ToolRegistry:
         return ToolResult("" if consent == "question" else NOT_WANTED, ok=False, outcome="unwanted")
 
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
-        """Run a tool after checking the permission, the consent and the guard. Never raises."""
+        """Run a tool after checking that the context still stands, the permission, in a
+        conversation the consent, and the guard. Never raises."""
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(ok=False, outcome="unknown")
+        if context.allowed is not None and not context.allowed():
+            return ToolResult(ok=False, outcome="revoked")
         if context.person is not None:
             # The model took its time to decide. The person may have been removed or have another
             # role by now, so the permission is checked for who they are at this moment.
@@ -265,6 +287,8 @@ class ToolRegistry:
             # is now: a source may have registered the tool again, with another meaning.
             if self._tools.get(name) is not tool:
                 return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+            if context.allowed is not None and not context.allowed():
+                return ToolResult(ok=False, outcome="revoked")
             if context.person is not None:
                 context.person = context.store.person(context.person.id)
             denied = self.denial(tool, context)

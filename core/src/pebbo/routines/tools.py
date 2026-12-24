@@ -44,11 +44,12 @@ from pebbo.routines.model import (
 )
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
 from pebbo.routines.structure import RoutineRequest, Structurer
-from pebbo.routines.talk import OpenQuestion, RoutineTalk
+from pebbo.routines.talk import OPEN_SECONDS, OpenQuestion, RoutineTalk
 from pebbo.store import Person, Store
 from pebbo.tools.memory import similarity
 from pebbo.tools.registry import (
     NOT_CHECKED,
+    VOICE_UNSURE,
     Consent,
     Tool,
     ToolContext,
@@ -264,6 +265,24 @@ async def _agreed(context: ToolContext, action: str) -> Consent | Literal["unsur
         return "unsure"
     context.person = person
     return "given"
+
+
+def _unsure_yes(context: ToolContext) -> ToolResult:
+    """A yes in a voice that is nobody's for sure (decision 151): nothing changes, the question
+    Pebbo just asked stays open, and nothing about the routine is said again."""
+    talk = _talk(context)
+    question = talk.question
+    if question is None or not question.direct or time.time() - question.asked_at > OPEN_SECONDS:
+        return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
+    talk.ask(replace(question, asked_at=time.time()))
+    whole = "speichere" if question.kind == "save" else "lösch"
+    return ToolResult(
+        f"{UNSURE} Sag bitte im ganzen Satz: Ja, {whole} die Routine.", ok=False, outcome="unsure"
+    )
+
+
+def _unsure_change(_context: ToolContext) -> ToolResult:
+    return ToolResult(UNSURE, ok=False, outcome="unsure")
 
 
 def _may_approve(context: ToolContext, person: Person) -> bool:
@@ -646,6 +665,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             ),
             parameters={"type": "object", "properties": {}},
             run=confirm,
+            unsure=_unsure_yes,
         )
     )
     registry.register(
@@ -683,6 +703,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 "required": ["name"],
             },
             run=pause,
+            unsure=_unsure_change,
         )
     )
     registry.register(

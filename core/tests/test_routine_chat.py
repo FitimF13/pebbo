@@ -27,7 +27,7 @@ from pebbo.chat import (
     ONLY_THE_ROUTINE,
     TRY_AGAIN,
     ChatModel,
-    ChatUnavailable,
+    NotPaired,
     TextChat,
 )
 from pebbo.routines.engine import CHANGED, DRAFT_SECONDS, NOT_APPROVED, Firing, RoutineScheduler
@@ -145,6 +145,11 @@ class Phone:
     home: Home
     id: int
     token: str
+
+    @property
+    def pairing(self) -> str:
+        """What the chat knows the phone's pairing by."""
+        return phones.token_hash(self.token)
 
     def says(
         self,
@@ -872,9 +877,12 @@ def test_a_phone_removed_while_pebbo_thinks_changes_nothing(home: Home, sara: Pe
     chat = TextChat(home.store, lambda: model, home.registry)
 
     def removed_while(step: Kind, *calls: Call) -> None:
+        phone = home.phone(sara)
+
         def think(kind: Kind, _body: dict[str, Any]) -> dict[str, Any]:
             if kind == step:
-                chat.forget(1)
+                home.store.remove_phone(phone.id)
+                chat.forget(phone.id)
             return {
                 "decide": tool_calls(*calls),
                 "consent": verdict("bitte"),
@@ -883,8 +891,8 @@ def test_a_phone_removed_while_pebbo_thinks_changes_nothing(home: Home, sara: Pe
             }[kind]
 
         home.ollama.brain = think
-        with pytest.raises(ChatUnavailable):
-            asyncio.run(chat.reply(1, sara, "Mach das Küchenlicht an"))
+        with pytest.raises(NotPaired):
+            asyncio.run(chat.reply(phone.id, sara, "Mach das Küchenlicht an", phone.pairing))
 
     removed_while("decide", (TURN_ON, {"name": "Küchenlicht"}))
     removed_while("consent", (TURN_ON, {"name": "Küchenlicht"}))
@@ -902,10 +910,14 @@ def test_a_new_phone_with_an_old_number_starts_from_scratch(home: Home, sara: Pe
         structure=tool_calls(("teach_routine", light())),
         consent=verdict("zustimmung"),
     )
-    asyncio.run(chat.reply(1, sara, "Mach morgens Licht", paired_at=1.0))
+    old = home.phone(sara)
+    asyncio.run(chat.reply(old.id, sara, "Mach morgens Licht", old.pairing))
+    home.store.remove_phone(old.id)
+    new = home.phone(sara)
+    assert new.id == old.id
     home.script.decide = tool_calls(YES)
-    assert asyncio.run(chat.reply(1, sara, "Ja", paired_at=2.0)).answer == NOTHING_OPEN
-    assert [m["content"] for m in chat.history(1)] == ["Ja", NOTHING_OPEN]
+    assert asyncio.run(chat.reply(new.id, sara, "Ja", new.pairing)).answer == NOTHING_OPEN
+    assert [m["content"] for m in chat.history(new.id)] == ["Ja", NOTHING_OPEN]
     assert home.statuses() == ["draft"]
 
 

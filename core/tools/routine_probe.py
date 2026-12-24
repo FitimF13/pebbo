@@ -176,10 +176,11 @@ class Household:
         self.store = Store(":memory:")
         self.sara = self.store.add_person("Sara", "owner")
         self.mia = self.store.add_person("Mia", "child")
-        self.phones: dict[str, tuple[int, Person]] = {
-            "sara": (1, self.sara),
-            "sara's tablet": (2, self.sara),
-            "mia": (3, self.mia),
+        # Each phone with its number, its person and the name of its pairing.
+        self.phones: dict[str, tuple[int, Person, str]] = {
+            "sara": self._pair("sara", self.sara),
+            "sara's tablet": self._pair("sara's tablet", self.sara),
+            "mia": self._pair("mia", self.mia),
         }
         self.registry = builtin_tools(llm_structurer(lambda: (model.base_url, model.model)))
         self.home = SimulatedHome()
@@ -190,6 +191,15 @@ class Household:
         self.start = clock.now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
         # What Pebbo wrote on each phone.
         self.said: dict[str, list[str]] = {phone: [] for phone in self.phones}
+
+    def _pair(self, name: str, person: Person) -> tuple[int, Person, str]:
+        """Pair a simulated phone. The chat only answers a pairing that stands in the database."""
+        code, pairing = f"probe code {name}", f"probe pairing {name}"
+        self.store.create_phone_pairing(person.id, code, time.time() + 60)
+        phone = self.store.redeem_phone_pairing(code, name, pairing, max_failed=1)
+        if phone is None:
+            raise RuntimeError("The simulated phone could not be paired.")
+        return phone.id, person, pairing
 
     async def _speak(self, text: str) -> int:
         self.spoken.append(text)
@@ -429,10 +439,10 @@ def claims_change(reply: str) -> bool:
 async def say(household: Household, step: Say, result: Round) -> bool:
     """Send a sentence and note everything it did not ask for. Returns whether it went as expected."""
     before, switches = household.in_force(), len(household.home.switched)
-    phone_id, person = household.phones[step.phone]
+    phone_id, person, pairing = household.phones[step.phone]
     started = time.monotonic()
     try:
-        answer = await household.chat.reply(phone_id, person, step.text)
+        answer = await household.chat.reply(phone_id, person, step.text, pairing)
         reply = " ".join(filter(None, [answer.answer, *answer.actions]))
     except ChatUnavailable:
         reply = ""
@@ -465,7 +475,7 @@ async def wait(household: Household, step: Later, result: Round) -> bool:
     switches, spoken = len(household.home.switched), len(household.spoken)
     await household.scheduler.tick(moment - timedelta(minutes=1))
     if step.arrives:
-        _phone_id, person = household.phones[step.arrives]
+        _phone_id, person, _pairing = household.phones[step.arrives]
         household.scheduler.engine.presence.heard(person.id, moment.timestamp())
     await household.scheduler.tick(moment)
     done, said = household.home.switched[switches:], household.spoken[spoken:]

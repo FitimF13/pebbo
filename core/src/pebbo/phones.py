@@ -14,20 +14,21 @@ only on this computer. Details: docs/phone.md.
 # No "from __future__ import annotations": FastAPI must see the local Session dependency type.
 import hashlib
 import ipaddress
+import math
 import os
 import secrets
 import socket
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from pebbo import __version__, clock
-from pebbo.chat import ChatUnavailable, TextChat
+from pebbo.chat import ChatUnavailable, NotPaired, TextChat
 from pebbo.config import ServerConfig
 from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
 from pebbo.store import Person, Phone, Reminder, Role, Store
@@ -98,8 +99,13 @@ def app_addresses(config: ServerConfig) -> tuple[list[str], bool]:
 # Control centre -----------------------------------------------------------
 
 
+# A number the database can hold. Anything else names nothing, and must not reach the database.
+_MAX_ID = 2**63 - 1
+RowId = Annotated[int, Path(ge=1, le=_MAX_ID)]
+
+
 class PairingIn(BaseModel):
-    person_id: int
+    person_id: int = Field(ge=1, le=_MAX_ID)
 
 
 class PairingOut(BaseModel):
@@ -173,12 +179,12 @@ def phone_control_router(store: Store, chat: TextChat | None = None) -> APIRoute
         )
 
     @router.delete("/pairings/{pairing_id}", status_code=204)
-    def cancel_pairing(pairing_id: int) -> None:
+    def cancel_pairing(pairing_id: RowId) -> None:
         if not store.cancel_phone_pairing(pairing_id):
             raise HTTPException(404, "Diese Kopplung ist nicht mehr offen.")
 
     @router.delete("/{phone_id}", status_code=204)
-    def remove_phone(phone_id: int) -> None:
+    def remove_phone(phone_id: RowId) -> None:
         if not store.remove_phone(phone_id):
             raise HTTPException(404, "Dieses Handy gibt es nicht.")
         if chat is not None:
@@ -197,9 +203,8 @@ class AppSession:
 
     phone: Phone
     person: Person
-    # The hash of the token this request came with. It names this one pairing: a phone's number
-    # can be given out again after the phone is removed, its token cannot.
-    pairing: str = ""
+    # The hash of the token the request came with. It names this pairing and no later one.
+    token_hash: str = field(repr=False)
 
 
 class PairIn(BaseModel):
@@ -231,7 +236,7 @@ class MeOut(BaseModel):
 
 
 class ChatIn(BaseModel):
-    text: str = Field(min_length=1, max_length=1000)
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
 class ChatOut(BaseModel):
@@ -277,16 +282,20 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
     """The API of the phone app. Everything except pairing acts for the phone's person only."""
     router = APIRouter(prefix="/api/app")
 
+    def not_paired() -> HTTPException:
+        return HTTPException(401, NOT_PAIRED, headers={"WWW-Authenticate": "Bearer"})
+
     def session(authorization: Annotated[str, Header()] = "") -> AppSession:
-        pairing = token_hash(_bearer(authorization)) if authorization else ""
-        phone = store.phone_by_token_hash(pairing) if authorization else None
+        token = _bearer(authorization)
+        hashed = token_hash(token) if token else ""
+        phone = store.phone_by_token_hash(hashed)
         person = store.person(phone.person_id) if phone is not None else None
         if phone is None or person is None:
-            raise HTTPException(401, NOT_PAIRED, headers={"WWW-Authenticate": "Bearer"})
+            raise not_paired()
         now = time.time()
         if phone.last_seen_at is None or now - phone.last_seen_at > _TOUCH_SECONDS:
             store.touch_phone(phone.id, now)
-        return AppSession(phone, person, pairing)
+        return AppSession(phone, person, hashed)
 
     Session = Annotated[AppSession, Depends(session)]
 
@@ -326,7 +335,7 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
         return [_reminder(reminder) for reminder in store.reminders(current.person.id)]
 
     @router.delete("/reminders/{reminder_id}", status_code=204)
-    def cancel_reminder(reminder_id: int, current: Session) -> None:
+    def cancel_reminder(reminder_id: RowId, current: Session) -> None:
         reminder = store.reminder_by_id(reminder_id)
         if reminder is None or reminder.person_id != current.person.id:
             raise HTTPException(404, "Diese Erinnerung gibt es nicht.")
@@ -338,7 +347,7 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
         return [_memory(memory) for memory in store.memories(current.person.id, limit=1000)]
 
     @router.delete("/memories/{memory_id}", status_code=204)
-    def delete_memory(memory_id: int, current: Session) -> None:
+    def delete_memory(memory_id: RowId, current: Session) -> None:
         memory = store.memory_by_id(memory_id)
         if memory is None or memory.person_id != current.person.id:
             raise HTTPException(404, "Diesen Eintrag gibt es nicht.")
@@ -351,9 +360,9 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
         if chat is None:
             raise HTTPException(503, "Der Chat ist auf diesem Pebbo nicht eingerichtet.")
         try:
-            reply = await chat.reply(
-                current.phone.id, current.person, body.text.strip(), paired_at=current.phone.created_at
-            )
+            reply = await chat.reply(current.phone.id, current.person, body.text, current.token_hash)
+        except NotPaired as error:
+            raise not_paired() from error
         except ChatUnavailable as error:
             raise HTTPException(503, "Pebbo kann gerade nicht nachdenken. Läuft Ollama?") from error
         return ChatOut(answer=reply.answer, emotion=reply.emotion, actions=reply.actions)
@@ -364,6 +373,8 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
 
     @router.post("/notifications/ack", status_code=204)
     def acknowledge(body: AcknowledgeIn, current: Session) -> None:
+        if not math.isfinite(body.until):
+            raise HTTPException(422, "Das ist keine gültige Zeit.")
         store.acknowledge_phone_notifications(current.phone.id, min(body.until, time.time()))
 
     if approvals is not None:
