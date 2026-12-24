@@ -33,22 +33,27 @@ Prepared and not in use: nothing in Pebbo listens with it, hands it out or reads
   over from the directory above, as on Windows after a copy, is neither used nor written to, and
   its rights are never changed here.
 - **A failure says what it left.** :class:`ChangeRefused` and other errors of a change mean that
-  the identity is as it was. Only :class:`ChangeUnclear` means that the new one is in place and
-  the disk did not confirm it. A file that a failed step began is removed again. If that fails
-  as well, the error says so (``left_behind``): the file stays in the identity directory, for
-  this user only. Every later request or confirmation that gets the write lock tries to remove
-  it before anything else, also a confirmation that finds no request. As long as that fails,
-  for example while another program keeps the file open, the attempt ends there, changes
-  nothing and says so again: a file that is still there is never passed off as removed.
+  the identity is as it was. Only :class:`ChangeInPlace` means that the new one is in place:
+  as :class:`ChangeUnclear` if the disk did not confirm it. A file that a failed step began is
+  removed again. If that fails as well, the error says so (``left_behind``): the file stays in
+  the identity directory, for this user only. That also holds after a change that put the new
+  identity in place, where the file is a second name of the identity file. Every later request
+  or confirmation that gets the write lock tries to remove it before anything else, also a
+  confirmation that finds no request. As long as that fails, for example while another program
+  keeps the file open, the attempt ends there, changes nothing and says so again: a file that
+  is still there is never passed off as removed.
 - **One request at most.** A new request first withdraws the one before it, under the lock, so
   that one has ended whatever becomes of the new one. A request whose file cannot be removed
   or taken is never passed off as ended or missing: the error says that its code can still be
-  used (``request_open``).
-- **What a power failure can undo.** Removing and replacing a file is confirmed by the disk
-  where the system offers that. A request that was withdrawn or used up shortly before a power
-  failure can be open again afterwards, until its ten minutes are over, and where the disk did
-  not confirm a withdrawal the error says so. Which identity is in place after a power failure
-  during a change is what :func:`load` says, never something in between.
+  used (``request_open``), also where nobody can tell whether there is one.
+- **What a power failure can undo.** After what a request or a confirmation wrote or removed,
+  the disk is asked to confirm it, where the system can do that: Windows cannot for a
+  directory, and the file a server certificate was loaded from is not confirmed. So a request
+  that was withdrawn or used up shortly before a power failure can be open again afterwards,
+  until its ten minutes are over, and a file that was removed can be back until the next
+  change removes it. Where the disk refused to confirm a withdrawal the error says so. Which
+  identity is in place after a power failure during a change is what :func:`load` says, never
+  something in between.
 - **Only the instance's own files.** The directory is always ``identity`` next to the database.
   A database or a directory that is a link, also a junction on Windows, is refused before
   anything in it is read, used up, written or cleaned: it could belong to another instance,
@@ -116,8 +121,14 @@ _SERVER_FILE = ".server-"
 _SERVER_FILE_LEFT = 3600.0
 _LINK = "is a link. Only the instance's own files are used, and nothing was read or changed through it."
 _UNSEEN = "The data directory of this instance cannot be looked at. Nothing was read or changed."
-# Times a certificate and the system's clock functions can hold, in seconds: 1970 until about 5100.
-_LATEST = 1e11
+# Times that every system can convert and that leave room for the ten years of an anchor, in
+# seconds: from 1970 until about 2920. Windows converts none after the year 3000.
+_LATEST = 3.0e10
+_SECOND_NAME = (
+    "The file it was written to could not be removed. It is a second name of the identity file, so "
+    "it leads to the key of this identity. It stays in the identity directory, for this user only, "
+    "until the next request or confirmation removes it."
+)
 
 _LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 
@@ -129,7 +140,8 @@ class IdentityError(Exception):
     # identity directory. The message says so as well.
     left_behind = False
     # Whether a request that was open before the failed step could neither be withdrawn nor taken,
-    # so that its code can still be used. The message says so as well.
+    # so that its code can still be used, also where nobody can tell whether there is one. The
+    # message says so as well.
     request_open = False
 
 
@@ -168,21 +180,34 @@ class ChangeRefused(IdentityError):
     """A change of the identity was not carried out. Nothing was changed."""
 
 
-class ChangeUnclear(IdentityError):
-    """The new identity is in place, but the disk did not confirm that it stays.
+class ChangeInPlace(IdentityError):
+    """The new identity is in place, but the change did not end as it should.
 
-    Unlike every other error of a change, this one does not mean that the identity is as it was.
-    The earlier one is no longer in its place. After a power failure either can be there, so
-    :func:`load` has to say which one it is before a phone is paired.
+    Unlike every other error of a change, this one does not mean that the identity is as it was:
+    the earlier one is no longer in its place. Raised as it is when the disk confirmed the new
+    identity and only the file it was written to could not be removed.
     """
 
-    def __init__(self, fingerprint: str) -> None:
-        super().__init__(
-            "The new identity was put in place, but the disk did not confirm it. Check which identity "
-            "the instance has before you pair a phone."
-        )
+    _said = "The new identity is in place."
+
+    def __init__(self, fingerprint: str, *, second_name_left: bool = False) -> None:
+        super().__init__(f"{self._said} {_SECOND_NAME}" if second_name_left else self._said)
         # Of the identity that was put in place.
         self.fingerprint = fingerprint
+        self.left_behind = second_name_left
+
+
+class ChangeUnclear(ChangeInPlace):
+    """The new identity is in place, but the disk did not confirm that it stays.
+
+    After a power failure either identity can be there, so :func:`load` has to say which one it
+    is before a phone is paired.
+    """
+
+    _said = (
+        "The new identity was put in place, but the disk did not confirm it. Check which identity "
+        "the instance has before you pair a phone."
+    )
 
 
 @dataclass(frozen=True)
@@ -471,8 +496,14 @@ def _now(now: float | None) -> float:
             it, a comparison would say that nothing ever ends.
     """
     moment = time.time() if now is None else now
-    if not (math.isfinite(moment) and 0 <= moment <= _LATEST):
-        raise IdentityError("The time is not one that a certificate can hold. Nothing was changed or issued.")
+    try:
+        if not (math.isfinite(moment) and 0 <= moment <= _LATEST):
+            raise ValueError
+        _moment(moment)  # What this system's own conversion makes of it.
+    except (ValueError, OverflowError, OSError):
+        raise IdentityError(
+            "The time is not one that a certificate can hold. Nothing was changed or issued."
+        ) from None
     return moment
 
 
@@ -659,7 +690,7 @@ def request_change(database: Path, now: float | None = None) -> Change:
         _private(directory)
         _sweep(directory)
         target = directory / CHANGE_FILE
-        earlier = os.path.lexists(target)
+        earlier = _open_request(directory) is not False
         # Before anything else, so that the earlier code is worth nothing whatever happens next.
         if not _discard(target):
             blocked = IdentityError(
@@ -733,7 +764,8 @@ def confirm_change(database: Path, code: str, now: float | None = None) -> Ident
     Raises:
         ChangeRefused: No request is open, the code is not its code, it is too old, or the
             identity is no longer what the request saw. Nothing was changed.
-        ChangeUnclear: The new identity is in place, but the disk did not confirm it.
+        ChangeInPlace: The new identity is in place, but the file it was written to could not
+            be removed. As :class:`ChangeUnclear` if the disk did not confirm the new identity.
         IdentityHeld: The instance was restored from a backup and is not released yet.
         IdentityExposed: The identity directory is not closed to other users.
         IdentityError: The database is in use, missing or a link, the directory is a link, the
@@ -751,9 +783,6 @@ def confirm_change(database: Path, code: str, now: float | None = None) -> Ident
         # the key that the first one could not remove, or say that it is still there.
         _sweep(directory)
         request = _claim(directory)
-        # So that it stays used up over a power failure, as far as the disk allows.
-        with contextlib.suppress(OSError):
-            vault.sync_directory(directory)
         try:
             expected, seen = str(request["code"]), str(request["seen"])
             expires_at = float(request["expires_at"])
@@ -776,34 +805,43 @@ def confirm_change(database: Path, code: str, now: float | None = None) -> Ident
         if _seen(directory) != seen:
             raise ChangeRefused("The identity changed after the request. Request the change again.")
         identity = Identity.generate(moment)
-        temporary = _temporary(directory, ".identity-", identity.document())
         target = directory / IDENTITY_FILE
-        failed: IdentityError | None = None
         try:
-            if seen != "none":
-                os.replace(temporary, target)
-            elif sys.platform == "win32":
-                os.rename(temporary, target)  # Fails on Windows if the target exists.
-            else:
-                os.link(temporary, target)  # A rename would silently replace the target here.
-        except FileExistsError:
-            failed = ChangeRefused("The identity changed after the request. Request the change again.")
-        except OSError:
-            failed = IdentityError(
-                "The new identity could not be stored in the data directory. The identity is as it was."
-            )
-        # Still there after a failure, and as a second name after a link.
-        removed = _discard(temporary)
-        if failed is not None:
-            # What replacing could not move, removing often cannot remove either, for example while
-            # another program has the file open. Then the key of an identity that never came into
-            # use is still there, and saying nothing would pass it off as cleaned up.
-            raise failed if removed else _left(failed, key=True)
-        # From here on the new identity is the one in place: a failure no longer means "as it was".
+            temporary = _temporary(directory, ".identity-", identity.document())
+            failed: IdentityError | None = None
+            try:
+                if seen != "none":
+                    os.replace(temporary, target)
+                elif sys.platform == "win32":
+                    os.rename(temporary, target)  # Fails on Windows if the target exists.
+                else:
+                    os.link(temporary, target)  # A rename would silently replace the target here.
+            except FileExistsError:
+                failed = ChangeRefused("The identity changed after the request. Request the change again.")
+            except OSError:
+                failed = IdentityError(
+                    "The new identity could not be stored in the data directory. The identity is as it was."
+                )
+            # Still there after a failure, and as a second name after a link.
+            removed = _discard(temporary)
+            if failed is not None:
+                # What replacing could not move, removing often cannot remove either, for example
+                # while another program has the file open. Then the key of an identity that never
+                # came into use is still there, and saying nothing would pass it off as cleaned up.
+                raise failed if removed else _left(failed, key=True)
+        except IdentityError:
+            # The identity is as it was. So that what was removed again stays removed.
+            with contextlib.suppress(OSError):
+                vault.sync_directory(directory)
+            raise
+        # From here on the new identity is the one in place: a failure no longer means "as it was",
+        # and a first name that stays leads to the key that is in use.
         try:
             vault.sync_directory(directory)
         except OSError:
-            raise ChangeUnclear(identity.fingerprint) from None
+            raise ChangeUnclear(identity.fingerprint, second_name_left=not removed) from None
+        if not removed:
+            raise ChangeInPlace(identity.fingerprint, second_name_left=True)
     return identity
 
 
@@ -883,7 +921,11 @@ def _claim(directory: Path) -> dict[str, Any]:
             content = json.loads(claimed.read_bytes().decode("utf-8"))
     except (OSError, ValueError, RecursionError):
         pass
-    if not _discard(claimed):
+    removed = _discard(claimed)
+    # So that it stays used up over a power failure, as far as the disk allows.
+    with contextlib.suppress(OSError):
+        vault.sync_directory(directory)
+    if not removed:
         used = IdentityError(
             "The request was used up, but its file could not be removed. It holds no key and not the "
             "code. It stays in the identity directory, for this user only, until a later attempt "
@@ -996,9 +1038,14 @@ def _sweep(directory: Path) -> None:
     except OSError:
         raise _stopped(directory, "The identity directory cannot be read.") from None
     held = [path for path in left if not _discard(path)]
+    if len(held) < len(left):
+        # So that what was removed stays removed, as far as the disk allows.
+        with contextlib.suppress(OSError):
+            vault.sync_directory(directory)
     if held:
         about = (
-            "It can hold the key of an identity that never came into use."
+            "It can hold the key of an identity: one that never came into use, or the one in place "
+            "under a second name."
             if any(path.name.startswith(".identity-") for path in held)
             else "It holds no key."
         )
@@ -1014,10 +1061,27 @@ def _sweep(directory: Path) -> None:
 def _stopped(directory: Path, why: str) -> IdentityError:
     """The error of a change that ended before it withdrew, used up or wrote anything."""
     stopped = IdentityError(f"{why} Nothing was changed.")
-    if os.path.lexists(directory / CHANGE_FILE):
-        stopped = _adding(stopped, "A request that is open stays open until it is ten minutes old.")
+    found = _open_request(directory)
+    if found is not False:
+        unknown = "" if found else "Whether a request is open cannot be told. "
+        stopped = _adding(stopped, f"{unknown}A request that is open stays open until it is ten minutes old.")
         stopped.request_open = True
     return stopped
+
+
+def _open_request(directory: Path) -> bool | None:
+    """Whether a request file is there. ``None`` if nobody can tell.
+
+    Only a place that is known to be empty counts as no request: one that cannot be looked at
+    may hold a request whose code still works.
+    """
+    try:
+        (directory / CHANGE_FILE).lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    return True
 
 
 def _sweep_server_files(directory: Path) -> None:

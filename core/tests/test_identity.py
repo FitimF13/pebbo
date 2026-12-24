@@ -18,6 +18,7 @@ import re
 import shutil
 import sqlite3
 import ssl
+import stat
 import subprocess
 import sys
 import threading
@@ -26,6 +27,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1215,12 +1217,34 @@ def drive_gone(*_arguments: Any, **_options: Any) -> None:
     raise OSError(errno.EIO, "Input/output error")
 
 
+def no_room_for_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file cannot be written completely. Directories are confirmed as before.
+
+    Where a directory is confirmed with the same call as a file, as on Linux, failing every such
+    call would be another case: the one of :func:`nothing_reaches_the_disk`.
+    """
+    confirm = os.fsync
+
+    def full(handle: int) -> None:
+        if stat.S_ISDIR(os.fstat(handle).st_mode):
+            return confirm(handle)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", full)
+
+
+def nothing_reaches_the_disk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neither a file nor a directory is confirmed, on every system."""
+    monkeypatch.setattr(os, "fsync", disk_full)
+    monkeypatch.setattr(vault, "sync_directory", drive_gone)
+
+
 def test_a_new_identity_that_could_not_be_written_leaves_no_key_behind(
     tmp_path: Path, home: Instance, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fresh = new_instance(tmp_path / "Pebbo Büro")
     first, change = identity.request_change(fresh), identity.request_change(home.database)
-    monkeypatch.setattr(os, "fsync", disk_full)
+    no_room_for_files(monkeypatch)
 
     with pytest.raises(identity.IdentityError, match="could not be written") as failed:
         identity.confirm_change(fresh, first.code)
@@ -1237,7 +1261,7 @@ def test_a_request_or_a_server_certificate_that_could_not_be_written_leaves_noth
     home: Instance, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     credentials = home.identity.issue([ADDRESS])
-    monkeypatch.setattr(os, "fsync", disk_full)
+    no_room_for_files(monkeypatch)
 
     with pytest.raises(identity.IdentityError, match="could not be written"):
         identity.request_change(home.database)
@@ -1262,7 +1286,7 @@ def in_use(_source: Any, _target: Any) -> None:
 def test_a_file_that_could_not_be_removed_either_is_named_as_left_behind(
     home: Instance, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(os, "fsync", disk_full)
+    no_room_for_files(monkeypatch)
     monkeypatch.setattr(identity, "_discard", held_open(".change-"))
 
     with pytest.raises(identity.IdentityError, match="could not be removed") as failed:
@@ -1326,7 +1350,9 @@ def test_a_request_that_can_neither_be_stored_nor_removed_is_reported_as_left(
     assert files(home.directory) == [identity.CHANGE_FILE, identity.IDENTITY_FILE]
 
 
-@pytest.mark.parametrize("failing", ["written", "put in place", "confirmed by the disk"])
+@pytest.mark.parametrize(
+    "failing", ["written", "put in place", "confirmed by the disk", "written or confirmed"]
+)
 def test_a_request_that_could_not_be_stored_ends_the_one_before_it(
     home: Instance, monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
@@ -1334,11 +1360,13 @@ def test_a_request_that_could_not_be_stored_ends_the_one_before_it(
     changes the identity."""
     earlier = identity.request_change(home.database)
     if failing == "written":
-        monkeypatch.setattr(os, "fsync", disk_full)
+        no_room_for_files(monkeypatch)
     elif failing == "put in place":
         monkeypatch.setattr(os, "replace", in_use)
-    else:
+    elif failing == "confirmed by the disk":
         monkeypatch.setattr(vault, "sync_directory", drive_gone)
+    else:
+        nothing_reaches_the_disk(monkeypatch)
 
     with pytest.raises(identity.IdentityError) as failed:
         identity.request_change(home.database)
@@ -1352,7 +1380,8 @@ def test_a_request_that_could_not_be_stored_ends_the_one_before_it(
     assert not failed.value.request_open
     assert "No request is open" in str(failed.value)
     # Only a disk that confirmed the withdrawal keeps it over a power failure.
-    assert ("power failure" in str(failed.value)) == (failing == "confirmed by the disk")
+    unconfirmed = failing in ("confirmed by the disk", "written or confirmed")
+    assert ("power failure" in str(failed.value)) == unconfirmed
 
 
 def test_an_earlier_request_that_cannot_be_withdrawn_is_reported_as_still_valid(
@@ -1444,6 +1473,101 @@ def test_a_key_that_stays_held_stops_every_later_change_and_is_named_each_time(
     later = identity.request_change(home.database)
     assert files(home.directory) == [identity.CHANGE_FILE, identity.IDENTITY_FILE]
     assert identity.confirm_change(home.database, later.code).fingerprint != home.identity.fingerprint
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_a_first_identity_whose_second_name_stays_is_reported_as_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed: bool
+) -> None:
+    """Where a first identity takes its place under a second name, as on Linux, the first name
+    can stay. It leads to the key of the identity that is in use."""
+    database = new_instance(tmp_path / "Pebbo Büro")
+    directory = identity.default_directory(database.parent)
+    change = identity.request_change(database)
+    try:
+        os.link(database, tmp_path / "second name")
+    except OSError:
+        pytest.skip("This file system gives a file no second name.")
+    monkeypatch.setattr(identity, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(identity, "_discard", held_open(".identity-"))
+    if not confirmed:
+        monkeypatch.setattr(vault, "sync_directory", drive_gone)
+
+    try:
+        identity.confirm_change(database, change.code)
+    except identity.IdentityError as error:
+        done = error
+    else:
+        pytest.fail("The file that stayed was not reported.")
+
+    assert done.left_behind
+    assert isinstance(done, identity.ChangeInPlace)
+    assert isinstance(done, identity.ChangeUnclear) == (not confirmed)
+    assert not isinstance(done, identity.ChangeRefused)
+    assert "in place" in str(done) and "as it was" not in str(done)
+    assert "second name" in str(done)
+    in_place = identity.load(database)
+    assert done.fingerprint == in_place.fingerprint
+    [left] = [path for path in directory.iterdir() if path.name.startswith(".identity-")]
+    assert left.read_bytes() == (directory / identity.IDENTITY_FILE).read_bytes()
+    assert left.name not in str(done) and str(tmp_path) not in str(done)
+    # While it stays, the next attempt does not call it the key of an identity that never was used.
+    with pytest.raises(identity.IdentityError, match="could not be removed") as stopped:
+        identity.request_change(database)
+    assert stopped.value.left_behind
+    assert "the one in place" in str(stopped.value)
+
+    monkeypatch.undo()
+    identity.request_change(database)
+    assert files(directory) == [identity.CHANGE_FILE, identity.IDENTITY_FILE]
+    assert identity.load(database) == in_place
+
+
+def test_a_request_that_cannot_be_looked_at_is_reported_as_possibly_open(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As in a directory this user may list but not look into: nobody can tell whether a request
+    is open, so it is not reported as none."""
+    change = identity.request_change(home.database)
+    (home.directory / ".identity-killed").write_bytes(identity.Identity.generate().document())
+    monkeypatch.setattr(identity, "_discard", held_open(".identity-"))
+    for name in ("stat", "lstat"):
+        look = getattr(os, name)
+
+        def closed(path: Any, *arguments: Any, look: Any = look, **options: Any) -> Any:
+            if isinstance(path, str | os.PathLike) and Path(path).name == identity.CHANGE_FILE:
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return look(path, *arguments, **options)
+
+        monkeypatch.setattr(os, name, closed)
+
+    for attempt in (
+        lambda: identity.request_change(home.database),
+        lambda: identity.confirm_change(home.database, change.code),
+    ):
+        with pytest.raises(identity.IdentityError, match="could not be removed") as stopped:
+            attempt()
+        assert stopped.value.request_open
+        assert "cannot be told" in str(stopped.value)
+        assert str(home.directory.parent) not in str(stopped.value)
+
+    monkeypatch.undo()
+    assert identity.confirm_change(home.database, change.code).fingerprint != home.identity.fingerprint
+
+
+def test_a_leftover_that_a_repeated_confirmation_removes_is_confirmed_by_the_disk(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when the attempt then ends because no request is open."""
+    (home.directory / ".identity-killed").write_bytes(identity.Identity.generate().document())
+    confirmed: list[Path] = []
+    monkeypatch.setattr(vault, "sync_directory", confirmed.append)
+
+    with pytest.raises(identity.ChangeRefused, match="No change"):
+        identity.confirm_change(home.database, "0000-0000-0000")
+
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+    assert confirmed == [home.directory]
 
 
 def test_a_request_that_is_open_next_to_a_held_file_is_reported_as_open(
@@ -1566,7 +1690,8 @@ def test_a_place_that_cannot_be_looked_at_is_reported_without_its_path(
     assert identity.load(home.database) == home.identity
 
 
-NO_POINT_IN_TIME = [math.nan, math.inf, -math.inf, 1e300, -1e300]
+# The last two are times that only some systems can convert.
+NO_POINT_IN_TIME = [math.nan, math.inf, -math.inf, 1e300, -1e300, -1.0, 5e10, 9e10]
 
 
 @pytest.mark.parametrize("moment", NO_POINT_IN_TIME)
