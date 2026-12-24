@@ -411,7 +411,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     from pebbo import restored, settings
     from pebbo.setup.home import SetupError
-    from pebbo.setup.install import DATABASE, replace_unusable
+    from pebbo.setup.install import DATABASE, after_refusal
     from pebbo.setup.report import redact
     from pebbo.store import default_data_dir
 
@@ -437,13 +437,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 1
         if standing != "free":
             raise SetupError(restored.why_not(standing))
+        # Read before this directory becomes the usual one, so what a refusal advises still names it.
+        stored = settings.load(data_dir).values if not new_place else {}
         os.environ["PEBBO_DATA_DIR"] = str(data_dir)
         if new_place:
             taken = "The data directory appeared during startup. Run 'pebbo doctor' first."
             if data_dir.exists():
                 raise SetupError(taken)
         else:
-            settings.apply(settings.load(data_dir).values, os.environ)
+            settings.apply(stored, os.environ)
         _check_configuration()
         if new_place:
             # A restore cannot replace a directory. Claim the name before any download or startup
@@ -459,9 +461,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _serve() if arguments.command == "serve" else _download_models()
     except (settings.SettingsError, SetupError) as error:
         problems, code = list(getattr(error, "problems", [str(error)])), 2
-        if isinstance(error, settings.SettingsError) and error.unusable:
-            # A value an earlier version stored. It is not repeated, so say how to replace it.
-            problems.append(replace_unusable(error, data_dir, restored.standing(data_dir / DATABASE)))
+        if isinstance(error, settings.SettingsError):
+            call = getattr(arguments, "set", ()), getattr(arguments, "unset", ())
+            preview = bool(getattr(arguments, "dry_run", False))
+            advice = after_refusal(error, data_dir, *call, preview=preview)
+            if advice not in str(error):  # Some problems already say it, and there may be none.
+                problems.append(advice)
     except Exception as error:
         if arguments.command not in ("setup", "doctor", "secrets", "backup"):
             raise
