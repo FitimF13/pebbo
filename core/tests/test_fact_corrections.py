@@ -267,6 +267,9 @@ def test_a_fact_that_is_almost_one_of_several_replaces_none(
     [
         ("Drinks coffee without sugar", "Drinks tea with sugar", "Drinks tea without sugar"),
         ("Tochter Lena mag Pferde", "Tochter Anna mag Pferde", "Tochter Anne mag Pferde"),
+        # Less alike than the one that stands, but with these very words and another number.
+        ("Holt 12 Bier", "Holt 6 Eier", "Holt 12 Eier"),
+        ("Buys 12 kegs", "Buys 6 eggs", "Buys 12 eggs"),
     ],
 )
 def test_a_fact_that_is_almost_a_forgotten_one_replaces_no_other(
@@ -276,7 +279,8 @@ def test_a_fact_that_is_almost_a_forgotten_one_replaces_no_other(
     alex = runner.state.person = store.add_person("Alex", "owner")
     store.add_memory(alex.id, "fact", standing)
     store.add_memory(alex.id, "fact", forgotten)
-    assert almost_same(forgotten, new) and 0.8 <= similarity(standing, new) < ALMOST_SAME
+    assert almost_same(forgotten, new) or only_numbers_differ(forgotten, new)
+    assert 0.8 <= similarity(standing, new) < ALMOST_SAME
 
     decision = Decision(runner)
     assert decision.forget(forgotten).outcome == "deleted"
@@ -473,8 +477,8 @@ def test_a_correction_that_is_repeated_leaves_the_neighbour_alone(tmp_path: Path
 @pytest.mark.parametrize(
     ("old", "new", "outdated"),
     [
-        # Less alike than a repetition (decision 51): the words for the old fact name it only when
-        # they hold nothing that it lacks.
+        # A variant that decision 51 would replace. But the words given for the old fact are the text
+        # of none, so no rule replaces anything.
         ("Trinkt Tee ohne Zucker", "Trinkt Tee mit Zucker", "Trinkt Kaffee ohne Zucker"),
         ("Drinks tea in the morning", "Drinks tea in the evening", "Drinks cocoa in the morning"),
     ],
@@ -817,6 +821,7 @@ def test_a_part_of_a_fact_names_nothing_for_a_decision_either(store: Store) -> N
 
 
 NEIGHBOURS = [
+    # (stored, its correction, a neighbour stored beside it, the neighbour's correction)
     (
         "Trinkt Kaffee mit Zucker",
         "Trinkt Kaffee ohne Zucker",
@@ -884,6 +889,69 @@ def test_a_fact_the_control_centre_stored_in_another_spelling_is_known(store: St
     assert store.facts(alex.id) == [kept]
 
 
+CHANGED_NUMBER_BESIDE_A_NEIGHBOUR = [
+    # (the fact with these words and another number, a neighbour as alike or more, the new fact)
+    # Both are less alike than almost the same text.
+    ("Holt 6 Eier", "Holt 12 Bier", "Holt 12 Eier"),
+    ("Buys 6 eggs", "Buys 12 kegs", "Buys 12 eggs"),
+    ("Holt am Samstag 6 Eier", "Holt am Samstag 12 Bier", "Holt am Samstag 12 Eier"),
+    ("On Saturday buys 6 eggs", "On Saturday buys 12 kegs", "On Saturday buys 12 eggs"),
+    (
+        "Hat am 12. Mai einen Termin beim Zahnarzt in Bern",
+        "Hat am 26. Mai einen Termin beim Zahnarzt in Berg",
+        "Hat am 26. Mai einen Termin beim Zahnarzt in Bern",
+    ),
+    (
+        "Has a dentist appointment in Bern on 12 May",
+        "Has a dentist appointment in Berg on 26 May",
+        "Has a dentist appointment in Bern on 26 May",
+    ),
+]
+
+
+@pytest.mark.parametrize(("moved", "neighbour", "new"), CHANGED_NUMBER_BESIDE_A_NEIGHBOUR)
+@pytest.mark.parametrize("neighbour_first", [True, False])
+@pytest.mark.parametrize("explicit", [True, False])
+def test_a_changed_number_replaces_the_fact_with_its_words_and_no_neighbour(
+    store: Store, moved: str, neighbour: str, new: str, neighbour_first: bool, explicit: bool
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    for text in (neighbour, moved) if neighbour_first else (moved, neighbour):
+        store.add_memory(alex.id, "fact", text)
+    assert 0.8 <= similarity(moved, new) <= similarity(neighbour, new)
+
+    result = runner.remember(new, explicit=explicit)
+
+    assert (result.outcome, result.say) == ("stored", changed(new))
+    assert texts(store, alex.id) == sorted([neighbour, new])
+
+
+@pytest.mark.parametrize(
+    ("stored_facts", "new"),
+    [
+        (["Code 1234"], "Code 9876"),
+        (["PIN 1234"], "PIN 9876"),
+        # The neighbour alone would be replaced as a variant (decision 51).
+        (["Code 1234", "Code 9876 A"], "Code 9876"),
+        (["PIN 9876 B", "PIN 1234"], "PIN 9876"),
+    ],
+)
+@pytest.mark.parametrize("explicit", [True, False])
+def test_a_number_that_is_most_of_a_short_fact_replaces_nothing(
+    store: Store, stored_facts: list[str], new: str, explicit: bool
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    for text in stored_facts:
+        store.add_memory(alex.id, "fact", text)
+
+    result = runner.remember(new, explicit=explicit)
+
+    assert (result.outcome, result.say) == ("stored", beside(new) if explicit else "")
+    assert texts(store, alex.id) == sorted([*stored_facts, new])
+
+
 @pytest.mark.parametrize(
     ("anna", "anne", "new"),
     [
@@ -904,14 +972,16 @@ def test_a_neighbour_with_the_same_numbers_does_not_make_a_changed_number_known(
 ) -> None:
     runner = Runner(store)
     alex = runner.state.person = store.add_person("Alex", "owner")
-    before = [store.add_memory(alex.id, "fact", anna), store.add_memory(alex.id, "fact", anne)]
+    store.add_memory(alex.id, "fact", anna)
+    store.add_memory(alex.id, "fact", anne)
     # The fact with these words is less alike than the neighbour with these numbers.
     assert not almost_same(anna, new) and almost_same(anne, new)
 
     result = runner.remember(new)
 
-    assert (result.outcome, result.say) == ("stored", beside(new))
-    assert [m for m in store.facts(alex.id) if m.text != new] == before[::-1]
+    # It is Anna's date that changed, as it would be if nothing were stored about Anne.
+    assert (result.outcome, result.say) == ("stored", changed(new))
+    assert texts(store, alex.id) == sorted([anne, new])
 
 
 @pytest.mark.parametrize(
@@ -939,20 +1009,7 @@ def test_a_fact_stored_as_the_control_centre_got_it_is_named_by_its_own_words(
     assert texts(store, alex.id) == sorted([new, UNRELATED])
 
 
-CHAINS = [
-    # (stored, its correction, a neighbour stored beside it, the neighbour's correction)
-    (
-        "Trinkt Kaffee mit Zucker",
-        "Trinkt Kaffee ohne Zucker",
-        "Trinkt Tee ohne Zucker",
-        "Trinkt Tee mit Zucker",
-    ),
-    ("Mag Brot mit Butter", "Mag Brot ohne Butter", "Mag Toast ohne Butter", "Mag Toast mit Butter"),
-    ("Drinks coffee with sugar", "Drinks plain coffee", "Drinks tea without sugar", "Drinks tea with sugar"),
-]
-
-
-@pytest.mark.parametrize(("original", "second", "neighbour", "final"), CHAINS)
+@pytest.mark.parametrize(("original", "second", "neighbour", "final"), NEIGHBOURS)
 def test_two_named_corrections_in_a_row_each_change_their_own_fact(
     store: Store, original: str, second: str, neighbour: str, final: str
 ) -> None:
@@ -968,25 +1025,6 @@ def test_two_named_corrections_in_a_row_each_change_their_own_fact(
     assert runner.remember(final, replaces=neighbour).say == changed(final)
     assert texts(store, alex.id) == sorted([second, final])
     assert texts(store, sara.id) == [original]
-
-
-@pytest.mark.parametrize(("original", "second", "neighbour", "final"), CHAINS)
-@pytest.mark.parametrize("decisions", [1, 2])
-def test_two_named_corrections_of_one_or_two_decisions_each_change_their_own_fact(
-    store: Store, original: str, second: str, neighbour: str, final: str, decisions: int
-) -> None:
-    runner = Runner(store)
-    alex = runner.state.person = store.add_person("Alex", "owner")
-    store.add_memory(alex.id, "fact", original)
-    store.add_memory(alex.id, "fact", neighbour)
-
-    decision = Decision(runner)
-    assert decision.remember(second, replaces=original).say == changed(second)
-    if decisions == 2:
-        decision = Decision(runner)
-    assert decision.remember(final, replaces=neighbour).say == changed(final)
-
-    assert texts(store, alex.id) == sorted([second, final])
 
 
 def test_a_similar_fact_about_someone_else_is_kept_beside_the_new_one(store: Store) -> None:
@@ -1187,6 +1225,7 @@ def test_a_number_changes_nothing_when_the_reference_fits_two_facts_alike(store:
         ("Tochter Mia hat am 12. Mai Geburtstag", "Tochter Mia hat am 13. Mai Geburtstag", ""),
         ("Trinkt Kaffee mit Zucker", "Trinkt Kaffee ohne Zucker", "Trinkt Kaffee mit Zucker"),
         ("Trinkt Kaffee mit Zucker", "Trinkt Kaffee ohne Zucker", ""),
+        ("Termin am 19. Mai", "Termin am 26. Mai", ""),
     ],
 )
 def test_a_fact_that_is_stored_twice_leaves_no_old_text(
@@ -1378,12 +1417,12 @@ def test_settling_names_what_is_corrected_or_that_nothing_is() -> None:
     assert settle([cats], more, "Hat 2 Katzen") == unclear
 
     # Facts with the same words are counted among all facts, not only those that are almost the
-    # same. A single one that is less alike follows decision 51.
+    # same. A single one that is less alike goes if decision 51 would replace it, and nothing else does.
     twelfth, nineteenth = fact(9, "Termin am 12. Mai"), fact(10, "Termin am 19. Mai")
     assert similarity(nineteenth.text, "Termin am 26. Mai") < ALMOST_SAME
     assert settle([twelfth, nineteenth], "Termin am 26. Mai") == unclear
     assert settle([nineteenth], "Termin am 26. Mai") == corrects(nineteenth)
-    assert settle([fact(11, "Code 1234")], "Code 9876") == own
+    assert settle([fact(11, "Code 1234")], "Code 9876") == unclear
 
 
 class FakeModel:

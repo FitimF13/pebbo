@@ -182,13 +182,17 @@ def settle(facts: list[Memory], new: str, old: str = "") -> Settled:
         return Settled(known=stored, unclear=named is None and not stored)
     if stored:
         return Settled(known=True)
-    near = [m for m in facts if similarity(m.text, new) >= ALMOST_SAME]
-    # Facts with these words and other numbers. If there is one, its number changed.
     moved = [m for m in facts if only_numbers_differ(memory_text(m.text), new)]
-    if moved and moved[0] in near and all(same_fact(m.text, moved[0].text) for m in moved):
-        return Settled(replaced=moved[0])
-    if near or len(moved) > 1:
-        # A changed name, a negation and a typing error look the same, and a number may fit several.
+    if moved:
+        # The new fact is about these words with another number, so no other fact goes for it,
+        # however alike. One text goes if it is alike enough on its own. Several leave it open.
+        one = moved[0]
+        alike = similarity(one.text, new) >= ALMOST_SAME or _variant([one], new) is not None
+        if alike and all(same_fact(m.text, one.text) for m in moved):
+            return Settled(replaced=one)
+        return Settled(unclear=True)
+    if any(similarity(m.text, new) >= ALMOST_SAME for m in facts):
+        # A changed name, a negation and a typing error look the same.
         return Settled(unclear=True)
     return Settled(replaced=_variant(facts, new))
 
@@ -216,7 +220,8 @@ def _in_view(
         if settled.replaced is not None:
             # The same words now find a fact that someone else stored.
             return None
-        successor = context.successor(named)
+        steps = context.succession(named)
+        successor = steps[-1].stored
         if successor is None:
             # It forgot the fact, so nothing stands in its place.
             return Settled()
@@ -224,14 +229,14 @@ def _in_view(
             return None
         # A guess (decision 51) may have put a fact about something else in the place of the named
         # one. It goes only when the new fact is a close variant of it as well.
-        confirmed = context.named_successor(named) or _variant([successor], new) is not None
+        confirmed = all(step.named for step in steps) or _variant([successor], new) is not None
         return Settled(replaced=successor) if confirmed else Settled()
     if settle(seen, new, old).replaced != settled.replaced:
         return None
     # A fact the conversation replaced is out of the question, and the rule holds for what
-    # stands. One it forgot still counts: if the new fact is closer to that one, it is about it
-    # ("Vergiss den Honig, ich trinke Kaffee mit Milch"), and no similar fact goes in its place.
-    forgotten = [m for m in gone if context.successor(m) is None]
+    # stands. One it forgot still counts: if the rule gives another answer with it, the new fact
+    # may be about that one ("Vergiss den Honig, ich trinke Kaffee mit Milch"), and nothing goes.
+    forgotten = [m for m in gone if context.succession(m)[-1].stored is None]
     if not old and settle([*seen, *forgotten], new).replaced != settled.replaced:
         return settled._replace(replaced=None)
     return settled
@@ -286,7 +291,7 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         return ToolResult(ok=False, outcome="revoked")
     # A following remember may correct the very fact that was just removed. Only a deletion of
     # the conversation's own changes what a decision takes for known.
-    context.note_change(removed=target)
+    context.note_change(removed=[target])
     return ToolResult(f"Okay, vergessen: {target.text}.", outcome="deleted", data={"text": target.text})
 
 

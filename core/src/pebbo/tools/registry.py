@@ -107,7 +107,8 @@ class MemoryChange:
     epoch: int
     stored: Memory | None = None
     removed: Memory | None = None
-    # Whether the call named the fact it replaced, word for word, and did not guess it.
+    # Whether the call gave the text of an old fact and ``removed`` went for that: the fact itself,
+    # or what the conversation had put in its place. Otherwise Pebbo chose it by how alike it is.
     named: bool = False
 
 
@@ -219,22 +220,21 @@ class ToolContext:
         self,
         *,
         stored: Memory | None = None,
-        removed: Memory | Sequence[Memory] | None = None,
+        removed: Sequence[Memory] = (),
         named: bool = False,
     ) -> None:
         """A memory tool just changed the speaker's facts for this sentence.
 
-        ``removed`` is the fact that went, or every entry that went for ``stored``. ``named`` says
-        that the call gave the text of the fact it replaced.
+        ``removed`` is every entry that went, for ``stored`` or because it was to be forgotten. For
+        ``named`` see :class:`MemoryChange`.
         """
         if self.person is None or not self.same_conversation():
             return
-        gone = list(removed) if isinstance(removed, Sequence) else [removed] if removed else []
         created = self.state.created_memories
-        created[:] = [m for m in created if not any(m.same_entry(old) for old in gone)]
+        created[:] = [m for m in created if not any(m.same_entry(old) for old in removed)]
         if stored is not None:
             created.append(stored)
-        entries: list[Memory | None] = [*gone] or [None]
+        entries: list[Memory | None] = [*removed] or [None]
         for old in entries:
             change = MemoryChange(
                 next(_MOMENTS), self._taken_up, self.person.id, self.person.voice_epoch, stored, old, named
@@ -277,29 +277,17 @@ class ToolContext:
                 known.insert(0, change.stored)
         return known, gone
 
-    def successor(self, removed: Memory) -> Memory | None:
-        """What the conversation put in the place of a fact it replaced, through every further
-        correction. ``None`` if it forgot the fact, or what took its place, without storing
-        another one for it."""
-        current = removed
+    def succession(self, removed: Memory) -> list[MemoryChange]:
+        """What the conversation did with a fact it removed, step by step: each change removed what
+        the one before had stored. The last ``stored`` is what stands in its place now, or ``None``
+        if the conversation forgot it without storing another fact for it."""
+        steps: list[MemoryChange] = []
+        current: Memory | None = removed
         for change in self._own_changes():
-            if change.removed == current:
-                if change.stored is None:
-                    return None
+            if current is not None and change.removed == current:
+                steps.append(change)
                 current = change.stored
-        return None if current == removed else current
-
-    def named_successor(self, removed: Memory) -> bool:
-        """Whether every step from a fact the conversation replaced to its successor was a
-        correction that named the fact it replaced. A step that was only guessed (decision 51) may
-        have put a fact about something else in its place."""
-        current, named = removed, True
-        for change in self._own_changes():
-            if change.removed == current:
-                if change.stored is None:
-                    return False
-                current, named = change.stored, named and change.named
-        return named and current != removed
+        return steps
 
     def last_stored(self) -> Memory | None:
         """The fact "the last one" means: the last one stored for the speaker in this conversation
