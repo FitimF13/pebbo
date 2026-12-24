@@ -16,6 +16,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import socket
 import sqlite3
 import stat
@@ -54,7 +55,7 @@ from pebbo.calendars.storage import calendar_book
 from pebbo.calendars.sync import sync_source
 from pebbo.instances.peers import Peers
 from pebbo.setup import backup, credentials, doctor
-from pebbo.setup.report import Report
+from pebbo.setup.report import Report, shell_path
 from pebbo.store import Store
 from pebbo.tools.mcp import McpTools
 from pebbo.tools.registry import ToolRegistry
@@ -915,9 +916,12 @@ def assert_unclear(report: Report, target: Path) -> None:
     """The report claims neither a backup nor that there is none, and tells nobody to delete one."""
     [item] = report.items
     assert not report.ok and (item.id, item.status, report.notes) == ("backup", "failed", [])
-    first, second = report.next
-    assert "backup verify" in first and f'{target.name}"' in first.replace("'", '"') + '"'
-    assert "backup verify" in second and ".unfinished" in second
+    named = re.search(r" or as (.+\.unfinished)\. Keep both", item.message)
+    assert named and Path(named[1]).parent == target.parent
+    assert report.next == [
+        f"uv run pebbo backup verify {shell_path(path)} --data-dir {shell_path(report.data_dir)}"
+        for path in (target, Path(named[1]))
+    ]
     for shown in (report.as_text(), report.as_json()):
         assert "did not confirm" in shown and "backup verify" in shown and "Keep both" in shown
         assert shown.count(target.name) >= 4  # Both paths, in the message and in the commands.
@@ -933,8 +937,10 @@ def test_the_first_name_goes_only_after_the_disk_confirmed_the_new_one(
         drive = Drive(watched, target.parent)
         code, report = run("create")
 
-    names = [".backup", ".unfinished"] if way == "link" else [".backup"]
-    assert drive.events[:2] == [f"confirm {names}", "remove .unfinished"]
+    if way == "link":
+        assert drive.events == ["confirm ['.backup', '.unfinished']", "remove .unfinished"]
+    else:
+        assert drive.events == ["confirm ['.backup']"]  # A rename leaves no first name to remove.
     assert code == 0 and items(report)["backup"] == "created"
     assert list(target.parent.iterdir()) == [target] and run("verify")[0] == 0
 
@@ -1011,9 +1017,15 @@ def test_a_drive_that_is_gone_before_the_backup_got_its_name_costs_no_file(
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), OSError("disk"), RuntimeError("synthetic")])
 @pytest.mark.parametrize("moment", ["confirmed", "described"])
 def test_what_goes_wrong_after_the_disk_confirmed_the_backup_never_takes_it_away(
-    database: Path, target: Path, run: Run, moment: str, error: BaseException
+    database: Path,
+    target: Path,
+    run: Run,
+    monkeypatch: pytest.MonkeyPatch,
+    moment: str,
+    error: BaseException,
 ) -> None:
     protected_instance(database)
+    monkeypatch.setattr(backup, "_give_name", backup._link)
     unlink, failures = Path.unlink, [error]
 
     def fail(*_arguments: Any) -> None:
@@ -1066,12 +1078,12 @@ def test_a_file_of_someone_else_is_never_touched(
     protected_instance(database)
     give_name, foreign = backup._give_name, [b""]
 
-    def overtaken(unfinished: Path, goal: Path) -> None:
+    def overtaken(unfinished: Path, goal: Path) -> bool:
         foreign[0] = b"x" * (unfinished.stat().st_size if same_size else 5)
         goal.write_bytes(foreign[0])
         if not unfinished_kept:
             unfinished.unlink()
-        give_name(unfinished, goal)
+        return give_name(unfinished, goal)
 
     monkeypatch.setattr(backup, "_give_name", overtaken)
     code, report = run("create")
@@ -1081,6 +1093,50 @@ def test_a_file_of_someone_else_is_never_touched(
     # Without its unfinished file the command cannot know what became of the backup.
     assert ("Another file took the name" in text(report)) == unfinished_kept
     assert ("did not confirm" in text(report)) != unfinished_kept
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+@pytest.mark.parametrize("refuses", [True, False])
+@pytest.mark.parametrize(
+    "way", ["renameat2", *(["windows"] if sys.platform == "win32" else [])], indirect=True
+)
+def test_a_new_file_under_the_first_name_of_a_renamed_backup_belongs_to_someone_else(
+    database: Path,
+    data_dir: Path,
+    target: Path,
+    password_file: Path,
+    run: Run,
+    way: str,
+    refuses: bool,
+    confirmed: bool,
+) -> None:
+    protected_instance(database)
+    give_name, reused = backup._give_name, []
+
+    def reuse(unfinished: Path, goal: Path) -> bool:
+        first_name = give_name(unfinished, goal)
+        unfinished.write_bytes(b"of someone else")
+        reused.append(unfinished)
+        return first_name
+
+    def fail(_directory: Path) -> None:
+        raise OSError(errno.EIO, "synthetic")
+
+    with pytest.MonkeyPatch.context() as broken:
+        drive = Drive(broken, target.parent)
+        drive.refuses = refuses
+        broken.setattr(backup, "_give_name", reuse)
+        if not confirmed:
+            broken.setattr(vault, "sync_directory", fail)
+        report = backup.create(data_dir, target, {}, password_file)
+        assert not [event for event in drive.events if event.startswith("remove")]
+
+    if confirmed:  # No warning about a second name, which the backup does not have.
+        shown = items(json.loads(report.as_json()))
+        assert report.ok and shown == {"backup": "created", "credentials": "ok", "settings": "ok"}
+    else:
+        assert_unclear(report, target)
+    assert reused[0].read_bytes() == b"of someone else" and run("verify")[0] == 0
 
 
 def test_only_a_file_with_nothing_but_its_unfinished_name_is_surely_not_named(tmp_path: Path) -> None:

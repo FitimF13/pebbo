@@ -303,7 +303,7 @@ def _write(
         prefix=f"{target.name}-", suffix=credentials.UNFINISHED, dir=target.parent
     )
     unfinished = Path(name)
-    naming = False
+    naming, first_name = False, True
     try:
         with os.fdopen(handle, "wb") as output:
             output.write(document)
@@ -313,18 +313,21 @@ def _write(
         if (contents.database, contents.keyring, contents.settings) != (database, keyring, stored_settings):
             raise archive.Damaged
         naming = True
-        _give_name(unfinished, target)
+        first_name = _give_name(unfinished, target)
         vault.sync_directory(target.parent)
         # The disk has confirmed the name. Only now the backup counts, and only now its first name goes.
         report.items.append(done)
-        unfinished.unlink(missing_ok=True)
+        if first_name:
+            unfinished.unlink(missing_ok=True)
     except BaseException as error:
         made = done in report.items
-        if naming and not made and not _surely_unnamed(unfinished, target, document):
+        unnamed = not naming or (first_name and _surely_unnamed(unfinished, target, document))
+        if not made and not unnamed:
             # Not tried again: Linux reports a failed write once, and then says that all is well.
             raise _Unclear(target, unfinished, error) from None
-        # Only ever the file under the unfinished name, which nobody else has. Never the target.
-        if not _removed(unfinished):
+        # Only ever the backup's own unfinished file, never the target. After a rename there is none, and
+        # a file with that name belongs to someone else.
+        if first_name and not _removed(unfinished):
             message = f"Not finished and no backup, delete it: {unfinished}"
             if made:
                 message = f"The same backup still has a second name, which is not needed: {unfinished}"
@@ -333,24 +336,26 @@ def _write(
     return contents
 
 
-def _give_name(unfinished: Path, target: Path) -> None:
+def _give_name(unfinished: Path, target: Path) -> bool:
     """Give the finished file its name in one step, which fails if anything has that name.
 
-    Its first name may still be there afterwards.
+    Returns whether the file still has its first name as well.
     """
     if sys.platform == "win32":
         os.rename(unfinished, target)  # Never replaces a file on Windows.
-    else:
-        _link(unfinished, target)
+        return False
+    return _link(unfinished, target)
 
 
-def _link(unfinished: Path, target: Path) -> None:
+def _link(unfinished: Path, target: Path) -> bool:
     try:
         os.link(unfinished, target)
     except OSError as error:
         if error.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS):
             raise
         _rename_without_links(unfinished, target)
+        return False
+    return True
 
 
 def _renameat2() -> Callable[..., int] | None:
