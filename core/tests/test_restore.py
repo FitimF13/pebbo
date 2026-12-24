@@ -188,7 +188,7 @@ def lived_in(database: Path, services: Services) -> SimpleNamespace:
     assert client.post("/api/control/devices/pair", json={"code": body_code}).status_code == 200
     body = client.post("/xiaozhi/ota/", json=BOOT, headers=BODY).json()["websocket"]["token"]
     open_body = client.post("/xiaozhi/ota/", json=BOOT, headers=NEW_BODY).json()["activation"]["code"]
-    peer = peers.accept(peers.invite(), "Werkstatt", services.url, PEER_TOKEN)
+    peer = peers.accept(peers.invite(), "Werkstatt", "http://192.168.51.12:8100", PEER_TOKEN)
     invite = peers.invite()
     handoff = peers.prepare("Alex", "synthetic open handoff", "Büro").id
     claim = store.add_voice_claim("Mia", np.ones(4, dtype=np.float32)).id
@@ -411,10 +411,15 @@ def test_nothing_a_client_kept_from_before_works_at_the_same_address(
     assert client.post("/api/app/pair", json={"code": old.phone_code}).status_code == 404
     # A body and another instance.
     assert store.device_by_token(old.body) is None and store.devices() == []
-    handoff = {"person": "Alex", "content": "synthetic late handoff"}
-    assert client.post("/api/peer/handoff", headers=bearer(old.peer), json=handoff).status_code == 401
+    handoff = {
+        "person": "Alex",
+        "content": "synthetic late handoff",
+        "destination": "Zuhause",
+        "delivery": "1" * 32,
+    }
+    assert client.post("/api/peer/v2/handoff", headers=bearer(old.peer), json=handoff).status_code == 401
     pairing = {"code": old.invite, "name": "X", "address": services.url, "token": PEER_TOKEN}
-    assert client.post("/api/peer/pair", json=pairing).status_code == 403
+    assert client.post("/api/peer/v2/pair", json=pairing).status_code == 403
 
     # The control centre: a page of before the restore changes nothing, whatever it sends.
     current = client.get("/api/control/people").headers[HEADER]
@@ -690,7 +695,7 @@ def test_a_page_of_one_restore_changes_nothing_in_the_next(
     assert marks[0][0][0] != marks[1][0][0] and {mark[0][1] for mark in marks} == {"released"}
     store = Store(second)
     client = local_client(create_app(store=store))
-    body = {"name": "Alex", "role": "owner"}
+    body = {"name": "Another", "role": "adult"}
     for mark, status in ((marks[0], 409), (marks[1], 201)):
         assert (
             client.post("/api/control/people", json=body, headers={HEADER: mark[0][0]}).status_code == status
@@ -935,16 +940,16 @@ def test_the_database_of_an_earlier_pebbo_is_brought_up_to_date(
     """As before routine versions, private delivery and encrypted credentials."""
     legacy_instance(database)
     store = Store(database)
-    mia = store.add_person("Mia", "owner")
-    told = store.add_reminder(mia.id, "Synthetisch gesagt", 1000.0)
-    routine(routine_book(store), mia.id, "Alt", status="active")
+    [owner] = store.people()
+    told = store.add_reminder(owner.id, "Synthetisch gesagt", 1000.0)
+    routine(routine_book(store), owner.id, "Alt", status="active")
     store.mark_delivered(told.id)
     store.close()
     sql(
         database,
         "INSERT INTO phones (person_id, name, token_hash, created_at, notified_until) "
         "VALUES (?, 'Alt', 'synthetic-hash', 1, 500)",
-        mia.id,
+        owner.id,
     )
     # The table as it was then: the same without what follows the comment about versions.
     [(schema,)] = sql(database, "SELECT sql FROM sqlite_master WHERE name = 'routines'")
@@ -966,7 +971,7 @@ def test_the_database_of_an_earlier_pebbo_is_brought_up_to_date(
     store = Store(into / "pebbo.sqlite3")
     [found] = routine_book(store).routines()
     assert (found.status, bool(found.version)) == ("paused", True)
-    assert [entry.reminder_id for entry in delivery_for(store).book.outbox(mia.id)] == [told.id]
+    assert [entry.reminder_id for entry in delivery_for(store).book.outbox(owner.id)] == [told.id]
     store.close()
     assert credentials.run("migrate", into).ok
 
@@ -984,13 +989,13 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
         restore._bring_up_to_date(db)
         known = set(restore._tables(db))
     ended = {"phones", "phone_pairings", "devices", "peers", "peer_invites", "voiceprints", "voice_claims"}
-    ended |= {"approval_grants", "served_deliveries"}
+    ended |= {"approval_grants", "served_deliveries", "handoff_people"}
     changed = {"approvals", "approval_audit", "handoffs", "routines", "open_deliveries", "urgent_reminders"}
     shown = {"people", "approval_rules", "approval_homes", "mcp_servers", "calendar_sources"}
     shown |= {"compute_devices"}
     # What people told Pebbo, and what follows from it.
     kept = {"memories", "reminders", "routine_runs", "calendar_events", "delivery_settings"}
-    kept |= {"delivery_steps", "briefing_offers", restored.TABLE}
+    kept |= {"delivery_steps", "briefing_offers", "handoff_ids", restored.TABLE}
     assert known == ended | changed | shown | kept
     assert named <= known
 
