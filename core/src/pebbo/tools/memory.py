@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import re
 from difflib import SequenceMatcher
-from typing import Any
+from typing import Any, NamedTuple
 
 from loguru import logger
 
 from pebbo.store import Memory, MemoryChanged, Store
-from pebbo.tools.corrections import same_text, settle
+from pebbo.tools.corrections import only_numbers_differ, same_numbers, same_text
 from pebbo.tools.registry import (
     TOOL_CHANGED,
     Tool,
@@ -25,8 +25,6 @@ from pebbo.tools.registry import (
 SAME_FACT = 0.92
 # A stored fact this alike, starting with the same word, is the same topic and gets updated.
 SAME_TOPIC = 0.8
-# How alike the agent's words for the fact it replaces must be to a stored fact to name it.
-NAMED_FACT = 0.6
 # Said when something changed but no stored fact could be taken for the one that no longer holds.
 UNCLEAR_OLD_FACT = (
     "Welcher bisherige Eintrag damit nicht mehr stimmt, war mir nicht klar. Geändert habe ich keinen."
@@ -98,27 +96,20 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     if not fact:
         return ToolResult(ok=False, outcome="empty")
     store = context.store
-    # Every fact, not only those a prompt shows: a fact that is named may be older than these.
+    # Every fact, not only those a prompt shows: the fact that is meant may be older than these.
     facts = store.all_facts(person.id)
-    given = memory_text(text_argument(arguments, "replaces"))
-    named = _named(facts, given)
-    near = [m for m in facts if similarity(m.text, fact) >= SAME_FACT]
-    # As alike as a repetition. A changed number or a correction of a named fact is none (decision 148).
-    settled = settle(fact, near, named, given)
+    settled = settle(facts, fact, memory_text(text_argument(arguments, "replaces")))
     quiet = passive(arguments)
-    if settled.duplicate:
+    if settled.known:
         # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
         return ToolResult(outcome="known")
-    replaced, unclear = settled.corrected, settled.unclear
-    if not near and replaced is None:
-        # Less alike than a repetition: a close variant is replaced (decision 51), unless words for
-        # an old fact were given. Those did not name a fact. If one could still be meant, the variant
-        # or one that fits the words and shares something with the new fact, the answer says so.
-        variant = _variant(facts, fact)
-        replaced = None if given else variant
-        unclear = bool(given) and (variant is not None or any(overlap(m.text, fact) for m in named))
-    # The same text may be stored more than once. No entry of it stays among the person's facts.
-    removed = [m for m in facts if replaced is not None and same_text(m.text, replaced.text)]
+    replaced = settled.replaced
+    # No entry with the old text stays among the person's facts, and the new one is stored once.
+    removed = [
+        m
+        for m in facts
+        if replaced is not None and (same_text(m.text, replaced.text) or same_text(m.text, fact))
+    ]
     source = "learned" if quiet else "said"
     try:
         if removed:
@@ -137,7 +128,7 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
         created.append(memory.id)
     if replaced is not None:
         return ToolResult(f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact})
-    if unclear:
+    if settled.unclear:
         # Said also for a fact heard in passing: the person may take the old fact for corrected.
         return ToolResult(
             f"Hab ich mir gemerkt: {memory.text}. {UNCLEAR_OLD_FACT}", outcome="stored", data={"text": fact}
@@ -147,20 +138,50 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     )
 
 
-def _named(facts: list[Memory], old: str) -> list[Memory]:
-    """The stored facts that the agent's words for the old fact fit best.
+class Settled(NamedTuple):
+    """What a new fact is to the stored facts of the person."""
 
-    One fact is named. Several fit equally well, and which one was meant is anyone's guess. None
-    when no words were given or they fit nothing. The same text stored twice is one fact.
+    # It is stored already, or it repeats a stored fact in other words. Nothing is stored or changed.
+    known: bool = False
+    # The stored fact that no longer holds and goes.
+    replaced: Memory | None = None
+    # Something changed, but not clearly one stored fact. The new fact is kept beside the others.
+    unclear: bool = False
+
+
+def settle(facts: list[Memory], new: str, old: str = "") -> Settled:
+    """Decide what ``new`` is to ``facts``, all stored facts of the person (decisions 49, 51, 148).
+
+    ``old`` is what the call gave as the fact that no longer holds. A fact is replaced only when it
+    is clear which one. In doubt the new fact is kept beside the others, and a changed value is
+    never dropped as known.
     """
-    alike = [(similarity(m.text, old), m) for m in facts] if old else []
-    best = max((score for score, _ in alike), default=0.0)
-    fitting = [m for score, m in alike if score == best] if best >= NAMED_FACT else []
-    return fitting[:1] if all(same_text(m.text, fitting[0].text) for m in fitting) else fitting
+    stored = any(same_text(m.text, new) for m in facts)
+    if old:
+        # The call says which fact no longer holds. Only that very fact goes, and no rule below
+        # picks another in its place: the one that was meant may have been edited or deleted since.
+        named = next((m for m in facts if same_text(m.text, old)), None)
+        if named is not None and not same_text(old, new) and overlap(named.text, new) > 0:
+            return Settled(replaced=named)
+        # A stored fact that shares nothing with the new one still holds. Nothing is unclear then.
+        return Settled(known=stored, unclear=named is None and not stored)
+    if stored:
+        return Settled(known=True)
+    near = [m for m in facts if similarity(m.text, new) >= SAME_FACT]
+    moved = [m for m in facts if only_numbers_differ(m.text, new)]
+    if any(not same_text(m.text, moved[0].text) for m in moved):
+        # Several facts have these words with other numbers. Whose number changed is open.
+        return Settled(unclear=True)
+    if moved and moved[0] in near:
+        return Settled(replaced=moved[0])
+    if near:
+        # As alike as a repetition (decision 49). With other numbers it is a fact of its own.
+        return Settled(known=any(same_numbers(m.text, new) for m in near))
+    return Settled(replaced=_variant(facts, new))
 
 
 def _variant(facts: list[Memory], new: str) -> Memory | None:
-    """The stored fact that a changed fact is a variant of.
+    """The stored fact that a changed fact is the closest variant of (decision 51).
 
     Both are about the same thing ("Trinkt Kaffee mit Zucker" and "Trinkt lieber Kaffee ohne
     Zucker"), which small models often do not mark as a change.
@@ -251,7 +272,7 @@ def register_memory_tools(registry: ToolRegistry) -> None:
                 "nebenbei etwas Dauerhaftes über sich erzählt (Vorlieben, Abneigungen, Familie, Freunde, "
                 "Haustiere, Arbeit, Hobbys, Gewohnheiten, Geburtstage, Allergien, grössere Pläne). Nicht "
                 "für Smalltalk, Stimmungen des Moments oder schon Bekanntes. Wenn sich etwas Bekanntes "
-                "geändert hat, gib den alten Eintrag als replaces an."
+                "geändert hat, gib den alten Eintrag wörtlich als replaces an."
             ),
             parameters={
                 "type": "object",
@@ -266,7 +287,7 @@ def register_memory_tools(registry: ToolRegistry) -> None:
                     },
                     "replaces": {
                         "type": "string",
-                        "description": "Der bisherige Eintrag, der nicht mehr stimmt, sonst leer",
+                        "description": "Wörtlich der bisherige Eintrag, der nicht mehr stimmt, sonst leer",
                     },
                 },
                 "required": ["text", "explicit"],

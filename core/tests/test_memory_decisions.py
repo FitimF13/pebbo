@@ -159,7 +159,11 @@ def test_the_confirmation_follows_the_answer(store: Store, monkeypatch: pytest.M
         [
             (
                 "remember",
-                {"text": "Trinkt Kaffee ohne Zucker", "explicit": True, "replaces": "Kaffee mit Zucker"},
+                {
+                    "text": "Trinkt Kaffee ohne Zucker",
+                    "explicit": True,
+                    "replaces": "Trinkt Kaffee mit Zucker",
+                },
             )
         ],
     )
