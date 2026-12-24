@@ -115,7 +115,7 @@ Reports hide tokens, credentials in addresses, the location and the home directo
 ## What the reports cannot tell
 
 - `doctor` looks for model files and lists Ollama's models. It does not load a model, so a damaged file or too little free GPU memory only shows when Pebbo starts.
-- It does not contact an MCP server with an allowed public address.
+- It does not contact an MCP server with an allowed public address. It does not contact one the core refuses either, and reports that as an error with the correction: the home's Home Assistant with the address for every entity (`/api/mcp`), and an address that can be read as more than one server, see [smart home](smart-home.md#addresses-have-to-be-clear).
 - The network guard covers Pebbo's own Python code. Other programs such as Ollama, and native code inside libraries, open their own connections. Pebbo switches off the known ones, including the native Xet downloader of Hugging Face.
 
 ## Several instances and updates

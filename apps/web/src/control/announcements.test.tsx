@@ -103,7 +103,7 @@ test.each(languages)('handing over to an instance and disconnecting it in %s', a
   }
 });
 
-test.each(languages)('changing the address of an integration in %s', async (language) => {
+test.each(languages)('changing the address and the token of an integration in %s', async (language) => {
   const { common, integrations: texts } = MESSAGES[language];
   // Someone called the integration like Pebbo, and its computer is called like that as well.
   const address = 'http://pebbo.local:8123/api/mcp';
@@ -142,4 +142,22 @@ test.each(languages)('changing the address of an integration in %s', async (lang
   expect(said.some((text) => text.includes(common.saved))).toBe(true);
   // From the field on, nothing that is said wakes Pebbo, alone or with what follows.
   expect(joined(said.slice(spoken)).filter(wakesPebbo)).toEqual([]);
+
+  // The field for a new token gets the focus the same way. It is empty, so only its name is said.
+  await wait(6000); // The notice about the address is gone.
+  const heard = listen(language);
+  press(common.actionOn(texts.changeToken, 'Pebbo'));
+  await wait();
+  const token = document.activeElement as HTMLInputElement;
+  expect(token.type).toBe('password');
+  const name = token.getAttribute('aria-label')!;
+  expect(name).not.toContain('Pebbo');
+  const named = heard.indexOf(name);
+  expect(named).toBeGreaterThan(-1);
+  fireEvent.change(token, { target: { value: 'synthetic-token' } });
+  fireEvent.submit(token.closest('form')!);
+  await wait();
+  expect(heard.slice(named).some((text) => text.includes(common.saved))).toBe(true);
+  expect(heard.join(' ')).not.toContain('synthetic-token');
+  expect(joined(heard.slice(named)).filter(wakesPebbo)).toEqual([]);
 });

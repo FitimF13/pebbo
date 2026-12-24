@@ -178,6 +178,11 @@ def every_entity(url: str) -> bool:
     return segments == EVERY_ENTITY_PATH.strip("/").split("/")
 
 
+# How to write an address that is clear, for the reports of setup and doctor.
+CLEAR_FORM = (
+    "http://host:port/path, with a host name of letters, digits, dots and hyphens or an IP address "
+    "in its usual notation"
+)
 _HOST_LABEL = r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?"
 _HOST_NAME = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*", re.IGNORECASE)
 _USER = re.compile(r"[a-z0-9._~!$&'()*+,;=:%-]*", re.IGNORECASE)

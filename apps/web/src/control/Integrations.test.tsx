@@ -274,11 +274,11 @@ test('changes permission, reconnects, switches off and removes', async () => {
   fireEvent.click(button('Ausschalten: Home Assistant'));
   await core.received('PATCH', '/integrations/1', { enabled: false });
   fireEvent.click(button('Token ändern: Home Assistant'));
-  fireEvent.change(screen.getByLabelText('Neuer Token für Home Assistant'), { target: { value: 'new-token' } });
+  fireEvent.change(screen.getByLabelText('Neuer Token für diese Integration'), { target: { value: 'new-token' } });
   fireEvent.click(button('Speichern'));
   await core.received('PATCH', '/integrations/1', { token: 'new-token' });
   // Once it is stored, the token is gone from the page.
-  await waitFor(() => expect(screen.queryByLabelText('Neuer Token für Home Assistant')).toBeNull());
+  await waitFor(() => expect(screen.queryByLabelText('Neuer Token für diese Integration')).toBeNull());
   clickAndConfirm('Entfernen: Home Assistant');
   await core.received('DELETE', '/integrations/1');
 });

@@ -217,7 +217,7 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
         <form className="inline-form" onSubmit={(event) => void saveToken(event)}>
           <input
             type="password"
-            aria-label={t.integrations.newToken(name)}
+            aria-label={t.integrations.newToken}
             value={token}
             onChange={(event) => setToken(event.target.value)}
             autoComplete="off"

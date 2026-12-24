@@ -461,8 +461,7 @@ async def _server(server: McpServer, word: str = "") -> Item:
             name,
             "error",
             "This integration's address can be read as more than one server. Pebbo does not connect to it.",
-            "In the control centre, write it as http://host:port/path, with a host name of letters, "
-            "digits, dots and hyphens or an IP address in its usual notation.",
+            f"In the control centre, write it as {mcp.CLEAR_FORM}.",
         )
     if server.allow_public:
         return Item(name, "skipped", "Its public address is allowed, so doctor does not contact it.")

@@ -381,7 +381,7 @@ export const en: Messages = {
     addressTokenExample: 'Token for the new address',
     addressPublicHint: 'Applies only to the host of this address. For another host it is off until you allow it again.',
     changeToken: 'Change token',
-    newToken: (name) => `New token for ${name}`,
+    newToken: 'New token for this integration',
     removeQuestion: (name) => `Really remove this integration: ${name}? Its tools and the stored token are lost.`,
     addTitle: 'Add an integration',
     address: 'Address of the MCP server',

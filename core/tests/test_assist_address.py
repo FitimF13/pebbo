@@ -8,20 +8,19 @@ refusal is shown to have contacted nothing, and a stored token to have gone nowh
 from __future__ import annotations
 
 import asyncio
-import threading
 import time
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
-import uvicorn
 from clients import local_client
 from fastapi.testclient import TestClient
+from mcp_server import mcp_url
 from starlette.types import ASGIApp, Receive, Scope, Send
-from test_mcp import TOKEN, fake_home_assistant, free_port
+from test_mcp import TOKEN, fake_home_assistant
 
 from pebbo import netguard
 from pebbo.app import create_app
@@ -108,36 +107,28 @@ class Counted:
         await self._app(scope, receive, send)
 
 
-def serve(token: str) -> tuple[StandIn, uvicorn.Server, threading.Thread]:
-    """Start a stand-in that wants this token and measure what one listing takes."""
-    port = free_port()
-    stand_in = StandIn(f"http://127.0.0.1:{port}")
+@contextmanager
+def serve(token: str) -> Iterator[StandIn]:
+    """A running stand-in that wants this token, with what one listing takes measured."""
+    stand_in = StandIn("")
     inner = fake_home_assistant().streamable_http_app(stateless_http=True, json_response=True)
-    app = Counted(inner, stand_in, token)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 10
-    while not server.started and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert server.started
-    # Measured instead of written down, so the count stays exact when the MCP client changes.
-    store = Store(":memory:")
-    measured = store.add_mcp_server("Measure", stand_in.url("/measure"), token)
-    status = asyncio.run(McpTools(store, ToolRegistry()).refresh_server(measured.id))
-    assert status.state == "connected", status.message
-    stand_in.listing = len(stand_in.take_bearers())
-    assert stand_in.listing > 0
-    return stand_in, server, thread
+    # On a port the system chose, with the socket kept: no other test process gets the same one.
+    with mcp_url(Counted(inner, stand_in, token)) as url:
+        stand_in.base = url.removesuffix("/mcp")
+        # Measured instead of written down, so the count stays exact when the MCP client changes.
+        store = Store(":memory:")
+        measured = store.add_mcp_server("Measure", stand_in.url("/measure"), token)
+        status = asyncio.run(McpTools(store, ToolRegistry()).refresh_server(measured.id))
+        assert status.state == "connected", status.message
+        stand_in.listing = len(stand_in.take_bearers())
+        assert stand_in.listing > 0
+        yield stand_in
 
 
 @pytest.fixture(scope="module")
 def stand_ins() -> Iterator[tuple[StandIn, StandIn]]:
-    started = [serve(TOKEN), serve(OTHER_TOKEN)]
-    yield started[0][0], started[1][0]
-    for _stand_in, server, thread in started:
-        server.should_exit = True
-        thread.join(5)
+    with serve(TOKEN) as first, serve(OTHER_TOKEN) as second:
+        yield first, second
 
 
 @pytest.fixture
