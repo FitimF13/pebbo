@@ -80,6 +80,8 @@ Look for what you would not set up like this today:
 - a person who no longer belongs to the household, or has another role,
 - an address on this computer or in your network that belongs to something else now.
 
+A backup can hold a setting or the address of a compute device that an earlier Pebbo accepted and this one does not, for example an address with a user name and password. `restore` warns that the settings do not work on this computer. `review` then names these settings without their values and shows nothing else, and the instance stays held back until each of them is replaced or removed with the command below. Setup changes only the setting it names: one call for `llm_base_url` does not repair another setting. A compute device with such an address is listed without the address. Pebbo does not use or contact it after the release either, until you [enter its address again](compute.md#after-an-update-an-address-pebbo-no-longer-accepts) in the control centre, or you leave it out. While the database cannot be read, setup changes no settings at all.
+
 Change settings with `pebbo setup --data-dir <directory> --set <name>=<value>` or `--unset <name>`, then review again. Rules, homes, integrations, calendars and compute devices can be left out in the next step. People are changed in the control centre afterwards.
 
 The last line gives the release command with a **code** tied to this restore and everything the review covers. A changed entry or a code from another restore requires a new review. Read every entry before running the command yourself. The code checks what was reviewed. It cannot authenticate you.

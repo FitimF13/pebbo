@@ -23,7 +23,9 @@ Earlier versions stored addresses that this rule excludes, for example one with 
 
 Nothing is changed for you. To use the computer again, open the control centre on the computer the core runs on, go to **Rechner**, type its address into the field of that entry and choose **Adresse speichern**. This needs no internet connection and the computer does not have to be switched on. Or remove the entry. Both overwrite the address that was stored. If Ollama on that computer asked for a user name and password through a proxy of your own, Pebbo cannot use it this way: let Ollama answer on the home network as described above.
 
-The address of **Dieser Rechner** is the setting `llm_base_url`. If the stored value is no longer accepted, every `pebbo` command stops and names the setting, without repeating its value. Replace it with `uv run pebbo setup --set llm_base_url=http://127.0.0.1:11434/v1`, or remove it with `uv run pebbo setup --unset llm_base_url` to use the default. The previous file stays as `settings.json.bak`.
+The address of **Dieser Rechner** is the setting `llm_base_url`. If the stored value is no longer accepted, every `pebbo` command stops and names the setting, without repeating its value. Replace it with `uv run pebbo setup --set llm_base_url=http://127.0.0.1:11434/v1`, or remove it with `uv run pebbo setup --unset llm_base_url` to use the default. The previous file stays as `settings.json.bak`. Only the setting you name is replaced or removed. If another stored value is not accepted either, name it as well.
+
+A [restored backup](backup.md#restore-a-backup) can bring such addresses back. They are treated the same way, and the restored instance stays held back until you reviewed and released it.
 
 ## What changes on the box alone
 
