@@ -2,7 +2,9 @@
 
 The doctor changes nothing. It contacts only what this instance already uses: Pebbo itself and
 Ollama at their configured addresses, and the MCP servers the owner added. A server with an
-allowed public address is reported but not contacted.
+allowed public address is reported but not contacted. In a restored instance that the owner has not
+released yet it contacts nothing, because its addresses are not reviewed. The same goes for a database
+that cannot be read, because it can be the one of such an instance.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from contextlib import closing
 from importlib import metadata, util
 from pathlib import Path
 
-from pebbo import settings, vault
+from pebbo import restored, settings, vault
 from pebbo.access import REFUSAL
 from pebbo.config import ServerConfig, VoiceConfig
 from pebbo.local_http import NotLocalError, request
@@ -53,6 +55,20 @@ def run_doctor(
         stack: The managed home stack, if this version has one.
     """
     report = Report("doctor", data_dir)
+    if restored.is_work_directory(data_dir):
+        message = "This is the temporary directory of an unfinished restore."
+        fix = "Keep it private. If the command stopped, restore again into a new directory."
+        report.items.append(Item("restore", "error", message, fix))
+        return report
+    # Restore can only publish at a missing name. Check the database only in a directory that
+    # already exists, and never look again under a missing name, even for optional checks.
+    if not data_dir.exists():
+        fix = command("setup", data_dir)
+        report.items += [
+            Item("data_dir", "error", f"{data_dir} does not exist.", fix),
+            Item("database", "error", "There is no database yet.", fix),
+        ]
+        return report
     voice, server = VoiceConfig(), ServerConfig()
     database = data_dir / DATABASE
     checks: list[tuple[str, Callable[[], list[Item]]]] = [
@@ -68,7 +84,22 @@ def run_doctor(
         ("web_app", lambda: _web_app(server)),
         ("home_assistant", lambda: _servers(database, report)),
     ]
-    if stack is not None:
+    standing = restored.standing(database)
+    if standing != "free":
+        # They contact something, advise a download that is refused until then, or look at a path
+        # that was written for the earlier computer.
+        later = (
+            "graphics_card",
+            "language_model",
+            "port",
+            "home_assistant",
+            "speech_models",
+            "speaker_model",
+            "web_app",
+        )
+        checks = [check for check in checks if check[0] not in later]
+        report.items.append(_not_free(standing, database, data_dir))
+    if stack is not None and standing == "free":
         checks.append(("managed_home", lambda: stack.check(data_dir)))
     for name, check in checks:
         try:
@@ -79,6 +110,26 @@ def run_doctor(
     if report.ok:
         report.next.append(command("serve", data_dir))
     return report
+
+
+def _not_free(standing: restored.Standing, database: Path, data_dir: Path) -> Item:
+    """Why models, services, the port and the web app are not checked, and what to do first."""
+    later = "Models, services and the web app are checked after that."
+    if standing == "held":
+        message = "This instance was restored from a backup and is held back until you release it."
+        return Item("restore", "error", f"{message} {later}", command("backup review", data_dir))
+    unknown = "so nobody can tell whether this instance was restored from a backup and is still held back."
+    if standing == "interrupted":
+        message = f"An earlier change to the database was cut off, {unknown} {later}"
+        fix = (
+            f"{command('serve', data_dir)} undoes the unfinished change first, and does not start an "
+            f"instance that is held back. Until then keep {database.name} and {database.name}-journal "
+            "together."
+        )
+        return Item("restore", "error", message, fix)
+    message = f"The database cannot be read, {unknown} {later}"
+    fix = f"Follow the fix for the database in this report, then repeat {command('doctor', data_dir)}"
+    return Item("restore", "error", message, fix)
 
 
 def _settings(data_dir: Path, environ: Mapping[str, str], invalid: Sequence[str]) -> list[Item]:
@@ -106,8 +157,6 @@ def _settings(data_dir: Path, environ: Mapping[str, str], invalid: Sequence[str]
 
 
 def _data_dir(data_dir: Path) -> list[Item]:
-    if not data_dir.exists():
-        return [Item("data_dir", "error", f"{data_dir} does not exist.", command("setup", data_dir))]
     if not data_dir.is_dir() or not os.access(data_dir, os.R_OK | os.W_OK | os.X_OK):
         fix = "Give your user write access or choose another directory with --data-dir."
         return [Item("data_dir", "error", f"{data_dir} is not a writable directory.", fix)]
@@ -132,7 +181,11 @@ def _database(database: Path, data_dir: Path) -> list[Item]:
     except sqlite3.DatabaseError:
         healthy, owner = False, None
     if not healthy:
-        fix = f"To restore your last backup, {credentials.going_back(database)} Keep the damaged files."
+        fix = (
+            "Restore an encrypted backup into a new directory with uv run pebbo backup restore, see "
+            "docs/backup.md. To use a copy of the database instead, "
+            f"{credentials.going_back(database)} Keep the damaged files."
+        )
         return [Item("database", "error", "The database is damaged.", fix)]
     items = [Item("database", "ok", "The database is healthy.")]
     if sys.platform != "win32" and database.stat().st_mode & 0o077:
