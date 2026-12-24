@@ -166,7 +166,7 @@ Both commands accept `--json` and `--data-dir`, contact nothing and never print 
 - Pebbo sleeps until it hears "Hey Pebbo". After that, the conversation stays open for 20 seconds after the last activity, so follow-up questions need no wake phrase.
 - "Stopp", "Halt" or "Ruhe" end the conversation at once. "Tschüss" or "Gute Nacht" end it after a short goodbye. **Schlafen legen** in the app disconnects Pebbo and turns the microphone off, **Stummschalten** mutes it, on Pebbo's page and in the control centre. A muted Pebbo glows red and shows a crossed-out microphone. It stays muted if the connection breaks off and you wake it again.
 - When people talk to each other near Pebbo, it stays silent if the sentence is clearly not meant for it.
-- "Mhm", "ja" or "genau" while Pebbo talks or thinks do not interrupt it. A real sentence does, and Pebbo answers it; if you cut Pebbo off, it remembers what it had begun to say. "Warte mal" or "Moment" on its own stops Pebbo without an answer, so you can go on.
+- "Mhm", "ja" or "genau" while Pebbo talks, thinks or still has something to do for you do not interrupt it. A real sentence does, and Pebbo answers it; if you cut Pebbo off, it remembers what it had begun to say. "Warte mal" or "Moment" on its own stops Pebbo without an answer, so you can go on.
 - Pebbo's light, body, face and the text below it show what it is doing: asleep, waking up, waiting for "Hey Pebbo", ready, listening, thinking, speaking, muted or not connected. The face shows the emotion of each answer, and the mouth follows the voice.
 - If Pebbo cannot talk, the text says why and what to do, for example when the browser blocks the microphone, no microphone is connected, another program uses it, or the core is not running.
 - **With a screen reader, use headphones.** Pebbo hears what comes out of the loudspeakers. Each of the page's own notices, questions, errors and section titles is worded so that it does not wake Pebbo on its own. Other things can: several texts in a row, because Pebbo joins short pieces of speech, a text it hears only from the middle on, names someone chose, the content of entries, messages the page quotes from the core, what the screen reader adds, and what you move to yourself, such as the window title. In an open conversation Pebbo can take the screen reader for a person.
@@ -216,7 +216,7 @@ They are kept in `settings.json` in the data directory, with the previous versio
 
 ## Testing without a microphone
 
-`core/tools/e2e_voice.py` plays a script of WAV clips into a running core over WebRTC, prints what Pebbo heard, said and felt, and records its reply. What is said to a core can be remembered there, so the tool has no address of its own choice. Start a core for it with a fresh data directory on a port of its own, never your own Pebbo:
+`core/tools/e2e_voice.py` plays a script of WAV clips into a running core over WebRTC, prints what Pebbo heard, said and felt, and records its reply. What is said to a core can be remembered there, so the tool has no address of its own choice. Start a core for it with a fresh data directory on a port of its own, never your own Pebbo. The tool refuses Pebbo's standard port 8100:
 
 ```sh
 PEBBO_DATA_DIR=/tmp/pebbo-e2e PEBBO_PORT=8135 uv run pebbo serve
@@ -283,7 +283,7 @@ uv run python tools/persona_probe.py --rounds 10 --model pebbo-ministral
 | Speech recognition of a 4-second sentence (Whisper large-v3-turbo, GPU, greedy decoding) | about 0.4 s |
 | First token of the language model (Ministral 3 8B, GPU) | about 0.1 s |
 | First audio of speech synthesis (Pocket TTS, CPU) | about 0.2 to 0.3 s |
-| End of the user's sentence to Pebbo's first word, end to end | about 2 s, see below |
+| End of the user's sentence to Pebbo's first word, end to end | 2.2 s (median of 7 turns), see below |
 
 The phase 1 target is a median under 1.5 seconds. It is not reached yet. Measured with `tools/voice_latency.py` on 2026-12-23 and 24 (a laptop NVIDIA GPU with 8 GB, with other programs running on the computer):
 

@@ -51,6 +51,7 @@ from pebbo.tools.registry import (
     ToolRegistry,
 )
 from pebbo.voice.assistant import NO_DEVICES_RULE, context_message
+from pebbo.voice.floor import Floor
 from pebbo.voice.session import ConversationState
 
 TOKEN = "synthetic-test-token"  # noqa: S105 (a fake token for the fake server)
@@ -237,6 +238,55 @@ def test_a_tool_runs_in_a_conversation_only_when_the_person_wants_it(store: Stor
     assert asyncio.run(call("HassTurnOn", name="Stehlampe"))[0] == DONE
     # A tool the server marks as read-only changes nothing, so it needs no second look.
     assert asyncio.run(call("Greeting"))[0] == "Hallo aus dem Test." and len(plans) == 3
+
+
+@pytest.mark.parametrize("said", ["stop", "mhm"])
+def test_speech_that_begins_while_connecting_is_heard_out_before_the_call(
+    store: Store, server_url: str, said: str
+) -> None:
+    floor, member = Floor(), context(store, "owner")
+    sent: list[str] = []
+    speaking: list[asyncio.Task[None]] = []
+
+    async def speak() -> None:
+        await asyncio.sleep(0.05)
+        assert not sent
+        floor.speech_stopped()
+        await asyncio.sleep(0.05)
+        if said == "stop":
+            member.talk.cut_off()
+        floor.transcribed(last=True)
+
+    @asynccontextmanager
+    async def session(server: McpServer) -> AsyncIterator[Any]:
+        async with open_session(server) as client:
+            if member.consent is not None and not speaking:
+                floor.speech_started()
+                speaking.append(asyncio.create_task(speak()))
+            send = client.call_tool
+
+            async def call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
+                sent.append(name)
+                return await send(name, arguments)
+
+            client.call_tool = call_tool  # type: ignore[method-assign, assignment]
+            yield client
+
+    async def given(_plan: str) -> Consent:
+        return "given"
+
+    async def scene() -> str:
+        registry = ToolRegistry()
+        integrations = McpTools(store, registry, session)
+        server = store.add_mcp_server("Home Assistant", server_url, TOKEN)
+        await integrations.refresh_server(server.id)
+        sent.clear()
+        member.consent, member.floor = given, floor
+        return (await registry.call("home_assistant_HassTurnOn", {"name": "Stehlampe"}, member)).outcome
+
+    outcome = asyncio.run(scene())
+    assert speaking
+    assert (outcome, sent.count("HassTurnOn")) == (("cut off", 0) if said == "stop" else ("done", 1))
 
 
 def test_guests_and_non_owners_are_refused_by_the_registry(store: Store, server_url: str) -> None:

@@ -26,11 +26,13 @@ import uuid
 import wave
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import numpy as np
 from aiortc import MediaStreamTrack, RTCSessionDescription
 from av import AudioFrame
 from local_client import install_guard, local_url, peer_connection, request_json
+from own_core import STANDARD_PORT
 from scipy.signal import resample_poly
 
 RATE = 48_000
@@ -171,6 +173,8 @@ def main() -> None:
     )
     arguments = parser.parse_args()
     url = local_url(arguments.url)
+    if urlsplit(url).port == STANDARD_PORT:
+        parser.error(f"Port {STANDARD_PORT} is where your own Pebbo runs. Start a test core on another one.")
     if Path(arguments.out).exists():
         parser.error(f"{arguments.out} already exists.")
     install_guard()

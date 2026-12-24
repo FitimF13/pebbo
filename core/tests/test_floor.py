@@ -1,0 +1,460 @@
+"""Speaking again while Pebbo acts: what counts as a stop, what does not, and what was never heard.
+
+Each scene runs through the pipeline as the core puts it together, with the real start strategy,
+action agent, second look, approvals, answer gate, routine tools and output order. Models, audio
+and the home are stand-ins (see ``voice_stage``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable, Coroutine, Iterator
+from typing import Any
+
+import pytest
+from fake_ollama import fake_ollama
+from routine_probe import TURN_OFF
+from test_routine_chat import TEACH, YES, light
+from voice_stage import LIGHT, Stage
+
+from pebbo.approvals.service import ASK_OWNER_YOURSELF
+from pebbo.approvals.storage import approval_book
+from pebbo.routines.talk import OpenQuestion, RoutineTalk
+from pebbo.routines.tools import SAVE_QUESTION
+from pebbo.tools.mcp import DONE
+from pebbo.tools.registry import NOT_HEARD
+from pebbo.voice import assistant, floor
+from pebbo.voice.assistant import LEFT_UNDONE
+from pebbo.voice.backchannel import Utterance, classify
+from pebbo.voice.floor import Floor
+
+pytestmark = pytest.mark.usefixtures("only_stand_in_models")
+
+Scene = Callable[[Stage], Coroutine[Any, Any, None]]
+Play = Callable[[Scene], None]
+UNLOCK = (TURN_OFF, {"name": "Haustür"})
+
+
+@pytest.fixture(params=[True, False], ids=["wake phrase", "no wake phrase"])
+def play(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[Play]:
+    with fake_ollama(lambda _kind, _body: {}) as ollama:
+
+        async def run(scene: Scene) -> None:
+            async with Stage(ollama, wake=request.param).running(monkeypatch) as stage:
+                await scene(stage)
+
+        yield lambda scene: asyncio.run(run(scene))
+
+
+async def ask_for_light(stage: Stage) -> Callable[[], None]:
+    """Sara asks for the light. Pebbo has answered and thinks about whether she really wants it."""
+    stage.does(LIGHT)
+    release = stage.hold("consent")
+    await stage.say(stage.sara.id, "Mach das Küchenlicht an")
+    await stage.while_thinking("consent")
+    await stage.until(lambda: "Mach ich!" in stage.played and not stage.speaking)
+    return release.set
+
+
+def question(stage: Stage) -> bool:
+    """Whether the question about the routine was played to its end."""
+    return any(SAVE_QUESTION in text for text in stage.played)
+
+
+# Short words and echo ---------------------------------------------------------
+
+
+def test_an_ordinary_request_acts_and_confirms(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(LIGHT)
+        await stage.say(stage.sara.id, "Mach das Küchenlicht an")
+        await stage.silence()
+        assert stage.lit() == 1 and stage.played == ["Mach ich!", DONE]
+
+    play(scene)
+
+
+def test_short_words_and_echo_do_not_cancel_what_was_asked_for(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        for text in ("Mhm.", "Okay, danke!", "Mach ich!"):  # The last one is Pebbo's own voice.
+            await stage.say(stage.sara.id, text)
+        assert stage.lit() == 0
+        release()
+        await stage.silence()
+        assert stage.lit() == 1 and stage.played == ["Mach ich!", DONE]
+
+    play(scene)
+
+
+def test_a_short_word_while_the_answer_still_plays_keeps_the_confirmation(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(LIGHT)
+        stage.sentence_seconds = 0.6
+        await stage.say(stage.sara.id, "Mach das Küchenlicht an")
+        await stage.until(lambda: stage.lit() == 1)
+        assert stage.speaking and DONE not in stage.played
+        await stage.say(stage.sara.id, "Danke")
+        await stage.silence()
+        assert stage.lit() == 1 and stage.played == ["Mach ich!", DONE]
+
+    play(scene)
+
+
+# Speech that began before anything was sent -------------------------------------
+
+
+@pytest.mark.parametrize("said", ["Stopp", "Halt, nicht", "Warte mal", "Falsch!"])
+def test_a_stop_that_began_before_the_action_is_waited_for(play: Play, said: str) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        stage.quiet()
+        stage.answer = "Okay."
+        await stage.start_speaking()
+        release()
+        await asyncio.sleep(0.2)
+        await stage.stop_speaking(stage.sara.id)
+        await asyncio.sleep(0.2)
+        assert stage.lit() == 0, "nobody knows yet what was said"
+        await stage.transcript(said)
+        await stage.silence()
+        await stage.say(stage.sara.id, "Hey Pebbo, wie spät ist es eigentlich gerade?")
+        await stage.silence()
+        # A stop is taken without a word about what was not done.
+        assert stage.lit() == 0
+        assert not any(text in stage.played for text in (DONE, LEFT_UNDONE, NOT_HEARD))
+
+    play(scene)
+
+
+def test_a_short_word_that_began_before_the_action_only_delays_it(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        await stage.start_speaking()
+        release()
+        await stage.stop_speaking(stage.sara.id)
+        await asyncio.sleep(0.2)
+        assert stage.lit() == 0
+        await stage.transcript("Mhm")
+        await stage.silence()
+        assert stage.lit() == 1 and stage.played == ["Mach ich!", DONE]
+
+    play(scene)
+
+
+def test_words_that_are_never_understood_leave_the_action_undone(
+    play: Play, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(floor, "TRANSCRIPT_SECONDS", 0.3)
+
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        await stage.start_speaking()
+        await stage.stop_speaking(stage.sara.id)
+        release()
+        await stage.silence()
+        assert stage.lit() == 0 and stage.played == ["Mach ich!", NOT_HEARD]
+
+    play(scene)
+
+
+# Honest feedback ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["decided first", "decided after the next answer"])
+def test_the_same_person_hears_that_their_request_was_left_undone(play: Play, late: bool) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        stage.quiet()
+        stage.answer = "Morgen wird es schön."
+        if late:
+            await stage.say(stage.sara.id, "Wie wird morgen eigentlich das Wetter?")
+            await stage.until(lambda: "Morgen wird es schön." in stage.played)
+            release()
+            await stage.until(lambda: LEFT_UNDONE in stage.played)
+        else:
+            await stage.start_speaking()
+            release()
+            await stage.stop_speaking(stage.sara.id)
+            await stage.transcript("Wie wird morgen eigentlich das Wetter?")
+        await stage.silence()
+        assert stage.lit() == 0
+        assert stage.played == ["Mach ich!", "Morgen wird es schön.", LEFT_UNDONE]
+
+    play(scene)
+
+
+@pytest.mark.parametrize("who", ["someone else", "an unsure voice"])
+def test_nobody_else_hears_that_a_request_was_left_undone(play: Play, who: str) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        stage.quiet()
+        stage.answer = "Morgen wird es schön."
+        voice, seconds = (stage.alex.id, 2.0) if who == "someone else" else (stage.sara.id, 0.3)
+        await stage.say(voice, "Wie wird morgen eigentlich das Wetter?", seconds)
+        release()
+        await stage.silence()
+        await stage.say(stage.sara.id, "Und wie wird es dann am Sonntag?")
+        await stage.silence()
+        assert stage.lit() == 0
+        assert "Morgen wird es schön." in stage.played and LEFT_UNDONE not in stage.played
+
+    play(scene)
+
+
+# Questions ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["before the answer ends", "after the answer ended"])
+def test_a_question_that_was_heard_can_be_answered(play: Play, late: bool) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(TEACH, routine=light())
+        structure = stage.hold("structure")
+        stage.sentence_seconds = 0.12 if late else 0.6
+        await stage.say(stage.sara.id, "Mach jeden Morgen um halb sieben das Küchenlicht an")
+        await stage.while_thinking("structure")
+        await stage.until(
+            lambda: not stage.speaking and "Mach ich!" in stage.played if late else stage.speaking
+        )
+        structure.set()
+        await stage.silence()
+        assert question(stage) and stage.routines() == ["draft"]
+        stage.does(YES)
+        await stage.say(stage.sara.id, "Ja")
+        await stage.silence()
+        assert stage.routines() == ["active"]
+
+    play(scene)
+
+
+@pytest.mark.parametrize(
+    "cut", ["words", "silence of the voice", "yes over it", "someone else", "a new subject"]
+)
+def test_a_question_nobody_heard_is_not_answered_by_a_yes(
+    play: Play, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    if cut == "silence of the voice":
+        # Pebbo gives up waiting for the end of what never sounds.
+        monkeypatch.setattr(assistant, "_SPOKEN_AT_MOST_SECONDS", 0.3)
+
+    async def scene(stage: Stage) -> None:
+        stage.does(TEACH, routine=light())
+        if cut == "silence of the voice":
+            stage.silent.add(SAVE_QUESTION)
+        structure = stage.hold("structure")
+        await stage.say(stage.sara.id, "Mach jeden Morgen um halb sieben das Küchenlicht an")
+        await stage.while_thinking("structure")
+        await stage.until(lambda: "Mach ich!" in stage.played and not stage.speaking)
+        stage.sentence_seconds = 0.8
+        if cut == "a new subject":
+            # Said before the question was even put together.
+            stage.quiet()
+            await stage.say(stage.sara.id, "Wie wird morgen eigentlich das Wetter?")
+            structure.set()
+            await stage.silence()
+        else:
+            structure.set()
+            if cut != "silence of the voice":
+                await stage.until(lambda: stage.speaking)
+        stage.sentence_seconds = 0.12
+        if cut == "words":
+            stage.quiet()
+            await stage.say(stage.sara.id, "Wie wird morgen eigentlich das Wetter?")
+            await stage.silence()
+        elif cut == "someone else":
+            await stage.silence()
+            assert question(stage)
+        elif cut == "silence of the voice":
+            await stage.until(lambda: stage.routines() == ["draft"])
+            await stage.silence()
+            stage.silent.clear()
+        assert question(stage) == (cut == "someone else")
+
+        stage.does(YES)
+        await stage.say(stage.alex.id if cut == "someone else" else stage.sara.id, "Ja")
+        await stage.silence()
+        assert "active" not in stage.routines()
+
+    play(scene)
+
+
+@pytest.mark.parametrize("ready", ["while she speaks", "before she is understood"])
+def test_a_yes_before_the_question_was_asked_is_no_answer_to_it(play: Play, ready: str) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(TEACH, routine=light())
+        structure = stage.hold("structure")
+        await stage.say(stage.sara.id, "Mach jeden Morgen um halb sieben das Küchenlicht an")
+        await stage.while_thinking("structure")
+        await stage.until(lambda: "Mach ich!" in stage.played and not stage.speaking)
+        # Whenever the question is ready, it waits until Sara was understood.
+        await stage.start_speaking()
+        if ready == "before she is understood":
+            await stage.stop_speaking(stage.sara.id)
+        structure.set()
+        await stage.until(lambda: stage.routines() == ["draft"])
+        if ready == "while she speaks":
+            await stage.stop_speaking(stage.sara.id)
+        await asyncio.sleep(0.2)
+        assert not question(stage) and not stage.speaking
+        stage.does(YES)
+        await stage.transcript("Ja")
+        await stage.silence()
+        assert question(stage) and stage.routines() == ["draft"]
+        await stage.say(stage.sara.id, "Ja")
+        await stage.silence()
+        assert stage.routines() == ["active"]
+
+    play(scene)
+
+
+# The approvals' look at the devices ---------------------------------------------
+
+
+@pytest.mark.parametrize("said", ["Stopp", "Mhm"])
+def test_speech_during_a_slow_look_at_the_devices_is_heard_out(play: Play, said: str) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(LIGHT)
+        stage.home.hold = hold = asyncio.Event()
+        await stage.say(stage.sara.id, "Mach das Küchenlicht an")
+        await asyncio.wait_for(stage.home.reading.wait(), 10)
+        await stage.start_speaking()
+        looks = stage.home.readings
+        hold.set()
+        await stage.stop_speaking(stage.sara.id)
+        await asyncio.sleep(0.2)
+        assert stage.lit() == 0
+        stage.quiet()
+        await stage.transcript(said)
+        await stage.silence()
+        assert stage.lit() == (0 if said == "Stopp" else 1)
+        # What was seen before the wait is not relied on after it.
+        assert stage.home.readings == (looks if said == "Stopp" else looks + 1)
+
+    play(scene)
+
+
+@pytest.mark.parametrize("said", ["Stopp", "Mhm"])
+def test_no_approval_is_asked_for_in_the_name_of_someone_who_said_stop(play: Play, said: str) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(UNLOCK)
+        stage.home.hold = hold = asyncio.Event()
+        await stage.say(stage.sara.id, "Schliess die Haustür auf")
+        await asyncio.wait_for(stage.home.reading.wait(), 10)
+        await stage.start_speaking()
+        hold.set()
+        await stage.stop_speaking(stage.sara.id)
+        stage.quiet()
+        await stage.transcript(said)
+        await stage.silence()
+        waiting = len(approval_book(stage.store).approvals())
+        assert not stage.home.switched
+        assert (ASK_OWNER_YOURSELF in stage.played) == (said == "Mhm") and waiting == (said == "Mhm")
+
+    play(scene)
+
+
+# Stopping Pebbo's voice -----------------------------------------------------------
+
+
+def test_stopp_silences_pebbo(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.sentence_seconds = 5.0
+        stage.answer = "Es war einmal ein Igel."
+        await stage.say(stage.sara.id, "Erzähl mir bitte eine lange Geschichte")
+        await stage.until(lambda: stage.speaking)
+        stage.sentence_seconds, stage.answer = 0.12, "Okay."
+        began = time.monotonic()
+        await stage.say(stage.sara.id, "Stopp")
+        await stage.silence()
+        assert time.monotonic() - began < 4 and "Es war einmal ein Igel." not in stage.played
+
+    play(scene)
+
+
+# The parts on their own -----------------------------------------------------------
+
+
+def test_nobody_waits_when_nobody_speaks() -> None:
+    async def scene() -> None:
+        ground = Floor()
+        waiting = ground.understood()
+        # Not even one round of the event loop, so nothing can change meanwhile.
+        with pytest.raises(StopIteration) as done:
+            waiting.send(None)
+        assert done.value.value is True and not ground.late
+
+    asyncio.run(scene())
+
+
+def test_a_late_transcript_is_not_waited_for_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(floor, "TRANSCRIPT_SECONDS", 0.05)
+
+    async def scene() -> None:
+        ground = Floor()
+        ground.speech_started()
+        ground.speech_stopped()
+        assert not await ground.understood()
+        assert ground.late and not ground.open and await ground.understood()
+        ground.transcribed(last=True)
+        assert not ground.late
+
+    asyncio.run(scene())
+
+
+def test_someone_who_keeps_speaking_is_not_waited_for_forever(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(floor, "SPEECH_SECONDS", 0.05)
+
+    async def scene() -> None:
+        ground = Floor()
+        ground.speech_started()
+        assert not await ground.understood()
+        assert ground.open, "they still speak, so nothing is sent either"
+
+    asyncio.run(scene())
+
+
+def test_a_spoken_question_can_be_answered_only_once_it_was_heard() -> None:
+    def asked(*, aloud: bool) -> tuple[RoutineTalk, OpenQuestion]:
+        talk, new = RoutineTalk(aloud=aloud), OpenQuestion("save", 1, 1, "Morgenlicht", "Morgens Licht")
+        talk.ask(new)
+        return talk, new
+
+    assert asked(aloud=False)[1].direct, "in the chat the question is there to read"
+    talk, new = asked(aloud=True)
+    assert not new.direct
+    talk.heard()
+    assert new.direct
+    talk, new = asked(aloud=True)
+    talk.cut_off()
+    talk.heard()  # What was heard was something else.
+    assert not new.direct
+
+
+def test_only_the_transcript_of_the_last_words_counts() -> None:
+    ground = Floor()
+    ground.speech_started()
+    ground.speech_stopped()
+    ground.transcribed(last=False)
+    assert ground.open
+    ground.speech_started()
+    ground.transcribed(last=True)
+    assert ground.open, "someone speaks again"
+    ground.speech_stopped()
+    ground.transcribed(last=True)
+    assert not ground.open
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("Danke schön", Utterance.BACKCHANNEL),
+        ("Okay, dankeschön", Utterance.BACKCHANNEL),
+        ("Nee", Utterance.STOP),
+        ("Nicht!", Utterance.STOP),
+        ("Ja, falsch", Utterance.STOP),
+        ("Das ist nicht schlecht", Utterance.CONTENT),
+    ],
+)
+def test_what_a_short_answer_means(text: str, kind: Utterance) -> None:
+    assert classify(text) is kind

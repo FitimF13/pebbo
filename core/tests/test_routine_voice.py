@@ -119,6 +119,7 @@ class VoiceRoom(Room):
         await self._everywhere(BotStartedSpeakingFrame())
         if to_the_end:
             await self._everywhere(BotStoppedSpeakingFrame())
+            self.gate.heard(self.gate._turn)
         return " ".join(self.spoken)
 
     async def says(self, who: int, text: str, *calls: Call, **more: Any) -> str:

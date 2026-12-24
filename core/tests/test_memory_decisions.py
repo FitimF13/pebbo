@@ -27,7 +27,7 @@ from pebbo.store import Store
 from pebbo.tools.registry import GUEST_UNKNOWN, ContextSource, Tool, ToolContext, ToolResult
 from pebbo.voice import assistant
 from pebbo.voice.actions import decision_message, known_block, parse_tool_calls, recent_lines
-from pebbo.voice.assistant import ActionGate, PersonalContext, confirmation
+from pebbo.voice.assistant import ActionGate, ConfirmationFrame, PersonalContext, confirmation
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.session import ConversationState, Voice
 
@@ -223,7 +223,14 @@ def gate_and_frames() -> tuple[ActionGate, list[Frame]]:
 
 
 def names(frames: list[Frame]) -> list[str]:
-    return [type(frame).__name__ for frame in frames]
+    """The frames in order, without the marks around a confirmation."""
+    return [type(frame).__name__ for frame in frames if not isinstance(frame, ConfirmationFrame)]
+
+
+def last_spoken(frames: list[Frame]) -> str:
+    """The text of the confirmation if it is the last thing that passed."""
+    last = [frame for frame in frames if not isinstance(frame, ConfirmationFrame)][-1]
+    return last.text if isinstance(last, TTSSpeakFrame) else ""
 
 
 def test_the_gate_lets_the_answer_through_before_the_decision() -> None:
@@ -240,7 +247,7 @@ def test_the_gate_lets_the_answer_through_before_the_decision() -> None:
         assert names(passed) == ["LLMFullResponseStartFrame", "LLMTextFrame"]
         await gate.process_frame(LLMFullResponseEndFrame(), FrameDirection.DOWNSTREAM)
         assert names(passed)[-2:] == ["LLMFullResponseEndFrame", "TTSSpeakFrame"]
-        assert passed[-1].text == "Hab ich mir gemerkt: Mag Tee."  # type: ignore[attr-defined]
+        assert last_spoken(passed) == "Hab ich mir gemerkt: Mag Tee."
 
     asyncio.run(run())
 
@@ -254,7 +261,7 @@ def test_a_confirmation_after_the_answer_has_ended_is_spoken_at_once() -> None:
             await gate.process_frame(frame, FrameDirection.DOWNSTREAM)
         assert not any(isinstance(frame, TTSSpeakFrame) for frame in passed)
         await gate.confirm(turn, "Ich erinnere dich morgen um 07:30: Training.")
-        assert isinstance(passed[-1], TTSSpeakFrame)
+        assert last_spoken(passed) == "Ich erinnere dich morgen um 07:30: Training."
         # Without anything to say nothing is spoken: there is no filler.
         await gate.confirm(turn, "")
         assert sum(isinstance(frame, TTSSpeakFrame) for frame in passed) == 1
@@ -292,7 +299,7 @@ def test_the_interruption_that_starts_a_turn_keeps_its_confirmation() -> None:
         for frame in (LLMFullResponseStartFrame(), LLMTextFrame("Gern!"), LLMFullResponseEndFrame()):
             await gate.process_frame(frame, FrameDirection.DOWNSTREAM)
         await gate.confirm(turn, "Hab ich mir gemerkt: Mag Tee.")
-        assert isinstance(passed[-1], TTSSpeakFrame)
+        assert last_spoken(passed) == "Hab ich mir gemerkt: Mag Tee."
 
     asyncio.run(run())
 
@@ -332,7 +339,8 @@ def test_pebbo_does_not_start_a_confirmation_while_the_person_speaks(
         await gate.process_frame(VADUserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
         await gate.confirm(turn, "Ich erinnere dich um 07:30: Training.")
         assert confirmations() == []
-        # It was only a sound such as "mhm": after the pause the confirmation is spoken.
+        # Nothing cut Pebbo off (what "mhm" does is decided by the start strategy, see
+        # test_floor.py): after the pause the confirmation is spoken.
         await gate.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
         assert confirmations() == []
         await asyncio.sleep(0.1)
@@ -420,8 +428,8 @@ def test_a_decision_that_takes_too_long_is_given_up(store: Store, monkeypatch: p
 
     spoken = conversation.say("Merk dir, dass ich Tee mag", [("remember", {"text": "Mag Tee"})])
 
-    # The answer is spoken, nothing is stored and nothing is confirmed.
-    assert spoken == [] and store.memories(alex.id) == []
+    # The answer is spoken and nothing is stored. It promised something, so Pebbo takes that back.
+    assert spoken == [assistant.NOT_DONE] and store.memories(alex.id) == []
     assert any(isinstance(frame, LLMTextFrame) for frame in conversation.through_gate)
     # The request to the model ends with the wait, so the abandoned decision frees the model.
     assert conversation.seen[0]["timeout"] == 0.05
@@ -544,7 +552,9 @@ def test_a_failing_decision_still_lets_the_answer_through(
     logged: list[str] = []
     sink = logger.add(lambda message: logged.append(str(message)), level="WARNING")
     try:
-        assert conversation.say("Merk dir, dass ich Tee mag", []) == []
+        assert conversation.say("Merk dir, dass ich Tee mag", []) == [assistant.NOT_DONE]
+        # An answer that promised nothing has nothing to take back.
+        assert conversation.say("Wie geht es dir?", [], answer="Gut, danke.") == []
     finally:
         logger.remove(sink)
     assert any(isinstance(frame, LLMTextFrame) for frame in conversation.through_gate)

@@ -221,6 +221,7 @@ def test_the_end_to_end_tool_has_no_core_of_its_own_choice(
     # A core that happens to answer on the standard port is not a test core, so none is assumed.
     for arguments in (
         ["script.json", "--out", str(tmp_path / "new.wav")],
+        ["script.json", "--url", "http://127.0.0.1:8100", "--out", str(tmp_path / "new.wav")],
         ["script.json", "--url", "http://127.0.0.1:8135"],
         ["script.json", "--url", "http://127.0.0.1:8135", "--out", str(recording)],
     ):

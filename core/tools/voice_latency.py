@@ -679,6 +679,8 @@ async def measure(
                 name: os.environ.get(f"PEBBO_{name}", "default")
                 for name in ("SPEAK_FIRST_CLAUSE", "KEEP_GPU_AWAKE")
             },
+            # Whatever else the core took over from this shell. Names only, a value can be private.
+            "other_settings": sorted(name for name in os.environ if name.startswith("PEBBO_")),
         },
         "turns": [asdict(turn) for turn in turns],
         "messages": sorted({kind for _, kind, _ in talk.events}),
