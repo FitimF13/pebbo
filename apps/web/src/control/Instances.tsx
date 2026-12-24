@@ -36,6 +36,9 @@ export function Instances() {
                   <HandoffEntry key={handoff.id} handoff={handoff} />
                 ))}
               </ul>
+              {overview.handoffs.some(({ status, direction }) => status === 'failed' && direction === 'out') && (
+                <p className="hint">{t.instances.neverSent}</p>
+              )}
             </section>
           )}
         </>
@@ -210,7 +213,7 @@ function HandoffEntry({ handoff }: { handoff: Handoff }) {
   const direction = handoff.direction === 'out' ? t.instances.to(handoff.peer) : t.instances.from(handoff.peer);
   return (
     <Entry title={handoff.content || t.instances.noText} badge={<Badge tone={TONES[handoff.status]}>{t.instances.status[handoff.status]}</Badge>}>
-      {/* A closed handoff keeps neither its text nor its person. */}
+      {/* Closing clears the text and the person, except in entries from before private handoffs. */}
       <p className="entry-meta">
         {[direction, handoff.person, format.dateTime(handoff.created_at)].filter(Boolean).join(' · ')}
       </p>

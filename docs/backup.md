@@ -52,7 +52,7 @@ What does not come back:
 | Paired phones and Pebbo bodies, the connection to another instance | Ended, and their tokens are not in the restored files. Pair them again. The other instance still lists the connection: disconnect it there. |
 | Codes for pairing that were open | Gone |
 | Waiting approvals, calls that were running | Closed and logged. Nothing that was interrupted runs again. |
-| Handoffs that waited for a yes | Kept as failed and counted in the report, without the draft text and the recipient. See [handoffs after a restore](#what-is-in-it). |
+| Handoffs that waited for a yes | Kept as failed, without the draft text and the recipient. The report of `restore` and of its `--dry-run` gives their number under `decisions`. `review` does not repeat it. See [handoffs after a restore](#what-is-in-it). |
 | Voice fingerprints, the setting that allows voice recognition, open questions about an unknown voice | Removed, and recognition is off for everyone, see [voices need a new yes](#voices-need-a-new-yes) |
 | The word that a server is the home's Home Assistant, if it was said for another address than the server has in the backup | Removed. Otherwise it would count again once the earlier address comes back. Name the server again in the control centre. |
 | Routines | Kept, but every one is paused, and what the owner approved with it is gone. Resuming a routine in the control centre decides about it as it is then. A draft without its person's yes is removed. |

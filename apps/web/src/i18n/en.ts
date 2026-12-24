@@ -448,6 +448,7 @@ export const en: Messages = {
     connected: 'Instance connected.',
     handoffs: 'Handoffs',
     noText: 'Text not stored',
+    neverSent: '“Not confirmed” also marks drafts that were closed without approval, for example by disconnecting or an update. Those were never sent.',
     to: (peer) => `To ${peer}`,
     from: (peer) => `From ${peer}`,
     status: {

@@ -63,6 +63,30 @@ test.each([
   expect(screen.getAllByText(title)).toHaveLength(1);
 });
 
+test.each([
+  ['de', /«Empfang nicht bestätigt» steht auch bei Entwürfen.* nie gesendet\.$/],
+  ['en', /^“Not confirmed” also marks drafts.* never sent\.$/],
+] as const)('explains in %s that an unconfirmed handoff may never have been sent', async (language, hint) => {
+  // An earlier draft that an update closed keeps its text and person.
+  const earlier = { ...overview.handoffs[0]!, status: 'failed' };
+  mockCore({ '/instances': { ...overview, handoffs: [earlier, { ...earlier, id: 5, person: '', content: '' }] } });
+  renderPanel(<Instances />, language);
+
+  const entry = (await screen.findByText('Offerte nachfassen')).closest('li')!;
+  expect(entry.querySelector('.entry-meta')!.textContent).toMatch(/ · Alex · /);
+  expect(screen.getAllByText(hint)).toHaveLength(1);
+});
+
+test('does not explain an unconfirmed handoff where there is none', async () => {
+  // A handoff refused here was never a draft of this instance.
+  const refused = { ...overview.handoffs[1]!, person: '', content: '', status: 'failed' };
+  mockCore({ '/instances': { ...overview, handoffs: [{ ...overview.handoffs[0]!, status: 'sent' }, refused] } });
+  renderPanel(<Instances />);
+
+  expect(await screen.findByText('Offerte nachfassen')).toBeDefined();
+  expect(screen.queryByText(/steht auch bei Entwürfen/)).toBeNull();
+});
+
 test('a double click approves only the handoff that was read', async () => {
   vi.useFakeTimers();
   let handoffs = [

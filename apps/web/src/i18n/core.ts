@@ -91,9 +91,15 @@ const KNOWN = new Map<string, Translation>([
   same('Diese Instanz ist nicht verbunden.', 'This instance is not connected.'),
   same('Dieser Code ist ungültig oder abgelaufen.', 'This code is invalid or has expired.'),
   same('Die andere Instanz ist nicht erreichbar.', 'The other instance cannot be reached.'),
-  same('Die andere Instanz ist nicht mehr verbunden.', 'The other instance is no longer connected.'),
+  same(
+    'Die andere Instanz ist nicht erreichbar. Prüfe die Adresse.',
+    'The other instance cannot be reached. Check the address.',
+  ),
+  same('Prüfe den Namen der anderen Instanz.', 'Check the name of the other instance.'),
   same('Die Kopplung hat nicht geklappt.', 'Pairing did not work.'),
   same('Diese Übergabe wartet nicht mehr auf eine Freigabe.', 'This handoff is no longer waiting for approval.'),
+  // An earlier core sends these while it still runs beside the updated page.
+  same('Die andere Instanz ist nicht mehr verbunden.', 'The other instance is no longer connected.'),
   same('Die Übergabe konnte nicht gespeichert werden.', 'The handoff could not be saved.'),
   same('Die Übergabe ist verschwunden.', 'The handoff is gone.'),
   [

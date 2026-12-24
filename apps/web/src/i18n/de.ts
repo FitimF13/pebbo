@@ -458,6 +458,7 @@ export const de = {
     connected: 'Instanz verbunden.',
     handoffs: 'Übergaben',
     noText: 'Text nicht gespeichert',
+    neverSent: '«Empfang nicht bestätigt» steht auch bei Entwürfen, die ohne Freigabe geschlossen wurden, etwa beim Trennen oder durch ein Update. Diese wurden nie gesendet.',
     to: (peer: string) => `An ${peer}`,
     from: (peer: string) => `Von ${peer}`,
     status: {
