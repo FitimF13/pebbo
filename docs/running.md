@@ -218,7 +218,7 @@ They are kept in `settings.json` in the data directory, with the previous versio
 | `PEBBO_PRESENCE_NEAR_MINUTES` | `10` | Minutes after a recognised voice during which Pebbo may say that person's reminders out loud, and during which another voice keeps them silent |
 | `PEBBO_LATITUDE`, `PEBBO_LONGITUDE` | none | Location for sunrise and sunset routines, computed locally |
 | `PEBBO_LOG_TRANSCRIPTS` | off | Set to `1` to log what was said at `INFO`, for troubleshooting only |
-| `PEBBO_LOG_LEVEL` | `INFO` | `INFO` logs who was recognised (as a person number and similarity), new voice requests and chosen actions, never what was said. An error attached to a log line shows its type and code location only; lines that a library or a module writes itself can still contain the text of an error. `DEBUG` also logs transcripts, timings and the messages of attached errors for troubleshooting. Do not share such logs, they contain what was said. |
+| `PEBBO_LOG_LEVEL` | `INFO` | `INFO` logs who was recognised (as a person number and similarity), new voice requests and chosen actions, never what was said. An error attached to a log line shows its type and code location only; lines that a library or a module writes itself can still contain the text of an error. `DEBUG` also logs transcripts, timings and the messages of attached errors for troubleshooting. Do not share such logs, they contain what was said. What a call to an integration was given and what the server answered is logged at no level, see [smart home](smart-home.md#troubleshooting). |
 
 ## Testing without a microphone
 

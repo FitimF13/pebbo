@@ -647,7 +647,9 @@ class McpTools:
         self, server_id: int, name: str, *, acts: bool = True
     ) -> Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]:
         async def run(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
-            logger.debug("MCP server {} tool {} with {}", server_id, name, arguments)
+            # Only that a call starts. What it is given is the person's, also when the owner asked
+            # for details: it can be a code, a name or what someone said.
+            logger.debug("MCP server {} tool {} is called", server_id, name)
             try:
                 # The registry's own checks. An approved call does not come through the registry.
                 withdrawn = context.still_stands or (context.interrupted if acts else None)

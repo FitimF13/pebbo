@@ -7,7 +7,7 @@ happened, and the values of variables are never added to a traceback. For troubl
 ``PEBBO_LOG_LEVEL=DEBUG`` adds the messages of such errors, like it adds transcripts
 (decision 106).
 
-The text of a log line is not changed, with two exceptions. An error that a library or a
+The text of a log line is not changed, with these exceptions. An error that a library or a
 module writes into its message otherwise appears in full, for example when the application
 fails to start.
 
@@ -17,6 +17,10 @@ fails to start.
 - Speech synthesis. It also writes parts of the text it works on, and errors that may quote
   it, and a part cannot be recognised by the whole. So its warnings keep their numbers but no
   piece of text, and its errors show their type and place in the code only, at every level.
+- Integrations. The MCP client library attaches errors that quote what a server answered, which
+  can be the state of a device or what a tool call was given. Its errors show their type and
+  place in the code only, at every level. Pebbo's own lines about a tool call name the server
+  and the tool, never the arguments or the answer (``pebbo.tools.mcp``).
 """
 
 from __future__ import annotations
@@ -51,6 +55,8 @@ _patched = False
 # The modules that turn text into speech, by the names their log lines carry.
 _POCKET_TTS = "pocket_tts"
 _SPEECH = (_POCKET_TTS, "pipecat.services.pocket_tts", "pipecat.services.tts_service")
+# The client library that talks to integrations, likewise.
+_INTEGRATIONS = ("mcp",)
 
 
 def keep_out_of_logs(text: str) -> None:
@@ -111,7 +117,11 @@ def _hide_private(record: loguru.Record) -> None:
 
 
 def _is_speech(name: str | None) -> bool:
-    return name is not None and any(name == part or name.startswith(part + ".") for part in _SPEECH)
+    return _written_by(name, _SPEECH)
+
+
+def _written_by(name: str | None, modules: tuple[str, ...]) -> bool:
+    return name is not None and any(name == part or name.startswith(part + ".") for part in modules)
 
 
 def _speech_error(error: BaseException) -> str:
@@ -175,6 +185,9 @@ class _ToLoguru(logging.Handler):
         error = record.exc_info[1] if record.exc_info else None
         if _is_speech(record.name):
             error = None  # Its type and place are part of the message.
+        elif error is not None and _written_by(record.name, _INTEGRATIONS):
+            # Its message can quote a device or a tool call, so it is left out at every level.
+            message, error = f"{message}\n{describe_error(error)}", None
         logger.patch(place).opt(exception=error).log(level, "{}", message)
 
 

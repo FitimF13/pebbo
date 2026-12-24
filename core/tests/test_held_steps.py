@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import secrets
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -26,11 +28,13 @@ from clients import local_client
 from loguru import logger
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from test_mcp import TOKEN, RequireToken, free_port
 
 from pebbo import clock, phones
 from pebbo.app import create_app
 from pebbo.approvals.service import Approvals
+from pebbo.logs import configure_logging
 from pebbo.routines.engine import RoutineScheduler
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
 from pebbo.store import McpServer, Person, Store
@@ -39,6 +43,8 @@ from pebbo.tools.mcp import McpTools, open_session
 
 LOCK_UP = "zuhause_HassTurnOn"
 SECRET = "geheim-4711"  # noqa: S105 - a made-up value that must never reach a log
+# What the stand-in says about a device when a call goes wrong, likewise.
+READING = "messwert-0815"
 LIVE = (
     "Live Context: An overview of the areas and the devices in this smart home:\n"
     "- names: Haustür\n"
@@ -61,10 +67,17 @@ class StandIn:
         self.url = ""
         # The device of each call that arrived, in the order they arrived.
         self.locked: list[str] = []
+        # Answer a call with an error that repeats what it was given, as a server may.
+        self.fails = False
+        # Answer a call with something that is no MCP answer, see Garbled.
+        self.garbles = False
         self.server = MCPServer("Stand-in home")
 
         @self.server.tool(name="HassTurnOn", description="Turns on/opens/presses a device or entity.")
         def turn_on(name: str, area: str = "", code: str = "") -> str:
+            if self.fails:
+                speech = {"plain": {"speech": f"Code {code} does not fit {name}, which reads {READING}"}}
+                return json.dumps({"speech": speech, "response_type": "error", "data": {"code": code}})
             self.locked.append(name)
             done = {"targets": [], "success": [{"name": name, "type": "entity"}], "failed": []}
             return json.dumps({"speech": {}, "response_type": "action_done", "data": done})
@@ -74,11 +87,46 @@ class StandIn:
             return json.dumps({"success": True, "result": LIVE})
 
 
+class Garbled:
+    """Answers a call to the lock with text that is no MCP answer, when the stand-in is told to.
+
+    The text repeats what the call was given and a value of the device. The call itself never
+    reaches the lock.
+    """
+
+    def __init__(self, app: ASGIApp, stand_in: StandIn) -> None:
+        self._app, self._stand_in = app, stand_in
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not self._stand_in.garbles:
+            await self._app(scope, receive, send)
+            return
+        body, more = b"", True
+        while more:
+            message = await receive()
+            body, more = body + message.get("body", b""), bool(message.get("more_body"))
+        if b'"tools/call"' in body and b"HassTurnOn" in body:
+            answer = f"The lock reads {READING} and got the code {SECRET}".encode()
+            headers = [(b"content-type", b"application/json")]
+            await send({"type": "http.response.start", "status": 200, "headers": headers})
+            await send({"type": "http.response.body", "body": answer})
+            return
+        unread = [body]
+
+        async def again() -> Message:
+            if unread:
+                return {"type": "http.request", "body": unread.pop(), "more_body": False}
+            return await receive()
+
+        await self._app(scope, again, send)
+
+
 @pytest.fixture(scope="module")
 def running() -> Iterator[StandIn]:
     stand_in = StandIn()
     port = free_port()
-    app = RequireToken(stand_in.server.streamable_http_app(stateless_http=True, json_response=True))
+    home = stand_in.server.streamable_http_app(stateless_http=True, json_response=True)
+    app = RequireToken(Garbled(home, stand_in))
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -95,6 +143,7 @@ def running() -> Iterator[StandIn]:
 @pytest.fixture
 def stand_in(running: StandIn) -> StandIn:
     running.locked.clear()
+    running.fails = running.garbles = False
     return running
 
 
@@ -109,9 +158,14 @@ class Moments:
         self.happens: dict[str, Callable[[], object]] = {}
         self.listed = False
         self.lose_answer = False
+        self.refusal: Exception | None = None
 
     def at(self, moment: str, happens: Callable[[], object]) -> None:
         self.happens, self.listed = {moment: happens}, False
+
+    def refuse_the_call(self, refusal: Exception) -> None:
+        """Let the connection for the approved call of the next decision fail."""
+        self.refusal, self.listed = refusal, False
 
     def _now(self, moment: str) -> None:
         happens = self.happens.pop(moment, None)
@@ -120,6 +174,8 @@ class Moments:
 
     @asynccontextmanager
     async def session(self, server: McpServer) -> AsyncIterator[Any]:
+        if self.listed and self.refusal is not None:
+            raise self.refusal
         async with open_session(server) as client:
             if self.listed:
                 # The devices were read for this decision, so this connection is for the call.
@@ -156,7 +212,7 @@ class House:
         self.scheduler: RoutineScheduler = core.state.routines
         self.approvals: Approvals = core.state.approvals
         self.book: RoutineBook = routine_book(store)
-        self.token = ""
+        self.token, self.phone = "", 0
 
     # Setting up -----------------------------------------------------------------
 
@@ -177,7 +233,7 @@ class House:
         """Pair a phone for the person through the routes a real phone uses."""
         pairing = self.client.post("/api/control/phones/pairings", json={"person_id": person.id}).json()
         paired = self.client.post("/api/app/pair", json={"code": pairing["code"], "name": "Testhandy"})
-        self.token = paired.json()["token"]
+        self.token, self.phone = paired.json()["token"], paired.json()["phone"]["id"]
 
     def teach(self, teacher: Person, owner: Person, *, in_control_centre: bool = True) -> Routine:
         """A routine that locks the front door at four if nobody is home, approved by the owner.
@@ -490,7 +546,7 @@ def restarted(house: House, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     store = Store(tmp_path / "pebbo.sqlite3")
     try:
         after = House(store, house.stand_in, monkeypatch)
-        after.token = house.token
+        after.token, after.phone = house.token, house.phone
         after.connect()
         yield after
     finally:
@@ -546,28 +602,131 @@ def test_a_request_that_cannot_name_the_version_that_ran_approves_nothing(
     nothing_ran(house, number, via)
 
 
+# Who decided -----------------------------------------------------------------------
+
+
+def phone_removed(house: House) -> None:
+    assert house.store.remove_phone(house.phone)
+
+
+def owner_replaced(house: House) -> None:
+    jonas = house.store.add_person("Jonas", "adult")
+    sql(house.store, "UPDATE people SET role = 'adult' WHERE role = 'owner'")
+    sql(house.store, "UPDATE people SET role = 'owner' WHERE id = ?", jonas.id)
+
+
+@pytest.mark.parametrize(
+    ("via", "change", "why"),
+    [
+        (PHONE, phone_removed, "decider"),
+        (CONTROL, owner_replaced, "decider"),
+        (PHONE, owner_replaced, "approver"),
+    ],
+)
+def test_whoever_said_yes_must_still_be_allowed_to_when_the_call_is_sent(
+    house: House, via: str, change: Change, why: str
+) -> None:
+    number = house.held()
+    house.moments.at("connected", lambda: change(house))
+
+    reply = house.decide(number, via)
+
+    # The phone the yes came from, or the owner the control centre acts for, is checked as it is
+    # after connecting, not only whoever asked. Nothing was sent yet, so nothing is.
+    assert reply.status_code == 200
+    assert (reply.json()["status"], reply.json()["outcome"]) == ("invalid", "not sent")
+    assert house.log(number)[-2:] == [("approved", ""), ("invalid", why)]
+    assert house.decide(number, CONTROL).status_code == 409 and house.stand_in.locked == []
+
+
+@pytest.mark.parametrize(("via", "change"), [(PHONE, phone_removed), (CONTROL, owner_replaced)])
+def test_a_right_that_ends_after_the_call_left_takes_nothing_back(
+    house: House, via: str, change: Change
+) -> None:
+    number = house.held()
+    house.moments.at("sending", lambda: change(house))
+
+    reply = house.decide(number, via)
+
+    assert house.stand_in.locked == ["Haustür"]
+    assert reply.status_code == 200 and reply.json()["status"] == "done"
+    assert house.log(number)[-1] == ("executed", "done")
+
+
 # What is written down ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("moment", ["listing", "connected"])
-def test_neither_the_log_nor_the_core_repeats_what_the_step_was_given(house: House, moment: str) -> None:
-    messages: list[str] = []
-    # The level the core logs at. DEBUG is the owner's choice to see more.
-    sink = logger.add(lambda message: messages.append(str(message)), level="INFO")
-    try:
-        number = house.held()
-        assert SECRET in json.dumps(house.request(number)["arguments"]), "the waiting call is kept exactly"
-        house.moments.at(moment, lambda: paused(house))
-        assert house.decide(number, CONTROL).json()["status"] == "invalid"
-    finally:
-        logger.remove(sink)
+@pytest.fixture
+def details() -> Iterator[list[str]]:
+    """The lines of a core whose owner asked for details, written through its own log setup."""
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    lines: list[str] = []
+    configure_logging("DEBUG", sink=lines.append)
+    yield lines
+    logger.remove()
+    logger.add(sys.stderr)
+    root.handlers[:] = handlers
+    root.setLevel(level)
 
-    assert any(f"Approval {number}" in message for message in messages)
-    assert SECRET not in "".join(messages)
-    assert SECRET not in house.client.get("/api/control/approvals/audit").text
-    assert SECRET not in house.client.get("/api/control/approvals").text
+
+def goes_through(_house: House) -> None:
+    pass
+
+
+def connection_refused(house: House) -> None:
+    house.moments.refuse_the_call(ConnectionRefusedError(f"No way in with {SECRET} for {READING}"))
+
+
+def stopped_before_sending(house: House) -> None:
+    house.moments.at("connected", lambda: paused(house))
+
+
+def error_from_the_home(house: House) -> None:
+    house.stand_in.fails = True
+
+
+def answer_nobody_can_read(house: House) -> None:
+    house.stand_in.garbles = True
+
+
+ENDINGS: list[tuple[Change, tuple[str, str], list[str]]] = [
+    (goes_through, ("done", "done"), ["Haustür"]),
+    (connection_refused, ("failed", "failed"), []),
+    (stopped_before_sending, ("invalid", "not sent"), []),
+    (error_from_the_home, ("failed", "failed"), []),
+    (answer_nobody_can_read, ("failed", "failed"), []),
+]
+
+
+@pytest.mark.parametrize("via", CHANNELS)
+@pytest.mark.parametrize(("happens", "ends", "locked"), ENDINGS)
+def test_details_for_troubleshooting_never_repeat_what_a_call_was_given_or_answered(
+    details: list[str], house: House, happens: Change, ends: tuple[str, str], locked: list[str], via: str
+) -> None:
+    number = house.held()
+    assert SECRET in json.dumps(house.request(number)["arguments"]), "the waiting call is kept exactly"
+    happens(house)
+
+    reply = house.decide(number, via)
+
+    assert reply.status_code == 200 and (reply.json()["status"], reply.json()["outcome"]) == ends
+    assert house.stand_in.locked == locked
+    written = "".join(details)
+    # The call has its line at DEBUG, which says that it was made and nothing else.
+    [called] = [line for line in details if "is called" in line and "HassTurnOn" in line]
+    assert "DEBUG" in called and called.rstrip().endswith("tool HassTurnOn is called")
+    assert f"Approval {number} given" in written
+    if happens is answer_nobody_can_read:
+        # The library's own line stays, with the kind of error and where it happened.
+        assert "Error parsing JSON response" in written and "ValidationError" in written
+    assert SECRET not in written and READING not in written
+    assert SECRET not in reply.text and READING not in reply.text
+    for kept in ("/api/control/approvals/audit", "/api/control/approvals"):
+        text = house.client.get(kept).text
+        assert SECRET not in text and READING not in text
     db, lock = house.store.extension("")
     with lock:
-        kept = [tuple(row) for row in db.execute("SELECT * FROM approvals")]
-        kept += [tuple(row) for row in db.execute("SELECT * FROM approval_audit")]
-    assert SECRET not in repr(kept)
+        rows = [tuple(row) for row in db.execute("SELECT * FROM approvals")]
+        rows += [tuple(row) for row in db.execute("SELECT * FROM approval_audit")]
+    assert SECRET not in repr(rows) and READING not in repr(rows)

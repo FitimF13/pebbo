@@ -92,4 +92,4 @@ An MCP server outside the home network is refused unless **Öffentliche Adresse 
 | Diese Adresse liegt nicht im Heimnetz. | The address resolves to a public IP. Use the local address of Home Assistant. |
 | Diese Adresse finde ich nicht. | The host name cannot be resolved. Use the IP address instead, for example `192.168.1.20`. |
 
-Pebbo logs tool calls with their arguments only at `DEBUG` and never logs tokens.
+At `DEBUG`, Pebbo logs that a tool of an integration is called, with the number of the server and the name of the tool. It never logs the arguments of a call, what the server answered or a token, at any level: an argument can be a code or a name, and an answer the state of a device. An error of a call is logged with its kind only, and errors that the MCP client library reports show their kind and their place in the code, also at `DEBUG`.

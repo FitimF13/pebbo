@@ -24,8 +24,9 @@ A step of a routine that is held belongs to the run that asked for it. Its reque
 version of the routine that ran, and counts only while the routine with that number is active in
 exactly that version: not after it was paused, resumed, approved again, changed, deleted or
 replaced by one that got its number. That is checked when the request is made, when a decision
-arrives and, with everything else an approval is bound to, once more right before a call that
-first has to connect is sent. A call that was sent stays sent, whatever changes afterwards.
+arrives and, with everything else an approval is bound to and with who decided, once more right
+before a call that first has to connect is sent. A call that was sent stays sent, whatever changes
+afterwards.
 
 An open request ends when the core stops, so a restored backup never brings one back.
 
@@ -372,10 +373,14 @@ class Approvals:
 
         def changed() -> str:
             # For a call that waits once more before it is sent, for example to connect. The
-            # devices are those just read, everything else is read again.
+            # devices are those just read, everything else is read again, also who decided: the
+            # phone the yes came from must still be paired, or the owner still be the owner.
+            current = self._decider(by, pairing)
+            if current is None or current.id != decider.id:
+                return "decider"
             now = self.registry.get(approval.tool)
             people = self.store.person(approval.actor_id), self.store.person(approval.requester_id)
-            return self._changed(approval, now, listed, devices, decider, *people)
+            return self._changed(approval, now, listed, devices, current, *people)
 
         await self._run(tool, approval, actor, requester, changed, decider, via)
         return self._closed(approval.id)

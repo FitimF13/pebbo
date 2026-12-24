@@ -100,6 +100,24 @@ def test_debug_adds_the_message_of_an_error_but_never_variables(lines: list[str]
     assert CREDENTIAL not in text
 
 
+@pytest.mark.parametrize("level", ["INFO", "DEBUG"])
+def test_an_error_of_the_integration_library_shows_its_type_and_place_at_every_level(
+    lines: list[str], level: str
+) -> None:
+    configure_logging(level, sink=lines.append)
+
+    # Its errors quote what a server answered, which can be a device's state or a call's arguments.
+    try:
+        fail(SPOKEN, CREDENTIAL)
+    except ValueError as error:
+        logging.getLogger("mcp.client.streamable_http").error("Error parsing JSON response", exc_info=error)
+
+    text = "".join(lines)
+    assert "mcp.client.streamable_http" in text and "Error parsing JSON response" in text
+    assert "builtins.ValueError" in text and "in fail" in text
+    assert SPOKEN not in text and CREDENTIAL not in text
+
+
 class Letters:
     """Stands in for the tokenizer of the voice model: every letter is one token."""
 
