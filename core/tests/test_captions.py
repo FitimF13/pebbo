@@ -42,8 +42,8 @@ from voice_stage import Stage
 
 from pebbo.devices.gateway import XiaozhiSerializer
 from pebbo.tools.mcp import DONE
-from pebbo.voice import captions, models
-from pebbo.voice.backchannel import Overheard, SpokenTextMemory
+from pebbo.voice import backchannel, captions, models
+from pebbo.voice.backchannel import PRIVATE_GONE_SECONDS, Overheard, SpokenTextMemory
 from pebbo.voice.captions import (
     CONVERSATION_FAILED,
     NOT_TAKEN,
@@ -61,6 +61,9 @@ pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 # Said to one person. None of its telling words may ever leave the core as text.
 PRIVATE = "Sara, ich soll dich erinnern: Zimtstern Vorrat auffüllen."
 PRIVATE_MARKS = ("Zimtstern", "Vorrat", "auffüllen")
+# Said to someone else, at the same time or right after it.
+OTHER = "Alex, ich soll dich erinnern: Kardamom Kapseln mahlen."
+MARKS = (*PRIVATE_MARKS, "Kardamom", "Kapseln", "mahlen")
 # An ordinary request and its answer. Both belong on the screen.
 ASKED = "Wie viele Saturnringe gibt es eigentlich?"
 ANSWER = "Sieben Hauptringe, soweit ich weiss!"
@@ -70,6 +73,8 @@ WITH_ITS_WORD = "Wie viel Vorrat an Saturnringen gibt es?"
 OWN_MESSAGES = {"wake", "emotion", "heard", "says", "phase"}
 # The log of the scene that is being played, from the lowest level of every module.
 LOG: list[str] = []
+# Words of the announcement a person said themselves later in the scene, after its echo had faded.
+THEIRS: set[str] = set()
 
 
 def captions_of(stage: Stage, since: int = 0) -> list[tuple[str, str]]:
@@ -113,34 +118,65 @@ def private_anywhere(stage: Stage) -> list[str]:
         "captions": str(stage.played),
         "database": "\n".join(stage.store._db.iterdump()),
     }
-    return [place for place, held in places.items() if any(mark in held for mark in PRIVATE_MARKS)]
+    marks = [mark for mark in MARKS if mark not in THEIRS]
+    return [place for place, held in places.items() if any(mark in held for mark in marks)]
 
 
-@pytest.fixture(params=[True, False], ids=["wake phrase", "no wake phrase"])
-def play(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[Play]:
-    """A conversation at the PC app. Its log is read at the lowest level, from every module."""
+def private_in_the_log() -> list[str]:
+    """The log lines with a telling word of a private announcement in them."""
+    marks = [mark for mark in MARKS if mark not in THEIRS]
+    return [line for line in LOG if any(mark in line for mark in marks)]
+
+
+def nothing_private_so_far(*stages: Stage, theirs: tuple[str, ...] = ()) -> None:
+    """Nothing of the announcement has left the core. From here on a person says ``theirs`` themselves."""
+    for stage in stages:
+        assert private_anywhere(stage) == []
+    assert private_in_the_log() == []
+    THEIRS.update(theirs)
+
+
+def wakes(stage: Stage, since: int = 0) -> list[str]:
+    """What the PC app was told about Pebbo waking up or going to sleep."""
+    own = [m["data"] for m in stage.sent[since:] if m.get("type") == "server-message"]
+    return [data["state"] for data in own if data.get("type") == "wake"]
+
+
+def _conversation(monkeypatch: pytest.MonkeyPatch, *, wake: bool, awake: bool = True) -> Iterator[Play]:
     with fake_ollama(lambda _kind, _body: {}) as ollama:
-        lines = LOG
-        lines.clear()
-        sink = logger.add(lambda line: lines.append(str(line)), level="TRACE", format="{name} {message}")
+        LOG.clear()
+        THEIRS.clear()
+        sink = logger.add(lambda line: LOG.append(str(line)), level="TRACE", format="{name} {message}")
 
         async def run(scene: Scene) -> None:
-            async with Stage(ollama, wake=request.param).running(monkeypatch) as stage:
+            async with Stage(ollama, wake=wake).running(monkeypatch, awake=awake) as stage:
                 await scene(stage)
                 only_what_a_client_may_know(stage)
             # After the conversation ended, with its summary written.
             assert private_anywhere(stage) == []
-            assert lines and not [line for line in lines if any(mark in line for mark in PRIVATE_MARKS)]
+            assert LOG and private_in_the_log() == []
 
         yield lambda scene: asyncio.run(run(scene))
         logger.remove(sink)
 
 
-async def reminded(stage: Stage, seconds: float = 0.6) -> asyncio.Future[str]:
+@pytest.fixture(params=[True, False], ids=["wake phrase", "no wake phrase"])
+def play(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[Play]:
+    """A conversation at the PC app. Its log is read at the lowest level, from every module."""
+    yield from _conversation(monkeypatch, wake=request.param)
+
+
+@pytest.fixture
+def nap(monkeypatch: pytest.MonkeyPatch) -> Iterator[Play]:
+    """A conversation at the PC app in which nobody has woken Pebbo yet."""
+    yield from _conversation(monkeypatch, wake=True, awake=False)
+
+
+async def reminded(stage: Stage, seconds: float = 0.6, text: str = PRIVATE) -> asyncio.Future[str]:
     """The private announcement is being played."""
     before, usual = stage.announced, stage.sentence_seconds
     stage.sentence_seconds = seconds
-    said = stage.remind(PRIVATE)
+    said = stage.remind(text)
     await stage.until(lambda: stage.announced > before and stage.speaking)
     stage.sentence_seconds = usual
     await asyncio.sleep(0.1)
@@ -215,6 +251,55 @@ def test_a_new_sentence_into_an_answer_replaces_it_on_the_screen(play: Play) -> 
         # The answer that was cut off was never played to its end, so it has no caption.
         assert shown == [("heard", "Erzähl mir etwas über Kometen"), ("heard", ASKED), ("says", ANSWER)]
         assert "bot-interrupted" in kinds(stage)
+
+    play(scene)
+
+
+def test_an_unfinished_question_into_an_answer_is_answered_once_after_its_pause(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        since, answered = len(stage.sent), len(stage.seen)
+        stage.answer, stage.sentence_seconds = "Das dauert jetzt eine ganze Weile.", 3.0
+        await stage.say(stage.sara.id, "Erzähl mir etwas über Kometen")
+        await stage.until(lambda: stage.speaking)
+        stage.answer, stage.sentence_seconds = ANSWER, 0.12
+        # Smart Turn finds the question into the answer unfinished: the person may go on.
+        stage.finished = False
+        await stage.start_speaking()
+        await stage.stop_speaking(stage.alex.id, 1.0)
+        asked = time.monotonic()
+        await stage.transcript("Und wie viele Saturnringe")
+        await stage.until(lambda: ANSWER in stage.played)
+        # It ends with its pause, long before the conversation gives an open turn up (5 s).
+        assert time.monotonic() - asked < 3.5
+        await stage.silence()
+        assert captions_of(stage, since) == [
+            ("heard", "Erzähl mir etwas über Kometen"),
+            ("heard", "Und wie viele Saturnringe"),
+            ("says", ANSWER),
+        ]
+        assert len(stage.seen) == answered + 2
+        # The stop was not lost on the way either: nothing stood still waiting for it.
+        assert "timed out waiting for task to cancel" not in "".join(LOG)
+
+    play(scene)
+
+
+def test_a_hold_into_an_answer_leaves_no_turn_open_and_the_next_request_is_answered_once(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.answer, stage.sentence_seconds = "Das dauert jetzt eine ganze Weile.", 3.0
+        await stage.say(stage.sara.id, "Erzähl mir etwas über Kometen")
+        await stage.until(lambda: stage.speaking)
+        stage.sentence_seconds = 0.12
+        stage.finished = False
+        await stage.say(stage.sara.id, "Warte mal")
+        await stage.until(lambda: not stage.speaking)
+        await stage.silence()
+        since, answered = len(stage.sent), len(stage.seen)
+        stage.finished = True
+        await asks(stage)
+        assert captions_of(stage, since) == [("heard", ASKED), ("says", ANSWER)]
+        assert len(stage.seen) == answered + 1
+        assert "timed out waiting for task to cancel" not in "".join(LOG)
 
     play(scene)
 
@@ -314,35 +399,37 @@ def test_the_end_of_an_announcement_that_is_heard_late_is_not_shown(play: Play) 
         said = await reminded(stage, 0.3)
         assert await said == "played"
         # The loudspeaker plays later than the core handed the audio over, after a pause in the text.
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(0.5)
         await stage.say(GUEST, "Vorrat auffüllen")
         await stage.settle()
         assert captions_of(stage, since) == [] and len(stage.seen) == 1
-        # Words of the announcement count again once nobody has spoken for a while.
-        await asyncio.sleep(1.0)
-        await asks(stage, stage.sara.id, "Wie viele Saturnringe gibt es eigentlich im Vergleich?")
-        assert captions_of(stage, since)[0][0] == "heard"
+        # Its words are a person's again once its echo has faded.
+        await stage.faded()
+        nothing_private_so_far(stage, theirs=("Vorrat",))
+        await asks(stage, stage.sara.id, WITH_ITS_WORD)
+        assert captions_of(stage, since) == [("heard", WITH_ITS_WORD), ("says", ANSWER)]
 
     play(scene)
 
 
-def test_a_piece_that_is_understood_late_keeps_the_rest_of_the_echo_out(play: Play) -> None:
+def test_a_piece_that_was_understood_keeps_the_rest_of_a_late_echo_out(play: Play) -> None:
     async def scene(stage: Stage) -> None:
         since = len(stage.sent)
-        said = await reminded(stage)
-        await stage.start_speaking()
-        assert await said == "lost"
-        await stage.stop_speaking(GUEST, 0.5)
-        # Speech recognition is slow, and holds up the audio behind it while it works.
-        await asyncio.sleep(1.2)
-        await stage.transcript("Zimtstern Vorrat")
-        # So the rest of the echo seems to begin long after the announcement ended.
+        said = await reminded(stage, 0.3)
+        assert await said == "played"
+        over = time.monotonic()
+        # The loudspeaker plays far behind. A piece of the announcement is heard after its end.
         await asyncio.sleep(0.6)
+        await stage.say(GUEST, "Zimtstern Vorrat")
+        # The rest follows when speech would no longer be compared with the announcement, had
+        # that piece not shown that the microphone still hears it.
+        await stage.until(lambda: time.monotonic() - over > 1.6)
+        assert stage.spoken.private
         await stage.say(GUEST, "auffüllen")
         await stage.settle()
         assert captions_of(stage, since) == [] and len(stage.seen) == 1
-        # Nothing is left of it a moment later.
-        await asyncio.sleep(1.6)
+        # Nothing is left of it once that has faded as well.
+        await stage.faded()
         await asks(stage, GUEST)
         assert captions_of(stage, since) == [("heard", ASKED), ("says", ANSWER)]
 
@@ -400,27 +487,92 @@ def test_unclear_words_over_an_announcement_never_start_the_action_they_overlap(
     play(scene)
 
 
+# A sleeping Pebbo ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "heard",
+    [
+        "Zimtstern Hey Pebbo, wie spät ist es",
+        "Hey Pebbo, wie spät ist es Zimtstern Vorrat",
+        "Zimtstern Vorrat auffüllen",
+    ],
+)
+def test_a_call_in_one_transcript_with_the_echo_does_not_wake_a_sleeping_pebbo(nap: Play, heard: str) -> None:
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+        # A reminder is due while Pebbo sleeps. Its microphone hears it, and someone calls Pebbo.
+        said = await reminded(stage)
+        await stage.start_speaking()
+        assert await said == "lost"
+        await stage.stop_speaking(GUEST)
+        await stage.transcript(heard)
+        await stage.silence()
+        # Nobody knows who said the name: Pebbo stays asleep, and nothing of it goes anywhere.
+        assert "awake" not in wakes(stage) and captions_of(stage, since) == []
+        assert stage.seen == [] and stage.turns() == [] and stage.played == []
+        # Once the echo has faded, a call wakes Pebbo as ever, also with a word of the announcement.
+        await stage.faded()
+        nothing_private_so_far(stage, theirs=("Vorrat",))
+        await asks(stage, stage.sara.id, f"Hey Pebbo, {WITH_ITS_WORD}")
+        assert wakes(stage) == ["asleep", "awake"]
+        assert captions_of(stage, since) == [("heard", f"Hey Pebbo, {WITH_ITS_WORD}"), ("says", ANSWER)]
+
+    nap(scene)
+
+
+def test_a_call_over_an_announcement_without_its_words_wakes_pebbo_and_is_answered(nap: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+        said = await reminded(stage)
+        stage.answer = ANSWER
+        await stage.start_speaking()
+        assert await said == "lost"
+        await stage.stop_speaking(stage.alex.id)
+        await stage.transcript(f"Hey Pebbo, {ASKED}")
+        await stage.until(lambda: ANSWER in stage.played)
+        await stage.silence()
+        assert wakes(stage) == ["asleep", "awake"]
+        assert captions_of(stage, since) == [("heard", f"Hey Pebbo, {ASKED}"), ("says", ANSWER)]
+
+    nap(scene)
+
+
 # A second conversation in the same room ---------------------------------------------
+
+
+def _two_conversations(monkeypatch: pytest.MonkeyPatch, *, wake: bool, awake: bool = True) -> Iterator[Any]:
+    def play(scene: Any) -> None:
+        async def run() -> None:
+            with fake_ollama(lambda _kind, _body: {}) as ollama:
+                desk = Stage(ollama, wake=wake)
+                async with desk.running(monkeypatch):
+                    kitchen = Stage(ollama, wake=wake, beside=desk)
+                    async with kitchen.running(monkeypatch, awake=awake):
+                        await scene(desk, kitchen)
+                        only_what_a_client_may_know(kitchen)
+                assert private_anywhere(desk) == [] and private_anywhere(kitchen) == []
+                assert LOG and private_in_the_log() == []
+
+        asyncio.run(run())
+
+    LOG.clear()
+    THEIRS.clear()
+    sink = logger.add(lambda line: LOG.append(str(line)), level="TRACE", format="{name} {message}")
+    yield play
+    logger.remove(sink)
 
 
 @pytest.fixture(params=[True, False], ids=["wake phrase", "no wake phrase"])
 def rooms(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     """Two conversations of one Pebbo: the desk, and a second PC app that hears the desk."""
+    yield from _two_conversations(monkeypatch, wake=request.param)
 
-    def play(scene: Any) -> None:
-        async def run() -> None:
-            with fake_ollama(lambda _kind, _body: {}) as ollama:
-                desk = Stage(ollama, wake=request.param)
-                async with desk.running(monkeypatch):
-                    kitchen = Stage(ollama, wake=request.param, beside=desk)
-                    async with kitchen.running(monkeypatch):
-                        await scene(desk, kitchen)
-                        only_what_a_client_may_know(kitchen)
-                assert private_anywhere(desk) == [] and private_anywhere(kitchen) == []
 
-        asyncio.run(run())
-
-    yield play
+@pytest.fixture
+def sleeping_room(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """The desk, and a second PC app that hears it and where nobody has woken Pebbo yet."""
+    yield from _two_conversations(monkeypatch, wake=True, awake=False)
 
 
 def test_a_second_device_that_hears_the_announcement_shows_and_answers_none_of_it(rooms: Any) -> None:
@@ -438,11 +590,133 @@ def test_a_second_device_that_hears_the_announcement_shows_and_answers_none_of_i
         await kitchen.settle()
         assert captions_of(kitchen, since) == [] and len(kitchen.seen) == answered
         # An ordinary request there is answered as before.
-        await asyncio.sleep(1.6)
+        await kitchen.faded()
         await asks(kitchen, kitchen.alex.id)
         assert captions_of(kitchen, since) == [("heard", ASKED), ("says", ANSWER)]
 
     rooms(scene)
+
+
+def test_a_sleeping_second_device_is_not_woken_by_a_call_mixed_with_the_echo(sleeping_room: Any) -> None:
+    async def scene(desk: Stage, kitchen: Stage) -> None:
+        since = len(kitchen.sent)
+        said = await reminded(desk)
+        # The kitchen's microphone hears the desk's loudspeaker while someone there calls Pebbo.
+        await kitchen.start_speaking()
+        assert await said == "lost"
+        await kitchen.stop_speaking(GUEST)
+        await kitchen.transcript("Zimtstern Hey Pebbo, wie spät ist es")
+        await kitchen.silence()
+        assert "awake" not in wakes(kitchen) and captions_of(kitchen, since) == []
+        assert kitchen.seen == [] and kitchen.played == []
+        # A call without a word of it wakes the kitchen right away, with the echo still possible.
+        assert kitchen.spoken.private
+        await asks(kitchen, kitchen.alex.id, f"Hey Pebbo, {ASKED}")
+        assert wakes(kitchen) == ["asleep", "awake"]
+        assert captions_of(kitchen, since) == [("heard", f"Hey Pebbo, {ASKED}"), ("says", ANSWER)]
+
+    sleeping_room(scene)
+
+
+def test_speech_at_a_second_device_that_goes_on_into_an_announcement_is_sorted_like_speech_over_it(
+    rooms: Any,
+) -> None:
+    async def scene(desk: Stage, kitchen: Stage) -> None:
+        since, answered = len(kitchen.sent), len(kitchen.seen)
+        # Someone in the kitchen is already speaking when the desk begins its announcement.
+        await kitchen.start_speaking()
+        said = await reminded(desk, 0.3)
+        assert await said == "played"
+        await kitchen.stop_speaking(GUEST)
+        # Speech recognition is slow: the transcript comes after the announcement's echo has faded.
+        await kitchen.faded()
+        await kitchen.transcript("Zimtstern Vor was sagt er da gerade")
+        await kitchen.silence()
+        assert captions_of(kitchen, since) == [] and len(kitchen.seen) == answered
+        assert "sagt er da" not in json.dumps(kitchen.sent, ensure_ascii=False) + "".join(LOG)
+
+    rooms(scene)
+
+
+def test_the_echo_of_one_announcement_is_still_known_when_the_next_one_begins(rooms: Any) -> None:
+    async def scene(desk: Stage, kitchen: Stage) -> None:
+        since, answered = len(kitchen.sent), len(kitchen.seen)
+        said = await reminded(desk, 0.3)
+        assert await said == "played"
+        # The kitchen hears the end of it. Speech recognition takes its time.
+        await kitchen.start_speaking()
+        await kitchen.stop_speaking(GUEST, 0.5)
+        # Its echo has faded when the desk says the next one, to someone else.
+        await kitchen.faded()
+        other = await reminded(desk, 0.3, OTHER)
+        await kitchen.transcript("Zimtstern Vorrat")
+        assert await other == "played"
+        await kitchen.say(GUEST, "Kardamom Kapseln")
+        await kitchen.silence()
+        assert captions_of(kitchen, since) == [] and len(kitchen.seen) == answered
+        await kitchen.faded()
+        await asks(kitchen, kitchen.alex.id)
+        assert captions_of(kitchen, since) == [("heard", ASKED), ("says", ANSWER)]
+
+    rooms(scene)
+
+
+@pytest.mark.parametrize("wake", [True, False], ids=["wake phrase", "no wake phrase"])
+def test_a_conversation_that_begins_during_an_announcement_shows_none_of_it(
+    monkeypatch: pytest.MonkeyPatch, wake: bool
+) -> None:
+    async def run() -> None:
+        with fake_ollama(lambda _kind, _body: {}) as ollama:
+            desk = Stage(ollama, wake=wake)
+            async with desk.running(monkeypatch):
+                said = await reminded(desk, 6.0)
+                # The PC app in the same room connects while the desk is saying it.
+                kitchen = Stage(ollama, wake=wake, beside=desk)
+                async with kitchen.running(monkeypatch, awake=False):
+                    assert kitchen.spoken.private and kitchen.spoken._private_until == math.inf
+                    await kitchen.start_speaking()
+                    assert await said == "lost"
+                    await kitchen.stop_speaking(GUEST)
+                    await kitchen.transcript("Zimtstern Vorrat auffüllen")
+                    await kitchen.silence()
+                    assert captions_of(kitchen) == [] and kitchen.seen == [] and kitchen.played == []
+                    assert wakes(kitchen) == ["asleep" if wake else "awake"]
+                    await kitchen.faded()
+                    asked = f"Hey Pebbo, {ASKED}" if wake else ASKED
+                    await asks(kitchen, kitchen.alex.id, asked)
+                    assert captions_of(kitchen) == [("heard", asked), ("says", ANSWER)]
+                    only_what_a_client_may_know(kitchen)
+            assert private_anywhere(desk) == [] and private_anywhere(kitchen) == []
+
+    THEIRS.clear()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("wake", [True, False], ids=["wake phrase", "no wake phrase"])
+def test_an_announcement_that_ends_with_its_conversation_fades_for_the_other_one(
+    monkeypatch: pytest.MonkeyPatch, wake: bool
+) -> None:
+    async def run() -> None:
+        with fake_ollama(lambda _kind, _body: {}) as ollama:
+            kitchen = Stage(ollama, wake=wake)
+            async with kitchen.running(monkeypatch):
+                since = len(kitchen.sent)
+                desk = Stage(ollama, wake=wake, beside=kitchen)
+                async with desk.running(monkeypatch):
+                    said = await reminded(desk, 6.0)
+                    assert kitchen.spoken._private_until == math.inf
+                # The desk lost its connection in the middle of the sentence.
+                assert kitchen.spoken._private_until < math.inf
+                assert await said in ("lost", "withheld")
+                await kitchen.faded()
+                assert private_anywhere(kitchen) == []
+                THEIRS.add("Vorrat")
+                await asks(kitchen, kitchen.sara.id, WITH_ITS_WORD)
+                assert captions_of(kitchen, since) == [("heard", WITH_ITS_WORD), ("says", ANSWER)]
+            assert private_anywhere(desk) == [] and private_anywhere(kitchen) == []
+
+    THEIRS.clear()
+    asyncio.run(run())
 
 
 def test_a_stop_at_a_second_device_over_the_announcement_still_gives_up_its_action(rooms: Any) -> None:
@@ -762,16 +1036,15 @@ def test_an_error_frame_of_speech_synthesis_keeps_its_reduced_text() -> None:
 # What caution costs ------------------------------------------------------------------
 
 
-# How long a person waits for an answer before saying the sentence again, in the measurement.
-PATIENCE_SECONDS = 2.0
-
-
-def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("patience", [2.0, 1.0])
+def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPatch, patience: float) -> None:
     """A simulated measurement: how often a request has to be said, and when its answer starts.
 
     The clock starts when speech recognition delivers the last transcript of a request. A person
-    who gets no answer says the sentence again after ``PATIENCE_SECONDS``. Saying it takes as
-    long as the sentence, which the stand-ins do not play and the numbers leave out.
+    who gets no answer says the sentence again after ``patience`` seconds. Saying it takes as
+    long as the sentence, which the stand-ins do not play and the numbers leave out, so the
+    sentences follow each other faster here than a person can say them.
+    ``test_private_window.py`` has the exact numbers for sentences of a given length.
     Run with ``-s`` to see the numbers.
     """
     rounds = 5
@@ -796,7 +1069,7 @@ def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPat
             first = first or started
             await stage._hears(HeardFrame(text, "", "now", finalized=True))
             shown = spoke = None
-            while time.perf_counter() - started < PATIENCE_SECONDS and spoke is None:
+            while time.perf_counter() - started < patience and spoke is None:
                 for message in stage.sent[since:]:
                     if shown is None and message.get("data", {}).get("type") == "heard":
                         shown = time.perf_counter() - started
@@ -806,7 +1079,7 @@ def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPat
             if shown is not None and spoke is not None:
                 await stage.silence()
                 return said, shown, spoke, time.perf_counter() - first
-            assert shown is None and spoke is None and said < 3, "the request was never taken up"
+            assert shown is None and spoke is None and said < 12, "the request was never taken up"
 
     async def run() -> dict[str, list[tuple[int, float, float, float]]]:
         results: dict[str, list[tuple[int, float, float, float]]] = {}
@@ -822,7 +1095,7 @@ def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPat
                     for _ in range(rounds):
                         results[name].append(await attempt(stage, text, over=over))
                         # The next round is a new moment: nothing of this one is still open.
-                        await asyncio.sleep(1.6)
+                        await stage.faded()
         return results
 
     results = asyncio.run(run())
@@ -830,15 +1103,22 @@ def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPat
     def median(name: str, column: int) -> float:
         return statistics.median(run[column] for run in results[name])
 
-    print("\nrequest                                  said  caption ms  first sound ms  in all s")
+    print(f"\nsaid again after {patience} s                   said  caption ms  first sound ms  in all s")
     for name in results:
         said, shown, spoke = median(name, 0), median(name, 1) * 1000, median(name, 2) * 1000
         print(f"{name:40} {said:4.0f}  {shown:10.0f}  {spoke:14.0f}  {median(name, 3):8.2f}")
     assert [run[0] for run in results["no announcement"]] == [1] * rounds
     assert [run[0] for run in results["over an announcement, other words"]] == [1] * rounds
-    assert [run[0] for run in results["over an announcement, one of its words"]] == [2] * rounds
     for name in results:
         # The caption is made when the turn goes to the model, and holds nothing up.
         assert median(name, 1) <= median(name, 2) < median("no announcement", 2) + 0.5
-    # A request that had to be said again is answered one wait and one sentence later.
-    assert PATIENCE_SECONDS < median("over an announcement, one of its words", 3) < PATIENCE_SECONDS + 1.5
+    with_its_word = results["over an announcement, one of its words"]
+    if patience > backchannel._PRIVATE_FADES_SECONDS:
+        # A patient person says it twice, and is answered one wait and one sentence later.
+        assert [run[0] for run in with_its_word] == [2] * rounds
+        assert patience < median("over an announcement, one of its words", 3) < patience + 1.5
+    else:
+        # An impatient one says it more often, but never for longer than the announcement's
+        # echo can last, one more wait and the answer.
+        assert all(2 <= run[0] <= 6 for run in with_its_word)
+        assert all(run[3] < PRIVATE_GONE_SECONDS + patience + 1.5 for run in with_its_word)

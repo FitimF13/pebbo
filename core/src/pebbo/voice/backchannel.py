@@ -91,12 +91,15 @@ _HOLD_MAX_WORDS = 4
 
 # How many of the words must be Pebbo's own for a transcript to count as its echo.
 _ECHO_SHARE = 0.7
-# How long after a private announcement speech can still be its echo. The core knows when it
-# handed the audio over, not when it was heard: the PC app or the body buffers it, a wireless
-# loudspeaker plays it later still, and the voice detection reports speech only after it has
-# heard some of it. Speech recognition also holds up the audio behind it while it works, so the
-# time counts anew from each transcript of speech over the announcement (decision 123).
+# How long after a private announcement speech that begins can still be its echo. The core knows
+# when it handed the audio over, not when it was heard: the PC app or the body buffers it, a
+# wireless loudspeaker plays it later still, and the voice detection reports speech only after it
+# has heard some of it.
 _PRIVATE_FADES_SECONDS = 1.5
+# A piece of the announcement that was understood shows that the microphone still heard it when
+# that speech ended, so the time counts anew from there. It never counts beyond this long after
+# the announcement: from then on whoever says one of its words is heard (decision 123).
+PRIVATE_GONE_SECONDS = 3.0
 # Every word that can be a stop when it is heard together with a private announcement.
 _ANY_STOP = STOP_WORDS | SLEEP_WORDS | HOLD_WORDS
 
@@ -185,8 +188,11 @@ class SpokenTextMemory:
         # into a transcript.
         self._private: list[str] = []
         self._telling: set[str] = set()
-        # Until when speech that begins may be its echo.
-        self._private_until = 0.0
+        # Until when speech that begins may be its echo, and the latest that can ever be.
+        self._private_until = self._private_gone = 0.0
+        # Whether speech that may hold its echo is still to be understood. Whoever sorts the
+        # transcripts says so, and the words are kept for it.
+        self.private_awaited = False
 
     def add(self, text: str) -> None:
         now = time.monotonic()
@@ -196,31 +202,40 @@ class SpokenTextMemory:
     def add_private(self, text: str) -> None:
         """Pebbo begins to say something for one person, until :meth:`private_over`."""
         self.add(text)
-        if not self.private:
+        if not self.private and not self.private_awaited:
             self._private, self._telling = [], set()
-        # Another announcement can still be playing at another body, or have just ended.
-        self._private, self._private_until = self._private + words(text), math.inf
+        # Another announcement can still be playing at another body, or have just ended, or what
+        # was said over it is not understood yet.
+        self._private = self._private + words(text)
+        self._private_until = self._private_gone = math.inf
         # What comes before the colon ("Sara, ich soll dich erinnern:") is the same every time.
         opening, _, told = text.partition(": ")
         self._telling |= set(words(told or opening)) - _COMMON
 
-    def private_over(self) -> None:
-        """The private announcement was played or stopped."""
-        self._private_until = min(self._private_until, time.monotonic() + _PRIVATE_FADES_SECONDS)
+    def private_over(self, ended: float | None = None) -> None:
+        """The private announcement was played or stopped, now or at the time ``ended``."""
+        ended = time.monotonic() if ended is None else ended
+        self._private_until = min(self._private_until, ended + _PRIVATE_FADES_SECONDS)
+        self._private_gone = min(self._private_gone, ended + PRIVATE_GONE_SECONDS)
 
-    def private_heard(self) -> None:
-        """Speech over the private announcement was understood only now. More of it can follow."""
+    def private_heard(self, at: float) -> None:
+        """Speech that ended at the time ``at`` held a piece of the announcement. More can follow."""
         if self._private and self._private_until != math.inf:
-            self._private_until = max(self._private_until, time.monotonic() + _PRIVATE_FADES_SECONDS)
+            until = min(at + _PRIVATE_FADES_SECONDS, self._private_gone)
+            self._private_until = max(self._private_until, until)
+
+    def private_since(self, began: float) -> bool:
+        """Whether a private announcement was played at any time since ``began``, or just before."""
+        return bool(self._private) and began < self._private_until
 
     @property
     def private(self) -> bool:
         """Whether a private announcement is being played, or was a moment ago."""
-        return bool(self._private) and time.monotonic() < self._private_until
+        return self.private_since(time.monotonic())
 
     def forget_private(self) -> None:
         """Nothing that is still to be understood can be the echo of a private announcement."""
-        if not self.private:
+        if not self.private and not self.private_awaited:
             self._private, self._telling = [], set()
 
     def overheard(self, text: str) -> Overheard | None:
@@ -306,11 +321,19 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         # Whether a turn is open, and whether something the person said in it is kept.
         self._turn_open = self._turn_has_words = False
         # Whether a single word was dropped that may belong to what is said next, and when the
-        # last speech ended.
+        # last speech began and ended.
         self._word_dropped = False
-        self._speech_ended = 0.0
-        # Whether the speech that is not understood yet began during a private announcement.
-        self._over_private = False
+        self._speech_began = self._speech_ended = 0.0
+
+    @property
+    def _over_private(self) -> bool:
+        """Whether speech that is not understood yet began or went on during a private announcement."""
+        return self._spoken.private_awaited
+
+    @_over_private.setter
+    def _over_private(self, over: bool) -> None:
+        # The memory keeps the announcement's words as long as such speech is to be understood.
+        self._spoken.private_awaited = over
 
     @property
     def busy(self) -> bool:
@@ -335,14 +358,16 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
         elif isinstance(frame, VADUserStartedSpeakingFrame):
-            if time.monotonic() - self._speech_ended > JOIN_SECONDS:
+            self._speech_began = time.monotonic()
+            if self._speech_began - self._speech_ended > JOIN_SECONDS:
                 self._word_dropped = self._over_private = False
             self._over_private = self._over_private or self._spoken.private
-            if not self._over_private:
-                self._spoken.forget_private()
+            self._spoken.forget_private()
             self._floor.speech_started()
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
             self._speech_ended = time.monotonic()
+            # An announcement can also have begun while the person was already speaking.
+            self._over_private = self._over_private or self._spoken.private_since(self._speech_began)
             self._floor.speech_stopped()
         elif isinstance(frame, TranscriptionFrame) and not isinstance(frame, InterimTranscriptionFrame):
             try:
@@ -350,9 +375,6 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             finally:
                 # Only now: whoever waits for these words goes on as soon as they are understood.
                 self._floor.transcribed(last=frame.finalized)
-                if self._over_private:
-                    # The audio after these words waited while they were understood.
-                    self._spoken.private_heard()
                 if frame.finalized:
                     self._over_private = False
 
@@ -363,6 +385,8 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
     async def _handle_transcription(self, text: str) -> None:
         overheard = self.overheard(text)
         if overheard is not None:
+            # The microphone still heard the announcement when this speech ended.
+            self._spoken.private_heard(self._speech_ended)
             await self._drop_overheard(overheard)
             return
         if is_sleep_command(text):

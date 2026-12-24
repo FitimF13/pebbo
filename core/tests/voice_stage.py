@@ -368,6 +368,10 @@ class Stage:
             assert time.monotonic() < deadline, "Pebbo never came to rest"
             await asyncio.sleep(0.015)
 
+    async def faded(self) -> None:
+        """Wait until speech that begins can no longer be the echo of a private announcement."""
+        await self.until(lambda: not self.spoken.private)
+
     def lit(self) -> int:
         """How often the kitchen light was really switched on."""
         return self.home.switched.count(("Küchenlicht", "on"))
@@ -401,7 +405,8 @@ class Stage:
     # The pipeline ----------------------------------------------------------
 
     @contextlib.asynccontextmanager
-    async def running(self, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Stage]:
+    async def running(self, monkeypatch: pytest.MonkeyPatch, *, awake: bool = True) -> AsyncIterator[Stage]:
+        """Run the conversation. Not ``awake``: nobody has woken Pebbo yet."""
         monkeypatch.setattr(pipeline, "SileroVADAnalyzer", lambda **_options: None)
         monkeypatch.setattr(pipeline, "LocalSmartTurnAnalyzerV3", lambda **_options: _SmartTurn(self))
         monkeypatch.setattr(pipeline, "Floor", lambda: self.floor)
@@ -463,7 +468,8 @@ class Stage:
         await asyncio.sleep(0.3)
         await self._transport.handlers["on_client_connected"](None, None)
         try:
-            await self.begin()
+            if awake:
+                await self.begin()
             yield self
         finally:
             for held in self.held.values():

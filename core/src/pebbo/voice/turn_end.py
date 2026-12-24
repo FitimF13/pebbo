@@ -17,12 +17,45 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Coroutine, Sequence
+from contextvars import Context
+from typing import Any
 
 from pipecat.frames.frames import TranscriptionFrame, VADUserStoppedSpeakingFrame
 from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
+from pipecat.utils.asyncio.task_manager import BaseTaskManager
 
 # How long after the end of an unfinished sentence Pebbo waits for the person to go on.
 UNFINISHED_PAUSE_SECONDS = 1.2
+
+
+class _Windows(BaseTaskManager):
+    """The conversation's tasks, with safety windows that are ended without waiting for them.
+
+    Pipecat ends a window and waits until it is gone, in the middle of working on what was
+    heard. When someone cuts Pebbo off, Pipecat cancels that work, and the cancellation lands
+    where the work waits. So either the stop got lost (Pipecat's window swallows it, and the
+    conversation stood still for a second), or the rest of the work did: the new window was never
+    started and the turn did not end (decision 123). Nothing depends on a window being gone, so
+    nothing waits for it.
+    """
+
+    def __init__(self, tasks: BaseTaskManager) -> None:
+        self._tasks = tasks
+
+    def get_event_loop(self) -> asyncio.AbstractEventLoop:
+        return self._tasks.get_event_loop()
+
+    def create_task(
+        self, coroutine: Coroutine[Any, Any, Any], name: str, context: Context | None = None
+    ) -> asyncio.Task[Any]:
+        return self._tasks.create_task(coroutine, name, context)
+
+    async def cancel_task(self, task: asyncio.Task[Any], timeout: float | None = None) -> None:
+        task.cancel()
+
+    def current_tasks(self) -> Sequence[asyncio.Task[Any]]:
+        return self._tasks.current_tasks()
 
 
 class TranscriptTurnStopStrategy(TurnAnalyzerUserTurnStopStrategy):
@@ -30,6 +63,12 @@ class TranscriptTurnStopStrategy(TurnAnalyzerUserTurnStopStrategy):
 
     _speech_ended_at: float | None = None
     _unfinished_until: float | None = None
+    # Until when the safety window lasts that Pipecat starts next, if not for Pipecat's own time.
+    _window_until: float | None = None
+
+    @property
+    def task_manager(self) -> BaseTaskManager:
+        return _Windows(super().task_manager)
 
     async def handle_user_turn_started(self) -> None:
         heard = self._vad_stopped and not self._vad_user_speaking
@@ -50,27 +89,30 @@ class TranscriptTurnStopStrategy(TurnAnalyzerUserTurnStopStrategy):
 
     async def _handle_transcription(self, frame: TranscriptionFrame) -> None:
         until, self._unfinished_until = self._unfinished_until, None
-        waits = until is not None and not self._vad_user_speaking and not self._vad_stopped
-        await super()._handle_transcription(frame)
-        if waits and until is not None and self._timeout_task is not None:
-            # Pipecat started its safety window at the transcript. Count from the end of the speech.
-            await self.task_manager.cancel_task(self._timeout_task)
-            self._timeout_task = self.task_manager.create_task(
-                self._timeout_handler(max(0.0, until - time.monotonic())), f"{self}::_timeout_handler"
-            )
+        if until is not None and not self._vad_user_speaking and not self._vad_stopped:
+            # Pipecat starts its safety window at the transcript. Count from the end of the speech.
+            self._window_until = until
+        try:
+            await super()._handle_transcription(frame)
+        finally:
+            self._window_until = None
 
-    async def _timeout_handler(self, timeout: float) -> None:
-        """Pipecat's safety window, which ends as cancelled when it is cancelled.
+    def _timeout_handler(self, timeout: float) -> Coroutine[Any, Any, None]:
+        """Pipecat's safety window, counted from the end of the speech where that is known.
 
-        Pipecat's own handler returns instead. A transcript that stops Pebbo is still being
-        worked on here when the stop arrives, waiting for this window to end. Python hands the
-        stop on to the window, and if the window swallows it, the conversation never learns of
-        it: it stood still for a second, and what was said meanwhile was sorted late
-        (decision 123).
+        The time is fixed here, where Pipecat starts the window, and not by ending a window that
+        runs and starting another one.
         """
+        until, self._window_until = self._window_until, None
+        return self._window(timeout if until is None else max(0.0, until - time.monotonic()))
+
+    async def _window(self, timeout: float) -> None:
+        """Wait, then end the turn if everything else is there. Ends as cancelled when cancelled."""
         try:
             await asyncio.sleep(timeout)
         finally:
-            self._timeout_task = None
+            # A window that was ended is not waited for, so another one may run by now.
+            if self._timeout_task is asyncio.current_task():
+                self._timeout_task = None
         self._timeout_expired = True
         await self._maybe_report_user_turn_stopped()

@@ -185,7 +185,8 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
     goodbye ends it after Pebbo has said goodbye.
 
     ``own_voice`` tells whether a transcript is only Pebbo's own voice, whose words count for
-    nothing of this.
+    nothing of this. ``overheard`` tells whether a transcript holds something Pebbo said to one
+    person besides other words. Nobody knows who said its name then, so it does not wake Pebbo.
     """
 
     def __init__(
@@ -194,9 +195,11 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         timeout: float,
         fragment_seconds: float = 4.0,
         own_voice: Callable[[str], bool] = lambda _text: False,
+        overheard: Callable[[str], bool] = lambda _text: False,
     ) -> None:
         super().__init__(phrases=["hey pebbo"], timeout=timeout)
         self._own_voice = own_voice
+        self._overheard = overheard
         self._fragment = ""
         self._fragment_at = 0.0
         self._fragment_seconds = fragment_seconds
@@ -244,7 +247,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
             self._transition_to_idle()
 
     def _check_wake_phrase(self, text: str) -> bool:
-        if self._own_voice(text):
+        if self._own_voice(text) or self._overheard(text):
             return False
         now = time.monotonic()
         recent = self._fragment if now - self._fragment_at <= self._fragment_seconds else ""

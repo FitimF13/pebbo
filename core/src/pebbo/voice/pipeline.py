@@ -207,8 +207,11 @@ async def run_conversation(
     gate = ActionGate(floor)
     state = ConversationState(services.store, services.recognizer)
     announcements = Announcements()
-    # Another body or the PC app in the same room hears what this one says to one person.
+    # Another body or the PC app in the same room hears what this one says to one person. Its
+    # echo in a microphone is Pebbo's own voice, like that of any answer, and must not become
+    # part of a conversation, here or wherever else it is heard.
     overheard = private_speech_for(services.store)
+    announcements.on_begin = lambda text: overheard.began(spoken, text)
     announcements.on_over = lambda: overheard.over(spoken)
     worker: PipelineWorker | None = None
 
@@ -247,10 +250,7 @@ async def run_conversation(
 
         return await announcements.say(text, allowed, queue)
 
-    async def on_private_played(text: str) -> None:
-        # Its echo in the microphone is Pebbo's own voice, like that of any answer, and must not
-        # become part of the conversation, here or wherever else it is heard.
-        overheard.began(spoken, text)
+    async def on_private_played(_text: str) -> None:
         state.routines.spoke_of_something_else(asked=gate.played)
         await send({"type": "emotion", "emotion": "curious"})
 
@@ -271,6 +271,7 @@ async def run_conversation(
         wake = PebboWakeStrategy(
             timeout=config.conversation_timeout,
             own_voice=lambda text: interruptions.overheard(text) is Overheard.ECHO,
+            overheard=lambda text: interruptions.overheard(text) is not None,
         )
         stt.asleep = lambda: wake.asleep
 

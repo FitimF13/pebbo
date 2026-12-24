@@ -318,7 +318,7 @@ def test_a_cough_over_a_reminder_does_not_make_later_words_its_echo(
         await spoken_over(stage, REMINDER, late=False)
         # No transcript ever comes. Later speech is a new utterance, once the reminder has faded.
         monkeypatch.setattr(backchannel, "JOIN_SECONDS", 0.6)
-        await asyncio.sleep(1.7)
+        await stage.faded()
         await stage.say(stage.sara.id, "Soll ich dich erinnern?")
         await stage.silence()
         assert stage.turns()[before:] == ["Soll ich dich erinnern?"]
@@ -388,7 +388,7 @@ def test_the_echo_of_a_reminder_never_becomes_a_turn(
         await stage.silence()
         assert len(stage.turns()) == before
         # The same words count again once the reminder is over and its echo has faded.
-        await asyncio.sleep(1.4)
+        await stage.faded()
         stage.does(LIGHT)
         await stage.say(stage.sara.id, "Soll ich dich erinnern?")
         await stage.until(lambda: stage.lit() == 1)

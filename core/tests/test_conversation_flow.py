@@ -69,13 +69,20 @@ class _Analyzer:
     def update_vad_start_secs(self, _seconds: float) -> None:
         return None
 
+    def clear(self) -> None:
+        return None
 
-def stop_strategy() -> tuple[TranscriptTurnStopStrategy, list[str]]:
+
+def stop_strategy(*, resets: bool = False) -> tuple[TranscriptTurnStopStrategy, list[str]]:
+    """The stop strategy on its own. ``resets``: a reported end also ends the turn for the strategy,
+    as it does in a conversation."""
     strategy = TranscriptTurnStopStrategy(turn_analyzer=_Analyzer())  # type: ignore[arg-type]
     stopped: list[str] = []
 
     async def report(**_kwargs: Any) -> None:
         stopped.append("stopped")
+        if resets:
+            await strategy.handle_user_turn_stopped()  # type: ignore[no-untyped-call]
 
     strategy.report_user_turn_stopped = report  # type: ignore[method-assign]
     return strategy, stopped
@@ -120,7 +127,7 @@ def test_the_pause_after_an_unfinished_sentence_counts_from_the_end_of_the_speec
     async def wait(timeout: float) -> None:
         waits.append(timeout)
 
-    strategy._timeout_handler = wait  # type: ignore[method-assign]
+    strategy._window = wait  # type: ignore[method-assign]
 
     async def run() -> None:
         strategy._task_manager = TaskManager(loop=asyncio.get_running_loop())
@@ -156,6 +163,92 @@ def test_a_sentence_that_goes_on_does_not_end_the_turn() -> None:
 
     asyncio.run(run())
     assert stopped == [] and strategy._timeout_task is None
+
+
+async def cut_off(strategy: TranscriptTurnStopStrategy, frame: Frame) -> None:
+    """Let the strategy work on a frame while a stop arrives, as in a conversation.
+
+    Pipecat works on what was heard in a task of its own, and cancels that task when someone cuts
+    Pebbo off. The cancellation lands wherever the work waits for something at that moment.
+    """
+    work = asyncio.create_task(strategy.process_frame(frame))
+    await asyncio.sleep(0)  # The work runs until it first waits, or to its end.
+    work.cancel()
+    await asyncio.gather(work, return_exceptions=True)
+
+
+def windows(strategy: TranscriptTurnStopStrategy) -> list[str]:
+    """The safety windows that still run and were not ended."""
+    tasks = strategy.task_manager.current_tasks()
+    return [
+        task.get_name()
+        for task in tasks
+        if "_timeout_handler" in task.get_name() and not task.done() and not task.cancelling()
+    ]
+
+
+async def ends_once(strategy: TranscriptTurnStopStrategy, stopped: list[str]) -> None:
+    """The turn ends, once, and no window is left behind that could end another one."""
+    async with asyncio.timeout(3.0):
+        while not stopped or windows(strategy):
+            await asyncio.sleep(0.01)
+    assert stopped == ["stopped"] and strategy._timeout_task is None
+
+
+def test_an_unfinished_question_that_cuts_pebbo_off_still_ends_its_turn_once() -> None:
+    strategy, stopped = stop_strategy(resets=True)
+
+    async def run() -> None:
+        strategy._task_manager = TaskManager(loop=asyncio.get_running_loop())
+        strategy._stt_timeout = 1.0
+        # The question into Pebbo's answer ended 1.1 s ago, so 0.1 s of its pause is left.
+        await strategy.process_frame(VADUserStoppedSpeakingFrame(stop_secs=0.2, timestamp=time.time() - 0.9))
+        await strategy.handle_user_turn_started()
+        said = TranscriptionFrame("Und wie viele Monde hat", "user", "now", finalized=True)
+        # Its transcript starts the turn, and the turn stops Pebbo while the transcript is worked on.
+        await cut_off(strategy, said)
+        assert stopped == [] and len(windows(strategy)) == 1
+        await ends_once(strategy, stopped)
+
+    asyncio.run(run())
+
+
+def test_a_stop_that_arrives_while_the_turn_is_being_ended_does_not_lose_its_end() -> None:
+    strategy, stopped = stop_strategy(resets=True)
+
+    async def run() -> None:
+        strategy._task_manager = TaskManager(loop=asyncio.get_running_loop())
+        strategy._stt_timeout = 1.0
+        await strategy.process_frame(VADUserStoppedSpeakingFrame(stop_secs=0.2, timestamp=time.time() - 0.2))
+        await strategy.handle_user_turn_started()
+        await strategy.process_frame(TranscriptionFrame("Merk dir bitte", "user", "now", finalized=True))
+        first = strategy._timeout_task
+        assert first is not None and stopped == [] and len(windows(strategy)) == 1
+        # The rest of the sentence ends the turn: Pipecat ends the window that runs, then reports
+        # the end. A stop arrives right in between.
+        await cut_off(strategy, TranscriptionFrame("den Termin", "user", "now", finalized=True))
+        await ends_once(strategy, stopped)
+        assert first.cancelled()
+
+    asyncio.run(run())
+
+
+def test_going_on_to_speak_while_a_stop_arrives_leaves_no_window_behind() -> None:
+    strategy, stopped = stop_strategy(resets=True)
+
+    async def run() -> None:
+        strategy._task_manager = TaskManager(loop=asyncio.get_running_loop())
+        strategy._stt_timeout = 0.2
+        await strategy.process_frame(VADUserStoppedSpeakingFrame(stop_secs=0.2, timestamp=time.time() - 1.0))
+        await strategy.handle_user_turn_started()
+        await strategy.process_frame(TranscriptionFrame("Merk dir bitte", "user", "now", finalized=True))
+        assert len(windows(strategy)) == 1
+        await cut_off(strategy, VADUserStartedSpeakingFrame(start_secs=0.2))
+        # Longer than the window would have lasted.
+        await asyncio.sleep(0.4)
+        assert stopped == [] and windows(strategy) == [] and strategy._timeout_task is None
+
+    asyncio.run(run())
 
 
 def test_an_interrupted_answer_stays_in_the_conversation() -> None:
