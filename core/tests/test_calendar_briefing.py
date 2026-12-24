@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from clients import local_client
 
 from pebbo import clock
 from pebbo.app import create_app
@@ -279,7 +279,7 @@ def test_daily_briefing_tool(store: Store) -> None:
 
 def test_control_api_manages_events_and_subscriptions(store: Store) -> None:
     alex = store.add_person("Alex", "owner")
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     today = clock.now().date()
 
     event = client.post(

@@ -23,7 +23,8 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - Smart home and music through Home Assistant's MCP server (and Music Assistant inside it): Pebbo uses its tools like its own and knows the state of the devices. Any MCP server can be added in the control centre. See [smart home and music](smart-home.md).
 - In preparation: a Home Assistant and Music Assistant of Pebbo's own, in containers that only the instance's computer reaches and that have no way to the internet. See [home stack](home-stack.md).
-- Routines taught in plain language ("Wenn ich gehe und niemand mehr da ist, schalte alle Lichter aus"), read back and saved only after a yes. They run in the core, even without a language model.
+- Routines taught in plain language ("Wenn ich gehe und niemand mehr da ist, schalte alle Lichter aus"), read back and saved only after a yes, by voice or in the phone app's chat. They run in the core, even without a language model.
+- A second look before devices are switched or routines change, so a question about a lamp does not switch it.
 - A calendar per person with read-only ICS subscriptions, and a short morning overview when Pebbo first hears you on a day. See [routines, calendar and briefing](routines.md).
 
 ### Body
@@ -47,10 +48,11 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 ### Security and privacy
 
 - A network guard blocks every outbound connection in tests. Third-party software is audited for telemetry, see [third-party software](third-party.md).
-- The control centre answers only on this computer and refuses requests from foreign web pages. Bodies, phones and instances pair with single-use codes; guessing a code withdraws it. On Windows the network guard also covers asyncio connections.
+- The control centre answers only on this computer and refuses requests from foreign web pages and requests with forwarding headers. A reverse proxy in front of the core is not supported: one that adds no such headers is not recognised. Validation errors do not repeat what was submitted, and an error attached to a log line shows only its type and code location. Bodies, phones and instances pair with single-use codes; guessing a code withdraws it. On Windows the network guard also covers asyncio connections.
 
 ### Known limits
 
 - The body firmware and case are not yet verified on a printed and assembled unit.
 - The iOS app store submission follows later. The phone app works only on the home network and has no push notifications yet. Its native tab bar, headers and buttons are not yet checked on a device, and Pebbo's own answers are German in both languages of the app.
 - Home Assistant, the routines and ICS subscriptions are tested against local fakes only, not yet against a real Home Assistant or a real calendar feed. Device-state triggers for routines are not yet connected to Home Assistant.
+- How often the local model gets the routine dialogues right is not measured yet, see [the routine probe](routines.md#checking-it-with-a-real-model).

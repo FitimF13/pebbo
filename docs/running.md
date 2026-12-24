@@ -65,7 +65,7 @@ Pebbo has no command words. After every sentence it decides from the conversatio
 
 Details and more examples are in [routines, calendar and the morning briefing](routines.md).
 
-- "Jeden Werktag um sieben sagst du mir guten Morgen" or "Wenn ich gehe und niemand mehr da ist, sag tschüss" teaches a routine. Pebbo reads it back and saves it only after your yes. "Probier es jetzt" shows what it would do, without doing it.
+- "Jeden Werktag um sieben sagst du mir guten Morgen" or "Wenn ich gehe und niemand mehr da ist, sag tschüss" teaches a routine. Pebbo reads it back and saves it only after your yes. "Probier es jetzt" shows what it would do, without doing it. This also works in the phone app's chat.
 - Routines run in the core even when no language model is available. Spoken routines need a connected PC app or body and stay silent during quiet hours.
 - "Trag mir morgen um neun den Zahnarzt ein" adds an appointment, "Was habe ich morgen?" reads a day. Today's appointments are part of Pebbo's context for the recognised person.
 - The first time Pebbo recognises you on a day (from 05:00), it offers a short overview of the day if something is planned.
@@ -113,7 +113,7 @@ They are kept in `settings.json` in the data directory, with the previous versio
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PEBBO_PORT` | `8100` | HTTP port |
-| `PEBBO_HOST` | `127.0.0.1` | Interface to listen on. `0.0.0.0` lets Pebbo bodies and paired phones on the home network connect; the control centre still answers only on this computer. See [Pebbo bodies](devices.md) and [phone app](phone.md). |
+| `PEBBO_HOST` | `127.0.0.1` | Interface to listen on. `0.0.0.0` lets Pebbo bodies and paired phones on the home network connect; the control centre still answers only on this computer. Do not put a reverse proxy in front of the core. The core refuses requests with forwarding headers, but a proxy that adds none is not recognised: every request through it looks as if it came from this computer, which opens the control centre to whoever reaches the proxy. See [Pebbo bodies](devices.md) and [phone app](phone.md). |
 | `PEBBO_APP_ADDRESS` | detected | Address of this core that the pairing QR code gives to phones, for example `http://pebbo.local:8100` |
 | `PEBBO_WEB_DIST` | `apps/web/dist` of this checkout, if built | Built PC app to serve at `/`. `pebbo setup` stores only an absolute path. An empty variable switches it off. |
 | `PEBBO_LLM_MODEL` | `pebbo-ministral` | Ollama model for answers |
@@ -136,7 +136,7 @@ They are kept in `settings.json` in the data directory, with the previous versio
 | `PEBBO_PRESENCE_AWAY_MINUTES` | `60` | Minutes without hearing a person after which they count as away, for "when I leave" routines |
 | `PEBBO_LATITUDE`, `PEBBO_LONGITUDE` | none | Location for sunrise and sunset routines, computed locally |
 | `PEBBO_LOG_TRANSCRIPTS` | off | Set to `1` to log what was said at `INFO`, for troubleshooting only |
-| `PEBBO_LOG_LEVEL` | `INFO` | `INFO` logs who was recognised (as a person number and similarity), new voice requests and chosen actions, never what was said. `DEBUG` also logs transcripts and timings for troubleshooting. Do not share such logs, they contain what was said. |
+| `PEBBO_LOG_LEVEL` | `INFO` | `INFO` logs who was recognised (as a person number and similarity), new voice requests and chosen actions, never what was said. An error attached to a log line shows its type and code location only; lines that a library or a module writes itself can still contain the text of an error. `DEBUG` also logs transcripts, timings and the messages of attached errors for troubleshooting. Do not share such logs, they contain what was said. |
 
 ## Testing without a microphone
 
@@ -153,6 +153,8 @@ A script is a JSON list of steps such as `{"at": 7, "clip": "hey-pebbo.wav"}` an
 ```sh
 uv run python tools/persona_probe.py --rounds 10 --model pebbo-ministral
 ```
+
+`core/tools/routine_probe.py` does the same for routines in the phone chat, from teaching to deleting, in a simulated home. It counts the dialogues that went right and everything that happened without being asked for, see [checking it with a real model](routines.md#checking-it-with-a-real-model).
 
 ## Measured on the reference PC
 

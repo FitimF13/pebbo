@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from clients import local_client
 
 from pebbo.app import create_app
 from pebbo.store import LEGACY_SUMMARY, QUOTED_SUMMARY, WITHDRAWN_SUMMARY, Person, Store
@@ -167,7 +167,7 @@ def test_the_forget_tool_and_deleting_a_fact_stop_older_quotes() -> None:
     assert result.outcome == "missing" and sources(store, sara) == [WITHDRAWN_SUMMARY]
     assert state.with_speakers([message], sara.id)[0]["forgets"]
 
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     fact = store.add_memory(alex.id, "fact", "Trinkt Kaffee ohne Zucker")
     assert client.delete(f"/api/control/memories/{fact.id}").status_code == 204
     assert sources(store, alex) == [WITHDRAWN_SUMMARY]
@@ -215,7 +215,7 @@ def test_only_quoted_summaries_are_context_also_after_a_restart(tmp_path: Path) 
         assert "Zucker" not in context_message(state)
 
     # The old entries are still there to look at and to delete.
-    client = TestClient(create_app(store=store))
+    client = local_client(create_app(store=store))
     listed = {m["id"]: m for m in client.get("/api/control/memories").json()}
     assert listed[old.id]["source"] == LEGACY_SUMMARY and len(listed) == 7
     assert client.delete(f"/api/control/memories/{old.id}").status_code == 204

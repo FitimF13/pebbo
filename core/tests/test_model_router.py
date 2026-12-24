@@ -1,7 +1,7 @@
 """The model router: Pebbo thinks on the best reachable computer and falls back when it goes away."""
 
 import pytest
-from fastapi.testclient import TestClient
+from clients import local_client
 
 from pebbo.compute_api import compute_router
 from pebbo.models_router import ComputeDevice, ModelRouter
@@ -60,7 +60,7 @@ def test_the_control_centre_lists_adds_and_removes_devices(router: tuple[ModelRo
     pebbo, network = router
     app = FastAPI()
     app.include_router(compute_router(pebbo))
-    client = TestClient(app)
+    client = local_client(app)
 
     added = client.post(
         "/api/control/compute",
