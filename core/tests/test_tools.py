@@ -13,9 +13,8 @@ from pebbo.tools import builtin_tools
 from pebbo.tools.memory import memory_text
 from pebbo.tools.registry import GUEST_UNCONFIRMED, GUEST_UNKNOWN, OWNER_ONLY, Tool, ToolContext, ToolResult
 from pebbo.tools.reminders import reminder_task
-from pebbo.voice.assistant import ActionAgent
 from pebbo.voice.honesty import HonestSpeech, claims_action
-from pebbo.voice.session import ConversationState
+from pebbo.voice.session import ConversationState, SpokenTurn, Voice
 
 
 @pytest.fixture
@@ -120,24 +119,32 @@ def test_reminders_are_validated_deduplicated_and_cancelled(store: Store) -> Non
     assert runner.call("cancel_reminder", what="Zahnarzt").outcome == "missing"
 
 
+def hear_unknown_voice(state: ConversationState) -> None:
+    """A turn in which one unknown voice spoke long enough."""
+    print_vector = np.ones(8, dtype=np.float32)
+    state.turns = [
+        SpokenTurn({"role": "user"}, [Voice(1, fresh=True, done=True, unknown_print=print_vector)])
+    ]
+
+
 def test_introductions_claim_the_voice_after_enough_speech(store: Store) -> None:
     store.add_person("Alexander", "owner")
     runner = Runner(store)
 
     waiting = runner.call("introduce", name="alexandar")
-    assert waiting.outcome == "waiting" and "noch einen Satz" in waiting.say
-    assert store.voice_claims() == [] and runner.state.pending_name == "Alexander"
+    assert waiting.outcome == "waiting" and "noch einmal in einem ganzen Satz" in waiting.say
+    assert store.voice_claims() == []
 
-    runner.state.unknown_embedding = np.ones(8, dtype=np.float32)
-    pending = ActionAgent(runner.state)._claim_pending_name(ToolContext(store, None, runner.state))
-    assert pending is not None and "Kontrollzentrum" in pending.say
+    hear_unknown_voice(runner.state)
+    claimed = runner.call("introduce", name="alexandar")
+    assert claimed.outcome == "claimed" and "Kontrollzentrum" in claimed.say
     assert [c.claimed_name for c in store.voice_claims()] == ["Alexander"]
     assert runner.call("introduce", name="Alexander").outcome == "pending"
 
 
 def test_introductions_from_known_voices_or_of_pebbo_are_ignored(store: Store) -> None:
     runner = Runner(store)
-    runner.state.unknown_embedding = np.ones(8, dtype=np.float32)
+    hear_unknown_voice(runner.state)
 
     assert runner.call("introduce", name="Pebbo").outcome == "ignored"
     stranger = runner.call("introduce", name="tom")
@@ -149,7 +156,7 @@ def test_introductions_from_known_voices_or_of_pebbo_are_ignored(store: Store) -
 def test_only_a_self_introduction_claims_the_voice(store: Store) -> None:
     store.add_person("Sara", "owner")
     runner = Runner(store)
-    runner.state.unknown_embedding = np.ones(8, dtype=np.float32)
+    hear_unknown_voice(runner.state)
 
     # A guest who talks about Sara must not claim Sara's name for their own voice.
     for about_someone in ["Pebbo, wie trinkt die Sarah ihren Kaffee?", "Welche Erinnerungen hat Sara?"]:

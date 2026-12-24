@@ -225,7 +225,15 @@ class TextChat:
             withdraw_if_asked(self._store, person, text)
             messages = [*session.history, {"role": "user", "content": text}]
             model = self._model()
-            agent = ActionAgent(state, model.base_url, model.decision_model, self._registry, allowed=paired)
+            agent = ActionAgent(
+                state,
+                model.base_url,
+                model.decision_model,
+                self._registry,
+                allowed=paired,
+                origin=f"phone:{phone_id}",
+                pairing=pairing,
+            )
             initial: list[Any] = [dict(message) for message in messages]
             context = LLMContext(messages=initial)
             extra = await agent.source_context(person)

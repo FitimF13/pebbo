@@ -355,36 +355,65 @@ def test_a_due_reminder_is_not_said_once_its_person_was_removed(store: Store) ->
     assert [r.text for r in store.reminders(alex.id)] == ["Blumen giessen"]
 
 
-FIRST = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
-SECOND = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+INTRODUCED = "Ich bin Tom und wohne auch hier"
+TOM = [("introduce", {"name": "Tom"})]
+
+
+def claims(room: Room) -> dict[str, int]:
+    """The names voices were stored under, with whose voice it is."""
+    taken = [room.store.take_voice_claim(claim.id) for claim in room.store.voice_claims()]
+    assert all(np.count_nonzero(entry[1]) == 1 for entry in taken if entry), "never a mix of two voices"
+    return {entry[0].claimed_name: int(np.argmax(entry[1])) for entry in taken if entry}
+
+
+def test_a_name_is_stored_with_the_voice_that_said_it(decisions: Decisions) -> None:
+    async def talk(room: Room) -> None:
+        await room.ask(8, "Wir sind heute zu zweit hier", [], seconds=4.0)
+        await room.ask(9, INTRODUCED, TOM, seconds=4.0)
+        await room.ask(8, "Und ich bin Lea aus Bern", [("introduce", {"name": "Lea"})], seconds=4.0)
+        assert claims(room) == {"Tom": 9, "Lea": 8}
+
+    scene(talk, decisions)
+
+
+@pytest.mark.parametrize("others", [[(8, 2.0)], [(8, 0.5)], [(1, 2.0)]])
+def test_a_name_said_while_two_voices_speak_is_stored_for_nobody(
+    decisions: Decisions, others: list[tuple[int, float]]
+) -> None:
+    async def talk(room: Room) -> None:
+        for who, seconds in others:
+            await room.speak(who, seconds)
+        said = await room.ask(9, INTRODUCED, TOM, seconds=4.0)
+        assert claims(room) == {} and len(said) == 1 and "noch einmal in einem ganzen Satz" in said[0]
+        # The same voice in several stretches is fine.
+        await room.speak(9, 2.0)
+        await room.ask(9, INTRODUCED, TOM, seconds=2.0)
+        assert claims(room) == {"Tom": 9}
+
+    scene(talk, decisions)
 
 
 @pytest.mark.parametrize("ends", [True, False])
-@pytest.mark.parametrize("known", [True, False])
-def test_an_introduction_never_gets_the_voice_of_whoever_speaks_next(
-    decisions: Decisions, ends: bool, known: bool
+def test_an_introduction_overtaken_by_someone_else_is_stored_for_nobody(
+    decisions: Decisions, ends: bool
 ) -> None:
     async def talk(room: Room) -> None:
         deciding = decisions.hold()
-        decisions.next = [("introduce", {"name": "Tom"})]
+        decisions.next = list(TOM)
         await room.speak(9, 4.0)
-        await room.state.settled()
-        room.state.unknown_embedding = FIRST if known else None
-        room.write("Ich bin Tom")
+        room.write(INTRODUCED)
         await room.handle()
         while not decisions.told:  # The decision has begun.
             await asyncio.sleep(0.01)
         if ends:
             room.end()
-        else:
-            room.state.begin_turn({"role": "user", "content": "Ich bin Tom"})
-        room.state.unknown_embedding = SECOND
+        await room.speak(8, 4.0)
+        room.write("Ich bin auch Tom, wie lustig")
+        decisions.waiting = None
+        await room.handle()
         deciding.set()
         await room.personal.wait_for_decisions()
-        claims = [room.store.take_voice_claim(claim.id) for claim in room.store.voice_claims()]
-        assert [claim[1].tolist() for claim in claims if claim] == ([FIRST.tolist()] if known else [])
-        assert room.state.pending_name is None
-        assert room.state.claimed_names == ({"Tom"} if known and not ends else set())
+        assert claims(room) == {} and room.state.claimed_names == set()
 
     scene(talk, decisions)
 

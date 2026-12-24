@@ -150,13 +150,11 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
 
 
 def claim_voice(context: ToolContext, name: str) -> ToolResult:
-    """Link the unknown voice to a name once the person or the owner confirms it."""
+    """Link the voice of this turn to the name once the person or the owner confirms it."""
     state = context.state
     store = context.store
     claim = store.add_voice_claim(name, context.voice)
-    if context.same_conversation():
-        state.claimed_names.add(name)
-        state.pending_name = None
+    state.claimed_names.add(name)
     logger.info("Voice claim {} created", claim.id)
     if claim.person_id is None:
         return ToolResult(
@@ -176,22 +174,23 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     # "Gast" is how the action agent sees an unknown voice, not a name.
     if state is None or context.person is not None or not name or name.lower() in ("pebbo", "gast"):
         return ToolResult(outcome="ignored")
+    if not context.same_turn():
+        # Someone has spoken since, or the conversation ended. Whose name this is is not sure any more.
+        return ToolResult(outcome="ignored")
     # The action agent sometimes takes a guest who talks about Sara for Sara introducing herself.
     if state.last_utterance and not introduces_self(state.last_utterance, name):
         logger.info("A name was mentioned, but nobody introduced themselves")
         return ToolResult(outcome="ignored")
     known = context.store.find_similar_person(name)
     name = known.name if known else name
-    if context.same_conversation() and name in state.claimed_names:
+    if name in state.claimed_names:
         return ToolResult(outcome="pending")
     if context.voice is None:
-        if not context.same_turn():
-            # The next voice may be someone else's, so the name must not wait for it.
-            return ToolResult(outcome="ignored")
-        state.pending_name = name
-        logger.info("Introduction heard, waiting for enough speech to learn the voice")
+        # The name does not wait for the next sentence, which may be someone else's.
+        logger.info("Introduction heard, but the voice was too short, mixed or not sure")
         return ToolResult(
-            f"Sag mir bitte noch einen Satz, {name}, damit ich mir deine Stimme merken kann.",
+            f"Sag mir bitte noch einmal in einem ganzen Satz, dass du {name} bist, damit ich mir "
+            "deine Stimme merken kann.",
             outcome="waiting",
         )
     return claim_voice(context, name)

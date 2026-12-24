@@ -38,7 +38,7 @@ from pebbo.routines.talk import RoutineTalk
 from pebbo.routines.tools import one_step
 from pebbo.store import QUOTED_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
-from pebbo.tools.memory import claim_voice, known_facts
+from pebbo.tools.memory import known_facts
 from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult
 from pebbo.voice.actions import GUEST, check_consent, choose_actions
 from pebbo.voice.honesty import HonestSpeech
@@ -327,12 +327,17 @@ class ActionAgent:
         decision_model: str = "",
         registry: ToolRegistry | None = None,
         allowed: Callable[[], bool] | None = None,
+        origin: str = "voice",
+        pairing: str = "",
     ) -> None:
         """``allowed`` is asked right before each tool runs, see :class:`ToolContext`."""
         self._state = state
         self._decider = (llm_base_url, decision_model)
         self._registry = registry or builtin_tools()
         self._allowed = allowed
+        # Where the person's words come from: a voice, or "phone:<id>" for the text chat, then
+        # with the hash of that phone's token.
+        self._origin, self._pairing = origin, pairing
 
     async def source_context(self, person: Person | None) -> list[str]:
         """What the tool sources add to a person's context, for example device states. Never for guests."""
@@ -372,14 +377,19 @@ class ActionAgent:
 
         if not allowed():
             return []
-        tool_context = ToolContext(self._state.store, person, self._state, unsure=unsure, allowed=allowed)
+        tool_context = ToolContext(
+            self._state.store,
+            person,
+            self._state,
+            unsure=unsure,
+            allowed=allowed,
+            origin=self._origin,
+            pairing=self._pairing,
+        )
         last = messages[-1] if messages else {}
         if last.get("role") == "user" and isinstance(last.get("content"), str):
             self._state.last_utterance = last["content"]
         results: list[tuple[str, ToolResult]] = []
-        pending = self._claim_pending_name(tool_context)
-        if pending is not None:
-            results.append(("introduce", pending))
         if all(self._decider):
             results += await self._decide_and_act(person, messages, tool_context)
         if results:
@@ -482,17 +492,6 @@ class ActionAgent:
             return None
         logger.debug("Decided in {:.2f} s", time.monotonic() - started)
         return actions
-
-    def _claim_pending_name(self, context: ToolContext) -> ToolResult | None:
-        """A name heard before the voice was long enough to learn is claimed on a later turn."""
-        state = self._state
-        if context.person is not None:
-            state.pending_name = None
-            return None
-        name = state.pending_name
-        if name is None or context.voice is None or name in state.claimed_names:
-            return None
-        return claim_voice(context, name)
 
 
 class PersonalContext(FrameProcessor):

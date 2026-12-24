@@ -111,9 +111,9 @@ def test_conversation_state_switches_to_guest_and_back(store: Store) -> None:
     embedding = normalise(np.ones(8, dtype=np.float32))
 
     state.apply(Identification(None, 0.2, embedding))
-    assert state.is_guest and state.unknown_samples == 1
+    assert state.is_guest
     state.apply(Identification(alex.id, 0.6, embedding))
-    assert state.person == store.person(alex.id) and state.unknown_embedding is None
+    assert state.person == store.person(alex.id)
     state.reset()
     assert state.is_guest and not state.people_in_conversation
 

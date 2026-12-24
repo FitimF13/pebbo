@@ -18,7 +18,7 @@ from pebbo.people.speaker import (
     YOUNG_VOICEPRINT,
     Identification,
     SpeakerRecognizer,
-    merged,
+    normalise,
 )
 from pebbo.presence import presence_for
 from pebbo.routines.talk import RoutineTalk
@@ -63,6 +63,8 @@ class Voice:
     # it was long enough to tell: the person it matched, or clearly nobody Pebbo knows.
     own_person_id: int | None = None
     own_guest: bool = False
+    # The fingerprint of this stretch on its own, if it matched nobody Pebbo knows.
+    unknown_print: np.ndarray | None = None
     # How long this stretch of speech was, without the silence before it.
     seconds: float = 0.0
 
@@ -136,6 +138,22 @@ class SpokenTurn:
             and begins_with_call(str(self.message.get("content")))
         )
 
+    def unknown_voice(self) -> np.ndarray | None:
+        """The fingerprint of the one unknown voice that spoke this turn, ``None`` if unsure.
+
+        It is stored under the name said in the turn. So every stretch of speech needs a
+        fingerprint, and they must sound alike: a mix of two voices, or the voice of someone
+        who spoke before, would later take the wrong person for the one with that name.
+        """
+        speech = [*self.late, *self.voices]
+        prints = [voice.unknown_print for voice in speech if voice.known and voice.unknown_print is not None]
+        if not prints or len(prints) < len(speech):
+            return None
+        last = normalise(prints[-1])
+        if any(float(normalise(each) @ last) < MATCH_THRESHOLD for each in prints[:-1]):
+            return None
+        return normalise(np.sum([normalise(each) for each in prints], axis=0))
+
     def settle(self, person_id: int | None) -> None:
         """Decide once whom the turn is from, with what is known about its voices right now.
 
@@ -171,14 +189,9 @@ class ConversationState:
     recognizer: SpeakerRecognizer | None
     person: Person | None = None
     score: float = 0.0
-    # Running mean of the unknown voice, kept so that "Ich bin Sara" can be confirmed later.
-    unknown_embedding: np.ndarray | None = None
-    unknown_samples: int = 0
     created_memories: list[int] = field(default_factory=list)
     people_in_conversation: set[int] = field(default_factory=set)
     claimed_names: set[str] = field(default_factory=set)
-    # A name heard before the voice was long enough to fingerprint, claimed on the next turn.
-    pending_name: str | None = None
     # What the speaker said last, so tools can check what was really said.
     last_utterance: str = ""
     # The recognised person whose turns are in the language model's context. When someone else
@@ -301,6 +314,10 @@ class ConversationState:
         if latest:
             self._voices, self._late = [], []
 
+    def unknown_voice(self) -> np.ndarray | None:
+        """The unknown voice that spoke the last turn, see :meth:`SpokenTurn.unknown_voice`."""
+        return self.turns[-1].unknown_voice() if self.turns else None
+
     def begin_turn(self, message: dict[str, Any]) -> SpokenTurn:
         """Tie the voices heard since the last turn to this one."""
         if not (self.turns and self.turns[-1].message is message):
@@ -410,6 +427,7 @@ class ConversationState:
             voice.own_guest = own.person_id is None and not _unclear(
                 own, seconds if alone is None else len(alone) / SAMPLE_RATE
             )
+            voice.unknown_print = own.embedding if own.person_id is None else None
         if voice.order <= self._applied:
             logger.debug("A late speaker identification is ignored, someone spoke since")
             return
@@ -427,12 +445,8 @@ class ConversationState:
             if self.person is not None and _unclear(result, seconds):
                 return
             self.person, self.score = None, result.score
-            self.unknown_embedding, self.unknown_samples = merged(
-                self.unknown_embedding, self.unknown_samples, result.embedding
-            )
             return
         self.person, self.score = self.store.person(result.person_id), result.score
-        self.unknown_embedding, self.unknown_samples = None, 0
         if self.person:
             self.people_in_conversation.add(self.person.id)
             presence_for(self.store).heard(self.person.id)
@@ -446,11 +460,9 @@ class ConversationState:
     def reset(self) -> None:
         """Start a fresh conversation. Who is speaking is decided again from the next utterance."""
         self.person, self.score = None, 0.0
-        self.unknown_embedding, self.unknown_samples = None, 0
         self.created_memories.clear()
         self.people_in_conversation.clear()
         self.claimed_names.clear()
-        self.pending_name = None
         self.last_utterance = ""
         self.history_owner = None
         self.history_guest = False

@@ -21,7 +21,7 @@ import socket
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from loguru import logger
@@ -32,6 +32,9 @@ from pebbo.chat import ChatUnavailable, NotPaired, TextChat
 from pebbo.config import ServerConfig
 from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
 from pebbo.store import Person, Phone, Reminder, Role, Store
+
+if TYPE_CHECKING:
+    from pebbo.approvals.service import Approvals
 
 PAIRING_SECONDS = 10 * 60
 # Wrong codes in a row after which every open pairing ends.
@@ -275,7 +278,7 @@ def _bearer(value: str) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
-def app_router(store: Store, chat: TextChat | None = None) -> APIRouter:
+def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals | None" = None) -> APIRouter:
     """The API of the phone app. Everything except pairing acts for the phone's person only."""
     router = APIRouter(prefix="/api/app")
 
@@ -374,4 +377,8 @@ def app_router(store: Store, chat: TextChat | None = None) -> APIRouter:
             raise HTTPException(422, "Das ist keine gültige Zeit.")
         store.acknowledge_phone_notifications(current.phone.id, min(body.until, time.time()))
 
+    if approvals is not None:
+        from pebbo.approvals.api import add_app_routes
+
+        add_app_routes(router, session, store, approvals)
     return router

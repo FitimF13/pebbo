@@ -53,6 +53,7 @@ COFFEE = "Ich trinke meinen Kaffee ohne Zucker."
 TEA = "Ich trinke am liebsten Pfefferminztee."
 TENNIS = "Ich spiele am Montag Tennis."
 GUEST = 9
+OTHER_GUEST = 8
 # What Pebbo keeps about Sara, and what her devices report.
 DENTIST = "Hat am Freitag einen Zahnarzttermin"
 GIFT = "Geschenk für Alex kaufen"
@@ -83,10 +84,12 @@ class Voices:
             assert self.waiting[level].wait(10)
         if len(samples) < SAMPLE_RATE * MIN_SECONDS:
             return None
-        embedding = np.zeros(4, dtype=np.float32)
+        embedding = np.zeros(16, dtype=np.float32)
+        embedding[level] = 1.0  # Every voice has its own fingerprint.
         if level in self.unclear:
             return Identification(None, 0.5, embedding)
-        return Identification(None if level == GUEST else level, 0.2 if level == GUEST else 0.9, embedding)
+        stranger = level in (GUEST, OTHER_GUEST)
+        return Identification(None if stranger else level, 0.2 if stranger else 0.9, embedding)
 
     def learn(self, _person_id: int, _embedding: np.ndarray) -> None:
         return None
@@ -416,7 +419,7 @@ def test_disconnecting_while_a_new_voice_is_identified_keeps_only_sure_turns() -
         await room.finish(late)
         await handling
         # The late result says nothing about the next conversation.
-        assert room.state.person is None and room.state.unknown_embedding is None
+        assert room.state.person is None
 
     only_coffee(scene(play))
 
@@ -764,12 +767,17 @@ def test_an_introduction_in_an_unsure_turn_still_works(decisions: Decisions) -> 
     async def play(room: Room) -> None:
         await room.ask(room.sara.id, "Hallo Pebbo", [])
         said = await room.ask(GUEST, "Ich bin Mia", [("introduce", {"name": "Mia"})], seconds=0.8)
-        assert said == ["Sag mir bitte noch einen Satz, Mia, damit ich mir deine Stimme merken kann."]
+        assert said == [
+            "Sag mir bitte noch einmal in einem ganzen Satz, dass du Mia bist, damit ich mir deine "
+            "Stimme merken kann."
+        ]
         nothing_personal(room)
-        # The next sentence is long enough: Mia is a guest now, and her voice is kept for her name.
-        said = await room.ask(GUEST, "Ich bin heute zu Besuch und bleibe bis morgen", [], seconds=3.0)
-        assert room.state.person is None and room.heard() == ["Ich bin heute zu Besuch und bleibe bis morgen"]
-        assert len(said) == 1 and "Mia" in said[0]
+        # The next sentence is long enough, but says no name: it may be someone else's.
+        assert await room.ask(GUEST, "Ich bin heute zu Besuch", [], seconds=3.0) == []
+        assert room.store.voice_claims() == []
+        again = "Ich bin Mia und heute zu Besuch"
+        said = await room.ask(GUEST, again, [("introduce", {"name": "Mia"})], seconds=3.0)
+        assert room.state.person is None and len(said) == 1 and "Mia" in said[0]
 
     room = scene(play, decisions)
     assert [claim.claimed_name for claim in room.store.voice_claims()] == ["Mia"]
