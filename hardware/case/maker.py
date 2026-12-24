@@ -32,3 +32,8 @@ def bracket_problem(width: float, depth: float, height: float) -> str:
     return (
         f"the source has a bracket {width:g} mm wide, {depth:g} deep and {height:g} high, the maker {wanted}"
     )
+
+
+def seat_fits(declared: float, actual: float) -> bool:
+    """Check both the stated depth and the positions used to place the two stand-ins."""
+    return all(abs(depth - BOX_IN_BRACKET) <= TOLERANCE for depth in (declared, actual))

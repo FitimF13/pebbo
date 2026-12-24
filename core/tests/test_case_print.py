@@ -91,6 +91,24 @@ def test_a_closed_void_is_no_loose_piece() -> None:
     assert failed(check_print.check_mesh("part", hollow)) == set()
 
 
+def test_a_shared_corner_does_not_join_two_pieces() -> None:
+    cube = meshes.box((0, 0, 0), (10, 10, 10))
+    touching = np.concatenate([cube, cube + 10])
+    assert "pieces:part" in failed(check_print.check_mesh("part", touching))
+    assert len(meshes.surface(touching).pieces) == 2
+    assert meshes.volume(meshes.surface(touching).body) == pytest.approx(1000)
+
+
+def test_a_file_of_collapsed_triangles_has_no_inside(tmp_path: Path) -> None:
+    path = tmp_path / "part.stl"
+    write_stl(path, np.zeros((4, 3, 3)))
+    mesh = meshes.read_stl(path)
+    assert [r.status for r in check_print.check_mesh("part", mesh)] == ["FAIL", "open"]
+    assert not meshes.surface(mesh).closed
+    cube = meshes.box((0, 0, 0), (10, 10, 10))
+    assert not failed(check_print.check_mesh("part", np.concatenate([mesh, cube])))
+
+
 @pytest.mark.parametrize(
     ("mesh", "key"),
     [
@@ -339,6 +357,31 @@ def test_a_part_that_is_not_closed_is_open_and_not_ok(changed: Changed) -> None:
 
 
 # Changed parameters --------------------------------------------------------
+@pytest.mark.parametrize(
+    ("name", "parameter", "value", "shift"),
+    [
+        ("wing_left", "WING_ROOT_Y", 6.0, (0, 2, 0)),
+        ("wing_right", "WING_ROOT_Y", 6.0, (0, 2, 0)),
+        ("head_back", "HEAD_TOP_INSET", 2.5, (0, 0, -2)),
+    ],
+)
+def test_size_tracks_the_source_and_the_file(
+    changed: Changed, name: str, parameter: str, value: float, shift: tuple[int, int, int]
+) -> None:
+    key = f"size:{name}"
+    more = f"{parameter} = {value}"
+    moved = SUPPLIED[name].copy()
+    if name == "head_back":
+        bottom = moved[:, :, 2].min()
+        moved[:, :, 2] += shift[2] * (moved[:, :, 2] - bottom) / (moved[:, :, 2].max() - bottom)
+    else:
+        moved += np.array(shift)
+    assert status(changed(more=more), key) == "FAIL"
+    assert status(changed({name: moved}, more=more), key) == "ok"
+    assert status(changed({name: moved}), key) == "FAIL"
+    assert status(changed(edits={f"{parameter} = ": "OMITTED = "}), key) == "open"
+
+
 def test_another_clearance_in_the_source_is_compared_with_the_parts(changed: Changed) -> None:
     keys = ("gap:torso/BOX-3", "gap:visor/head_front", "gap:cap/head_back", "gap:wing_left/torso")
     assert failed(list(run(changed(), *keys).values())) == set()
@@ -368,6 +411,25 @@ def test_moved_screws_are_looked_for_at_their_new_place(changed: Changed) -> Non
     assert with_status(list(run(case, *keys).values()), "ok") == set(keys)
     moved = changed(edits={"(-28.0, split + 8.0)": "(-38.0, split + 4.0)"})
     assert failed(list(run(moved, *keys).values())) == set(keys)
+
+
+@pytest.mark.parametrize(
+    ("key", "part", "level", "offset"),
+    [
+        ("hole:base screws", "base", "BASE_H", -0.1),
+        ("hole:ring screws", "ring", "Z_RING", 0.2),
+        ("hole:head screws", "torso", "Z_HEAD", -0.2),
+        ("screw:head", "head_front", "Z_HEAD", 0.02),
+        ("screw:base", "torso", "Z_TORSO", 0.02),
+    ],
+)
+def test_a_thin_skin_stops_a_screw(changed: Changed, key: str, part: str, level: str, offset: float) -> None:
+    case = changed()
+    assert status(case, key) == "ok"
+    x, y = case.head_screws["front left"] if "head" in key else case.bolts[0]
+    skin = meshes.box((x + 0.9, y, case.source[level] + offset), (0.5, 1.0, 0.01))
+    case.parts[part] = np.concatenate([SUPPLIED[part], skin])
+    assert status(case, key) == "FAIL"
 
 
 @pytest.mark.parametrize(
@@ -523,6 +585,28 @@ def test_the_grille_is_measured_where_the_source_puts_it(changed: Changed) -> No
     assert status(changed(edits={height: ""}), "open:sound") == "open"
 
 
+@pytest.mark.parametrize(
+    ("part", "offset", "skin"),
+    [("torso", -0.5, 0.4), ("torso", -2.9, 0.02), ("head_back", 2.3, 0.02)],
+)
+def test_sound_needs_a_clear_way_through_both_plates(
+    changed: Changed, part: str, offset: float, skin: float
+) -> None:
+    case = changed()
+    z = case.source["Z_HEAD"] + offset
+    film = meshes.box((0, case.box_back + 9, z), (50, 10, skin))
+    result = run(case, "open:sound")["open:sound"]
+    assert result.status == "ok", result.text
+    case.parts[part] = np.concatenate([SUPPLIED[part], film])
+    assert status(case, "open:sound") == "FAIL"
+
+
+def test_empty_air_outside_the_joint_is_no_sound_opening(changed: Changed) -> None:
+    assert status(changed(more="SOUND_BACK = 200"), "open:sound") == "FAIL"
+    assert status(changed(more="SOUND_D = 80\nSOUND_BACK = 45"), "open:sound") == "FAIL"
+    assert status(changed(edits={"TORSO_PLATE = ": "NO_THICKNESS = "}), "open:sound") == "open"
+
+
 def test_the_wires_need_a_way_out_of_plunger_and_guide(changed: Changed) -> None:
     case = changed()
     assert status(case, "mute:wires") == "FAIL"
@@ -619,6 +703,23 @@ def test_the_plunger_hangs_above_the_box(changed: Changed, up: float, expected: 
 
 
 # The maker's numbers --------------------------------------------------------
+@pytest.mark.parametrize(("gap", "expected"), [(0.0, "FAIL"), (0.05, "ok"), (-0.01, "FAIL")])
+def test_even_a_small_fit_needs_air_under_the_plunger(changed: Changed, gap: float, expected: str) -> None:
+    case = changed(more="FIT = 0.05")
+    top = meshes.bounds(case.box3)[1][2]
+    case.parts["mute_plunger"] = meshes.box((0, case.box_y, top + gap + 1), (2, 2, 2))
+    assert status(case, "room:mute_plunger/BOX-3") == expected
+
+
+def test_rounding_to_stl_precision_does_not_create_air(changed: Changed, tmp_path: Path) -> None:
+    case = changed(more="FIT = 0.05\nBOX_Z = 109.6")
+    top = meshes.bounds(case.box3)[1][2]
+    path = tmp_path / "flush.stl"
+    write_stl(path, meshes.box((0, case.box_y, top + 1), (2, 2, 2)))
+    case.parts["mute_plunger"] = meshes.read_stl(path)
+    assert status(case, "room:mute_plunger/BOX-3") == "FAIL"
+
+
 UPRIGHT = {
     "BRACKET_W, BRACKET_D, BRACKET_H = 70.5, 22.5, 18.8": "BRACKET_W, BRACKET_D, BRACKET_H = 70.5, 18.8, 22.5"
 }
@@ -635,15 +736,55 @@ def test_what_builds_on_a_wrong_bracket_is_no_pass(changed: Changed) -> None:
     assert status(changed(edits={"BOX_SINK = 1.8": "BOX_SINK = 15.1"}), "maker:BOX-3 in bracket") == "ok"
 
 
-def wall(axis: int = 1, up: float = 0.0, apart: float = 60.0, below: float = 9.0) -> Any:
+@pytest.mark.parametrize(("mounted", "sink"), [(False, 1.8), (False, 15.1), (True, 1.8), (True, 15.1)])
+def test_size_alone_cannot_validate_the_mount(changed: Changed, mounted: bool, sink: float) -> None:
+    parts = {"torso": wall() - np.array([0, 1.85, 0])} if mounted else {}
+    case = changed(parts, UPRIGHT, more=f"BOX_SINK = {sink}")
+    assert status(case, "maker:bracket size") == "ok"
+    assert status(case, "maker:bracket wall") == ("ok" if mounted else "FAIL")
+    assert status(case, "maker:BOX-3 in bracket") == ("ok" if sink == 15.1 else "FAIL")
+    assert status(case, "tool:back left head screw") == ("ok" if mounted and sink == 15.1 else "open")
+    assert status(case, "tool:bracket screws") == "open"  # still a vertical tool for the old shelf
+
+
+def test_the_box_must_actually_sit_at_the_declared_depth(changed: Changed) -> None:
+    edited = UPRIGHT | {"- BOX_SINK + BOX_H": "- 1.8 + BOX_H"}
+    case = changed(edits=edited, more="BOX_SINK = 15.1")
+    assert status(case, "maker:BOX-3 in bracket") == "FAIL"
+
+
+def wall(
+    axis: int = 1,
+    up: float = 0.0,
+    apart: float = 60.0,
+    below: float = 9.0,
+    bore: float = 4,
+    opening: float = 4,
+) -> Any:
     """A wall with the maker's template, its holes 5.5 mm below the top of the stand-in."""
-    y, z = 5.0, 79.15 - 5.5 + up
+    y, z = -11.6, 79.15 - 5.5 + up  # front flush with the rear of the supplied stand-in
     solid = [meshes.box((0, y, z - 5), (90, 4, 40))]
     for side in (-1, 1):
-        length = 4 if axis == 1 else 40
+        length = bore if axis == 1 else 40
         at = (side * apart / 2, y, z if axis == 1 else z - 5)
         solid.append(meshes.cylinder(at, 1.65, length, axis=axis)[:, ::-1])
-    return np.concatenate([*solid, meshes.box((0, y, z - below), (66, 4, 10))[:, ::-1]])
+    return np.concatenate([*solid, meshes.box((0, y, z - below), (66, opening, 10))[:, ::-1]])
+
+
+@pytest.mark.parametrize(
+    "torso",
+    [
+        wall(bore=3),
+        wall(opening=3.99),
+        np.concatenate([wall(), meshes.box((-30.8, -9.8, 73.65), (0.5, 0.01, 1))]),
+        np.concatenate([wall(), meshes.box((30, -13.5, 73.65), (2, 0.01, 2))]),
+        np.concatenate([wall(), meshes.box((14, -11.1, 65), (5, 0.01, 2))]),
+        wall() + np.array([0, 16.6, 0]),
+    ],
+    ids=["blind holes", "blind cutout", "left edge", "right entry", "board blocked", "too far back"],
+)
+def test_the_template_must_go_through_the_whole_wall(changed: Changed, torso: Any) -> None:
+    assert status(changed({"torso": torso}), "maker:bracket wall") == "FAIL"
 
 
 @pytest.mark.parametrize(
@@ -846,6 +987,13 @@ def test_a_bracket_without_a_size_does_not_pass(changed: Changed) -> None:
 
 
 # The supplied files --------------------------------------------------------
+def test_documented_mesh_commands_cannot_sync_or_download() -> None:
+    for file in (HARDWARE / "README.md", HARDWARE / "print-list.md", CASE / "check_print.py"):
+        text = file.read_text(encoding="utf-8")
+        assert "uv run --offline --no-sync python ../hardware/case/check_print.py" in text
+        assert "uv run python ../hardware/case/check_print.py" not in text
+
+
 @pytest.fixture(scope="module")
 def supplied() -> list[Result]:
     return check_print.check(CASE / "print", SOURCE)
@@ -873,6 +1021,7 @@ def test_the_print_list_names_what_the_supplied_files_fail(supplied: list[Result
         ("pieces:head_back", ["4 pieces hang loose"]),
         ("pins:head", ["32 mm3", "head_front is 1.2 mm deep", "in a loose piece of head_front"]),
         ("mute:wires", ["opening 4.0 mm high", "blocked at every height"]),
+        ("open:sound", ["493 mm2", "403 mm2"]),
         ("mute:travel", ["0.70 mm down", "0.40 mm are left"]),
         ("tool:front left head screw", ["torso's floor", "the shelf", "the bracket"]),
     ],
@@ -946,7 +1095,12 @@ def cad_check(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str
     """check_fit.py with a stand-in for the CAD library, which has not run here."""
 
     def start(
-        parts: dict[str, Any], left: Any = EMPTY, shell: Any = None, depth: float = 18.8
+        parts: dict[str, Any],
+        left: Any = EMPTY,
+        shell: Any = None,
+        depth: float = 18.8,
+        sink: float = 15.1,
+        shelf: bool = False,
     ) -> tuple[int, str]:
         library, case = ModuleType("build123d"), ModuleType("pebbo_case")
         align = type("Align", (), {"CENTER": 0, "MIN": 1})
@@ -958,6 +1112,9 @@ def cad_check(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str
         shell = shell or Body()
         shell.left = left
         case.__dict__.update(BRACKET_W=70.5, BRACKET_D=depth, BRACKET_H=22.5 + 18.8 - depth)
+        case.__dict__.update(BOX_SINK=sink, BOX_Z=0.5 - sink)
+        if shelf:
+            case.__dict__["BRACKET_SCREW_OFFSET"] = 6.5
         case.__dict__.update(box_y=lambda: 0.0, PARTS=makers, head_outer=lambda: shell, torso_solid=Body)
         monkeypatch.setitem(sys.modules, "build123d", library)
         monkeypatch.setitem(sys.modules, "pebbo_case", case)
@@ -1020,6 +1177,13 @@ def test_the_cad_check_fails_for_an_unusable_body(cad_check: CadCheck, body: Any
 def test_the_cad_check_fails_with_a_bracket_that_lies_down(cad_check: CadCheck) -> None:
     code, text = cad_check({"ring": Body()}, depth=22.5)
     assert code == 1 and "NOT CHECKED BOX-3 bracket: " in text
+
+
+def test_the_cad_check_rejects_the_old_shelf_and_shallow_seat_even_with_correct_size(
+    cad_check: CadCheck,
+) -> None:
+    for result in (cad_check({"ring": Body()}, sink=1.8), cad_check({"ring": Body()}, shelf=True)):
+        assert result[0] == 1 and "NOT CHECKED BOX-3 bracket: " in result[1]
 
 
 def test_the_cad_check_fails_without_parts(cad_check: CadCheck) -> None:

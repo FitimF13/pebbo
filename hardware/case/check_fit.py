@@ -88,6 +88,11 @@ def main() -> int:
         return 1
     failed, worst = False, 0.0
     wrong = maker.bracket_problem(case.BRACKET_W, case.BRACKET_D, case.BRACKET_H)
+    sink = case.Z_HEAD - case.BRACKET_DROP - (case.BOX_Z - case.BOX_H / 2)
+    if not maker.seat_fits(case.BOX_SINK, sink):
+        wrong = wrong or f"the BOX-3 must sit about {maker.BOX_IN_BRACKET} mm inside the bracket"
+    if hasattr(case, "BRACKET_SCREW_OFFSET"):
+        wrong = wrong or "the shelf with vertical screws cannot mount the bracket"
     if wrong:  # the pairs below are still measured, but they say nothing about the real bracket
         failed = True
         print(f"NOT CHECKED BOX-3 bracket: {wrong}")

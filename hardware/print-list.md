@@ -2,11 +2,11 @@
 
 **State on 2026-12-24: not ready for printing.** The 15 supplied STL files are complete, and the parts have the size the source gives them as far as that could be checked. But one file is damaged, and the design has errors that stop the assembly. The worst one: the bracket that carries the BOX-3 is drawn lying down on a shelf, but it belongs on an upright wall. So the supplied case has no place for it. A new CAD export has to come first, so nothing should be printed or ordered from these files.
 
-Everything here comes from a digital check of the files in [case/print/](case/print/) with [`check_print.py`](case/check_print.py). No part was printed, and no bought part was measured. Repeat it with:
+Everything here comes from a digital check of the files in [case/print/](case/print/) with [`check_print.py`](case/check_print.py). No part was printed, and no bought part was measured. Use the [prepared core environment](../docs/development.md#setup) to repeat it offline without syncing packages.
 
 ```sh
 cd core
-uv run python ../hardware/case/check_print.py
+uv run --offline --no-sync python ../hardware/case/check_print.py
 ```
 
 | Result | Meaning | Supplied files |
@@ -88,7 +88,7 @@ The steps are those in the [assembly](README.md#assembly).
 | M3x40 through base and ring | 3.4 mm in an insert hole 4.0 mm deep | |
 | M3x8 through the torso's top plate | 5.0 mm in insert holes 6.5 mm deep | |
 | Both microphone ports | free up to the glass, 1.5 mm to spare | |
-| Sound from the head into the torso | 493 mm² open without the holes of the screws, more than the 403 mm² of the dot grille. The way from the speaker to this opening is not checked | |
+| Sound from the head into the torso | 493 mm² open straight through both plates after excluding the screws, more than the 403 mm² of the dot grille. The way from the speaker to this opening is not checked | 50 × 10 mm opening centred 9 mm behind the BOX-3 |
 | Order of the assembly | each part named in the steps has a straight way in, except for the findings and open points above | |
 
 A clearance passes only if its narrowest place is neither smaller nor larger than the source says, give or take 0.08 mm for the triangles of the files. That is judged on both sides of each axis across the joint, for each pin and each inlay by itself, and at least 1 mm² on each side has to be that close. Where a joint gets wider away from there is not judged. Whether the clearances are right for a certain printer and filament only a test print shows, above all the 0.15 mm of the cap.
@@ -131,6 +131,8 @@ These need the real parts. Until then, the numbers in the source are assumptions
 | --- | --- | --- |
 | `PARTS` with all names of the list above. Further parts named `cap_...` belong to the cap, so `cap` (dome) and `cap_floor` work | parts to look for | `FAIL` |
 | The constants of `pebbo_case.py`, under their present names, also `GRILLE_HEIGHT` (middle of the grille as a share of `TORSO_H`) | sizes and places | `open`, or `assembly` `FAIL` without any further check if the place of a bought part depends on it, as with `FIT` or `BOX_D` |
+| `HEAD_TOP_INSET`, `WING_ROOT_Y` | distance below the nominal head top and position of both wing roots along y, in mm | respective `size` stays `open` |
+| `SOUND_W`, `SOUND_D`, `SOUND_BACK`, `TORSO_PLATE` | width and depth of the sound opening, centre behind the BOX-3 and thickness of the top plate of the torso, in mm | `open:sound` stays `open`, as does `hole:head screws` without the plate thickness |
 | `head_split_y()`, `torso_head_screws()`, `dowels()`, `mute_xy()`, `cap_center()`, `visor_front()`, `mic_z()`, `wing_root()`, `box_y()`, built from arithmetic and `box_front_y()` only | places of screws, dowels and openings. `box_front_y()` itself is read off the back of the visor | `open` |
 | `PLUNGER_GUIDE_GAP`, `PLUNGER_CAP_GAP` | clearance on each side in mm | `open` |
 | `source.sha256` next to the STL files | SHA-256 of the source as UTF-8 with `\n` line ends, in hexadecimal, as the first word | `open` |
@@ -144,6 +146,7 @@ These need the real parts. Until then, the numbers in the source are assumptions
 What the check expects of the shape:
 
 - Each half of the head has at least two screws, one on the left and one on the right. The base has at least three that surround the middle, so no two neighbours are 180 degrees or more apart. Screws less than 6 mm apart count as one.
+- A nominal 3 mm shank must get through the base and ring or the top plate of the torso, and into the insert hole as far as the calculated grip. Rays 0.1 mm apart check the whole depth. Hole widths are measured separately in two directions at one level. Neither check measures the fit of the insert itself.
 - The head screws are still put in from below, with a free way of 6 mm for the screwdriver, and grip at least 3 mm.
 - There are at least two dowels at different places. Each one stands across the split face and has a hole for half its length in both halves, and nowhere reaches into their walls.
 - The cap has one pin in the back half on the left and one on the right.
@@ -151,8 +154,11 @@ What the check expects of the shape:
 - Each slot of a wing has one inlay in one piece, with `FIT` at both ends and above and below.
 - On each side, at least 10 mm² that belong to the head or the visor stand within `FIT` + 0.1 mm of the BOX-3, more than 3 mm above the floor of the head.
 - `BRACKET_WAY` has 2 to 50 places, none further than 1000 mm away or turned by more than 360 degrees. In the first one the bracket is wholly outside the box around the torso. The last one is its mounted place, level and within 0.08 mm. Between two places it moves in a straight line and tilts evenly. A way that breaks these rules or hits the torso is a `FAIL`, even if a straight way is free. One that cannot be read or takes too long to follow is `open`.
-- An upright wall in the torso or the head has the maker's template: two level holes of 3.3 mm, 60 mm apart, and the opening of 66 x 10 mm whose middle is 9 mm below them. The holes are 5.5 mm below the top of the bracket's stand-in, give or take 0.3 mm. The check does not yet know the bracket's board, sockets and plugs, so it has to be extended together with the new mount.
-- The plunger hangs `FIT` above the BOX-3, give or take 0.08 mm, measured by rays 0.25 mm apart. Its tip stands on the mute button only.
+- An upright wall in the torso or head must meet the back of the bracket. The check locates both faces above the two screws and midway between them. At mid-depth it looks for two 3.3 mm holes, 60 mm apart and 5.5 mm below the bracket top, and a 66 × 10 mm opening centred 9 mm below them. Each end of each measured span has to be within 0.3 mm of the template.
+- Through that entire wall, rays 0.1 mm apart must leave room for both M3 shanks and the rounded board opening, allowing 0.3 mm at the rim of the opening. This does not check the exact corner profile, the nuts or the board and plugs. A new mount with a separate plate needs its own checks.
+- A pass that relies on the bracket requires agreement on its size, the wall and the seating depth, both declared and as placed. Even then the vertical screws of the old shelf cannot demonstrate attachment to an upright wall. A measured obstruction still fails.
+- The plunger hangs `FIT` above the BOX-3, give or take 0.08 mm, measured by rays 0.25 mm apart. The requested gap must be positive. The lowest point must be above the top of the BOX-3 even after rounding that top to STL precision. Its tip must fit over the mute button alone.
+- For the sound opening, the rim must match the source within 0.35 mm in the torso plate and the rear head floor. Depth is measured on the centre line and width one sixth of the depth from the rear edge, clear of the screw bosses. A 0.25 mm grid counts only rays clear through both layers, excluding the screws. Their area must at least equal the open area of the grille. This tests the local passage alone.
 - Nothing is closer than 1 mm to BOOT and RESET, 2 mm up and down from their middle. The 1 mm is a choice of this check, not a number of the maker.
 - The front half goes on from above, the back half from behind, wing inlays and covers from behind, and each piece of the cap can be parted from the light in a straight line.
 
@@ -162,6 +168,7 @@ What the check expects of the shape:
 - The maker's numbers in [`maker.py`](case/maker.py) come from drawings and models, partly without a dimension. None was measured on a real part.
 - It compares the files with the source and with simple stand-ins for the bought parts. It does not know their connectors, buttons, cables or rounded edges.
 - Rays 0.1 to 0.5 mm apart look for overlaps, folds and gaps. Smaller details between them can be missed. Gaps are measured along the axes, for the wings along the wing.
+- Triangles must share edges to form one shell. A shared point does not join two pieces. Zero-area triangles are reported and ignored. A mesh with no remaining solid, a shell of zero volume or a non-positive total volume cannot be used for measurements of its inside.
 - For the bracket it follows the whole way in `BRACKET_WAY`, not only its places: `ok` means that a box 0.01 mm smaller on each side touches the torso's triangles nowhere between start and end. The rooms it prints are lower bounds, the real ones can be larger. The bracket is a plain box of the size in the source, without its plugs, cables, buttons or a hand that holds it, and only the torso is there. The triangles themselves are up to the tolerance of the export away from the CAD surfaces.
 - For all other parts it tries straight ways only. A blocked part may still go in tilted, except where it is closed in on all sides. A free way says nothing about hands, tools and wires.
 - Joints are measured across their axes at the narrowest place of each side. How deep a pin, a peg or an inlay goes in is not measured, only that at least 1 mm² on each side is as close as planned.

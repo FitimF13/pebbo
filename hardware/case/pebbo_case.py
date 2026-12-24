@@ -60,6 +60,8 @@ K = 1.3
 # Printing ------------------------------------------------------------------
 FIT = 0.3  # clearance between parts that slide into each other
 WALL = 2.4
+TORSO_PLATE = 3.0  # thickness at the joint with the head
+SOUND_W, SOUND_D, SOUND_BACK = 50.0, 10.0, 9  # centre measured from the back of the BOX-3
 
 # ESP32-S3-BOX-3 main unit (Espressif drawings and STEP files) -------------------
 BOX_W, BOX_H, BOX_D = 66.0, 61.0, 16.6
@@ -92,6 +94,8 @@ TORSO_OUTLINE = [
     (r * K, z * K) for r, z in [(40.0, 0.0), (42.4, 5.0), (42.8, 13.0), (42.0, 21.0), (39.0, 29.0), (34.0, 35.0)]
 ]
 HEAD_A, HEAD_C = 44.0 * K, 36.5 * K  # half width and half depth at the widest level
+HEAD_TOP_INSET = 0.5  # distance from the nominal top to the last section of the loft
+WING_ROOT_Y = 4.0  # position of both roots along the front-to-back axis
 HEAD_LOW, HEAD_HIGH = 22.0 * K, 35.0 * K  # widest level above the bottom; top above it
 HEAD_BOTTOM_SCALE = 0.87  # the bottom is narrower than the widest level
 HEAD_P_FRONT, HEAD_P_BACK = 6.0, 2.4  # a flat face, a rounder back
@@ -170,7 +174,7 @@ def head_scale(z: float) -> float:
 def head_solid(inset: float = 0.0) -> Part:
     """The egg-shaped head, shrunk by ``inset`` all around (for the cavity and the visor)."""
     bottom = Z_HEAD + inset
-    top = Z_HEAD_TOP - inset - 0.5
+    top = Z_HEAD_TOP - inset - HEAD_TOP_INSET
     levels = [bottom + (top - bottom) * (1 - math.cos(math.pi * i / 20)) / 2 for i in range(21)]
     edge = max(HEAD_EDGE - inset, 0.6)
     sections = []
@@ -264,7 +268,7 @@ def head_shell() -> Part:
     # The BOX-3 passes through the floor into the bracket. The opening behind it lets the
     # speaker's sound down into the torso and out of the grille.
     shell -= Pos(0, box_y(), Z_HEAD) * Box(BOX_W + 2 * FIT, BOX_D + 2 * FIT, 2 * WALL + 2)
-    shell -= Pos(0, box_y() + BOX_D / 2 + 9, Z_HEAD) * Box(50.0, 10.0, 2 * WALL + 2)
+    shell -= Pos(0, box_y() + BOX_D / 2 + SOUND_BACK, Z_HEAD) * Box(SOUND_W, SOUND_D, 2 * WALL + 2)
     # Guide for the mute plunger under the cap, above the BOX-3 mute button.
     x0, y0 = mute_xy()
     _, cap_y, _ = cap_center()
@@ -489,7 +493,7 @@ def torso() -> Part:
     # Top plate with the bracket opening, a sound opening and the screws into the head.
     by = box_y()
     overlap = torso_solid(WALL / 2)  # reaches into the wall, so the parts fuse cleanly
-    body += Pos(0, 0, TORSO_H - 3.0) * Cylinder(80.0, 3.0, align=BOTTOM) & overlap
+    body += Pos(0, 0, TORSO_H - TORSO_PLATE) * Cylinder(80.0, TORSO_PLATE, align=BOTTOM) & overlap
     bracket_bottom = TORSO_H - BRACKET_DROP - BRACKET_H
     shelf = Pos(0, by, bracket_bottom - 3.0) * Box(BRACKET_W + 6, BRACKET_D + 6, 3.0, align=BOTTOM)
     body += shelf & overlap
@@ -503,9 +507,11 @@ def torso() -> Part:
                 INSERT_M3 / 2, 3.0, align=BOTTOM
             )
     body -= Pos(0, by, bracket_bottom - 3.0) * Box(30.0, 12.0, 3.0, align=BOTTOM)
-    body -= Pos(0, by + BOX_D / 2 + 9, TORSO_H - 3.0) * Box(50.0, 10.0, 3.0, align=BOTTOM)  # sound
+    body -= Pos(0, by + BOX_D / 2 + SOUND_BACK, TORSO_H - TORSO_PLATE) * Box(
+        SOUND_W, SOUND_D, TORSO_PLATE, align=BOTTOM
+    )
     for x, y in torso_head_screws():
-        body -= Pos(x, y, TORSO_H - 3.0) * Cylinder(CLEAR_M3 / 2, 3.0, align=BOTTOM)
+        body -= Pos(x, y, TORSO_H - TORSO_PLATE) * Cylinder(CLEAR_M3 / 2, TORSO_PLATE, align=BOTTOM)
     # Oval dot grille on the front, staggered rows like the concept.
     half_w, half_h, pitch = GRILLE
     z_mid = TORSO_H * GRILLE_HEIGHT
@@ -617,7 +623,7 @@ def wing_slots(shrink: float = 0.0) -> Part:
 
 def place_wing(part: Part, side: int) -> Part:
     r, z = wing_root()
-    placed = Pos(r, 4.0, Z_TORSO + z) * Rot(0, 0, WING_SWEEP) * Rot(0, -WING_TILT, 0) * part
+    placed = Pos(r, WING_ROOT_Y, Z_TORSO + z) * Rot(0, 0, WING_SWEEP) * Rot(0, -WING_TILT, 0) * part
     return placed if side > 0 else mirror(placed, Plane.YZ)
 
 

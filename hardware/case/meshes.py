@@ -19,6 +19,7 @@ Mesh = NDArray[np.float64]
 Vector = tuple[float, float, float]
 X, Y, Z = 0, 1, 2
 _ROW = 1 << 21  # rays are numbered row * _ROW + column
+_SHIFT = np.array([0.4137, 0.2871])
 _CHUNK = 2_000_000  # triangle and ray pairs looked at together, limits the memory to a few 100 MB
 
 
@@ -84,13 +85,18 @@ class Surface:
 
     border: int  # edges that belong to one triangle only: the rim of a hole
     disordered: int  # edges of three or more triangles, or of two that face opposite ways
-    collapsed: int  # triangles with two equal corners; harmless when nothing is open
+    collapsed: int  # triangles with zero area
     shells: list[Mesh]  # connected surfaces, the largest volume first
     volumes: list[float]  # signed volume of each shell in mm3; a closed void inside a solid is negative
 
     @property
     def closed(self) -> bool:
-        return self.border == 0 and self.disordered == 0
+        return (
+            self.border == 0
+            and self.disordered == 0
+            and sum(self.volumes) > 0
+            and all(math.isfinite(v) and v != 0 for v in self.volumes)
+        )
 
     @property
     def pieces(self) -> list[tuple[Mesh, float]]:
@@ -107,7 +113,8 @@ class Surface:
 def surface(mesh: Mesh) -> Surface:
     points, corner = np.unique(mesh.reshape(-1, 3), axis=0, return_inverse=True)
     faces = corner.reshape(-1, 3)
-    solid = (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 2] != faces[:, 0])
+    normal = np.cross(mesh[:, 1] - mesh[:, 0], mesh[:, 2] - mesh[:, 0])
+    solid = (normal != 0).any(axis=1)
     collapsed = int((~solid).sum())
     faces, mesh = faces[solid], mesh[solid]
     edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
@@ -118,17 +125,19 @@ def surface(mesh: Mesh) -> Surface:
     border = int((count == 1).sum())
     disordered = int(((count > 2) | ((count == 2) & (balance != 0))).sum())
 
-    label = np.arange(len(points))
-    while True:  # every point takes the smallest label it is connected to
+    # Join the three edges of each face. A vertex shared by two shells cannot hold them together.
+    face_edges = uses.reshape(3, -1).T
+    label = np.arange(len(edge))
+    while True:
         smaller = label.copy()
-        lowest = label[faces].min(axis=1)
+        lowest = label[face_edges].min(axis=1)
         for index in range(3):
-            np.minimum.at(smaller, faces[:, index], lowest)
+            np.minimum.at(smaller, face_edges[:, index], lowest)
         smaller = smaller[smaller]
         if (smaller == label).all():
             break
         label = smaller
-    of_face = label[faces[:, 0]]
+    of_face = label[face_edges[:, 0]]
     shells = [mesh[of_face == name] for name in np.unique(of_face)]
     volumes = [volume(shell) for shell in shells]
     order = sorted(range(len(shells)), key=lambda index: -abs(volumes[index]))
@@ -152,7 +161,7 @@ def crossings(mesh: Mesh, axis: int, step: float, window: tuple[Mesh, Mesh] | No
     """Rays along ``axis`` on a grid, only those inside ``window`` (lowest and highest corner)."""
     u, v = (i for i in range(3) if i != axis)
     # The grid is shifted by an uneven amount, so that rays do not run exactly along edges.
-    shift = np.array([0.4137, 0.2871]) * step
+    shift = _SHIFT * step
     flat = mesh[:, :, [u, v]]
     low, high = flat.min(axis=1), flat.max(axis=1)
     if window is not None:
@@ -318,15 +327,24 @@ def ray_places(rays: NDArray[np.int64], step: float) -> NDArray[np.float64]:
     return np.stack([row, rays - row * _ROW], axis=1) * step
 
 
-def solid_at(
-    mesh: Mesh, axis: int, level: float, step: float, window: tuple[Mesh, Mesh]
-) -> NDArray[np.int64]:
-    """The rays inside ``window`` that run through material at the depth ``level``."""
+def blocked_rays(mesh: Mesh, axis: int, step: float, window: tuple[Mesh, Mesh]) -> NDArray[np.int64]:
+    """Rays that cross material anywhere in the window, including solids spanning both ends."""
+    low, high = window[0][axis], window[1][axis]
+    if high <= low:
+        raise ValueError("the passage has no depth")
     found = crossings(mesh, axis, step, window)
-    before = found.depth < level
-    rays, index = np.unique(found.ray[before], return_inverse=True)
-    inside = np.bincount(index, weights=found.turn[before], minlength=len(rays))
-    return np.asarray(rays[inside > 0])
+    same = found.ray[:-1] == found.ray[1:]
+    inside = np.cumsum(found.turn)
+    if len(inside) and np.any(inside[np.append(~same, True)]):
+        raise ValueError("a ray does not leave the solid")
+    length = np.minimum(found.depth[1:], high) - np.maximum(found.depth[:-1], low)
+    # A cut ending exactly on the surface can leave two coincident crossings in synthetic solids.
+    return np.unique(found.ray[:-1][same & (inside[:-1] != 0) & (length > 1e-9)])
+
+
+def blocked_places(mesh: Mesh, axis: int, step: float, window: tuple[Mesh, Mesh]) -> Mesh:
+    """Coordinates across the passage of the blocked rays, including the grid offset."""
+    return np.asarray(ray_places(blocked_rays(mesh, axis, step, window), step) + _SHIFT * step)
 
 
 def _place(ray: int, depth: float, axis: int, step: float) -> Vector:

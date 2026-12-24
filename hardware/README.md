@@ -51,12 +51,14 @@ The brain (the computer that runs speech recognition, the language model and the
 
 **Do not print or order the supplied files yet.** The offline check finds errors in the design that no printer setting repairs. The [print list](print-list.md) names them, and has for each of the 15 parts the quantity, filament, position on the bed, supports and place in the assembly, and what still has to be measured on the bought parts.
 
+Use the [prepared core environment](../docs/development.md#setup). The check runs offline without syncing packages.
+
 ```sh
 cd core
-uv run python ../hardware/case/check_print.py     # the supplied STL files; ends with 0 only if nothing failed or stayed open
+uv run --offline --no-sync python ../hardware/case/check_print.py
 ```
 
-It needs neither the CAD library nor the network. It checks the files, not a printed part.
+It needs no CAD library. Exit 1 means a failure and 3 means only open checks remain. Even exit 0 covers the digital files alone.
 
 To change a size, edit the constants at the top of [case/pebbo_case.py](case/pebbo_case.py) and run it in the CAD environment. All three scripts share this one. Installing it needs the internet, running them does not:
 
@@ -72,6 +74,8 @@ uv pip install --exclude-newer 2026-11-21 build123d==0.13.0 vtk==9.7.2 pillow==1
 The date keeps out every package published later, also those that these three install, so the same versions are chosen each time. Whoever raises a version moves the date as well, to at least 7 days before the day of the change.
 
 `check_fit.py` builds the parts anew, places the BOX-3, its bracket and the LED ring and ends with 1 if anything collides or if the bracket in the source is not the maker's. It also ends with 1, with the line `NOT CHECKED`, if a body is empty or not valid, or if the library cannot work out an intersection or gives an impossible volume. It does not notice loose pieces, parts that cannot be put in, or a damaged export. Run `check_print.py` after every export for that. The BOX-3 position is computed: as far forward as the head allows, so its screen sits close to the visor. Seen from 30 degrees above, nothing of the screen is hidden. From 38 degrees (a seated person at a desk), about 2 mm are.
+
+The CAD check rejects the old shelf and an incorrect seating depth even with corrected bracket dimensions. Only the mesh check looks for a wall in the actual parts and follows the screw and board passages through it.
 
 ## Assembly
 

@@ -1,6 +1,9 @@
 """Check print files offline: meshes, size, fits, and whether the case can be assembled.
 
-    cd core && uv run python ../hardware/case/check_print.py [--print FOLDER] [--source FILE]
+With the core environment already installed:
+
+    cd core
+    uv run --offline --no-sync python ../hardware/case/check_print.py [--print FOLDER] [--source FILE]
 
 It reads the STL files of a folder and the numbers of the source they were made from, by default print/
 and pebbo_case.py next to this file. It needs only numpy, which the core already installs, no CAD program
@@ -27,8 +30,8 @@ import math
 import sys
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from functools import partial
-from itertools import combinations, pairwise
+from functools import cached_property, partial
+from itertools import combinations
 from pathlib import Path
 
 import maker
@@ -42,6 +45,8 @@ from meshes import (
     Y,
     Z,
     all_rays,
+    blocked_places,
+    blocked_rays,
     bore_depth,
     bounds,
     box,
@@ -58,7 +63,6 @@ from meshes import (
     rotation,
     shared_length,
     sides,
-    solid_at,
     surface,
     turned,
 )
@@ -77,6 +81,7 @@ HOLD_AREA = 10.0  # mm2 on each side that have to stand close to the BOX-3 to ho
 # One inlay for each slot of a wing. All other parts are one piece, and no source can change that.
 PIECES = {"wing_glow_left": 2, "wing_glow_right": 2}
 BUTTON_ROOM = 1.0  # mm that must stay free beside BOOT and RESET
+M3_RADIUS = 1.5  # mm, nominal shank
 SIDES = ("left", "right")
 # What the case cannot do without. The cap may be split: every other part named cap_... belongs to it.
 REQUIRED: tuple[str, ...] = (
@@ -161,7 +166,6 @@ class Case:
             (0, self.box_y, self.bracket_top - s["BRACKET_H"] / 2),
             (s["BRACKET_W"], s["BRACKET_D"], s["BRACKET_H"]),
         )
-        self.bracket_problem = maker.bracket_problem(s["BRACKET_W"], s["BRACKET_D"], s["BRACKET_H"])
         ring_middle = s["BASE_H"] - s["LED_RING_T"] / 2
         outside = cylinder((0, 0, ring_middle), s["LED_RING_OD"] / 2, s["LED_RING_T"])
         inside = cylinder((0, 0, ring_middle), s["LED_RING_ID"] / 2, s["LED_RING_T"])
@@ -170,6 +174,15 @@ class Case:
             (s["SCREW_R"] * math.cos(math.radians(a)), s["SCREW_R"] * math.sin(math.radians(a)))
             for a in s.series("SCREW_ANGLES")
         ]
+
+    @cached_property
+    def bracket_problem(self) -> str:
+        """Check all three prerequisites before relying on the bracket in any other measurement."""
+        for check in (check_bracket_size, check_bracket_depth, check_bracket_wall):
+            for found in guarded("bracket", partial(check, self)):
+                if found.status != "ok":
+                    return found.text
+        return ""
 
     @property
     def cap_pieces(self) -> list[str]:
@@ -215,8 +228,8 @@ class Case:
     def wing_root(self) -> Mesh:
         """The middle of the wing's root, turned like in_wing."""
         radius, height = self.source.series("wing_root", 2)
-        # 4.0 is written out in place_wing() of the source; size:wing_... fails if it changes there.
-        return np.asarray(np.array([radius, 4.0, self.source["Z_TORSO"] + height]) @ self.wing_frame)
+        root = [radius, self.source["WING_ROOT_Y"], self.source["Z_TORSO"] + height]
+        return np.asarray(np.array(root) @ self.wing_frame)
 
 
 # Files and meshes ----------------------------------------------------------
@@ -257,6 +270,8 @@ def check_mesh(name: str, mesh: Mesh, pieces: int = 1, rays: Rays | None = None)
     else:
         text += f"{found.border} edges at the rim of a hole, {found.disordered} edges where triangles do not "
         text += f"fit together, {folded} rays with a wrong inside; its volume means nothing"
+        if not found.volumes or sum(found.volumes) <= 0 or 0 in found.volumes:
+            text += ", no usable solid volume"
     text += f", {found.collapsed} collapsed triangles" if found.collapsed else ""
     results = [result(good, f"mesh:{name}", text)]
     if not good:
@@ -310,8 +325,9 @@ def measures(case: Case, name: str) -> Measures:
         ]
     if name in ("head_front", "head_back"):
         found = [("width", width, 2 * s["HEAD_A"]), ("bottom", low[Z], s["Z_HEAD"])]
-        # The loft of the head ends 0.5 below its nominal top, see head_solid() in the source.
-        return [*found, ("top", high[Z], s["Z_HEAD_TOP"] - 0.5)] if name == "head_back" else found
+        if name == "head_back":
+            found.append(("top", high[Z], s["Z_HEAD_TOP"] - s["HEAD_TOP_INSET"]))
+        return found
     if name == "visor":
         bottom, top = s.series("visor_front", 2)
         return [("width", width, s["VISOR_W"] - 2 * fit), ("height", height, top - bottom - 2 * fit)]
@@ -512,62 +528,85 @@ def check_room(case: Case, name: str) -> Iterator[Result]:
 def check_plunger_room(case: Case) -> Iterator[Result]:
     """At rest the plunger hangs above the BOX-3. Lying on it, it could press the button all the time."""
     wanted = case.source["FIT"]
-    below, _ = sides(case.solid("mute_plunger"), case.box3, Z, step=0.25, reach=1.0)
+    plunger = case.solid("mute_plunger")
+    below, _ = sides(plunger, case.box3, Z, step=0.25, reach=1.0)
     gap = float(below.min(initial=math.inf))
     area = float((below <= wanted + GAP_TOLERANCE).sum()) * 0.25**2
     near = f"{gap:.2f} mm" if math.isfinite(gap) else "nothing within 1 mm"
     text = f"{near} above it on {area:.0f} mm2, source {wanted:.2f} give or take {GAP_TOLERANCE}"
-    good = abs(gap - wanted) <= GAP_TOLERANCE and area >= SEAT_AREA
+    # A corner touching the top between rays also rules out a freely hanging tip.
+    # STL stores single precision. A flush bottom can round up to the next representable coordinate.
+    top = bounds(case.box3)[1][Z]
+    clear = bounds(plunger)[0][Z] > max(top, float(np.float32(top)))
+    good = clear and wanted > 0 and gap > 0 and abs(gap - wanted) <= GAP_TOLERANCE and area >= SEAT_AREA
     yield result(good, "room:mute_plunger/BOX-3", text)
 
 
 # The maker's numbers --------------------------------------------------------
 def check_bracket_size(case: Case) -> Iterator[Result]:
-    wrong = case.bracket_problem
+    s = case.source
+    wrong = maker.bracket_problem(s["BRACKET_W"], s["BRACKET_D"], s["BRACKET_H"])
     text = wrong or "the stand-in is as wide, deep and high as the maker's, without board and plugs"
     yield result(not wrong, "maker:bracket size", text)
 
 
 def check_bracket_depth(case: Case) -> Iterator[Result]:
-    sink, wanted = case.source["BOX_SINK"], maker.BOX_IN_BRACKET
-    text = f"the BOX-3 goes {sink:.1f} mm into the bracket in the source, about {wanted} in the maker's model"
-    yield result(abs(sink - wanted) <= maker.TOLERANCE, "maker:BOX-3 in bracket", text)
+    sink = case.source["BOX_SINK"]
+    actual = float(case.bracket_top - bounds(case.box3)[0][Z])
+    text = f"BOX-3 depth {sink:.1f} mm declared, {actual:.1f} placed, about {maker.BOX_IN_BRACKET} expected"
+    yield result(maker.seat_fits(sink, actual), "maker:BOX-3 in bracket", text)
+
+
+def through_wall(mesh: Mesh, front: float, back: float, z: float) -> bool:
+    """Test the template in the middle and the usable passages through the whole thickness."""
+    half = maker.BRACKET_HOLES_APART / 2
+    width, height = maker.BRACKET_OPENING
+    lower = z - maker.BRACKET_OPENING_BELOW
+    y = (front + back) / 2
+    centres = [(-half, y, z), (half, y, z), (0.0, y, lower)]
+    hole = (maker.BRACKET_HOLE, maker.BRACKET_HOLE)
+    for at, spans in zip(centres, (hole, hole, (width, height)), strict=True):
+        for axis, size in zip((X, Z), spans, strict=True):
+            low, high = free_span(mesh, at, axis)
+            if max(abs(low - at[axis] + size / 2), abs(high - at[axis] - size / 2)) > maker.TOLERANCE:
+                return False
+
+    window = (
+        np.array([-width / 2, front, lower - height / 2]),
+        np.array([width / 2, back, z + maker.BRACKET_HOLE / 2]),
+    )
+    x, up = blocked_places(mesh, Y, 0.1, window).T
+    # Both M3 shanks, and the slot with two semicircles at the ends.
+    holes = np.hypot(np.abs(x) - half, up - z)
+    slot = np.hypot(np.maximum(np.abs(x) - (width - height) / 2, 0), up - lower)
+    return not np.any((holes < M3_RADIUS) | (slot < height / 2 - maker.TOLERANCE))
 
 
 def check_bracket_wall(case: Case) -> Iterator[Result]:
-    """Looks for the maker's template in the parts: two level holes in an upright wall and an opening."""
+    """Find a common wall immediately behind the bracket, on both sides and above the slot."""
     key, half = "maker:bracket wall", maker.BRACKET_HOLES_APART / 2
-
-    def close(span: tuple[float, float], size: float, middle: float) -> bool:
-        ends = (middle - size / 2, middle + size / 2)
-        return all(abs(a - b) <= maker.TOLERANCE for a, b in zip(span, ends, strict=True))
-
+    rear = float(bounds(case.bracket)[1][Y])
+    z = case.bracket_top - maker.BRACKET_HOLES_BELOW_TOP
     for name in ("torso", "head_front", "head_back"):
         mesh = case.solid(name)
-        for y in np.arange(case.box_front, case.box_back + 40, 0.8).tolist():
-            walls = hits(mesh, (half, y, 0.0), Z)
-            for low, high in pairwise(walls):
-                z = (low + high) / 2
-                holes = [(side * half, y, z) for side in (-1, 1)]
-                opening = (0.0, y, z - maker.BRACKET_OPENING_BELOW)
-                if (
-                    close((low, high), maker.BRACKET_HOLE, z)
-                    and all(
-                        close(free_span(mesh, at, axis), maker.BRACKET_HOLE, at[axis])
-                        for at in holes
-                        for axis in (X, Z)
-                    )
-                    and close(free_span(mesh, opening, X), maker.BRACKET_OPENING[0], 0.0)
-                    and close(free_span(mesh, opening, Z), maker.BRACKET_OPENING[1], opening[Z])
-                ):
-                    off = abs(case.bracket_top - maker.BRACKET_HOLES_BELOW_TOP - z)
-                    text = (
-                        f"holes and opening in {name} at y {y:.0f}, z {z:.1f}, {off:.1f} mm off the stand-in"
-                    )
-                    yield result(off <= maker.TOLERANCE, key, text)
-                    return
-    text = f"no upright wall with two level {maker.BRACKET_HOLE} mm holes {2 * half:.0f} mm apart and the "
-    yield result(False, key, text + "opening for the board below them")
+        spans = []
+        for x in (-half, 0.0, half):
+            depths = hits(mesh, (x, rear, z + maker.BRACKET_HOLE / 2 + 0.6), Y)
+            for front, back in zip(depths[::2], depths[1::2], strict=True):
+                if abs(front - rear) <= maker.TOLERANCE:
+                    spans.append((front, back))
+                    break
+        if len(spans) != 3:
+            continue
+        front, back = min(a for a, _ in spans), max(b for _, b in spans)
+        if max(a for a, _ in spans) >= min(b for _, b in spans):
+            continue
+        if through_wall(mesh, front, back, z):
+            text = f"both M3 paths and the board opening through {name} at y {front:.2f}..{back:.2f}"
+            yield result(True, key, text)
+            return
+    text = f"no upright wall behind the bracket with two through holes {2 * half:.0f} mm apart "
+    yield result(False, key, text + "and a clear opening for the board below them")
 
 
 def check_button(case: Case) -> Iterator[Result]:
@@ -608,8 +647,10 @@ def check_side_buttons(case: Case) -> Iterator[Result]:
 def on_bracket(case: Case, check: Callable[[], Iterable[Result]]) -> Iterator[Result]:
     """What was measured against a bracket that does not exist like that proves nothing."""
     for found in check():
-        if case.bracket_problem and found.status in ("ok", "note"):
-            text = f"only measured with a wrong stand-in for the bracket: {found.text}"
+        shelf = found.key in {"hole:bracket inserts", "screw:bracket", "tool:bracket screws"}
+        if (case.bracket_problem or shelf) and found.status in ("ok", "note"):
+            reason = case.bracket_problem or "the shelf uses vertical screws"
+            text = f"only measured with a wrong stand-in for the bracket ({reason}): {found.text}"
             found = Result("open", found.key, text)
         yield found
 
@@ -632,6 +673,17 @@ def check_hold(case: Case, side: str) -> Iterator[Result]:
     yield result(area >= HOLD_AREA, f"hold:BOX-3 {side}", text)
 
 
+def require_shank(mesh: Mesh, x: float, y: float, start: float, end: float) -> None:
+    """A hole with the right width in one section may still be blind or have a skin across it."""
+    window = (
+        np.array([x - M3_RADIUS, y - M3_RADIUS, start]),
+        np.array([x + M3_RADIUS, y + M3_RADIUS, end]),
+    )
+    across, back = blocked_places(mesh, Z, 0.1, window).T
+    if np.any(np.hypot(across - x, back - y) < M3_RADIUS):
+        raise ValueError(f"blocked M3 path at x {x:.1f}, y {y:.1f} between z {start:.2f} and {end:.2f}")
+
+
 def check_holes(case: Case, name: str) -> Iterator[Result]:
     """Width of the holes for screws and inserts, across x and y, at the places the source names."""
     s = case.source
@@ -643,7 +695,8 @@ def check_holes(case: Case, name: str) -> Iterator[Result]:
         level = {"base": s["BASE_H"] / 2, "ring": s["Z_RING"] + 2, "torso": s["Z_TORSO"] + 2}[part]
         holes = [(part, x, y, level) for x, y in case.bolts]
     elif name == "head screws":
-        holes = [("torso", x, y, s["Z_HEAD"] - 1.5) for x, y in case.head_screws.values()]
+        level = s["Z_HEAD"] - s["TORSO_PLATE"] / 2
+        holes = [("torso", x, y, level) for x, y in case.head_screws.values()]
     elif name == "head inserts":
         for x, y in case.head_screws.values():
             holes.append(("head_front" if y < case.split else "head_back", x, y, s["Z_HEAD"] + 4))
@@ -655,8 +708,15 @@ def check_holes(case: Case, name: str) -> Iterator[Result]:
                 holes.append(("torso", x, y, shelf))
     widths = []
     for part, x, y, z in holes:
+        mesh = case.solid(part)
+        if name.endswith("screws"):
+            if part == "torso":
+                require_shank(mesh, x, y, s["Z_HEAD"] - s["TORSO_PLATE"], s["Z_HEAD"])
+            else:
+                low_z, high_z = (float(corner[Z]) for corner in bounds(mesh))
+                require_shank(mesh, x, y, low_z, high_z)
         for axis in (X, Y):
-            low, high = free_span(case.solid(part), (x, y, z), axis)
+            low, high = free_span(mesh, (x, y, z), axis)
             widths.append(high - low)
     good = bool(widths) and max(abs(width - wanted) for width in widths) <= GAP_TOLERANCE
     text = f"{len(holes)} holes, {min(widths):.2f} to {max(widths):.2f} mm, source {wanted:.1f}"
@@ -684,6 +744,7 @@ def check_base_screws(case: Case) -> Iterator[Result]:
         beside = x + s["CLEAR_M3"] / 2 + 0.6  # on the ring the head of the screw rests on
         seat = min(depth for depth in hits(case.solid("base"), (beside, y, 0), Z) if depth > 1.0)
         grips.append(seat + length - s["Z_TORSO"])
+        require_shank(case.solid("torso"), x, y, s["Z_TORSO"], seat + length)
         start = (x, y, s["Z_TORSO"] + 0.05)
         depths.append(bore_depth(case.solid("torso"), start, Z, 1, s["INSERT_M3"] + 0.5) + 0.05)
     text = f"M3x{length:.0f} reaches {min(grips):.1f} mm into insert holes {min(depths):.1f} mm deep"
@@ -708,6 +769,7 @@ def check_head_screws(case: Case) -> Iterator[Result]:
         plate = [depth for depth in hits(case.solid("torso"), (beside, y, 0), Z) if depth < s["Z_HEAD"] + 0.1]
         grips.append(length - (plate[-1] - plate[-2]))
         half = case.solid("head_front" if y < case.split else "head_back")
+        require_shank(half, x, y, s["Z_HEAD"], s["Z_HEAD"] + grips[-1])
         start = (x, y, s["Z_HEAD"] + 0.05)
         depths.append(bore_depth(half, start, Z, 1, s["INSERT_M3"] + 0.5) + 0.05)
     text = f"M3x{length:.0f} reaches {min(grips):.1f} to {max(grips):.1f} mm into insert holes "
@@ -988,20 +1050,32 @@ def check_microphones(case: Case) -> Iterator[Result]:
 def check_sound(case: Case, step: float = 0.25) -> Iterator[Result]:
     """The opening from the head into the torso must not be smaller than the grille it leads to."""
     s = case.source
-    window = (
-        np.array([-s["BOX_W"] / 2, case.box_back + 1.0, -math.inf]),
-        np.array([s["BOX_W"] / 2, case.box_back + 20.0, math.inf]),
-    )
-    taken = [solid_at(case.solid("torso"), Z, s["Z_HEAD"] - 1.5, step, window)]
-    for half in ("head_front", "head_back"):
-        taken.append(solid_at(case.solid(half), Z, s["Z_HEAD"] + s["WALL"] / 2, step, window))
-    cover = box((0, case.box_back + 10.5, 0), (s["BOX_W"], 19.0, 1))
+    width, depth, back = s["SOUND_W"], s["SOUND_D"], s["SOUND_BACK"]
+    if not (0 < width <= s["BOX_W"] <= FARTHEST and 0 < depth / 2 < back < FARTHEST):
+        raise ValueError("invalid dimensions of the sound opening")
+    if min(s["TORSO_PLATE"], s["WALL"]) <= 0:
+        raise ValueError("invalid thickness at the opening")
+    grille = grille_area(case)
+    middle = case.box_back + back
+    cover = box((0, middle, 0), (width, depth, 1))
+    window = bounds(cover)
+    window[0][Z], window[1][Z] = s["Z_HEAD"] - s["TORSO_PLATE"], s["Z_HEAD"] + s["WALL"]
+    # Free rays outside the body are not a passage. Locate the rim on both sides of the joint.
+    for part, dz in (("torso", -s["TORSO_PLATE"] / 2), ("head_back", s["WALL"] / 2)):
+        for axis in (X, Y):
+            # The head screw bosses project into the middle of the slot. Look near its back edge
+            # for the full width. Their material still counts against the clear area below.
+            at = (0.0, middle + (depth / 3 if axis == X else 0), s["Z_HEAD"] + dz)
+            span = free_span(case.solid(part), at, axis)
+            errors = [abs(end - corner[axis]) for end, corner in zip(span, window, strict=True)]
+            if max(errors) > SIZE_TOLERANCE:
+                raise ValueError(f"no matching rim of the sound opening in {part} along {'xy'[axis]}")
+    taken = [blocked_rays(case.solid(name), Z, step, window) for name in ("torso", "head_front", "head_back")]
     open_ = np.setdiff1d(crossings(cover, Z, step, window).ray, np.concatenate(taken))
     places = ray_places(open_, step)
     for screw in case.head_screws.values():  # their holes are closed by the screws
         places = places[np.hypot(*(places - np.array(screw)).T) > s["CLEAR_M3"] / 2 + 0.5]
     area = len(places) * step**2
-    grille = grille_area(case)
     text = f"{area:.0f} mm2 lead from the head into the torso, {grille:.0f} mm2 of the grille are open"
     yield result(area >= grille > 0, "open:sound", text)
 
