@@ -45,23 +45,26 @@ async function call<T>(
 ): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let response: Response;
+  // The time limit covers the whole answer: `fetch` returns as soon as the answer begins.
   try {
-    // A Pebbo never redirects, so the app talks only to the address it was paired with.
-    response = await fetchImpl(url, { ...init, redirect: 'error', signal: controller.signal });
-  } catch {
-    throw new ApiError(controller.signal.aborted ? 'timeout' : 'offline', 0);
+    let response: Response;
+    try {
+      // A Pebbo never redirects, so the app talks only to the address it was paired with.
+      response = await fetchImpl(url, { ...init, redirect: 'error', signal: controller.signal });
+    } catch {
+      throw new ApiError(controller.signal.aborted ? 'timeout' : 'offline', 0);
+    }
+    if (response.redirected) throw new ApiError('failed', 0);
+    if (!response.ok) throw new ApiError(codeOf(response.status), response.status);
+    if (response.status === 204) return undefined as T;
+    try {
+      return (await response.json()) as T;
+    } catch {
+      // Without a timeout, something else than a Pebbo answers here, for example a router's web page.
+      throw new ApiError(controller.signal.aborted ? 'timeout' : 'failed', 0);
+    }
   } finally {
     clearTimeout(timer);
-  }
-  if (response.redirected) throw new ApiError('failed', 0);
-  if (!response.ok) throw new ApiError(codeOf(response.status), response.status);
-  if (response.status === 204) return undefined as T;
-  try {
-    return (await response.json()) as T;
-  } catch {
-    // Something else than a Pebbo answers at this address, for example a router's web page.
-    throw new ApiError('failed', 0);
   }
 }
 
