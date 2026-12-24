@@ -131,15 +131,7 @@ class RoutineBook:
         self._store: Store = weakref.proxy(store)
         self._db, self._lock = store.extension(SCHEMA)
         with self._lock, self._db:
-            columns = [row["name"] for row in self._db.execute("PRAGMA table_info(routines)")]
-            for column, kind in (
-                ("version", "TEXT NOT NULL DEFAULT ''"),
-                ("uid", "TEXT NOT NULL DEFAULT ''"),
-                ("changed_at", "REAL NOT NULL DEFAULT 0"),
-            ):
-                if column not in columns:
-                    # A database from before versions existed.
-                    self._db.execute(f"ALTER TABLE routines ADD COLUMN {column} {kind}")
+            add_missing_columns(self._db)
             # The core just started, perhaps with a restored backup. Nothing shown before counts.
             numbers = [row["id"] for row in self._db.execute("SELECT id FROM routines")]
             self._db.executemany(
@@ -331,6 +323,37 @@ class RoutineBook:
                 (routine_id, since, *EXECUTED),
             ).fetchone()
         return int(row[0])
+
+
+def add_missing_columns(db: sqlite3.Connection) -> None:
+    """Bring the table of a database from before versions existed up to date."""
+    columns = [row["name"] for row in db.execute("PRAGMA table_info(routines)")]
+    for column, kind in (
+        ("version", "TEXT NOT NULL DEFAULT ''"),
+        ("uid", "TEXT NOT NULL DEFAULT ''"),
+        ("changed_at", "REAL NOT NULL DEFAULT 0"),
+    ):
+        if column not in columns:
+            db.execute(f"ALTER TABLE routines ADD COLUMN {column} {kind}")
+
+
+def stop_all_in(db: sqlite3.Connection, now: float) -> int:
+    """Pause every routine of a restored database and take back what was approved.
+
+    Since the backup someone may have paused, changed or deleted a routine. So each waits until
+    someone resumes it, and one that needs the owner is approved anew with that. One that was
+    waiting for the owner's first approval is kept in the same way. A draft without its person's yes
+    was an open question and goes. Returns how many had been active or waiting.
+    """
+    db.execute("DELETE FROM routines WHERE status = 'draft' AND confirmed_at IS NULL")
+    stopped = db.execute("SELECT count(*) FROM routines WHERE status != 'paused'").fetchone()[0]
+    db.execute("UPDATE routines SET changed_at = ? WHERE status != 'paused'", (now,))
+    numbers = [row["id"] for row in db.execute("SELECT id FROM routines")]
+    db.executemany(
+        "UPDATE routines SET status = 'paused', approved_by = NULL, version = ? WHERE id = ?",
+        [(_random(), number) for number in numbers],
+    )
+    return int(stopped)
 
 
 def _change(db: sqlite3.Connection, shown: Routine, assignments: str, *values: object) -> Routine | None:

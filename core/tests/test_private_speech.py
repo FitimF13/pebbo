@@ -418,6 +418,8 @@ def test_the_echo_of_a_reminder_never_becomes_a_turn(
         await stage.silence()
         assert len(stage.turns()) == before
         # The same words count again once the reminder is over.
+        # A quiet pipeline can still be inside the room's echo window.
+        await stage.until(lambda: not stage.spoken.private)
         stage.does(LIGHT)
         await stage.say(stage.sara.id, "Soll ich dich erinnern?")
         await stage.until(lambda: stage.lit() == 1)

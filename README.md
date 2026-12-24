@@ -36,11 +36,12 @@ Pebbo holds natural spoken conversations in German on a PC or in its own body, r
 | [Smart home and music](docs/smart-home.md) | Connecting Home Assistant and Music Assistant through MCP |
 | [Home stack](docs/home-stack.md) | The Home Assistant and Music Assistant Pebbo installs itself: audit, isolation, first sign-in, recovery |
 | [Approvals](docs/approvals.md) | Which actions wait for a one-time approval, who gives it and what it is bound to |
-| [Encrypted backups](docs/backup.md) | Making and checking a backup, what is in it, the file format and what a restore has to do |
+| [Encrypted backups](docs/backup.md) | Making, checking and restoring a backup, what is in it and the file format |
 | [Development](docs/development.md) | Repository layout, setup, checks, network guard and dependency safety |
 | [Third-party models](docs/third-party.md) | Models and voices with their licences and attribution |
 | [Pebbo bodies](docs/devices.md) | Pairing and running an ESP32-S3-BOX-3 body |
 | [Hardware](hardware/README.md) | Shopping list, printed case, firmware and assembly |
+| [Push gateway](docs/push-gateway.md) | The separate gateway for encrypted notifications, so far checked against stand-in providers only |
 | [Office](docs/office.md) | A second instance with approved handoffs |
 | [Compute devices](docs/compute.md) | Where the language model runs and the fallback |
 | [Release notes](docs/release-notes.md) | What each release contains |
