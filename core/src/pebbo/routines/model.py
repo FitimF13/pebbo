@@ -262,10 +262,11 @@ def _days_in(text: str) -> set[int]:
     """The days of the week a text names, also within a sentence."""
     days: set[int] = set()
     for long_name in _LONG_DAYS.findall(text):
-        days |= _NAMED_DAYS[long_name.lower()]
+        days |= _NAMED_DAYS.get(long_name.lower(), {0})  # "Dıenstag" matches, too, and has to ask.
     words = re.findall(r"[^\W\d_]+", text)
     for before, word, after in zip(["", *words], words, [*words[1:], ""], strict=False):
         # In a sentence a small "so" or "do" is an ordinary word, except where a day belongs.
+        # "So wie" always is.
         expected = before.lower() in ("jeden", "nur", "am", "und") or after.lower() == "um"
         ordinary = len(words) > 1 and word in ("so", "do") and not expected
         ordinary = ordinary or (word.lower() == "so" and after == "wie")

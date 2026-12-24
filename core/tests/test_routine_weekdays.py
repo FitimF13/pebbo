@@ -892,7 +892,7 @@ def test_ordinary_words_are_no_days(store: Store, sara: Person, words: str) -> N
     assert taught(store, sara, trigger=CLOCKS[0], note=words) == SAVE_QUESTION
 
 
-@pytest.mark.parametrize("words", ["So um zwei", "So", "Mo wie immer", "Alle Montage", "Montage"])
+@pytest.mark.parametrize("words", ["So um zwei", "So", "Mo wie immer", "Alle Montage", "Montage", "Dıenstag"])
 def test_a_short_day_is_still_one(store: Store, sara: Person, words: str) -> None:
     assert taught(store, sara, trigger=CLOCKS[0], note=words) == WORDS
 
