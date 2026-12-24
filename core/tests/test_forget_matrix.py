@@ -7,6 +7,7 @@ and any fact with it. Speech recognition often leaves out punctuation. Synthetic
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from itertools import product
 
 import pytest
@@ -97,6 +98,17 @@ ENGLISH_WISHES = [
 ]
 
 
+_loop: asyncio.Runner
+
+
+@pytest.fixture(autouse=True, scope="module")
+def one_event_loop() -> Iterator[None]:
+    """One for all: a new one for each of the many thousand calls uses up the sockets of the computer."""
+    global _loop
+    with asyncio.Runner() as _loop:
+        yield
+
+
 def forget(text: str, what: str, facts: list[str], last: str = "") -> tuple[set[str], bool]:
     """Which facts are left after the sentence, and whether quotes are still used."""
     store = Store(":memory:")
@@ -110,7 +122,7 @@ def forget(text: str, what: str, facts: list[str], last: str = "") -> tuple[set[
             before.settle()
     store.add_memory(sara.id, "summary", "Sara sagte: «Hallo»", source=QUOTED_SUMMARY)
     context = ToolContext(store, sara, state, utterance=text)
-    asyncio.run(builtin_tools().call("forget", {"what": what}, context))
+    _loop.run(builtin_tools().call("forget", {"what": what}, context))
     left = {memory.text for memory in store.facts(sara.id)}
     return left, bool(store.memories(sara.id, kind="summary", source=QUOTED_SUMMARY))
 
@@ -376,7 +388,7 @@ def test_an_unclear_request_is_answered_with_what_to_say() -> None:
         sara = store.add_person("Sara", "owner")
         store.add_memory(sara.id, "fact", DENTIST)
         context = ToolContext(store, sara, ConversationState(store, recognizer=None), utterance=text)
-        return asyncio.run(builtin_tools().call("forget", {"what": DENTIST}, context)).say
+        return _loop.run(builtin_tools().call("forget", {"what": DENTIST}, context)).say
 
     for text in (
         "Mach das Licht aus und schmeiss das mit dem Zahnarzt weg.",

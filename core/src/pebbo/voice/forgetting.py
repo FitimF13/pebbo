@@ -16,6 +16,7 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import lru_cache
 from itertools import dropwhile, takewhile
 from typing import Literal
 
@@ -400,14 +401,22 @@ def _is_english(before: Sequence[str]) -> bool:
     return any(word in _ENGLISH_ARTICLES or word in _ENGLISH or word.endswith("'s") for word in before)
 
 
+@lru_cache(maxsize=1024)
+def _thing(word: str) -> tuple[bool, bool, bool]:
+    """Whether a word is an English thing, a German one, an entry. Kept, because a clause is read often."""
+    patterns = (_ENGLISH_THING, _GERMAN_THING, _ENTRY)
+    english, german, entry = (pattern.fullmatch(word) is not None for pattern in patterns)
+    return english, german, entry
+
+
 def _is_thing(words: Sequence[str], verb: _Verb) -> bool:
     """Whether these words name a reminder, a device or an entry, not something that was told."""
     for index, word in enumerate(words):
-        english = _ENGLISH_THING.fullmatch(word)
+        english, in_german, is_entry = _thing(word)
         entry = verb != "forget" and (
-            _ENTRY.fullmatch(word) or (word in ("entry", "entries") and words[index - 1] == "calendar")
+            is_entry or (word in ("entry", "entries") and words[index - 1] == "calendar")
         )
-        if not (english or entry or _GERMAN_THING.fullmatch(word)):
+        if not (english or entry or in_german):
             continue
         before, after = words[:index], words[index + 1 :]
         if any(w in _TELLING for w in before):
@@ -416,7 +425,7 @@ def _is_thing(words: Sequence[str], verb: _Verb) -> bool:
         article = before[-1:] == ["an"] and (english or word in ("appointment", "event"))
         if _follows_preposition(before) and not article:
             continue
-        german = _GERMAN_THING.fullmatch(word) and not _is_english(before)
+        german = in_german and not _is_english(before)
         if english and not german and _is_compound(word, after):
             continue
         if word.startswith("erinnerung") and (
