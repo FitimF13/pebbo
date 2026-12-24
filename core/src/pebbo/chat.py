@@ -6,6 +6,10 @@ registry while the language model answers, the registry checks the permissions, 
 tools' sentences are returned after the answer. Each phone keeps a short history of its
 own, so "vergiss das" still knows what "das" is.
 
+A conversation belongs to one pairing, named by the hash of the phone's token (decision 151).
+The database is asked whether that pairing still stands before a message is thought about,
+before each tool runs and before the answer goes out.
+
 What the routine tools say is the whole answer, because the model wrote its own before they ran.
 When the action agent fails or leaves something out, the reply says that nothing was done, and
 as long as a routine waits for a yes, the reply says that it is not saved.
@@ -89,6 +93,10 @@ class ChatUnavailable(Exception):
     """The language model could not be reached."""
 
 
+class NotPaired(Exception):
+    """The phone was unpaired, or its person removed, before the answer was ready."""
+
+
 @dataclass(frozen=True)
 class ChatReply:
     answer: str
@@ -142,9 +150,9 @@ def _open_note(state: ConversationState, person: Person) -> str:
 @dataclass
 class _Session:
     state: ConversationState
-    # Whose conversation it is. The database gives the numbers of removed phones and people away
-    # again, so the time of the pairing belongs to it as well.
-    owner: tuple[int, float | None]
+    # The hash of the token of the phone this conversation belongs to. The database gives the
+    # numbers of removed phones and people away again, a token is never given out twice.
+    pairing: str
     history: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=HISTORY_MESSAGES))
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -171,30 +179,56 @@ class TextChat:
         session = self._sessions.get(phone_id)
         return list(session.history) if session else []
 
-    async def reply(
-        self, phone_id: int, person: Person, text: str, *, paired_at: float | None = None
-    ) -> ChatReply:
-        """Answer a message. ``paired_at`` tells a phone from an earlier one with the same number."""
+    def _paired(self, phone_id: int, person: Person, pairing: str) -> bool:
+        """Whether the token still belongs to this phone and this person, as the database has it now."""
+        phone = self._store.phone_by_token_hash(pairing)
+        return (
+            phone is not None
+            and phone.id == phone_id
+            and phone.person_id == person.id
+            and self._store.person(person.id) is not None
+        )
+
+    def drop_unpaired(self) -> None:
+        """Forget the conversations of phones that are gone, for example with their person."""
+        for phone_id, session in list(self._sessions.items()):
+            if self._store.phone_by_token_hash(session.pairing) is None:
+                self.forget(phone_id)
+
+    async def reply(self, phone_id: int, person: Person, text: str, pairing: str) -> ChatReply:
+        """Answer a message from the phone whose token has the hash ``pairing``.
+
+        Raises :class:`NotPaired` if that pairing does not stand, also when it ends while Pebbo
+        thinks: then no tool runs any more, nothing is kept and no answer goes out.
+        """
+        self.drop_unpaired()
+        if not self._paired(phone_id, person, pairing):
+            raise NotPaired
         session = self._sessions.get(phone_id)
-        if session is None or session.owner != (person.id, paired_at):
+        if session is None or session.pairing != pairing:
             self.forget(phone_id)
             state = ConversationState(self._store, recognizer=None, by_phone=True)
-            session = _Session(state, (person.id, paired_at))
+            session = _Session(state, pairing)
             self._sessions[phone_id] = session
+
+        def paired() -> bool:
+            return self._paired(phone_id, person, pairing)
+
         async with session.lock:
             state = session.state
-            if state.ended:
-                raise ChatUnavailable
+            # An earlier message of this phone may have held the lock for a while.
+            if state.ended or not paired():
+                raise NotPaired
             state.person = person
             state.people_in_conversation.add(person.id)
             logger.log(TRANSCRIPT_LEVEL, "App message: {}", text)
             withdraw_if_asked(self._store, person, text)
             messages = [*session.history, {"role": "user", "content": text}]
             model = self._model()
-            agent = ActionAgent(state, model.base_url, model.decision_model, self._registry)
+            agent = ActionAgent(state, model.base_url, model.decision_model, self._registry, allowed=paired)
             initial: list[Any] = [dict(message) for message in messages]
             context = LLMContext(messages=initial)
-            extra = await agent.source_context()
+            extra = await agent.source_context(person)
             refresh(context, context_message(state, extra=extra, channel="app"))
             prompt = [dict(message) for message in context.get_messages() if isinstance(message, dict)]
             # Deciding and answering run at the same time, as in the voice conversation.
@@ -203,8 +237,10 @@ class TextChat:
                 asyncio.to_thread(complete, model.base_url, model.model, prompt),
                 return_exceptions=True,
             )
-            if state.ended:
-                raise ChatUnavailable
+            if state.ended or not paired():
+                if self._sessions.get(phone_id) is session:
+                    self.forget(phone_id)
+                raise NotPaired
             if isinstance(results, BaseException):
                 logger.warning("The action agent failed for the app: {}", type(results).__name__)
                 results = [("decision", UNDECIDED)]

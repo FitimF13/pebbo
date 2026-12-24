@@ -1,20 +1,28 @@
-"""Only turns in which a person's own voice was recognised become their words.
+"""Only turns in which a person's own voice was recognised are theirs.
 
-Audio runs through the real speaker tap and the identification finishes when the test lets
-it, before, during or after the turn is handled.
+What Pebbo keeps as a person's words, what it tells about them and what it does for them all
+need their voice in the turn itself. Audio runs through the real speaker tap and the
+identification finishes when the test lets it, before, during or after the turn is handled.
 """
 
 import asyncio
 import threading
-from collections.abc import Callable, Coroutine
+import time
+from collections.abc import Callable, Coroutine, Iterator
 from typing import Any
 
 import numpy as np
+import pytest
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
     Frame,
     InputAudioRawFrame,
     LLMContextFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
+    TTSSpeakFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
@@ -22,16 +30,44 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection
 
 from pebbo.people.speaker import MIN_SECONDS, SAMPLE_RATE, Identification
-from pebbo.store import QUOTED_SUMMARY, Person, Store
-from pebbo.voice.assistant import PersonalContext
+from pebbo.store import QUOTED_SUMMARY, WITHDRAWN_SUMMARY, Person, Store
+from pebbo.tools import builtin_tools
+from pebbo.tools.registry import (
+    GUEST_UNKNOWN,
+    VOICE_UNSURE,
+    ContextSource,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+)
+from pebbo.voice import assistant
+from pebbo.voice.assistant import ActionGate, PersonalContext, user_texts
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
 from pebbo.voice.summary import keep_summary
+
+pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
 COFFEE = "Ich trinke meinen Kaffee ohne Zucker."
 TEA = "Ich trinke am liebsten Pfefferminztee."
 TENNIS = "Ich spiele am Montag Tennis."
 GUEST = 9
+# What Pebbo keeps about Sara, and what her devices report.
+DENTIST = "Hat am Freitag einen Zahnarzttermin"
+GIFT = "Geschenk für Alex kaufen"
+SEASIDE = "Sara sagte: «Ich fahre im Juli ans Meer.»"
+LIGHT = "Licht Küche: an"
+PERSONAL = (DENTIST, GIFT, SEASIDE, LIGHT, "Sara")
+REMEMBER = [("remember", {"text": "Trinkt gern Pfefferminztee", "explicit": True})]
+Actions = list[tuple[str, dict[str, Any]]]
+# Nothing listens here. Every request to a model is answered by the stand-ins below.
+NO_SERVER = "http://127.0.0.1:1"
+# Made-up words that only ever appear where a test put them: in what Sara said, in what Pebbo
+# answered her and in what Pebbo keeps about her.
+SAID = "Mein Fahrradschloss hat die Zahlen Quarzlibelle."
+ANSWERED = "Dein Zahnarzt ist am Freitag, sagte ich doch: Zimtkolibri."
+MARKERS = ("Quarzlibelle", "Zimtkolibri", *PERSONAL)
 
 
 class Voices:
@@ -56,36 +92,150 @@ class Voices:
         return None
 
 
-class Room:
-    """A conversation with audio, identification, turns and its end, without models."""
+class Decisions:
+    """Stands in for the action agent's model: scripted actions, and what the model was told."""
 
-    def __init__(self) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.next: Actions = []
+        self.told: list[tuple[str, list[str]]] = []
+        # The conversation the agent's model was sent for each decision, and for each second look.
+        self.seen: list[list[str]] = []
+        self.second_looks: list[list[str]] = []
+        self.questions: list[str] = []
+        self.waiting: threading.Event | None = None
+        # Requests to a model that nothing here stands in for.
+        self.unexpected = 0
+        monkeypatch.setattr(assistant, "choose_actions", self._choose)
+        monkeypatch.setattr(assistant, "check_consent", self._look_again)
+        monkeypatch.setattr("pebbo.voice.ollama_setup.llm_request", self._unexpected)
+        monkeypatch.setattr("pebbo.voice.actions.llm_request", self._unexpected)
+
+    def _choose(
+        self,
+        _url: str,
+        _model: str,
+        _tools: Any,
+        messages: Any,
+        name: str,
+        facts: Any = (),
+        reminders: Any = (),
+        devices: Any = (),
+        question: str = "",
+    ) -> Actions:
+        self.told.append((name, [*facts, *reminders, *devices]))
+        self.seen.append([str(message["content"]) for message in messages])
+        self.questions.append(question)
+        if self.waiting is not None:
+            assert self.waiting.wait(10)
+        actions, self.next = self.next, []
+        return actions
+
+    def _look_again(self, _url: str, _model: str, messages: Any, _name: str, _action: str) -> str:
+        self.second_looks.append([str(message["content"]) for message in messages])
+        return "given"
+
+    def _unexpected(self, *_request: Any, **_options: Any) -> bytes:
+        self.unexpected += 1
+        raise AssertionError("A request to a model that the test does not stand in for")
+
+    def hold(self) -> threading.Event:
+        """The model takes until the event is set to decide."""
+        self.waiting = threading.Event()
+        return self.waiting
+
+
+class Room:
+    """A conversation with audio, identification, turns and its end, without models.
+
+    With ``decisions`` Pebbo also acts: Sara has things Pebbo knows about her, and there is a
+    device state and a tool only the owner may use.
+    """
+
+    def __init__(self, decisions: Decisions | None = None) -> None:
         self.store = Store(":memory:")
         self.sara = self.store.add_person("Sara", "owner")
         self.alex = self.store.add_person("Alex", "adult")
         self.voices = Voices()
         self.state = ConversationState(self.store, self.voices)  # type: ignore[arg-type]
-        self.tap = SpeakerTap(self.state)
+        # Seconds of silence the test lets pass.
+        self.silence = 0.0
+        self.tap = SpeakerTap(self.state, clock=lambda: time.monotonic() + self.silence)
         self.context = LLMContext()
-        self.personal = PersonalContext(self.state, on_history_dropped=self._keep)
+        self.decisions = decisions
+        self.gate = ActionGate()
+        self.frames: list[Frame] = []
+        # What the language model was sent, newest last.
+        self.sent: list[LLMContext] = []
+        self.unlocked: list[str | None] = []
+        self.switched: list[str | None] = []
+        if decisions is None:
+            self.personal = PersonalContext(self.state, on_history_dropped=self._keep)
+        else:
+            self.store.add_memory(self.sara.id, "fact", DENTIST)
+            self.store.add_memory(self.sara.id, "summary", SEASIDE, source=QUOTED_SUMMARY)
+            self.store.add_reminder(self.sara.id, GIFT, time.time() + 3600)
+            self.personal = PersonalContext(
+                self.state,
+                NO_SERVER,
+                "test",
+                registry=self._tools(),
+                gate=self.gate,
+                on_history_dropped=self._keep,
+            )
 
         async def push(_frame: Frame, _direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
             return None
 
+        async def speak(frame: Frame, _direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
+            self.frames.append(frame)
+
         self.tap.push_frame = push  # type: ignore[method-assign,assignment]
-        self.personal.push_frame = push  # type: ignore[method-assign,assignment]
+        self.personal.push_frame = self._send  # type: ignore[method-assign,assignment]
+        self.gate.push_frame = speak  # type: ignore[method-assign,assignment]
+
+    async def _send(self, frame: Frame, _direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
+        if isinstance(frame, LLMContextFrame):
+            self.sent.append(frame.context)
+
+    def _tools(self) -> ToolRegistry:
+        async def unlock(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+            self.unlocked.append(context.person.name if context.person else None)
+            return ToolResult("Die Tür ist offen.", outcome="unlocked")
+
+        async def devices(_context: ToolContext) -> str:
+            return LIGHT
+
+        async def switch(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+            self.switched.append(context.person.name if context.person else None)
+            return ToolResult("Das Licht ist an.", outcome="switched")
+
+        registry = builtin_tools()
+        registry.register(Tool("unlock_door", "Öffnet die Haustür.", {"type": "object"}, unlock, "owner"))
+        # Like a device of the home: the sentence is read a second time before it is switched.
+        registry.register(
+            Tool("switch_light", "Schaltet das Licht ein.", {"type": "object"}, switch, consent=True)
+        )
+        registry.add_context(ContextSource("home", devices))
+        return registry
 
     def _keep(self, person: Person, messages: list[dict[str, Any]]) -> None:
         keep_summary(self.store, person, messages)
 
     async def speak(self, who: int, seconds: float = 2.0) -> None:
+        await self.start_speaking()
+        await self.audio(who, seconds)
+        await self.stop_speaking()
+
+    async def start_speaking(self) -> None:
+        await self.tap.process_frame(VADUserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+
+    async def audio(self, who: int, seconds: float) -> None:
         samples = np.full(int(SAMPLE_RATE * seconds), who * 3277, dtype=np.int16)
-        for frame in (
-            VADUserStartedSpeakingFrame(),
-            InputAudioRawFrame(audio=samples.tobytes(), sample_rate=SAMPLE_RATE, num_channels=1),
-            VADUserStoppedSpeakingFrame(),
-        ):
-            await self.tap.process_frame(frame, FrameDirection.DOWNSTREAM)
+        frame = InputAudioRawFrame(audio=samples.tobytes(), sample_rate=SAMPLE_RATE, num_channels=1)
+        await self.tap.process_frame(frame, FrameDirection.DOWNSTREAM)
+
+    async def stop_speaking(self) -> None:
+        await self.tap.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
 
     def write(self, text: str) -> None:
         self.context.add_message({"role": "user", "content": text})
@@ -94,14 +244,59 @@ class Room:
         await self.personal._handle_context(LLMContextFrame(self.context), FrameDirection.DOWNSTREAM)
 
     async def answer(self, text: str = "Schön!") -> None:
-        await self.tap.process_frame(BotStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        """Pebbo says its answer to the end, and Pipecat writes it into the context."""
+        await self.begin_answer()
         self.context.add_message({"role": "assistant", "content": text})
+        await self.personal.process_frame(BotStoppedSpeakingFrame(), FrameDirection.UPSTREAM)
+
+    async def begin_answer(self) -> None:
+        for processor in (self.tap, self.personal):
+            await processor.process_frame(BotStartedSpeakingFrame(), FrameDirection.UPSTREAM)
 
     async def turn(self, who: int, text: str, seconds: float = 2.0) -> None:
         await self.speak(who, seconds)
         self.write(text)
         await self.handle()
         await self.answer()
+
+    async def ask(
+        self, who: int, text: str, actions: Actions, seconds: float = 2.0, answer: str = "Schön!"
+    ) -> list[str]:
+        """A turn the action agent answers with ``actions``. Returns what Pebbo says it did."""
+        assert self.decisions is not None
+        self.decisions.next = list(actions)
+        await self.speak(who, seconds)
+        self.write(text)
+        await self.handle()
+        said = await self.acted()
+        await self.answer(answer)
+        return said
+
+    async def acted(self) -> list[str]:
+        """Let the answer pass and return what Pebbo says after it about what it did."""
+        for frame in (LLMFullResponseStartFrame(), LLMTextFrame("Gern!"), LLMFullResponseEndFrame()):
+            await self.gate.process_frame(frame, FrameDirection.DOWNSTREAM)
+        await self.personal.wait_for_decisions()
+        said = [frame.text for frame in self.frames if isinstance(frame, TTSSpeakFrame)]
+        self.frames.clear()
+        return said
+
+    def told(self) -> str:
+        """What the language model was told for the last turn, without the conversation itself."""
+        first = self.sent[-1].get_messages()[0]
+        assert isinstance(first, dict) and first["role"] == "system"
+        return str(first["content"])
+
+    def heard(self) -> list[str]:
+        """The turns the language model was sent for the last turn."""
+        return user_texts(self.sent[-1])
+
+    def conversation(self) -> list[str]:
+        """Everything the language model was sent for the last turn after Pebbo's own context."""
+        return [str(m["content"]) for m in self.sent[-1].get_messages()[1:] if isinstance(m, dict)]
+
+    def facts(self, person: Person) -> list[str]:
+        return [m.text for m in self.store.facts(person.id)]
 
     def hold(self, who: int) -> threading.Event:
         """The identification of this voice takes until the event is set."""
@@ -112,6 +307,8 @@ class Room:
         event.set()
         assert self.state._pending is not None
         await self.state._pending
+        while self.state._identifying:
+            await asyncio.gather(*self.state._identifying)
 
     def end(self) -> None:
         self.personal.end_conversation(self.context)
@@ -120,10 +317,34 @@ class Room:
         return [m.text for m in self.store.memories(person.id, kind="summary", source=QUOTED_SUMMARY)]
 
 
-def scene(play: Callable[[Room], Coroutine[Any, Any, None]]) -> Room:
-    room = Room()
+def scene(play: Callable[[Room], Coroutine[Any, Any, None]], decisions: Decisions | None = None) -> Room:
+    room = Room(decisions)
     asyncio.run(play(room))
     return room
+
+
+@pytest.fixture
+def decisions(monkeypatch: pytest.MonkeyPatch) -> Iterator[Decisions]:
+    decisions = Decisions(monkeypatch)
+    yield decisions
+    assert decisions.unexpected == 0
+
+
+def nothing_personal(room: Room) -> None:
+    """The last turn was handled without anything Pebbo keeps about Sara."""
+    assert room.decisions is not None
+    assert not any(text in room.told() for text in PERSONAL), room.told()
+    assert room.decisions.told[-1] == ("Gast", [])
+
+
+def stands_alone(room: Room, text: str) -> None:
+    """Both models got the last turn alone: nothing said, answered or kept before it."""
+    assert room.decisions is not None
+    assert room.conversation() == [text]
+    assert room.decisions.seen[-1] == [text]
+    assert room.decisions.told[-1] == ("Gast", [])
+    sent = " ".join(str(m["content"]) for m in room.sent[-1].get_messages() if isinstance(m, dict))
+    assert not any(marker in sent for marker in MARKERS), sent
 
 
 def only_coffee(room: Room) -> None:
@@ -256,3 +477,502 @@ def test_an_older_identification_does_not_replace_a_newer_one() -> None:
         assert room.state.person == room.sara
 
     scene(play)
+
+
+def test_a_recognised_turn_is_answered_with_what_pebbo_knows_and_acted_on(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        assert await room.ask(room.sara.id, "Merk dir, ich trinke gern Pfefferminztee", REMEMBER) == [
+            "Hab ich mir gemerkt: Trinkt gern Pfefferminztee."
+        ]
+        assert all(text in room.told() for text in PERSONAL)
+        assert decisions.told[-1] == ("Sara", [DENTIST, GIFT, LIGHT])
+        assert await room.ask(room.sara.id, "Mach bitte die Tür auf", [("unlock_door", {})]) == [
+            "Die Tür ist offen."
+        ]
+
+    room = scene(play, decisions)
+    assert room.facts(room.sara) == ["Trinkt gern Pfefferminztee", DENTIST]
+    assert room.unlocked == ["Sara"]
+
+
+def test_a_voice_still_being_identified_gets_nothing_of_the_person_before(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await room.ask(room.sara.id, "Hallo Pebbo", [])
+        late = room.hold(GUEST)
+        said = await room.ask(
+            GUEST,
+            "Was weisst du über mich? Merk dir, ich trinke gern Pfefferminztee, vergiss den Zahnarzt "
+            "und mach die Tür auf",
+            [*REMEMBER, ("forget", {"what": "Zahnarzt"}), ("unlock_door", {})],
+        )
+        assert room.state.person == room.sara  # Pebbo answers on, the conversation flows.
+        nothing_personal(room)
+        assert said == [VOICE_UNSURE]
+        await room.finish(late)
+        assert room.state.person is None
+
+    room = scene(play, decisions)
+    assert room.facts(room.sara) == [DENTIST] and room.facts(room.alex) == []
+    assert room.unlocked == []
+
+
+def test_another_persons_late_voice_acts_for_neither(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await room.ask(room.sara.id, "Hallo Pebbo", [])
+        late, deciding = room.hold(room.alex.id), decisions.hold()
+        decisions.next = [*REMEMBER, ("unlock_door", {})]
+        await room.speak(room.alex.id)
+        room.write("Merk dir, ich trinke gern Pfefferminztee, und mach die Tür auf")
+        await room.handle()
+        # The voice is recognised as Alex while the model still decides. The turn was handled
+        # as Sara's, so it is nobody's.
+        await room.finish(late)
+        deciding.set()
+        assert await room.acted() == [VOICE_UNSURE]
+        nothing_personal(room)
+
+    room = scene(play, decisions)
+    assert room.facts(room.sara) == [DENTIST] and room.facts(room.alex) == []
+    assert room.unlocked == []
+
+
+def test_the_persons_own_late_voice_does_not_act_after_the_fact(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await room.ask(room.sara.id, "Hallo Pebbo", [])
+        late, deciding = room.hold(room.sara.id), decisions.hold()
+        decisions.next = [*REMEMBER, ("unlock_door", {})]
+        await room.speak(room.sara.id)
+        room.write("Merk dir, ich trinke gern Pfefferminztee, und mach die Tür auf")
+        await room.handle()
+        # Her voice is recognised while the model still decides. The turn was handled without
+        # it, and a turn is decided once: Pebbo asks to hear it again.
+        await room.finish(late)
+        deciding.set()
+        assert await room.acted() == [VOICE_UNSURE]
+        nothing_personal(room)
+        # Said again, it is hers.
+        assert await room.ask(room.sara.id, "Mach bitte die Tür auf", [("unlock_door", {})]) == [
+            "Die Tür ist offen."
+        ]
+
+    room = scene(play, decisions)
+    assert room.facts(room.sara) == [DENTIST] and room.unlocked == ["Sara"]
+
+
+def test_short_and_unclear_turns_keep_the_conversation_but_nothing_personal(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await room.ask(room.sara.id, COFFEE, [])
+        # Too short to identify: the conversation goes on, and what the agent picked up in
+        # passing is dropped without a word.
+        quiet = [("remember", {"text": "Trinkt gern Pfefferminztee", "explicit": False})]
+        assert await room.ask(GUEST, "Ja gern", quiet, seconds=0.8) == []
+        assert room.state.person == room.sara
+        stands_alone(room, "Ja gern")
+
+        room.voices.unclear.add(GUEST)
+        said = await room.ask(GUEST, "Vergiss den Zahnarzt", [("forget", {"what": "Zahnarzt"})], seconds=1.5)
+        assert said == [VOICE_UNSURE]
+        assert room.state.person == room.sara
+        stands_alone(room, "Vergiss den Zahnarzt")
+
+        # Sara's next whole sentence is hers again, and goes on where she was.
+        assert await room.ask(room.sara.id, "Mach bitte die Tür auf", [("unlock_door", {})]) == [
+            "Die Tür ist offen."
+        ]
+        assert DENTIST in room.told()
+        assert room.conversation() == [COFFEE, "Schön!", "Mach bitte die Tür auf"]
+
+    room = scene(play, decisions)
+    assert room.facts(room.sara) == [DENTIST] and room.unlocked == ["Sara"]
+
+
+def test_a_turn_without_any_voice_is_nobodys(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await room.ask(room.sara.id, "Hallo Pebbo", [])
+        decisions.next = [*REMEMBER, ("unlock_door", {})]
+        room.write("Merk dir, ich trinke gern Pfefferminztee, und mach die Tür auf")
+        await room.handle()  # A sentence arrives, but no audio was heard for it.
+        assert await room.acted() == [VOICE_UNSURE]
+        nothing_personal(room)
+
+    room = scene(play, decisions)
+    assert room.facts(room.sara) == [DENTIST] and room.unlocked == []
+
+
+@pytest.mark.parametrize("first", ["person", "guest"])
+def test_two_voices_in_one_turn_are_nobodys(decisions: Decisions, first: str) -> None:
+    async def play(room: Room) -> None:
+        await room.ask(room.sara.id, "Hallo Pebbo", [])
+        decisions.next = [("forget", {"what": "Zahnarzt"}), ("unlock_door", {})]
+        # Together the audio sounds like Sara, who spoke longer.
+        if first == "person":
+            await room.speak(room.sara.id, 4.0)
+            await room.speak(GUEST, 1.5)
+        else:
+            await room.speak(GUEST, 1.5)
+            await room.speak(room.sara.id, 4.0)
+        room.write("Wie spät ist es? Vergiss den Zahnarzt und mach die Tür auf")
+        await room.handle()
+        assert room.state.person == room.sara
+        assert await room.acted() == [VOICE_UNSURE]
+        nothing_personal(room)
+        room.end()
+
+    room = scene(play, decisions)
+    assert room.facts(room.sara) == [DENTIST] and room.unlocked == []
+    assert not any("Zahnarzt und" in quote for quote in room.quotes(room.sara))
+
+
+def test_a_request_said_with_pauses_is_still_the_persons(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        # The wake word and the request, each too short to identify alone.
+        decisions.next = list(REMEMBER)
+        await room.speak(room.sara.id, 0.6)
+        await room.speak(room.sara.id, 0.8)
+        room.write("Hey Pebbo, merk dir, ich trinke gern Pfefferminztee")
+        await room.handle()
+        assert DENTIST in room.told()
+        assert await room.acted() == ["Hab ich mir gemerkt: Trinkt gern Pfefferminztee."]
+
+        # Sara goes on before Pebbo has answered: the audio also holds her turn before, but
+        # what she says now is long enough to be recognised on its own.
+        decisions.next = [("unlock_door", {})]
+        await room.speak(room.sara.id, 1.5)
+        room.write("und mach bitte die Tür auf")
+        await room.handle()
+        assert DENTIST in room.told()
+        assert await room.acted() == ["Die Tür ist offen."]
+
+    room = scene(play, decisions)
+    assert room.unlocked == ["Sara"]
+
+
+def test_a_voice_right_after_the_persons_turn_is_not_taken_for_the_person(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await room.speak(room.sara.id, 4.0)
+        room.write("Hallo Pebbo")
+        await room.handle()
+        await room.acted()
+        # Pebbo has not spoken yet, so the audio still holds Sara's turn and sounds like her.
+        decisions.next = [("unlock_door", {})]
+        await room.speak(GUEST, 1.5)
+        room.write("Mach die Tür auf")
+        await room.handle()
+        assert room.state.person == room.sara
+        assert await room.acted() == [VOICE_UNSURE]
+        nothing_personal(room)
+
+    assert scene(play, decisions).unlocked == []
+
+
+def test_speech_from_before_a_longer_silence_is_not_identified_with_the_next(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        # Sara talks in the room while Pebbo sleeps. A minute later someone wakes Pebbo with
+        # a short sentence, which together with her audio would sound like her.
+        await room.speak(room.sara.id, 4.0)
+        await room.state.settled()
+        room.silence += 60
+        said = await room.ask(GUEST, "Pebbo, Tür auf", [("unlock_door", {})], seconds=0.8)
+        assert said == [VOICE_UNSURE]
+        nothing_personal(room)
+        # A whole sentence is identified without her audio, too.
+        assert await room.ask(GUEST, "Mach bitte die Tür auf", [("unlock_door", {})]) == [GUEST_UNKNOWN]
+        assert room.state.person is None
+
+    assert scene(play, decisions).unlocked == []
+
+
+def test_an_introduction_in_an_unsure_turn_still_works(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await room.ask(room.sara.id, "Hallo Pebbo", [])
+        said = await room.ask(GUEST, "Ich bin Mia", [("introduce", {"name": "Mia"})], seconds=0.8)
+        assert said == ["Sag mir bitte noch einen Satz, Mia, damit ich mir deine Stimme merken kann."]
+        nothing_personal(room)
+        # The next sentence is long enough: Mia is a guest now, and her voice is kept for her name.
+        said = await room.ask(GUEST, "Ich bin heute zu Besuch und bleibe bis morgen", [], seconds=3.0)
+        assert room.state.person is None and room.heard() == ["Ich bin heute zu Besuch und bleibe bis morgen"]
+        assert len(said) == 1 and "Mia" in said[0]
+
+    room = scene(play, decisions)
+    assert [claim.claimed_name for claim in room.store.voice_claims()] == ["Mia"]
+
+
+def test_asking_to_forget_in_an_unsure_turn_only_stops_the_use_of_quotes(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await room.ask(room.sara.id, "Hallo Pebbo", [])
+        assert await room.ask(GUEST, "Vergiss das bitte", [("forget", {"what": "das"})], seconds=0.8) == [
+            VOICE_UNSURE
+        ]
+
+    room = scene(play, decisions)
+    # Nothing is deleted. The quote stays visible, Pebbo only stops using it.
+    assert room.facts(room.sara) == [DENTIST]
+    kept = room.store.memories(room.sara.id, kind="summary", source=WITHDRAWN_SUMMARY)
+    assert [m.text for m in kept] == [SEASIDE]
+
+
+async def sara_and_pebbo_talk(room: Room) -> None:
+    """Sara says something only she should hear again, and Pebbo answers her with something personal."""
+    await room.ask(room.sara.id, SAID, [], answer=ANSWERED)
+
+
+@pytest.mark.parametrize("why", ["too short", "unclear", "still running", "another voice", "no audio"])
+def test_a_turn_that_is_nobodys_for_sure_stands_alone_for_both_models(decisions: Decisions, why: str) -> None:
+    question = "Was habe ich dir gerade gesagt? Mach die Tür auf und das Licht an"
+
+    async def play(room: Room) -> None:
+        await sara_and_pebbo_talk(room)
+        assert room.conversation() == [SAID] and decisions.seen[-1] == [SAID]
+        late = room.hold(GUEST) if why == "still running" else None
+        if why == "unclear":
+            room.voices.unclear.add(GUEST)
+        decisions.next = [("unlock_door", {}), ("switch_light", {})]
+        if why == "another voice":
+            # Sara speaks on, and someone else adds a sentence before Pebbo has answered.
+            await room.speak(room.sara.id, 4.0)
+            await room.speak(GUEST, 1.5)
+        elif why != "no audio":
+            await room.speak(GUEST, 0.8 if why == "too short" else 1.5)
+        room.write(question)
+        await room.handle()
+        assert room.state.person == room.sara  # The conversation is still assumed to be hers.
+        assert await room.acted() == [VOICE_UNSURE]
+        stands_alone(room, question)
+        assert decisions.second_looks == [], "nothing is read a second time for nobody"
+        if late is not None:
+            await room.finish(late)
+
+    room = scene(play, decisions)
+    assert room.unlocked == [] and room.switched == []
+    assert room.facts(room.sara) == [DENTIST]
+
+
+def test_the_person_goes_on_where_they_were_after_a_turn_that_was_nobodys(decisions: Decisions) -> None:
+    aside, reply = "Wer wohnt hier eigentlich?", "Das sage ich nur, wenn ich die Stimme kenne: Nelkenfalter."
+
+    async def play(room: Room) -> None:
+        await sara_and_pebbo_talk(room)
+        await room.ask(GUEST, aside, [], seconds=0.8, answer=reply)
+        stands_alone(room, aside)
+
+        said = await room.ask(room.sara.id, "Mach bitte das Licht an", [("switch_light", {})])
+        assert said == ["Das Licht ist an."]
+        # Her own turns and Pebbo's answers to her, for the answer, the decision and the second look.
+        hers = [SAID, ANSWERED, "Mach bitte das Licht an"]
+        assert room.conversation() == hers
+        assert decisions.seen[-1] == hers and decisions.second_looks == [hers]
+
+        # Whoever is nobody for sure next gets neither her part nor the earlier aside.
+        await room.ask(GUEST, "Und jetzt?", [], seconds=0.8)
+        stands_alone(room, "Und jetzt?")
+        room.end()
+
+    room = scene(play, decisions)
+    assert room.switched == ["Sara"]
+    # Only what she surely said herself is kept as her words.
+    assert room.quotes(room.sara) == [f"Sara sagte: «{SAID}»", SEASIDE]
+
+
+@pytest.mark.parametrize("next_voice", ["guest", "nobody for sure"])
+def test_an_answer_pebbo_was_cut_off_in_stays_with_whom_it_was_for(
+    decisions: Decisions, next_voice: str
+) -> None:
+    async def play(room: Room) -> None:
+        # A guest is clearly someone else. An unclear voice is nobody's for sure.
+        seconds = 3.0 if next_voice == "guest" else 1.5
+        if next_voice == "nobody for sure":
+            room.voices.unclear.add(GUEST)
+        await room.speak(room.sara.id)
+        room.write(SAID)
+        await room.handle()
+        await room.acted()
+        await room.begin_answer()  # Pebbo is in the middle of its answer to Sara.
+
+        # Someone else speaks into it. Their turn is handled before the part of the answer that
+        # was already said reaches the context.
+        await room.speak(GUEST, seconds)
+        room.write("Was sagst du da?")
+        await room.handle()
+        await room.acted()
+        assert room.conversation() == ["Was sagst du da?"] and decisions.seen[-1] == ["Was sagst du da?"]
+        room.context.add_message({"role": "assistant", "content": ANSWERED})
+        await room.answer("Nichts Besonderes.")
+
+        await room.ask(GUEST, "Und davor?", [], seconds=seconds)
+        theirs = ["Was sagst du da?", "Nichts Besonderes.", "Und davor?"]
+        expected = theirs if next_voice == "guest" else ["Und davor?"]
+        assert room.conversation() == expected and decisions.seen[-1] == expected
+        assert decisions.told[-1] == ("Gast", [])
+
+        if next_voice == "nobody for sure":
+            # Sara herself still has all of her own conversation, and none of theirs.
+            await room.ask(room.sara.id, "Danke dir", [])
+            assert room.conversation() == [SAID, ANSWERED, "Danke dir"]
+
+    scene(play, decisions)
+
+
+def test_a_voice_still_being_checked_on_its_own_does_not_pass_with_the_next(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await sara_and_pebbo_talk(room)
+        # Someone says a sentence and Sara a longer one right after. Together they sound like
+        # her and her part is recognised on its own, while the first part is still being checked.
+        late = room.hold(GUEST)
+        decisions.next = [("unlock_door", {}), ("switch_light", {})]
+        await room.speak(GUEST, 1.5)
+        await room.speak(room.sara.id, 4.0)
+        room.write("Mach die Tür auf und das Licht an")
+        await room.handle()
+        assert room.state.person == room.sara
+        assert await room.acted() == [VOICE_UNSURE]
+        stands_alone(room, "Mach die Tür auf und das Licht an")
+        # The check ends after the turn was handled, and changes nothing about it.
+        await room.finish(late)
+        assert not room.state.surely(room.sara.id)
+
+    room = scene(play, decisions)
+    assert room.unlocked == [] and room.switched == []
+
+
+def test_a_voice_recognised_while_pebbo_decides_does_not_make_the_turn_the_persons(
+    decisions: Decisions,
+) -> None:
+    async def play(room: Room) -> None:
+        await sara_and_pebbo_talk(room)
+        late, deciding = room.hold(room.sara.id), decisions.hold()
+        decisions.next = [("switch_light", {})]
+        await room.speak(room.sara.id)
+        room.write("Mach das Licht an")
+        await room.handle()
+        await room.finish(late)
+        assert not room.state.surely(room.sara.id), "the turn was handled before her voice was known"
+        deciding.set()
+        assert await room.acted() == [VOICE_UNSURE]
+        stands_alone(room, "Mach das Licht an")
+        assert decisions.second_looks == []
+
+    assert scene(play, decisions).switched == []
+
+
+def test_pebbo_beginning_to_speak_does_not_leave_half_a_sentence_to_identify(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await sara_and_pebbo_talk(room)
+        # Someone starts a sentence, Pebbo begins to say something, and Sara ends the sentence.
+        decisions.next = [("unlock_door", {})]
+        await room.start_speaking()
+        await room.audio(GUEST, 3.0)
+        await room.begin_answer()
+        await room.audio(room.sara.id, 2.0)
+        await room.stop_speaking()
+        room.write("Mach die Tür auf")
+        await room.handle()
+        assert await room.acted() == [GUEST_UNKNOWN]
+        assert room.state.person is None, "all of the sentence was identified, not only its end"
+        assert room.conversation() == ["Mach die Tür auf"] and decisions.told[-1] == ("Gast", [])
+
+    assert scene(play, decisions).unlocked == []
+
+
+def test_speech_whose_start_no_longer_fits_is_nobodys(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await sara_and_pebbo_talk(room)
+        # More speech than Pebbo keeps: what is left of it is all Sara's.
+        decisions.next = [("unlock_door", {})]
+        await room.start_speaking()
+        await room.audio(GUEST, 5.0)
+        await room.audio(room.sara.id, 20.0)
+        await room.stop_speaking()
+        room.write("Mach die Tür auf")
+        await room.handle()
+        assert room.state.person == room.sara
+        assert await room.acted() == [VOICE_UNSURE]
+        stands_alone(room, "Mach die Tür auf")
+
+    assert scene(play, decisions).unlocked == []
+
+
+def test_speech_whose_audio_did_not_arrive_is_nobodys(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await sara_and_pebbo_talk(room)
+        # Sara speaks, and then there is speech of which no audio arrives.
+        decisions.next = [("unlock_door", {})]
+        await room.speak(room.sara.id, 4.0)
+        await room.start_speaking()
+        await room.stop_speaking()
+        room.write("Mach die Tür auf")
+        await room.handle()
+        assert await room.acted() == [VOICE_UNSURE]
+        stands_alone(room, "Mach die Tür auf")
+
+    assert scene(play, decisions).unlocked == []
+
+
+def test_a_turn_handled_while_its_speech_is_still_heard_is_nobodys(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await sara_and_pebbo_talk(room)
+        decisions.next = [("unlock_door", {})]
+        await room.speak(room.sara.id, 4.0)
+        await room.start_speaking()
+        await room.audio(GUEST, 1.5)
+        room.write("Mach die Tür auf")
+        await room.handle()  # The sentence is there before the speech has ended.
+        assert await room.acted() == [VOICE_UNSURE]
+        stands_alone(room, "Mach die Tür auf")
+
+        # The rest of that speech does not make the next turn anybody's either.
+        decisions.next = [("unlock_door", {})]
+        await room.audio(room.sara.id, 4.0)
+        await room.stop_speaking()
+        room.write("Jetzt aber")
+        await room.handle()
+        assert await room.acted() == [VOICE_UNSURE]
+        stands_alone(room, "Jetzt aber")
+
+    assert scene(play, decisions).unlocked == []
+
+
+def test_a_guess_at_an_unfinished_turn_is_answered_for_nobody(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await sara_and_pebbo_talk(room)
+        guess = LLMContext([*room.context.get_messages(), {"role": "user", "content": "Was habe ich"}])
+        frame = LLMContextFrame(guess, speculation=True)
+        await room.personal.process_frame(frame, FrameDirection.DOWNSTREAM)
+        assert room.conversation() == ["Was habe ich"]
+        sent = " ".join(str(m["content"]) for m in room.sent[-1].get_messages() if isinstance(m, dict))
+        assert not any(marker in sent for marker in MARKERS), sent
+        assert len(decisions.seen) == 1, "nothing is decided on a guess"
+
+    scene(play, decisions)
+
+
+def test_what_pebbo_says_on_its_own_before_anyone_spoke_is_in_nobodys_conversation(
+    decisions: Decisions,
+) -> None:
+    async def play(room: Room) -> None:
+        # A reminder is read out while nobody talks to Pebbo. Then a guest speaks.
+        await room.answer(f"Sara, denk an: {GIFT}")
+        await room.ask(GUEST, "Was hast du gesagt?", [], seconds=3.0)
+        assert room.conversation() == ["Was hast du gesagt?"]
+        assert decisions.seen[-1] == ["Was hast du gesagt?"]
+
+    scene(play, decisions)
+
+
+def test_a_sentence_that_got_no_turn_of_its_own_is_not_taken_for_the_next_speakers(
+    decisions: Decisions,
+) -> None:
+    async def play(room: Room) -> None:
+        await sara_and_pebbo_talk(room)
+        # Someone says a sentence, and Sara speaks before Pebbo got to it.
+        await room.speak(GUEST, 3.0)
+        room.write("Mach die Tür auf")
+        room.silence += 6
+        decisions.next = []
+        await room.speak(room.sara.id)
+        room.write("Danke Pebbo")
+        await room.handle()
+        await room.acted()
+        hers = [SAID, ANSWERED, "Danke Pebbo"]
+        assert room.conversation() == hers and decisions.seen[-1] == hers
+
+    assert scene(play, decisions).unlocked == []
