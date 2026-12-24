@@ -20,20 +20,20 @@ An N100 mini PC is too slow for the language model and speech recognition. It on
    `PEBBO_HOST=0.0.0.0 uv run pebbo serve` (PowerShell: `$env:PEBBO_HOST = "0.0.0.0"`). Windows asks once whether Python may accept connections: allow it for private networks only. Bodies can then reach the core, but the control centre and the PC app still answer only on this computer.
 2. **Build the firmware** with the core's address, in an ESP-IDF 6.1 terminal:
    `python hardware/firmware/build_firmware.py --core http://<address of the PC>:8100`.
-   The image is written to `hardware/firmware/out/pebbo-box-3.bin`. Give the PC a fixed address in the router, so the body always finds it.
+   There is no default: the address must be given, as a numeric IPv4 address on the home network. It becomes part of the firmware, and the body talks to no other server. Give the PC a fixed address in the router first, because another address needs a new image. The image is written to `hardware/firmware/out/pebbo-box-3.bin`, with a record of what it was built from next to it. If there is no record, the build did not finish. See [building the firmware](#building-the-firmware).
 3. **Flash it** with the BOX-3 connected by USB, from the same terminal:
    ```sh
    python -m esptool --chip esp32s3 erase_flash
    python -m esptool --chip esp32s3 write_flash 0x0 hardware/firmware/out/pebbo-box-3.bin
    ```
-   Erasing first removes old settings. That matters if the BOX-3 ran the stock xiaozhi firmware: with old settings left over it could fall back to the manufacturer's cloud.
-4. **Wi-Fi.** On first start the body opens a hotspot named `Xiaozhi-XXXX`. Join it with a phone, open `http://192.168.4.1` and enter the home Wi-Fi. Under "Advanced", the OTA address can be changed later without rebuilding the firmware.
+   Both steps remove the saved settings, also those of an earlier Pebbo image: the body then needs the Wi-Fi password and pairing again. If settings survive because only the program was written from the build folder, the firmware ignores every saved server and deletes it at the next start. The Wi-Fi and the pairing with the same core stay.
+4. **Wi-Fi.** On first start the body opens a hotspot named `Xiaozhi-XXXX`. Join it with a phone, open `http://192.168.4.1` and enter the home Wi-Fi. The core cannot be chosen there: the field for a server that the stock firmware shows under "Advanced" is hidden. The page belongs to a component that Pebbo does not change, so it still saves a server that someone sends to it directly. The body never uses that server and deletes it at the next start.
 5. **Pair it.** The body shows and says a six-digit code. Open the control centre, section **Geräte**, and enter the code. The body connects and Pebbo greets you. A removed body must pair again.
 6. **Talk.** Say "Hey Pebbo" as with the PC app. Pressing the cap mutes the microphones. A click on the BOX-3's boot button (left side, under the case) pauses and resumes listening.
 
 ## How it works
 
-The body runs the open-source [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) firmware (MIT) with Pebbo's own board code ([hardware/firmware/](../hardware/firmware/)). Pebbo's core speaks the firmware's protocol itself, so the body never contacts the manufacturer's servers:
+The body runs the open-source [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) firmware (MIT) with Pebbo's own board code ([hardware/firmware/](../hardware/firmware/)). Pebbo's core speaks the firmware's protocol itself, so the body never contacts the manufacturer's servers (see [what the firmware can reach](#what-the-firmware-can-reach)):
 
 | Step | Endpoint | What happens |
 | --- | --- | --- |
@@ -49,3 +49,45 @@ The body runs the open-source [xiaozhi-esp32](https://github.com/78/xiaozhi-esp3
 cd core
 uv run python tools/device_sim.py script.json --pair --out reply.wav
 ```
+
+## What the firmware can reach
+
+The stock firmware contacts its manufacturer's server at every start, takes any server from its settings, falls back to an MQTT broker, and downloads firmware, faces and announcements from addresses that a server sends. Pebbo's build removes or refuses all of this (decision 112). The firmware opens connections only to the core that was named when it was built:
+
+| Path in the stock firmware | In Pebbo's firmware |
+| --- | --- |
+| Default server of the manufacturer | The core's address is built in; the build stops without one |
+| Another server from the settings or the setup page | Never used, not even one on the home network. Deleted at start, together with a token from another server. A changed core needs a new image |
+| Address of the conversation, as the server names it | Not used. It follows from the core's address |
+| MQTT and UDP connection, with a name lookup of the broker | The firmware's MQTT protocol is not compiled in, and every MQTT, UDP or TLS connection is refused. Saved MQTT settings are deleted at start |
+| Firmware updates over the air | Every download is refused, also one that the core asks for. New firmware comes by USB |
+| Download of faces and announcements, upload of screenshots | Refused: requests go only to the core's two setup addresses |
+| Sending sound to a debugging computer, Bluetooth setup, crash dumps | Not compiled in |
+| Internet time (NTP), also from the router | Off. The core sends the time |
+| Weather, location, usage statistics | None found in the firmware's own code |
+
+The check sits where connections are opened ([core_only_network.cc](../hardware/firmware/pebbo-box-3/core_only_network.cc)): a TCP connection goes to the core's address and port or fails, HTTP requests go only to the two addresses under `/xiaozhi/ota/`, and TLS, UDP and MQTT always fail. A network library that the firmware links still contains code for TLS, UDP and MQTT, but Pebbo's board never hands it out. The body still takes part in the home network as every device does: it joins the Wi-Fi and asks the router for an address (DHCP).
+
+During Wi-Fi setup the body runs an open hotspot with a web page. Someone within range could join it in that time.
+
+## Building the firmware
+
+`build_firmware.py` builds from pinned sources only, so that the same sources give the same firmware. It never writes to a device.
+
+- **Pinned:** the full commits of xiaozhi-esp32 (2.6.0 and 13 commits, 2026-11-19) and of ESP-IDF (v6.1, 2026-08-25), the compiler (`esp-15.2.0_20251204`), and all components with exact versions and checksums ([idf_component.yml](../hardware/firmware/xiaozhi/idf_component.yml), [dependencies.lock](../hardware/firmware/xiaozhi/dependencies.lock)). The build stops if one of them differs, or if git reports changed or additional files in ESP-IDF. Files that ESP-IDF's own `.gitignore` names are not noticed.
+- **Pebbo's changes:** a small patch ([pebbo.patch](../hardware/firmware/xiaozhi/pebbo.patch)), settings ([sdkconfig.pebbo](../hardware/firmware/xiaozhi/sdkconfig.pebbo)) and the board code ([pebbo-box-3/](../hardware/firmware/pebbo-box-3/)). The build stops if a setting has no effect.
+- **Contacted while building:** `github.com` for the firmware sources, `components.espressif.com` and `components-file.espressif.com` for the components. The build script installs nothing with pip. Components go into a folder of the build, not into the shared cache.
+- **Checked afterwards:** every web address inside the program must be the core's, the body's own setup page or the name of the SVG format. This finds addresses that are written out, not ones that are put together while the firmware runs; those are stopped by the check above. The record next to the image (`pebbo-box-3.json`) lists the revisions and SHA-256 sums.
+- **Earlier results:** before it starts, the build moves the last image and its record to `hardware/firmware/out/earlier/`, so a build that fails leaves nothing that looks new. Nothing in there is deleted.
+- **For checking only:** with `--core http://127.0.0.1:8100` the image is called `pebbo-box-3-check.bin`. A body with it can reach nothing, also no core at home from older settings.
+- **Installing ESP-IDF:** Espressif's ESP-IDF Installation Manager sends usage data by default, among them the operating system and redacted error messages ([its own list](https://docs.espressif.com/projects/idf-im-ui/en/latest/general_info.html#privacy-and-data-collection)). Switch that off before installing: untick the box on the first page, or set `EIM_DO_NOT_TRACK=1` for the command line. Pebbo's build never starts the manager.
+
+**Last checked build** (2026-12-24, on Windows, for 127.0.0.1, nothing flashed): about nine minutes, the program fills 65 percent of its partition.
+
+| Part | Bytes | SHA-256 |
+| --- | --- | --- |
+| Program | 2,691,312 | `35385af04fcd3a7ce2a5d0b4b06624824c8e75e74a99478ed1f2d91e6b5be44d` |
+| Faces and font | 1,430,237 | `cfc66f53b19e5a11d5f4028b19aeb4d8d4d12bef2bcbe2aad14e6ac162575853` |
+| Image | 9,818,845 | `e3d659f395171ec19cb48f7eddc3e3ca30ce02002c97add0e220005e5565f5bd` |
+
+A second build in another new folder on the same computer gave exactly the same image, byte for byte. Other computers and systems were not compared. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.

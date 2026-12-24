@@ -3,18 +3,19 @@
 // Changes for Pebbo:
 // - a warm WS2812B light chain (ring, wings, cap) on the bracket's PMOD header;
 // - Pebbo listens all the time once it is connected, because the core recognises
-//   "Hey Pebbo" itself. The BOOT button pauses and resumes listening.
+//   "Hey Pebbo" itself. The BOOT button pauses and resumes listening;
+// - the network reaches the Pebbo core and nothing else (core_only_network.h).
 #include "wifi_board.h"
 #include "led/circular_strip.h"
 #include <esp_timer.h>
 #include "codecs/box_audio_codec.h"
 #include "display/display.h"
-#include "display/emote_display.h"
 #include "display/lcd_display.h"
 #include "esp_lcd_ili9341.h"
 #include "application.h"
 #include "button.h"
 #include "config.h"
+#include "core_only_network.h"
 
 #include <esp_log.h>
 #include <esp_lcd_panel_vendor.h>
@@ -224,22 +225,24 @@ private:
         esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
         esp_lcd_panel_disp_on_off(panel, true);
 
-#if CONFIG_USE_EMOTE_MESSAGE_STYLE
-        display_ = new emote::EmoteDisplay(panel, panel_io, DISPLAY_WIDTH, DISPLAY_HEIGHT);
-#else
         display_ = new SpiLcdDisplay(panel_io, panel,
             DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
-#endif
     }
 
 public:
     PebboBox3Board() : boot_button_(BOOT_BUTTON_GPIO) {
+        CoreOnlyNetwork::ForgetOtherServers();
         InitializeI2c();
         InitializeSpi();
         InitializeIli9341Display();
         InitializeButtons();
         GetBacklight()->RestoreBrightness();
         InitializeContinuousListening();
+    }
+
+    virtual NetworkInterface* GetNetwork() override {
+        static CoreOnlyNetwork network;
+        return &network;
     }
 
     virtual Led* GetLed() override {

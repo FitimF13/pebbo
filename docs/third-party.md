@@ -24,7 +24,14 @@ Pebbo downloads these models once and then runs them locally. Each keeps its own
 | pywin32 | Dependency of the MCP SDK on Windows | PSF | PyPI |
 | cryptography | Encrypting stored credentials with Fernet (decision 109). Already installed as a dependency of the WebRTC library and PyJWT, now also used directly. Version 50.0.2, published 2026-09-30. It computes locally and Pebbo uses no part of it that opens a connection; no telemetry was found in the installed sources. | Apache-2.0 or BSD-3-Clause | [pyca/cryptography](https://github.com/pyca/cryptography) |
 
-Home Assistant and Music Assistant run as separate programs and are not bundled.
+Home Assistant and Music Assistant run as separate programs and are not bundled. The [home stack](home-stack.md) lets Docker download their images from the projects' own registry onto the owner's computer, pinned by digest:
+
+| Image | Used for | Licence | Source |
+| --- | --- | --- | --- |
+| `ghcr.io/home-assistant/home-assistant` 2026.12.2 | Smart home hub of the home stack, and the Python that runs Pebbo's three helper scripts | Apache-2.0 | [home-assistant/core](https://github.com/home-assistant/core) |
+| `ghcr.io/music-assistant/server` 2.10.16 | Music server of the home stack | Apache-2.0. Its image contains an FFmpeg built with GPL and non-free options, see the [licence note](home-stack.md#audit-of-2026-12-23) | [music-assistant/server](https://github.com/music-assistant/server) |
+
+Both were audited for outbound calls on 2026-12-23 and run without a route to the internet.
 
 ## Software for the phone app and the control centre
 
@@ -54,10 +61,24 @@ The app has no in-app QR scanner: expo-camera scans codes on Android with Google
 | Component | Used for | Licence | Source |
 | --- | --- | --- | --- |
 | xiaozhi-esp32 firmware | Firmware of Pebbo bodies, built with Pebbo's board code | MIT | [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) |
-| ESP-IDF | Building the firmware | Apache-2.0 | [Espressif](https://github.com/espressif/esp-idf) |
+| ESP-IDF 6.1 | Building the firmware, and its libraries inside it | Apache-2.0, with parts under other permissive licences | [Espressif](https://github.com/espressif/esp-idf) |
+| esp-wifi-connect, esp-ml307 | Wi-Fi setup, HTTP and WebSocket in the firmware | MIT | [78](https://github.com/78) |
+| cJSON, LVGL | JSON and drawing in the firmware | MIT | [cJSON](https://github.com/DaveGamble/cJSON), [LVGL](https://github.com/lvgl/lvgl) |
+| xiaozhi-fonts, uart-uhci | Packaged fonts and serial driver in the firmware | Apache-2.0 as declared by the packages. The fonts inside have their own licences, see the next row | [78](https://github.com/78) |
+| Noto Sans, Noto Emoji, Material Symbols | Text, symbols and icons in the firmware, converted in xiaozhi-fonts | Noto [SIL Open Font License 1.1](https://github.com/notofonts/latin-greek-cyrillic/blob/main/OFL.txt), Material Symbols Apache-2.0 | [Noto](https://github.com/notofonts), [Noto Emoji](https://github.com/google/fonts/tree/main/ofl/notoemoji), [Material](https://github.com/google/material-design-icons) |
+| Montserrat, Font Awesome 5 Free | LVGL's built-in font in the firmware | SIL Open Font License 1.1 | [Montserrat](https://github.com/JulietaUla/Montserrat), [Font Awesome](https://github.com/FortAwesome/Font-Awesome/tree/5.x) |
+| esp-sr, esp_audio_codec, esp_audio_effects, esp_image_effects, esp_new_jpeg, gmf_fft | Echo cancellation, Opus, resampling and pictures in the firmware, partly as compiled libraries | Espressif's modified MIT licence: free to use, only with Espressif products | [Espressif component registry](https://components.espressif.com) |
+| esp-dsp, dl_fft, mqtt, esp_codec_dev, esp_lvgl_port, esp_lcd_ili9341, button, led_strip, cmake_utilities | Drivers and helpers in the firmware | Apache-2.0, dl_fft MIT | [Espressif component registry](https://components.espressif.com) |
 | PyAV (FFmpeg with libopus) | Opus audio for bodies in the core | BSD-3-Clause, bundled FFmpeg LGPL-2.1 | [PyAV](https://github.com/PyAV-Org/PyAV) |
 | build123d | Building the case (development only) | Apache-2.0 | [build123d](https://github.com/gumyr/build123d) |
 | VTK | Case preview images (development only) | BSD-3-Clause | [VTK](https://vtk.org) |
+
+The exact versions of the firmware's components are in [idf_component.yml](../hardware/firmware/xiaozhi/idf_component.yml). Checked on 2026-12-23 for the pinned versions (decision 112):
+
+- All of them were public for at least 7 days. xiaozhi-fonts 2.0.1 and dl_fft 0.8.1 were newer and not taken.
+- Their readable source code contains no usage statistics, internet time or downloads of their own. What the firmware itself could contact and how that is closed is listed under [what the firmware can reach](devices.md#what-the-firmware-can-reach).
+- The package xiaozhi-fonts names the Noto fonts as its source but contains no copy of the Open Font License. Whoever passes on an image must add that licence and the copyright notices of the fonts.
+- Pebbo does not distribute firmware images. The libraries under Espressif's licence may only be used with Espressif chips, which the BOX-3 has. They cannot be read as source code; that they reach nothing rests on the network check in Pebbo's board code and on the search of the finished program for addresses.
 
 Voices in the Kyutai voice collection marked as non-commercial (Expresso, EARS) must not be used as Pebbo defaults.
 
