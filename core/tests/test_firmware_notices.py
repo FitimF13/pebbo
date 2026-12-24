@@ -225,6 +225,39 @@ def test_open_points_cannot_be_left_out(
     assert notices.check_inventory(inventory, LOCK) == ["The open points are missing or empty"]
 
 
+def test_the_flash_source_has_its_evidence_and_cannot_drop_out(
+    notices: ModuleType, inventory: dict[str, Any], own_notices: Path
+) -> None:
+    item = "libspi_flash.a(spi_flash_hpm_enable.c.obj)"
+    entry = next(entry for entry in inventory["image"] if entry["name"] == "ESP-IDF")
+    assert "libspi_flash.a" in entry["objects"]
+    assert "spi_flash_hpm_enable.c, git blob 6b303b0d01473b8627f77abee2c830fd7e152df2" in entry["evidence"]
+    assert item in notices.checked_objects()
+    entry["objects"].remove("libspi_flash.a")
+    assert any(item in problem for problem in notices.check_inventory(inventory, LOCK))
+
+
+def test_holders_named_only_in_headers_stay_open_until_their_notice_is_here(
+    inventory: dict[str, Any],
+) -> None:
+    gap = next(gap for gap in inventory["gaps"] if gap["about"] == "Header files")
+    texts = "\n".join(
+        path.read_text(encoding="utf-8") for path in (FIRMWARE / "notices" / "texts").glob("*.txt")
+    )
+    for holder in (
+        "Dominik Spies",
+        "Jasper Verschueren",
+        "Joel Cunningham",
+        "Dirk Ziegelmeier",
+        "Marc Boucher",
+        "Global Election Systems",
+        "Francesco Giancane",
+        "Qualcomm Atheros",
+        "EDGEMTech",
+    ):
+        assert (holder in gap["missing"]) != (holder in texts), holder
+
+
 def test_only_objects_with_bytes_in_the_image_count(notices: ModuleType) -> None:
     text = """Archive member included
  .text 0x42000000 0x10 before/libmap.a(header.c.obj)

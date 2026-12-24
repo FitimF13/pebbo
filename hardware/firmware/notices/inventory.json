@@ -666,7 +666,7 @@
       "texts": [
         "apache-2.0.txt"
       ],
-      "evidence": "LICENSE and docs/en/COPYRIGHT.rst of the pinned commit, and the headers of the linked source files. Includes the bootloader."
+      "evidence": "LICENSE and docs/en/COPYRIGHT.rst of the pinned commit, and the headers of the linked source files. Includes the bootloader. Among them components/spi_flash/spi_flash_hpm_enable.c, git blob 6b303b0d01473b8627f77abee2c830fd7e152df2: 2020-2026 Espressif Systems (Shanghai) CO LTD, Apache-2.0."
     },
     {
       "name": "Wi-Fi, radio and coexistence libraries of ESP-IDF",
@@ -977,9 +977,9 @@
       "missing": "The name of the copyright holder."
     },
     {
-      "about": "Source and header files",
-      "known": "The notices of the linked source files that are public were read, except the one named here.",
-      "missing": "The header of spi_flash_hpm_enable.c in ESP-IDF, and notices that stand only in included header files."
+      "about": "Header files",
+      "known": "740 of the 1371 objects were compiled in the checked build, from 746 source files: 545 name a holder that the texts here name too, 178 name none and lie in packages or projects with a notice of their own (gifdec.c is a separate open point), 23 are generated. The build's dependency records name 1830 headers for these objects: 1193 name a holder that the texts here name too, 389 name none, 233 are the compiler's own (229 with the notice of the GCC runtime exception, 4 under Apache-2.0 WITH LLVM-exception) and 2 are generated.",
+      "missing": "Which headers put code or data into the image; the records only show that the compiler read them. 13 headers, read for 89 objects, name holders missing from the texts here: Dominik Spies, Jasper Verschueren, Joel Cunningham (Garmin International), Dirk Ziegelmeier, Marc Boucher and Global Election Systems in lwIP, Francesco Giancane in ESP-IDF, Qualcomm Atheros in wpa_supplicant, EDGEMTech in LVGL. For the other 631 objects, from compiled libraries, the headers are unknown. Names were compared, not the wording of each licence."
     },
     {
       "about": "GCC runtime objects",

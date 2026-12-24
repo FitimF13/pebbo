@@ -38,6 +38,7 @@ The check cannot see:
 
 - fonts or other content inside an object file whose name does not show it. It goes by names such as `font_..._20_4` and `.ogg`
 - third-party code inside Espressif's compiled libraries, or copied into a file without a notice
+- notices that stand only in included header files. What is known about them is in the open points
 - a finished image. It compares the names of the packed assets and the font, and does not check that the linker's records belong to a particular image
 - whether an attribution is right. That was done by reading
 
