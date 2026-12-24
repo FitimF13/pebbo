@@ -100,15 +100,15 @@ During Wi-Fi setup the body runs an open hotspot with a web page. Someone within
 - **For checking only:** with `--core http://127.0.0.1:8100` the image is called `pebbo-box-3-check.bin`. A body with it can reach nothing, also no core at home from older settings.
 - **Installing ESP-IDF:** Espressif's ESP-IDF Installation Manager sends usage data by default, among them the operating system and redacted error messages ([its own list](https://docs.espressif.com/projects/idf-im-ui/en/latest/general_info.html#privacy-and-data-collection)). Switch that off before installing: untick the box on the first page, or set `EIM_DO_NOT_TRACK=1` for the command line. Pebbo's build never starts the manager.
 
-**Last checked build** (2026-12-24, on Windows, for 127.0.0.1, nothing flashed): about nine minutes, the program fills 65 percent of its partition.
+**Last checked build** (2026-12-24, on Windows, for 127.0.0.1, nothing flashed), with the code that the simulator tests: about twelve minutes, the program fills 65 percent of its partition.
 
 | Part | Bytes | SHA-256 |
 | --- | --- | --- |
-| Program | 2,691,312 | `35385af04fcd3a7ce2a5d0b4b06624824c8e75e74a99478ed1f2d91e6b5be44d` |
+| Program | 2,695,248 | `e8194614b3d87c49d58f4fcbc0c97c9b79d55716aff507271c0ef8b136094a8b` |
 | Faces and font | 1,430,237 | `cfc66f53b19e5a11d5f4028b19aeb4d8d4d12bef2bcbe2aad14e6ac162575853` |
-| Image | 9,818,845 | `e3d659f395171ec19cb48f7eddc3e3ca30ce02002c97add0e220005e5565f5bd` |
+| Image | 9,818,845 | `b0c17e730a38cf07a9905e023bb8e7e94064bcb41355938611d0a7da859be590` |
 
-A second build in another new folder on the same computer gave exactly the same image, byte for byte. Other computers and systems were not compared. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.
+This image was built once. Whether a build can be repeated was checked with the image before it, from the same pinned sources, components and settings: a second build in another new folder on the same computer gave exactly the same image, byte for byte. Other computers and systems were not compared. The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.
 
 ## The simulator
 
