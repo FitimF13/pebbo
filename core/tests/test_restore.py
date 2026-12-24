@@ -711,7 +711,6 @@ def test_nothing_that_exists_is_ever_written_to(
     full.mkdir()
     (full / "note.txt").write_text("someone else's")
     file.write_text("a file")
-    before = files(tmp_path)
 
     refused = [data_dir, empty, full, file, target, data_dir / "inside", data_dir / "keys" / "inside"]
     refused += [into / "missing" / "parent", file / "below", Path(into.anchor), into.parent / ".."]
@@ -730,12 +729,18 @@ def test_nothing_that_exists_is_ever_written_to(
         assert sys.platform == "win32"
     if sys.platform == "win32":
         refused.append(into.with_name("stream:name"))
+
+    # files() follows links to files, so the baseline must include the links we just made.
+    before = files(tmp_path)
+    link_targets = {path: path.readlink() for path in into.parent.iterdir() if path.is_symlink()}
     for place in refused:
         for options in ((), ("--dry-run",)):
             code, report = cli("restore", target, "--into", place, *options)
             assert code == 2 and re.search("Give a new|This place", text(report)), place
 
     assert files(tmp_path) == before
+    for link, destination in link_targets.items():
+        assert link.is_symlink() and link.readlink() == destination
     assert not (into.parent / "nowhere").exists() and not into.exists()
 
 
