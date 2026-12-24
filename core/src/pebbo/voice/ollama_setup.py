@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -17,14 +18,21 @@ def _api(base_url: str, path: str, body: dict[str, Any], timeout: float) -> byte
     return fetch(f"{server}{path}", body, timeout=timeout)
 
 
-def llm_request(base_url: str, path: str, body: dict[str, Any], timeout: float) -> bytes:
+def llm_request(
+    base_url: str,
+    path: str,
+    body: dict[str, Any],
+    timeout: float,
+    *,
+    allowed: Callable[[], bool] | None = None,
+) -> bytes:
     """A request to the Ollama server of a compute device, on this computer or the home network.
 
     Unlike model preparation, conversations, decisions and routine drafts also run on other
     computers the owner listed (see ``pebbo.models_router``). Public addresses, proxies and
     redirects are refused (see ``pebbo.local_http``).
     """
-    return fetch(f"{server_url(base_url)}{path}", body, timeout=timeout)
+    return fetch(f"{server_url(base_url)}{path}", body, timeout=timeout, allowed=allowed)
 
 
 def create_model(base_url: str, model: str, base_model: str) -> None:

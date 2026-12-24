@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from pebbo.store import Store
+from pebbo.store import Person, Store
 
 SAMPLE_RATE = 16_000
 # Measured with CAM++ on real recordings: the same person scores at least 0.60, different
@@ -93,8 +93,13 @@ class SpeakerRecognizer:
         person_id, score = best_match(embedding, self._store.voiceprints())
         return Identification(person_id, score, embedding)
 
-    def learn(self, person_id: int, embedding: np.ndarray) -> None:
-        """Strengthen a person's fingerprint with a confident sample."""
-        current = self._store.voiceprints().get(person_id)
-        vector, samples = merged(current[0] if current else None, current[1] if current else 0, embedding)
-        self._store.save_voiceprint(person_id, vector, samples)
+    def learn(self, person: Person, embedding: np.ndarray) -> None:
+        """Strengthen a person's fingerprint with a confident sample.
+
+        A fingerprint deleted in the meantime does not come back.
+        """
+        current = self._store.voiceprints().get(person.id)
+        if current is None:
+            return
+        vector, samples = merged(*current, embedding)
+        self._store.save_voiceprint(person.id, vector, samples, epoch=person.voice_epoch)

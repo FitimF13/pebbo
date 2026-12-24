@@ -100,8 +100,11 @@ def create_app(
     )
 
     from pebbo.access import LocalAccess
+    from pebbo.restored import SamePage
 
-    app.add_middleware(LocalAccess)
+    if store is not None:
+        app.add_middleware(SamePage, mark=store.restored_mark)
+    app.add_middleware(LocalAccess)  # Added last, so it looks at a request first.
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_request: Request, error: RequestValidationError) -> JSONResponse:

@@ -1,6 +1,6 @@
 """Render the case from the STL files in print/, next to the concept image for comparison.
 
-    uv run --with vtk --with pillow python render.py
+Run it in the CAD environment from ../README.md. It needs vtk, pillow and, for the source, build123d.
 """
 
 from __future__ import annotations

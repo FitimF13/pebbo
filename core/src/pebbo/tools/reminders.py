@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
+from decimal import Decimal
+from math import isnan
 from typing import Any
 
 from pebbo import clock
@@ -14,6 +16,8 @@ from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, sp
 SAME_TASK = 0.75
 # Two reminders for the same task closer than this are the same reminder said twice.
 SAME_REMINDER_SECONDS = 10 * 60
+_MAX_DELAY_MESSAGE = "Erinnerungen gehen höchstens ein Jahr im Voraus."
+_INVALID_MINUTES_MESSAGE = "Die Anzahl Minuten ist keine Zahl."
 _LEAD = re.compile(
     r"^\s*(?:(?:bitte\s+)?erinnere?\s+(?:mich|dich|[A-ZÄÖÜ][\wäöüß-]*)\s+(?:bitte\s+)?(?:daran,?\s*|an\s+|ans\s+)?"
     r"|denk\s+dran:?\s*|nicht\s+vergessen:?\s*)",
@@ -27,24 +31,35 @@ def reminder_task(text: str) -> str:
     return task[:1].upper() + task[1:] if task else text.strip()
 
 
-def spoken(timestamp: float) -> str:
-    return clock.spoken_datetime(datetime.fromtimestamp(timestamp, clock.timezone()))
+def _spoken_due(moment: datetime) -> str:
+    return clock.spoken_datetime(moment) + clock.spoken_side(moment)
 
 
 def due_moment(arguments: dict[str, Any]) -> datetime:
     """When a reminder is due: in a number of minutes from now, or at a local date and time.
 
     Relative times are short for the model to write and leave no room for arithmetic errors.
+    They are real elapsed time, also when the clocks change in between.
     """
     minutes = arguments.get("in_minutes")
     if minutes not in (None, ""):
         try:
             value = float(minutes)
+        except OverflowError as error:
+            raise ValueError(_MAX_DELAY_MESSAGE) from error
         except (TypeError, ValueError) as error:
-            raise ValueError("Die Anzahl Minuten ist keine Zahl.") from error
-        if not 0 < value <= 366 * 24 * 60:
-            raise ValueError("Erinnerungen gehen höchstens ein Jahr im Voraus.")
-        return clock.now() + timedelta(minutes=value)
+            raise ValueError(_INVALID_MINUTES_MESSAGE) from error
+        if isinstance(minutes, bool) or isnan(value):
+            raise ValueError(_INVALID_MINUTES_MESSAGE)
+        limit = clock.MAX_REMINDER_AHEAD // timedelta(minutes=1)
+        # Only at the limit can float rounding hide that a decimal string exceeds it.
+        if value == limit and isinstance(minutes, str) and Decimal(minutes) > limit:
+            raise ValueError(_MAX_DELAY_MESSAGE)
+        if 0 < value <= limit:
+            elapsed = timedelta(minutes=value)
+            if elapsed:
+                return clock.after(clock.now(), elapsed)
+        raise ValueError(_MAX_DELAY_MESSAGE)
     return clock.parse_due(text_argument(arguments, "due"))
 
 
@@ -58,20 +73,26 @@ async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     if not task:
         return ToolResult(ok=False, outcome="empty")
     store = context.store
+    due_at = moment.timestamp()
     same = next(
         (
             r
             for r in store.reminders(person.id)
-            if abs(r.due_at - moment.timestamp()) <= SAME_REMINDER_SECONDS
+            if abs(r.due_at - due_at) <= SAME_REMINDER_SECONDS
             and similarity(r.text, task) >= SAME_TASK
+            and not clock.different_occurrences(moment, datetime.fromtimestamp(r.due_at, moment.tzinfo))
         ),
         None,
     )
     if same is not None:
-        return ToolResult(f"Die Erinnerung habe ich schon: {spoken(same.due_at)}.", outcome="known")
-    store.add_reminder(person.id, task, moment.timestamp())
+        existing = datetime.fromtimestamp(same.due_at, moment.tzinfo)
+        return ToolResult(f"Die Erinnerung habe ich schon: {_spoken_due(existing)}.", outcome="known")
+    try:
+        store.add_reminder(person.id, task, due_at, epoch=person.voice_epoch)
+    except LookupError:
+        return ToolResult(ok=False, outcome="revoked")
     return ToolResult(
-        f"Ich erinnere dich {clock.spoken_datetime(moment)}: {task}.",
+        f"Ich erinnere dich {_spoken_due(moment)}: {task}.",
         outcome="planned",
         data={"text": task, "due": moment.isoformat()},
     )
@@ -84,7 +105,11 @@ async def cancel_reminder(context: ToolContext, arguments: dict[str, Any]) -> To
     best = max(reminders, key=lambda r: (overlap(r.text, what), similarity(r.text, what)), default=None)
     if best is None or (overlap(best.text, what) == 0 and len(reminders) > 1):
         return ToolResult("Diese Erinnerung habe ich nicht gefunden.", ok=False, outcome="missing")
-    context.store.cancel_reminder(best.id)
+    try:
+        if not context.store.cancel_reminder(best.id, for_person=person):
+            return ToolResult(ok=False, outcome="changed")
+    except LookupError:
+        return ToolResult(ok=False, outcome="revoked")
     return ToolResult(f"Erinnerung gelöscht: {best.text}.", outcome="deleted", data={"text": best.text})
 
 
@@ -110,7 +135,7 @@ def register_reminder_tools(registry: ToolRegistry) -> None:
                     },
                     "due": {
                         "type": "string",
-                        "description": "Für eine Uhrzeit oder einen Tag: lokal im Format JJJJ-MM-TTTHH:MM",
+                        "description": "Für ein Datum mit Uhrzeit: lokal im Format JJJJ-MM-TTTHH:MM",
                     },
                 },
                 "required": ["text"],
