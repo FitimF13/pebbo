@@ -22,11 +22,14 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from loguru import logger
 
 from pebbo.store import Person, Store
+
+if TYPE_CHECKING:
+    from pebbo.routines.storage import Routine
 
 # everyone: also guests. household: recognised household members. owner: only the owner.
 Permission = Literal["everyone", "household", "owner"]
@@ -86,6 +89,8 @@ class ToolContext:
     # Whether a routine was started by the clock alone. Only the scheduler sets it. Without it, for
     # example after somebody was heard arriving, no approval of a routine covers its calls.
     by_clock: bool = False
+    # The version of the routine that runs. Its number alone could be another routine's by now.
+    routine_version: str = ""
     # The hash of the token of the phone the call comes from, if it comes from one. An approval
     # asked for through a phone is void once that pairing ends.
     pairing: str = ""
@@ -190,8 +195,12 @@ class Guard(Protocol):
     async def check(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult | None:
         """``None`` lets the call run. A result is returned instead of running it."""
 
-    async def approve_routine(self, routine_id: int) -> None:
-        """Remember what the owner approved with a routine, right after they approved it."""
+    async def approve_routine(self, shown: Routine, approver: Callable[[], Person | None]) -> Routine | None:
+        """Activate the version of a routine the owner approves, together with what that covers.
+
+        ``approver`` is asked last, when nothing is waited for any more: who approves, or ``None``
+        if the yes no longer counts. Returns the active routine, or ``None`` if nothing changed.
+        """
 
 
 class ToolRegistry:

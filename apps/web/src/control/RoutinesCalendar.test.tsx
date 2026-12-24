@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
-import { button, clickAndConfirm, mockCore, press, renderPanel } from '../test/core';
+import { button, clickAndConfirm, confirm, mockCore, press, refuse, renderPanel } from '../test/core';
 import type { Person } from './api';
 import { Calendar } from './Calendar';
 import { Routines } from './Routines';
@@ -23,10 +23,11 @@ const routine = {
 
 const responses: Record<string, unknown> = {
   '/routines': [
-    { ...routine, id: 1, name: 'Guten Morgen', status: 'active', description: 'Jeden Tag um 07:00 sage ich «Guten Morgen».' },
+    { ...routine, id: 1, version: 'morning-1', name: 'Guten Morgen', status: 'active', description: 'Jeden Tag um 07:00 sage ich «Guten Morgen».' },
     {
       ...routine,
       id: 2,
+      version: 'arrival-1',
       person_id: 2,
       name: 'Alex kommt',
       status: 'draft',
@@ -75,9 +76,9 @@ test('lists routines, approves, pauses, tries and shows the run log', async () =
   expect(screen.getByText(/Mia · braucht die Freigabe des Besitzers/)).toBeDefined();
 
   fireEvent.click(button('Freigeben: Alex kommt'));
-  await core.received('POST', '/routines/2/status', { status: 'active' });
+  await core.received('POST', '/routines/2/status', { status: 'active', version: 'arrival-1' });
   fireEvent.click(button('Pausieren: Guten Morgen'));
-  await core.received('POST', '/routines/1/status', { status: 'paused' });
+  await core.received('POST', '/routines/1/status', { status: 'paused', version: 'morning-1' });
   fireEvent.click(button('Testen: Guten Morgen'));
   expect(await screen.findByText('Wenn «Guten Morgen» jetzt liefe, würde ich «Guten Morgen» sagen.')).toBeDefined();
 
@@ -90,7 +91,7 @@ test('lists routines, approves, pauses, tries and shows the run log', async () =
   expect(runs.textContent).toContain('Aktion: sage ich «Guten Morgen» (gesprochen)');
 
   clickAndConfirm('Löschen: Guten Morgen');
-  await core.received('DELETE', '/routines/1');
+  await core.received('DELETE', '/routines/1?version=morning-1');
 });
 
 test('pausing, resuming and approving keep the keyboard focus', async () => {
@@ -117,6 +118,27 @@ test('pausing, resuming and approving keep the keyboard focus', async () => {
   press('Freigeben: Alex kommt');
   await waitFor(() => expect(screen.queryByText('Wartet auf Freigabe')).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(screen.getByText(/^Alex kommt/).closest('li')));
+});
+
+test('decides about the version that was shown and says when it is out of date', async () => {
+  const [shown] = responses['/routines'] as object[];
+  const replaced = { ...shown, version: 'evening-1', name: 'Guten Abend', created_at: 5, description: 'Jeden Tag um 20:00 sage ich «Guten Abend».' };
+  let listed = shown;
+  const outdated = refuse(409, 'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.');
+  const core = mockCore({ ...responses, '/routines': () => [listed], 'DELETE /routines/1?version=morning-1': outdated });
+  renderPanel(<Routines people={people} />, 'en');
+  await screen.findByText('Jeden Tag um 07:00 sage ich «Guten Morgen».');
+
+  // Another routine gets the number while the question about the first one is open.
+  press('Delete: Guten Morgen');
+  listed = replaced;
+  confirm('Delete');
+
+  expect(await screen.findByText('This view of the routine is out of date. Read it again and then decide.')).toBeDefined();
+  expect(await screen.findByText('Jeden Tag um 20:00 sage ich «Guten Abend».')).toBeDefined();
+  expect(core.calls.filter((call) => call.method === 'DELETE').map((call) => call.url)).toEqual(['/routines/1?version=morning-1']);
+  clickAndConfirm('Delete: Guten Abend');
+  await core.received('DELETE', '/routines/1?version=evening-1');
 });
 
 test('explains in English why a calendar could not be read', async () => {

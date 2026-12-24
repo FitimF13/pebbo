@@ -95,6 +95,9 @@ A routine is not a way around this. Its tool actions pass the same check on ever
 
 - When the owner approves a routine, on their phone or in the control centre ([safety rules](routines.md#safety-rules)), Pebbo remembers each step it spelled out, together with the devices the step reaches in a device list read at that moment, what they need and the rules that apply to them.
 - Only a routine that the clock starts is covered: a time, sunrise or sunset, with no other conditions than weekdays, a time window and quiet hours. Pebbo notices that someone arrives, leaves or is at home by their voice, and a device that starts a routine may be one that anyone can switch by voice. A voice never approves anything, so steps that need an approval wait on every such run, also when the owner approved the routine. Steps that need none run as always.
+- The approval is for exactly the version of the routine that the owner was shown or read ([which version a decision is for](routines.md#which-version-a-decision-is-for)). Pebbo reads the devices first. If the routine was changed, deleted or replaced meanwhile, if the owner is another person by then or if the phone the yes came from is no longer paired, nothing is approved. Otherwise the routine becomes active, and the steps and the log entry are stored in the same step, or none of it is.
+- An approval counts for what comes after it. A time that had passed when the owner approved does not start the routine later.
+- A run that started before the routine was paused, approved again or replaced is not covered by an approval given since. Its remaining steps that need one wait.
 - A run is covered by that approval only while all of it is the same: the routine is active, what starts it and its conditions are what they were, the person who approved it is still the owner, the tool is defined as it was, and the step reaches exactly the same devices under the same rules. The read-back alone is not enough. "Alles im Flur ausschalten" reads the same after a new device moved into the hall, but the step then waits for a new approval.
 - A rule the owner sets later for a device or tool of an approved step makes the step wait again, also when the rule would relax it.
 - Everything else a routine calls is held like any other call. Approving a routine does not give it the owner's rights.
@@ -116,6 +119,7 @@ A backup holds the approvals as they were when it was made. Whatever was denied,
 | Calls that were running | Failed and never repeated, also done when the core starts. |
 | Numbers of requests and rules | Never reused. A yes from a screen that was open before the restore finds no request. |
 | Approved routines (`approval_grants`) | Must not count on their own, because the owner may have paused or changed a routine since. The restore has to delete them, and the owner approves the routines again. This is not built yet. |
+| Versions of routines | Drawn again when the core starts, so no page or question from before the restore can decide about a routine. This also needs the core to be stopped while the database is replaced. |
 | Rules, and which server is Home Assistant | Come back as they were in the backup. The restore has to show them to the owner to check, because a stricter rule made since is lost. This is not built yet. |
 | Paired phones | A phone that was removed since is paired again. The restore has to let the owner check or end the pairings. This is not built yet. |
 
