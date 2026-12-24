@@ -336,6 +336,13 @@ def test_evidence_that_calls_something_open_needs_an_open_point(
     assert notices.check_inventory(inventory, LOCK) == []
 
 
+def test_every_open_point_is_named_by_an_entry(notices: ModuleType, inventory: dict[str, Any]) -> None:
+    named = {point for entry in inventory["image"] for point in entry.get("open", [])}
+    assert named == {gap["about"] for gap in inventory["gaps"]}
+    inventory["gaps"] = [gap for gap in inventory["gaps"] if gap["about"] != "Header files"]
+    assert notices.check_inventory(inventory, LOCK) == ["An open point is missing: Header files"]
+
+
 def test_third_party_code_in_the_audio_and_picture_libraries_is_open(inventory: dict[str, Any]) -> None:
     about = "Compiled audio and picture libraries"
     names = {entry["name"] for entry in inventory["image"] if about in entry.get("open", [])}
@@ -610,6 +617,16 @@ def test_the_choice_between_licences_stays_open(notices: ModuleType, inventory: 
     [
         ("esp-idf/new.h\tnot recognised\t1", "esp-idf/new.h: terms that are not recognised"),
         ("esp-idf/new.h\tno terms\t1", "esp-idf/new.h: has no terms, and no record of where they are"),
+        ("esp-idf/new.h\tGPL-2.0-only\t1", "esp-idf/new.h: only under the GPL: GPL-2.0-only"),
+        ("esp-idf/new.h\tMIT; LGPL\t1", "esp-idf/new.h: only under the GPL: LGPL"),
+        (
+            "esp-idf/new.h\tMIT AND (GPL-2.0-only OR GPL-3.0-only)\t1",
+            "esp-idf/new.h: only under the GPL: MIT AND (GPL-2.0-only OR GPL-3.0-only)",
+        ),
+        (
+            "esp-idf/new.h\tGPL-3.0-only WITH GCC-exception-3.1\t1",
+            "esp-idf/new.h: only under the GPL: GPL-3.0-only WITH GCC-exception-3.1",
+        ),
         ("esp-idf/new.h\tno terms", "headers.txt: A line is not understood, or there is none"),
     ],
 )

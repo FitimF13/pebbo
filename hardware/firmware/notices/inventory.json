@@ -504,7 +504,8 @@
       ],
       "evidence": "LICENSE of the package. Three of its objects were compiled in the checked build, the others came compiled. The build's settings turn the wake word off and select no command model, and the packed assets have no model file.",
       "open": [
-        "Compiled libraries of esp-sr"
+        "Compiled libraries of esp-sr",
+        "Header files"
       ]
     },
     {
@@ -540,7 +541,8 @@
       "evidence": "LICENSE of the package. Its settings and headers offer several codecs. The linked objects have no copyright line, so which of them belong to which codec is an open point.",
       "open": [
         "Opus in esp_audio_codec",
-        "Compiled audio and picture libraries"
+        "Compiled audio and picture libraries",
+        "Header files"
       ]
     },
     {
@@ -575,7 +577,8 @@
       ],
       "evidence": "LICENSE of the package, the same text as that of esp_audio_codec.",
       "open": [
-        "Compiled audio and picture libraries"
+        "Compiled audio and picture libraries",
+        "Header files"
       ]
     },
     {
@@ -593,7 +596,8 @@
       ],
       "evidence": "LICENSE of the package.",
       "open": [
-        "Compiled audio and picture libraries"
+        "Compiled audio and picture libraries",
+        "Header files"
       ]
     },
     {
@@ -611,7 +615,8 @@
       ],
       "evidence": "LICENSE of the package. It came compiled. Two of its headers, which were only read, name the same holder without terms.",
       "open": [
-        "Compiled audio and picture libraries"
+        "Compiled audio and picture libraries",
+        "Header files"
       ]
     },
     {
@@ -923,7 +928,10 @@
       "texts": [
         "apache-2.0.txt"
       ],
-      "evidence": "Compiled libraries. LICENSE of esp32-wifi-lib, esp-phy-lib and esp-coex-lib at the commits ESP-IDF pins."
+      "evidence": "Compiled libraries. LICENSE of esp32-wifi-lib, esp-phy-lib and esp-coex-lib at the commits ESP-IDF pins.",
+      "open": [
+        "Header files"
+      ]
     },
     {
       "name": "FreeBSD net80211 in the Wi-Fi library",

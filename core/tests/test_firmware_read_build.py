@@ -336,6 +336,30 @@ def test_an_object_without_a_record_is_refused_unless_it_is_assembler(
         reader.headers_read([A], ninja, {}, sources)
 
 
+def test_objects_without_a_readable_source_are_counted_and_named(
+    reader: ModuleType, build: Path, sources: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert not any("no source" in fact for fact in reader.read_build(build, sources, {}).facts)
+    start, sound = "liba.a(start.S.obj)", "liba.a(sound.ogg.S.obj)"
+    made = f"{sources.folders['xiaozhi-esp32'].as_posix()}/build/sound.ogg.S"
+    for stage, inner in reader.STAGES:
+        base = build / "build" / inner
+        ninja = (base / "build.ninja").read_text(encoding="utf-8")
+        ninja = ninja.replace(" | other", " esp-idf/a/start.S.obj esp-idf/a/sound.ogg.S.obj | other")
+        (base / "build.ninja").write_text(ninja, encoding="utf-8")
+        with (base / ".ninja_deps").open("rb") as record:
+            deps = reader.read_deps(record.read())
+        (base / ".ninja_deps").write_bytes(ninja_record({**deps, "esp-idf/a/sound.ogg.S.obj": [made]}))
+        lines = [" .text  0x42000080  0x10 esp-idf/a/" + start, " .text  0x42000090  0x10 esp-idf/a/" + sound]
+        text = (base / f"{stage}.map").read_text(encoding="utf-8")
+        text = text.replace("OUTPUT(x.elf)", "\n".join([*lines, "OUTPUT(x.elf)"]))
+        (base / f"{stage}.map").write_text(text, encoding="utf-8")
+    monkeypatch.setattr(reader.notices, "checked_objects", lambda: {A, B, start, sound})
+    facts = reader.read_build(build, sources, {}).facts
+    assert f"1 assembler objects without a record of Ninja, so no source or header was read: {start}" in facts
+    assert f"1 objects have no source but files that the build wrote itself: {sound}" in facts
+
+
 def test_a_file_outside_the_sources_is_named_without_its_folder(reader: ModuleType, sources: Any) -> None:
     root = sources.folders["esp-idf"].as_posix()
     assert sources.name(f"{root}/a/../b/./x.h") == "esp-idf/b/x.h"
@@ -415,7 +439,7 @@ def test_readelf_is_only_taken_from_the_compiler_package(reader: ModuleType, tmp
         list(reader.dump_lines(tmp_path / "a.elf", tmp_path))
 
 
-@pytest.mark.parametrize("complaint", [0, 1, 1_000_000])
+@pytest.mark.parametrize("complaint", [0, 1000, 1_000_000])
 def test_a_complaint_of_readelf_is_an_error_and_never_stops_the_reading(
     reader: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, complaint: int
 ) -> None:
@@ -423,7 +447,12 @@ def test_a_complaint_of_readelf_is_an_error_and_never_stops_the_reading(
     tool.parent.mkdir()
     tool.write_text("", encoding="utf-8")
     # More than a pipe holds, written before the first line of the table.
-    code = f"import sys; sys.stderr.write('x' * {complaint}); sys.stderr.flush(); print('one'); print('two')"
+    folder = f"{tmp_path.as_posix()}/"
+    text = f"readelf: Error: {folder}a.elf: bad\\nmore\\n"
+    code = (
+        f"import sys; sys.stderr.write(('{text}' * {complaint})[:{complaint}]); sys.stderr.flush();"
+        " print('one'); print('two')"
+    )
     popen = subprocess.Popen
 
     def fake(command: list[str], **options: Any) -> Any:
@@ -438,8 +467,12 @@ def test_a_complaint_of_readelf_is_an_error_and_never_stops_the_reading(
     lines = reader.dump_lines(tmp_path / "a.elf", tmp_path)
     assert [next(lines).strip(), next(lines).strip()] == ["one", "two"]
     if complaint:
-        with pytest.raises(ValueError, match=r"readelf did not read a\.elf without a complaint"):
+        with pytest.raises(ValueError, match="readelf did not read") as error:
             next(lines)
+        # The first line, without the folders of this computer.
+        assert str(error.value) == (
+            "readelf did not read a.elf without a complaint: readelf: Error: a.elf: bad"
+        )
     else:
         assert list(lines) == []
 
@@ -561,6 +594,9 @@ SPDX = "SPDX-License-Identifier"
         (f"// {SPDX}: MIT AND", ["not recognised"]),
         (f"// {SPDX}: MIT WITH (Zlib)", ["not recognised"]),
         (f"// {SPDX}: MIT\n//   AND GPL-2.0-only", ["not recognised"]),
+        (f"// {SPDX}: MIT\n// and GPL-2.0-only", ["not recognised"]),
+        (f"// {SPDX}: MIT\n// , GPL-2.0-only", ["not recognised"]),
+        (f"// {SPDX}: MIT\n// Android headers", ["MIT"]),
         ("// SPDX-Licence-Identifer: MIT", ["not recognised"]),
         ("// SPDX-FileContributor: 2020 Example Ltd", []),
     ],
@@ -572,6 +608,67 @@ def test_a_licence_identifier_is_read_whole_or_reported(
     own = reader.own_notice(f"{holder}{line}\nint x;\n")
     assert own.licences == (licences or (["no terms"] if holder else []))
     assert len(own.copyrights) == bool(holder)
+
+
+HOLDER = "SPDX-FileCopyrightText"
+EXAMPLE = f"{HOLDER}: 2020 Example Ltd"
+
+
+@pytest.mark.parametrize(
+    ("text", "licences", "copyrights"),
+    [
+        (f" * {EXAMPLE}\n * {SPDX}: MIT", ["MIT"], [EXAMPLE]),
+        (f" * {HOLDER}:2020 Example Ltd\n * {SPDX}: MIT", ["MIT"], [EXAMPLE]),
+        (f"/* {HOLDER.lower()} :\t2020 Example  Ltd */", ["no terms"], [EXAMPLE]),
+        (f"// {HOLDER}:2020 Example Ltd", ["no terms"], [EXAMPLE]),
+        (f"// {SPDX}: MIT {EXAMPLE}", ["MIT"], [EXAMPLE]),
+        (f"// {EXAMPLE} {SPDX}: MIT", ["MIT"], [EXAMPLE]),
+        (f"/* {SPDX}: MIT */ /* {EXAMPLE} */", ["MIT"], [EXAMPLE]),
+        (f"// Copyright 2020 Example Ltd {SPDX}: MIT", ["MIT"], ["Copyright 2020 Example Ltd"]),
+        (
+            f"/* {EXAMPLE} */ /* Copyright 2021 Other Ltd */",
+            ["no terms"],
+            [EXAMPLE, "Copyright 2021 Other Ltd"],
+        ),
+        (f" * {HOLDER}: 2020\n * Example Ltd", ["no terms"], [EXAMPLE]),
+        # Without a holder, or in a form that is not known, the line is reported.
+        (f"// {HOLDER}:\n// {SPDX}: MIT", ["MIT", "not recognised"], []),
+        (f"// {HOLDER}: 2020\n// {SPDX}: MIT", ["MIT", "not recognised"], []),
+        (f"// {HOLDER} 2020 Example Ltd\n// {SPDX}: MIT", ["MIT", "not recognised"], []),
+        (f"// {HOLDER}: <text>2020 Example Ltd\n// Other Ltd</text>", ["not recognised"], []),
+    ],
+)
+def test_a_holder_in_an_spdx_line_is_read_whole_or_reported(
+    reader: ModuleType, text: str, licences: list[str], copyrights: list[str]
+) -> None:
+    assert reader.own_notice(f"{text}\n") == (licences, copyrights)
+
+
+@pytest.mark.parametrize("file", ["a.c", "mit.h"])
+@pytest.mark.parametrize(
+    ("text", "licence"),
+    [
+        (f"// {HOLDER}:2020 Example Ltd\n// {SPDX}: MIT\n", "MIT"),
+        (f"// {HOLDER}:2020 Example Ltd\n", "no terms"),
+        (f"// {SPDX}: MIT {EXAMPLE}\n", "MIT"),
+        (f"// {HOLDER}\n", "not recognised"),
+    ],
+)
+def test_no_holder_of_a_header_or_source_is_passed_over(
+    reader: ModuleType, build: Path, sources: Any, file: str, text: str, licence: str
+) -> None:
+    (sources.folders["esp-idf"] / file).write_text(text, encoding="utf-8")
+    lists, _, compiled, _ = reader.read_build(build, sources, {})
+    if file == "mit.h":
+        assert f"esp-idf/mit.h\t{licence}\t2" in lists["headers.txt"].splitlines()
+        named = f"\tcopyright\t{EXAMPLE}" in lists["header-code.txt"].splitlines()
+        assert named == (licence != "not recognised")
+        return
+    entry = {"objects": ["liba.a"], "licence": "MIT", "copyright": "", "texts": []}
+    said = f"not in the texts of its entries: {EXAMPLE}"
+    if licence == "not recognised":
+        said = "no entry for its licence: not recognised"
+    assert reader.compare_sources({"image": [entry]}, compiled, sources) == [f"esp-idf/a.c: {said}"]
 
 
 @pytest.mark.parametrize("file", ["a.c", "mit.h"])

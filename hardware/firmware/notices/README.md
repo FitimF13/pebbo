@@ -28,7 +28,7 @@ The same holds for headers. An object compiled here can contain code from a head
 - `headers` in an entry names the headers it stands for, or their folder. The licences that a header states must be those of its entries, and of alternatives (`OR`) one is enough. If one of the alternatives is under the GPL, the entry must also name the open point about the choice; between permissive ones, such as `Apache-2.0 OR MIT`, the check does not ask for that. Its copyright lines must be in their texts. For Apache-2.0 the holder's name in the entry is enough.
 - `header_objects` names the objects that contain code from these headers and that `objects` of the same entry does not name. It must be exactly the list that `header-code.txt` gives.
 
-A header with a copyright line but no terms of its own (`no terms` in `headers.txt`) must be under `headers_without_terms` in the inventory, with the place of its terms.
+A header with a copyright line but no terms of its own (`no terms` in `headers.txt`) must be under `headers_without_terms` in the inventory, with the place of its terms. A header that can only be used under the GPL stops the check even without instructions in the image, except under the recorded GCC runtime exception.
 
 `evidence` says only what was read. What is concluded from a name, a compiler mark or a likeness is in the open points, and `open` in the entry names the point. The check stops at words of doubt in `evidence`, and at an entry whose `evidence` calls something open without naming a point, but it cannot tell whether a sentence is true. All of them were held against their sources by hand on 2026-12-24.
 
@@ -83,10 +83,10 @@ python hardware/firmware/read_build.py --build hardware/firmware/build/xiaozhi -
 
 `--check` compares with the lists kept here, `--write` writes them anew. The same build always gives the same lists, with names relative to the three sources. Input that is missing, ends early or is not understood is an error. It does six things:
 
-1. **Headers read.** Ninja's records (`.ninja_deps`) name the headers the compiler read for each object: 1830 headers for the 740 objects compiled in the check build, in `headers.txt`.
+1. **Headers read.** Ninja's records (`.ninja_deps`) name the headers the compiler read for each object: 1830 headers for the 740 objects compiled in the check build, in `headers.txt`. An assembler file may have no record there. None was without one in the check build; the output counts and names any.
 2. **Headers with code.** The line tables (`.debug_line` of the program and the bootloader) say which file each instruction came from, and the linker's records in which object it lies: 150924 bytes from 221 headers in 361 objects, in `header-code.txt`. An inline function that several objects brought along is in the image once and counts once.
 3. **Words of the headers.** The paragraphs of all these headers that state terms are compared with the texts, in `header-notices.txt`. Five paragraphs and 64 copyright lines are in no text, all from headers without code in the image.
-4. **Source files.** The licences and copyright lines of the files compiled here must be in the entries of their objects: 546 of the 723 files have some, 177 have none.
+4. **Source files.** The licences and copyright lines of the files compiled here must be in the entries of their objects: 546 of the 723 files have some, 177 have none. 23 more objects have no source but a file that the build wrote itself, around the sounds, the pages of the Wi-Fi setup and the certificate list; these have entries of their own, and the output names the objects.
 5. **Runtime objects.** The files that the line tables name for the 32 runtime objects of GCC must be those in the inventory.
 6. **Wording of the texts.** Each text with a `compared` record in the inventory must have the wording of the local files named there, which are identified by git blob or SHA-256. A caption above a section, or a name in brackets behind a line, says which file it is from.
 
@@ -95,7 +95,7 @@ Limits of the line tables:
 - They show instructions only. A constant, a macro or the layout of a structure taken from a header leaves no trace of the header, so one that is only in `headers.txt` may still have shaped the image.
 - For code from a macro they name the file that uses the macro, not the header that defines it.
 - 631 of the 1371 objects came compiled, from Espressif's libraries and the compiler package. Which headers were read for them is not known, and some of them have no line tables.
-- A header's licence is read from its own words. 20 of the headers read have a copyright line or a pointer to a file `LICENSE`, but no terms, and 386 say nothing at all. That these are under the licence of their package is concluded from where they are. A header with terms that are not known, or with an SPDX line that is not fully understood, is `not recognised`, and the check refuses it. The same holds for source files.
+- A header's licence is read from its own words. 20 of the headers read have a copyright line or a pointer to a file `LICENSE`, but no terms, and 386 say nothing at all. That these are under the licence of their package is concluded from where they are. A header with terms that are not known, or with an SPDX line for a licence or a copyright holder that is not fully understood, is `not recognised`, and the check refuses it. The same holds for source files. Other copyright lines are only seen at the beginning of a line or comment.
 
 The compiler mark (`.comment`), the names of functions and the text in the data of compiled libraries were read once by hand. A mark or a name is what a file says about itself, not proof of an origin.
 

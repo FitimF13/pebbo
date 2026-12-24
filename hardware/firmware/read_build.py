@@ -78,7 +78,7 @@ LICENCE_WORDS = {
 }
 BSD_ALONE = notices.BSD + "|under the terms of the BSD license"
 COPYRIGHT = re.compile(
-    r"SPDX-FileCopyrightText: |(?:portions )?copyright (?:\(c\)|©|\d{4}|the (?-i:[A-Z]))"
+    r"SPDX-FileCopyrightText\s*:|(?:portions )?copyright (?:\(c\)|©|\d{4}|the (?-i:[A-Z]))"
     r"|\(?c\) (?-i:[A-Z])|\(c\) \d{4}",
     re.IGNORECASE,
 )
@@ -91,8 +91,10 @@ NOTICE = re.compile(
 )
 # A header with these words has no terms of its own either: they are in its package's file.
 POINTER = "This file is subject to the terms and conditions defined in file 'LICENSE'"
-# Lines with SPDX that name no licence. Any other has to be one that is understood.
-OTHER_TAG = re.compile(r"SPDX-(?:FileCopyrightText|FileContributor):", re.IGNORECASE)
+# The SPDX tags that are understood, with what they say and what is behind the end of the comment.
+SPDX = re.compile(r"SPDX-(License-Identifier|FileCopyrightText|FileContributor)\s*:(.*?)(?:\*/(.*))?$", re.IGNORECASE)
+# The beginning of a line that goes on with the licence expression of the line above.
+GOES_ON = re.compile(r"(?:and|or|with)\b|[),]", re.IGNORECASE)
 COMMENT = re.compile(r"/\*.*?\*/|(?:^[ \t]*//[^\n]*(?:\n|\Z))+", re.DOTALL | re.MULTILINE)
 # The steps of a line table that readelf writes, without those that move neither address nor file.
 STEP = re.compile(
@@ -242,7 +244,7 @@ def headers_read(
     found = {}
     for item in linked:
         paths = built.get(item, [])
-        # A few files written in assembler have no record: they read no header.
+        # A file written in assembler may have no record. read_build names each of them.
         missing = [path for path in paths if path not in deps]
         if any(not path.endswith((".S.obj", ".s.obj")) for path in missing):
             raise fail(f"Ninja has no record of the files read for {item}")
@@ -409,45 +411,60 @@ def plain(text: str) -> str:
 
 def has_name(line: str) -> bool:
     """Whether a copyright line names a holder, or only years."""
-    return bool(re.search(r"[A-Za-z]{3}", re.sub(r"copyright|\(c\)", "", line, flags=re.IGNORECASE)))
+    return bool(
+        re.search(r"[A-Za-z]{3}", re.sub(r"SPDX-FileCopyrightText|copyright|\(c\)", "", line, flags=re.IGNORECASE))
+    )
 
 
-def identifiers(text: str) -> set[str]:
-    """The licence expressions in the SPDX lines of a file, and UNKNOWN for a line that is not understood."""
-    found = set()
-    lines = text.split("\n")
-    for number, line in enumerate(lines):
-        for tag in re.split(r"(?=SPDX)", line, flags=re.IGNORECASE)[1:]:
-            if OTHER_TAG.match(tag):
-                continue
-            said = re.match(r"SPDX-License-Identifier\s*:(.*?)(?:\*/|$)", tag.rstrip(), re.IGNORECASE)
-            following = plain(lines[number + 1]) if number + 1 < len(lines) else ""
-            expression = " ".join(said[1].strip(" \t*").split()) if said else ""
-            try:
-                notices.offers(expression)
-                if re.match(r"(?:AND|OR|WITH)\b|\)", following):
-                    raise fail("The expression goes on in the next line")
-            except ValueError:
-                found.add(UNKNOWN)
-                continue
-            # Brackets around the whole expression say nothing.
-            while expression.startswith("(") and bare(expression[1:-1]):
-                expression = expression[1:-1].strip()
-            found.add(expression)
-    return found
+def spdx_tags(line: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """The SPDX tags in a line with what they say, and the pieces of the line outside of them.
 
-
-def bare(expression: str) -> bool:
-    try:
-        return bool(notices.offers(expression))
-    except ValueError:
-        return False
+    A tag goes up to the next one or the end of the comment. One that is not known has no name.
+    """
+    before, *tags = re.split(r"(?=SPDX)", line, flags=re.IGNORECASE)
+    found, others = [], [before]
+    for tag in tags:
+        known = SPDX.match(tag.rstrip())
+        found.append((known[1].lower(), known[2].strip(" \t*")) if known else ("", ""))
+        others.append((known[3] or "") if known else "")
+    return found, others
 
 
 def own_notice(text: str) -> Header:
-    """The licences and copyright lines that a file states."""
+    """The licences and copyright lines that a file states, and UNKNOWN for an SPDX line not understood."""
     words = plain(text)
-    licences = identifiers(text)
+    lines = text.split("\n")
+    licences = set()
+    copyrights = []
+
+    def with_holder(line: str, number: int) -> str:
+        """The copyright line, with the next one if it names nobody."""
+        if has_name(line):
+            return line
+        following = next(filter(None, map(plain, lines[number + 1 :])), "")
+        return line if "SPDX" in following.upper() else f"{line} {following}".strip()
+
+    for number, raw in enumerate(lines):
+        if not re.search(r"SPDX|copyright|\bc\) ", raw, re.IGNORECASE):
+            continue
+        tags, others = spdx_tags(raw)
+        for name, said in tags:
+            if name == "license-identifier":
+                expression = " ".join(said.split())
+                goes_on = number + 1 < len(lines) and GOES_ON.match(plain(lines[number + 1]))
+                # Brackets around the whole expression say nothing.
+                while expression.startswith("(") and notices.stated_offers(expression[1:-1]):
+                    expression = expression[1:-1].strip()
+                licences.add(expression if notices.stated_offers(expression) and not goes_on else UNKNOWN)
+            elif name == "filecopyrighttext":
+                line = with_holder(plain(said), number)
+                if has_name(line) and "<text>" not in line:
+                    copyrights.append(f"SPDX-FileCopyrightText: {line}")
+                else:
+                    licences.add(UNKNOWN)
+            elif not name:
+                licences.add(UNKNOWN)
+        copyrights += [with_holder(line, number) for line in map(plain, others) if COPYRIGHT.match(line)]
     stated = {licence for phrase, licence in LICENCE_WORDS.items() if phrase in words}
     if stated & {notices.RUNTIME_LICENCE, DUAL}:
         stated.discard("GPL")  # it is part of these
@@ -456,23 +473,11 @@ def own_notice(text: str) -> Header:
     # "BSD" is already said by BSD-3-Clause, but MIT is not said by LicenseRef-Espressif-MIT.
     named = " ".join(licences)
     licences |= {licence for licence in stated if not re.search(rf"(?<![\w.+-]){re.escape(licence)}(?!\w)", named)}
-    copyrights = []
-    lines = text.split("\n")
-    for number, raw in enumerate(lines):
-        if not re.search(r"copyright|\bc\) ", raw, re.IGNORECASE):
-            continue
-        line = plain(raw)
-        if not COPYRIGHT.match(line):
-            continue
-        if not has_name(line):
-            line = f"{line} {next((plain(later) for later in lines[number + 1 :] if plain(later)), '')}"
-        if line not in copyrights:
-            copyrights.append(line)
     if not licences and (terms := notice_words(text)):
         licences = {NO_TERMS if all(POINTER in paragraph for paragraph in terms) else UNKNOWN}
     elif not licences and copyrights:
         licences = {NO_TERMS}
-    return Header(sorted(licences), copyrights)
+    return Header(sorted(licences), list(dict.fromkeys(copyrights)))
 
 
 def notice_words(text: str) -> list[str]:
@@ -485,8 +490,8 @@ def notice_words(text: str) -> list[str]:
             for line in filter(None, map(plain, paragraph.split("\n"))):
                 if COPYRIGHT.match(line) or nameless:
                     nameless = not nameless and not has_name(line)
-                elif "SPDX-" not in line:
-                    kept.append(line)
+                elif before := re.split("SPDX", line, flags=re.IGNORECASE)[0].strip():
+                    kept.append(before)
             words = " ".join(kept)
             if NOTICE.search(words) and words not in found:
                 found.append(words)
@@ -533,7 +538,7 @@ def notices_list(notes: dict[str, list[str]], own: dict[str, Header], texts: dic
     holders = notices.worded(texts).values()
     missing = defaultdict(set)
     for name, header in own.items():
-        if not any("Apache-2.0" in licence.split(" OR ") for licence in header.licences):
+        if not notices.offers_apache(header.licences):
             for line in header.copyrights:
                 if not any(notices.words(line) in text for text in holders):
                     missing[line].add(name)
@@ -648,9 +653,13 @@ def dump_lines(elf: Path, compiler: Path) -> Iterator[str]:
         assert process.stdout is not None
         yield from process.stdout
         process.wait()
-        said = complaints.seek(0, 2)
-    if process.returncode or said:
-        raise fail(f"readelf did not read {elf.name} without a complaint")
+        complaints.seek(0)
+        said = complaints.readline(1000).decode("utf-8", "replace").strip()
+        complained = bool(complaints.tell())
+    if process.returncode or complained:
+        # Without the folders of this computer.
+        said = re.sub(r"[^\s'\"]*[\\/]", "", said.replace(str(elf), elf.name).replace(elf.as_posix(), elf.name))
+        raise fail(f"readelf did not read {elf.name} without a complaint: {said or 'it says nothing'}")
 
 
 def line_table_size(elf: bytes) -> int:
@@ -683,6 +692,7 @@ def read_build(build: Path, sources: Sources, texts: dict[str, str]) -> Reading:
     runtime: dict[str, list[str]] = {}
     facts = []
     everything: set[str] = set()
+    unrecorded: set[str] = set()
     for name, folder in STAGES:
         base = build / "build" / folder
         parts = notices.contributions(needed(base / f"{name}.map").read_text(encoding="utf-8", errors="replace"))
@@ -695,6 +705,8 @@ def read_build(build: Path, sources: Sources, texts: dict[str, str]) -> Reading:
             if item in linked:
                 files = (sources.name(file) for path in paths for file in deps.get(path, []))
                 compiled[item] |= {file for file in files if SOURCE.search(file) and not file.startswith(GENERATED)}
+                if any(path not in deps for path in paths):
+                    unrecorded.add(item)
         for item, names in here.items():
             read[item] |= names
         elf = needed(base / f"{name}.elf")
@@ -718,6 +730,12 @@ def read_build(build: Path, sources: Sources, texts: dict[str, str]) -> Reading:
         f"{len(names)} headers read for {len(read)} objects; {len(everything) - len(read)} objects came compiled",
         f"{len(with_code)} headers with {sum(code.values())} bytes of instructions in {len(users)} objects",
     ]
+    made = {item for item, files in compiled.items() if not files} - unrecorded
+    for items, what in (
+        (unrecorded, "assembler objects without a record of Ninja, so no source or header was read"),
+        (made, "objects have no source but files that the build wrote itself"),
+    ):
+        facts += [f"{len(items)} {what}: {', '.join(sorted(items))}"] if items else []
     lists = {
         "headers.txt": headers_list(read, own),
         "header-code.txt": code_list(code, own),

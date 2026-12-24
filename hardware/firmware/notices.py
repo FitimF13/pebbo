@@ -25,6 +25,7 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -294,6 +295,19 @@ def stated_offers(stated: str) -> list[frozenset[str]]:
         return []
 
 
+def offers_apache(licences: Iterable[str]) -> bool:
+    """Whether a file can be used under Apache-2.0 alone, which asks for no list of its copyright lines."""
+    return any({"Apache-2.0"} in stated_offers(stated) for stated in licences)
+
+
+def only_gpl(stated: str) -> bool:
+    """Whether every choice is under the GPL or a relative of it, except the recorded finding."""
+    choices = stated_offers(stated)
+    return bool(choices) and all(
+        any(re.match(r"[AL]?GPL\b", part) and part != RUNTIME_LICENCE for part in choice) for choice in choices
+    )
+
+
 def licence_covered(stated: str, licences: set[str]) -> bool:
     """Whether the licences of the entries are what a header states: of alternatives, one is enough."""
 
@@ -339,8 +353,7 @@ def check_notice(
         problems.append(f"{file}: offers a choice of licences that no entry names as open")
     own_texts = [texts.get(name, "") for entry in entries for name in entry.get("texts", [])]
     named = words("\n".join(entry.get("copyright", "") for entry in entries))
-    # Apache-2.0 asks for no list of the lines in each file: the name in the entry is enough.
-    apache = any({"Apache-2.0"} in stated_offers(stated) for stated in licences)
+    apache = offers_apache(licences)  # then the name in the entry is enough
     return problems + [
         f"{file}: not in the texts of its entries: {line}"
         for line in copyrights
@@ -360,6 +373,13 @@ def check_terms(inventory: dict[str, Any]) -> list[str]:
     without = {header for header, licences, _ in rows if licences == NO_TERMS}
     recorded = inventory.get("headers_without_terms", {})
     problems = [f"{header}: terms that are not recognised" for header, licences, _ in rows if UNKNOWN in licences]
+    # Without instructions in the image it may still have shaped it, and no entry would stop it.
+    problems += [
+        f"{header}: only under the GPL: {stated}"
+        for header, licences, _ in rows
+        for stated in licences.split("; ")
+        if only_gpl(stated)
+    ]
     problems += [
         f"{header}: has no terms, and no record of where they are"
         for header in sorted(without)
