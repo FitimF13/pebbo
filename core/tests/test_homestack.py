@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import struct
 import tarfile
+import tempfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
@@ -975,6 +976,109 @@ def test_a_damaged_permit_is_never_removed_and_blocks_until_the_owner_moves_it_o
     assert states(docker) == ["running"] * 2
 
 
+def previous_version(directory: Path) -> None:
+    """Take away what only this version writes: the version before it kept no such records."""
+    for name in (".pebbo-engine", ".pebbo-project"):
+        (directory / name).unlink()
+
+
+def previous_start(docker: Docker, directory: Path) -> None:
+    """The command of the previous version's ``start``, which knew no record of an engine."""
+    project = ["compose", "--project-name", PROJECT, "--file", "compose.yaml", "--ansi", "never"]
+    up = ["up", "--detach", "--pull", "never", "--no-build", "--wait", "--wait-timeout", "900"]
+    assert docker(["docker", "--host", ENDPOINT, *project, *up], directory, 960, 1).ok
+
+
+def test_a_stack_that_the_previous_version_stopped_is_recorded_once_that_version_started_it(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    first = stack.install(tmp_path)
+    stack.stop(tmp_path)
+    directory = tmp_path / "home-stack"
+    previous_version(directory)
+    before, changes = (tree(tmp_path), folders(tmp_path)), docker.changes()
+
+    # Stopped containers do not show that this engine is the one the stack runs on. Nothing is
+    # started, nothing is taken over, and no snapshot is asked for that could not exist.
+    for action in ("start", "install", "restart", "snapshot", "stop", "status"):
+        with pytest.raises(HomeStackError, match="The original Docker engine is not recorded") as raised:
+            getattr(stack, action)(tmp_path)
+        assert "is started with that version first" in str(raised.value)
+        assert "Restore" not in str(raised.value) and "is in progress" in str(raised.value)
+    (step,) = stack.plan(tmp_path)
+    assert step == str(raised.value)
+    (check,) = [check for check in stack.check(tmp_path) if check.id == "home_stack_docker"]
+    assert (check.status, check.message) == ("error", step)
+    assert docker.changes() == changes and (tree(tmp_path), folders(tmp_path)) == before
+    assert states(docker) == ["exited"] * 2
+
+    # The owner starts it with the version that installed it. Then install records the engine.
+    previous_start(docker, directory)
+    assert stack.install(tmp_path) == first
+    recorded = json.loads((directory / ".pebbo-engine").read_text(encoding="utf-8"))
+    assert recorded == {"project": PROJECT, "endpoint": ENDPOINT, "engine": docker.engine_id}
+    assert (directory / ".pebbo-project").read_text(encoding="utf-8").strip() == PROJECT
+    assert docker.tools() == []  # the same versions: no snapshot before an update
+
+    stack.stop(tmp_path)
+    stack.start(tmp_path)
+    assert stack.snapshot(tmp_path).endswith("-manual")
+    assert [service.state for service in stack.status(tmp_path)] == ["running"] * 4
+
+
+def test_a_stack_folder_that_is_gone_is_not_replaced_while_docker_still_has_its_containers(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    data, disk = tmp_path / "data", tmp_path / "disk"
+    stack = make(docker, home)
+    first = stack.install(data)
+    directory = data / "home-stack"
+    directory.rename(disk)  # as if its disk were not connected
+
+    for mount_point in (False, True):
+        if mount_point:
+            directory.mkdir()  # the empty folder a disk is connected to
+        before, changes = (tree(data), folders(data)), docker.changes()
+        with pytest.raises(HomeStackError, match=r"nothing of the stack is here.*Nothing was installed"):
+            stack.install(data)
+        # What only reads the folder sees no stack: a limit that the manual names.
+        assert stack.status(data) == [] and stack.check(data) == []
+        for action in ("start", "stop", "restart", "snapshot"):
+            with pytest.raises(HomeStackError, match="not installed here"):
+                getattr(stack, action)(data)
+        assert docker.changes() == changes and (tree(data), folders(data)) == before
+        assert states(docker) == ["running"] * 2
+
+    directory.rmdir()
+    disk.rename(directory)
+    assert stack.install(data) == first
+    assert [service.state for service in stack.status(data)] == ["running"] * 4
+
+
+def test_status_names_a_restore_that_did_not_finish_and_left_no_permit(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    stack.stop(tmp_path)
+    directory = tmp_path / "home-stack"
+    assert [service.state for service in stack.status(tmp_path)] == ["exited"] * 4
+
+    # Its container ended with an error after its command was gone: one folder is moved aside.
+    (directory / ".restore-synthetic").mkdir()
+    (directory / HOME_ASSISTANT).rename(directory / ".restore-synthetic" / HOME_ASSISTANT)
+    before = tree(tmp_path), folders(tmp_path)
+    unfinished = re.escape("A restore did not finish (.restore-synthetic is still there)")
+    with pytest.raises(HomeStackError, match=unfinished):
+        stack.status(tmp_path)
+
+    # While a container works on the data, it is listed: what it has not finished is not left over.
+    docker.containers["snapshot"] = {"State": "running", "Health": "", "StartedAt": "synthetic"}
+    assert [service.name for service in stack.status(tmp_path)][-1] == "snapshot"
+    assert (tree(tmp_path), folders(tmp_path)) == before
+
+
 def test_an_unbound_installation_needs_both_original_containers(
     tmp_path: Path, docker: Docker, home: HomeAssistant
 ) -> None:
@@ -1160,6 +1264,26 @@ def test_an_engine_that_became_too_old_starts_nothing_but_can_still_stop(
 
     stack.stop(tmp_path)
     assert [service.state for service in stack.status(tmp_path)] == ["exited"] * 4
+
+
+def test_an_engine_that_is_too_old_and_not_recorded_is_not_answered_with_a_stop_that_refuses(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    previous_version(tmp_path / "home-stack")
+    docker.engine_version = "27.5.1"
+    before, changes = tree(tmp_path), docker.changes()
+
+    (check,) = [check for check in stack.check(tmp_path) if check.id == "home_stack_docker"]
+    assert check.status == "error" and "pebbo.homestack stop" not in check.fix
+    assert check.fix == (
+        f"Stop {BOTH} in Docker yourself: Pebbo's stop refuses without a record of the original "
+        f"engine. Then install {REQUIREMENTS}."
+    )
+    with pytest.raises(HomeStackError, match="The original Docker engine is not recorded"):
+        stack.stop(tmp_path)
+    assert docker.changes() == changes and tree(tmp_path) == before and states(docker) == ["running"] * 2
 
 
 # --- install ---
@@ -2527,13 +2651,30 @@ def test_no_token_is_made_while_the_first_run_is_not_finished(
 
 
 @pytest.mark.parametrize(
-    "extra", ["", "container", "homeassistant/foreign", "backups/previous.tar.gz", "secrets/key"]
+    "extra",
+    [
+        "",
+        "killed writer",
+        "container",
+        "homeassistant/foreign",
+        "backups/previous.tar.gz",
+        "secrets/key",
+        ".pebbo-pending-folder/",
+    ],
 )
 def test_a_first_install_interrupted_between_data_folders(
     tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch, extra: str
 ) -> None:
     directory = tmp_path / "home-stack"
     mkdir = Path.mkdir
+    pending = None
+    if extra == "killed writer":
+        # An attempt before this one was killed while it wrote its first record, as publish() does.
+        directory.mkdir()
+        descriptor, name = tempfile.mkstemp(dir=directory, prefix=layout.PENDING)
+        os.write(descriptor, b'{"project": "pebbo-ho')
+        os.close(descriptor)
+        pending, extra = Path(name), ""
 
     def interrupt(path: Path, *args: Any, **kwargs: Any) -> None:
         if path == directory / MUSIC_ASSISTANT:
@@ -2551,6 +2692,8 @@ def test_a_first_install_interrupted_between_data_folders(
         if extra == "container":
             docker.folder = str(directory)
             docker.containers[HOME_ASSISTANT] = {"State": "exited", "Health": "", "StartedAt": "synthetic"}
+        elif extra.endswith("/"):
+            (directory / extra).mkdir()  # A folder is nobody's private copy of a record.
         else:
             (directory / extra).write_bytes(b"keep")
         before = tree(directory), folders(directory), docker.changes()
@@ -2563,6 +2706,8 @@ def test_a_first_install_interrupted_between_data_folders(
         assert "Restore" not in " ".join(plan)
         assert stack.install(tmp_path) == connection
         assert states(docker) == ["running"] * 2 and not stack.snapshots(tmp_path)
+        # What the killed attempt left is ignored, never adopted and never removed.
+        assert pending is None or pending.read_bytes() == b'{"project": "pebbo-ho'
 
 
 def test_an_interrupted_install_is_completed_with_the_same_account(

@@ -84,9 +84,15 @@ PATIENCE = 30.0
 _NOT_INSTALLED = "The home stack is not installed here."
 _NESTED = "Choose a data directory outside the existing home stack."
 _UNBOUND = (
-    "The original Docker engine is not recorded. Run install only on the original engine with "
-    "both service containers already running and no snapshot or restore in progress. "
-    "Otherwise keep the stack stopped and recover the original installation records first."
+    "The original Docker engine is not recorded. Only install records it, on the original engine, "
+    "while both service containers run and no snapshot or restore is in progress. A stack that an "
+    "earlier version of Pebbo installed and stopped is started with that version first. Pebbo "
+    "starts nothing here and takes no stack over by itself."
+)
+_FOLDER_GONE = (
+    "Docker has containers of a home stack that belongs to this folder, but nothing of the stack is "
+    "here. If its data is on a disk that is not connected, connect it and try again. If the folder "
+    "was removed for good, remove these containers in Docker first. Nothing was installed."
 )
 _NOT_STARTED = f"{_BOTH} were not started."
 _NOT_CONFIRMED = (
@@ -97,6 +103,9 @@ _INSIDE = "The check inside the sealed network did not pass."
 _REPEAT = "Run setup with the managed home stack again."
 _ASK_DOCKER = "Make sure that Docker runs and that this account may use it, then check again."
 _STOP_NOW = "Stop the stack now: uv run python -m pebbo.homestack stop"
+_STOP_IN_DOCKER = (
+    f"Stop {_BOTH} in Docker yourself: Pebbo's stop refuses without a record of the original engine"
+)
 _FINISH = (
     "Restore a snapshot, or put the data in order yourself and move every folder whose name starts "
     "with .restore- out of the home stack's folder. Then start the stack."
@@ -444,6 +453,9 @@ class HomeStack:
         unbound = docker.identifier is None
         docker.identify()
         found = self._services(docker)
+        if found and not self._is_there(directory):
+            # Never a new, empty stack in place of one whose data is somewhere else.
+            raise HomeStackError(_FOLDER_GONE)
         if unbound and self._is_there(directory):
             # Stopped containers can be leftovers on a former engine.
             pair = {service.name for service in found if not service.one_off and service.state == "running"}
@@ -643,10 +655,14 @@ class HomeStack:
             found = self._original_services(docker)
         except (engine.StateUnknown, engine.WrongEngine) as error:
             raise HomeStackError(str(error)) from None
-        if not any(self._writes(service) for service in found) and self._interrupted(docker.directory):
-            raise HomeStackError(
-                "A snapshot or restore may be running or was interrupted. Run check. " + _HANDS_OFF
-            )
+        if not any(self._writes(service) for service in found):
+            if self._interrupted(docker.directory):
+                raise HomeStackError(
+                    "A snapshot or restore may be running or was interrupted. Run check. " + _HANDS_OFF
+                )
+            if left := unfinished_restores(docker.directory):
+                # Stopped services alone would look like a stack that was stopped on purpose.
+                raise HomeStackError(f"{_unfinished(left)} Run check.")
         return [service for service in found if not service.one_off or self._writes(service)]
 
     def snapshot(self, data_dir: Path, label: str = "manual") -> str:
@@ -769,7 +785,9 @@ class HomeStack:
         if problem is not None:
             fix = f"Install {_REQUIREMENTS}."
             if docker.client_problem() is None:
-                fix = f"{_STOP_NOW}. Then install {_REQUIREMENTS}."  # Stopping works on an older engine.
+                # Stopping works on an older engine, but only for a stack whose engine is recorded.
+                stop = _STOP_NOW if docker.identifier is not None else _STOP_IN_DOCKER
+                fix = f"{stop}. Then install {_REQUIREMENTS}."
             return docker, None, [Check("home_stack_docker", "error", problem, fix)]
         try:
             return docker, self._original_services(docker), []

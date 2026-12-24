@@ -28,6 +28,8 @@ STACK_DIRECTORY = "home-stack"
 COMPOSE_FILE = "compose.yaml"
 PROJECT_FILE = ".pebbo-project"
 ENGINE_FILE = ".pebbo-engine"
+# The private copy of a record before it gets its name. A killed writer can leave one behind.
+PENDING = ".pebbo-pending-"
 LOOPBACK = "127.0.0.1"
 HOME_ASSISTANT_PORT = 8123
 # Pebbo's local page, which shows the two services in a browser.
@@ -112,7 +114,7 @@ def publish(path: Path, text: str) -> None:
 
     A killed writer can leave a private scratch file. No reader treats it as a marker.
     """
-    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".pebbo-pending-")
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=PENDING)
     partial = Path(name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as file:
@@ -536,10 +538,18 @@ def open_to_others(directory: Path) -> list[str]:
 
 
 def between_data_folders(directory: Path) -> bool:
-    """The exact empty layout left by a first install interrupted between the two mkdirs."""
+    """The exact empty layout left by a first install interrupted between the two mkdirs.
+
+    A private copy of a record that an earlier, killed attempt left is no part of the layout.
+    """
     empty = (*PRIVATE_DIRECTORIES, HOME_ASSISTANT)
     try:
-        if {path.name for path in directory.iterdir()} != {ENGINE_FILE, PROJECT_FILE, *empty}:
+        found = {
+            path.name
+            for path in directory.iterdir()
+            if not (path.name.startswith(PENDING) and stat.S_ISREG(path.lstat().st_mode))
+        }
+        if found != {ENGINE_FILE, PROJECT_FILE, *empty}:
             return False
         for name in empty:
             path = directory / name
