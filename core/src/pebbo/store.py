@@ -110,6 +110,16 @@ class Memory:
     text: str
     source: str
     created_at: float
+    # Only compared within a running instance. Even the clock can repeat when a number is reused.
+    generation: int = 0
+
+    def same_entry(self, other: Memory) -> bool:
+        """The same entry, possibly edited in the control centre."""
+        return (self.id, self.person_id, self.generation) == (other.id, other.person_id, other.generation)
+
+
+class MemoryChanged(LookupError):
+    """The fact selected for replacement no longer exists in that form."""
 
 
 @dataclass(frozen=True)
@@ -174,6 +184,7 @@ class Store:
         self._lock = threading.Lock()
         # In memory only, like the conversations that compare them.
         self._voice_epochs: dict[int, int] = {}
+        self._memory_generations: dict[int, int] = {}
         # Before an introduction is transcribed we cannot know which name it will mention.
         self._people_revision = 0
         with self._lock:
@@ -381,7 +392,7 @@ class Store:
         epoch: int | None = None,
         replaces: Memory | None = None,
     ) -> Memory:
-        """Keep a memory and replace the old one, if unchanged, in the same transaction.
+        """Keep a memory, raising MemoryChanged if its replacement target has changed.
 
         With ``epoch``, raises ``LookupError`` if this number's voice was deleted since.
         """
@@ -391,13 +402,16 @@ class Store:
         now = time.time()
         with self._lock, self._db:
             self.check_voice_epoch_locked(person_id, epoch)
-            if replaces is not None and replaces.person_id == person_id:
-                self._delete_same(replaces)
+            if replaces is not None and (replaces.person_id != person_id or not self._delete_same(replaces)):
+                raise MemoryChanged
             cursor = self._db.execute(
                 "INSERT INTO memories (person_id, kind, text, source, created_at) VALUES (?, ?, ?, ?, ?)",
                 (person_id, kind, text, source, now),
             )
-        return Memory(int(cursor.lastrowid or 0), person_id, kind, text, source, now)
+            number = int(cursor.lastrowid or 0)
+            generation = self._memory_generations.get(number, 0) + 1
+            self._memory_generations[number] = generation
+            return Memory(number, person_id, kind, text, source, now, generation)
 
     def memories(
         self,
@@ -420,7 +434,7 @@ class Store:
         values.append(limit)
         with self._lock:
             rows = self._db.execute(query, values).fetchall()
-        return [self._memory(row) for row in rows]
+            return [self._memory(row) for row in rows]
 
     def facts(self, person_id: int | None) -> list[Memory]:
         """Facts and preferences of one person, newest first, however many summaries there are."""
@@ -430,12 +444,12 @@ class Store:
                 "ORDER BY created_at DESC, id DESC LIMIT 200",
                 (person_id,),
             ).fetchall()
-        return [self._memory(row) for row in rows]
+            return [self._memory(row) for row in rows]
 
     def all_memories(self) -> list[Memory]:
         with self._lock:
             rows = self._db.execute("SELECT * FROM memories ORDER BY created_at DESC, id DESC").fetchall()
-        return [self._memory(row) for row in rows]
+            return [self._memory(row) for row in rows]
 
     def update_memory(self, memory_id: int, text: str) -> None:
         text = " ".join(text.split())
@@ -456,6 +470,8 @@ class Store:
 
     def _delete_same(self, memory: Memory) -> bool:
         """Call it with the lock held. The number of a deleted memory may be another one's by now."""
+        if self._memory_generations.get(memory.id, 0) != memory.generation:
+            return False
         return (
             self._db.execute(
                 "DELETE FROM memories WHERE id = ? AND person_id IS ? AND kind = ? AND text = ? "
@@ -493,9 +509,16 @@ class Store:
                 (person_id, QUOTED_SUMMARY, person_id, QUOTED_SUMMARY, keep),
             )
 
-    @staticmethod
-    def _memory(row: sqlite3.Row) -> Memory:
-        return Memory(row["id"], row["person_id"], row["kind"], row["text"], row["source"], row["created_at"])
+    def _memory(self, row: sqlite3.Row) -> Memory:
+        return Memory(
+            row["id"],
+            row["person_id"],
+            row["kind"],
+            row["text"],
+            row["source"],
+            row["created_at"],
+            self._memory_generations.get(row["id"], 0),
+        )
 
     # Reminders ------------------------------------------------------------
 
@@ -854,7 +877,7 @@ class Store:
     def memory_by_id(self, memory_id: int) -> Memory | None:
         with self._lock:
             row = self._db.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
-        return self._memory(row) if row else None
+            return self._memory(row) if row else None
 
     def reminder_by_id(self, reminder_id: int) -> Reminder | None:
         with self._lock:

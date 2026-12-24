@@ -20,7 +20,11 @@ After a stop, goodbye or timeout, words can still be on their way or in an unfin
 
 A correction or request to forget cannot change the next conversation's facts, quotes or summary, even for the same person. A decision already under way can still add a distinct fact but cannot replace a fact or withdraw quotes after the conversation ends. Pebbo checks for corrections against the facts from the start of the decision as well as the current ones. This includes close variants under decision 51, even if the old fact has since been deleted.
 
-Within the same conversation, a request to forget marks the sentence that asked. A later speaker keeps their own quotes. “Forget the last one” refers to the last fact saved for the speaker in that conversation when they asked. Removing someone else leaves that reference intact. A request to forget from an uncertain voice still stops the use of earlier quotes as a precaution.
+If the same decision first forgets a fact and then saves the correction, Pebbo accounts for its own successful deletion. A deletion or edit by someone else leaves the correction without a valid target. When replacing a fact, the database must delete the exact entry selected before it can insert the new one in the same transaction.
+
+Within the same conversation, a request to forget marks the sentence that asked. A later speaker keeps their own quotes. A request from an uncertain voice still stops the use of earlier quotes as a precaution.
+
+“Forget the last one” refers to the last fact saved for the speaker in that conversation when they asked. Removing someone else leaves that reference intact. An edit in the control centre before the request counts as the current wording. A later edit prevents deletion. An in-memory counter distinguishes a new entry even when SQLite reuses the number and the text and timestamp are identical.
 
 When Pipecat discards a sentence while Pebbo sleeps, it also clears the unfinished sentence. A later wake phrase starts without either. If newer speech has already overtaken the discarded words, Pebbo keeps the evidence until it can safely separate the speakers. The same caution applies to ignored backchannels and echoes.
 
@@ -28,7 +32,7 @@ When Pipecat discards a sentence while Pebbo sleeps, it also clears the unfinish
 
 SQLite can reuse the number of a removed person. The store keeps an in-memory counter for each number. Removing the person, resetting their voice or disabling recognition advances it. At speech start Pebbo records the counters only for people with a stored voice and recognition enabled. A voice first registered during recognition can count from the next stretch. When recognition finishes, a changed counter invalidates the old speaker's part of the conversation, including any open question, pending decision and summary. Other people can continue.
 
-- Voice learning, fact changes, reminder tools and the saving, withdrawal and pruning of quotes check the counter when writing. A pending voice registration can still be confirmed separately in the control centre.
+- Voice learning, fact changes, reminder tools and the saving, withdrawal and pruning of quotes check the counter when writing. Saving a routine draft checks the original speaker's counter under the same lock as voice resets and removals. A pending voice registration can still be confirmed separately in the control centre.
 - The action agent checks the person or phone pairing after reading device information. For the decision, the second look and each attempt to turn the original sentence into a routine, Pebbo checks again after address lookup, connection and any TLS handshake, before sending HTTP headers or content. The tool registry checks before a call and again after consent and approval checks. Routine changes also recheck permission. Pebbo drops a spoken confirmation still waiting for a pause.
 - Opening an approval for a spoken request checks the original voice counter under the same lock as removing the voice. This check covers creation only. It does not cancel an approval already on file.
 - Presence and [reminder delivery](delivery.md) use the same counter. A deleted voice cannot establish an arrival or departure or allow private speech. It still counts as another listener until the nearby listener window expires.

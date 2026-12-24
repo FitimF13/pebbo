@@ -8,7 +8,7 @@ from typing import Any
 
 from loguru import logger
 
-from pebbo.store import Memory, Store
+from pebbo.store import Memory, MemoryChanged, Store
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, passive, speaker, text_argument
 
 # How alike two facts must be to count as the same (0 to 1).
@@ -91,9 +91,9 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     old = text_argument(arguments, "replaces")
     replaced = _replaced(facts, old, fact)
     # The model often leaves out "replaces". Its target may have disappeared during the wait.
-    if context.facts_at_decision != facts:
+    if context.facts_at_decision is not None and context.facts_at_decision != facts:
         original = _replaced(context.facts_at_decision, old, fact)
-        if original is not None and original != replaced:
+        if original != replaced:
             return ToolResult(ok=False, outcome="changed")
     if (old or replaced is not None) and context.state is not None and not context.same_conversation():
         return ToolResult(ok=False, outcome="changed")
@@ -107,12 +107,15 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
             epoch=person.voice_epoch,
             replaces=replaced,
         )
+    except MemoryChanged:
+        return ToolResult(ok=False, outcome="changed")
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
     if context.same_conversation():
-        if replaced is not None and replaced in context.state.created_memories:
-            context.state.created_memories.remove(replaced)
-        context.state.created_memories.append(memory)
+        created = context.state.created_memories
+        if replaced is not None:
+            created[:] = [m for m in created if not m.same_entry(replaced)]
+        created.append(memory)
     if replaced is not None:
         return ToolResult(f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact})
     return ToolResult(
@@ -147,7 +150,10 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     person = speaker(context)
     what = text_argument(arguments, "what")
     store = context.store
-    candidates = store.facts(person.id)
+    # A newer fact may also match the words. Only consider what this decision was made about.
+    candidates = context.facts_at_decision
+    if candidates is None:
+        candidates = store.facts(person.id)
     # A quote from a conversation could still hold what is to be forgotten, in any wording.
     try:
         store.withdraw_summaries(person.id, epoch=person.voice_epoch)
@@ -172,8 +178,10 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             return ToolResult("Der Eintrag hat sich inzwischen geändert.", ok=False, outcome="changed")
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
-    if target in created:
-        created.remove(target)
+    # A following remember in this decision may correct the very fact we just removed.
+    # Only our own successful deletion changes the decision's view of the facts.
+    candidates.remove(target)
+    created[:] = [m for m in created if not m.same_entry(target)]
     return ToolResult(f"Okay, vergessen: {target.text}.", outcome="deleted", data={"text": target.text})
 
 

@@ -141,7 +141,7 @@ class ToolContext:
     people_revision: int | None = field(init=False)
     voice_epoch: int | None = field(init=False)
     # What a correction or "forget the last one" referred to before the model started thinking.
-    facts_at_decision: list[Memory] = field(init=False, default_factory=list, repr=False)
+    facts_at_decision: list[Memory] | None = field(init=False, default=None, repr=False)
     last_created: Memory | None = field(init=False, default=None, repr=False)
     spoken_turn: SpokenTurn | None = field(init=False, default=None, repr=False)
     utterance: str = field(init=False, repr=False)
@@ -163,9 +163,13 @@ class ToolContext:
         if self.state is not None and self.person is not None:
             if self.state.turns:
                 self.spoken_turn = self.state.turns[-1]
-            self.last_created = next(
+            last = next(
                 (m for m in reversed(self.state.created_memories) if m.person_id == self.person.id), None
             )
+            if last is not None:
+                current = self.store.memory_by_id(last.id)
+                if current is not None and last.same_entry(current):
+                    self.last_created = current
         if self.cuts is None:
             self.cuts = self._cuts_now()
 

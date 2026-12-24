@@ -497,18 +497,22 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         needs_owner = _needs_owner(
             registry, person, trigger, conditions, actions, flag(arguments, "affects_others")
         )
-        routine = book.add(
-            person.id,
-            " ".join(text_argument(arguments, "name").replace("_", " ").split()) or "Routine",
-            text_argument(arguments, "text"),
-            trigger,
-            conditions,
-            actions,
-            report=flag(arguments, "report"),
-            needs_owner=needs_owner,
-            cooldown_minutes=cooldown,
-            daily_limit=daily,
-        )
+        try:
+            routine = book.add(
+                person.id,
+                " ".join(text_argument(arguments, "name").replace("_", " ").split()) or "Routine",
+                text_argument(arguments, "text"),
+                trigger,
+                conditions,
+                actions,
+                report=flag(arguments, "report"),
+                needs_owner=needs_owner,
+                cooldown_minutes=cooldown,
+                daily_limit=daily,
+                epoch=context.voice_epoch if context.voice_epoch is not None else person.voice_epoch,
+            )
+        except LookupError:
+            return ToolResult(ok=False, outcome="revoked")
         # A new version replaces the open draft of this conversation, never one of another phone.
         if draft is not None:
             book.delete(draft)

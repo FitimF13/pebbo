@@ -45,6 +45,7 @@ from test_turn_speakers import (
 from pebbo import local_http
 from pebbo.app import create_app
 from pebbo.people.speaker import SpeakerRecognizer
+from pebbo.routines.storage import Routine, routine_book
 from pebbo.routines.structure import RoutineRequest, llm_structurer
 from pebbo.routines.tools import NOTHING_OPEN
 from pebbo.store import QUOTED_SUMMARY, Memory, Person, Reminder, Store
@@ -562,13 +563,79 @@ def test_a_number_given_away_while_the_right_is_checked_is_not_the_person_who_as
     assert result.outcome == "revoked" and store.facts(alex.id) == []
 
 
+@pytest.mark.parametrize("change", ["none", "deleted", "edited", "reused"])
+def test_a_correction_in_two_calls_belongs_to_one_decision(decisions: Decisions, change: str) -> None:
+    async def talk(room: Room) -> None:
+        old = room.store.add_memory(room.alex.id, "fact", "Trinkt Kaffee mit Zucker")
+        deciding = decisions.hold()
+        decisions.next = [
+            ("forget", {"what": "Kaffee"}),
+            ("remember", {"text": "Trinkt Kaffee ohne Zucker", "explicit": True}),
+        ]
+        await room.speak(room.alex.id)
+        room.write("Ich trinke den Kaffee jetzt ohne Zucker")
+        await room.handle()
+        async with asyncio.timeout(5):
+            while not decisions.told:
+                await asyncio.sleep(0.01)
+        assert old.text in decisions.told[-1][1]
+        if change == "edited":
+            room.store.update_memory(old.id, "Trinkt Kaffee mit Milch")
+        elif change in ("deleted", "reused"):
+            assert room.store.delete_memory(old.id)
+            if change == "reused":
+                assert room.store.add_memory(room.alex.id, "fact", old.text).id == old.id
+        before = room.store.facts(room.alex.id)
+        deciding.set()
+        said = await room.acted()
+        if change == "none":
+            assert room.facts(room.alex) == ["Trinkt Kaffee ohne Zucker"]
+            assert said == ["Alles klar, geändert: Trinkt Kaffee ohne Zucker."]
+        else:
+            assert room.store.facts(room.alex.id) == before
+            assert not any("geändert:" in text or "vergessen:" in text for text in said)
+
+    scene(talk, decisions)
+
+
+@pytest.mark.parametrize("change", ["deleted", "edited", "reused"])
+def test_a_correction_requires_the_selected_fact_at_write_time(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    room = Room()
+    store = room.store
+    monkeypatch.setattr("pebbo.store.time", Mock(time=lambda: 100.0))
+    old = store.add_memory(room.alex.id, "fact", "Trinkt Kaffee mit Zucker")
+    add = store.add_memory
+    before: list[Memory] = []
+
+    def write(*args: Any, **kwargs: Any) -> Memory:
+        assert kwargs["replaces"] == old
+        if change == "edited":
+            store.update_memory(old.id, "Trinkt Tee")
+        else:
+            assert store.delete_memory(old.id)
+            if change == "reused":
+                assert add(room.alex.id, "fact", old.text).id == old.id
+        before.extend(store.facts(room.alex.id))
+        return add(*args, **kwargs)
+
+    monkeypatch.setattr(store, "add_memory", write)
+    context = ToolContext(store, room.alex, room.state, origin="voice")
+    arguments = {"text": "Trinkt Kaffee ohne Zucker", "explicit": True}
+    result = asyncio.run(builtin_tools().call("remember", arguments, context))
+    assert store.facts(room.alex.id) == before
+    assert not result.ok and result.outcome == "changed" and not result.say
+
+
 def test_a_replaced_fact_is_only_deleted_if_it_is_still_the_same() -> None:
     store = Store(":memory:")
     alex = store.add_person("Alex", "adult")
     old = store.add_memory(alex.id, "fact", "Trinkt Kaffee mit Zucker")
     store.update_memory(old.id, "Trinkt Tee")  # In the control centre, at this moment.
-    store.add_memory(alex.id, "fact", "Trinkt Kaffee ohne Zucker", replaces=old)
-    assert {memory.text for memory in store.facts(alex.id)} == {"Trinkt Tee", "Trinkt Kaffee ohne Zucker"}
+    with pytest.raises(LookupError):
+        store.add_memory(alex.id, "fact", "Trinkt Kaffee ohne Zucker", replaces=old)
+    assert [memory.text for memory in store.facts(alex.id)] == ["Trinkt Tee"]
     assert not store.forget_memory(old, epoch=alex.voice_epoch)
 
 
@@ -591,6 +658,37 @@ def test_forget_does_not_report_a_deletion_when_the_fact_changed(monkeypatch: py
 
 
 Play = Callable[[Callable[[VoiceRoom], Coroutine[Any, Any, None]]], None]
+
+
+@pytest.mark.parametrize("how", [*WAYS, "another voice"])
+def test_a_routine_draft_needs_the_original_voice_at_insert(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    room = Room()
+    book = routine_book(room.store)
+    add = book.add
+
+    def write(*args: Any, **kwargs: Any) -> Routine:
+        if how == "another voice":
+            room.store.reset_voice(room.sara.id)
+        else:
+            end(room.store, room.alex, how)
+        return add(*args, **kwargs)
+
+    monkeypatch.setattr(book, "add", write)
+    context = ToolContext(room.store, room.alex, room.state, origin="voice")
+    arguments = {
+        "name": "Morgen",
+        "trigger": {"type": "time", "at": "07:00"},
+        "actions": [{"type": "say", "text": "Heute Tennis"}],
+    }
+    result = asyncio.run(builtin_tools().call("teach_routine", arguments, context))
+    if how == "another voice":
+        assert result.outcome == "draft" and len(book.routines(room.alex.id)) == 1
+    else:
+        assert room.store.voice_epoch(room.alex.id) != room.alex.voice_epoch
+        assert result.outcome == "revoked" and not result.say
+        assert book.routines() == [] and room.state.routines.question is None
 
 
 @pytest.mark.parametrize("how", WAYS)
@@ -1007,6 +1105,33 @@ def test_a_delayed_forget_marks_the_sentence_that_asked(decisions: Decisions) ->
         assert room.quotes(room.alex) == [f"Alex sagte: «{TENNIS}»"]
 
     scene(talk, decisions)
+
+
+@pytest.mark.parametrize("change", ["edited before", "edited after", "reused"])
+def test_forget_the_last_one_respects_edits_before_the_request(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    room = Room()
+    registry = builtin_tools()
+    store = room.store
+    monkeypatch.setattr("pebbo.store.time", Mock(time=lambda: 100.0))
+    args = {"text": "Mag Kaffee", "explicit": True}
+    assert asyncio.run(registry.call("remember", args, ToolContext(store, room.alex, room.state))).ok
+    [old] = store.facts(room.alex.id)
+    if change == "edited before":
+        store.update_memory(old.id, "Mag Tee")
+    elif change == "reused":
+        assert store.delete_memory(old.id)
+        assert store.add_memory(room.alex.id, "fact", old.text).id == old.id
+    asking = ToolContext(store, room.alex, room.state)
+    if change == "edited after":
+        store.update_memory(old.id, "Mag Tee")
+    before = store.facts(room.alex.id)
+    result = asyncio.run(registry.call("forget", {"what": "zuletzt"}, asking))
+    if change == "edited before":
+        assert result.ok and result.data == {"text": "Mag Tee"} and not store.facts(room.alex.id)
+    else:
+        assert not result.ok and store.facts(room.alex.id) == before
 
 
 @pytest.mark.parametrize("deleted", [False, True])
