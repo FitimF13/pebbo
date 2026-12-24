@@ -44,7 +44,7 @@ pnpm test
 pnpm build
 ```
 
-The body firmware is not part of `pnpm check`, because it needs ESP-IDF and downloads. The tests cover the rules of its build script, and its address check if a C++ compiler is found (`c++`, `g++` or the command in `PEBBO_CXX`). After a change in `hardware/firmware/`, build it with a core on 127.0.0.1, see [building the firmware](devices.md#building-the-firmware):
+The body firmware is not part of `pnpm check`, because it needs ESP-IDF and downloads. The tests cover the rules of its build script, and the network check of the board code, with fakes below it, if a C++23 compiler is found (`c++`, `g++` or the command in `PEBBO_CXX`). After a change in `hardware/firmware/`, build it with a core on 127.0.0.1, see [building the firmware](devices.md#building-the-firmware):
 
 ```sh
 python hardware/firmware/build_firmware.py --core http://127.0.0.1:8100

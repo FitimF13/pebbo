@@ -1,18 +1,21 @@
 """Build Pebbo's body firmware: xiaozhi-esp32 for the ESP32-S3-BOX-3 with Pebbo's board code.
 
 Run inside an ESP-IDF 6.1 environment (for example the "ESP-IDF 6.1" PowerShell that the
-ESP-IDF installation manager creates, or `. $IDF_PATH/export.sh`):
+ESP-IDF Installation Manager creates, or `. $IDF_PATH/export.sh`). That manager sends usage data
+unless it is told not to, see docs/devices.md.
 
     python build_firmware.py --core http://192.168.1.50:8100
 
 What it does:
-1. Checks the address of the core and that ESP-IDF is exactly the pinned revision.
+1. Checks the address of the core, moves the result of an earlier build to out/earlier/ and
+   checks that ESP-IDF is the pinned revision.
 2. Fetches xiaozhi-esp32 at the pinned commit, applies xiaozhi/pebbo.patch and puts Pebbo's
    board code (pebbo-box-3/) in place of the BOX-3 board.
 3. Builds it with the components of xiaozhi/idf_component.yml, whose checksums are pinned in
    xiaozhi/dependencies.lock.
 4. Checks the settings that took effect and every web address inside the program.
 5. Adds Pebbo's faces and writes out/pebbo-box-3.bin and a record of the build next to it.
+   Both are there only if everything above succeeded.
 
 It never writes to a device. The network is needed only here, at build time: GitHub for the
 firmware sources and the ESP component registry for the components. The firmware itself can
@@ -33,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -101,14 +105,17 @@ def ota_address(core: str) -> str:
 
 
 def check_idf() -> Path:
-    """ESP-IDF must be the pinned revision without changes, and its compiler the pinned one."""
+    """ESP-IDF must be the pinned revision, and its compiler the pinned one.
+
+    Changed and additional files stop the build, except those that ESP-IDF's own .gitignore names.
+    """
     if not os.environ.get("IDF_PATH"):
         raise SystemExit("Run this inside an ESP-IDF 6.1 environment (IDF_PATH is not set).")
     idf = Path(os.environ["IDF_PATH"])
     if output(["git", "rev-parse", "HEAD"], idf) != IDF_COMMIT:
         raise SystemExit(f"ESP-IDF must be v6.1 at commit {IDF_COMMIT}.")
-    if output(["git", "status", "--porcelain", "--untracked-files=no"], idf):
-        raise SystemExit("ESP-IDF has local changes; build with an unchanged copy.")
+    if output(["git", "status", "--porcelain", "--untracked-files=all"], idf):
+        raise SystemExit("ESP-IDF has changed or additional files; build with an unchanged copy.")
     if COMPILER not in output(["xtensa-esp32s3-elf-gcc", "--version"]):
         raise SystemExit(f"The compiler must be {COMPILER}, as installed by ESP-IDF v6.1.")
     return idf
@@ -234,6 +241,33 @@ def sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+def set_aside(out: Path, name: str) -> None:
+    """Move an earlier result away, so that a build that fails leaves no image that looks new.
+
+    Nothing is deleted: the image may be the one on a body.
+    """
+    old = [path for path in (out / f"{name}.bin", out / f"{name}.json") if path.exists()]
+    if not old:
+        return
+    built = time.strftime("%Y%m%d-%H%M%S", time.localtime(old[0].stat().st_mtime))
+    folder = out / "earlier" / built
+    number = 1
+    while folder.exists():
+        number += 1
+        folder = out / "earlier" / f"{built}-{number}"
+    folder.mkdir(parents=True)
+    for path in old:
+        path.rename(folder / path.name)
+    print(f"The earlier {name} is now in {folder}")
+
+
+def save(path: Path, content: bytes) -> None:
+    """Write a result in one step, so that half of it never looks complete."""
+    partial = path.with_name(f"{path.name}.partial")
+    partial.write_bytes(content)
+    partial.replace(path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--core", required=True, help="address of the Pebbo core on the home network")
@@ -242,6 +276,11 @@ def main() -> None:
     arguments = parser.parse_args()
 
     ota_url = ota_address(arguments.core)
+    checking = ipaddress.ip_address(urlsplit(ota_url).hostname or "").is_loopback
+    name = "pebbo-box-3-check" if checking else "pebbo-box-3"
+    out = HERE / "out"
+    out.mkdir(exist_ok=True)
+    set_aside(out, name)
     idf = check_idf()
     work = arguments.work.resolve()
     source = checkout(work)
@@ -254,11 +293,6 @@ def main() -> None:
     assets = face_assets.build(HERE / "faces" / "png", source / FONT)
     image = with_faces((source / "build" / "merged-binary.bin").read_bytes(), assets)
 
-    checking = ipaddress.ip_address(urlsplit(ota_url).hostname or "").is_loopback
-    name = "pebbo-box-3-check" if checking else "pebbo-box-3"
-    out = HERE / "out"
-    out.mkdir(exist_ok=True)
-    (out / f"{name}.bin").write_bytes(image)
     record = {
         "core": ota_url,
         "xiaozhi-esp32": COMMIT,
@@ -269,7 +303,8 @@ def main() -> None:
         "assets": {"bytes": len(assets), "sha256": sha256(assets)},
         "image": {"bytes": len(image), "sha256": sha256(image)},
     }
-    (out / f"{name}.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    save(out / f"{name}.bin", image)
+    save(out / f"{name}.json", (json.dumps(record, indent=2) + "\n").encode())
     print(json.dumps(record, indent=2))
     print(f"Firmware for {ota_url}: {out / f'{name}.bin'}")
     if checking:

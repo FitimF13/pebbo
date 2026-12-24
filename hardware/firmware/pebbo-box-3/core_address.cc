@@ -5,9 +5,6 @@
 
 namespace {
 
-constexpr std::string_view kScheme = "http://";
-constexpr std::string_view kPath = "/xiaozhi/ota/";
-
 // A decimal number up to `limit` with nothing around it and no leading zero, which some
 // parsers would read as octal.
 std::optional<int> Number(std::string_view text, int limit) {
@@ -40,14 +37,13 @@ bool IsHomeAddress(std::string_view host) {
            (parts[0] == 192 && parts[1] == 168);
 }
 
-}  // namespace
-
-std::optional<CoreAddress> ParseCoreAddress(std::string_view url) {
-    if (!url.starts_with(kScheme) || !url.ends_with(kPath) ||
-        url.size() <= kScheme.size() + kPath.size()) {
+std::optional<CoreAddress> Parse(std::string_view url, std::string_view scheme,
+                                 std::string_view path) {
+    if (!url.starts_with(scheme) || !url.ends_with(path) ||
+        url.size() <= scheme.size() + path.size()) {
         return std::nullopt;
     }
-    auto authority = url.substr(kScheme.size(), url.size() - kScheme.size() - kPath.size());
+    auto authority = url.substr(scheme.size(), url.size() - scheme.size() - path.size());
     CoreAddress address;
     if (auto colon = authority.find(':'); colon != std::string_view::npos) {
         auto port = Number(authority.substr(colon + 1), 65535);
@@ -62,4 +58,14 @@ std::optional<CoreAddress> ParseCoreAddress(std::string_view url) {
     }
     address.host = authority;
     return address;
+}
+
+}  // namespace
+
+std::optional<CoreAddress> ParseCoreAddress(std::string_view url) {
+    return Parse(url, "http://", "/xiaozhi/ota/");
+}
+
+std::optional<CoreAddress> ParseCoreSocket(std::string_view url) {
+    return Parse(url, "ws://", "/xiaozhi/v1/");
 }

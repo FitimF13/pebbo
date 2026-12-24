@@ -108,3 +108,55 @@ index 300a36c..9c0f5a8 100644
  
      protocol_->OnConnected([this]() { DismissAlert(); });
  
+diff --git a/main/boards/common/wifi_board.cc b/main/boards/common/wifi_board.cc
+index 1c48fad..4e05b08 100644
+--- a/main/boards/common/wifi_board.cc
++++ b/main/boards/common/wifi_board.cc
+@@ -56,7 +56,7 @@ void WifiBoard::StartNetwork() {
+     WifiManagerConfig config;
+     config.ssid_prefix = "Xiaozhi";
+     config.language = Lang::CODE;
+-    config.show_ota_config = true;
++    config.show_ota_config = false;  // Pebbo: the core is part of the firmware.
+     config.show_sleep_config = true;
+ 
+     // Set a DHCP hostname so the router shows a friendly name instead of "espressif".
+diff --git a/main/ota.cc b/main/ota.cc
+index 253abfa..405c973 100644
+--- a/main/ota.cc
++++ b/main/ota.cc
+@@ -57,16 +57,8 @@ Ota::~Ota() {
+ }
+ 
+ std::string Ota::GetCheckVersionUrl() {
+-    Settings settings("wifi", false);
+-    std::string url = settings.GetString("ota_url");
+-    if (!wifi_config::IsValidOtaUrl(url)) {
+-        ESP_LOGW(TAG, "Ignoring invalid saved OTA URL; using the default");
+-        url.clear();
+-    }
+-    if (url.empty()) {
+-        url = CONFIG_OTA_URL;
+-    }
+-    return url;
++    // Pebbo: only the core that was named when the firmware was built, never a saved server.
++    return CONFIG_OTA_URL;
+ }
+ 
+ std::unique_ptr<Http> Ota::SetupHttp() {
+diff --git a/main/protocols/websocket_protocol.cc b/main/protocols/websocket_protocol.cc
+index 047805c..3f49a5b 100644
+--- a/main/protocols/websocket_protocol.cc
++++ b/main/protocols/websocket_protocol.cc
+@@ -78,7 +78,10 @@ void WebsocketProtocol::CloseAudioChannel(bool send_goodbye) {
+ 
+ bool WebsocketProtocol::OpenAudioChannel() {
+     Settings settings("websocket", false);
+-    std::string url = settings.GetString("url");
++    // Pebbo: the conversation is at "ws://<core>/xiaozhi/v1/" of the core that was named when the
++    // firmware was built, next to "http://<core>/xiaozhi/ota/". A saved address is not used.
++    std::string url = CONFIG_OTA_URL;
++    url = "ws" + url.substr(4, url.size() - 8) + "v1/";
+     std::string token = settings.GetString("token");
+     int version = settings.GetInt("version");
+     if (version != 0) {

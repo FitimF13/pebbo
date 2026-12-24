@@ -5,7 +5,6 @@
 
 #include <esp_log.h>
 #include <http_client.h>
-#include <sdkconfig.h>
 
 #include <utility>
 
@@ -56,15 +55,15 @@ private:
     std::unique_ptr<Tcp> inner_;
 };
 
-// Asks the core for its settings and for the result of pairing. Downloads of firmware, faces
-// or announcements and uploads of the screen do not exist for a Pebbo body, even from the core.
+// Asks the core for its settings and for the result of pairing, at these two addresses only.
+// So downloads of firmware, faces or announcements fail, even from the core.
 class CoreHttp : public HttpClient {
 public:
     using HttpClient::HttpClient;
 
     NetworkResult<> Open(const std::string& method, const std::string& url) override {
         auto core = CoreOnlyNetwork::CoreUrl();
-        if (!ParseCoreAddress(core) || method != "POST" ||
+        if (method != "POST" ||
             (url != core && url != core + "activate")) {
             ESP_LOGE(TAG, "Refused a request that is not for the core");
             return Http::Fail(Refused());
@@ -102,16 +101,13 @@ public:
 
 }  // namespace
 
-std::string CoreOnlyNetwork::CoreUrl() {
-    auto saved = Settings("wifi").GetString("ota_url");
-    return ParseCoreAddress(saved) ? saved : CONFIG_OTA_URL;
-}
-
 void CoreOnlyNetwork::ForgetOtherServers() {
-    Settings wifi("wifi", true);
-    if (auto saved = wifi.GetString("ota_url"); !saved.empty() && !ParseCoreAddress(saved)) {
-        ESP_LOGW(TAG, "Forgetting a saved server that is not a core at home");
-        wifi.EraseKey("ota_url");
+    Settings("wifi", true).EraseKey("ota_url");
+    // The token belongs to the server it came from.
+    Settings websocket("websocket", true);
+    if (auto server = ParseCoreSocket(websocket.GetString("url"));
+        !server || server != ParseCoreAddress(CoreUrl())) {
+        websocket.EraseAll();
     }
     Settings("mqtt", true).EraseAll();
     Settings("assets", true).EraseKey("download_url");

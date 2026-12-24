@@ -57,7 +57,9 @@ The app has no in-app QR scanner: expo-camera scans codes on Android with Google
 | ESP-IDF 6.1 | Building the firmware, and its libraries inside it | Apache-2.0, with parts under other permissive licences | [Espressif](https://github.com/espressif/esp-idf) |
 | esp-wifi-connect, esp-ml307 | Wi-Fi setup, HTTP and WebSocket in the firmware | MIT | [78](https://github.com/78) |
 | cJSON, LVGL | JSON and drawing in the firmware | MIT | [cJSON](https://github.com/DaveGamble/cJSON), [LVGL](https://github.com/lvgl/lvgl) |
-| xiaozhi-fonts, uart-uhci | Font and serial driver in the firmware | Apache-2.0 | [78](https://github.com/78) |
+| xiaozhi-fonts, uart-uhci | Packaged fonts and serial driver in the firmware | Apache-2.0 as declared by the packages. The fonts inside have their own licences, see the next row | [78](https://github.com/78) |
+| Noto Sans, Noto Emoji, Material Symbols | Text, symbols and icons in the firmware, converted in xiaozhi-fonts | Noto [SIL Open Font License 1.1](https://github.com/notofonts/latin-greek-cyrillic/blob/main/OFL.txt), Material Symbols Apache-2.0 | [Noto](https://github.com/notofonts), [Noto Emoji](https://github.com/google/fonts/tree/main/ofl/notoemoji), [Material](https://github.com/google/material-design-icons) |
+| Montserrat, Font Awesome 5 Free | LVGL's built-in font in the firmware | SIL Open Font License 1.1 | [Montserrat](https://github.com/JulietaUla/Montserrat), [Font Awesome](https://github.com/FortAwesome/Font-Awesome/tree/5.x) |
 | esp-sr, esp_audio_codec, esp_audio_effects, esp_image_effects, esp_new_jpeg, gmf_fft | Echo cancellation, Opus, resampling and pictures in the firmware, partly as compiled libraries | Espressif's modified MIT licence: free to use, only with Espressif products | [Espressif component registry](https://components.espressif.com) |
 | esp-dsp, dl_fft, mqtt, esp_codec_dev, esp_lvgl_port, esp_lcd_ili9341, button, led_strip, cmake_utilities | Drivers and helpers in the firmware | Apache-2.0, dl_fft MIT | [Espressif component registry](https://components.espressif.com) |
 | PyAV (FFmpeg with libopus) | Opus audio for bodies in the core | BSD-3-Clause, bundled FFmpeg LGPL-2.1 | [PyAV](https://github.com/PyAV-Org/PyAV) |
@@ -67,7 +69,8 @@ The app has no in-app QR scanner: expo-camera scans codes on Android with Google
 The exact versions of the firmware's components are in [idf_component.yml](../hardware/firmware/xiaozhi/idf_component.yml). Checked on 2026-12-23 for the pinned versions (decision 112):
 
 - All of them were public for at least 7 days. xiaozhi-fonts 2.0.1 and dl_fft 0.8.1 were newer and not taken.
-- None of them contains usage statistics, internet time or downloads of its own. What the firmware itself could contact and how that is closed is listed under [what the firmware can reach](devices.md#what-the-firmware-can-reach).
+- Their readable source code contains no usage statistics, internet time or downloads of their own. What the firmware itself could contact and how that is closed is listed under [what the firmware can reach](devices.md#what-the-firmware-can-reach).
+- The package xiaozhi-fonts names the Noto fonts as its source but contains no copy of the Open Font License. Whoever passes on an image must add that licence and the copyright notices of the fonts.
 - Pebbo does not distribute firmware images. The libraries under Espressif's licence may only be used with Espressif chips, which the BOX-3 has. They cannot be read as source code; that they reach nothing rests on the network check in Pebbo's board code and on the search of the finished program for addresses.
 
 Voices in the Kyutai voice collection marked as non-commercial (Expresso, EARS) must not be used as Pebbo defaults.
