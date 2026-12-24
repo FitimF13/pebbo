@@ -165,23 +165,27 @@ class Approvals:
             return ToolResult(NO_APPROVER, ok=False, outcome="refused")
         now = self._now()
         self._expire(now)
-        approval, new = self.book.add(
-            tool=tool.name,
-            source=tool.source,
-            arguments=arguments,
-            targets=verdict.targets,
-            policy=verdict.policy,
-            reason=verdict.reason,
-            origin=context.origin,
-            pairing=context.pairing,
-            actor_id=actor.id,
-            requester_id=requester.id,
-            approver_id=binding.approver.id,
-            digest=binding.digest,
-            now=now,
-            expires_at=now + self._lifetime,
-            max_open=MAX_OPEN,
-        )
+        try:
+            approval, new = self.book.add(
+                tool=tool.name,
+                source=tool.source,
+                arguments=arguments,
+                targets=verdict.targets,
+                policy=verdict.policy,
+                reason=verdict.reason,
+                origin=context.origin,
+                pairing=context.pairing,
+                actor_id=actor.id,
+                requester_id=requester.id,
+                approver_id=binding.approver.id,
+                digest=binding.digest,
+                now=now,
+                expires_at=now + self._lifetime,
+                max_open=MAX_OPEN,
+                voice_epoch=context.voice_epoch,
+            )
+        except LookupError:
+            return ToolResult(ok=False, outcome="revoked")
         if approval is None:
             self._refused(tool, verdict, requester.id, context.origin, "too many")
             return ToolResult(TOO_MANY, ok=False, outcome="refused")

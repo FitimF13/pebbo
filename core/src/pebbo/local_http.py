@@ -17,6 +17,7 @@ import http.client
 import json
 import socket
 import ssl
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -110,8 +111,17 @@ def _connect(addresses: list[Address], timeout: float | None) -> socket.socket:
 class _Connection(http.client.HTTPConnection):
     """A connection to checked addresses. It never looks the host up again and knows no proxy."""
 
-    def __init__(self, host: str, port: int, addresses: list[Address], timeout: float, secure: bool) -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        addresses: list[Address],
+        timeout: float,
+        secure: bool,
+        allowed: Callable[[], bool] | None,
+    ) -> None:
         super().__init__(host, port, timeout=timeout)
+        self._allowed = allowed
         self._addresses = addresses
         self._tls = ssl.create_default_context() if secure else None
         if secure:
@@ -127,6 +137,10 @@ class _Connection(http.client.HTTPConnection):
                 connection.close()
                 raise
         self.sock = connection
+        # HTTPConnection.send connects on the first write, before sending even the headers.
+        # The request's finally block closes this socket also if the check fails.
+        if self._allowed is not None and not self._allowed():
+            raise PermissionError("The request is no longer authorised.")
 
 
 def request(
@@ -135,11 +149,14 @@ def request(
     *,
     timeout: float,
     headers: dict[str, str] | None = None,
+    allowed: Callable[[], bool] | None = None,
 ) -> tuple[int, bytes]:
     """GET ``url``, or POST ``body`` as JSON to it. Returns the status and the answer.
 
     A redirect is an answer like any other and is never followed. Raises ``OSError`` or
     ``ValueError`` when the address is refused or nothing answers there with HTTP.
+    If ``allowed`` returns false after connection and any TLS handshake, raises
+    ``PermissionError`` before sending any HTTP headers or body.
     """
     addresses = local_addresses(url)
     parts = urlsplit(url)
@@ -152,7 +169,9 @@ def request(
         sent["Content-Type"] = "application/json"
     connection: _Connection | None = None
     try:
-        connection = _Connection(parts.hostname or "", port, addresses, timeout, parts.scheme == "https")
+        connection = _Connection(
+            parts.hostname or "", port, addresses, timeout, parts.scheme == "https", allowed
+        )
         connection.request("GET" if data is None else "POST", path, body=data, headers=sent)
         response = connection.getresponse()
         return response.status, response.read()
@@ -169,9 +188,10 @@ def fetch(
     *,
     timeout: float,
     headers: dict[str, str] | None = None,
+    allowed: Callable[[], bool] | None = None,
 ) -> bytes:
     """Like :func:`request`, but only success counts: any other status raises :class:`StatusError`."""
-    status, answer = request(url, body, timeout=timeout, headers=headers)
+    status, answer = request(url, body, timeout=timeout, headers=headers, allowed=allowed)
     if not 200 <= status < 300:
         raise StatusError(status)
     return answer

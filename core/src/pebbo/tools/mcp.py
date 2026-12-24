@@ -12,6 +12,9 @@ Rules:
 - A server must be on the home network (a private or loopback address) unless the owner
   explicitly allowed a public host for it. Only then is the host added to the runtime network
   guard (``pebbo.netguard``), and removed again when it is no longer needed.
+- The server the owner named as the home's Home Assistant is used only with the devices exposed
+  to Assist. With the address that reaches every entity (:func:`every_entity`) Pebbo does not
+  connect to it, lists no tools and lets no host through the network guard for it.
 - A server that is down or misbehaves never breaks the conversation: listing and calling
   report a status or a short German sentence instead of raising.
 - Tokens and tool arguments are never logged at ``INFO``.
@@ -28,6 +31,7 @@ milliseconds and avoids stale sessions after the server restarts.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import re
 import socket
@@ -36,7 +40,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx2
 from loguru import logger
@@ -58,11 +62,24 @@ NOT_LOCAL = (
     "wenn du ihr vertraust."
 )
 BAD_URL = "Die Adresse muss mit http:// oder https:// beginnen."
+UNCLEAR = (
+    "Diese Adresse lässt sich nicht eindeutig lesen. Schreibe sie in der Form http://host:port/pfad: "
+    "als Host einen Namen aus Buchstaben, Ziffern, Punkten, Bindestrichen und Unterstrichen oder "
+    "eine IP-Adresse in üblicher Schreibweise, ohne Rückstrich."
+)
 NOT_FOUND = "Diese Adresse finde ich nicht."
 UNREACHABLE = "Nicht erreichbar. Läuft der Server und stimmt die Adresse?"
 TOKEN_REFUSED = "Der Server hat den Zugangstoken abgelehnt."  # noqa: S105 (a message)
 TOKEN_LOCKED = "Der gespeicherte Zugangstoken ist nicht lesbar. «pebbo doctor» sagt, was fehlt."  # noqa: S105
 DISABLED = "Ausgeschaltet."
+# Home Assistant's MCP server offers the devices exposed to Assist at ``ASSIST_PATH``. One level
+# up it offers a set for administrators that reaches every entity.
+ASSIST_PATH = "/api/mcp/assist"
+EVERY_ENTITY_PATH = "/api/mcp"
+EVERY_ENTITY = (
+    f"Diese Adresse erreicht in Home Assistant alle Entitäten. Verwende die Adresse, die auf {ASSIST_PATH} "
+    "endet: Sie enthält nur die Geräte, die für Assist freigegeben sind."
+)
 
 # Seconds to connect and list a server's tools.
 LIST_TIMEOUT = 8.0
@@ -141,6 +158,83 @@ def source_of(server: McpServer) -> str:
     return f"mcp:{server.name}"
 
 
+def every_entity(url: str) -> bool:
+    """Whether an address is Home Assistant's set that reaches every entity, however it is written.
+
+    Only the path counts, read as a server or a proxy in front of it may read it: without query
+    and fragment, with percent-encoded characters decoded, empty and dot segments resolved and
+    upper and lower case alike. Every other path is the owner's own and is left alone.
+    """
+    try:
+        path = unquote(urlsplit(url.strip()).path)
+    except ValueError:
+        return False
+    segments: list[str] = []
+    for segment in path.split("/"):
+        if segment == "..":
+            del segments[-1:]
+        elif segment not in ("", "."):
+            segments.append(segment.casefold())
+    return segments == EVERY_ENTITY_PATH.strip("/").split("/")
+
+
+# How to write an address that is clear, for the reports of setup and doctor.
+CLEAR_FORM = (
+    "http://host:port/path, with a host name of letters, digits, dots, hyphens and underscores or "
+    "an IP address in its usual notation"
+)
+_HOST_LABEL = r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?"
+_HOST_NAME = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*", re.IGNORECASE)
+_USER = re.compile(r"[a-z0-9._~!$&'()*+,;=:%-]*", re.IGNORECASE)
+
+
+def clear_address(url: str) -> bool:
+    """Whether everyone who reads an address finds the same server in it.
+
+    A browser, Python and the system do not read every address alike: a backslash, a host
+    that is a number in an unusual notation, letters outside ASCII or an escaped character
+    in the host, a dot at its end, an address in an IPv6 address, a zone or an empty port.
+    What the owner sees in the control centre, what Pebbo compares and where a request goes
+    could then be three different things. So the host is a name of letters, digits, hyphens,
+    underscores and dots or an IP address as it is usually written, and the port a number.
+    Nothing is looked up for this. The path is the owner's own, as before.
+    """
+    url = url.strip()
+    if "\\" in url or " " in url or not url.isprintable():
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not parts.netloc.isascii():
+        return False
+    user, _, where = parts.netloc.rpartition("@")
+    if not _USER.fullmatch(user):
+        return False
+    if where.startswith("["):
+        host, _, rest = where[1:].partition("]")
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return False
+        if "." in host or "%" in host:
+            return False
+    else:
+        host, colon, number = where.partition(":")
+        rest = colon + number
+        if not _HOST_NAME.fullmatch(host):
+            return False
+        last = host.rsplit(".", 1)[-1].lower()
+        if last.isdigit() or last.startswith("0x"):
+            # A browser reads a host that ends in a number as an IPv4 address, in any notation.
+            try:
+                ipaddress.IPv4Address(host)
+            except ValueError:
+                return False
+    return rest == "" or (rest[1:].isdigit() and bool(port))
+
+
 def home_anchor(server: McpServer) -> str:
     """What the owner's word "this is my Home Assistant" is tied to: this entry at this address.
 
@@ -149,13 +243,176 @@ def home_anchor(server: McpServer) -> str:
     return json.dumps([server.id, server.url.rstrip("/"), server.created_at])
 
 
+# In the approvals book in place of the owner's word: it was taken back, or no longer counts,
+# for an entry at the address for every entity.
+WITHDRAWN = "withdrawn:"
+
+
+def held_anchor(server: McpServer) -> str:
+    """What stays of the owner's word when it is taken back at the address for every entity.
+
+    Nobody set such an entry up as a server of its own, so taking the word back does not turn it
+    into one. It stays tied to this entry at this address like the word itself, and is never
+    read as the word.
+    """
+    return f"{WITHDRAWN}{home_anchor(server)}"
+
+
+def refusal_of(word: str, server: McpServer) -> str:
+    """What stays in the approvals book of a word for a server that does not count, or no longer.
+
+    Usually nothing. If it was said for this very entry at an address that reaches every entity,
+    or is what was left of such a word, the refusal for that address stays (:func:`held_anchor`),
+    also while the entry has another address. It can never allow anything: it only keeps Pebbo
+    from asking the entry for every entity should it get that address back.
+    """
+    return f"{WITHDRAWN}{word.removeprefix(WITHDRAWN)}" if _refused_address(word, server) else ""
+
+
+def _refused_address(word: str, server: McpServer) -> str:
+    """The address for every entity that a word, or what is left of one, was said for this entry at."""
+    try:
+        number, url, created_at = json.loads(word.removeprefix(WITHDRAWN))
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(url, str) or [number, created_at] != [server.id, server.created_at]:
+        return ""
+    return url if every_entity(url) else ""
+
+
 def is_home(store: Store, server: McpServer) -> bool:
     """Whether the owner named this server as the home's Home Assistant, at the address it has now."""
     return approval_book(store).home(server.id) == home_anchor(server)
 
 
+def refused_word(word: str, server: McpServer) -> bool:
+    """Whether a server with this entry in the approvals book is one Pebbo does not connect to.
+
+    It is the home's Home Assistant, or was until the owner took the word back, and has the
+    address that reaches every entity. That address is the same one however it is written, so
+    an entry that comes back to it in another spelling is refused as well. The same path on
+    another host or port is a server the word was never said for.
+    """
+    if not every_entity(server.url):
+        return False
+    if word == home_anchor(server):
+        return True
+    earlier = _refused_address(word, server)
+    return bool(earlier) and _host_of(earlier) == _host_of(server.url)
+
+
+def word_after(word: str, before: McpServer, after: McpServer, home: bool | None) -> str:
+    """What is in the approvals book for an entry once a change to it is stored.
+
+    ``home`` is what the change says about the word: it is given, taken back, or not mentioned.
+    A word is said for the entry as it is after the change. Without one, what is in the book
+    stays only while the address stays. With another address the word is put down, so it is
+    not there again when the earlier address comes back, and only the refusal of an address
+    for every entity is left of it (:func:`refusal_of`).
+    """
+    if home:
+        return home_anchor(after)
+    if home is None and home_anchor(before) == home_anchor(after):
+        return word
+    return refusal_of(word, before)
+
+
 def set_home(store: Store, server: McpServer, home: bool) -> None:
-    approval_book(store).set_home(server.id, home_anchor(server) if home else "")
+    """Remember the owner's word for a server, or that it was taken back."""
+    book = approval_book(store)
+    book.set_home(server.id, word_after(book.home(server.id), server, server, home))
+
+
+def forget_home(store: Store, server_id: int) -> None:
+    """Leave nothing of the owner's word behind, for an entry that was removed."""
+    approval_book(store).set_home(server_id, "")
+
+
+def _server_of(url: str) -> tuple[str, str | None, str | None, str | None, int | None] | None:
+    """Where a request to an address goes and as whom: everything but the path."""
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    except ValueError:
+        return None
+    return parts.scheme, parts.username, parts.password, parts.hostname, port
+
+
+def host_name(host: str) -> str:
+    """One spelling for a host, the one a browser shows: the only place that decides it.
+
+    Lower case, without brackets and without a dot at the end, and an IPv6 address in its
+    short form, so ``2001:DB8:0:0:0:0:0:1`` and ``2001:db8::1`` are one host. The short form
+    is written here and not left to the Python version: the groups in hexadecimal without
+    leading zeros, and the first longest run of two or more zero groups as ``::``. An address
+    with a zone stays as written. Nothing is looked up.
+    """
+    host = host.lower().removeprefix("[").removesuffix("]").rstrip(".")
+    if ":" not in host or "%" in host:
+        return host
+    try:
+        number = int(ipaddress.IPv6Address(host))
+    except ValueError:
+        return host
+    groups = [number >> shift & 0xFFFF for shift in range(112, -1, -16)]
+    start, length, at = 0, 0, 0
+    while at < len(groups):
+        end = at
+        while end < len(groups) and groups[end] == 0:
+            end += 1
+        if end - at > length:
+            start, length = at, end - at
+        at = max(end, at + 1)
+    words = [format(group, "x") for group in groups]
+    if length < 2:
+        return ":".join(words)
+    return f"{':'.join(words[:start])}::{':'.join(words[start + length :])}"
+
+
+def same_host(before: str, after: str) -> bool:
+    """Whether two addresses have the same host, which is what the network guard lets through.
+
+    Compared in one spelling (:func:`host_name`). Nothing is looked up, so a name and the IP
+    address behind it are two hosts.
+    """
+    try:
+        hosts = [host_name(urlsplit(url.strip()).hostname or "") for url in (before, after)]
+    except ValueError:
+        return False
+    return hosts[0] != "" and hosts[0] == hosts[1]
+
+
+def _host_of(url: str) -> tuple[str | None, int | None] | None:
+    """The host and the port a request to an address goes to, in one spelling (:func:`host_name`)."""
+    server = _server_of(url)
+    if server is None:
+        return None
+    host, port = server[3:]
+    return host_name(host) if host else host, port
+
+
+def assist_on_the_same_server(before: str, after: str) -> bool:
+    """Whether ``after`` is the address for Assist on exactly the server of ``before``.
+
+    The same scheme, host, port and user, the path ``ASSIST_PATH`` as it is written there, and
+    neither query nor fragment.
+    """
+    server = _server_of(before)
+    if server is None or server != _server_of(after):
+        return False
+    parts = urlsplit(after.strip())
+    return parts.path == ASSIST_PATH and not parts.query and not parts.fragment
+
+
+def beyond_assist(store: Store, server: McpServer) -> bool:
+    """Whether the home's Home Assistant is entered with the address that reaches every entity.
+
+    Pebbo judges the calls of the home's Home Assistant by the devices exposed to Assist, so it
+    does not connect to such an entry, also not after the owner took the word back
+    (:func:`held_anchor`). A server the owner never named is left alone, whatever its path:
+    each of its calls waits for an approval.
+    """
+    return refused_word(approval_book(store).home(server.id), server)
 
 
 def parameters(schema: dict[str, Any] | None) -> dict[str, Any]:
@@ -407,9 +664,15 @@ def live_summary(server_name: str, raw: str) -> str:
 
 async def check_address(server: McpServer) -> None:
     """Refuse servers outside the home network unless the owner allowed a public host."""
-    parts = urlsplit(server.url)
+    try:
+        parts = urlsplit(server.url)
+    except ValueError:
+        raise HostNotAllowed(UNCLEAR) from None
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise HostNotAllowed(BAD_URL)
+    if not clear_address(server.url):
+        # Also for an address stored earlier: nothing is looked up or asked for it.
+        raise HostNotAllowed(UNCLEAR)
     if server.allow_public:
         return
     port = parts.port or (443 if parts.scheme == "https" else 80)
@@ -423,10 +686,23 @@ async def check_address(server: McpServer) -> None:
 
 def public_host(server: McpServer) -> str | None:
     """The host the network guard lets through for this server, if the owner allowed it."""
-    if not (server.enabled and server.allow_public):
+    if not (server.enabled and server.allow_public and clear_address(server.url)):
         return None
     host = urlsplit(server.url).hostname
     return host.lower() if host else None
+
+
+def allowed_host(server: McpServer) -> str | None:
+    """The host the owner allowed a public address for, as stored with this server.
+
+    Other than :func:`public_host` this does not say that anything is let through right now:
+    it holds as well while the server is switched off or one Pebbo does not connect to, so a
+    page can show what is stored and what stays for another path or port on this host. An
+    address that can be read as more than one server names no host anything was allowed for.
+    """
+    if not (server.allow_public and clear_address(server.url)):
+        return None
+    return host_name(urlsplit(server.url.strip()).hostname or "") or None
 
 
 @asynccontextmanager
@@ -552,9 +828,17 @@ class McpTools:
         self._status[server_id] = status
         return status
 
+    def _open(self, server: McpServer) -> Any:
+        """A session with the server, unless its address is one Pebbo does not connect to."""
+        if beyond_assist(self._store, server):
+            raise HostNotAllowed(EVERY_ENTITY)
+        if not clear_address(server.url):
+            raise HostNotAllowed(UNCLEAR)
+        return self._session(server)
+
     async def _list(self, server: McpServer) -> list[McpTool]:
         tools: list[McpTool] = []
-        async with self._session(server) as client:
+        async with self._open(server) as client:
             cursor: str | None = None
             for _page in range(20):
                 page = await client.list_tools(cursor=cursor)
@@ -610,7 +894,11 @@ class McpTools:
 
     def _sync_public_hosts(self) -> None:
         """Let exactly the public hosts the owner allowed through the network guard."""
-        wanted = {host for server in self._store.mcp_servers() if (host := public_host(server))}
+        wanted = {
+            host
+            for server in self._store.mcp_servers()
+            if (host := public_host(server)) and not beyond_assist(self._store, server)
+        }
         added, removed = wanted - self._public_hosts, self._public_hosts - wanted
         if added:
             netguard.allow(added)
@@ -637,7 +925,7 @@ class McpTools:
         server = self._store.mcp_server(server_id)
         if server is None or not server.enabled:
             raise LookupError("The integration is no longer enabled.")
-        async with asyncio.timeout(CALL_TIMEOUT), self._session(server) as client:
+        async with asyncio.timeout(CALL_TIMEOUT), self._open(server) as client:
             if withdrawn is not None and (stopped := withdrawn()) is not None:
                 return stopped
             result: CallToolResult = await client.call_tool(name, arguments)
@@ -732,6 +1020,8 @@ class McpTools:
         server = self._store.mcp_server(server_id) if server_id is not None else None
         if server_id is None or live is None or server is None or not is_home(self._store, server):
             return None
+        if every_entity(server.url):
+            return None  # No reading of an earlier address counts for a call.
         if fresh and live.task is not None and not live.task.done():
             await asyncio.wait({live.task}, timeout=CALL_TIMEOUT + 1)
         if fresh or time.monotonic() - live.fetched_at >= LIVE_SECONDS:
