@@ -206,18 +206,21 @@ def test_a_withdrawn_word_survives_restore_release_and_restart_without_a_contact
     assert ALL not in home.take()
     assert elsewhere.take_bearers() == [OTHER_TOKEN] * elsewhere.listing
 
-    # The earlier entries get their old address back. The word is given the token again, as for
-    # every other address, and still nothing is asked there: not now and not after a restart.
+    # The earlier entries do not get their old address back, however it is written and whatever
+    # is said about the token: the change is refused, nothing is stored and nothing is asked.
     store = Store(copy)
     client = local_client(create_app(store=store))
     # A page of the restored instance sends the mark it got from it.
     mark = {restored.HEADER: client.get(ROUTE).headers[restored.HEADER]}
-    # However the address is written then: it is the same one.
+    as_restored = sql(copy, "SELECT * FROM mcp_servers ORDER BY id")
     for name, written in (("Gewandert", ALL), ("Zurück", "/API/MCP")):
-        change = {"url": home.url(written), "token": TOKEN}
-        back = client.patch(f"{ROUTE}/{servers[name].id}", json=change, headers=mark).json()
-        assert (back["status"]["state"], back["status"]["message"]) == ("error", EVERY_ENTITY)
-        assert not back["home_assistant"]
+        for more in ({}, {"token": TOKEN}, {"token": ""}, {"token": TOKEN, "home_assistant": False}):
+            change = {"url": home.url(written), **more}
+            back = client.patch(f"{ROUTE}/{servers[name].id}", json=change, headers=mark)
+            assert back.status_code == 400 and back.json()["detail"] == EVERY_ENTITY, change
+            assert TOKEN not in back.text
+    assert sql(copy, "SELECT * FROM mcp_servers ORDER BY id") == as_restored and words(copy) == kept
+    assert home.take() == []
     # An ordinary address that comes back is asked, and the old word for it is gone.
     change = {"url": home.url("/mcp"), "token": TOKEN}
     usual = client.patch(f"{ROUTE}/{servers['Umgezogen'].id}", json=change, headers=mark).json()
@@ -225,8 +228,9 @@ def test_a_withdrawn_word_survives_restore_release_and_restart_without_a_contact
     store.close()
     assert home.take() == home.listed("/mcp")
 
-    assert started(copy) == {**expected, "Gewandert": REFUSED, "Zurück": REFUSED}
-    assert sorted(home.take()) == sorted(path for one in (LIGHT, "/mcp", MUSIC) for path in home.listed(one))
+    assert started(copy) == expected
+    asked = [ASSIST, BACK, LIGHT, "/mcp", MUSIC]
+    assert sorted(home.take()) == sorted(path for one in asked for path in home.listed(one))
     assert elsewhere.take_bearers() == [OTHER_TOKEN] * elsewhere.listing
 
 

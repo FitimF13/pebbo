@@ -8,10 +8,12 @@ it but never returns it, only whether one is stored.
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from pebbo.approvals.storage import approval_book
 from pebbo.store import IntegrationPermission, McpServer, Store
 from pebbo.tools.mcp import (
     EVERY_ENTITY,
@@ -23,8 +25,11 @@ from pebbo.tools.mcp import (
     forget_home,
     is_home,
     public_host,
+    refused_word,
+    same_host,
     set_home,
     slug,
+    word_after,
 )
 from pebbo.vault import NOT_STORED, VaultError
 
@@ -118,24 +123,41 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
         if taken:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.")
 
-    def check_address(body: IntegrationPatch, server: McpServer) -> None:
+    def check_address(body: IntegrationPatch, server: McpServer) -> str:
         """Refuse the address that reaches every entity for the home's Home Assistant.
 
         Checked before anything is stored and before the server is contacted, so no token is
-        saved for such an address. An entry stored like this by an earlier version stays, and
-        the owner can still correct its address, take the word back, switch it off, rename it,
-        change who may use it and remove it. Whatever would use it is refused: such an address,
-        the word, a new token and switching it on. Taking the word back does not make it a
-        server of its own. Only an entry that is not refused can be moved to such an address,
-        and one that is named only together with taking the word back.
+        saved for such an address. Both count: the entry as it is, and as it would be with
+        this change. An entry stored like this by an earlier version stays, and the owner can
+        still correct its address, take the word back, switch it off, rename it, change who
+        may use it and remove it. Whatever would use it is refused: such an address, the word,
+        a new token and switching it on. Taking the word back does not make it a server of its
+        own, and neither does correcting the address and going back. Only an entry that is not
+        refused can be moved to such an address, and one that is named only together with
+        taking the word back.
+
+        Returns what is in the approvals book for the entry once the change is stored.
         """
         url = body.url.strip() if body.url is not None else server.url
+        after = replace(server, url=url)
+        word = word_after(approval_book(store).home(server.id), server, after, body.home_assistant)
         uses = body.url is not None or body.home_assistant or body.enabled or (body.token or "").strip()
-        if not (uses and every_entity(url)):
-            return
-        keeps_word = body.home_assistant is None and is_home(store, server)
-        if beyond_assist(store, server) or body.home_assistant or keeps_word:
-            raise HTTPException(400, EVERY_ENTITY)
+        if uses and every_entity(url):
+            keeps_word = body.home_assistant is None and is_home(store, server)
+            if beyond_assist(store, server) or keeps_word or refused_word(word, after):
+                raise HTTPException(400, EVERY_ENTITY)
+        return word
+
+    def public_after(body: IntegrationPatch, server: McpServer) -> bool | None:
+        """What the change means for a public address the owner allowed.
+
+        It was allowed for one host. A change to another host that does not say so again takes
+        it back, whatever else the request says, so the network guard never opens for a host
+        nobody allowed. The way back to the first host does not bring it back either.
+        """
+        if body.allow_public is not None or body.url is None or same_host(server.url, body.url):
+            return body.allow_public
+        return False
 
     def check_token(body: IntegrationPatch, server: McpServer) -> None:
         """Refuse to send a stored token to another address than the one it was stored for.
@@ -184,7 +206,8 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
     @router.patch("/{server_id}")
     async def update_integration(server_id: int, body: IntegrationPatch) -> IntegrationOut:
         server = require(server_id)
-        check_address(body, server)
+        book = approval_book(store)
+        word = check_address(body, server)
         check_token(body, server)
         if body.name is not None:
             check_name(body.name, server_id)
@@ -196,16 +219,16 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
                 token=body.token.strip() if body.token is not None else None,
                 permission=body.permission,
                 enabled=body.enabled,
-                allow_public=body.allow_public,
+                allow_public=public_after(body, server),
             )
         except sqlite3.IntegrityError as error:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.") from error
         except VaultError as error:
             raise HTTPException(409, NOT_STORED) from error
-        if body.home_assistant is not None:
+        if body.home_assistant is not None or word != book.home(server_id):
             # Said for the entry as it is after this change. A new address without this word is
-            # a server the owner has not named, so the old word does not carry over.
-            set_home(store, require(server_id), body.home_assistant)
+            # a server the owner has not named, so the old word is put down with the old address.
+            book.set_home(server_id, word)
         await integrations.refresh_server(server_id)
         return out(require(server_id))
 

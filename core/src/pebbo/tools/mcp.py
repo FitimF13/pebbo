@@ -238,10 +238,26 @@ def refused_word(word: str, server: McpServer) -> bool:
     return bool(earlier) and _host_of(earlier) == _host_of(server.url)
 
 
+def word_after(word: str, before: McpServer, after: McpServer, home: bool | None) -> str:
+    """What is in the approvals book for an entry once a change to it is stored.
+
+    ``home`` is what the change says about the word: it is given, taken back, or not mentioned.
+    A word is said for the entry as it is after the change. Without one, what is in the book
+    stays only while the address stays. With another address the word is put down, so it is
+    not there again when the earlier address comes back, and only the refusal of an address
+    for every entity is left of it (:func:`refusal_of`).
+    """
+    if home:
+        return home_anchor(after)
+    if home is None and home_anchor(before) == home_anchor(after):
+        return word
+    return refusal_of(word, before)
+
+
 def set_home(store: Store, server: McpServer, home: bool) -> None:
     """Remember the owner's word for a server, or that it was taken back."""
     book = approval_book(store)
-    book.set_home(server.id, home_anchor(server) if home else refusal_of(book.home(server.id), server))
+    book.set_home(server.id, word_after(book.home(server.id), server, server, home))
 
 
 def forget_home(store: Store, server_id: int) -> None:
@@ -257,6 +273,15 @@ def _server_of(url: str) -> tuple[str, str | None, str | None, str | None, int |
     except ValueError:
         return None
     return parts.scheme, parts.username, parts.password, parts.hostname, port
+
+
+def same_host(before: str, after: str) -> bool:
+    """Whether two addresses have the same host, which is what the network guard lets through."""
+    try:
+        hosts = [urlsplit(url.strip()).hostname for url in (before, after)]
+    except ValueError:
+        return False
+    return hosts[0] is not None and hosts[0] == hosts[1]
 
 
 def _host_of(url: str) -> tuple[str | None, int | None] | None:

@@ -379,6 +379,7 @@ export const en: Messages = {
     newAddress: (name) => `New address for ${name}`,
     addressToken: (name) => `Access token for the new address of ${name}`,
     addressTokenExample: 'Token for the new address',
+    addressPublicHint: 'Applies only to the host of this address. For another host it is off until you allow it again.',
     changeToken: 'Change token',
     newToken: (name) => `New token for ${name}`,
     removeQuestion: (name) => `Really remove this integration: ${name}? Its tools and the stored token are lost.`,

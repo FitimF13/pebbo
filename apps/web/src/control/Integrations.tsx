@@ -20,6 +20,15 @@ const isConnected = ({ status }: Integration) => status.state === 'connected';
 
 const isAddress = (text: string) => /^https?:\/\/\S+$/.test(text);
 
+/** The host of an address, which is what a public address is allowed for. */
+function hostOf(text: string): string {
+  try {
+    return new URL(text.trim()).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 /** MCP servers such as Home Assistant, whose tools Pebbo uses like its own. */
 export function Integrations() {
   const { t } = useI18n();
@@ -64,24 +73,37 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
   const [token, setToken] = useState<string>();
   const [address, setAddress] = useState<string>();
   const [addressToken, setAddressToken] = useState('');
+  /** What the owner chose in the address form for the host that is typed there, if anything. */
+  const [addressPublic, setAddressPublic] = useState<boolean>();
   const { id, name, status } = integration;
+  // A public address is allowed for one host. Another host starts without it.
+  const allowPublic = addressPublic ?? (integration.allow_public && address !== undefined && hostOf(address) === hostOf(integration.url));
 
   function closeAddress() {
     setAddress(undefined);
     setAddressToken('');
+    setAddressPublic(undefined);
+  }
+
+  function typeAddress(next: string) {
+    if (address !== undefined && hostOf(next) !== hostOf(address)) setAddressPublic(undefined);
+    setAddress(next);
   }
 
   /**
    * A new address is a server the owner has not named yet, so the core drops that word with it.
    * The stored token is never sent along: the core keeps it with its address and asks for the
    * token of the new one, unless only the path for Assist on the same server is corrected.
+   * Whether a public address is allowed is always said as the switch shows it. The core takes
+   * it back by itself when a request moves to another host without saying so.
    */
   async function saveAddress(event: FormEvent) {
     event.preventDefault();
     const next = address?.trim();
     if (!next || !isAddress(next)) return;
     const given = addressToken.trim();
-    if (await run(() => integrationsApi.update(id, given ? { url: next, token: given } : { url: next }), t.common.saved)) closeAddress();
+    const change = { url: next, allow_public: allowPublic, ...(given ? { token: given } : {}) };
+    if (await run(() => integrationsApi.update(id, change), t.common.saved)) closeAddress();
   }
 
   async function saveToken(event: FormEvent) {
@@ -154,7 +176,7 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
           <input
             aria-label={t.integrations.newAddress(name)}
             value={address}
-            onChange={(event) => setAddress(event.target.value)}
+            onChange={(event) => typeAddress(event.target.value)}
             maxLength={300}
             inputMode="url"
             autoComplete="off"
@@ -170,10 +192,17 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
               autoComplete="off"
             />
           )}
+          <Switch
+            label={t.integrations.allowPublic}
+            item={name}
+            hint={t.integrations.addressPublicHint}
+            checked={allowPublic}
+            onChange={setAddressPublic}
+          />
           <button
             type="submit"
             className="button button-primary"
-            disabled={!isAddress(address.trim()) || address.trim() === integration.url}
+            disabled={!isAddress(address.trim()) || (address.trim() === integration.url && allowPublic === integration.allow_public)}
           >
             {t.common.save}
           </button>

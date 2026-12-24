@@ -39,6 +39,7 @@ from pebbo.tools.mcp import (
     McpTools,
     every_entity,
     held_anchor,
+    home_anchor,
     is_home,
     set_home,
 )
@@ -307,6 +308,144 @@ def test_a_named_home_assistant_cannot_move_to_every_entity(store: Store, home: 
     assert home.take() == home.listed(ALL)
     assert refused(client.patch(path, json={"home_assistant": True}))
     assert home.take() == []
+
+
+# The word and the address it was said for --------------------------------------
+
+
+def test_the_word_does_not_come_back_with_the_address_it_was_said_for(store: Store, home: StandIn) -> None:
+    client = local_client(create_app(store=store))
+    first, second = home.url(ASSIST), home.url(CUSTOM)
+    body = {"name": "Home Assistant", "url": first, "token": TOKEN, "home_assistant": True}
+    created = client.post(ROUTE, json=body).json()
+    path = f"{ROUTE}/{created['id']}"
+    named, word = stored(store, created["id"])
+    assert named is not None and word == home_anchor(named) and created["home_assistant"]
+    home.take()
+
+    def moved(url: str, **more: Any) -> dict[str, Any]:
+        """The entry after a change of its address, with the token typed again."""
+        answer = client.patch(path, json={"url": url, "token": TOKEN, **more})
+        assert answer.status_code == 200 and TOKEN not in answer.text
+        entry: dict[str, Any] = answer.json()
+        asked = url.removeprefix(home.base)
+        assert entry["status"]["state"] == "connected" and set(home.take()) == {asked}
+        server, _word = stored(store, created["id"])
+        assert server is not None and entry["home_assistant"] == is_home(store, server)
+        return entry
+
+    # Another address is a server the owner has not named, and the word is gone with it.
+    assert not moved(second)["home_assistant"]
+    assert stored(store, created["id"])[1] == ""
+    # So it is not there again when the first address comes back. Every action waits.
+    assert not moved(first)["home_assistant"]
+    assert stored(store, created["id"]) == (named, "")
+    assert not client.patch(path, json={"name": "Haus"}).json()["home_assistant"]
+    # Only the owner says it again.
+    again = client.patch(path, json={"home_assistant": True, "name": "Home Assistant"}).json()
+    assert again["home_assistant"]
+    assert stored(store, created["id"]) == (named, word)
+    home.take()
+
+    # Said together with the change, it holds for the new address, there and back.
+    assert moved(second, home_assistant=True)["home_assistant"]
+    assert moved(first, home_assistant=True)["home_assistant"]
+    assert stored(store, created["id"]) == (named, word)
+    # The same address written with a slash at its end is no other address.
+    assert moved(f"{first}/")["home_assistant"]
+    assert moved(first)["home_assistant"]
+
+    # A word that an earlier version left behind when the address changed does not count
+    # where the entry is now, and does not come back with its address either.
+    assert not moved(second)["home_assistant"]
+    approval_book(store).set_home(created["id"], word)
+    assert not client.get(ROUTE).json()[0]["home_assistant"]
+    assert not moved(first)["home_assistant"]
+    assert stored(store, created["id"]) == (named, "")
+
+
+def test_a_corrected_address_does_not_go_back_to_every_entity(tmp_path: Path, home: StandIn) -> None:
+    database = tmp_path / "pebbo.sqlite3"
+    server_id = saved_earlier(database, home)
+    path = f"{ROUTE}/{server_id}"
+    store = Store(database)
+    earlier, _word = stored(store, server_id)
+    assert earlier is not None
+
+    def back(client: TestClient) -> None:
+        """Every way back to the address for every entity is refused, and nothing is stored."""
+        before = stored(store, server_id)
+        shown = client.get(ROUTE).json()
+        for change in (
+            {"url": home.url(ALL)},
+            {"url": home.url(ALL), "token": TOKEN},
+            {"url": home.url(ALL), "token": OTHER_TOKEN},
+            {"url": home.url(ALL), "token": ""},
+            {"url": home.url("//api/mcp"), "token": TOKEN},
+            {"url": home.url("/API/MCP/"), "token": TOKEN, "enabled": True, "name": "Neu"},
+            {"url": home.url(ALL), "token": TOKEN, "home_assistant": True},
+            {"url": home.url(ALL), "token": TOKEN, "home_assistant": False},
+        ):
+            assert refused(client.patch(path, json=change)), change
+            assert stored(store, server_id) == before, change
+        assert client.get(ROUTE).json() == shown
+        assert home.take() == []
+
+    with local_client(create_app(store=store)) as client:
+        wait_for_status(client)
+        # The correction Pebbo asks for. The entry is not named there, and what stays of the
+        # word for the earlier address can only refuse.
+        corrected = client.patch(path, json={"url": home.url(ASSIST)}).json()
+        assert corrected["status"]["state"] == "connected" and not corrected["home_assistant"]
+        assert stored(store, server_id)[1] == held_anchor(earlier)
+        assert home.take() == home.listed(ASSIST)
+        back(client)
+        # Another address without the word, and from there: the same.
+        usual = client.patch(path, json={"url": home.url(CUSTOM), "token": TOKEN}).json()
+        assert usual["status"]["state"] == "connected" and not usual["home_assistant"]
+        assert stored(store, server_id)[1] == held_anchor(earlier)
+        assert home.take() == home.listed(CUSTOM)
+        back(client)
+    store.close()
+
+    # Also after a restart. Naming the corrected address works as before.
+    store = Store(database)
+    with local_client(create_app(store=store)) as client:
+        [entry] = wait_for_status(client)
+        assert entry["status"]["state"] == "connected" and not entry["home_assistant"]
+        assert home.take() == home.listed(CUSTOM)
+        back(client)
+        named = client.patch(path, json={"url": home.url(ASSIST), "token": TOKEN, "home_assistant": True})
+        assert named.json()["home_assistant"] and named.json()["status"]["state"] == "connected"
+        assert home.take() == home.listed(ASSIST)
+        # Named, it cannot go there either unless the owner says in the same request that it
+        # is a server of its own now.
+        for change in (
+            {"url": home.url(ALL), "token": TOKEN},
+            {"url": home.url(ALL), "token": TOKEN, "home_assistant": True},
+        ):
+            assert refused(client.patch(path, json=change)), change
+        assert home.take() == []
+    store.close()
+
+
+def test_a_word_left_for_every_entity_by_an_earlier_version_refuses_the_way_back(
+    store: Store, home: StandIn
+) -> None:
+    # As an earlier version left it: corrected, and the word for the earlier address still there.
+    earlier = store.add_mcp_server("Home Assistant", home.url(ALL), TOKEN)
+    set_home(store, earlier, True)
+    store.update_mcp_server(earlier.id, url=home.url(ASSIST))
+    before = stored(store, earlier.id)
+    assert before[1] == home_anchor(earlier)
+    client = local_client(create_app(store=store))
+    path = f"{ROUTE}/{earlier.id}"
+
+    for change in ({"url": home.url(ALL), "token": TOKEN}, {"url": home.url("/api/mcp/"), "token": ""}):
+        assert refused(client.patch(path, json=change)), change
+    assert stored(store, earlier.id) == before and home.take() == []
+    [entry] = client.get(ROUTE).json()
+    assert not entry["home_assistant"]
 
 
 # An entry saved by an earlier version -----------------------------------------

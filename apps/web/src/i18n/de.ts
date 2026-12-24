@@ -388,6 +388,7 @@ export const de = {
     newAddress: (name: string) => `Neue Adresse für ${name}`,
     addressToken: (name: string) => `Zugangstoken für die neue Adresse von ${name}`,
     addressTokenExample: 'Token für die neue Adresse',
+    addressPublicHint: 'Gilt nur für den Host dieser Adresse. Bei einem anderen Host ist sie aus, bis du sie neu erlaubst.',
     changeToken: 'Token ändern',
     newToken: (name: string) => `Neuer Token für ${name}`,
     removeQuestion: (name: string) =>
