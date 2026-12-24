@@ -55,6 +55,11 @@ def run_doctor(
         stack: The managed home stack, if this version has one.
     """
     report = Report("doctor", data_dir)
+    if restored.is_work_directory(data_dir):
+        message = "This is the temporary directory of an unfinished restore."
+        fix = "Keep it private. If the command stopped, restore again into a new directory."
+        report.items.append(Item("restore", "error", message, fix))
+        return report
     voice, server = VoiceConfig(), ServerConfig()
     database = data_dir / DATABASE
     checks: list[tuple[str, Callable[[], list[Item]]]] = [
@@ -74,7 +79,15 @@ def run_doctor(
     if standing != "free":
         # They contact something, advise a download that is refused until then, or look at a path
         # that was written for the earlier computer.
-        later = ("language_model", "port", "home_assistant", "speech_models", "speaker_model", "web_app")
+        later = (
+            "graphics_card",
+            "language_model",
+            "port",
+            "home_assistant",
+            "speech_models",
+            "speaker_model",
+            "web_app",
+        )
         checks = [check for check in checks if check[0] not in later]
         report.items.append(_not_free(standing, database, data_dir))
     if stack is not None and standing == "free":

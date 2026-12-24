@@ -190,15 +190,16 @@ def _setup(arguments: argparse.Namespace, data_dir: Path) -> int:
 
 def _doctor(arguments: argparse.Namespace, data_dir: Path) -> int:
     _local_only()
-    from pebbo import settings
+    from pebbo import restored, settings
     from pebbo.setup.doctor import run_doctor
     from pebbo.setup.home import managed_home_stack
 
     invalid = settings.invalid_variables(os.environ)
     for variable in invalid:  # Reported, and set aside so the other checks can still run.
         del os.environ[variable]
-    with contextlib.suppress(settings.SettingsError):  # The doctor reports it and uses the defaults.
-        settings.apply(settings.load(data_dir).values, os.environ)
+    if not restored.is_work_directory(data_dir):
+        with contextlib.suppress(settings.SettingsError):  # The doctor reports it and uses the defaults.
+            settings.apply(settings.load(data_dir).values, os.environ)
     report = run_doctor(data_dir, os.environ, list(invalid.values()), managed_home_stack())
     print(report.as_json() if arguments.json else report.as_text())
     return 0 if report.ok else 1
@@ -226,6 +227,13 @@ def _backup(arguments: argparse.Namespace, data_dir: Path) -> int:
     elif action == "restore":
         report = restore.restore(file, arguments.into, arguments.password_file, dry_run=arguments.dry_run)
     elif action == "review":
+        if not (backup.at_terminal(sys.stdin) and backup.at_terminal(sys.stdout)):
+            from pebbo.setup.home import SetupError
+
+            raise SetupError(
+                "This review is private. The owner must run it in their own terminal without redirection. "
+                "Do not send the report or the release code to a chat or an agent."
+            )
         report = restore.review(data_dir, os.environ)
     else:
         report = restore.release(data_dir, arguments.reviewed, arguments.without)
@@ -387,13 +395,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _secrets(arguments, data_dir)
         if arguments.command == "backup":
             return _backup(arguments, data_dir)
-        standing = restored.standing(data_dir / "pebbo.sqlite3")
-        # Starting goes on if that cannot be told: the store repairs what it can and then decides itself,
-        # before anything is contacted.
-        if standing == "held" or (standing != "free" and arguments.command != "serve"):
+        database = data_dir / "pebbo.sqlite3"
+        new_place = not data_dir.exists()
+        standing = restored.standing(database)
+        # Even checking web_dist can reach another computer. Recover before loading any old settings.
+        if arguments.command == "serve" and standing in ("interrupted", "unreadable"):
+            if standing == "interrupted":
+                standing = restored.standing(database, recover=True)
+            if standing != "free":
+                print(f"pebbo serve: {restored.why_not(standing)}", file=sys.stderr)
+                return 1
+        if standing != "free":
             raise SetupError(restored.why_not(standing))
         os.environ["PEBBO_DATA_DIR"] = str(data_dir)
-        settings.apply(settings.load(data_dir).values, os.environ)
+        values = settings.load(data_dir).values
+        if new_place and (standing := restored.standing(database)) != "free":
+            # A concurrent restore may have just given the directory its final name.
+            raise SetupError(restored.why_not(standing))
+        settings.apply(values, os.environ)
         _check_configuration()
         return _serve() if arguments.command == "serve" else _download_models()
     except (settings.SettingsError, SetupError) as error:

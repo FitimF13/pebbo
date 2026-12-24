@@ -18,6 +18,7 @@ An instance that was never restored has no row and no mark, and nothing changes 
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import sqlite3
 from contextlib import closing
@@ -50,6 +51,15 @@ Standing = Literal["free", "held", "interrupted", "unreadable"]
 HEADER = "X-Pebbo-Restored"
 CONTROL_PATH = "/api/control/"
 OLD_PAGE = "Diese Seite ist älter als der Kern. Lade sie bitte neu."
+
+
+def work_directory(target: Path) -> Path:
+    """The private directory before publication, also recognisable before the first byte is written."""
+    return target.with_name(f".pebbo-{secrets.token_hex(16)}.unfinished")
+
+
+def is_work_directory(directory: Path) -> bool:
+    return re.fullmatch(r"\.pebbo-[0-9a-f]{32}\.unfinished", directory.name.lower()) is not None
 
 
 class NotReleased(Exception):
@@ -92,18 +102,25 @@ def found_in(db: sqlite3.Connection) -> Restored | None:
     return Restored(str(row[0]), row[1], float(row[2]), float(row[3])) if row else None
 
 
-def standing(database: Path) -> Standing:
-    """Whether this database waits for its release, as far as reading can tell. Changes nothing.
+def standing(database: Path, *, recover: bool = False) -> Standing:
+    """Whether this database waits for its release. Only serve may ask SQLite to recover first.
 
     Whoever is about to contact, download or probe anything for the instance goes on only with
     ``free``: a database that cannot be read may be one that nobody has reviewed. Starting the core
-    is different. :class:`pebbo.store.Store` undoes a change that was cut off, looks again and is the
-    one that decides, before anything else happens.
+    may undo a change that was cut off before it even checks paths from the settings.
+    :class:`pebbo.store.Store` still checks for itself when opening the database.
     """
+    if is_work_directory(database.parent):
+        return "held"
     try:
-        if not _exists(database):
+        if not recover and not _exists(database):
             return "free"
-        with closing(vault.read_only(database)) as db:
+        connection = (
+            sqlite3.connect(f"{database.absolute().as_uri()}?mode=rw", uri=True)
+            if recover
+            else vault.read_only(database)
+        )
+        with closing(connection) as db:
             found = found_in(db)
     except sqlite3.Error as error:
         return "interrupted" if vault.was_interrupted(error) else "unreadable"

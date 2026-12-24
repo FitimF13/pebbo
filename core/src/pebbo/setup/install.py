@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -73,16 +74,21 @@ def run_setup(
     """
     data_dir = options.data_dir
     report = Report("setup", data_dir, dry_run=options.dry_run)
+    if restored.is_work_directory(data_dir):
+        raise SetupError("This directory is for an unfinished restore. Choose a new directory.")
     if data_dir.exists() and not data_dir.is_dir():
         raise SetupError("The data directory path is a file.")
+    # For a new instance commit to exclusive creation before checking the database. If a restore
+    # wins the directory name later, setup stops at mkdir and never writes into the new arrival.
+    directory = _directory_step(data_dir)
     standing = restored.standing(data_dir / DATABASE)
     if standing != "free" and (options.home_assistant_url or options.managed_home or options.download_models):
         raise SetupError(f"{restored.why_not(standing)} Until then setup only changes its settings.")
     stored = settings.load(data_dir)
     target = stored.changed(options.changes, options.unset)
     steps = [
-        _directory_step(data_dir),
-        _settings_step(stored, target),
+        directory,
+        _settings_step(stored, target, standing),
         _database_step(data_dir / DATABASE),
         *_home_steps(options, stack, report),
         _models_step(options, download),
@@ -93,7 +99,7 @@ def run_setup(
         report.notes.append(f"{name} is set in the environment and wins over the settings file.")
     if options.dry_run:
         report.next.append("Run the same command without --dry-run to apply it.")
-    elif standing != "free":
+    elif (standing := restored.standing(data_dir / DATABASE)) != "free":
         following = {"held": "backup review", "interrupted": "serve", "unreadable": "doctor"}
         report.next.append(command(following[standing], data_dir))
     else:
@@ -149,7 +155,30 @@ def _directory_step(data_dir: Path) -> _Step:
     )
 
 
-def _settings_step(stored: settings.SettingsFile, target: settings.SettingsFile) -> _Step:
+def _settings_step(
+    stored: settings.SettingsFile, target: settings.SettingsFile, standing: restored.Standing
+) -> _Step:
+    def save() -> None:
+        # Release holds this same write lock from its first read through its commit. Never queue a
+        # change made against a held instance for application after the owner has released it.
+        if standing == "free":
+            target.save()
+            return
+        database = target.path.with_name(DATABASE)
+        try:
+            uri = f"{database.absolute().as_uri()}?mode=rw"
+            with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                found = restored.found_in(db)
+                if found is None or found.state != "review":
+                    raise SetupError("The restore is unfinished or has been released. Run 'pebbo doctor'.")
+                target.save()
+        except sqlite3.Error:
+            raise SetupError(
+                "Cannot change settings during release or while the database is unavailable. "
+                "Run 'pebbo doctor' first."
+            ) from None
+
     names = [name for name in settings.SETTINGS if stored.values.get(name) != target.values.get(name)]
     names += [name for name in stored.unknown if name not in target.unknown]
     if stored.exists and not names:
@@ -157,8 +186,8 @@ def _settings_step(stored: settings.SettingsFile, target: settings.SettingsFile)
     details = ", ".join(_describe(name, target.values) for name in names) or "defaults only"
     if stored.exists:
         message = f"Change {details}. The previous file stays as {settings.FILE_NAME}.bak."
-        return _Step("settings", "changed", message, target.save)
-    return _Step("settings", "created", f"Create {settings.FILE_NAME}: {details}.", target.save)
+        return _Step("settings", "changed", message, save)
+    return _Step("settings", "created", f"Create {settings.FILE_NAME}: {details}.", save)
 
 
 def _describe(name: str, values: Mapping[str, str]) -> str:

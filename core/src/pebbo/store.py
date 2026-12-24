@@ -182,6 +182,8 @@ class Store:
         """
         memory = str(path) == ":memory:"
         if not memory:
+            if restored.is_work_directory(Path(path).absolute().parent):
+                raise restored.NotReleased
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         try:

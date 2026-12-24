@@ -45,9 +45,12 @@ from test_backup import (
     text,
 )
 from test_credentials import (
+    Pause,
     add_many,
+    background,
     cut_off,
     files,
+    finished,
     key_material,
     killed,
     legacy_instance,
@@ -67,7 +70,7 @@ from pebbo.instances.peers import Peers
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import SAMPLE_RATE, SpeakerRecognizer, normalise
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
-from pebbo.setup import credentials, doctor, home, restore
+from pebbo.setup import backup, credentials, doctor, home, restore
 from pebbo.setup.home import SetupError
 from pebbo.setup.install import SetupOptions, run_setup
 from pebbo.store import Store
@@ -88,6 +91,7 @@ HEADER = restored.HEADER
 
 @pytest.fixture(autouse=True)
 def home_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor, "_graphics_card", lambda *_: pytest.fail("hardware probe"))
     monkeypatch.setattr(phones, "local_addresses", lambda: ["192.168.1.20"])
 
 
@@ -106,7 +110,9 @@ def cli(password_file: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str])
         words = ["backup", action, *map(str, arguments), "--json"]
         if action in ("create", "verify", "restore"):
             words += ["--password-file", str(password_file)]
-        code = main(words)
+        with pytest.MonkeyPatch.context() as terminal:
+            terminal.setattr(backup, "at_terminal", lambda stream: True)
+            code = main(words)
         captured = capsys.readouterr()
         shown = captured.out + captured.err
         keys = [key for found in tmp_path.rglob("keyring.json") for key in key_material(found.parent.parent)]
@@ -751,6 +757,60 @@ def test_a_place_that_is_taken_at_the_last_moment_stays_as_it_is(
     assert inside(into) == {"pebbo.sqlite3": b"someone else's"}
 
 
+@pytest.mark.parametrize("name", ["", "settings.json", "pebbo.sqlite3", "keys/keyring.json"])
+def test_publication_never_replaces_even_an_empty_directory(
+    database: Path,
+    data_dir: Path,
+    target: Path,
+    into: Path,
+    cli: Cli,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    protected_instance(database)
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+    publish = backup.rename_new
+
+    def taken(work: Path, destination: Path) -> None:
+        assert not destination.exists() and restored.standing(work / "pebbo.sqlite3") == "held"
+        destination.mkdir()
+        if name:
+            other = destination / name
+            other.parent.mkdir(exist_ok=True)
+            other.write_bytes(b"another writer")
+        publish(work, destination)
+
+    monkeypatch.setattr(backup, "rename_new", taken)
+    assert cli("restore", target, "--into", into)[0] == 1
+    assert list(into.parent.iterdir()) == [into]
+    assert inside(into) == ({name: b"another writer"} if name else {})
+
+
+def test_a_failed_confirmation_after_publication_keeps_the_complete_held_instance(
+    database: Path,
+    data_dir: Path,
+    target: Path,
+    into: Path,
+    cli: Cli,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    protected_instance(database)
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+    sync = vault.sync_directory
+
+    def fails(directory: Path) -> None:
+        if directory == into.parent and into.exists():
+            raise OSError("synthetic")
+        sync(directory)
+
+    monkeypatch.setattr(vault, "sync_directory", fails)
+    status, report = cli("restore", target, "--into", into)
+    assert status == 1 and items(report) == {"directory": "failed"}
+    assert "did not confirm" in message(report, "directory") and "Nothing was restored" not in text(report)
+    assert restored.standing(into / "pebbo.sqlite3") == "held"
+    assert release(cli, into)[0] == 0
+
+
 def test_a_place_that_keeps_nothing_private_gets_nothing(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -939,7 +999,7 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
         "sync_directory",
         "install_keyring",
         "_new_file",
-        "rename",
+        "rename_new",
         "_check_written",
         "set_state",
     ],
@@ -961,7 +1021,7 @@ def test_a_restore_that_fails_leaves_nothing_and_can_be_repeated(
         "is_private_directory": vault,
         "sync_directory": vault,
         "install_keyring": vault,
-        "rename": os,
+        "rename_new": backup,
         "set_state": restored,
     }.get(step, restore)
     for error in (OSError, KeyboardInterrupt, archive.ArchiveError):
@@ -983,19 +1043,81 @@ def test_what_someone_else_put_into_the_new_directory_is_never_removed(
     protected_instance(database)
     assert cli("create", target, "--data-dir", data_dir)[0] == 0
 
-    def fails(*_arguments: Any) -> None:
-        (into / "note.txt").write_text("someone else's")
+    def fails(work: Path, *_arguments: Any) -> None:
+        (work / "note.txt").write_text("someone else's")
         raise OSError("synthetic")
 
     monkeypatch.setattr(restore, "_check_written", fails)
     code, report = cli("restore", target, "--into", into)
 
     assert code == 1 and items(report)["unfinished"] == "failed"
-    assert inside(into) == {"note.txt": b"someone else's"}
+    assert not into.exists()
+    [left] = into.parent.iterdir()
+    assert (left / "note.txt").read_bytes() == b"someone else's"
+    assert set(inside(left)) == {"note.txt", "pebbo.sqlite3"}
+    assert restored.standing(left / "pebbo.sqlite3") == "held"
+
+
+@pytest.mark.parametrize("name", ["settings.json", "pebbo.sqlite3-journal", "pebbo.sqlite3"])
+def test_cleanup_never_owns_a_name_just_because_it_is_expected(
+    database: Path,
+    data_dir: Path,
+    target: Path,
+    into: Path,
+    cli: Cli,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    linked_instance(database, services)
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+    before = files(data_dir), target.read_bytes()
+    write = restore._new_file
+    taken: list[Path] = []
+
+    def other_writer(path: Path, *args: Any) -> None:
+        if not taken:
+            taken.append(path.parent / name)
+            taken[0].write_bytes(b"another writer")
+        write(path, *args)
+        if name.endswith("-journal"):
+            raise OSError("synthetic")
+
+    monkeypatch.setattr(restore, "_new_file", other_writer)
+    assert cli("restore", target, "--into", into)[0] == 1
+    assert taken[0].read_bytes() == b"another writer"
+    assert (files(data_dir), target.read_bytes()) == before
+
+
+@pytest.mark.parametrize("name", ["settings.json", "keys/keyring.json"])
+def test_cleanup_spares_a_replacement_at_a_name_it_created(
+    database: Path,
+    data_dir: Path,
+    target: Path,
+    into: Path,
+    cli: Cli,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+) -> None:
+    linked_instance(database, services)
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+
+    def replaced(work: Path, *_args: Any) -> None:
+        other = work / "another"
+        other.write_bytes(b"another writer")
+        other.replace(work / name)
+        raise OSError("synthetic")
+
+    monkeypatch.setattr(restore, "_check_written", replaced)
+    assert cli("restore", target, "--into", into)[0] == 1
+    [left] = into.parent.iterdir()
+    assert (left / name).read_bytes() == b"another writer"
+    assert restored.standing(left / "pebbo.sqlite3") == "held"
 
 
 @pytest.mark.parametrize("stuck", ["pebbo.sqlite3", "settings.json", "keyring.json"])
-def test_a_file_that_cannot_be_removed_does_not_keep_the_others(
+def test_incomplete_cleanup_keeps_the_hold_and_contacts_nothing(
     database: Path,
     data_dir: Path,
     target: Path,
@@ -1004,8 +1126,11 @@ def test_a_file_that_cannot_be_removed_does_not_keep_the_others(
     services: Services,
     monkeypatch: pytest.MonkeyPatch,
     stuck: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     linked_instance(database, services)
+    changes = {"llm_base_url": services.url, "whisper_device": "cpu"}
+    assert run_setup(SetupOptions(data_dir, changes=changes), {}).ok
     assert cli("create", target, "--data-dir", data_dir)[0] == 0
     unlink = Path.unlink
 
@@ -1022,11 +1147,20 @@ def test_a_file_that_cannot_be_removed_does_not_keep_the_others(
         patch.setattr(restore, "_check_written", fails)
         code, report = cli("restore", target, "--into", into)
 
-    assert code == 1 and [Path(name).name for name in inside(into)] == [stuck]
-    assert "Delete" in message(report, "unfinished") and into.name in message(report, "unfinished")
-    if stuck == "pebbo.sqlite3":
-        with pytest.raises(restored.NotReleased):
-            Store(into / stuck)
+    [left] = into.parent.iterdir()
+    assert code == 1 and left.name in message(report, "unfinished")
+    assert {Path(name).name for name in inside(left)} == {stuck, "pebbo.sqlite3"}
+    left = left.rename(into)  # The hold survives even without the reserved temporary name.
+    with pytest.raises(restored.NotReleased):
+        Store(left / "pebbo.sqlite3")
+    nothing_is_contacted(left, services, monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setattr(doctor, "_bind_problem", lambda *_: pytest.fail("port probe"))
+        patch.setattr(doctor, "_model_state", lambda *_: pytest.fail("model probe"))
+        assert main(["doctor", "--json", "--data-dir", str(left)]) == 1 and not services.calls
+        assert items(json.loads(capsys.readouterr().out))["restore"] == "error"
+    assert main(["serve", "--data-dir", str(left)]) == 2
+    assert cli("review", "--data-dir", left)[0] == 1
 
 
 KILLED = """
@@ -1042,7 +1176,9 @@ restore.restore(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]))
 """
 
 
-@pytest.mark.parametrize("step", ["vault.install_keyring", "restore._check_written", "restored.set_state"])
+@pytest.mark.parametrize(
+    "step", ["restore._new_file", "vault.install_keyring", "restore._check_written", "restored.set_state"]
+)
 def test_a_restore_that_was_killed_never_becomes_an_instance(
     database: Path,
     data_dir: Path,
@@ -1052,20 +1188,32 @@ def test_a_restore_that_was_killed_never_becomes_an_instance(
     cli: Cli,
     services: Services,
     step: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     linked_instance(database, services)
     assert cli("create", target, "--data-dir", data_dir)[0] == 0
     arguments = [sys.executable, "-c", KILLED, step, str(target), str(into), str(password_file)]
     assert subprocess.run(arguments, timeout=60).returncode == 9  # noqa: S603
 
-    assert not vault.others_have_access(into)
+    assert not into.exists()
+    [left] = into.parent.iterdir()
+    assert left.name.endswith(".unfinished") and not vault.others_have_access(left)
+    assert restored.standing(left / "pebbo.sqlite3") == "held"
+    with pytest.raises(SetupError, match="unfinished"):
+        run_setup(SetupOptions(left, changes={"port": "8500"}), {})
+    assert "unfinished" in nothing_is_contacted(left, services, monkeypatch)
+    assert main(["doctor", "--json", "--data-dir", str(left)]) == 1
+    assert items(json.loads(capsys.readouterr().out)) == {"restore": "error"}
     with pytest.raises(restored.NotReleased):
-        Store(into / "pebbo.sqlite3")
+        Store(left / "pebbo.sqlite3")
     for arguments_ in (("review",), ("release", "--reviewed", "0000-0000-0000")):
-        code, report = cli(*arguments_, "--data-dir", into)
+        code, report = cli(*arguments_, "--data-dir", left)
         assert code == 1 and "not complete" in message(report, "instance")
-    assert cli("restore", target, "--into", into)[0] == 2
-    assert cli("restore", target, "--into", into.with_name("second"))[0] == 0
+    assert cli("restore", target, "--into", left)[0] == 2
+    assert cli("restore", target, "--into", into)[0] == 0
+    if step == "restore._new_file":
+        assert not list(left.iterdir())
 
 
 # Held back --------------------------------------------------------------------------
@@ -1081,6 +1229,30 @@ def held(
     assert cli("restore", target, "--into", into)[0] == 0
     services.calls.clear()
     return into, old
+
+
+@pytest.mark.parametrize("command", ["serve", "download-models", "setup"])
+def test_a_restore_arriving_during_a_command_is_not_treated_as_a_new_instance(
+    held: tuple[Path, SimpleNamespace],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+) -> None:
+    into, _old = held
+    destination = into.with_name("new")
+    before = inside(into)
+    standing = restored.standing
+
+    def arrives(database: Path) -> restored.Standing:
+        status = standing(database)
+        if not destination.exists():
+            into.rename(destination)
+        return status
+
+    monkeypatch.setattr(restored, "standing", arrives)
+    monkeypatch.setattr("pebbo.__main__._check_configuration", lambda: pytest.fail("path probe"))
+    arguments = ["--set", "port=8300"] if command == "setup" else []
+    assert main([command, "--data-dir", str(destination), *arguments]) in (1, 2)
+    assert inside(destination) == before
 
 
 def test_a_held_instance_cannot_start_and_contacts_nothing(
@@ -1205,6 +1377,58 @@ def test_leaving_out_the_home_assistant_forgets_that_it_was_the_home(
     assert sql(into / "pebbo.sqlite3", "SELECT * FROM approval_homes") == []
 
 
+def test_setup_cannot_change_the_address_under_a_release(
+    held: tuple[Path, SimpleNamespace],
+    cli: Cli,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    into, _old = held
+    code = reviewed(cli, into)
+    before = (into / "settings.json").read_bytes()
+    pause = Pause(monkeypatch, restored, "set_state")
+    worker, results = background(lambda: restore.release(into, code))
+    try:
+        assert pause.reached.wait(10)
+        assert main(["setup", "--data-dir", str(into), "--set", f"llm_base_url={services.url}"]) == 1
+        assert "release" in capsys.readouterr().out
+    finally:
+        pause.go_on.set()
+        assert finished(worker)
+    assert results[0].ok and (into / "settings.json").read_bytes() == before
+    assert not (into / "settings.json.bak").exists() and not services.calls
+    assert main(["setup", "--data-dir", str(into), "--set", f"llm_base_url={services.url}"]) == 0
+    assert services.url in (into / "settings.json").read_text()
+
+
+def test_a_file_edited_during_release_rolls_the_decisions_back(
+    held: tuple[Path, SimpleNamespace],
+    cli: Cli,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    into, _old = held
+    code = reviewed(cli, into)
+    database = into / "pebbo.sqlite3"
+    before = sql(database, "SELECT * FROM approval_rules")
+    pause = Pause(monkeypatch, restored, "set_state")
+    worker, results = background(
+        lambda: main(
+            ["backup", "release", "--reviewed", code, "--data-dir", str(into), "--without", "rule-1"]
+        )
+    )
+    try:
+        assert pause.reached.wait(10)
+        (into / "settings.json").write_bytes(b'{"settings":{"port":8300}}')
+    finally:
+        pause.go_on.set()
+        assert finished(worker)
+    assert results == [2] and restored.standing(database) == "held"
+    assert sql(database, "SELECT * FROM approval_rules") == before
+    assert cli("release", "--data-dir", into, "--reviewed", code)[0] == 1
+    assert release(cli, into)[0] == 0
+
+
 def test_a_release_that_fails_changes_nothing(
     held: tuple[Path, SimpleNamespace], cli: Cli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1284,7 +1508,7 @@ def nothing_is_contacted(directory: Path, services: Services, monkeypatch: pytes
     return f"{report.items[0].message} {report.items[0].fix}"
 
 
-def test_an_interrupted_held_instance_contacts_nothing_until_serve_undoes_the_change(
+def test_an_interrupted_held_instance_contacts_nothing_until_setup_undoes_the_change(
     held: tuple[Path, SimpleNamespace],
     cli: Cli,
     services: Services,
@@ -1305,19 +1529,51 @@ def test_an_interrupted_held_instance_contacts_nothing_until_serve_undoes_the_ch
     status, report = cli("review", "--data-dir", into)
     assert status == 1 and "pebbo serve" in report["items"][0]["fix"]
 
-    # Settings can still be changed. The next step is the same.
+    # Saving settings takes the database write lock, so SQLite undoes the interrupted change first.
     settings_before = (into / "settings.json").read_bytes()
     assert main(["setup", "--set", "port=8300", "--data-dir", str(into), "--json"]) == 0
     [following] = json.loads(capsys.readouterr().out)["next"]
-    assert "pebbo serve" in following
+    assert "pebbo backup review" in following and restored.standing(database) == "held"
     (into / "settings.json").write_bytes(settings_before)
 
-    # Serve looks for itself: it undoes the change and still does not start.
-    assert main(["serve", "--data-dir", str(into)]) == 1
+    # Even after recovery the instance still cannot start.
+    assert main(["serve", "--data-dir", str(into)]) == 2
     assert "not released" in capsys.readouterr().err and not services.calls
     assert not database.with_name("pebbo.sqlite3-journal").exists()
     assert restored.standing(database) == "held" and reviewed(cli, into) == code
     assert release(cli, into)[0] == 0 and restored.standing(database) == "free"
+
+
+def test_serve_recovers_before_it_looks_at_an_old_web_directory(
+    held: tuple[Path, SimpleNamespace],
+    services: Services,
+    cli: Cli,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    into, _old = held
+    old = into.parent / "missing-web"
+    database = into / "pebbo.sqlite3"
+    assert run_setup(SetupOptions(into, changes={"web_dist": str(old)}), {}).ok
+    add_many(database)
+    assert credentials.run("migrate", into).ok
+    killed("rotate", into, "values")
+    assert restored.standing(database) == "interrupted"
+    stat_path = Path.stat
+    looked: list[Path] = []
+
+    def note(path: Path, **options: Any) -> os.stat_result:
+        if path == old:
+            looked.append(path)
+        return stat_path(path, **options)
+
+    monkeypatch.setattr(Path, "stat", note)
+    args = ["serve", "--data-dir", str(into)]
+    assert main(args) == 1
+    assert "not released" in capsys.readouterr().err and restored.standing(database) == "held"
+    assert main(args) == 2 and not looked and not services.calls
+    assert release(cli, into)[0] == 0
+    assert main(args) == 2 and looked == [old] and not services.calls
 
 
 def test_an_interrupted_ordinary_instance_waits_as_well_and_recovers_by_starting(
@@ -1343,6 +1599,8 @@ def test_an_interrupted_ordinary_instance_waits_as_well_and_recovers_by_starting
     monkeypatch.setattr(ModelRouter, "refresh", repaired("router"))
     monkeypatch.setattr("pebbo.voice.models.preload", repaired("models"))
     monkeypatch.setattr("pebbo.voice.ollama_setup.warm_up", lambda *_model: None)
+    for module in ("models", "actions", "assistant"):
+        monkeypatch.setattr(f"pebbo.voice.{module}.warm_up", lambda *_args: None)
     monkeypatch.setattr("uvicorn.run", lambda *_app, **_options: started.append("served"))
     assert main(["serve", "--data-dir", str(data_dir)]) == 0 and started == ["router", "models", "served"]
     assert stored(database) == before and restored.standing(database) == "free"
@@ -1598,6 +1856,34 @@ def test_there_is_nothing_to_review_in_an_ordinary_or_missing_instance(
         assert code == 0 and items(report) == {"review": "unchanged"} and files(data_dir) == before
 
 
+def test_the_owner_needs_a_terminal_at_both_ends(
+    held: tuple[Path, SimpleNamespace],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    into, _old = held
+    for redirected in (sys.stdout, sys.stdin, None):
+        monkeypatch.setattr(backup, "at_terminal", lambda stream, other=redirected: stream is not other)
+        status = main(["backup", "review", "--data-dir", str(into)])
+        shown = "".join(capsys.readouterr())
+        assert (status == 0) == (redirected is None)
+        assert ("--reviewed" in shown) == (redirected is None)
+        assert ("person-1" in shown) == (redirected is None)
+
+
+@pytest.mark.parametrize("option", [[], ["--json"]])
+def test_a_private_review_never_goes_to_a_pipe(
+    held: tuple[Path, SimpleNamespace],
+    capsys: pytest.CaptureFixture[str],
+    option: list[str],
+) -> None:
+    into, _old = held
+    status = main(["backup", "review", "--data-dir", str(into), *option])
+    shown = "".join(capsys.readouterr())
+    assert status == 2 and "terminal" in shown
+    assert "person-" not in shown and "--reviewed" not in shown
+
+
 def test_restore_and_release_as_real_programs(
     database: Path, data_dir: Path, target: Path, into: Path, password_file: Path, tmp_path: Path, cli: Cli
 ) -> None:
@@ -1628,9 +1914,9 @@ def test_restore_and_release_as_real_programs(
     done = subprocess.run(words, cwd=tmp_path / "clean", env=environment, capture_output=True, timeout=120)  # noqa: S603
     assert done.returncode == 0, done.stderr
     shown = program("review", "--data-dir", into)
-    found = re.search(r"--reviewed (\S+)", shown.stdout)
-    assert shown.returncode == 0 and found
+    assert shown.returncode == 2 and "terminal" in shown.stderr and not shown.stdout
+    code = reviewed(cli, into)
     assert program("release", "--data-dir", into, "--reviewed", "0000-0000-0000").returncode == 1
-    assert program("release", "--data-dir", into, "--reviewed", found[1]).returncode == 0
+    assert program("release", "--data-dir", into, "--reviewed", code).returncode == 0
     Store(into / "pebbo.sqlite3").close()
     assert not list((tmp_path / "clean").iterdir()) and not (tmp_path / "never-used").exists()

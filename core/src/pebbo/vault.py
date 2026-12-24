@@ -241,16 +241,20 @@ def export_keyring(key_dir: Path) -> bytes | None:
     return keyring.document() if keyring else None
 
 
-def install_keyring(key_dir: Path, document: bytes) -> None:
+def install_keyring(key_dir: Path, document: bytes) -> bool:
     """Put a keyring from a backup into a data directory, readable for this user only.
+
+    Return true only if this call created the file. An identical one belongs to its original writer.
 
     Raises:
         KeyDamaged: The document is not a keyring.
         VaultError: The directory already has a different keyring. It is never replaced.
     """
     wanted = Keyring.parse(document)
-    if _write_new(key_dir, wanted) != wanted:
+    placed = _write_new(key_dir, wanted)
+    if placed != wanted:
         raise VaultError("This data directory already has a different key. It was not replaced.")
+    return placed is wanted
 
 
 def replace_keyring(key_dir: Path, keyring: Keyring) -> None:

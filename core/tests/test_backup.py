@@ -78,11 +78,12 @@ Run = Callable[..., tuple[int, dict[str, Any]]]
 
 
 @pytest.fixture(autouse=True)
-def clean_process(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def clean_process(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     """Commands change the environment and install the guard for their whole process."""
     before = dict(os.environ)
     for name in [name for name in os.environ if name.startswith("PEBBO_")]:
         del os.environ[name]
+    os.environ["PEBBO_DATA_DIR"] = str(tmp_path / "unused")
     # The real cost of a password guess is tested once, in the test of the file format.
     monkeypatch.setattr(archive, "MEMORY_KIB", 64)
     yield
@@ -1249,7 +1250,7 @@ def test_the_password_is_typed_twice_or_read_from_a_file_and_never_an_argument(
     monkeypatch.setattr(sys, "stdin", io.StringIO(PASSWORD))
     assert main(command) == 2 and "--password-file" in capsys.readouterr().err
 
-    monkeypatch.setattr(backup, "_at_terminal", lambda: True)
+    monkeypatch.setattr(backup, "at_terminal", lambda stream: True)
     for answers in (["short"], [PASSWORD, PASSWORD + "x"]):
         typed[:] = answers
         assert main(command) == 2 and not target.exists()
@@ -1287,7 +1288,7 @@ def test_a_password_with_a_character_nobody_can_see_is_explained(
     character: str,
 ) -> None:
     protected_instance(database)
-    monkeypatch.setattr(backup, "_at_terminal", lambda: True)
+    monkeypatch.setattr(backup, "at_terminal", lambda stream: True)
     monkeypatch.setattr(getpass, "getpass", lambda _prompt: PASSWORD + character)
 
     assert main(["backup", "create", str(target), "--data-dir", str(data_dir)]) == 2

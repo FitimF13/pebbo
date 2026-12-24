@@ -50,6 +50,8 @@ cd core
 uv run python tools/device_sim.py script.json --pair --out reply.wav
 ```
 
+After a [restore](backup.md#old-answers-at-the-same-address), leave out `--pair`. Enter the new code in a freshly loaded control centre, then start the simulator again. Its automatic pairing request does not carry the mark required after a restore.
+
 ## What the firmware can reach
 
 The stock firmware contacts its manufacturer's server at every start, takes any server from its settings, falls back to an MQTT broker, and downloads firmware, faces and announcements from addresses that a server sends. Pebbo's build removes or refuses all of this (decision 112). The firmware opens connections only to the core that was named when it was built:

@@ -33,6 +33,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import TextIO
 
 from pebbo import archive, settings, vault
 from pebbo.setup import credentials
@@ -253,7 +254,7 @@ def read_password(file: Path | None, *, new: bool) -> str:
         if len(lines) != 1:
             raise SetupError("The password file must contain the password as its only line.")
         password = lines[0]
-    elif not _at_terminal():
+    elif not at_terminal(sys.stdin):
         raise SetupError("Run this command in a terminal to type the password, or use --password-file.")
     else:
         password = getpass.getpass("Password for the new backup: " if new else "Password of the backup: ")
@@ -267,9 +268,9 @@ def read_password(file: Path | None, *, new: bool) -> str:
     return password
 
 
-def _at_terminal() -> bool:
-    """Whether someone can type a password. Otherwise asking for it would wait forever."""
-    if sys.stdin is None or not sys.stdin.isatty():
+def at_terminal(stream: TextIO | None) -> bool:
+    """Whether a password can be typed or a private review shown on this stream."""
+    if stream is None or not stream.isatty():
         return False
     if sys.platform != "win32":
         return True
@@ -279,7 +280,7 @@ def _at_terminal() -> bool:
 
     read = ctypes.WinDLL("kernel32").GetConsoleMode
     read.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
-    return bool(read(msvcrt.get_osfhandle(sys.stdin.fileno()), ctypes.byref(wintypes.DWORD())))
+    return bool(read(msvcrt.get_osfhandle(stream.fileno()), ctypes.byref(wintypes.DWORD())))
 
 
 def _write(
@@ -341,7 +342,7 @@ def _give_name(unfinished: Path, target: Path) -> bool:
     Returns whether the file still has its first name as well.
     """
     if sys.platform == "win32":
-        os.rename(unfinished, target)  # Never replaces a file on Windows.
+        rename_new(unfinished, target)
         return False
     return _link(unfinished, target)
 
@@ -363,8 +364,16 @@ def _renameat2() -> Callable[..., int] | None:
     return getattr(libc, "renameat2", None)
 
 
+def rename_new(unfinished: Path, target: Path) -> None:
+    """Publish a directory or a file without hard links. Never replace even an empty directory."""
+    if sys.platform == "win32":
+        os.rename(unfinished, target)
+        return
+    _rename_without_links(unfinished, target)
+
+
 def _rename_without_links(unfinished: Path, target: Path) -> None:
-    """For file systems without hard links, as on most USB drives: Linux can rename without replacing."""
+    """Linux can rename without replacing, even on drives without hard links."""
     rename = _renameat2()
     code = errno.ENOSYS
     if rename is not None:

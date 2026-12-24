@@ -42,13 +42,6 @@ from pebbo.setup.report import Item, Report, command, shell_path
 
 _NOTHING = "Nothing was restored."
 _NOT_RELEASED = "Nothing was changed, and the instance is still held back."
-# What a restore writes, in the order in which it is removed again. Never anything else. The database
-# is the last: as long as it is there, it says that this is no instance.
-_FILES = (
-    f"{vault.KEY_DIR}/{vault.KEY_FILE}",
-    settings.FILE_NAME,
-    *(f"{DATABASE}{ending}" for ending in ("-journal", "-wal", "-shm", credentials.UNFINISHED, "")),
-)
 # Settings that describe the computer or the network the backup comes from.
 _OF_THE_COMPUTER = {
     "host": "decides from where Pebbo can be reached",
@@ -79,6 +72,8 @@ def restore(file: Path, into: Path, password_file: Path | None = None, *, dry_ru
         made = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(contents.created_at))
         if not dry_run:
             _write(target, prepared, contents, report)
+            if not report.ok:
+                return report
     except (Exception, KeyboardInterrupt) as error:
         problem = _problem(error)
         if problem is None:
@@ -113,12 +108,12 @@ def _new_place(into: Path) -> Path:
         usable = into.name not in ("", "..") and target.parent.is_dir()
     except (OSError, RuntimeError):
         usable = False
-    if not usable or (sys.platform == "win32" and ":" in target.name):
+    if not usable or restored.is_work_directory(target) or (sys.platform == "win32" and ":" in target.name):
         raise SetupError("Give a new directory in a directory that exists.")
     if os.path.lexists(target):
         raise SetupError(
             "This place exists already. A backup is only restored into a new directory and never over "
-            "anything. Choose another name. If an earlier restore left it unfinished, delete it first."
+            "anything. Choose another name."
         )
     marks = (Path(DATABASE), Path(vault.KEY_DIR) / vault.KEY_FILE)
     if any(os.path.lexists(above / mark) for above in target.parents for mark in marks):
@@ -314,10 +309,13 @@ def _forget_moved_homes(db: sqlite3.Connection) -> int:
 
 
 def _write(target: Path, database: bytes, contents: archive.Contents, report: Report) -> None:
-    """Create ``target`` with the whole instance in it, or leave nothing there."""
-    vault.new_private_directory(target)  # Fails if anything has this name, so all in it is ours.
+    """Build the private directory under a random name. Never clean up under the requested name."""
+    work = restored.work_directory(target)
+    vault.new_private_directory(work)
+    made = {work: work.lstat()}
+    path, keys, stored = work / DATABASE, work / vault.KEY_DIR, work / settings.FILE_NAME
     try:
-        if not vault.is_private_directory(target):
+        if not vault.is_private_directory(work):
             raise archive.ArchiveError(
                 "This place does not keep files private, as is usual for USB drives. Choose a directory "
                 "on a drive of this computer that knows access rights."
@@ -325,29 +323,54 @@ def _write(target: Path, database: bytes, contents: archive.Contents, report: Re
         vault.sync_directory(target.parent)
         # The database goes first. It says that the instance is not complete, so whatever is cut off
         # from here on cannot start.
-        unfinished = target / f"{DATABASE}{credentials.UNFINISHED}"
-        _new_file(unfinished, database)
-        os.rename(unfinished, target / DATABASE)
-        vault.sync_directory(target)
+        _new_file(path, database, made)
+        vault.sync_directory(work)
         if contents.keyring is not None:
-            vault.install_keyring(target / vault.KEY_DIR, contents.keyring)
+            vault.new_private_directory(keys)
+            made[keys] = keys.lstat()
+            if not vault.install_keyring(keys, contents.keyring):
+                raise FileExistsError
+            key = keys / vault.KEY_FILE
+            made[key] = key.lstat()
         if contents.settings is not None:
-            _new_file(target / settings.FILE_NAME, contents.settings)
-        vault.sync_directory(target)
-        _check_written(target, database, contents)
-        with closing(sqlite3.connect(f"{(target / DATABASE).as_uri()}?mode=rw", uri=True)) as db, db:
+            _new_file(stored, contents.settings, made)
+        vault.sync_directory(work)
+        _check_names(work, made)
+        _check_written(work, database, contents)
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True)) as db, db:
             restored.set_state(db, "review")
+        _check_names(work, made)
+        try:
+            backup.rename_new(work, target)
+            vault.sync_directory(target.parent)
+        except (OSError, KeyboardInterrupt, archive.ArchiveError):
+            # The name could already be visible. Never undo publication or touch a reused name.
+            try:
+                still_ours = os.path.samestat(made[work], work.lstat())
+            except OSError:
+                still_ours = False
+            if still_ours:
+                raise
+            message = (
+                f"The drive did not confirm the name of the new directory. Check {target} and {work}. "
+                "Keep both private. The restored instance is still held back."
+            )
+            report.items.append(Item("directory", "failed", message, command("backup review", target)))
     except BaseException:
-        if not _removed(target):
-            message = f"Delete what is left of it, it can hold credentials and memories: {target}"
+        if not _removed(work, made):
+            message = (
+                f"Check what is left in {work}. It can hold credentials and memories. "
+                "Remove only files of this failed restore and try a new directory."
+            )
             report.items.append(Item("unfinished", "failed", message))
         raise
 
 
-def _new_file(path: Path, content: bytes) -> None:
+def _new_file(path: Path, content: bytes, made: dict[Path, os.stat_result]) -> None:
     """Write a file for this user only that does not exist yet, also not as a link."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     with os.fdopen(os.open(path, flags, 0o600), "wb") as file:
+        made[path] = os.fstat(file.fileno())
         file.write(content)
         file.flush()
         os.fsync(file.fileno())
@@ -370,19 +393,40 @@ def _check_written(target: Path, database: bytes, contents: archive.Contents) ->
         raise archive.ArchiveError("Other users of this computer could read what was written.")
 
 
-def _removed(target: Path) -> bool:
-    """Remove what a restore wrote, and only that. Whether nothing is left.
+def _check_names(work: Path, made: dict[Path, os.stat_result]) -> None:
+    """No replacement, journal or other file from another writer may join this instance."""
+    if any(not os.path.samestat(info, path.lstat()) for path, info in made.items()):
+        raise FileExistsError
+    present = set(work.iterdir())
+    keys = work / vault.KEY_DIR
+    if keys in made:
+        present.update(keys.iterdir())
+    if present != set(made) - {work}:
+        raise FileExistsError
 
-    Each file is tried, whatever happened to the one before, so a key does not stay because of a
-    database that another program has open.
-    """
-    for name in _FILES:
+
+def _removed(work: Path, made: dict[Path, os.stat_result]) -> bool:
+    """Try only our own entries, key first. Keep the hold with any remaining settings or key."""
+    keys, database = work / vault.KEY_DIR, work / DATABASE
+    for path in (keys / vault.KEY_FILE, keys, work / settings.FILE_NAME, database, work):
+        if path not in made:
+            continue
         with contextlib.suppress(OSError, KeyboardInterrupt):
-            (target / name).unlink(missing_ok=True)
-    for directory in (target / vault.KEY_DIR, target):
-        with contextlib.suppress(OSError, KeyboardInterrupt):
-            directory.rmdir()  # Fails if something is left in it, also if someone else put it there.
-    return not os.path.lexists(target)
+            if not os.path.samestat(made[work], work.lstat()):
+                return False
+            if path.parent == keys and not os.path.samestat(made[keys], keys.lstat()):
+                continue
+            if not os.path.samestat(made[path], path.lstat()):
+                continue
+            if path == database:
+                if any(other != database for other in work.iterdir()):
+                    continue
+                vault.sync_directory(work)
+            if path in (keys, work):
+                path.rmdir()
+            else:
+                path.unlink()
+    return not os.path.lexists(work)
 
 
 # Reviewing ------------------------------------------------------------------------
@@ -403,6 +447,7 @@ class _Review:
     entries: list[_Entry]
     # Made of everything that was shown and of this one restore. Not a secret.
     code: str
+    settings: bytes | None
 
 
 def review(data_dir: Path, environ: Mapping[str, str]) -> Report:
@@ -423,7 +468,8 @@ def review(data_dir: Path, environ: Mapping[str, str]) -> Report:
             "missing here.",
             "Leave out what should not come back with --without <entry>, for example --without rule-1. It "
             "can be repeated. Entries for people are changed in the control centre afterwards.",
-            "This report names people, devices and addresses of the household. Do not share it.",
+            "This report names people, devices and addresses of the household. Keep it and the release "
+            "code in your own terminal. Never paste either into a chat or give them to an agent.",
         ]
         if used := [item.variable for item in settings.SETTINGS.values() if item.variable in environ]:
             report.notes.append(f"Set in the environment, which wins over the settings: {', '.join(used)}.")
@@ -470,6 +516,9 @@ def release(data_dir: Path, reviewed: str, without: Sequence[str] = ()) -> Repor
             _forget_moved_homes(db)
             silent = keep_silent_in(db, now)
             restored.set_state(db, "released", now)
+            # Setup takes the same lock. Also catch edits made outside Pebbo during the transaction.
+            if _read_settings(data_dir / settings.FILE_NAME) != seen.settings:
+                raise SetupError("The settings changed during release. Run 'pebbo backup review' again.")
         report.items += [Item(name, "changed", "Left out.") for name in dict.fromkeys(without)]
         if silent:
             message = (
@@ -499,6 +548,9 @@ def release(data_dir: Path, reviewed: str, without: Sequence[str] = ()) -> Repor
 def _guarded(work: Callable[[], None], data_dir: Path, report: Report) -> None:
     database = data_dir / DATABASE
     try:
+        if restored.is_work_directory(data_dir):
+            report.items.append(_unfinished(data_dir))
+            return
         if not database.exists():
             report.items.append(Item("database", "failed", "There is no instance in this directory."))
             return
@@ -529,6 +581,12 @@ def _guarded(work: Callable[[], None], data_dir: Path, report: Report) -> None:
         report.items.append(Item("stopped", "failed", message, command("backup review", data_dir)))
 
 
+def _unfinished(data_dir: Path) -> Item:
+    message = "The restore is not complete. It cannot be released."
+    fix = f"Keep {shell_path(data_dir)} private. Restore into a new directory. Remove only your own files."
+    return Item("instance", "failed", message, fix)
+
+
 def _waiting(db: sqlite3.Connection, data_dir: Path, report: Report) -> restored.Restored | None:
     """The restore that waits for its review, or ``None`` after saying why there is nothing to do."""
     found = restored.found_in(db)
@@ -536,9 +594,7 @@ def _waiting(db: sqlite3.Connection, data_dir: Path, report: Report) -> restored
         report.items.append(Item("review", "unchanged", "This instance is not held back."))
         return None
     if found.state == "unfinished":
-        message = "The restore was cut off, so this instance is not complete. It cannot be released."
-        fix = f"Delete {shell_path(data_dir)} and restore the backup again."
-        report.items.append(Item("instance", "failed", message, fix))
+        report.items.append(_unfinished(data_dir))
         return None
     key_dir = vault.default_key_dir(data_dir / DATABASE)
     if problem := credentials.blocked(vault.survey(db, key_dir), key_dir):
@@ -559,15 +615,19 @@ _REVIEWED = (
 )
 
 
-def _review(db: sqlite3.Connection, data_dir: Path, mark: str) -> _Review:
-    path = data_dir / settings.FILE_NAME
+def _read_settings(path: Path) -> bytes | None:
     try:
-        content = path.read_bytes()
+        return path.read_bytes()
     except FileNotFoundError:
-        content = None
+        return None
     except OSError as error:
         problem = f"{settings.FILE_NAME} cannot be read ({type(error).__name__})."
         raise settings.SettingsError([problem]) from None
+
+
+def _review(db: sqlite3.Connection, data_dir: Path, mark: str) -> _Review:
+    path = data_dir / settings.FILE_NAME
+    content = _read_settings(path)
     entries = [
         *_people(db),
         *_rules(db),
@@ -587,7 +647,7 @@ def _review(db: sqlite3.Connection, data_dir: Path, mark: str) -> _Review:
     shown = [[entry.item.id, entry.item.status, entry.item.message] for entry in entries]
     text = json.dumps([mark, shown, rows, content.hex() if content is not None else None], default=str)
     digest = hashlib.sha256(text.encode("utf-8", "backslashreplace")).hexdigest()
-    return _Review(entries, "-".join((digest[:4], digest[4:8], digest[8:12])))
+    return _Review(entries, "-".join((digest[:4], digest[4:8], digest[8:12])), content)
 
 
 def _shown(text: Any) -> str:
