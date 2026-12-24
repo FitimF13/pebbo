@@ -745,6 +745,78 @@ def test_a_word_for_something_named_before_is_left_to_the_action_agent(text: str
     assert asks_to_forget(f"Ach, meine Adresse, {text}")
 
 
+PEOPLE = ["Meine Eltern", "Die Kinder", "Viele Leute", "Tom und Anna", "Unsere Lehrer", "Meine zwei Brüder"]
+ENGLISH_PEOPLE = ["My parents", "Kids", "Most people", "Tom and Anna", "My mom and my dad", "Leon's friends"]
+# Who forgets, streicht or löscht something is not Pebbo, wherever the verb stands.
+ABOUT_OTHERS = """
+Meine Eltern vergessen.
+Das vergessen auch Profis.
+Im Sommer vergessen viele das Trinken.
+Was viele vergessen, ist das Salz.
+Ihr vergesst immer meinen Namen.
+Wann vergesst ihr das endlich?
+Kannst du glauben, dass meine Schwestern meinen Geburtstag vergessen?
+Meine Nachbarn streichen ihr Haus.
+Das streichen die Maler morgen.
+Meine Kinder löschen dauernd meine Fotos.
+Meine Kolleginnen wollen das nicht aufschreiben.
+Why do people forget passwords?
+Two of my friends forget my name.
+Every year my friends forget my birthday.
+The kids in my class forget their books.
+I think my parents forget my allergies.
+We watch TV and forget the time.
+Most apps delete your data after a year.
+Delete the alarm clock.
+Delete the alarm Monday morning.
+"""
+# The same words, but Pebbo is asked.
+ABOUT_PEBBO = """
+Meine Handynummer bitte vergessen.
+Unser Gespräch bitte vergessen.
+Meine Handynummer löschen.
+Das mit meinen Eltern bitte schnell vergessen.
+Alles bitte vergessen, was ich über Leon erzählt habe.
+Vergesst das bitte.
+Meine Kinder schlafen, vergiss das mit dem Streit.
+Bitte vergiss, dass meine Eltern alles vergessen.
+Forget that my parents forget my birthday.
+My kids forget everything. Please forget that.
+Turn off my lights, forget what I said.
+I was tired and forget what I said earlier.
+You really should forget that.
+Delete my alarm code.
+"""
+
+
+def test_telling_who_forgets_something_is_no_request() -> None:
+    texts = lines(ABOUT_OTHERS)
+    for who in PEOPLE:
+        for what in ("meinen Geburtstag", "das", "alles", "was ich sage"):
+            texts += [
+                f"{who} vergessen immer {what}.",
+                f"Mach das Licht aus, {who.lower()} vergessen {what}.",
+            ]
+        texts += [f"Den Müll vergessen {who.lower()} oft.", f"Es nervt, weil {who.lower()} das vergessen."]
+    for who in ENGLISH_PEOPLE:
+        for what in ("my birthday", "that", "everything", "what I say"):
+            texts += [f"{who} forget {what}.", f"Turn off the light, {who.lower()} forget {what}."]
+            texts += [
+                f"{who} are old and forget {what}.",
+                f"Remind me if {who.lower()} usually forget {what}.",
+            ]
+    for text in texts:
+        for said in (text, text.lower().replace(",", "").rstrip(".?")):
+            assert not asks_to_forget(said), said
+            assert not read_request(said).asks and not read_request(said).everything, said
+
+
+@pytest.mark.parametrize("text", lines(ABOUT_PEBBO))
+def test_the_same_words_said_to_pebbo_are_a_request(text: str) -> None:
+    for said in (text, text.lower().replace(",", "").rstrip(".?")):
+        assert asks_to_forget(said) and read_request(said).asks, said
+
+
 def test_everyday_requests_concern_a_thing_and_nothing_else() -> None:
     for text in ("Sag die Erinnerung ab.", "Kannst du bitte das Licht ausmachen?", "Turn off the lamp."):
         assert is_everyday_request(text), text
@@ -799,7 +871,16 @@ def test_a_quote_is_outdated_only_if_it_is_about_what_was_corrected() -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["darf niemand ", "behalte es ", "ich will dass du ", "vergiss das und ", "von der liste, ", "löschen "],
+    [
+        "darf niemand ",
+        "behalte es ",
+        "ich will dass du ",
+        "vergiss das und ",
+        "von der liste, ",
+        "löschen ",
+        "meine bitte vergessen ",
+        "my kids forget ",
+    ],
 )
 def test_a_long_text_is_checked_quickly(text: str) -> None:
     started = time.perf_counter()

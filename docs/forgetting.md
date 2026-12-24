@@ -17,7 +17,7 @@ A fact is deleted only if the sentence gives a reason to, and that reason fits t
    | only says "das": "Vergiss das", "Forget what I said" | the last fact the person gave before it, if that is certain |
    | "Vergiss alles über mich" | the fact the agent names, one at a time |
 
-2. **The sentence says that the fact has stopped being true for good.** "Ich trinke keinen Kaffee mehr" corrects "Trinkt Kaffee mit Zucker". It needs "mehr", "anymore" or "no longer" with a negation, the verb of the fact and, if the fact has one, another word of it that carries meaning. It must not contain a word that the fact does not have, and it must be the only thing said besides a recognised request.
+2. **The sentence says that the fact has stopped being true for good.** "Ich trinke keinen Kaffee mehr" corrects "Trinkt Kaffee mit Zucker". It needs "mehr", "anymore" or "no longer" with a negation, the verb of the fact and, unless the fact is only a verb ("Raucht"), what it is about. After "is", "has" or "can" that is everything that carries meaning: "I'm not working anymore" does not correct "Is working on a novel". It must not contain a word that the fact does not have, and it must be the only thing said besides a recognised request.
 
 Everything else keeps the fact:
 
@@ -27,7 +27,7 @@ Everything else keeps the fact:
 | "Lösch die Erinnerung, ich muss nicht mehr zum Zahnarzt", "Mach das Licht aus, ich muss mit dem Hund raus" | Only a reason for that |
 | "Ich spiele heute kein Tennis", "Ich spiele nicht mehr" | "heute" is not in "Spielt Tennis", and the verb alone does not say what |
 | "Ja", "Danke", "Ja, lösch sie" | Says nothing about a fact |
-| "Tom will forget it", "Vergiss nicht, dass ..." | Nobody asks Pebbo to forget |
+| "Tom will forget it", "Meine Eltern vergessen immer alles", "Vergiss nicht, dass ..." | Nobody asks Pebbo to forget. This costs no quotes either |
 | "Vergiss mein Lieblingsgetränk" with "Mag Kaffee" stored | No word in common, only the agent says that this fact is meant |
 
 A fact also stays if it shares a word only with another request in the sentence, with the reason for it or with what is to be kept ("..., aber nicht meine Adresse").
@@ -57,6 +57,6 @@ Pebbo never waits for another decision.
 ## Limits
 
 - The check knows common German and English wordings, not every one. An unknown wording keeps the fact, and also the quotes, so Pebbo's answer matters: it names a fact it deleted.
-- Speech recognition often leaves out punctuation, so requests and reasons are told apart without it as far as possible. Where that fails, the fact stays.
+- Speech recognition often leaves out punctuation, so requests and reasons are told apart without it as far as possible. Where that fails, the fact stays, and sometimes the quotes too: "my knee hurts forget that" sounds like "my kids forget that", and "Meine Adresse vergessen" without "bitte" like "Meine Eltern vergessen".
 - Words are compared, not meanings. A request in English does not find a fact stored in German, unless it is the last one and the sentence only says "that".
 - A tool call without a sentence, such as one that runs after an approval, is not checked here.

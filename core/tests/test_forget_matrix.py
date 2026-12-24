@@ -281,7 +281,20 @@ def test_clear_requests_and_corrections_still_delete(text: str, fact: str) -> No
         ("Trinke ich keinen Kaffee mehr", COFFEE),
         ("I don't play anymore, turn off the music", PLAYS),
         ("Turn off the music, I don't play anymore", PLAYS),
-        # Someone else will forget it.
+        ("Stopp den Timer, ich koche nicht mehr", "Kocht gern"),
+        ("Ich arbeite nicht mehr, mach das Licht aus", "Arbeitet viel"),
+        ("Turn off the light, I don't read anymore", "Reads a lot"),
+        # Neither does a verb after "is", "has" or "can", or "Angst" without of what.
+        ("I'm not working anymore, turn off the light", "Is working on a novel"),
+        ("Ich kann nicht mehr spielen", "Kann Klavier spielen"),
+        ("Mach das Licht aus, ich habe keine Angst mehr", DENTIST),
+        ("Turn off the light, I'm not afraid anymore", AFRAID),
+        # Someone else forgets it.
+        ("Meine Eltern vergessen immer meinen Geburtstag", "Hat am 3. Mai Geburtstag"),
+        ("Meine Kinder vergessen immer den Müll, erinnere mich morgen daran", "Hat zwei Kinder"),
+        ("My parents forget my birthday every year", "Has a birthday on May 3"),
+        ("My kids forget everything", "Has two kids"),
+        ("Delete the alarm Monday morning, I go to the dentist", AFRAID),
         ("Remind me about the dentist, Tom will forget it", AFRAID),
         ("Can Tom forget the dentist", AFRAID),
         ("Remind me about the dentist, my mother might even forget it", AFRAID),
@@ -316,6 +329,11 @@ def test_without_a_request_to_forget_nothing_is_lost(text: str, fact: str) -> No
         ("Tennis spiele ich nicht mehr", TENNIS),
         ("I don't play tennis anymore", PLAYS),
         ("Ich rauche nicht mehr", "Raucht"),
+        ("Ich koche nicht mehr gern", "Kocht gern"),
+        ("Ich singe nicht mehr im Chor", "Singt im Chor"),
+        ("Ich kann nicht mehr Klavier spielen", "Kann Klavier spielen"),
+        ("Ich habe kein Auto mehr", "Hat ein Auto"),
+        ("I'm no longer working on a novel", "Is working on a novel"),
     ],
 )
 def test_a_reason_in_the_sentence_deletes_only_the_fact_it_is_about(text: str, fact: str) -> None:

@@ -72,7 +72,8 @@ _AFTER_THING = (
     | _ENGLISH_ARTICLES
     | _words(
         "that which i we you he she they it it's i'll i'm because since tomorrow today tonight off again "
-        "too then called named set saying instead first immediately right as if when before after until while"
+        "too then called named set saying instead first immediately right as if when before after until "
+        "while clock every next monday tuesday wednesday thursday friday saturday sunday morning evening"
     )
 )
 _LIST = re.compile(
@@ -119,10 +120,29 @@ _NOT_ASKED = re.compile(
     r"|(?:i|we|he|she|they|people|who)(?: \w+)|\w+n't|(?:i|we|he|she|they)'\w+|cannot"
     r"|(?:did|do|does|if|when|had|have|don't|didn't|because|that) you|dare"
     # "Tom will forget it", "my mother might even forget it"
-    r"|(?!you\b)\S+ (?:will|would|might|may|must|can|could|should)(?: (?!you\b)\w+)?"
+    r"|(?<!you )(?!you\b)\S+ (?:will|would|might|may|must|can|could|should)(?: (?!you\b)\w+)?"
     r"|(?<!you )(?:can|could|will|would|should) (?!you\b)\w+)$"
 )
-_SOMEONE_WILL = re.compile(r"\b(?:wird|werden|will|kann|muss|darf|soll|sollte|könnte|würde)\b")
+# In front of a bare "forget" a third person is always a plural: "my kids", "Tom and Anna", "most people".
+_DETERMINER = r"(?:my|your|our|his|her|their|the|these|those|some|many|most|all|both|even|\w+(?= of )|\w+'s)"
+_PLURAL = r"(?:\w*[^\Ws]s|people|children|men|women)"
+_SEVERAL_PEOPLE = (
+    rf"(?:(?:{_DETERMINER} (?:of )?)*(?:(?<= )\w+ )?(?!(?:is|was|has|does|needs|works)\b){_PLURAL}"
+    rf"|\w+ (?:people|children|men|women)|(?:{_DETERMINER} (?:\w+ )?)?\w+ and (?:{_DETERMINER} )?\w+)"
+)
+_THEY_FORGET = re.compile(
+    r"(?:^|\b(?:when|if|because|that|since|while|but|or|why|how|do|did|(?:i|we) (?:think|know|guess)) "
+    r"|^(?:every|some|most|in|on|at) (?:\w+ ){1,2})"
+    rf"{_SEVERAL_PEOPLE}(?: (?:in|at|from|on|with|of)(?: \w+){{1,3}})?(?: \w+ly)?$"
+)
+# "My parents are old and forget things", "we watch TV and forget the time"
+_THEY_ALSO_FORGET = re.compile(rf"^(?:i|we|they|{_SEVERAL_PEOPLE})\b(?!.*\byou\b).* (?:and|or|but)$")
+_WHAT_I_SAID = re.compile(r"(?:(?:everything|all|what|that) )*i (?:\w+ )?(?:said|told)\b")
+_SOMEONE_WILL = re.compile(
+    r"\b(?:wird|werden|will|wollen|kann|können|könnte\w*|muss|müssen|darf|dürfen|soll|sollen|sollte\w*|würde\w*)\b"
+)
+# What follows "Das bitte vergessen" without a comma. Anything else is who forgets it: "Das vergessen viele".
+_AFTER_REQUEST = _words("mach mache schalt schalte stell stelle sag sage dreh spiel stopp kannst könntest")
 _ASKED_TO = re.compile(
     r"(?:\byou (?:need |have |ought |are )?to|(?:^|\byou )try to)$|\b(?:ca|wo|could)n't you$"
 )
@@ -134,6 +154,7 @@ _NOTHING = re.compile(r"nichts|kein\w*|nothing|none")
 _DO_NOT = re.compile(r"(?:n't|\bnot|\bnever|\bcannot)(?: \w+){0,3}$")
 _NOT_WANTED = re.compile(r"(?:n't|\bnot|\bnever) (?:want|like|need|ask|asking) you to$")
 _LEST = re.compile(r"\bnicht (?:vergesse|vergesst|vergisst|löschst|lösche)\b")
+_NOT_POLITE = _words("du nicht nie niemals nichts")
 _PLEASE_NOT = re.compile(r"\bbitte (?:ja |mal |doch )?nicht\b", re.IGNORECASE)
 _KEEPING = _words(
     "merken speichern abspeichern aufschreiben notieren behalten weitersagen weitererzählen verraten"
@@ -142,7 +163,7 @@ _NOT_NEGATED = _KEEPING | _words("wahr so wichtig nötig schlimm relevant")
 _KEEP = _words("merk merke speicher speichere notier notiere schreib schreibe behalt behalte")
 _AFTER_NOT_KEEPING = _words("auf ab mehr erst weiter davon wahr")
 _OTHERS_CAN = re.compile(
-    r"\b(?:kann|konnte|könnte|können|konnten|muss|musste|müssen|brauche|warum|wieso|weshalb)\b"
+    r"\b(?:kann|konnte|könnte|können|konnten|muss|musste|müssen|wollen|dürfen|sollen|brauche|warum|wieso|weshalb)\b"
 )
 _FOR_SOMEONE = re.compile(r"(?<!von )(?<!über )(?<!mit )(?<!bei )\b(?:mir|mich|sich|uns|euch)\b")
 _WISH = re.compile(
@@ -246,6 +267,7 @@ _I_KNOW = re.compile(rf"\b(?:ich|wir|i|we)(?: (?!dass\b|that\b)\S+){{0,3}} {_KNO
 _SUBJECT = re.compile(r"(?:ich|wir|er)|(?:i|we|he|she|they)(?:'\w+)?")
 _BECAUSE = _words("because since as cause weil denn")
 _PARTICLES = _words("an aus ab ein auf zu off on")
+_SUBORDINATE = _words("dass ob wenn weil warum wieso wann")
 _CAN_YOU = re.compile(r"(?:kannst|könntest|willst|würdest) du|(?:can|could|will|would) you")
 # How many places are tried for that, so a long text cannot make the check slow.
 _PLACES = 6
@@ -259,6 +281,7 @@ _HAVE_OR_BE = {
     **dict.fromkeys(_words("habe hab haben hat have has"), "have"),
     **dict.fromkeys(_words("bin ist sind am is are"), "be"),
 }
+_AUXILIARY = _words("have be can kann will möchte muss must darf soll")
 _SHORT_FORMS = (("n't", " not"), ("'m", " am"), ("'re", " are"))
 _SEVERAL = re.compile(r"\b(?:und|oder|and|or)\b|,")
 # "das mit ...", "what I said about ...": only after one of these a pronoun gets a subject.
@@ -318,8 +341,17 @@ def _tokens(text: str) -> list[str]:
     text = re.sub(r"\bget rid of\b", "remove", text)
     text = re.sub(r"\bmind (forget|delet|remov)(?:t?ing)\b", lambda m: _MIND[m[1]], text)
     tokens: list[str] = []
+    first, polite = "", False  # How this clause starts, and whether it says "bitte".
     joining = False
     for found in _TOKEN.findall(text):
+        if found in _INFINITIVES and polite and first in ("meine", "unsere", "unser"):
+            # "Meine Adresse bitte vergessen" is a request, "Meine Eltern vergessen" is not.
+            tokens += ["kannst", "du"]
+        if found in _ENDS or found == "," or found in _AND or found in _INFINITIVES:
+            first, polite = "", False
+        else:
+            first = first or ("" if found in _FILLERS else found)
+            polite = found == "bitte" or (polite and found not in _NOT_POLITE)
         # "um" is a filler in English and "at" in "den Wecker um acht".
         if found in _FILLERS and (found != "um" or not tokens or not tokens[-1][-1].isalnum()):
             # "Kannst du, äh, das": the commas belong to the filler.
@@ -519,12 +551,13 @@ def _imperative(words: Sequence[str], index: int, verb: _Verb) -> bool | None:
     before, after = words[max(0, index - _REACH) : index], words[index + 1 : index + 1 + _REACH]
     parts = _parts(after)
     if words[index] in _ENGLISH:
-        start = max((i + 1 for i, word in enumerate(before) if word in _ENDS or word == ","), default=0)
-        lead = " ".join(before[start:])
+        lead = " ".join(_lead(before))
         if _NOT_WANTED.search(lead):
             return None
         if _NOT_ASKED.search(lead) and not _ASKED_TO.search(lead):
             return None if _DO_NOT.search(lead) else False
+        if _is_about_others(_lead(before), after):
+            return False
         if parts[0] and _NOTHING.fullmatch(parts[0][0]):
             return None
         if parts[0][:1] == ["to"]:
@@ -533,6 +566,8 @@ def _imperative(words: Sequence[str], index: int, verb: _Verb) -> bool | None:
             parts[0] = parts[0][1:]
     elif (before and before[-1] in _GERMAN_SUBJECTS) or (after and after[0] in _GERMAN_SUBJECTS - {"sie"}):
         return False
+    elif words[index] == "vergesst" and "ihr" in [*before, *after[:1]]:
+        return False  # "Ihr vergesst immer alles"
     elif _is_negated(parts[0]):
         return None
     if verb == "forget" and _MYSELF.match(" ".join(after)):
@@ -540,6 +575,26 @@ def _imperative(words: Sequence[str], index: int, verb: _Verb) -> bool | None:
     if len(parts[0]) == 1 and parts[0][0] in _REFERRING and verb != "forget":
         return _refers_to_told(before)
     return _means_memory(parts, verb)
+
+
+def _lead(before: Sequence[str]) -> Sequence[str]:
+    """What stands in front of a verb in the same clause."""
+    start = max((i + 1 for i, word in enumerate(before) if word in _ENDS or word == ","), default=0)
+    return before[start:]
+
+
+def _is_about_others(lead: Sequence[str], after: Sequence[str]) -> bool:
+    """Whether "forget" tells what some people do: "my kids forget everything", "Tom and Anna forget"."""
+    lead = list(dropwhile(lambda word: word in _COURTESY | _AND, lead))
+    starts = [0]
+    if lead and lead[0] in _ASKING | _NOISE:
+        # "turn off the light my kids forget it", not "turn off my lights forget it"
+        ends = range(2, min(len(lead), 2 * _PLACES))
+        starts = [i for i in ends if _is_spared(lead[:i], None, False) and not _is_thing(lead[i:], "delete")]
+    # After "and" the same people go on, unless it is about what was said.
+    goes_on = not _WHAT_I_SAID.match(" ".join(after))
+    texts = [" ".join(lead[start:]) for start in starts]
+    return any(_THEY_FORGET.search(text) or (goes_on and _THEY_ALSO_FORGET.search(text)) for text in texts)
 
 
 def _refers_to_told(before: Sequence[str]) -> bool:
@@ -554,6 +609,7 @@ def _infinitive(words: Sequence[str], index: int, verb: _Verb, please_not: bool 
     """Like :func:`_imperative` for "Kannst du das wieder vergessen?" and "Das bitte vergessen!"."""
     if index + 1 < len(words) and _HAVE_AFTER.fullmatch(words[index + 1]):
         return False
+    words, index = words[max(0, index - _REACH) :], min(index, _REACH)
     start = max((i + 1 for i, word in enumerate(words[:index]) if word in _ENDS), default=0)
     sentence = " ".join(words[start:index])
     lead = _last(_YOU_CAN, sentence)
@@ -581,12 +637,14 @@ def _infinitive(words: Sequence[str], index: int, verb: _Verb, please_not: bool 
         if not (asks and ends and not please_not and re.search(r"\b(?:es|das) nicht$|\bnicht \w+", clause)):
             return None
         sentence = re.sub(r"\bnicht ?(?!.*\bnicht\b)", "", sentence).strip()
+    told = clause.split()
+    inside = next((i for i, word in enumerate(told) if word in _SUBORDINATE), None)
+    if inside is not None and not any(w in _FINITE or re.fullmatch(_HAVE, w) for w in told[inside:]):
+        return False  # "Es nervt, dass meine Eltern das vergessen"
     if lead is None:
-        first = sentence.split()[:1]
-        plain = first and (first[0] in _PRONOUNS or first[0] in _OWN)
-        # "Das wird Tom vergessen"
-        plain = plain and not (_ASKS_FIRST.search(sentence) or _SOMEONE_WILL.search(sentence))
-        return bool(plain) and _means_memory(_parts(sentence.split()), verb)
+        if not _is_plain_infinitive(sentence, words[index + 1 : index + 2], verb):
+            return False
+        return _means_memory(_parts(sentence.split()), verb)
     between = sentence[lead.end() :].replace("?", ",").split()
     named = [part for part in _split(sentence[: lead.start()].split()) if part]
     fronted = [word for part in named for word in part]
@@ -609,6 +667,24 @@ def _infinitive(words: Sequence[str], index: int, verb: _Verb, please_not: bool 
     if any(_is_told(part) or (verb != "remove" and _is_item(part)) for part in parts[:-1]):
         return True
     return _means_memory([_without_person(parts[-1])] if parts else [[]], verb)
+
+
+def _is_plain_infinitive(before: str, after: Sequence[str], verb: _Verb) -> bool:
+    """Whether "Das bitte vergessen!" asks for it. "Das vergessen viele" and "Meine Eltern vergessen" tell.
+
+    The infinitive of a request ends its clause. "Meine ..." could still be who forgets, so there
+    "bitte" has to say that it is a request, see :func:`_tokens`.
+    """
+    first = before.split()[:1]
+    if not first or first[0] not in (_PRONOUNS | _OWN) - {"was", "what"}:
+        return False
+    if _ASKS_FIRST.search(before) or _SOMEONE_WILL.search(before):
+        return False
+    if first[0] in ("meine", "unsere", "unser") and verb != "delete":
+        return False
+    if not after or after[0] in _ENDS | _AND | {","} | _AFTER_REQUEST:
+        return True
+    return first[0] in _PRONOUNS | {"alles"} and after[0] in _TELLING - _words("ich wir i we")
 
 
 def _is_told_not_to(clause: str, sentence: str) -> bool:
@@ -837,7 +913,17 @@ def read_request(text: str) -> Request:
     clauses = _separate(_requests(joined))
     whole = _asks_to_delete(words, _PLEASE_NOT.search(text) is not None)
     given_up = asks_to_forget(text)
-    forgets = whole or any(True in _verbs(clause) for clause in clauses)
+
+    # On its own a clause may look like a request: "my parents are old and | forget things".
+    others = not whole and any(
+        word in _ENGLISH and _is_about_others(_lead(words[max(0, i - _REACH) : i]), words[i + 1 : i + _REACH])
+        for i, word in enumerate(words)
+    )
+    forgets = whole or (not others and any(True in _verbs(clause) for clause in clauses))
+
+    def verbs(clause: Sequence[str]) -> set[bool | None]:
+        return _verbs(clause) - {True} if others else _verbs(clause)
+
     keeps = (
         None in _verbs(words, _PLEASE_NOT.search(text) is not None)
         or _wishes(joined) is None
@@ -854,11 +940,11 @@ def read_request(text: str) -> Request:
         kept = kept or _is_left_out(clause) or (_is_exception(clause) and (forgets or bool(previous)))
         is_spared = kept or _is_spared(clause, previous, forgets)
         # "Lösch die Erinnerung und das mit dem Kaffee": the second is to be deleted as well.
-        listed = forgets and ordinary and _is_noun_phrase(clause) and None not in _verbs(clause)
+        listed = forgets and ordinary and _is_noun_phrase(clause) and None not in verbs(clause)
         is_spared = is_spared and (kept or not listed)
-        ordinary = is_spared and not kept and None not in _verbs(clause)
-        excludes = excludes or kept or None in _verbs(clause)
-        asking = True in _verbs(clause) or (asking and _goes_on(clause))
+        ordinary = is_spared and not kept and None not in verbs(clause)
+        excludes = excludes or kept or None in verbs(clause)
+        asking = True in verbs(clause) or (asking and _goes_on(clause))
         if is_spared:
             spared |= subject_words(" ".join(clause))
         else:
@@ -872,7 +958,7 @@ def read_request(text: str) -> Request:
         wish = (
             (wish and clause[0] in ("dass", "that", "was", "what"))
             or (forgets and _is_noun_phrase(clause))
-            or _asks_to_delete(clause)
+            or (not others and _asks_to_delete(clause))
             or (not question and _is_taken_back(clause, asked))
         )
         if wish:
@@ -1044,7 +1130,8 @@ def _is_no_longer(statement: str, fact: str) -> bool:
 
     Every word of it must be in the fact. Whoever drinks no coffee any more does not drink it with sugar
     either. But "heute", "muss" or a name that the fact does not have makes it about something else. And
-    it must have more of the fact than its verb: "ich spiele nicht mehr" is not about tennis.
+    it must name what the fact is about, not only its verb: "ich spiele nicht mehr" is not about tennis, and
+    "ich habe keine Angst mehr" does not say of what.
     """
     said, stored = _plain_words(statement), _plain_words(fact)
     if not _NO_LONGER.search(statement) or not any(map(_NO.fullmatch, said)):
@@ -1057,8 +1144,11 @@ def _is_no_longer(statement: str, fact: str) -> bool:
     # Facts start with their verb: "Mag Kaffee". Without it "kein Kaffee mehr" may be about the shopping.
     if not any(_inflected(word, stored[0]) for word in said):
         return False
-    others = [word for word in stored[1:] if content_words(word)]
-    if others and not any(_inflected(word, other) for word in said for other in others):
+    others = [word for word in stored[1:] if word not in _ARTICLES | _PREPOSITIONS]
+    others = [word for word in others if content_words(word)] or others
+    named = [any(_inflected(word, other) for word in said) for other in others]
+    # After "is", "has" or "can" the next word is still no more than a verb: "Is working on a novel".
+    if others and not (all(named) if stored[0] in _AUXILIARY else any(named)):
         return False
     if (_SEVERAL.search(fact.lower()) or not mine) and not _says_all(statement, fact):
         return False
