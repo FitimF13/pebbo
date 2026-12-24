@@ -15,19 +15,24 @@ TESTS = Path(__file__).parent
 # Below the real guard, stand-ins take the place of the functions that connect. If the guard were
 # missing in a worker, the test would reach them and fail, and still nothing would leave.
 GUARD = f"""
-import sys
+import atexit, os, socket, sys
+from pathlib import Path
 sys.path.insert(0, {str(TESTS)!r})
+from parallel import pytest_configure, pytest_report_header
+import pytest
 import pytest_socket
 
 def only_loopback(connect):
     def stand_in(owner, *arguments):
         host, port = arguments[-1][:2]
         # An event loop on Windows connects to itself when it starts.
-        assert host == "127.0.0.1" and port != 11434, "the guard did not stop this connection"
+        if host != "127.0.0.1" or port == 11434:
+            raise AssertionError("the guard did not stop this connection")
         return connect(owner, *arguments)
     return stand_in
 
 pytest_socket._true_connect = only_loopback(pytest_socket._true_connect)
+socket.socket.connect = pytest_socket._true_connect
 if sys.platform == "win32":
     from asyncio.windows_events import IocpProactor
     IocpProactor.connect = only_loopback(IocpProactor.connect)
@@ -35,19 +40,40 @@ import importlib.util
 spec = importlib.util.spec_from_file_location("guard", {str(TESTS / "conftest.py")!r})
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
+
+# pytest does not turn an exception in atexit into a failed test. Record each successful
+# refusal so the parent can check shutdown too, including in the controller.
+def check_model_port(phase):
+    with socket.socket() as client, pytest.raises(ConnectionRefusedError, match="Tests never reach"):
+        client.connect(("127.0.0.1", 11434))
+    with Path(os.environ.get("PYTEST_XDIST_WORKER", "controller")).open("a") as log:
+        print(phase, file=log)
+
+def pytest_sessionstart():
+    check_model_port("start")
+
+def pytest_runtest_logfinish():
+    check_model_port("between")
+
+def pytest_sessionfinish():
+    check_model_port("finish")
+
+atexit.register(check_model_port, "exit")
 """
 GUARDED = """
 import asyncio, os, socket
 import pytest
+from conftest import check_model_port
 from pytest_socket import SocketConnectBlockedError
+
+check_model_port("import")
 
 async def connect(port):
     await asyncio.open_connection("192.0.2.1" if port == 443 else "127.0.0.1", port)
 
-@pytest.mark.parametrize("number", range(4))
+@pytest.mark.parametrize("number", range(2 * int(os.environ["PYTEST_XDIST_WORKER_COUNT"])))
 def test_guard(number):
-    with open(os.environ["PYTEST_XDIST_WORKER"], "w"):
-        pass
+    check_model_port("call")
     with pytest.raises(SocketConnectBlockedError):
         socket.create_connection(("192.0.2.1", 443), timeout=1)
     with pytest.raises(SocketConnectBlockedError):
@@ -119,10 +145,16 @@ def run(folder: Path, conftest: str, tests: str, *arguments: str) -> tuple[int, 
     return pytest_in(folder, f"--basetemp={folder / 'temp'}", *arguments)
 
 
-def test_every_worker_has_the_guard(tmp_path: Path) -> None:
-    code, output = run(tmp_path, GUARD, GUARDED, "-n", "2")
-    assert code == 0 and "4 passed" in output, output
-    assert (tmp_path / "gw0").exists() and (tmp_path / "gw1").exists()
+@pytest.mark.parametrize("workers", [2, 3])
+def test_every_worker_has_the_guard(tmp_path: Path, workers: int) -> None:
+    code, output = run(tmp_path, GUARD, GUARDED, "-n", str(workers))
+    assert code == 0 and f"{2 * workers} passed" in output, output
+    # Each worker gets an initial pair of tests. Only workers import the module.
+    controller = (tmp_path / "controller").read_text().splitlines()
+    assert controller == ["start", *(["between"] * (2 * workers)), "finish", "exit"]
+    for index in range(workers):
+        phases = (tmp_path / f"gw{index}").read_text().splitlines()
+        assert phases == ["start", "import", "call", "between", "call", "between", "finish", "exit"]
 
 
 @pytest.mark.parametrize(
