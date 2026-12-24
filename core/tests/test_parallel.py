@@ -10,10 +10,17 @@ from typing import Any, cast
 
 import parallel
 import pytest
+from guard_phases import every_refusal
 from runner_process import pytest_in
 
 TESTS = Path(__file__).parent
 
+LOAD_GUARD = f"""
+import importlib.util
+spec = importlib.util.spec_from_file_location("guard", {str(TESTS / "conftest.py")!r})
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+"""
 # Below the real guard, stand-ins take the place of the functions that connect. If the guard were
 # missing in a worker, the test would reach them and fail, and still nothing would leave.
 RULES = f"""
@@ -39,13 +46,9 @@ socket.socket.connect_ex = only_loopback(socket.socket.connect_ex)
 if sys.platform == "win32":
     from asyncio.windows_events import IocpProactor
     IocpProactor.connect = only_loopback(IocpProactor.connect)
-import importlib.util
-spec = importlib.util.spec_from_file_location("guard", {str(TESTS / "conftest.py")!r})
-guard = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(guard)
-
+{LOAD_GUARD}
 # pytest does not turn an exception in atexit into a failed test. Record each successful
-# refusal so the parent can check shutdown too, including in the controller.
+# refusal so the parent can check shutdown too.
 def check_model_port(phase):
     with socket.socket() as client, pytest.raises(ConnectionRefusedError, match="Tests never reach"):
         client.connect(("127.0.0.1", 11434))
@@ -54,41 +57,43 @@ def check_model_port(phase):
 
 check_model_port("guard loaded")
 """
-GUARD = (
-    RULES
-    + """
-def pytest_sessionstart():
-    check_model_port("start")
+# The probe of the serial guard test, in the controller and in every worker.
+PROBE = f"""
+import os, sys
+from pathlib import Path
+sys.path.insert(0, {str(TESTS)!r})
+import guard_phases, parallel
+import pytest_socket
+from parallel import pytest_report_header
 
-def pytest_runtest_logfinish():
-    check_model_port("between")
+process = os.environ.get("PYTEST_XDIST_WORKER", "controller")
+guard_phases.install(Path(process).absolute())
+# pytest-socket was loaded first here and has kept the real function.
+pytest_socket._true_connect = guard_phases.unexpected
+{LOAD_GUARD}
+guard_phases.probe.check("guard loaded")
 
-def pytest_sessionfinish():
-    check_model_port("finish")
-
-atexit.register(check_model_port, "exit")
+def pytest_configure(config):
+    parallel.pytest_configure(config)
+    config.pluginmanager.register(guard_phases.probe)
 """
-)
-GUARDED = """
-import asyncio, os, socket
+PROBED = """
+import os
+import guard_phases
 import pytest
-from conftest import check_model_port
-from pytest_socket import SocketConnectBlockedError
 
-check_model_port("import")
+guard_phases.probe.check("module import")
 
-async def connect(port):
-    await asyncio.open_connection("192.0.2.1" if port == 443 else "127.0.0.1", port)
-
+@pytest.mark.usefixtures("check_guard")
 @pytest.mark.parametrize("number", range(2 * int(os.environ["PYTEST_XDIST_WORKER_COUNT"])))
 def test_guard(number):
-    check_model_port("call")
-    with pytest.raises(SocketConnectBlockedError):
-        socket.create_connection(("192.0.2.1", 443), timeout=1)
-    with pytest.raises(SocketConnectBlockedError):
-        asyncio.run(connect(443))
-    with pytest.raises(ConnectionRefusedError, match="Tests never reach"):
-        asyncio.run(connect(11434))
+    guard_phases.probe.check("call")
+"""
+# Every connection is still refused. Only the note about one of them gets lost.
+UNRECORDED = """
+if process == "gw1":
+    record = guard_phases.probe.record
+    guard_phases.probe.record = lambda refused: record([line for line in refused if line != {line!r}])
 """
 NO_CALL = """
 @pytest.hookimpl(wrapper=True)
@@ -153,26 +158,36 @@ def run(folder: Path, conftest: str, tests: str, *arguments: str) -> tuple[int, 
     return pytest_in(folder, f"--basetemp={folder / 'temp'}", *arguments)
 
 
+def missing_refusals(folder: Path, workers: int, conftest: str = "") -> dict[str, list[str]]:
+    code, output = run(folder, f"{PROBE}\n{conftest}", PROBED, "-n", str(workers))
+    assert code == 0 and f"{2 * workers} passed" in output, output
+    # Each worker gets an initial pair of tests. Only workers import and collect the module.
+    test = ["setup", "call", "teardown", "after teardown"]
+    begin, end = ["guard loaded", "start"], ["finish", "unconfigure", "exit"]
+    phases = {"controller": [*begin, *["after teardown"] * (2 * workers), *end]}
+    for index in range(workers):
+        phases[f"gw{index}"] = [*begin, "module import", "collection", *test, *test, *end]
+    missing = {}
+    for process, expected in phases.items():
+        lines = (folder / process).read_text("utf-8").splitlines()
+        wanted = every_refusal(expected)
+        missing[process] = [line for line in dict.fromkeys(wanted) if lines.count(line) < wanted.count(line)]
+        # Nothing else is in the report, and the phases came in this order.
+        assert lines == [line for line in wanted if line not in missing[process]]
+    return missing
+
+
 @pytest.mark.parametrize("workers", [2, 3])
 def test_every_worker_has_the_guard(tmp_path: Path, workers: int) -> None:
-    code, output = run(tmp_path, GUARD, GUARDED, "-n", str(workers))
-    assert code == 0 and f"{2 * workers} passed" in output, output
-    # Each worker gets an initial pair of tests. Only workers import the module.
-    controller = (tmp_path / "controller").read_text().splitlines()
-    assert controller == ["guard loaded", "start", *(["between"] * (2 * workers)), "finish", "exit"]
-    for index in range(workers):
-        phases = (tmp_path / f"gw{index}").read_text().splitlines()
-        assert phases == [
-            "guard loaded",
-            "start",
-            "import",
-            "call",
-            "between",
-            "call",
-            "between",
-            "finish",
-            "exit",
-        ]
+    missing = missing_refusals(tmp_path, workers)
+    assert len(missing) == workers + 1 and not any(missing.values()), missing
+
+
+@pytest.mark.parametrize("phase", ["collection", "exit"])
+def test_one_missing_refusal_in_one_worker_is_noticed(tmp_path: Path, phase: str) -> None:
+    line = f"{phase}: connect_ex 127.0.0.2:443"
+    missing = missing_refusals(tmp_path, 2, UNRECORDED.format(line=line))
+    assert missing == {"controller": [], "gw0": [], "gw1": [line]}
 
 
 @pytest.mark.parametrize(
@@ -324,7 +339,7 @@ def test_after_workers():
     )
     code, output = run(
         tmp_path,
-        GUARD,
+        f"{RULES}\natexit.register(check_model_port, 'exit')\n",
         MANY.format(body='assert "PYTEST_XDIST_WORKER" in os.environ'),
         "-n",
         "2",
