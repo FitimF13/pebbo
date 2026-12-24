@@ -37,6 +37,14 @@ const KNOWN = new Map<string, Translation>([
   same('Diese Kopplung ist nicht mehr offen.', 'This pairing is no longer open.'),
   // Routines
   same('An welchen Wochentagen soll die Routine laufen?', 'Which days of the week should the routine run on?'),
+  same(
+    'Eine Angabe zum Start habe ich nicht verstanden. Wann soll die Routine laufen?',
+    'Something about the start was not understood. When should the routine run?',
+  ),
+  same(
+    'Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal.',
+    'What exactly to do then was not understood. Please say it again.',
+  ),
   same('Diese Routine gibt es nicht mehr.', 'This routine no longer exists.'),
   same(
     'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.',

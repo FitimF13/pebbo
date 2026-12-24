@@ -71,6 +71,7 @@ from pebbo.voice.backchannel import SpokenTextMemory
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.session import ConversationState
+from pebbo.voice.speaker_tap import SpeakerTap
 from pebbo.voice.turn_end import TranscriptTurnStopStrategy
 
 Announcer = Callable[[str, Callable[[], bool]], Awaitable[Said]]
@@ -323,7 +324,14 @@ class Stage:
         # How many private announcements were let go to the loudspeaker.
         self.announced = 0
         self.played: list[str] = []
+        # Whether Pebbo speaks. The loudspeaker knows it first and the speaker tap, at the other end
+        # of the pipeline, last. This changes only once both do, so nothing in between is behind.
         self.speaking = False
+        # The same as the loudspeaker sees it.
+        self.playing = False
+        self._tap_speaking = False
+        # The tap learns that Pebbo speaks only after the next person has begun to speak.
+        self.late_start = False
         self.clock = Clock()
         self.floor = Floor()
         self.spoken = SpokenTextMemory()
@@ -462,7 +470,7 @@ class Stage:
         quiet, deadline = 0, time.monotonic() + 15
         while quiet < looks:
             await self.handled(max(0.0, deadline - time.monotonic()))
-            quiet = 0 if self.speaking or self.floor.owes() else quiet + 1
+            quiet = 0 if self.playing or self.speaking or self.floor.owes() else quiet + 1
             assert time.monotonic() < deadline, "Pebbo never came to rest"
             await asyncio.sleep(0.015)
 
@@ -516,6 +524,24 @@ class Stage:
                 self._handled.add(frame.id)
 
         monkeypatch.setattr(pipeline, "TranscriptTurnStopStrategy", Ends)
+        late: list[tuple[Frame, FrameDirection]] = []
+
+        class Tap(SpeakerTap):
+            """The real one, which also notes when it learns that Pebbo speaks."""
+
+            async def process_frame(inner, frame: Frame, direction: FrameDirection) -> None:
+                if self.late_start and isinstance(frame, BotStartedSpeakingFrame):
+                    self.late_start = False
+                    late.append((frame, direction))
+                    return
+                await super().process_frame(frame, direction)
+                if isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):
+                    self._tap_speaking = isinstance(frame, BotStartedSpeakingFrame)
+                    self._agree()
+                elif late and isinstance(frame, VADUserStartedSpeakingFrame):
+                    await inner.process_frame(*late.pop())
+
+        monkeypatch.setattr(pipeline, "SpeakerTap", Tap)
         heard = assistant.HeardConfirmation
 
         class Heard(heard):  # type: ignore[valid-type,misc]
@@ -589,4 +615,9 @@ class Stage:
         elif isinstance(frame, TTSTextFrame):
             self.played.append(frame.text)
         elif isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):
-            self.speaking = isinstance(frame, BotStartedSpeakingFrame)
+            self.playing = isinstance(frame, BotStartedSpeakingFrame)
+            self._agree()
+
+    def _agree(self) -> None:
+        if self.playing == self._tap_speaking:
+            self.speaking = self.playing

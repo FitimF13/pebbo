@@ -38,7 +38,7 @@ from pebbo import __version__, archive, restored, settings, speech_sources, vaul
 from pebbo.models_router import usable_address
 from pebbo.setup import backup, credentials, models, speech
 from pebbo.setup.home import MCP_PATH, SetupError
-from pebbo.setup.install import DATABASE
+from pebbo.setup.install import DATABASE, replace_unusable
 from pebbo.setup.report import Item, Report, command, shell_path
 
 _NOTHING = "Nothing was restored."
@@ -605,14 +605,8 @@ def _guarded(work: Callable[[], None], data_dir: Path, report: Report) -> None:
         work()
     except settings.SettingsError as error:
         message = f"The settings cannot be used, so they cannot be reviewed: {error} {_NOT_RELEASED}"
-        fix = f"Correct {data_dir / settings.FILE_NAME}, or let your user read it. Then repeat the command."
-        if error.unusable:
-            # A value from before. It is not repeated, and setup changes only the setting it names.
-            replace = command("setup --set NAME=VALUE", data_dir)
-            fix = (
-                f"Store a value Pebbo accepts with {replace}, or remove the setting with "
-                f"--unset NAME. Or: {fix}"
-            )
+        by_hand = f"Correct {data_dir / settings.FILE_NAME}, or let your user read it."
+        fix = f"{replace_unusable(error, data_dir, 'held', by_hand)} Then repeat the command."
         report.items.append(Item("settings", "failed", message, fix))
     except OSError as error:
         message = f"A file of this instance could not be read ({type(error).__name__}). Nothing was changed."
@@ -652,9 +646,9 @@ def _waiting(db: sqlite3.Connection, data_dir: Path, report: Report) -> restored
         report.items.append(_unfinished(data_dir))
         return None
     key_dir = vault.default_key_dir(data_dir / DATABASE)
-    if problem := credentials.blocked(vault.survey(db, key_dir), key_dir):
-        fix = "Restore the backup again into another new directory."
-        report.items.append(Item("credentials", "failed", f"{problem.message} {_NOT_RELEASED}", fix))
+    if problem := credentials.blocked(vault.survey(db, key_dir), key_dir, held=True):
+        message = f"{problem.message} {_NOT_RELEASED}"
+        report.items.append(Item("credentials", "failed", message, problem.fix))
         return None
     return found
 
@@ -676,8 +670,7 @@ def _read_settings(path: Path) -> bytes | None:
     except FileNotFoundError:
         return None
     except OSError as error:
-        problem = f"{settings.FILE_NAME} cannot be read ({type(error).__name__})."
-        raise settings.SettingsError([problem]) from None
+        raise settings.unreadable(path, error) from None
 
 
 def _review(db: sqlite3.Connection, data_dir: Path, mark: str) -> _Review:

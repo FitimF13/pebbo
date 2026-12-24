@@ -4,6 +4,10 @@
 ``install`` and ``check``, each for a data directory. Start, stop, restart, snapshot and
 restore are there for the owner and for the core.
 
+Whatever changes a stack takes its lock first (:mod:`pebbo.homestack.lock`), so one command after
+the other works on it, also from different processes. ``plan``, ``check``, ``status`` and
+``snapshots`` only read. They never wait, and say what is at work.
+
 Every message is safe to show and to share: it never contains a password or a token.
 """
 
@@ -16,14 +20,15 @@ import secrets
 import shutil
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from pebbo.homestack import docker as engine
-from pebbo.homestack import images, layout
+from pebbo.homestack import helper, images, layout, lock
 from pebbo.homestack.browser import problems as browser_problems
 from pebbo.homestack.container import snapshot as snapshots
 from pebbo.homestack.homeassistant import Client, HomeAssistantError, responds
@@ -70,6 +75,25 @@ URGENT_STOP_SECONDS = 30
 # looks whether services it started again are ready. Two seconds lie between two attempts.
 STOP_ATTEMPTS = 3
 RESUME_LOOKS = 150
+# Home Assistant's own check of its configuration, inside its container.
+_CHECK_CONFIGURATION = (
+    *("python3", "-P", "-m", "homeassistant", "--script", "check_config", "--config", "/config"),
+)
+# Seconds a command waits for another one that works on the same stack.
+PATIENCE = 30.0
+_NOT_INSTALLED = "The home stack is not installed here."
+_NESTED = "Choose a data directory outside the existing home stack."
+_UNBOUND = (
+    "The original Docker engine is not recorded. Only install records it, on the original engine, "
+    "while both service containers run and no snapshot or restore is in progress. A stack that an "
+    "earlier version of Pebbo installed and stopped is started with that version first. Pebbo "
+    "starts nothing here and takes no stack over by itself."
+)
+_FOLDER_GONE = (
+    "Docker has containers of a home stack that belongs to this folder, but nothing of the stack is "
+    "here. If its data is on a disk that is not connected, connect it and try again. If the folder "
+    "was removed for good, remove these containers in Docker first. Nothing was installed."
+)
 _NOT_STARTED = f"{_BOTH} were not started."
 _NOT_CONFIRMED = (
     f"{_BOTH} are not confirmed to be stopped and may still run with a way out. Stop them in Docker "
@@ -79,9 +103,29 @@ _INSIDE = "The check inside the sealed network did not pass."
 _REPEAT = "Run setup with the managed home stack again."
 _ASK_DOCKER = "Make sure that Docker runs and that this account may use it, then check again."
 _STOP_NOW = "Stop the stack now: uv run python -m pebbo.homestack stop"
+_STOP_IN_DOCKER = (
+    f"Stop {_BOTH} in Docker yourself: Pebbo's stop refuses without a record of the original engine"
+)
 _FINISH = (
     "Restore a snapshot, or put the data in order yourself and move every folder whose name starts "
     "with .restore- out of the home stack's folder. Then start the stack."
+)
+# While a container may still write to the data, nothing in the folder may be moved by hand.
+_HANDS_OFF = "Do not move or delete anything in the home stack's folder until then."
+_WAIT = f"Wait until it has ended, then check again. {_HANDS_OFF}"
+_AT_WORK = "A snapshot or a restore still runs in Docker."
+_MISSING_PAIR = "Pebbo cannot confirm both service folders, homeassistant/ and music-assistant/."
+_NEED_PAIR = f"{_MISSING_PAIR} Nothing was started. Restore a complete snapshot."
+_OTHER_DOCKER = (
+    "An earlier snapshot or restore was interrupted. It ran in another Docker engine or under another "
+    "project name than the ones set now, so Pebbo cannot see whether it has ended. Set Docker back to "
+    f"that engine and try again. {_HANDS_OFF}"
+)
+# What to do in a browser before the trial run with the real containers is recorded.
+OFFLINE = (
+    "Take this computer offline before you open a browser: unplug the network cable and switch Wi-Fi off. "
+    "It has not been shown yet, with the real containers, that these pages load nothing from the internet. "
+    "They work without a network."
 )
 _RECONNECT = (
     "Home Assistant has an account already, but Pebbo has no valid access token for it. Create a "
@@ -188,9 +232,19 @@ def _proxies(described: dict[str, Any]) -> list[str]:
 def unfinished_restores(directory: Path) -> list[str]:
     """The folders that a restore leaves behind only when it did not finish."""
     try:
-        return sorted(path.name for path in directory.glob(".restore-*"))
-    except OSError:
+        return [path.name for path in snapshots.unfinished(directory)]
+    except FileNotFoundError:
         return []
+    except OSError as error:
+        raise HomeStackError(f"Cannot check for an unfinished restore ({type(error).__name__}).") from None
+
+
+def _missing_pair(directory: Path) -> bool:
+    """A new installation has no data folders yet. Never fill a gap in an existing one."""
+    return not snapshots.has_pair(directory) and any(
+        os.path.lexists(directory / name)
+        for name in (layout.COMPOSE_FILE, HOME_ASSISTANT, MUSIC_ASSISTANT, f"{SECRETS}/{TOKEN_FILE}")
+    )
 
 
 def _unfinished(left: list[str]) -> str:
@@ -287,6 +341,7 @@ class HomeStack:
         port_free: Callable[[int], bool] = _port_free,
         stamp: Callable[[], str] = _stamp,
         sleep: Callable[[float], None] = time.sleep,
+        patience: float = PATIENCE,
         posix: bool | None = None,
     ) -> None:
         self.settings = settings or Settings()
@@ -301,6 +356,7 @@ class HomeStack:
         self._port_free = port_free
         self._stamp = stamp
         self._sleep = sleep
+        self._patience = patience
         self._posix = os.name == "posix" if posix is None else posix
 
     # --- what setup and doctor call ---
@@ -315,11 +371,31 @@ class HomeStack:
         does not ask the engine which images it has, it names a download whenever one is possible.
         """
         directory = layout.stack_directory(data_dir)
+        if layout.inside_stack(directory):
+            return [_NESTED]  # What install refuses, before it creates a folder or a lock.
+        if work := self.at_work(data_dir):
+            return [f"Wait. {work}"]
+        if self._interrupted(directory):
+            return [
+                "Make sure that an interrupted snapshot or restore has ended, and start nothing before that."
+            ]
+        if problem := layout.project_problem(directory, self.settings):
+            return [problem]
+        if left := unfinished_restores(directory):
+            return [f"{_unfinished(left)} Until it is complete, only Pebbo's own files can be repaired."]
+        if _missing_pair(directory) and not layout.between_data_folders(directory):
+            return [f"{_MISSING_PAIR} Restore a complete snapshot."]
         steps = []
         try:
-            self._endpoint()
+            endpoint = self._endpoint()
+            if layout.bound_engine(directory, self.settings.project, endpoint) is None and self._is_there(
+                directory
+            ):
+                return [_UNBOUND]
+        except ValueError as error:
+            return [str(error)]
         except engine.NotLocal as error:
-            steps.append(str(error))
+            return [str(error)]
         if not self._has_docker():
             steps.append(f"Docker is not installed. Install {_REQUIREMENTS}; Pebbo does not.")
         managed, seeded = layout.pending(directory, self.settings)
@@ -367,10 +443,29 @@ class HomeStack:
         Refuses while a snapshot or restore works on the data, and while a restore is unfinished.
         In the second case it only repairs Pebbo's own files, because the next restore needs them.
         """
+        with self._alone(data_dir, "install") as keep:
+            return self._install(data_dir, keep)
+
+    def _install(self, data_dir: Path, keep: int) -> Connection:
         directory = layout.stack_directory(data_dir)
-        docker = self._docker(data_dir)
+        docker = self._docker(data_dir, keep)
         self._require_docker(docker)
-        held = _held_ports(self._services(docker))
+        unbound = docker.identifier is None
+        docker.identify()
+        found = self._services(docker)
+        if found and not self._is_there(directory):
+            # Never a new, empty stack in place of one whose data is somewhere else.
+            raise HomeStackError(_FOLDER_GONE)
+        if unbound and self._is_there(directory):
+            # Stopped containers can be leftovers on a former engine.
+            pair = {service.name for service in found if not service.one_off and service.state == "running"}
+            if (
+                not {HOME_ASSISTANT, MUSIC_ASSISTANT} <= pair
+                or self._interrupted(directory)
+                or any(self._writes(service) for service in found)
+            ):
+                raise HomeStackError(_UNBOUND)
+        held = _held_ports(found)
         self._require_room_to_write(docker)
         reuse = (
             "If a Home Assistant or Music Assistant runs here already, connect that one instead of "
@@ -396,10 +491,18 @@ class HomeStack:
                 )
         # Again, because downloads take minutes.
         unfinished = self._require_room_to_write(docker)
+        if unbound:
+            try:
+                layout.bind_engine(directory, docker.project, docker.endpoint, docker.identify())
+            except OSError as error:
+                raise HomeStackError(
+                    f"The Docker engine could not be recorded ({type(error).__name__})."
+                ) from None
         stamp = self._stamp()
         stopped = []
         if not unfinished and self._images_change(docker):
             stopped = self._snapshot(docker, f"{stamp}-before-update", resume=False)
+            docker.identify()
         try:
             layout.write(directory, self.settings, stamp, data=not unfinished)
         except OSError as error:
@@ -422,6 +525,12 @@ class HomeStack:
 
     def check(self, data_dir: Path) -> list[Check]:
         """Checks for ``pebbo doctor``. Read-only. Empty when the stack is not installed."""
+        try:
+            return self._check(data_dir)
+        except engine.WrongEngine as error:
+            return [Check("home_stack_docker", "error", str(error))]
+
+    def _check(self, data_dir: Path) -> list[Check]:
         directory = layout.stack_directory(data_dir)
         if not self._is_there(directory):
             return []
@@ -449,28 +558,12 @@ class HomeStack:
                 )
             )
         items.append(self._privacy_check(directory, repeat))
-        if left := unfinished_restores(directory):
-            items.append(Check("home_stack_data", "error", _unfinished(left), _FINISH))
-        try:
-            docker = self._docker(data_dir)
-        except HomeStackError as error:
-            return [*items, Check("home_stack_docker", "error", str(error))]
-        problem = docker.client_problem() or docker.engine_problem()
-        if problem in (engine.NOT_RUNNING, engine.NOT_ALLOWED, engine.NO_ANSWER):
-            message = f"{problem} Pebbo cannot see whether the home stack runs and whether it is sealed."
-            fix = "Start Docker." if problem == engine.NOT_RUNNING else _ASK_DOCKER
-            return [*items, Check("home_stack_docker", "error", message, fix)]
-        if problem is not None:
-            fix = f"Install {_REQUIREMENTS}."
-            if docker.client_problem() is None:
-                fix = f"{_STOP_NOW}. Then install {_REQUIREMENTS}."  # Stopping works on an older engine.
-            return [*items, Check("home_stack_docker", "error", problem, fix)]
-        try:
-            found = docker.services()
-        except engine.Foreign as error:
-            return [*items, Check("home_stack_services", "error", str(error))]
-        except engine.StateUnknown as error:
-            return [*items, Check("home_stack_services", "error", str(error), _ASK_DOCKER)]
+        docker, found, trouble = self._asked(data_dir)
+        # Docker and the file system are separate observations. Neither authorises a manual repair.
+        working, advice = self._work_check(data_dir, docker, found)
+        items += working
+        if docker is None or found is None:
+            return [*items, *trouble]
         waiting = [name for name in SERVICES if not _ready(found, name)]
         seal = self._seal_checks(docker, found)
         if waiting:
@@ -479,6 +572,7 @@ class HomeStack:
             if missing := self._missing_images(docker):
                 message += f" The image of {' and of '.join(missing)} is not on this computer any more."
                 fix = repeat
+            fix = advice or fix
             if any(check.status == "error" for check in seal):
                 fix = ""  # Starting is not what helps here.
             return [*items, Check("home_stack_services", "error", message, fix), *seal]
@@ -491,69 +585,96 @@ class HomeStack:
             self._music_assistant_check(),
         ]
 
+    def at_work(self, data_dir: Path) -> str:
+        """Which command works on the stack right now, as a sentence. Empty if none does. Read-only."""
+        try:
+            return lock.holder(lock.path_for(layout.stack_directory(data_dir)))
+        except OSError as error:
+            return f"Pebbo cannot see whether a command works on the home stack ({type(error).__name__})."
+
     # --- running the stack ---
 
     def start(self, data_dir: Path) -> None:
         """Start an installed stack, for example after the computer restarted."""
-        self._up(self._installed(data_dir))
+        with self._alone(data_dir, "start") as keep:
+            self._up(self._installed(data_dir, keep))
 
     def stop(self, data_dir: Path) -> None:
         """Stop the stack. Containers, data and images stay."""
-        docker = self._installed(data_dir, starts=False)
-        # First the two services, with the time they need to end, then what they run in.
-        for names in ((HOME_ASSISTANT, MUSIC_ASSISTANT), (GATEWAY, SANDBOX)):
-            wanted = [s.container for s in self._services(docker) if s.name in names and not s.ended]
-            if wanted:
-                docker.stop(wanted)
-        left = [s.name for s in self._services(docker) if s.name in SERVICES and not s.ended]
-        if left:
-            listed = ", ".join(dict.fromkeys(_LABELS[name] for name in left))
-            raise HomeStackError(f"The home stack could not be stopped. Still running: {listed}.")
+        with self._alone(data_dir, "stop") as keep:
+            docker = self._installed(data_dir, keep, starts=False)
+            # First the two services, with the time they need to end, then what they run in.
+            for names in ((HOME_ASSISTANT, MUSIC_ASSISTANT), (GATEWAY, SANDBOX)):
+                wanted = [s.container for s in self._services(docker) if s.name in names and not s.ended]
+                if wanted:
+                    docker.stop(wanted)
+            left = [s.name for s in self._services(docker) if s.name in SERVICES and not s.ended]
+            if left:
+                listed = ", ".join(dict.fromkeys(_LABELS[name] for name in left))
+                raise HomeStackError(f"The home stack could not be stopped. Still running: {listed}.")
 
     def restart(self, data_dir: Path) -> None:
         """Restart both services, unless Home Assistant's configuration has errors."""
-        docker = self._installed(data_dir)
-        self._require_data_at_rest(docker)
-        found = self._services(docker)
-        if _ready(found, HOME_ASSISTANT):
-            (container, *_) = [s.container for s in found if s.name == HOME_ASSISTANT and s.ready]
-            verdict = docker.exec(
-                container,
-                *("python3", "-P", "-m", "homeassistant", "--script", "check_config", "--config", "/config"),
-                timeout=300,
-            )
-            if not verdict.ok:
-                raise self._failure(
-                    docker,
-                    "Home Assistant's configuration did not pass Home Assistant's own check, so it was not "
-                    "restarted. Correct configuration.yaml, or restore a snapshot, and try again.",
-                )
-        # Without a sandbox that passed its check, nothing is restarted: starting the stack
-        # below then either brings up all of it or stops the two services.
-        if _ready(self._services(docker), SANDBOX):
-            seal = self._secure(docker)
-            if not seal.holds:
-                raise HomeStackError(" ".join(["Nothing was restarted.", *seal.sentences]))
-            # Again, because the configuration check takes minutes and a restart also starts
-            # a service that has ended.
+        with self._alone(data_dir, "restart") as keep:
+            docker = self._installed(data_dir, keep)
             self._require_data_at_rest(docker)
-            if not docker.compose("restart", HOME_ASSISTANT, MUSIC_ASSISTANT, timeout=900).ok:
-                raise self._failure(docker, "The home stack could not be restarted.")
-        self._up(docker)
+            found = self._services(docker)
+            if _ready(found, HOME_ASSISTANT):
+                (container, *_) = [s.container for s in found if s.name == HOME_ASSISTANT and s.ready]
+                verdict = docker.exec(container, *_CHECK_CONFIGURATION, timeout=300)
+                if not verdict.ok:
+                    raise self._failure(
+                        docker,
+                        "Home Assistant's configuration did not pass Home Assistant's own check, so it was "
+                        "not restarted. Correct configuration.yaml, or restore a snapshot, and try again.",
+                    )
+            # Without a sandbox that passed its check, nothing is restarted: starting the stack
+            # below then either brings up all of it or stops the two services.
+            if _ready(self._services(docker), SANDBOX):
+                seal = self._secure(docker)
+                if not seal.holds:
+                    raise HomeStackError(" ".join(["Nothing was restarted.", *seal.sentences]))
+                # Again, because the configuration check takes minutes and a restart also starts
+                # a service that has ended.
+                self._require_data_at_rest(docker)
+                if not docker.compose("restart", HOME_ASSISTANT, MUSIC_ASSISTANT, timeout=900).ok:
+                    raise self._failure(docker, "The home stack could not be restarted.")
+            self._up(docker)
 
     def status(self, data_dir: Path) -> list[engine.Service]:
-        """The stack's containers as Docker reports them."""
-        return [service for service in self._services(self._docker(data_dir)) if not service.one_off]
+        """Include a running helper, and refuse to give the all-clear for an unseen one.
+
+        Empty where no stack was ever installed, without asking Docker and without leaving a
+        file. Whatever is left of a stack is not that: then Docker is asked, or the reason why
+        it cannot be asked is raised.
+        """
+        if not self._is_there(layout.stack_directory(data_dir)):
+            return []
+        docker = self._docker(data_dir)
+        try:
+            found = self._original_services(docker)
+        except (engine.StateUnknown, engine.WrongEngine) as error:
+            raise HomeStackError(str(error)) from None
+        if not any(self._writes(service) for service in found):
+            if self._interrupted(docker.directory):
+                raise HomeStackError(
+                    "A snapshot or restore may be running or was interrupted. Run check. " + _HANDS_OFF
+                )
+            if left := unfinished_restores(docker.directory):
+                # Stopped services alone would look like a stack that was stopped on purpose.
+                raise HomeStackError(f"{_unfinished(left)} Run check.")
+        return [service for service in found if not service.one_off or self._writes(service)]
 
     def snapshot(self, data_dir: Path, label: str = "manual") -> str:
         """Stop both services, archive their data and start again what ran. Returns the name.
 
         Raises an error that names the snapshot if it was made but a service does not run again.
         """
-        docker = self._installed(data_dir)
-        name = f"{self._stamp()}-{label}"
-        self._snapshot(docker, name, resume=True)
-        return name
+        with self._alone(data_dir, "snapshot") as keep:
+            docker = self._installed(data_dir, keep)
+            name = f"{self._stamp()}-{label}"
+            self._snapshot(docker, name, resume=True)
+            return name
 
     def snapshots(self, data_dir: Path) -> list[str]:
         """The snapshots that exist, oldest first."""
@@ -561,33 +682,198 @@ class HomeStack:
 
     def restore(self, data_dir: Path, name: str) -> None:
         """Put a snapshot in place of the current data, which moves to ``replaced/``."""
-        docker = self._installed(data_dir)
-        if name not in self.snapshots(data_dir):
-            raise HomeStackError(f"There is no snapshot named {name}.")
-        stopped = self._halt(docker)
-        done = docker.tool(SNAPSHOT, "restore", name, "--stamp", self._stamp())
-        result = _last_json(done.output)
-        if not done.ok or "restored" not in result:
-            message = str(result.get("error") or "The snapshot could not be restored.")
-            if result.get("intact") is not True:
-                # Nothing starts on data that may be half in place.
-                raise HomeStackError(
-                    f"{message} {_BOTH} stay stopped, because it is not certain that their data is "
-                    f"complete. What was replaced is in replaced/. {_FINISH}"
-                )
-            # The data is as it was, so what ran before runs again.
-            raise HomeStackError(" ".join([message, *self._resume(docker, stopped)]))
-        self._up(docker)
+        with self._alone(data_dir, "restore") as keep:
+            docker = self._installed(data_dir, keep)
+            if name not in self.snapshots(data_dir):
+                raise HomeStackError(f"There is no snapshot named {name}.")
+            stopped = self._halt(docker, replacing=True)
+            done = self._tool(docker, "restore", name, "--stamp", self._stamp())
+            result = _last_json(done.output)
+            if not done.ok or result.get("restored") != list(snapshots.DATA_DIRECTORIES):
+                message = str(result.get("error") or "The snapshot could not be restored.")
+                if result.get("intact") is not True:
+                    # Nothing starts on data that may be half in place, and nobody is told to move a
+                    # folder that the container may still use.
+                    try:
+                        self._require_no_tool(docker)
+                    except HomeStackError as error:
+                        raise HomeStackError(f"{message} {_BOTH} stay stopped. {error}") from None
+                    raise HomeStackError(
+                        f"{message} {_BOTH} stay stopped, because it is not certain that their data is "
+                        f"complete. What was replaced is in replaced/. {_FINISH}"
+                    )
+                # The data is as it was, so what ran before runs again.
+                raise HomeStackError(" ".join([message, *self._resume(docker, stopped)]))
+            self._up(docker)
 
     # --- parts ---
 
-    def _docker(self, data_dir: Path) -> engine.Docker:
+    @contextmanager
+    def _alone(self, data_dir: Path, command: str) -> Iterator[int]:
+        """Hold the stack's lock for one command, and refuse if another one keeps it.
+
+        Yields what a program needs to hold the lock too. The lock file stays when the command ends.
+        """
+        directory = layout.stack_directory(data_dir)
+        if command != "install" and not self._is_there(directory):
+            raise HomeStackError(_NOT_INSTALLED)
+        path = lock.path_for(directory)
+        try:
+            if layout.inside_stack(directory):
+                raise HomeStackError(_NESTED)
+            if command == "install":
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            held = lock.acquire(path, command, self._patience)
+        except lock.Busy as busy:
+            message = f"{busy} Nothing was done for {command}. Wait until it has ended, then try again."
+            if command == "stop":
+                message += " To stop the services at once, end that command first, or stop them in Docker."
+            raise HomeStackError(message) from None
+        except OSError as error:
+            raise HomeStackError(
+                f"Pebbo cannot make sure that no other command works on the home stack "
+                f"({type(error).__name__} for {path}). Nothing was done."
+            ) from None
+        try:
+            yield held.keep
+        except engine.Unidentified as error:
+            if not self._is_there(directory):
+                raise HomeStackError(str(error)) from None  # Nothing was installed or started here.
+            # The engine may be the original one, with the two services running on it.
+            raise HomeStackError(f"{error} {_NOT_CONFIRMED}") from None
+        except (engine.StateUnknown, engine.WrongEngine) as error:
+            raise HomeStackError(str(error)) from None
+        finally:
+            held.release()
+
+    def _docker(self, data_dir: Path, keep: int | None = None) -> engine.Docker:
         """Docker for this stack, on this computer's own engine and on no other."""
+        directory = layout.stack_directory(data_dir)
+        if problem := layout.project_problem(directory, self.settings):
+            raise HomeStackError(problem)
         try:
             endpoint = self._endpoint()
         except engine.NotLocal as error:
             raise HomeStackError(str(error)) from None
-        return engine.Docker(layout.stack_directory(data_dir), self.settings.project, endpoint, self._runner)
+        docker = engine.Docker(directory, self.settings.project, endpoint, self._runner, keep, self._sleep)
+        try:
+            docker.identifier = layout.bound_engine(directory, docker.project, endpoint)
+        except ValueError as error:
+            raise HomeStackError(str(error)) from None
+        return docker
+
+    def _original_services(self, docker: engine.Docker) -> list[engine.Service]:
+        """Only install may adopt an older stack. Still report a foreign project first."""
+        if docker.identifier is not None:
+            docker.identify()
+        found = docker.services()
+        if docker.identifier is None:
+            raise engine.WrongEngine(_UNBOUND)
+        return found
+
+    def _asked(self, data_dir: Path) -> tuple[engine.Docker | None, list[engine.Service] | None, list[Check]]:
+        """What Docker says about the stack's containers, or the check that says why it does not."""
+        try:
+            docker = self._docker(data_dir)
+        except HomeStackError as error:
+            return None, None, [Check("home_stack_docker", "error", str(error))]
+        problem = docker.client_problem() or docker.engine_problem()
+        if problem in (engine.NOT_RUNNING, engine.NOT_ALLOWED, engine.NO_ANSWER):
+            message = f"{problem} Pebbo cannot see whether the home stack runs and whether it is sealed."
+            fix = "Start Docker." if problem == engine.NOT_RUNNING else _ASK_DOCKER
+            return docker, None, [Check("home_stack_docker", "error", message, fix)]
+        if problem is not None:
+            fix = f"Install {_REQUIREMENTS}."
+            if docker.client_problem() is None:
+                # Stopping works on an older engine, but only for a stack whose engine is recorded.
+                stop = _STOP_NOW if docker.identifier is not None else _STOP_IN_DOCKER
+                fix = f"{stop}. Then install {_REQUIREMENTS}."
+            return docker, None, [Check("home_stack_docker", "error", problem, fix)]
+        try:
+            return docker, self._original_services(docker), []
+        except engine.WrongEngine as error:
+            return docker, None, [Check("home_stack_docker", "error", str(error))]
+        except engine.Foreign as error:
+            return docker, None, [Check("home_stack_services", "error", str(error))]
+        except engine.StateUnknown as error:
+            return docker, None, [Check("home_stack_services", "error", str(error), _ASK_DOCKER)]
+
+    def _interrupted(self, directory: Path) -> list[helper.Permit]:
+        """Snapshots and restores that did not finish. One that cannot be read counts as one."""
+        try:
+            return helper.left(directory)
+        except OSError:
+            return [helper.Permit(directory, begun=True)]
+
+    def _work_check(
+        self, data_dir: Path, docker: engine.Docker | None, found: list[engine.Service] | None
+    ) -> tuple[list[Check], str]:
+        """What is at work on the stack or was interrupted, and what to do before anything else.
+
+        Only a command holding the lock can withdraw a permit and confirm the helper has ended.
+        Even a quiet check may already be out of date when the owner reads it.
+        """
+        name, directory = "home_stack_work", layout.stack_directory(data_dir)
+        left = unfinished_restores(directory)
+        checks, advice = [], ""
+        work = self.at_work(data_dir)
+        interrupted = self._interrupted(directory)
+        if work:
+            advice = _WAIT
+            message = f"{work} What else is said here can change until it has ended."
+            checks.append(Check(name, "warning", message, advice))
+        elif found is not None and any(self._writes(service) for service in found):
+            advice = _WAIT
+            message = f"{_AT_WORK} {_BOTH} stay stopped until it has ended."
+            checks.append(Check(name, "warning", message, advice))
+        elif interrupted and (problem := self._permit_problem(docker, interrupted)):
+            advice = problem
+            checks.append(
+                Check(name, "error", "It is not known whether a snapshot or a restore has ended.", advice)
+            )
+        elif found is None and (interrupted or left):
+            advice = f"Let Docker answer first, then check again. {_HANDS_OFF}"
+            message = "It is not known whether a snapshot or a restore still works on the data."
+            checks.append(Check(name, "error", message, advice))
+        elif interrupted:
+            advice = (
+                "After the helper ends, retry the restore."
+                if left
+                else "After the helper ends, retry the interrupted command."
+            ) + f" Pebbo checks again under the lock. {_HANDS_OFF}"
+            message = "A snapshot or a restore was interrupted. Its helper may still run or begin later."
+            checks.append(Check(name, "warning", message, advice))
+        if left and advice:
+            message = f"A restore has not finished ({', '.join(left)} is there)."
+            checks.append(Check("home_stack_data", "error", message, advice))
+        elif left or (
+            _missing_pair(directory) and not (found == [] and layout.between_data_folders(directory))
+        ):
+            message = _unfinished(left) if left else _MISSING_PAIR
+            advice = advice or (
+                "Use the restore command with a known good snapshot. It first checks that no other "
+                f"helper can write. {_HANDS_OFF}"
+            )
+            checks.append(Check("home_stack_data", "error", message, advice))
+        return checks, advice
+
+    def _permit_problem(self, docker: engine.Docker | None, permits: list[helper.Permit]) -> str:
+        """Whether a helper may be running outside the view of this Docker client."""
+        for permit in permits:
+            if not permit.endpoint or not permit.project:
+                return (
+                    f"A snapshot or restore permit cannot be read. Check access to the folder. {_HANDS_OFF}"
+                )
+            if (
+                docker
+                and permit.begun
+                and (permit.endpoint, permit.project) != (docker.endpoint, docker.project)
+            ):
+                return _OTHER_DOCKER
+        return ""
+
+    def _writes(self, service: engine.Service) -> bool:
+        return service.name == SNAPSHOT and not service.ended
 
     def _require_docker(self, docker: engine.Docker, *, starts: bool = True) -> None:
         """Refuse without a usable Docker, and before anything starts on an engine that may
@@ -603,13 +889,13 @@ class HomeStack:
         if problem is not None and starts:
             raise HomeStackError(f"{problem} Pebbo started nothing. Install {_REQUIREMENTS} first.")
 
-    def _installed(self, data_dir: Path, *, starts: bool = True) -> engine.Docker:
+    def _installed(self, data_dir: Path, keep: int, *, starts: bool = True) -> engine.Docker:
         directory = layout.stack_directory(data_dir)
         if not self._is_there(directory):
-            raise HomeStackError("The home stack is not installed here.")
-        docker = self._docker(data_dir)
+            raise HomeStackError(_NOT_INSTALLED)
+        docker = self._docker(data_dir, keep)
         self._require_docker(docker, starts=starts)
-        self._services(docker)  # Nothing is done to a stack whose state is unknown or not its own.
+        self._original_services(docker)
         if starts and not (directory / layout.COMPOSE_FILE).is_file():
             raise self._failure(docker, f"The home stack's {layout.COMPOSE_FILE} is missing. {_REPEAT}")
         return docker
@@ -619,9 +905,19 @@ class HomeStack:
 
     def _is_there(self, directory: Path) -> bool:
         """Whether a stack is installed, or was and may still run without its compose file."""
-        return (directory / layout.COMPOSE_FILE).is_file() or (
-            directory / HOME_ASSISTANT / ".HA_VERSION"
-        ).exists()
+        markers = (
+            layout.COMPOSE_FILE,
+            layout.PROJECT_FILE,
+            layout.ENGINE_FILE,
+            HOME_ASSISTANT,
+            MUSIC_ASSISTANT,
+            SECRETS,
+            layout.BACKUPS,
+            layout.REPLACED,
+        )
+        return any(os.path.lexists(directory / name) for name in markers) or bool(
+            unfinished_restores(directory) or self._interrupted(directory)
+        )
 
     def _services(self, docker: engine.Docker) -> list[engine.Service]:
         """The stack's containers. An unknown state is an error, never an empty list."""
@@ -653,14 +949,31 @@ class HomeStack:
         noted = _read_text(docker.directory / HOME_ASSISTANT / ".HA_VERSION")
         if noted is None:
             return False
-        named = self._named_images(docker)
-        if not named:
-            services = (HOME_ASSISTANT, MUSIC_ASSISTANT)
-            found = [service for service in self._services(docker) if service.name in services]
-            named = [str(_dig(service.details, "Config", "Image")) for service in found]
-        if not named:
+        match = self._service_images_match(docker)
+        if match is None:
             return noted != images.HOME_ASSISTANT.version
-        return any(image.reference not in named for image in images.IMAGES)
+        return not match
+
+    def _service_images_match(self, docker: engine.Docker) -> bool | None:
+        """Compare each service with its own pin. Helpers also use the Home Assistant image."""
+        expected = [
+            (HOME_ASSISTANT, images.HOME_ASSISTANT.reference),
+            (MUSIC_ASSISTANT, images.MUSIC_ASSISTANT.reference),
+        ]
+        text = _read_text(docker.directory / layout.COMPOSE_FILE) or ""
+        if re.search(r"^\s*image\s*:", text, re.MULTILINE):
+            # In Pebbo's generated file the image is the first field of each service.
+            # A partial or ambiguous set of service entries cannot establish a match.
+            entries = re.findall(
+                r'^  (homeassistant|music-assistant):\n    image: "([^"\s]+)"$', text, re.MULTILINE
+            )
+            return sorted(entries) == expected
+        entries = [
+            (service.name, str(_dig(service.details, "Config", "Image")))
+            for service in self._services(docker)
+            if not service.one_off and service.name in (HOME_ASSISTANT, MUSIC_ASSISTANT)
+        ]
+        return sorted(entries) == expected if entries else None
 
     def _named_images(self, docker: engine.Docker) -> list[str]:
         """The images the installed compose file names."""
@@ -678,7 +991,17 @@ class HomeStack:
         return HomeStackError(" ".join([message, *about, *([advice] if advice else [])]))
 
     def _secure(self, docker: engine.Docker) -> _Seal:
-        """Ask Docker whether the stack is sealed, and stop the two services if that is not shown."""
+        """Ask Docker whether the stack is sealed, and stop the two services if that is not shown.
+
+        Only the engine confirmed as the original one is asked to stop them. One that gives no
+        usable ID any more is not: then the services are not confirmed to be stopped.
+        """
+        try:
+            return self._sealed_or_stopped(docker)
+        except engine.Unidentified as error:
+            return _Seal([str(error)], [str(error)], _NOT_CONFIRMED)
+
+    def _sealed_or_stopped(self, docker: engine.Docker) -> _Seal:
         if SANDBOX in self._not_ready(docker):
             # Nothing shows that the network is sealed. Stopping comes before the reason.
             outcome = self._contain(docker)
@@ -708,12 +1031,14 @@ class HomeStack:
                 docker.stop([service.container for service in active], URGENT_STOP_SECONDS)
         return _NOT_CONFIRMED
 
-    def _halt(self, docker: engine.Docker) -> list[str]:
+    def _halt(self, docker: engine.Docker, *, replacing: bool) -> list[str]:
         """Stop the two services before their data is archived or replaced, and return which ran.
 
         Returns only when Docker reports both as ended and no other snapshot or restore at work.
         """
         self._require_no_tool(docker)
+        if not replacing:
+            self._require_complete_data(docker)
         active = _active(self._services(docker))
         names = list(dict.fromkeys(service.name for service in active))
         if not active:
@@ -735,6 +1060,12 @@ class HomeStack:
         """Start again what Pebbo stopped. Returns what to say if it does not run again."""
         if not names:
             return []
+        try:
+            return self._start_again(docker, names)
+        except engine.Unidentified as error:
+            return [str(error), _NOT_CONFIRMED]
+
+    def _start_again(self, docker: engine.Docker, names: list[str]) -> list[str]:
         again = f"{_names(names)} {_verb(names, 'was', 'were')} not started again."
         seal = self._secure(docker)
         if not seal.holds:
@@ -745,6 +1076,7 @@ class HomeStack:
         # Last, right before the start: its command may have given up while the tool works on.
         try:
             self._require_no_tool(docker)
+            self._require_complete_data(docker)
         except HomeStackError as error:
             return [again, str(error)]
         docker.compose("start", *names, timeout=300)
@@ -771,11 +1103,39 @@ class HomeStack:
         return sentences
 
     def _require_no_tool(self, docker: engine.Docker) -> None:
-        """Refuse while an earlier snapshot or restore may still be at work on the data."""
-        if any(service.name == SNAPSHOT and not service.ended for service in self._services(docker)):
+        """Refuse while an earlier snapshot or restore may still be at work on the data.
+
+        Afterwards none can begin either: a permit that was not used yet is taken back first, and
+        only then is Docker asked for the containers that did begin.
+        """
+        docker.identify()
+        try:
+            begun = helper.withdraw(docker.directory)
+        except OSError as error:
             raise HomeStackError(
-                "A snapshot or a restore still runs in Docker. Wait until it has ended, then try again."
+                "An earlier snapshot or restore was interrupted, and Pebbo cannot make sure that it does not "
+                f"begin after all ({type(error).__name__}). Try again. {_HANDS_OFF}"
+            ) from None
+        if problem := self._permit_problem(docker, begun):
+            raise HomeStackError(problem)
+        if any(self._writes(service) for service in self._services(docker)):
+            raise HomeStackError(f"{_AT_WORK} Wait until it has ended, then try again. {_HANDS_OFF}")
+        if begun:
+            docker.identify()
+            helper.clear(begun)
+
+    def _tool(self, docker: engine.Docker, *command: str) -> engine.Completed:
+        """Run the snapshot tool with a permit of its own."""
+        docker.identify()
+        try:
+            layout.renew_snapshot_tool(docker.directory, self._stamp)
+            permit = helper.issue(docker.directory, command[0], docker.endpoint, docker.project)
+        except OSError as error:
+            message = (
+                f"The home stack's folder cannot be written ({type(error).__name__}). The data is as it was."
             )
+            return engine.Completed(1, json.dumps({"error": message, "intact": True}))
+        return docker.tool(SNAPSHOT, *command, "--permit", permit)
 
     def _require_data_at_rest(self, docker: engine.Docker) -> None:
         """Refuse to start a service while a snapshot or restore works on the data or left it
@@ -798,8 +1158,13 @@ class HomeStack:
         """
         self._refuse_beside_a_tool(docker)
         left = unfinished_restores(docker.directory)
-        named = self._named_images(docker)
-        if left and named and any(image.reference not in named for image in images.IMAGES):
+        if not left:
+            if _missing_pair(docker.directory) and not (
+                layout.between_data_folders(docker.directory) and not self._services(docker)
+            ):
+                raise self._failure(docker, _NEED_PAIR)
+            return []
+        if not self._service_images_match(docker):
             raise self._incomplete(docker, left)
         return left
 
@@ -850,11 +1215,10 @@ class HomeStack:
     def _require_complete_data(self, docker: engine.Docker) -> None:
         """Refuse to start a service while a restore is unfinished: its data may be half in place."""
         left = unfinished_restores(docker.directory)
-        if not left:
-            return
-        running = {service.name for service in self._services(docker) if service.state == "running"}
-        if not {HOME_ASSISTANT, MUSIC_ASSISTANT} <= running:
+        if left:
             raise self._incomplete(docker, left)
+        if not snapshots.has_pair(docker.directory):
+            raise self._failure(docker, _NEED_PAIR)
 
     def _rejoin(self, docker: engine.Docker) -> bool:
         """Restart a service that still holds on to the network of a sandbox that restarted since,
@@ -882,8 +1246,10 @@ class HomeStack:
             for service in _active(found)
             if (moment := started(service)) is not None and moment < sandbox
         ]
-        if cut_off and not docker.compose("restart", *cut_off, timeout=900).ok:
-            raise self._failure(docker, f"{_names(cut_off)} could not be restarted.")
+        if cut_off:
+            self._require_data_at_rest(docker)
+            if not docker.compose("restart", *cut_off, timeout=900).ok:
+                raise self._failure(docker, f"{_names(cut_off)} could not be restarted.")
         return bool(cut_off)
 
     def _snapshot(self, docker: engine.Docker, name: str, *, resume: bool) -> list[str]:
@@ -892,11 +1258,16 @@ class HomeStack:
         They start again if ``resume`` says so, and always when no snapshot was made: a failure
         must not leave a stack stopped that ran before.
         """
-        stopped = self._halt(docker)
-        done = docker.tool(SNAPSHOT, "create", name)
+        stopped = self._halt(docker, replacing=False)
+        done = self._tool(docker, "create", name)
         result = _last_json(done.output)
         made = done.ok and "snapshot" in result
         again = self._resume(docker, stopped) if resume or not made else []
+        if not made and not stopped:
+            try:
+                self._require_no_tool(docker)
+            except HomeStackError as error:
+                again = [str(error)]
         if not made:
             message = str(
                 result.get("error")
@@ -921,6 +1292,7 @@ class HomeStack:
         waiting = self._not_ready(docker)
         if SANDBOX not in waiting and self._rejoin(docker):
             # They were restarted, so this waits for them once more.
+            self._require_data_at_rest(docker)
             started = docker.up()
             waiting = self._not_ready(docker)
         # Before anything else is said: whatever failed, the services may be running by now.
@@ -1013,6 +1385,7 @@ class HomeStack:
         _write_secret(
             directory / SECRETS / LOGIN_FILE,
             "Home Assistant, installed by Pebbo\n"
+            f"{OFFLINE}\n"
             f"Address:  {self.page_url}\n"
             f"Username: {OWNER_USERNAME}\n"
             f"Password: {password}\n\n"

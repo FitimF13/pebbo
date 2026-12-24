@@ -131,9 +131,13 @@ class ToolContext:
     # Pebbo waited for someone's words, and the devices may have changed meanwhile. The approvals
     # then read them once instead of relying on a recent reading, and clear this.
     look_again: bool = False
-    # Set by the registry while it runs a tool: whether the call may still be sent, checked as
-    # right before the run and without waiting. For a tool that takes a moment before it sends.
+    # Set while a tool runs, by the registry or by the approvals for a call that was approved:
+    # whether the call may still be sent, checked as right before the run and without waiting. For
+    # a tool that takes a moment before it sends. A result it returns is handed back as it is.
     still_stands: Callable[[], ToolResult | None] | None = None
+    # Set by the guard when it lets a call run: whether it still would, for the same devices.
+    # Waits for nothing.
+    still_free: Callable[[], bool] | None = None
     # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
     # carries the call out sets it, never a model or a client. It names the channel in approvals
     # and their log. For a routine it also says which routine's approval the call may rest on,
@@ -562,6 +566,9 @@ class ToolRegistry:
         denied = self.denial(tool, context)
         if denied is not None:
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
+        if context.still_free is not None and not context.still_free():
+            # A rule or the source's settings changed, or the approval of the routine ended.
+            return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
         return context.interrupted() if tool.consent else None
 
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:

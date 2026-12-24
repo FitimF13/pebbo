@@ -43,6 +43,7 @@ from pebbo.routines.model import (
     limits,
     normalise,
     people_referenced,
+    refuse_lost_limits,
     short_days,
 )
 from pebbo.routines.schedule import fold_label, next_occurrence
@@ -429,7 +430,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         return ToolResult(f"Welche Routine meinst du: {' oder '.join(names)}?", ok=False, outcome="ambiguous")
 
     async def structured(
-        context: ToolContext, arguments: dict[str, Any], draft: Routine | None
+        context: ToolContext, arguments: dict[str, Any], draft: Routine | None, refused: str
     ) -> dict[str, Any] | None:
         if arguments.get("trigger") or structure is None:
             return arguments
@@ -453,18 +454,20 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if not allowed():
             return None
         filled = await structure(
-            RoutineRequest(text, person.name, said, fields, tools, devices, allowed=allowed), TEACH_SCHEMA
+            RoutineRequest(text, person.name, said, fields, refused, tools, devices, allowed=allowed),
+            TEACH_SCHEMA,
         )
         if filled is None:
             return None
-        actions = filled.get("actions")
+        return {**filled, "text": said or text}
+
+    def fit_actions(actions: Any) -> None:
         for action in actions if isinstance(actions, list) else [actions]:
             if not isinstance(action, dict) or not isinstance(action.get("arguments"), dict):
                 continue
             tool = registry.get(str(action.get("tool", "")))
             if tool is not None:
                 action["arguments"] = fit_arguments(action["arguments"], tool.parameters)
-        return {**filled, "text": said or text}
 
     def tool_fields(name: str) -> Collection[str]:
         tool = registry.get(name)
@@ -487,14 +490,23 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         draft = open_draft(context, person)
         # From here on a yes to the old version saves nothing, also while the model still thinks.
         talk.moved_on(talk.question)
+        refused, talk.refused = talk.refused, ""
         try:
-            filled = await structured(context, arguments, draft)
+            filled = await structured(context, arguments, draft, refused)
             if talk.ended or not context.stands():
                 return ToolResult(ok=False, outcome="cut off")
             if filled is None:
                 return ToolResult(NOT_UNDERSTOOD, ok=False, outcome="incomplete")
+            # Before anything the model sent is left out.
+            try:
+                refuse_lost_limits(filled, tool_fields)
+            except RoutineError as error:
+                talk.refused = f"{error}"
+                raise
+            if filled is not arguments:
+                fit_actions(filled.get("actions"))
             arguments = filled
-            trigger, conditions, actions = normalise(arguments, store, person, registry.preview, tool_fields)
+            trigger, conditions, actions = normalise(arguments, store, person, registry.preview)
             await check_devices(context, [trigger, *conditions])
         except RoutineError as error:
             return ToolResult(f"{error}", ok=False, outcome="incomplete")

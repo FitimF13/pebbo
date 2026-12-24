@@ -20,7 +20,7 @@ import pytest
 from folders import move_folder
 
 from pebbo.homestack import docker as engine
-from pebbo.homestack import images, layout
+from pebbo.homestack import helper, images, layout
 from pebbo.homestack.container import gateway, netcheck, snapshot
 from pebbo.homestack.layout import (
     GATEWAY,
@@ -494,6 +494,11 @@ def test_the_probe_keeps_checking_while_it_holds_the_network(
 # --- snapshots ---
 
 
+def permit(root: Path) -> list[str]:
+    """What the snapshot tool needs on its command line before it touches the data."""
+    return ["--permit", helper.issue(root, "synthetic", "", "")]
+
+
 def _stack(root: Path) -> None:
     (root / "homeassistant" / ".storage").mkdir(parents=True)
     (root / "homeassistant" / "configuration.yaml").write_text("frontend:\n", encoding="utf-8")
@@ -518,6 +523,39 @@ def test_a_snapshot_holds_the_data_but_no_cache_and_no_secrets(tmp_path: Path) -
     with pytest.raises(snapshot.SnapshotError, match="exists already"):
         snapshot.create(tmp_path, "20270101T000000Z-manual")
     assert not list((tmp_path / "backups").glob("*.partial"))
+
+
+@pytest.mark.parametrize("absent", [*snapshot.DATA_DIRECTORIES, None])
+def test_no_snapshot_of_an_incomplete_or_unfinished_pair(tmp_path: Path, absent: str | None) -> None:
+    _stack(tmp_path)
+    if absent:
+        move_folder(tmp_path / absent, tmp_path / "held")
+    else:
+        (tmp_path / ".restore-interrupted").mkdir()
+    before = _files(tmp_path)
+    with pytest.raises(snapshot.SnapshotError):
+        snapshot.create(tmp_path, "mixed")
+    assert snapshot.names(tmp_path) == [] and _files(tmp_path) == before
+
+
+@pytest.mark.parametrize("contents", ["homeassistant", "music-assistant", "files"])
+def test_only_a_pair_of_folders_can_replace_the_data(tmp_path: Path, contents: str) -> None:
+    _stack(tmp_path)
+    marker = tmp_path / ".restore-interrupted"
+    marker.mkdir()
+    (marker / "waiting").write_bytes(b"keep")
+    (tmp_path / "backups").mkdir()
+    with tarfile.open(snapshot.archive_path(tmp_path, "old"), "w:gz") as archive:
+        if contents == "files":
+            for directory in snapshot.DATA_DIRECTORIES:
+                archive.addfile(tarfile.TarInfo(directory))
+        else:
+            archive.add(tmp_path / contents, arcname=contents)
+    before = _files(tmp_path)
+    with pytest.raises(snapshot.SnapshotError) as raised:
+        snapshot.restore(tmp_path, "old", "attempt")
+    assert raised.value.intact and _files(tmp_path) == before
+    assert not (tmp_path / "replaced").exists() and not (tmp_path / ".restore-attempt").exists()
 
 
 def test_a_restore_moves_the_current_data_aside_instead_of_deleting_it(tmp_path: Path) -> None:
@@ -604,6 +642,56 @@ def _refused_moves(monkeypatch: pytest.MonkeyPatch, refused: dict[int, float]) -
     )
     monkeypatch.setattr(snapshot, "time", clock)
     return waits
+
+
+@pytest.mark.parametrize("unconfirmed", ["staging", "installed"])
+def test_a_restore_requires_both_folders_before_each_handover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unconfirmed: str
+) -> None:
+    _changed_after_snapshot(tmp_path)
+    earlier = tmp_path / ".restore-earlier"
+    earlier.mkdir()
+    (earlier / "waiting").write_bytes(b"keep")
+    staging = tmp_path / ".restore-attempt"
+    previous = tmp_path / "replaced" / "attempt"
+    folder = (staging if unconfirmed == "staging" else tmp_path) / "music-assistant"
+    before, data = _files(tmp_path), _data(tmp_path)
+    lstat = Path.lstat
+
+    def cannot_confirm(path: Path) -> os.stat_result:
+        if path == folder:
+            raise PermissionError("synthetic")
+        return lstat(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", cannot_confirm)
+        with pytest.raises(snapshot.SnapshotError) as raised:
+            snapshot.restore(tmp_path, "before", "attempt")
+    if unconfirmed == "staging":
+        assert raised.value.intact and not previous.exists() and not staging.exists()
+        assert _files(tmp_path) == before
+    else:
+        assert not raised.value.intact and staging.is_dir()
+        assert (earlier / "waiting").read_bytes() == b"keep"
+        assert _data(previous) == data
+        assert snapshot.names(tmp_path) == ["before"]
+
+
+def test_a_restore_keeps_its_marker_if_it_cannot_retire_an_earlier_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _changed_after_snapshot(tmp_path)
+    marker = tmp_path / ".restore-earlier"
+    marker.mkdir()
+    (marker / "waiting").write_bytes(b"keep")
+    _refused_moves(monkeypatch, {5: FOR_GOOD})
+    with pytest.raises(snapshot.SnapshotError) as raised:
+        snapshot.restore(tmp_path, "before", "attempt")
+    assert not raised.value.intact and (tmp_path / ".restore-attempt").is_dir()
+    assert (marker / "waiting").read_bytes() == b"keep"
+    previous = tmp_path / "replaced" / "attempt" / "homeassistant" / "configuration.yaml"
+    assert previous.read_bytes().splitlines() == [b"later: 1"]
+    assert snapshot.names(tmp_path) == ["before"]
 
 
 def _changed_after_snapshot(root: Path) -> None:
@@ -727,12 +815,12 @@ def test_the_snapshot_tool_says_whether_the_data_is_as_it_was(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _stack(tmp_path)
-    assert snapshot.main(["create", "before"], tmp_path) == 0
+    assert snapshot.main(["create", "before", *permit(tmp_path)], tmp_path) == 0
     capsys.readouterr()
 
     def restore(stamp: str, refused: dict[int, float]) -> dict[str, Any]:
         _refused_moves(monkeypatch, refused)
-        assert snapshot.main(["restore", "before", "--stamp", stamp], tmp_path) == 1
+        assert snapshot.main(["restore", "before", *permit(tmp_path), "--stamp", stamp], tmp_path) == 1
         monkeypatch.undo()
         printed: dict[str, Any] = json.loads(capsys.readouterr().out)
         return printed
@@ -748,7 +836,7 @@ def test_the_snapshot_tool_says_whether_the_data_is_as_it_was(
     assert printed["intact"] is False and ".restore-20270102T000001Z" in printed["error"]
     assert (tmp_path / ".restore-20270102T000001Z").is_dir()
 
-    assert snapshot.main(["restore", "missing"], tmp_path) == 1
+    assert snapshot.main(["restore", "missing", *permit(tmp_path)], tmp_path) == 1
     assert json.loads(capsys.readouterr().out)["intact"] is True
 
     # A failure nobody foresaw: making a snapshot only reads, a restore may have moved data.
@@ -757,9 +845,9 @@ def test_the_snapshot_tool_says_whether_the_data_is_as_it_was(
 
     monkeypatch.setattr(snapshot, "create", broken)
     monkeypatch.setattr(snapshot, "restore", broken)
-    assert snapshot.main(["create", "second"], tmp_path) == 1
+    assert snapshot.main(["create", "second", *permit(tmp_path)], tmp_path) == 1
     assert json.loads(capsys.readouterr().out) == {"error": "OSError", "intact": True}
-    assert snapshot.main(["restore", "before"], tmp_path) == 1
+    assert snapshot.main(["restore", "before", *permit(tmp_path)], tmp_path) == 1
     assert json.loads(capsys.readouterr().out) == {"error": "OSError", "intact": False}
     monkeypatch.undo()
 
@@ -801,20 +889,22 @@ def test_snapshot_names_cannot_leave_the_backup_folder(tmp_path: Path, name: str
 
 
 def test_the_snapshot_tool_reports_in_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert snapshot.main(["create", "first"], tmp_path) == 1
+    assert snapshot.main(["create", "first", *permit(tmp_path)], tmp_path) == 1
     assert "no data" in json.loads(capsys.readouterr().out)["error"]
     _stack(tmp_path)
-    assert snapshot.main(["create", "first"], tmp_path) == 0
+    assert snapshot.main(["create", "first", *permit(tmp_path)], tmp_path) == 0
     created = json.loads(capsys.readouterr().out)
     assert created["snapshot"] == "first" and created["bytes"] > 0
     assert snapshot.main(["list"], tmp_path) == 0
     assert json.loads(capsys.readouterr().out) == {"snapshots": ["first"]}
-    assert snapshot.main(["restore", "first", "--stamp", "20270102T000000Z"], tmp_path) == 0
+    assert (
+        snapshot.main(["restore", "first", *permit(tmp_path), "--stamp", "20270102T000000Z"], tmp_path) == 0
+    )
     assert json.loads(capsys.readouterr().out) == {
         "restored": ["homeassistant", "music-assistant"],
         "stamp": "20270102T000000Z",
     }
-    assert snapshot.main(["restore", "missing"], tmp_path) == 1
+    assert snapshot.main(["restore", "missing", *permit(tmp_path)], tmp_path) == 1
     assert "no snapshot named missing" in json.loads(capsys.readouterr().out)["error"]
 
 
@@ -937,7 +1027,9 @@ def test_settings_that_cannot_be_read_are_never_replaced_by_a_guess(tmp_path: Pa
 def test_every_docker_command_names_its_engine(tmp_path: Path) -> None:
     seen: list[tuple[list[str], Path | None]] = []
 
-    def runner(arguments: Sequence[str], cwd: Path | None, timeout: float) -> engine.Completed:
+    def runner(
+        arguments: Sequence[str], cwd: Path | None, timeout: float, keep: int | None = None
+    ) -> engine.Completed:
         seen.append((list(arguments), cwd))
         return engine.Completed(0, "")
 
@@ -970,6 +1062,47 @@ def test_every_docker_command_names_its_engine(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize("later", ["", "replacement"])
+def test_an_engine_whose_identity_is_lost_gets_no_further_command(tmp_path: Path, later: str) -> None:
+    seen: list[list[str]] = []
+    pauses: list[float] = []
+    reported = ["original"]
+
+    def runner(
+        arguments: Sequence[str], cwd: Path | None, timeout: float, keep: int | None = None
+    ) -> engine.Completed:
+        seen.append(list(arguments[3:]))
+        if arguments[3] == "info":
+            return engine.Completed(0 if reported[0] else 1, reported[0] + "\n")
+        return engine.Completed(0, "")
+
+    docker = engine.Docker(tmp_path, "pebbo-home", SOCKET, runner, sleep=pauses.append)
+    assert docker.identify() == "original" and pauses == []
+    reported[0] = later
+    kind = engine.WrongEngine if later else engine.Unidentified
+
+    with pytest.raises(engine.WrongEngine) as lost:
+        docker.stop(["synthetic"])
+
+    # The stop was not sent. An unreadable ID was asked for again, another one was not.
+    looks = 1 if later else 1 + engine.IDENTITY_RETRIES
+    assert type(lost.value) is kind and "may have taken effect" not in str(lost.value)
+    assert seen[1:] == [["info", "--format", "{{.ID}}"]] * looks
+    assert pauses == [engine.IDENTITY_PAUSE] * (looks - 1)
+    assert "replacement" not in str(lost.value)
+
+    # Nothing more goes to this engine, even if it answers as the original one again.
+    reported[0] = "original"
+    asked = len(seen)
+    for again in (docker.identify, docker.services, docker.up, docker.engine_problem):
+        with pytest.raises(engine.WrongEngine) as refused:
+            again()
+        assert type(refused.value) is kind
+    with pytest.raises(engine.WrongEngine):
+        docker.stop(["synthetic"])
+    assert len(seen) == asked
+
+
 def _described(folder: Path, name: str, **changed: Any) -> dict[str, Any]:
     labels = {
         "com.docker.compose.project": "pebbo-home",
@@ -986,7 +1119,9 @@ def _asked(folder: Path, *answers: tuple[engine.Completed, engine.Completed]) ->
     rounds = iter(answers)
     current: list[tuple[engine.Completed, engine.Completed]] = []
 
-    def runner(arguments: Sequence[str], cwd: Path | None, timeout: float) -> engine.Completed:
+    def runner(
+        arguments: Sequence[str], cwd: Path | None, timeout: float, keep: int | None = None
+    ) -> engine.Completed:
         if arguments[3] == "ps":
             current[:] = [next(rounds)]
             return current[0][0]
@@ -1074,6 +1209,6 @@ def test_a_command_inherits_no_setting_for_another_engine(monkeypatch: pytest.Mo
 def test_the_engine_must_keep_local_ports_local(
     tmp_path: Path, answer: engine.Completed, problem: str | None
 ) -> None:
-    docker = engine.Docker(tmp_path, "pebbo-home", SOCKET, lambda arguments, cwd, timeout: answer)
+    docker = engine.Docker(tmp_path, "pebbo-home", SOCKET, lambda arguments, cwd, timeout, keep=None: answer)
     found = docker.engine_problem()
     assert found == problem or (found is not None and problem is not None and found.startswith(problem))

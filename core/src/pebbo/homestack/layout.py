@@ -15,16 +15,21 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Mapping
+import tempfile
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from pebbo.homestack import images
+from pebbo.homestack import images, lock
 
 STACK_DIRECTORY = "home-stack"
 COMPOSE_FILE = "compose.yaml"
+PROJECT_FILE = ".pebbo-project"
+ENGINE_FILE = ".pebbo-engine"
+# The private copy of a record before it gets its name. A killed writer can leave one behind.
+PENDING = ".pebbo-pending-"
 LOOPBACK = "127.0.0.1"
 HOME_ASSISTANT_PORT = 8123
 # Pebbo's local page, which shows the two services in a browser.
@@ -47,6 +52,7 @@ BACKUPS = "backups"
 # the files of the local page, which are the same on every computer.
 PAGE_DIRECTORY = "tools/browser"
 REPLACED = "replaced"
+SNAPSHOT_TOOL = "tools/snapshot.py"
 # What the gateway serves to a browser itself.
 BROWSER_FILES = ("guard.js", "page.css", "page.html", "page.js")
 # Created empty, so that neither Docker nor a container creates them as root.
@@ -101,6 +107,87 @@ class Settings:
 
 def stack_directory(data_dir: Path) -> Path:
     return data_dir / STACK_DIRECTORY
+
+
+def publish(path: Path, text: str) -> None:
+    """Publish a new marker under the installation lock, never an empty or partial one.
+
+    A killed writer can leave a private scratch file. No reader treats it as a marker.
+    """
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=PENDING)
+    partial = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        if os.path.lexists(path):
+            raise FileExistsError(path)
+        partial.rename(path)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+
+
+def bound_engine(directory: Path, project: str, endpoint: str) -> str | None:
+    """Read the original local engine. Never use a stored address to choose a Docker host."""
+    marker = directory / ENGINE_FILE
+    try:
+        info = marker.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise ValueError("The original Docker engine cannot be verified.") from None
+    try:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 8192:
+            raise ValueError
+        note = json.loads(marker.read_text(encoding="utf-8"))
+        identifier = note["engine"]
+        if not isinstance(identifier, str) or not identifier:
+            raise ValueError
+        matches = (note["project"], note["endpoint"]) == (project, endpoint)
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError(
+            "The original Docker engine cannot be verified. Check its installation marker."
+        ) from None
+    if not matches:
+        raise ValueError("Use the original Docker engine and project name for this home stack.")
+    return identifier
+
+
+def bind_engine(directory: Path, project: str, endpoint: str, identifier: str) -> None:
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    publish(
+        directory / ENGINE_FILE, json.dumps({"project": project, "endpoint": endpoint, "engine": identifier})
+    )
+
+
+def project_problem(directory: Path, settings: Settings) -> str:
+    """The project must survive even a lost compose file. Older stacks only have that file."""
+    unknown = "The home stack's project name cannot be read. Check its original files before continuing."
+    marker = directory / PROJECT_FILE
+    try:
+        if not stat.S_ISREG(marker.lstat().st_mode):
+            return unknown
+        project = marker.read_text(encoding="utf-8").strip()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project):
+            return unknown
+    except FileNotFoundError:
+        project = None
+    except (OSError, UnicodeError):
+        return unknown
+    # The compose file can be missing or damaged. When both names are known, both must agree.
+    compose_path = directory / COMPOSE_FILE
+    names = re.findall(r'^name: "([a-z0-9][a-z0-9_-]*)"\r?$', _content(compose_path) or "", re.MULTILINE)
+    if project is not None:
+        names.append(project)
+    if not names and any(
+        (directory / name).exists() for name in (COMPOSE_FILE, HOME_ASSISTANT, MUSIC_ASSISTANT, SECRETS)
+    ):
+        return unknown
+    if any(name != settings.project for name in names):
+        return "This home stack has a different project name. Use its original project name."
+    return ""
 
 
 def home_assistant_url(settings: Settings) -> str:
@@ -316,7 +403,7 @@ def managed_files(settings: Settings) -> dict[str, str]:
         **{f"{PAGE_DIRECTORY}/{name}": _script(f"browser/{name}") for name in BROWSER_FILES},
         "tools/gateway.py": _script("gateway.py"),
         "tools/netcheck.py": _script("netcheck.py"),
-        "tools/snapshot.py": _script("snapshot.py"),
+        SNAPSHOT_TOOL: _script("snapshot.py"),
     }
 
 
@@ -366,6 +453,26 @@ def _write(path: Path, text: str, mode: int) -> None:
     os.replace(_prepare(path, text, mode), path)
 
 
+def _put(directory: Path, name: str, prepared: Path, stamp: str) -> None:
+    """Put a prepared file in its place and keep the one it replaces."""
+    target = directory / name
+    if target.exists():
+        kept = directory / REPLACED / stamp / name
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(target, kept)
+    os.replace(prepared, target)
+
+
+def renew_snapshot_tool(directory: Path, stamp: Callable[[], str]) -> None:
+    """Bring the snapshot tool, and nothing else, up to date. An earlier one knows no permits.
+
+    Unlike the other scripts it is read anew by every container, so this takes effect at once.
+    """
+    text = _script("snapshot.py")
+    if _content(directory / SNAPSHOT_TOOL) != text:
+        _put(directory, SNAPSHOT_TOOL, _prepare(directory / SNAPSHOT_TOOL, text, 0o644), f"{stamp()}-tool")
+
+
 def write(directory: Path, settings: Settings, stamp: str, *, data: bool = True) -> list[str]:
     """Create the stack directory and bring its files up to date. Returns what changed.
 
@@ -382,7 +489,12 @@ def write(directory: Path, settings: Settings, stamp: str, *, data: bool = True)
         seeded = []
     # Other accounts on this computer get no way into the stack's folder. The containers do
     # not need one: Docker mounts each folder and file by itself, with its own access rights.
-    for private in (directory, *(directory / name for name in PRIVATE_DIRECTORIES)):
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(directory, 0o700)
+    # Record the project before creating any data folders, also if a later write fails.
+    if not (directory / PROJECT_FILE).exists():
+        publish(directory / PROJECT_FILE, settings.project + "\n")
+    for private in (directory / name for name in PRIVATE_DIRECTORIES):
         private.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(private, 0o700)
     for name in DIRECTORIES if data else ():
@@ -398,12 +510,7 @@ def write(directory: Path, settings: Settings, stamp: str, *, data: bool = True)
             prepared[name] = _prepare(directory / name, texts[name], 0o644)
         # The compose file last: it names the scripts, so they are there before it changes.
         for name in sorted(managed, key=lambda name: name == COMPOSE_FILE):
-            target = directory / name
-            if target.exists():
-                kept = directory / REPLACED / stamp / name
-                kept.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(target, kept)
-            os.replace(prepared[name], target)
+            _put(directory, name, prepared[name], stamp)
             del prepared[name]
     finally:
         for partial in prepared.values():
@@ -430,14 +537,69 @@ def open_to_others(directory: Path) -> list[str]:
     return found
 
 
+def between_data_folders(directory: Path) -> bool:
+    """The exact empty layout left by a first install interrupted between the two mkdirs.
+
+    A private copy of a record that an earlier, killed attempt left is no part of the layout.
+    """
+    empty = (*PRIVATE_DIRECTORIES, HOME_ASSISTANT)
+    try:
+        found = {
+            path.name
+            for path in directory.iterdir()
+            if not (path.name.startswith(PENDING) and stat.S_ISREG(path.lstat().st_mode))
+        }
+        if found != {ENGINE_FILE, PROJECT_FILE, *empty}:
+            return False
+        for name in empty:
+            path = directory / name
+            if not stat.S_ISDIR(path.lstat().st_mode) or path.is_junction() or any(path.iterdir()):
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def inside_stack(directory: Path) -> bool:
+    """Check before mkdir or taking a lock, including paths missing during a restore."""
+    for target in (directory.absolute(), directory.resolve()):
+        for parent in target.parents:
+            if any(os.path.lexists(parent / marker) for marker in (PROJECT_FILE, ENGINE_FILE)) or (
+                parent.name.lower() == STACK_DIRECTORY
+                and (
+                    os.path.lexists(parent.with_name(parent.name + ".lock"))
+                    or os.path.lexists(parent / COMPOSE_FILE)
+                    or os.path.lexists(parent / SECRETS)
+                )
+            ):
+                return True
+    return False
+
+
 def render(directory: Path, settings: Settings) -> list[str]:
     """Write the files of a new stack to a directory, to read them or to keep a copy.
 
-    Unlike :func:`write` it overwrites, so it refuses a directory that a Home Assistant has used.
+    A restore can move both data folders away. Check for a managed stack under its own lock,
+    including the parts that stay in place even when its helper outlives the command.
     """
-    if (directory / HOME_ASSISTANT / ".HA_VERSION").exists():
-        raise ValueError("This directory is a home stack in use. Choose an empty one.")
-    files = {**managed_files(settings), **seeded_files()}
-    for name, text in files.items():
-        _write(directory / name, text, 0o644)
-    return list(files)
+    refused = "This directory is a home stack in use. Choose an empty one."
+    try:
+        if inside_stack(directory):
+            raise ValueError(refused)
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        held = lock.acquire(lock.path_for(directory), "render", 0)
+    except (lock.Busy, OSError):
+        raise ValueError(refused) from None
+    try:
+        if directory.exists():
+            allowed = {COMPOSE_FILE, "README.md", HOME_ASSISTANT, "tools"}
+            if any(path.name not in allowed or path.is_symlink() for path in directory.iterdir()):
+                raise ValueError(refused)
+            if (directory / HOME_ASSISTANT / ".HA_VERSION").exists():
+                raise ValueError(refused)
+        files = {**managed_files(settings), **seeded_files()}
+        for name, text in files.items():
+            _write(directory / name, text, 0o644)
+        return list(files)
+    finally:
+        held.release()
