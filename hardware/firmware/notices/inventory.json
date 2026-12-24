@@ -27,8 +27,28 @@
       "copyright": "Pebbo contributors",
       "source": "https://github.com/FitimF13/pebbo/tree/main/hardware/firmware/faces",
       "assets": [
-        "faces/png/*.png",
-        "index.json"
+        "index.json",
+        "faces/png/angry.png",
+        "faces/png/confident.png",
+        "faces/png/confused.png",
+        "faces/png/cool.png",
+        "faces/png/crying.png",
+        "faces/png/delicious.png",
+        "faces/png/embarrassed.png",
+        "faces/png/funny.png",
+        "faces/png/happy.png",
+        "faces/png/kissy.png",
+        "faces/png/laughing.png",
+        "faces/png/loving.png",
+        "faces/png/neutral.png",
+        "faces/png/relaxed.png",
+        "faces/png/sad.png",
+        "faces/png/shocked.png",
+        "faces/png/silly.png",
+        "faces/png/sleepy.png",
+        "faces/png/surprised.png",
+        "faces/png/thinking.png",
+        "faces/png/winking.png"
       ],
       "texts": [
         "docs/LICENSE"
@@ -54,7 +74,26 @@
       "copyright": "2025 Shenzhen Xinzhi Future Technology Co., Ltd., 2025 Project Contributors",
       "source": "https://github.com/78/xiaozhi-esp32/tree/831ffd14188553cc887408b75396ae38618538e0/main/assets",
       "objects": [
-        "libmain.a(*.ogg.S.obj)"
+        "libmain.a(0.ogg.S.obj)",
+        "libmain.a(1.ogg.S.obj)",
+        "libmain.a(2.ogg.S.obj)",
+        "libmain.a(3.ogg.S.obj)",
+        "libmain.a(4.ogg.S.obj)",
+        "libmain.a(5.ogg.S.obj)",
+        "libmain.a(6.ogg.S.obj)",
+        "libmain.a(7.ogg.S.obj)",
+        "libmain.a(8.ogg.S.obj)",
+        "libmain.a(9.ogg.S.obj)",
+        "libmain.a(activation.ogg.S.obj)",
+        "libmain.a(err_pin.ogg.S.obj)",
+        "libmain.a(err_reg.ogg.S.obj)",
+        "libmain.a(exclamation.ogg.S.obj)",
+        "libmain.a(low_battery.ogg.S.obj)",
+        "libmain.a(popup.ogg.S.obj)",
+        "libmain.a(success.ogg.S.obj)",
+        "libmain.a(upgrade.ogg.S.obj)",
+        "libmain.a(vibration.ogg.S.obj)",
+        "libmain.a(wificonfig.ogg.S.obj)"
       ],
       "texts": [
         "xiaozhi-esp32.txt"
@@ -257,7 +296,8 @@
       "source": "https://components.espressif.com/components/78/esp-wifi-connect/versions/3.3.3",
       "objects": [
         "lib78__esp-wifi-connect.a",
-        "lib78__esp-wifi-connect.a(wifi_configuration*.html.S.obj)"
+        "lib78__esp-wifi-connect.a(wifi_configuration.html.S.obj)",
+        "lib78__esp-wifi-connect.a(wifi_configuration_done.html.S.obj)"
       ],
       "texts": [
         "esp-wifi-connect.txt"
@@ -367,7 +407,8 @@
       "copyright": "2011 The WebRTC project authors",
       "source": "https://webrtc.googlesource.com/src/+/refs/heads/main/LICENSE",
       "objects": [
-        "libesp_audio_processor.a(webrtc_*.c.obj)"
+        "libesp_audio_processor.a(webrtc_ns.c.obj)",
+        "libesp_audio_processor.a(webrtc_vad.c.obj)"
       ],
       "texts": [
         "webrtc.txt"
@@ -740,7 +781,7 @@
       "texts": [
         "mpl-2.0.txt"
       ],
-      "evidence": "Names and public keys from Mozilla's certdata.txt of 2026-02-11, as the file's header says; certdata.txt is under MPL-2.0. The source form is the linked file. Pebbo's firmware opens no TLS connection."
+      "evidence": "This list only, not the firmware around it. It holds names and public keys from Mozilla's certdata.txt of 2026-02-11, as the header of the linked file says; certdata.txt is under MPL-2.0. For a covered part in executable form, section 3.2 asks that its source form is available and that recipients are told how to get it, and leaves other parts of a larger work to their own terms. See the open points."
     },
     {
       "name": "TLSF allocator in ESP-IDF",
@@ -795,19 +836,50 @@
       "evidence": "The C library of the compiler. The text covers the whole project and also names a build script under AGPL and tests under GPL; none of the 125 linked files is among those (121 are listed by name, four fall under its general entry)."
     },
     {
-      "name": "GCC runtime (libstdc++, libgcc)",
+      "name": "GCC runtime objects (libstdc++, libgcc)",
+      "status": "finding",
       "version": "15.2.0",
       "licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
       "copyright": "Free Software Foundation, Inc.",
       "source": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/COPYING.RUNTIME",
       "objects": [
-        "libstdc++.a",
-        "libgcc.a"
+        "libgcc.a(_sqrtf.o)",
+        "libstdc++.a(bad_alloc.o)",
+        "libstdc++.a(bad_array_new.o)",
+        "libstdc++.a(chrono.o)",
+        "libstdc++.a(class_type_info.o)",
+        "libstdc++.a(condition_variable.o)",
+        "libstdc++.a(cow-stdexcept.o)",
+        "libstdc++.a(cow-string-inst.o)",
+        "libstdc++.a(cxx11-stdexcept.o)",
+        "libstdc++.a(del_op.o)",
+        "libstdc++.a(del_ops.o)",
+        "libstdc++.a(del_opv.o)",
+        "libstdc++.a(eh_alloc.o)",
+        "libstdc++.a(eh_catch.o)",
+        "libstdc++.a(eh_exception.o)",
+        "libstdc++.a(eh_globals.o)",
+        "libstdc++.a(eh_term_handler.o)",
+        "libstdc++.a(eh_terminate.o)",
+        "libstdc++.a(functexcept.o)",
+        "libstdc++.a(functional.o)",
+        "libstdc++.a(new_handler.o)",
+        "libstdc++.a(new_op.o)",
+        "libstdc++.a(new_opnt.o)",
+        "libstdc++.a(new_opv.o)",
+        "libstdc++.a(new_opvnt.o)",
+        "libstdc++.a(shared_ptr.o)",
+        "libstdc++.a(si_class_type_info.o)",
+        "libstdc++.a(stdexcept.o)",
+        "libstdc++.a(string-inst.o)",
+        "libstdc++.a(system_error.o)",
+        "libstdc++.a(tinfo.o)",
+        "libstdc++.a(tree.o)"
       ],
       "texts": [
         "gcc-runtime-exception-3.1.txt"
       ],
-      "evidence": "Headers of the source files. The exception allows passing on programs compiled with GCC under other terms, so the GPL does not extend to the firmware."
+      "evidence": "A finding, not an accepted licence: these 32 objects of the compiler's runtime libraries were in the checked image. The exception applies file by file, to files that carry its notice. That notice was read only for tree.o, in src/c++98/tree.cc of GCC 15.2.0, not in the sources of the compiler package used. Section 1 permits passing on a combination only if all target code came from eligible compilation processes, and section 2 rules out a general presumption. Neither was established, see the open points."
     },
     {
       "name": "Standard template library in libstdc++",
@@ -820,7 +892,7 @@
       "texts": [
         "libstdcxx-stl.txt"
       ],
-      "evidence": "Header of the file."
+      "evidence": "Second notice in the header of tree.cc, besides that of the GCC runtime."
     }
   ],
   "not_in_image": [
@@ -852,7 +924,7 @@
     },
     {
       "name": "ESP-IDF tools, GCC itself, CMake, Ninja, Python and esptool",
-      "why": "Build tools that run on the computer. Only the runtime libraries of the compiler are in the image."
+      "why": "Build tools that run on the computer. Objects of the compiler's runtime libraries are in the image, see there."
     },
     {
       "name": "Pebbo core, Home Assistant, Music Assistant",
@@ -905,16 +977,56 @@
       "missing": "The name of the copyright holder."
     },
     {
-      "about": "Header files",
-      "known": "The notices of all linked source files that are public were read.",
-      "missing": "Notices that stand only in included header files were not collected."
+      "about": "Source and header files",
+      "known": "The notices of the linked source files that are public were read, except the one named here.",
+      "missing": "The header of spi_flash_hpm_enable.c in ESP-IDF, and notices that stand only in included header files."
     },
     {
-      "about": "Compiler libraries",
-      "known": "Texts of GCC 15.2.0 and of the Picolibc copy in ESP-IDF.",
-      "missing": "A comparison with the exact sources of Espressif's compiler package esp-15.2.0_20251204."
+      "about": "GCC runtime objects",
+      "known": "32 objects of libstdc++ and libgcc are in the checked image. Text of the exception from GCC 15.2.0.",
+      "missing": "Whether each of these files carries the notice of the exception (read only for tree.cc), whether the compiler package esp-15.2.0_20251204 has the same sources, and whether all code in the image, Espressif's compiled libraries included, came from eligible compilation processes. The project rule against bundled GPL code is unchanged."
+    },
+    {
+      "about": "Picolibc",
+      "known": "Text of the copy in ESP-IDF.",
+      "missing": "A comparison with the sources in the compiler package."
+    },
+    {
+      "about": "Mozilla's certificate authorities",
+      "known": "The source file and its licence.",
+      "missing": "Whether the extracted names and keys count as an executable form of certdata.txt, and how recipients would be told where the source is."
     }
   ],
+  "content_files": {
+    "main/assets/common/exclamation.ogg": "61d0a91d7658e62c2ee0a940bd8b99e2062c4b760848f0ba2d793c852def4716",
+    "main/assets/common/low_battery.ogg": "a0d9eebf8b55db5f3da9b325f76eee5db9123e4215d134804204fc56eb3191d1",
+    "main/assets/common/popup.ogg": "f9806e04bbbc7b496f53632ea00610ec239fec02ea8ab41489782f079a3fc19b",
+    "main/assets/common/success.ogg": "c6bcb6322575df4ddaaa266c388d287338e8f857e85d4b5e3d90e8ee6ea2d678",
+    "main/assets/common/vibration.ogg": "576747b283d4fcfab690435d7abcb92e549dfdf7dfcea82dc39fa686d983f8d5",
+    "main/assets/locales/de-DE/0.ogg": "fe483e114ab4cef473be6827653ea4c7afa4bcdaec4caacc68aff5f8ef3f1843",
+    "main/assets/locales/de-DE/1.ogg": "7a027d2ff93b0f68998006dbfb5333dbdfc63292cc8334ac31698935494c82d4",
+    "main/assets/locales/de-DE/2.ogg": "5dd0f0252a8755e66cf7efd4fc7514ba6cbb4652e6dd4673083a32f604c99662",
+    "main/assets/locales/de-DE/3.ogg": "c10dd85f919cf2c72485ed0a78c0e100c1eb99e2e8bbed9c596f5cb65d869825",
+    "main/assets/locales/de-DE/4.ogg": "328ec25310b328862e156c41d59eb2bc978efa5e669371b5f218a307b9c4443a",
+    "main/assets/locales/de-DE/5.ogg": "674950d8a35edf30216705ed1f98e688de98318bbedbb780eb2ae62df5693f7b",
+    "main/assets/locales/de-DE/6.ogg": "687372879141027c0226f44dc5a4f2960be53d7992e93a2d8b3763a7d03dd215",
+    "main/assets/locales/de-DE/7.ogg": "be580bdbd2c96e66525efc7d0b8e7f3a9c0a298c7f261822a037f746dca0cb39",
+    "main/assets/locales/de-DE/8.ogg": "82e8ec2b2cf17fbf587ec5d819934b09dff5ed5284ff0a855de7ca03b55734fb",
+    "main/assets/locales/de-DE/9.ogg": "0b64d67b537877a1c70d184d3473bfc97779dc4c5014a08e2437699a4d83fc1a",
+    "main/assets/locales/de-DE/activation.ogg": "ee22cb67cf011fbb033a9077270c6f8dd8da9a7a2e5467d60766def2ad068cea",
+    "main/assets/locales/de-DE/err_pin.ogg": "00c5a8bda26ad3038e3879e154258b08c3eab8a94c944942a426c8d8c2e0493f",
+    "main/assets/locales/de-DE/err_reg.ogg": "94ded9bb336ab7e8a38de9ab271d6bb8c0219c12fac562c20b1b071ef7d7a618",
+    "main/assets/locales/de-DE/upgrade.ogg": "d3a428b433b45d63a0ffcf51024daf3dabd4425a91a4fb6c6805ce4848d645c1",
+    "main/assets/locales/de-DE/wificonfig.ogg": "bc3f3bc048b25a07c6fe5ed5be1e88f95e28d8b0d9e0a8311a9c1657a9fce004",
+    "managed_components/78__esp-wifi-connect/assets/wifi_configuration.html": "01618f854e6af694bdca85758f255e35009e58c96bde7d12310ffdd6c9e4c059",
+    "managed_components/78__esp-wifi-connect/assets/wifi_configuration_done.html": "f0cc7ae6e167fbe35cd808f37ca8630bb6945d631ffc81b185f0e9d2a68c97b5",
+    "managed_components/78__xiaozhi-fonts/cbin/font_noto_sans_common_20_4.bin": "cfb1df62669b7cba490ca5cd7b7010827292b80b864b857c1a22279f6d7dfefb",
+    "managed_components/78__xiaozhi-fonts/src/font_material_symbols_20_4.c": "ca234026bc1870a5948c657bb4241aecea077251d8dabc836c87b1b523d6ffe2",
+    "managed_components/78__xiaozhi-fonts/src/font_material_symbols_30_4.c": "b39b4bd7851334da8d7232c76102f9b3c4d02db3aa880f119478fcb138e83c88",
+    "managed_components/78__xiaozhi-fonts/src/font_noto_emoji_30_4.c": "ff317cb340bae41877177ef99d4516f1fcfefa553d71ca8b38fa8b249f5b44a0",
+    "managed_components/78__xiaozhi-fonts/src/font_noto_sans_basic_20_4.c": "90c5c1f13b20a55469ec208f4ca5d0dbfbfbc411a33d8ff0b2aef3a63aafb110",
+    "managed_components/lvgl__lvgl/src/font/lv_font_montserrat_14.c": "a050906a9d05b51d4678b8beecf41bdb353d161729c34fe9c930856a3036d353"
+  },
   "texts": {
     "apache-2.0.txt": {
       "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",

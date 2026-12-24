@@ -78,8 +78,9 @@ The exact versions of the firmware's components are in [idf_component.yml](../ha
 
 - All of them were public for at least 7 days. xiaozhi-fonts 2.0.1 and dl_fft 0.8.1 were newer and not taken.
 - Their readable source code contains no usage statistics, internet time or downloads of their own. What the firmware itself could contact and how that is closed is listed under [what the firmware can reach](devices.md#what-the-firmware-can-reach).
-- The package xiaozhi-fonts names the Noto fonts as its source but contains no copy of the Open Font License. The licence texts and copyright notices of the fonts and of everything else in the image are in [hardware/firmware/notices](../hardware/firmware/notices/README.md), with the evidence and the points that could not be established (checked on 2026-12-24, decision 114). `python hardware/firmware/notices.py` checks them offline, also against a finished build.
-- The image also contains GCC's runtime libraries (GPL-3.0 with the runtime library exception, which leaves the firmware under its own terms) and Mozilla's list of certificate authorities (MPL-2.0).
+- The package xiaozhi-fonts names the Noto fonts as its source but contains no copy of the Open Font License. The licence texts and copyright notices found for the fonts and the other parts of a local check image are in [hardware/firmware/notices](../hardware/firmware/notices/README.md), with the evidence, the open points and the limits of the check (2026-12-24, decision 114). `python hardware/firmware/notices.py` compares them offline with the pinned sources, and with `--build` with a finished build. That is no clearance to pass on an image.
+- That image also contained 32 objects of GCC's runtime libraries, under GPL-3.0-or-later with the GCC runtime library exception. Whether the conditions of the exception are met is open, so they are recorded as a finding and not accepted.
+- Its list of certificate authorities comes from Mozilla's `certdata.txt`, which is under MPL-2.0. This concerns that list, not the whole firmware.
 - Pebbo does not distribute firmware images. The libraries under Espressif's licence may only be used with Espressif chips, which the BOX-3 has. They cannot be read as source code; that they reach nothing rests on the network check in Pebbo's board code and on the search of the finished program for addresses.
 
 Voices in the Kyutai voice collection marked as non-commercial (Expresso, EARS) must not be used as Pebbo defaults.
@@ -92,7 +93,7 @@ Checked on 2026-11-21 with the installed packages of the core and `pnpm licenses
 - All Python dependencies are under permissive licences (MIT, BSD, Apache-2.0, ISC, PSF and similar), with two exceptions that are allowed:
   - `num2words` (LGPL), used unmodified as a library by the speech pipeline. Pebbo does not bundle or change it.
   - NVIDIA's CUDA runtime packages (`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`, `nvidia-cuda-nvrtc-cu12`, NVIDIA licence), installed only with the optional `gpu` extra on the user's machine and never redistributed by Pebbo.
-- No GPL code is bundled. In a firmware image that somebody builds, the only GPL parts are the compiler's runtime libraries under their exception. The firmware's own licence (MIT) and the hardware licence (CERN-OHL-P v2) are compatible with the Apache-2.0 code.
+- No GPL code is bundled. This is about what Pebbo publishes. For the runtime objects of GCC in a locally built firmware image see [above](#software-for-the-body-and-the-case). The firmware's own licence (MIT) and the hardware licence (CERN-OHL-P v2) are compatible with the Apache-2.0 code.
 
 ## Development aids
 
