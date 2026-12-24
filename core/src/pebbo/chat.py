@@ -6,9 +6,10 @@ registry while the language model answers, the registry checks the permissions, 
 tools' sentences are returned after the answer. Each phone keeps a short history of its
 own, so "vergiss das" still knows what "das" is.
 
-A conversation belongs to one pairing, named by the hash of the phone's token (decision 151).
-The chat checks the pairing again after gathering context, when the answer worker starts,
-before each tool runs and before keeping the exchange.
+A conversation belongs to one pairing, named by the hash of the phone's token (decisions 138 and 151).
+The chat reloads the person after waiting for an earlier message and after gathering context.
+Both model requests check access when their workers start and after connecting and any TLS
+handshake, before sending HTTP data. The chat checks again before each tool and before saving a turn.
 
 What the routine tools say is the whole answer, because the model wrote its own before they ran.
 When the action agent fails or leaves something out, the reply says that nothing was done, and
@@ -63,6 +64,7 @@ NOTHING_DONE = "Ob ich dafür etwas tun soll, konnte ich gerade nicht prüfen. G
 NOT_POSSIBLE = "Das kann ich noch nicht, getan habe ich dafür nichts."
 ONLY_THE_ROUTINE = "Sonst habe ich jetzt nichts getan."
 TRY_AGAIN = "Das konnte ich gerade nicht verarbeiten. Schreib es mir bitte noch einmal."
+ROLE_CHANGED = "Deine Rolle hat sich geändert. Ich kann die Antwort nicht zeigen."
 _NOTES = {"undecided": NOTHING_DONE, "unknown": NOT_POSSIBLE, "left_out": ONLY_THE_ROUTINE}
 
 
@@ -186,13 +188,14 @@ class TextChat:
         session = self._sessions.get(phone_id)
         return list(session.history) if session else []
 
-    def _paired(self, phone_id: int, person: Person, pairing: str) -> bool:
-        """Whether the token still belongs to this phone and this person, as the database has it now."""
-        if self._store.person(person.id) is None:
-            return False
+    def _paired_person(self, phone_id: int, person_id: int, pairing: str) -> Person | None:
+        """The current profile, only while the original token still belongs to this phone and person."""
+        person = self._store.person(person_id)
         # Check the token last. A removed person's number can already belong to someone else.
         phone = self._store.phone_by_token_hash(pairing)
-        return phone is not None and phone.id == phone_id and phone.person_id == person.id
+        if phone is None or phone.id != phone_id or phone.person_id != person_id:
+            return None
+        return person
 
     def drop_unpaired(self) -> None:
         """Forget the conversations of phones that are gone, for example with their person."""
@@ -207,7 +210,8 @@ class TextChat:
         thinks: then no tool runs any more, nothing is kept and no answer goes out.
         """
         self.drop_unpaired()
-        if not self._paired(phone_id, person, pairing):
+        person_id = person.id
+        if self._paired_person(phone_id, person_id, pairing) is None:
             raise NotPaired
         session = self._sessions.get(phone_id)
         if session is None or session.pairing != pairing:
@@ -216,20 +220,29 @@ class TextChat:
             session = _Session(state, pairing)
             self._sessions[phone_id] = session
 
-        def paired() -> bool:
-            return not session.state.ended and self._paired(phone_id, person, pairing)
+        def current_person() -> Person | None:
+            if session.state.ended:
+                return None
+            return self._paired_person(phone_id, person_id, pairing)
 
-        def require_pairing() -> None:
-            if not paired():
+        def require_pairing() -> Person:
+            current = current_person()
+            if current is None:
                 # The same phone number may already have a new conversation.
                 if self._sessions.get(phone_id) is session:
                     self.forget(phone_id)
                 raise NotPaired
+            return current
+
+        def allowed() -> bool:
+            # A model request can carry device states restricted to the role that read them.
+            current = current_person()
+            return current is not None and current.role == person.role
 
         async with session.lock:
             state = session.state
             # An earlier message of this phone may have held the lock for a while.
-            require_pairing()
+            person = require_pairing()
             state.person = person
             state.people_in_conversation.add(person.id)
             logger.log(TRANSCRIPT_LEVEL, "App message: {}", text)
@@ -241,22 +254,25 @@ class TextChat:
                 model.base_url,
                 model.decision_model,
                 self._registry,
-                allowed=paired,
+                allowed=allowed,
                 origin=f"phone:{phone_id}",
                 pairing=pairing,
             )
             initial: list[Any] = [dict(message) for message in messages]
             context = LLMContext(messages=initial)
             extra = await agent.source_context(person)
-            require_pairing()
+            current = require_pairing()
+            if current.role != person.role:
+                extra = []  # Sources may have included devices only the owner can see.
+            person = state.person = current
             refresh(context, context_message(state, extra=extra, channel="app"))
             prompt = [dict(message) for message in context.get_messages() if isinstance(message, dict)]
 
             def write_answer() -> str:
-                # The pairing can end while this job waits for a worker.
-                if not paired():
-                    raise NotPaired
-                return complete(model.base_url, model.model, prompt, allowed=paired)
+                # Check after the wait, leaving forget() to the event loop instead of this worker.
+                if not allowed():
+                    raise PermissionError
+                return complete(model.base_url, model.model, prompt, allowed=allowed)
 
             # Deciding and answering run at the same time, as in the voice conversation.
             results, answer = await asyncio.gather(
@@ -264,7 +280,8 @@ class TextChat:
                 asyncio.to_thread(write_answer),
                 return_exceptions=True,
             )
-            require_pairing()
+            if require_pairing().role != person.role:
+                return ChatReply(ROLE_CHANGED, "neutral", [])
             if isinstance(results, BaseException):
                 logger.warning("The action agent failed for the app: {}", type(results).__name__)
                 results = [("decision", UNDECIDED)]
@@ -295,7 +312,8 @@ class TextChat:
             if not answer_text and not actions:
                 answer_text = EMPTY_ANSWER
             said = " ".join([answer_text, *actions]).strip()
-            require_pairing()
+            if require_pairing().role != person.role:
+                return ChatReply(ROLE_CHANGED, "neutral", [])
             session.history.append({"role": "user", "content": text})
             session.history.append({"role": "assistant", "content": said})
             return ChatReply(answer_text, emotion if emotion in EMOTIONS else "neutral", actions)

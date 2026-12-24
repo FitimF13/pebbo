@@ -15,11 +15,11 @@ from clients import local_client
 
 from pebbo import phones
 from pebbo.app import create_app
-from pebbo.chat import ChatModel, NotPaired, TextChat
+from pebbo.chat import ChatModel, ChatReply, NotPaired, TextChat
 from pebbo.delivery import delivery_for
 from pebbo.routines.storage import routine_book
 from pebbo.routines.tools import NOTHING_OPEN, SAVE_QUESTION
-from pebbo.store import Person, Store
+from pebbo.store import QUOTED_SUMMARY, WITHDRAWN_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ContextSource, ToolContext
 from pebbo.voice import assistant
@@ -190,6 +190,88 @@ def test_pairing_again_starts_an_empty_chat(home: Home) -> None:
     assert home.asked()[1:] == ["Hallo"], "another phone may hold the new token"
 
 
+@pytest.mark.parametrize("change", ["role", "voice"])
+def test_a_queued_message_uses_the_current_profile(
+    home: Home, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from test_approvals import set_role
+
+    _, token = home.pair(home.alex)
+    home.store.add_memory(home.alex.id, "summary", SURPRISE, source=QUOTED_SUMMARY)
+    started, queued, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    reply = home.chat.reply
+    question = "Vergiss das" if change == "voice" else "Was ist eingeschaltet?"
+
+    async def observe(phone_id: int, person: Person, text: str, pairing: str) -> ChatReply:
+        # The route has authenticated the second message. It now waits for the first.
+        if text == question:
+            queued.set()
+        return await reply(phone_id, person, text, pairing)
+
+    async def devices(_context: ToolContext) -> str:
+        started.set()
+        await release.wait()
+        return "Schreibtischlampe"
+
+    async def write() -> None:
+        async with home.mobile() as mobile:
+
+            async def send(text: str) -> httpx.Response:
+                return await mobile.post("/api/app/chat", headers=bearer(token), json={"text": text})
+
+            first = asyncio.create_task(send("Hallo"))
+            await asyncio.wait_for(started.wait(), 5)
+            second = asyncio.create_task(send(question))
+            try:
+                await asyncio.wait_for(queued.wait(), 5)
+                if change == "role":
+                    set_role(home.store, home.alex, "adult")
+                else:
+                    assert home.client.delete(f"/api/control/people/{home.alex.id}/voice").status_code == 204
+            finally:
+                release.set()
+            assert (await first).status_code == 200
+            assert (await second).status_code == 200
+
+    home.registry.add_context(ContextSource("devices", devices, permission="owner"))
+    monkeypatch.setattr(home.chat, "reply", observe)
+    asyncio.run(write())
+    assert home.asked()[-1] == question
+    if change == "role":
+        # The first message was still reading devices when the role changed.
+        assert "Schreibtischlampe" not in home.model.prompts[0][0]["content"]
+        assert "Schreibtischlampe" not in home.asked()[0]
+        assert "Alex (erwachsen)" in home.asked()[0]
+    else:
+        assert SURPRISE not in home.asked()[0]
+        assert home.store.memories(home.alex.id, kind="summary")[0].source == WITHDRAWN_SUMMARY
+
+
+def test_a_role_change_during_the_decision_lookup_blocks_its_owner_context(home: Home) -> None:
+    from test_approvals import set_role
+
+    phone, token = home.pair(home.alex)
+    lookups = 0
+    decisions: list[bool] = []
+    home.model.deciding = lambda: decisions.append(True)
+
+    async def devices(_context: ToolContext) -> str:
+        nonlocal lookups
+        lookups += 1
+        if lookups == 2:
+            set_role(home.store, home.alex, "adult")
+        return "Schreibtischlampe"
+
+    home.registry.add_context(ContextSource("devices", devices, permission="owner"))
+    reply = home.write(token, "Was ist eingeschaltet?")
+    assert reply.status_code == 200 and "Rolle" in reply.json()["answer"]
+    assert home.chat.history(phone) == []
+    assert lookups == 2
+    assert decisions == []
+    assert home.write(token, "Hallo").status_code == 200
+    assert "Schreibtischlampe" not in home.asked()[0]
+
+
 @pytest.mark.parametrize("remove_person", [False, True], ids=["phone", "person"])
 def test_unpairing_during_context_starts_neither_model(home: Home, remove_person: bool) -> None:
     sara = home.store.add_person("Sara", "adult")
@@ -233,7 +315,47 @@ def test_unpairing_during_context_starts_neither_model(home: Home, remove_person
     assert home.write(new_token, "Hallo").status_code == 200
     assert home.asked()[1:] == ["Hallo"]
     assert home.write(other, "Hallo").status_code == 200
-    assert (SURPRISE in home.asked()[0]) is not remove_person
+    if remove_person:
+        assert SURPRISE not in home.asked()[0]
+    else:
+        assert SURPRISE in home.asked()[0]
+
+
+def test_unpairing_one_phone_leaves_the_other_pending_message_alone(home: Home) -> None:
+    first, token = home.pair(home.alex)
+    second, other = home.pair(home.alex)
+    ready, release = asyncio.Event(), asyncio.Event()
+    waiting = 0
+
+    async def devices(_context: ToolContext) -> str:
+        nonlocal waiting
+        waiting += 1
+        if waiting == 2:
+            ready.set()
+        await release.wait()
+        return "Lampe"
+
+    async def write() -> None:
+        async with home.mobile() as mobile:
+            one = asyncio.create_task(
+                mobile.post("/api/app/chat", headers=bearer(token), json={"text": SURPRISE})
+            )
+            two = asyncio.create_task(
+                mobile.post("/api/app/chat", headers=bearer(other), json={"text": "Hallo"})
+            )
+            try:
+                await asyncio.wait_for(ready.wait(), 5)
+                assert home.client.delete(f"/api/control/phones/{first}").status_code == 204
+            finally:
+                release.set()
+            assert (await one).status_code == 401
+            assert (await two).status_code == 200
+
+    home.registry.add_context(ContextSource("devices", devices))
+    asyncio.run(write())
+    assert len(home.model.prompts) == 1 and home.asked()[1:] == ["Hallo"]
+    assert home.chat.history(first) == []
+    assert [message["content"] for message in home.chat.history(second)] == ["Hallo", "Gern."]
 
 
 def test_queued_answer_checks_the_database_when_its_worker_starts(
@@ -311,11 +433,13 @@ def test_a_late_result_leaves_the_replacement_chat_alone(home: Home, failed: boo
     phone, token = home.pair(home.alex)
     started = threading.Barrier(2, timeout=5)
     replaced = threading.Event()
+    decided = threading.Event()
 
     def decide() -> None:
         started.wait()
         if replaced.wait(5):
             home.model.actions = list(REMEMBER)
+            decided.set()
 
     def answer() -> None:
         started.wait()
@@ -331,6 +455,7 @@ def test_a_late_result_leaves_the_replacement_chat_alone(home: Home, failed: boo
     home.model.answering, home.model.deciding = answer, decide
     assert home.write(token, SURPRISE).status_code == 401
     assert replaced.is_set()
+    assert decided.is_set() and home.model.actions == []
     assert home.facts(home.alex) == []
     assert home.asked()[1:] == ["Hallo"]
     assert [message["content"] for message in home.chat.history(phone)] == ["Hallo", "Gern."]
