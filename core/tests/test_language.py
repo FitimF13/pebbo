@@ -133,6 +133,7 @@ def test_another_language_is_refused(pebbo: Pebbo, data_dir: Path, value: str) -
     assert code == 2 and report["errors"] == ["language must be one of de, en."]
     assert not data_dir.exists()
 
+    assert pebbo("setup")[0] == 0
     os.environ["PEBBO_LANGUAGE"] = value
     code, report = pebbo("doctor")
     [item] = [item for item in report["items"] if item["id"] == "environment"]
@@ -456,7 +457,7 @@ def test_nothing_is_downloaded_for_a_choice_that_cannot_work(
 
     output = capsys.readouterr()
     assert loaded == [] and output.err and "hunter2" not in output.out + output.err
-    assert not data_dir.exists()
+    assert not list(data_dir.glob("*"))  # At most the place is taken, as before every download.
 
 
 # Start and conversation ---------------------------------------------------
