@@ -213,7 +213,7 @@ They are kept in `settings.json` in the data directory, with the previous versio
 | `PEBBO_DATA_DIR` | see above | Where the database and downloaded speaker model live |
 | `PEBBO_INSTANCE_NAME` | `Zuhause` | Name of this instance, see [two Pebbos](office.md) |
 | `PEBBO_PUBLIC_URL` | `http://<host>:<port>`, with `PEBBO_HOST=0.0.0.0` the detected home network address | Address another instance uses to reach this one |
-| `PEBBO_TIMEZONE` | `Europe/Zurich` | Time zone for reminders |
+| `PEBBO_TIMEZONE` | `Europe/Zurich` | Time zone of the household, for reminders, routines and the calendar |
 | `PEBBO_DECISION_MODEL` | same as `PEBBO_LLM_MODEL` | Ollama model of the action agent that picks tools after every sentence |
 | `PEBBO_QUIET_HOURS` | `22:00-07:00` | Quiet hours: routines do not speak in this window, and reminders go to the phone unless they are urgent or the person set other hours |
 | `PEBBO_PRESENCE_AWAY_MINUTES` | `60` | Minutes without hearing a person after which they count as away, for "when I leave" routines, and no longer as at home for reminders |
