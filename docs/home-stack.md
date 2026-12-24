@@ -215,7 +215,7 @@ Pebbo's token belongs to this account and can be revoked on its own under profil
 
 ## Connecting Pebbo
 
-`pebbo setup` will store the connection that `install` returns. Until then, add it by hand in the control centre, section **Integrationen**: name "Home Assistant", address `http://127.0.0.1:8123/api/mcp/assist`, and the token from `secrets/home-assistant-token`. The other steps and what Pebbo does with the tools are in [smart home and music](smart-home.md#4-add-it-in-pebbo).
+`pebbo setup` will store the connection that `install` returns. Until then, add it by hand in the control centre, section **Integrationen**: name "Home Assistant", address `http://127.0.0.1:8123/api/mcp/assist`, and the token from `secrets/home-assistant-token`. Switch on **Das ist das Home Assistant dieses Haushalts** there: the home stack does not name itself, and without it every device action waits for the owner's approval, see [approvals](approvals.md#naming-the-homes-home-assistant). The other steps and what Pebbo does with the tools are in [smart home and music](smart-home.md#4-add-it-in-pebbo).
 
 `/api/mcp/assist` offers only the devices exposed to Assist. Do not give Pebbo `/api/mcp`, which reaches every entity.
 
@@ -278,7 +278,7 @@ A snapshot is a `tar.gz` of `homeassistant/` and `music-assistant/` without Musi
 | `install(data_dir) -> Connection` | Installs or completes, and returns `url` and `token`. Repeatable. Raises `HomeStackError` with a message that is safe to show |
 | `check(data_dir) -> list[Check]` | Findings with `id`, `status` (`ok`, `warning`, `error`, `skipped`), `message` and `fix`. Read-only. Empty when no stack is installed |
 
-`Connection`, `Check` and `HomeStackError` carry the same fields as setup's own types but are classes of their own. Connecting the two is a small adapter that comes with the wiring into `pebbo setup`: it maps the three types, passes the instance's time zone and language on, and takes care of starting the stack after the computer restarts. `start`, `stop`, `restart`, `status`, `snapshot`, `snapshots` and `restore` take the same `data_dir`. A second instance on the same computer needs its own `Settings(port=..., project=...)`; Music Assistant's fixed port allows one home stack per computer for now.
+`Connection`, `Check` and `HomeStackError` carry the same fields as setup's own types but are classes of their own. Connecting the two is a small adapter that comes with the wiring into `pebbo setup`: it maps the three types, passes the instance's time zone and language on, leaves naming the entry as the home's Home Assistant to setup's own `connect`, and takes care of starting the stack after the computer restarts. `start`, `stop`, `restart`, `status`, `snapshot`, `snapshots` and `restore` take the same `data_dir`. A second instance on the same computer needs its own `Settings(port=..., project=...)`; Music Assistant's fixed port allows one home stack per computer for now.
 
 Messages never contain a password or a token, and `Connection` hides the token in its text form. A refusal of a remote engine names the kind of setting, never the address or the name of the context.
 

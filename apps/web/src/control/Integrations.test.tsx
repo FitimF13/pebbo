@@ -11,6 +11,7 @@ const homeAssistant: Integration = {
   permission: 'household',
   enabled: true,
   allow_public: false,
+  home_assistant: true,
   has_token: true,
   public_host: null,
   status: {
@@ -30,6 +31,7 @@ const broken: Integration = {
   permission: 'owner',
   has_token: false,
   allow_public: true,
+  home_assistant: false,
   public_host: '203.0.113.9',
   status: { state: 'error', message: 'Der Server hat den Zugangstoken abgelehnt.', tools: [], live_context: false, checked_at: 0 },
 };
@@ -44,6 +46,18 @@ test('shows status, permission and allowed public hosts, never a token', async (
   expect(screen.getByText('http://192.168.1.20:8123/api/mcp · Token gespeichert')).toBeDefined();
   expect(screen.getByText('https://203.0.113.9/mcp · Kein Token')).toBeDefined();
   expect((screen.getByLabelText('Wer darf Werkstatt benutzen') as HTMLSelectElement).value).toBe('owner');
+  expect(screen.getByText('Gilt als Home Assistant dieses Haushalts')).toBeDefined();
+  expect(screen.getByText('Gilt nicht als Home Assistant: jede Aktion wartet auf eine Freigabe')).toBeDefined();
+});
+
+test('names a server as the Home Assistant of the household only when the owner says so', async () => {
+  const core = mockCore({ '/integrations': [homeAssistant, broken] });
+  renderPanel(<Integrations />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Als Home Assistant führen: Werkstatt' }));
+  await core.received('PATCH', '/integrations/2', { home_assistant: true });
+  fireEvent.click(button('Nicht mehr als Home Assistant führen: Home Assistant'));
+  await core.received('PATCH', '/integrations/1', { home_assistant: false });
 });
 
 test('translates what the core says about an integration', async () => {
@@ -92,6 +106,7 @@ test('adds Home Assistant with a token, permission and the public switch off', a
   const token = screen.getByLabelText('Zugangstoken') as HTMLInputElement;
   fireEvent.change(token, { target: { value: 'secret' } });
   expect(token.type).toBe('password');
+  fireEvent.click(screen.getByRole('switch', { name: /Das ist das Home Assistant dieses Haushalts/ }));
   fireEvent.click(button('Hinzufügen'));
 
   await core.received('POST', '/integrations', {
@@ -100,6 +115,7 @@ test('adds Home Assistant with a token, permission and the public switch off', a
     token: 'secret',
     permission: 'household',
     allow_public: false,
+    home_assistant: true,
   });
   await waitFor(() => expect(token.value).toBe(''));
 });

@@ -60,6 +60,10 @@ _Avoid_: Cloud, proxy, tunnel
 
 ## Behaviour
 
+**Approval**:
+The yes of the intended person to one held action, given on a paired phone or in the control centre, valid once and only for exactly that action.
+_Avoid_: Permission, confirmation by voice, consent
+
 **Handoff**:
 Information that a person prepared in one instance and the owner approved for another, such as the end-of-day summary from office to home. The only thing that travels between instances.
 _Avoid_: Sync, transfer, export

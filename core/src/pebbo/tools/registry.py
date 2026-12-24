@@ -11,6 +11,10 @@ after Pebbo's answer, so Pebbo never has to claim an action itself.
 Tools that act on the home set ``consent``: before one runs in a conversation, the person's
 sentence is read a second time to check that they want exactly this now. A question about a
 lamp is no wish to switch it, whatever the action agent picked. If in doubt, nothing happens.
+
+The registry is where a call is carried out, so the checks sit here: it reads the person again,
+checks the tool's permission and asks its :class:`Guard` whether the call needs an approval
+first (see ``pebbo.approvals``). Voice, text chat and routines all run their tools through it.
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from loguru import logger
 
@@ -35,6 +39,7 @@ GUEST_UNCONFIRMED = (
     "Danach sag es mir einfach nochmal."
 )
 OWNER_ONLY = "Das darf bei mir nur der Besitzer."
+TOOL_CHANGED = "Das hat sich gerade geändert. Sag es bitte noch einmal."
 VOICE_UNSURE = (
     "Ich war mir gerade nicht sicher, wer das gesagt hat. Sag es mir bitte noch einmal in einem ganzen Satz."
 )
@@ -69,6 +74,20 @@ class ToolContext:
     # Asked right before a tool runs. ``False`` once whoever asked lost the right to, for
     # example a phone that was unpaired while the model decided. Then nothing runs.
     allowed: Callable[[], bool] | None = None
+    # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
+    # carries the call out sets it, never a model or a client. It names the channel in approvals
+    # and their log. For a routine it also says which routine's approval the call may rest on,
+    # which the approvals service then checks step by step against what the owner approved.
+    origin: str = ""
+    # Who asked for the call when that is not the person whose permissions it uses, for example
+    # the person who taught a routine that runs with the owner's approval.
+    requester: Person | None = None
+    # Whether a routine was started by the clock alone. Only the scheduler sets it. Without it, for
+    # example after somebody was heard arriving, no approval of a routine covers its calls.
+    by_clock: bool = False
+    # The hash of the token of the phone the call comes from, if it comes from one. An approval
+    # asked for through a phone is void once that pairing ends.
+    pairing: str = ""
     # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
     # turn: it may end while a tool still runs, and its question must not reach the next conversation.
     talk: Any = field(init=False)
@@ -143,12 +162,23 @@ class ContextSource:
     permission: Permission = "household"
 
 
+class Guard(Protocol):
+    """Decides right before a call runs whether it may run now (see ``pebbo.approvals``)."""
+
+    async def check(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult | None:
+        """``None`` lets the call run. A result is returned instead of running it."""
+
+    async def approve_routine(self, routine_id: int) -> None:
+        """Remember what the owner approved with a routine, right after they approved it."""
+
+
 class ToolRegistry:
     """The tools available to the action agent."""
 
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
         self._contexts: dict[str, ContextSource] = {}
+        self.guard: Guard | None = None
 
     def register(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
@@ -233,20 +263,41 @@ class ToolRegistry:
         return ToolResult("" if consent == "question" else NOT_WANTED, ok=False, outcome="unwanted")
 
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
-        """Run a tool after checking that the context still stands, the permission and, in a
-        conversation, the consent. Never raises."""
+        """Run a tool after checking that the context still stands, the permission, in a
+        conversation the consent, and the guard. Never raises."""
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(ok=False, outcome="unknown")
         if context.allowed is not None and not context.allowed():
             return ToolResult(ok=False, outcome="revoked")
+        if context.person is not None:
+            # The model took its time to decide. The person may have been removed or have another
+            # role by now, so the permission is checked for who they are at this moment.
+            context.person = context.store.person(context.person.id)
         denied = self.denial(tool, context)
         if denied is not None:
             # Something the agent chose on its own is not worth a refusal.
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
         try:
             unwanted = await self._without_consent(tool, arguments, context)
-            return unwanted if unwanted is not None else await tool.run(context, arguments)
+            if unwanted is not None:
+                return unwanted
+            # Last of all, so a request for approval is only made for what the person asked for.
+            held = await self.guard.check(tool, arguments, context) if self.guard is not None else None
+            if held is not None:
+                return held
+            # The checks took a moment. What runs must be what was checked, for who the person
+            # is now: a source may have registered the tool again, with another meaning.
+            if self._tools.get(name) is not tool:
+                return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+            if context.allowed is not None and not context.allowed():
+                return ToolResult(ok=False, outcome="revoked")
+            if context.person is not None:
+                context.person = context.store.person(context.person.id)
+            denied = self.denial(tool, context)
+            if denied is not None:
+                return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
+            return await tool.run(context, arguments)
         except Exception as error:
             logger.exception("Tool {} failed", name)
             return ToolResult(

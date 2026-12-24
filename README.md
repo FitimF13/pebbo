@@ -34,6 +34,7 @@ Pebbo holds natural spoken conversations in German on a PC or in its own body, r
 | [Running Pebbo](docs/running.md) | Setup, start, settings and measured response times |
 | [Smart home and music](docs/smart-home.md) | Connecting Home Assistant and Music Assistant through MCP |
 | [Home stack](docs/home-stack.md) | The Home Assistant and Music Assistant Pebbo installs itself: audit, isolation, first sign-in, recovery |
+| [Approvals](docs/approvals.md) | Which actions wait for a one-time approval, who gives it and what it is bound to |
 | [Development](docs/development.md) | Repository layout, setup, checks, network guard and dependency safety |
 | [Third-party models](docs/third-party.md) | Models and voices with their licences and attribution |
 | [Pebbo bodies](docs/devices.md) | Pairing and running an ESP32-S3-BOX-3 body |
