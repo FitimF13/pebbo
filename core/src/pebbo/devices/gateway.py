@@ -311,6 +311,7 @@ async def serve_body(websocket: WebSocket, voice: VoiceServices) -> None:
     store.touch_device(device.id)
     logger.info("Pebbo body {} connected", device.id)
     wake: list[Callable[[], Awaitable[None]]] = []
+    aborted: list[Callable[[], None]] = []
 
     async def on_message(message: dict[str, Any]) -> None:
         kind, state = message.get("type"), message.get("state")
@@ -319,6 +320,9 @@ async def serve_body(websocket: WebSocket, voice: VoiceServices) -> None:
             for handler in wake:
                 await handler()
         elif kind == "abort":
+            # The body stopped playing. What Pebbo was saying to one person was not heard whole.
+            for stopped in aborted:
+                stopped()
             await transport.send_json({"type": "tts", "state": "stop"})
 
     transport = BodyTransport(websocket, on_message)
@@ -330,7 +334,9 @@ async def serve_body(websocket: WebSocket, voice: VoiceServices) -> None:
 
     _CONNECTED[device.id] = websocket
     try:
-        await run_conversation(transport, voice, events=events, on_wake_handler=wake.append)
+        await run_conversation(
+            transport, voice, events=events, on_wake_handler=wake.append, on_abort_handler=aborted.append
+        )
     finally:
         if _CONNECTED.get(device.id) is websocket:
             del _CONNECTED[device.id]

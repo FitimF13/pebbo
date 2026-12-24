@@ -14,6 +14,7 @@ from clients import local_client
 from pebbo import phones
 from pebbo.app import create_app
 from pebbo.chat import ChatModel, NotPaired, TextChat
+from pebbo.delivery import delivery_for
 from pebbo.routines.storage import routine_book
 from pebbo.routines.tools import NOTHING_OPEN, SAVE_QUESTION
 from pebbo.store import Person, Store
@@ -283,17 +284,18 @@ def test_invalid_tokens_and_input_are_refused_without_a_trace(home: Home) -> Non
         assert home.write(token, text).status_code == 422, repr(text)[:20]  # type: ignore[arg-type]
     assert home.model.prompts == [] and home.chat.history(phone) == []
 
-    # Numbers no database row can have, and a time that is not a number.
+    # Numbers no database row can have, and reminder numbers that are none.
     for path in ("/api/app/reminders/{}", "/api/app/memories/{}", "/api/control/phones/{}"):
         for number in (10**30, 0, -1):
             assert home.client.delete(path.format(number), headers=bearer(token)).status_code == 422, path
     pairing = home.client.post("/api/control/phones/pairings", json={"person_id": 10**30})
     assert pairing.status_code == 422
-    for until in ("NaN", "Infinity", '"soon"'):
+    for ids in ("[NaN]", "[Infinity]", '["soon"]', "[0]", f"[{10**30}]", '"all"'):
         acknowledged = home.client.post(
-            "/api/app/notifications/ack", content=f'{{"until": {until}}}', headers=json_body
+            "/api/app/notifications/ack", content=f'{{"ids": {ids}}}', headers=json_body
         )
-        assert acknowledged.status_code == 422, until
+        assert acknowledged.status_code == 422, ids
+    asyncio.run(delivery_for(home.store).router.run())  # Nobody is near: it goes to the phone.
     notifications = home.client.get("/api/app/notifications", headers=bearer(token)).json()
     assert [notification["id"] for notification in notifications] == [reminder.id]
     assert home.client.get("/api/app/me", headers=bearer(token)).status_code == 200

@@ -4,5 +4,6 @@ export interface HealthResponse {
   version: string;
 }
 
+export * from './delivery';
 export * from './face';
 export * from './phone';
