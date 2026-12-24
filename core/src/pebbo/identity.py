@@ -36,12 +36,19 @@ Prepared and not in use: nothing in Pebbo listens with it, hands it out or reads
   the identity is as it was. Only :class:`ChangeUnclear` means that the new one is in place and
   the disk did not confirm it. A file that a failed step began is removed again. If that fails
   as well, the error says so (``left_behind``): the file stays in the identity directory, for
-  this user only, and the next request or confirmation that gets the write lock removes it,
-  also a confirmation that finds no request.
+  this user only. Every later request or confirmation that gets the write lock tries to remove
+  it before anything else, also a confirmation that finds no request. As long as that fails,
+  for example while another program keeps the file open, the attempt ends there, changes
+  nothing and says so again: a file that is still there is never passed off as removed.
 - **One request at most.** A new request first withdraws the one before it, under the lock, so
   that one has ended whatever becomes of the new one. A request whose file cannot be removed
   or taken is never passed off as ended or missing: the error says that its code can still be
   used (``request_open``).
+- **What a power failure can undo.** Removing and replacing a file is confirmed by the disk
+  where the system offers that. A request that was withdrawn or used up shortly before a power
+  failure can be open again afterwards, until its ten minutes are over, and where the disk did
+  not confirm a withdrawal the error says so. Which identity is in place after a power failure
+  during a change is what :func:`load` says, never something in between.
 - **Only the instance's own files.** The directory is always ``identity`` next to the database.
   A database or a directory that is a link, also a junction on Windows, is refused before
   anything in it is read, used up, written or cleaned: it could belong to another instance,
@@ -60,6 +67,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -107,6 +115,9 @@ _OWN_UNFINISHED = (".change-", ".claimed-", ".identity-")
 _SERVER_FILE = ".server-"
 _SERVER_FILE_LEFT = 3600.0
 _LINK = "is a link. Only the instance's own files are used, and nothing was read or changed through it."
+_UNSEEN = "The data directory of this instance cannot be looked at. Nothing was read or changed."
+# Times a certificate and the system's clock functions can hold, in seconds: 1970 until about 5100.
+_LATEST = 1e11
 
 _LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 
@@ -189,7 +200,7 @@ class ServerCredentials:
 
     def due(self, now: float | None = None) -> bool:
         """Whether it is time for the next certificate, if a later one can still be issued."""
-        moment = time.time() if now is None else now
+        moment = _now(now)
         return moment >= self.not_after - RENEW_BEFORE.total_seconds()
 
     def server_context(self, directory: Path) -> ssl.SSLContext:
@@ -197,8 +208,11 @@ class ServerCredentials:
 
         Python's ``ssl`` reads a certificate and its key from a file only. So both are written to
         ``directory``, the instance's identity directory, for the moment of loading, the key
-        encrypted with a password that never leaves this call. The file is removed again, and
-        one that an earlier call could not remove is removed once it is an hour old.
+        encrypted with a password that never leaves this call. The file is removed again. If the
+        system refuses that, for example while another program has the file open, the
+        certificate is used all the same and the file stays: nobody can read its key, because
+        the password no longer exists. Every later loading tries to remove it once it is an
+        hour old.
 
         The directory is checked like before a change, each time: nothing is written or removed
         through a link, in a directory that is open to others, or in one that is not there.
@@ -230,6 +244,7 @@ class ServerCredentials:
             raise IdentityError("The server certificate could not be loaded.") from None
         finally:
             if path is not None:
+                # One that stays is not reported: its key is of no use without the password.
                 _discard(path)
         return context
 
@@ -246,7 +261,7 @@ class Identity:
 
     @classmethod
     def generate(cls, now: float | None = None) -> Identity:
-        moment = time.time() if now is None else now
+        moment = _now(now)
         key = ec.generate_private_key(ec.SECP256R1())
         # A random name, so that the anchors of two instances are never mistaken for each other.
         # It says nothing about the instance, its computer or its people.
@@ -290,6 +305,8 @@ class Identity:
             if not limits.ca:
                 raise ValueError
             created_at = float(content["created_at"])
+            if not math.isfinite(created_at):
+                raise ValueError
         except Exception:  # Whatever a changed file makes the parsers raise: it is damaged.
             raise IdentityDamaged from None
         return cls(certificate.public_bytes(serialization.Encoding.DER), created_at, certificate, key)
@@ -326,11 +343,12 @@ class Identity:
 
         Raises:
             IdentityExpired: The anchor has ended. Nothing below it would be accepted.
-            IdentityError: The clock is earlier than the anchor's beginning.
+            IdentityError: The clock is earlier than the anchor's beginning, or ``now`` is not a
+                point in time.
             ValueError: No name, or one that cannot stand in a certificate. The message does not
                 repeat it.
         """
-        moment = time.time() if now is None else now
+        moment = _now(now)
         if moment >= self.not_after:
             raise IdentityExpired
         if _moment(moment) < self._certificate.not_valid_before_utc:
@@ -383,7 +401,7 @@ class Identity:
         Raises:
             IdentityExpired: The anchor has ended.
         """
-        moment = time.time() if now is None else now
+        moment = _now(now)
         wanted = tuple(name for name, _entry in _alternative_names(names))
         if held is not None and held.anchor == self.anchor and held.names == wanted:
             last = held.not_after >= self.not_after and moment < self.not_after
@@ -443,6 +461,19 @@ def _completes(server: ssl.SSLContext, client: ssl.SSLContext, name: str) -> boo
     except ssl.SSLError:
         pass
     return False
+
+
+def _now(now: float | None) -> float:
+    """The time to work with: the clock's, or the one that was given.
+
+    Raises:
+        IdentityError: What was given is not a point in time that a certificate can hold. With
+            it, a comparison would say that nothing ever ends.
+    """
+    moment = time.time() if now is None else now
+    if not (math.isfinite(moment) and 0 <= moment <= _LATEST):
+        raise IdentityError("The time is not one that a certificate can hold. Nothing was changed or issued.")
+    return moment
 
 
 def _moment(seconds: float) -> datetime:
@@ -514,9 +545,9 @@ def load(database: Path) -> Identity:
     """
     database = database.absolute()
     directory = default_directory(database.parent)
-    if database.is_symlink():
+    if _is_link(database):
         raise IdentityError(f"The database of this instance {_LINK}")
-    if not database.exists():
+    if not _is_there(database):
         raise IdentityError("The database of this instance cannot be opened.")
     found = restored.standing(database)
     if found == "held":
@@ -615,16 +646,20 @@ def request_change(database: Path, now: float | None = None) -> Change:
 
     The identity is as it was after each of them. An earlier request is still open if the attempt
     ended before it got the write lock and a directory it may use, because nothing was read or
-    written then, and if its file could not be removed: that error says so (``request_open``),
-    and no new request is made. After a failure to store the new request, no request is open.
+    written then, if a file that an earlier change left could not be removed, and if its own
+    file could not be removed: those errors say so (``request_open``), and no new request is
+    made. After a failure to store the new request, no request is open. If the disk did not
+    confirm the withdrawal either, the error adds that the earlier request can be open again
+    after a power failure.
     """
-    moment = time.time() if now is None else now
+    moment = _now(now)
     database = database.absolute()
     directory = default_directory(database.parent)
     with _write_lock(database):
         _private(directory)
         _sweep(directory)
         target = directory / CHANGE_FILE
+        earlier = os.path.lexists(target)
         # Before anything else, so that the earlier code is worth nothing whatever happens next.
         if not _discard(target):
             blocked = IdentityError(
@@ -664,10 +699,17 @@ def request_change(database: Path, now: float | None = None) -> Change:
                 )
                 unusable.left_behind = True
                 raise unusable from None
-        except IdentityError:
+        except IdentityError as failed:
             # So that the earlier request stays withdrawn as well, as far as the disk allows.
-            with contextlib.suppress(OSError):
+            try:
                 vault.sync_directory(directory)
+            except OSError:
+                if earlier:
+                    raise _adding(
+                        failed,
+                        "The disk did not confirm that the earlier request is withdrawn: after a power "
+                        "failure it can be open again until it is ten minutes old.",
+                    ) from None
             raise
     return Change(code, seen.partition(":")[0], moment + CHANGE_VALID)
 
@@ -681,10 +723,12 @@ def confirm_change(database: Path, code: str, now: float | None = None) -> Ident
 
     Nothing is read, used up or cleaned before the lock is held and the identity directory is
     known to be the instance's own and closed to others. An attempt that ends before that leaves
-    an open request as it is. From then on what an earlier change left is removed, also if no
-    request is open, and the request is used up by the attempt, whatever its result. The one
-    exception is a request whose file cannot be taken out of the directory: that error says
-    that it stays open (``request_open``).
+    an open request as it is. From then on what an earlier change left is removed first, also if
+    no request is open. If that fails, the attempt ends there and says so, and a request stays
+    open. Otherwise the request is used up by the attempt, whatever its result, except one whose
+    file cannot be taken out of the directory. Each error says whether a request stays open
+    (``request_open``) and whether a file was left (``left_behind``). A request that was used up
+    shortly before a power failure can be open again afterwards, until it is ten minutes old.
 
     Raises:
         ChangeRefused: No request is open, the code is not its code, it is too old, or the
@@ -697,28 +741,38 @@ def confirm_change(database: Path, code: str, now: float | None = None) -> Ident
             only. The identity is as it was. If the file that was begun could not be removed
             either, the error says so.
     """
-    moment = time.time() if now is None else now
+    moment = _now(now)
     database = database.absolute()
     directory = default_directory(database.parent)
     with _write_lock(database):
         if not _own_and_closed(directory):
             raise ChangeRefused("No change of the identity was requested.")
         # Before the request is looked for: a repeated attempt finds none and still has to remove
-        # the key that the first one could not remove.
+        # the key that the first one could not remove, or say that it is still there.
         _sweep(directory)
         request = _claim(directory)
+        # So that it stays used up over a power failure, as far as the disk allows.
+        with contextlib.suppress(OSError):
+            vault.sync_directory(directory)
         try:
             expected, seen = str(request["code"]), str(request["seen"])
             expires_at = float(request["expires_at"])
-            if request["version"] != VERSION:
+            # A changed file can hold a time that never passes.
+            if request["version"] != VERSION or not math.isfinite(expires_at):
                 raise ValueError
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             raise ChangeRefused("The request cannot be read. Request the change again.") from None
         # As bytes: a changed file can hold any text in place of the hash, also half a character.
         if not hmac.compare_digest(_hashed(code).encode("ascii"), expected.encode("utf-8", "surrogatepass")):
             raise ChangeRefused("This is not the code of the request. Request the change again.")
         if moment >= expires_at:
             raise ChangeRefused("The request is too old. Request the change again.")
+        if expires_at > moment + CHANGE_VALID:
+            # Also after the clock was set back: no request made now would last that long.
+            raise ChangeRefused(
+                "The request ends later than a request can by the clock of this computer. Request "
+                "the change again."
+            )
         if _seen(directory) != seen:
             raise ChangeRefused("The identity changed after the request. Request the change again.")
         identity = Identity.generate(moment)
@@ -764,7 +818,7 @@ def _write_lock(database: Path) -> Iterator[None]:
         IdentityError: There is no such database, it is a link, or it stayed locked for too long.
     """
     database = database.absolute()
-    if database.is_symlink():
+    if _is_link(database):
         raise IdentityError(f"The database of this instance {_LINK}")
     if restored.is_work_directory(database.parent):
         raise IdentityHeld
@@ -808,7 +862,8 @@ def _claim(directory: Path) -> dict[str, Any]:
     Raises:
         ChangeRefused: There is no request.
         IdentityError: There is one, but its file cannot be taken, for example while another
-            program has it open. It stays open, and the error says so.
+            program has it open. It stays open, and the error says so. Or it was taken and the
+            file cannot be removed: then it is used up, and the error says that a file was left.
     """
     claimed = directory / f".claimed-{secrets.token_hex(8)}"
     try:
@@ -826,10 +881,16 @@ def _claim(directory: Path) -> dict[str, Any]:
     try:
         if not (claimed.is_symlink() or claimed.is_junction()):
             content = json.loads(claimed.read_bytes().decode("utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         pass
-    finally:
-        _discard(claimed)
+    if not _discard(claimed):
+        used = IdentityError(
+            "The request was used up, but its file could not be removed. It holds no key and not the "
+            "code. It stays in the identity directory, for this user only, until a later attempt "
+            "removes it. The identity is as it was. Request the change again."
+        )
+        used.left_behind = True
+        raise used
     return content if isinstance(content, dict) else {}
 
 
@@ -841,12 +902,12 @@ def _own_and_closed(directory: Path) -> bool:
     database is not locked, or of another program.
 
     Raises:
-        IdentityError: It is a link, also a junction on Windows.
+        IdentityError: It is a link, also a junction on Windows, or nobody can tell what it is.
         IdentityExposed: The directory is not kept for this user only.
     """
-    if directory.is_symlink() or directory.is_junction():
+    if _is_link(directory):
         raise IdentityError(f"The identity directory {_LINK}")
-    if not directory.exists():
+    if not _is_there(directory):
         return False
     if not _is_private(directory):
         raise IdentityExposed
@@ -881,6 +942,31 @@ def _private(directory: Path) -> None:
         raise IdentityExposed
 
 
+def _is_link(path: Path) -> bool:
+    """Whether a link stands in this place, also a junction on Windows.
+
+    Raises:
+        IdentityError: Nobody can tell, for example because this user may not enter a directory
+            above it. The system's own error would name the place.
+    """
+    try:
+        return path.is_symlink() or path.is_junction()
+    except OSError:
+        raise IdentityError(_UNSEEN) from None
+
+
+def _is_there(path: Path) -> bool:
+    """Whether something stands in this place.
+
+    Raises:
+        IdentityError: Nobody can tell.
+    """
+    try:
+        return path.exists()
+    except OSError:
+        raise IdentityError(_UNSEEN) from None
+
+
 def _is_private(directory: Path) -> bool:
     """Whether the directory is kept for this user only. One that cannot be asked is not."""
     try:
@@ -891,38 +977,72 @@ def _is_private(directory: Path) -> bool:
 
 def _sweep(directory: Path) -> None:
     """Remove what an earlier change left. Only while holding the write lock, in a directory that
-    was checked to be the instance's own.
+    was checked to be the instance's own, and before anything is withdrawn, used up or written.
 
     Such a file can hold the key of an identity that never was in place: a change was killed, or
     it could not remove the file and said so. The files a server certificate is loaded from are
     not touched here, because they are written without the lock.
+
+    Raises:
+        IdentityError: Such a file is still there, or the directory cannot be listed. Nothing
+            else was done, and the error says whether a request stays open.
     """
-    with contextlib.suppress(OSError):
-        for path in directory.iterdir():
-            if path.name.startswith(_OWN_UNFINISHED) and _plain_file(path):
-                _discard(path)
+    try:
+        left = [
+            path
+            for path in directory.iterdir()
+            if path.name.startswith(_OWN_UNFINISHED) and _plain_file(path)
+        ]
+    except OSError:
+        raise _stopped(directory, "The identity directory cannot be read.") from None
+    held = [path for path in left if not _discard(path)]
+    if held:
+        about = (
+            "It can hold the key of an identity that never came into use."
+            if any(path.name.startswith(".identity-") for path in held)
+            else "It holds no key."
+        )
+        still_there = _stopped(
+            directory,
+            f"A file that an earlier change left could not be removed. {about} It stays in the identity "
+            "directory, for this user only, and the next attempt tries again.",
+        )
+        still_there.left_behind = True
+        raise still_there
+
+
+def _stopped(directory: Path, why: str) -> IdentityError:
+    """The error of a change that ended before it withdrew, used up or wrote anything."""
+    stopped = IdentityError(f"{why} Nothing was changed.")
+    if os.path.lexists(directory / CHANGE_FILE):
+        stopped = _adding(stopped, "A request that is open stays open until it is ten minutes old.")
+        stopped.request_open = True
+    return stopped
 
 
 def _sweep_server_files(directory: Path) -> None:
-    """Remove files a server certificate was loaded from that an earlier call could not remove.
+    """Try to remove files a server certificate was loaded from that an earlier call left.
 
     Only in a directory that was checked. Loading takes a moment, so one that is an hour old is
-    in nobody's use. Its key is encrypted with a password that no longer exists.
+    in nobody's use. Its key is encrypted with a password that no longer exists, so one that
+    cannot be removed now either is left for the next call.
     """
     limit = time.time() - _SERVER_FILE_LEFT
     with contextlib.suppress(OSError):
         for path in directory.iterdir():
-            if path.name.startswith(_SERVER_FILE) and _plain_file(path):
-                with contextlib.suppress(OSError):
-                    if path.lstat().st_mtime < limit:
-                        _discard(path)
+            if path.name.startswith(_SERVER_FILE) and _plain_file(path) and path.lstat().st_mtime < limit:
+                _discard(path)
 
 
 def _plain_file(path: Path) -> bool:
-    """Whether this is a file as this module writes them: no link and no directory."""
+    """Whether this is a file as this module writes them: no link and no directory.
+
+    Raises:
+        OSError: Nobody can tell.
+    """
     try:
         return stat.S_ISREG(path.lstat().st_mode)
-    except OSError:
+    except FileNotFoundError:
         return False
 
 

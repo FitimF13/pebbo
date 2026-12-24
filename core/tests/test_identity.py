@@ -12,6 +12,7 @@ import errno
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -1350,6 +1351,8 @@ def test_a_request_that_could_not_be_stored_ends_the_one_before_it(
     assert not failed.value.left_behind
     assert not failed.value.request_open
     assert "No request is open" in str(failed.value)
+    # Only a disk that confirmed the withdrawal keeps it over a power failure.
+    assert ("power failure" in str(failed.value)) == (failing == "confirmed by the disk")
 
 
 def test_an_earlier_request_that_cannot_be_withdrawn_is_reported_as_still_valid(
@@ -1371,7 +1374,6 @@ def test_an_earlier_request_that_cannot_be_withdrawn_is_reported_as_still_valid(
     assert identity.confirm_change(home.database, earlier.code).fingerprint != home.identity.fingerprint
 
 
-# Finding 2: a repeated confirmation cleans up, also when no request is open any more.
 def test_a_repeated_confirmation_removes_the_key_the_first_one_could_not_remove(
     home: Instance, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1407,6 +1409,233 @@ def test_a_request_whose_file_cannot_be_taken_is_not_reported_as_missing(
     monkeypatch.undo()
     assert identity.load(home.database) == home.identity
     assert identity.confirm_change(home.database, change.code).fingerprint != home.identity.fingerprint
+
+
+def test_a_key_that_stays_held_stops_every_later_change_and_is_named_each_time(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another program keeps the file open for longer than one attempt."""
+    change = identity.request_change(home.database)
+    monkeypatch.setattr(identity, "_discard", held_open(".identity-"))
+    with monkeypatch.context() as first:
+        first.setattr(os, "replace", in_use)
+        with pytest.raises(identity.IdentityError, match="could not be removed"):
+            identity.confirm_change(home.database, change.code)
+    [left] = [path for path in home.directory.iterdir() if path.name.startswith(".identity-")]
+
+    for attempt in (
+        lambda: identity.confirm_change(home.database, change.code),
+        lambda: identity.request_change(home.database),
+        lambda: identity.confirm_change(home.database, "0000-0000-0000"),
+    ):
+        with pytest.raises(identity.IdentityError, match="could not be removed") as stopped:
+            attempt()
+        # Not passed off as removed, and not as an ordinary refusal either.
+        assert stopped.value.left_behind
+        assert not isinstance(stopped.value, identity.ChangeRefused)
+        assert "key" in str(stopped.value)
+        assert left.name not in str(stopped.value) and str(home.directory.parent) not in str(stopped.value)
+        # Nothing new was begun next to it.
+        assert files(home.directory) == [left.name, identity.IDENTITY_FILE]
+        assert identity.load(home.database) == home.identity
+
+    # Once the other program lets go, the next request removes it.
+    monkeypatch.undo()
+    later = identity.request_change(home.database)
+    assert files(home.directory) == [identity.CHANGE_FILE, identity.IDENTITY_FILE]
+    assert identity.confirm_change(home.database, later.code).fingerprint != home.identity.fingerprint
+
+
+def test_a_request_that_is_open_next_to_a_held_file_is_reported_as_open(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier = identity.request_change(home.database)
+    (home.directory / ".identity-killed").write_bytes(identity.Identity.generate().document())
+    monkeypatch.setattr(identity, "_discard", held_open(".identity-"))
+
+    for attempt in (
+        lambda: identity.request_change(home.database),
+        lambda: identity.confirm_change(home.database, earlier.code),
+    ):
+        with pytest.raises(identity.IdentityError, match="could not be removed") as stopped:
+            attempt()
+        assert stopped.value.left_behind
+        assert stopped.value.request_open
+        assert "stays open" in str(stopped.value)
+
+    monkeypatch.undo()
+    assert files(home.directory) == [".identity-killed", identity.CHANGE_FILE, identity.IDENTITY_FILE]
+    assert identity.confirm_change(home.database, earlier.code).fingerprint != home.identity.fingerprint
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+
+
+def test_a_used_request_whose_file_stays_held_is_not_reported_as_removed(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    change = identity.request_change(home.database)
+    monkeypatch.setattr(identity, "_discard", held_open(".claimed-"))
+
+    with pytest.raises(identity.IdentityError, match="used up") as used:
+        identity.confirm_change(home.database, change.code)
+    assert used.value.left_behind
+    assert not used.value.request_open
+    assert identity.load(home.database) == home.identity
+    # It holds a hash and no key, and the message of the next attempt says which of the two.
+    with pytest.raises(identity.IdentityError, match="could not be removed") as stopped:
+        identity.request_change(home.database)
+    assert stopped.value.left_behind
+    assert "holds no key" in str(stopped.value)
+    [left] = [name for name in files(home.directory) if name != identity.IDENTITY_FILE]
+    assert left.startswith(".claimed-")
+
+    monkeypatch.undo()
+    with pytest.raises(identity.ChangeRefused, match="No change"):
+        identity.confirm_change(home.database, change.code)
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+
+
+def test_only_files_this_module_writes_are_removed_as_leftovers(tmp_path: Path, home: Instance) -> None:
+    """A directory or a link with such a name was put there by someone else."""
+    foreign = tmp_path / "Andere Anwendung"
+    theirs = another_application(foreign)
+    folder = home.directory / ".identity-folder"
+    folder.mkdir()
+    (folder / "notes.txt").write_bytes(b"synthetic")
+    link_directory(home.directory / ".claimed-link", foreign)
+    here = files(home.directory)
+
+    own = give_identity(home.database)
+
+    assert files(home.directory) == here
+    assert files(folder) == ["notes.txt"]
+    assert files(foreign) == theirs
+    assert identity.load(home.database) == own
+
+
+def test_a_directory_that_cannot_be_listed_stops_a_change_without_naming_it(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    change = identity.request_change(home.database)
+    listing = Path.iterdir
+
+    def closed(self: Path) -> Iterator[Path]:
+        if self == home.directory:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return listing(self)
+
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(Path, "iterdir", closed)
+        for attempt in (
+            lambda: identity.request_change(home.database),
+            lambda: identity.confirm_change(home.database, change.code),
+        ):
+            with pytest.raises(identity.IdentityError, match="cannot be read") as stopped:
+                attempt()
+            assert str(home.directory.parent) not in str(stopped.value)
+            assert stopped.value.request_open
+
+    assert identity.confirm_change(home.database, change.code).fingerprint != home.identity.fingerprint
+
+
+def test_a_place_that_cannot_be_looked_at_is_reported_without_its_path(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As a data directory that this user may not enter: the system's error names the path."""
+    credentials = home.identity.issue([ADDRESS])
+    is_link = Path.is_symlink
+
+    def closed(self: Path) -> bool:
+        if home.database.parent in (self, *self.parents):
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return is_link(self)
+
+    monkeypatch.setattr(Path, "is_symlink", closed)
+    for attempt in (
+        lambda: identity.load(home.database),
+        lambda: identity.request_change(home.database),
+        lambda: identity.confirm_change(home.database, "0000-0000-0000"),
+        lambda: credentials.server_context(home.directory),
+        lambda: identity.check_handshake(credentials, home.directory),
+    ):
+        with pytest.raises(identity.IdentityError) as stopped:
+            attempt()
+        assert str(home.database.parent) not in str(stopped.value)
+    monkeypatch.undo()
+
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+    assert identity.load(home.database) == home.identity
+
+
+NO_POINT_IN_TIME = [math.nan, math.inf, -math.inf, 1e300, -1e300]
+
+
+@pytest.mark.parametrize("moment", NO_POINT_IN_TIME)
+def test_a_time_that_is_no_point_in_time_changes_and_issues_nothing(home: Instance, moment: float) -> None:
+    change = identity.request_change(home.database)
+    for attempt in (
+        lambda: identity.request_change(home.database, now=moment),
+        lambda: identity.confirm_change(home.database, change.code, now=moment),
+        lambda: identity.Identity.generate(moment),
+        lambda: home.identity.issue([ADDRESS], moment),
+        lambda: home.identity.current(None, [ADDRESS], moment),
+    ):
+        with pytest.raises(identity.IdentityError):
+            attempt()
+
+    # Nothing was used up or withdrawn by it.
+    assert files(home.directory) == [identity.CHANGE_FILE, identity.IDENTITY_FILE]
+    assert identity.confirm_change(home.database, change.code).fingerprint != home.identity.fingerprint
+
+
+@pytest.mark.parametrize("expires", ["NaN", "Infinity", "-Infinity", "1e999", "1" + "0" * 400, "later"])
+def test_a_request_file_with_an_end_that_is_no_end_is_refused(home: Instance, expires: str) -> None:
+    """A changed file must not make a code last for ever."""
+    now = time.time()
+    change = identity.request_change(home.database, now=now)
+    path = home.directory / identity.CHANGE_FILE
+    content = json.loads(path.read_bytes())
+    written = repr(now + 3600) if expires == "later" else expires
+    path.write_text(json.dumps(content | {"expires_at": "@"}).replace('"@"', written), encoding="ascii")
+
+    with pytest.raises(identity.ChangeRefused):
+        identity.confirm_change(home.database, change.code, now=now + 1)
+
+    assert identity.load(home.database) == home.identity
+    assert files(home.directory) == [identity.IDENTITY_FILE]
+
+
+def test_an_identity_file_with_a_time_that_is_no_point_in_time_is_damaged(home: Instance) -> None:
+    path = home.directory / identity.IDENTITY_FILE
+    content = json.loads(path.read_bytes())
+    path.write_text(json.dumps(content | {"created_at": math.nan}), encoding="ascii")
+
+    with pytest.raises(identity.IdentityDamaged):
+        identity.load(home.database)
+
+
+def test_a_server_file_that_stays_held_holds_no_readable_key_and_is_removed_later(
+    home: Instance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(identity, "_discard", held_open(".server-"))
+
+    served = [home.serve(), home.serve()]
+
+    assert all(talk(server, home.phone(), ADDRESS).arrived == TOKEN for server in served)
+    left = [path for path in home.directory.iterdir() if path.name.startswith(".server-")]
+    assert len(left) == 2
+    for path in left:
+        assert b"BEGIN ENCRYPTED PRIVATE KEY" in path.read_bytes()
+        assert b"BEGIN PRIVATE KEY" not in path.read_bytes()
+        os.utime(path, (time.time() - 2 * 3600,) * 2)
+    # Still held: the next loading cannot remove them either and works all the same.
+    assert talk(home.serve(), home.phone(), ADDRESS).arrived == TOKEN
+    assert len(files(home.directory)) == 4
+    monkeypatch.undo()
+    for path in home.directory.iterdir():
+        if path.name.startswith(".server-"):
+            os.utime(path, (time.time() - 2 * 3600,) * 2)
+    home.serve()
+    assert files(home.directory) == [identity.IDENTITY_FILE]
 
 
 @pytest.mark.parametrize(
