@@ -87,13 +87,6 @@ def _on_day(routine: Routine, day: date, zone: tzinfo) -> Iterator[Occurrence]:
             yield Occurrence(moment, f"{solar_day.isoformat()} {trigger['type']} {minutes:+d}")
 
 
-def scheduled_today(routine: Routine, reference: datetime) -> datetime | None:
-    """The day's scheduled time, even for a paused routine or a time already past."""
-    if reference.tzinfo is None:
-        return None
-    return next((item.moment for item in _on_day(routine, reference.date(), reference.tzinfo)), None)
-
-
 def next_occurrence(
     routine: Routine, now: datetime, *, backup_at: float | None, days_ahead: int = 0
 ) -> datetime | None:
@@ -106,7 +99,7 @@ def next_occurrence(
 
 
 def _undecided(routine: Routine, item: Occurrence, backup_at: float | None) -> bool:
-    """Whether a restored copy cannot tell if the first of two equal times started the routine.
+    """Whether nobody can tell if the first of two equal times started the routine.
 
     The backup would hold the reservation of a start made before it. The instance it was made of
     may still have started the routine afterwards: at a first time that came later, or in a late
@@ -116,8 +109,16 @@ def _undecided(routine: Routine, item: Occurrence, backup_at: float | None) -> b
 
     The upper end is the routine's last change and not the release of the copy: the copy never
     learns when the earlier instance was switched off, and both may run side by side for a while.
+
+    The same holds, in any instance, for a first time from when starts were not reserved or were
+    not handed on: see ``pebbo.routines.storage.forget_starts_in``.
     """
-    if backup_at is None or item.earlier is None or routine.created_at > backup_at:
+    if item.earlier is None:
+        return False
+    unknown = routine.starts_unknown_until
+    if unknown is not None and item.earlier <= unknown:
+        return True
+    if backup_at is None or routine.created_at > backup_at:
         return False
     return backup_at - BACKUP_KNOWS.total_seconds() < item.earlier <= routine.changed_at
 

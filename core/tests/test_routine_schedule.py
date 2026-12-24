@@ -468,6 +468,8 @@ def test_a_preview_takes_no_start_and_a_start_is_no_change(
     tick(scheduler, due + timedelta(seconds=2))
     assert len(lights.calls) == 1
     # Whoever was shown the routine before it ran can still decide about it.
+    wall = SimpleNamespace(time=lambda: due.timestamp() + 5)
+    monkeypatch.setattr("pebbo.routines.storage.time", wall)
     [current] = scheduler.book.routines()
     assert current.version == routine.version and scheduler.book.set_status(routine, "paused")
     # Paused and resumed after its time: today's start stays taken, tomorrow's is free.
@@ -508,6 +510,41 @@ def test_a_database_from_before_starts_were_reserved(tmp_path: Path, monkeypatch
         tick(scheduler, instant + timedelta(seconds=2))
         assert len(lights.calls) == (1, 1, 2)[index]
         database.close()
+
+
+def test_an_update_between_two_equal_times_does_not_repeat_what_the_earlier_version_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
+    file = tmp_path / "home.sqlite3"
+    database = Store(file)
+    person = database.add_person("Alex", "owner")
+    active_routine(database, person, trigger={"type": "time", "at": "02:30"}, actions=[LIGHT])
+    database.close()
+    first, second = (datetime.fromisoformat(text) for text in FOLDS[0][2:])
+    with sqlite3.connect(file) as old:
+        old.execute("ALTER TABLE routines DROP COLUMN reserved_start")
+    old.close()
+
+    # The earlier version ran until a quarter past the first 02:30 and may have started the routine.
+    # Nothing in its database says so, and an empty value would say that it did not.
+    updated = first.timestamp() + 900
+    monkeypatch.setattr("pebbo.routines.storage.time", SimpleNamespace(time=lambda: updated))
+    database = Store(file)
+    lights = Lights()
+    scheduler = RoutineScheduler(database, registry_with_lights(lights))
+    [kept] = scheduler.book.routines()
+    assert kept.starts_unknown_until == updated
+    before = (second - timedelta(seconds=3)).astimezone(clock.timezone())
+    assert today_routines(database, person, before) == []
+    tick(scheduler, second - timedelta(seconds=3))
+    tick(scheduler, second + timedelta(seconds=2))
+    assert not lights.calls and scheduler.book.runs() == []
+    monday = datetime.fromisoformat("2027-11-01T01:30Z")
+    tick(scheduler, monday - timedelta(seconds=3))
+    tick(scheduler, monday + timedelta(seconds=2))
+    assert len(lights.calls) == 1
+    database.close()
 
 
 # Where the calendar day runs ahead of the sun's day in UTC -------------------------------

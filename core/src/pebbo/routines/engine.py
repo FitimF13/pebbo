@@ -26,7 +26,6 @@ from pebbo import clock
 from pebbo.presence import PresenceEvent, PresenceService, presence_for
 from pebbo.routines.model import Names, describe_action, describe_condition, describe_trigger
 from pebbo.routines.schedule import occurrence
-from pebbo.routines.schedule import scheduled_today as scheduled_today
 from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, RunResult, routine_book
 from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolContext, ToolRegistry

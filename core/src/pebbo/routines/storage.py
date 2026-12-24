@@ -11,7 +11,8 @@ happened, ``changed_at``, so a time that had passed by then does not start the c
 The clock starts a routine once for a planned time. The scheduler writes that time into
 ``reserved_start`` before anything can happen, in one statement that expects the version it checked
 and another time than the one it reserves. The value stays with the routine through changes and
-restarts, and does not depend on the run log, which keeps only the newest runs.
+restarts, and does not depend on the run log, which keeps only the newest runs. Where nobody knows
+which planned times started a routine, the value says up to when: see ``forget_starts_in``.
 """
 
 from __future__ import annotations
@@ -61,6 +62,7 @@ CREATE TABLE IF NOT EXISTS routines (
     -- When someone last changed it. 0 in a database from before this was stored.
     changed_at REAL NOT NULL DEFAULT 0,
     -- The planned time the clock last started it for. '' if none yet. See RoutineBook.reserve.
+    -- Or up to when its starts are unknown. See forget_starts_in.
     reserved_start TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS routine_runs (
@@ -80,6 +82,10 @@ CREATE INDEX IF NOT EXISTS routine_runs_by_routine ON routine_runs (routine_id, 
 def _random() -> str:
     """A value no routine ever had, also none that a restored backup does not know."""
     return secrets.token_hex(16)
+
+
+# What ``reserved_start`` begins with where it holds no planned time, see ``forget_starts_in``.
+UNKNOWN_UNTIL = "unknown until "
 
 
 @dataclass(frozen=True)
@@ -110,6 +116,13 @@ class Routine:
     changed_at: float
     # The planned time the clock last started it for. That time does not start it again.
     reserved_start: str
+
+    @property
+    def starts_unknown_until(self) -> float | None:
+        """Up to when nobody knows which planned times started it. ``None`` if that is known."""
+        if not self.reserved_start.startswith(UNKNOWN_UNTIL):
+            return None
+        return float(self.reserved_start.removeprefix(UNKNOWN_UNTIL))
 
     @property
     def waiting_for_owner(self) -> bool:
@@ -362,6 +375,19 @@ def add_missing_columns(db: sqlite3.Connection) -> None:
     ):
         if column not in columns:
             db.execute(f"ALTER TABLE routines ADD COLUMN {column} {kind}")
+            if column == "reserved_start":
+                forget_starts_in(db, time.time())
+
+
+def forget_starts_in(db: sqlite3.Connection, now: float) -> None:
+    """Note for every routine that nobody knows which planned times started it up to now.
+
+    That is so in a database from before starts were reserved, and in a copy of a restored copy:
+    the first copy could not tell what the instance before it had started, and reserved nothing
+    for it. An empty value would say that nothing started. The scheduler then leaves out the second
+    of two equal times whose first lay before this moment. The next reservation replaces the note.
+    """
+    db.execute("UPDATE routines SET reserved_start = ?", (f"{UNKNOWN_UNTIL}{now!r}",))
 
 
 def stop_all_in(db: sqlite3.Connection, now: float) -> int:

@@ -225,7 +225,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     """Remove what must not have an effect any more. What people told Pebbo stays."""
     from pebbo.approvals.storage import void_in
     from pebbo.delivery.book import adopt_earlier_in
-    from pebbo.routines.storage import stop_all_in
+    from pebbo.routines.storage import forget_starts_in, stop_all_in
     from pebbo.store import forget_voices_in
 
     def ended(statement: str) -> int:
@@ -249,6 +249,10 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     homes = _forget_moved_homes(db)
     requests = void_in(db, now)
     routines = stop_all_in(db, now)
+    if restored.found_in(db) is not None:
+        # A copy of a copy. The mark below keeps only the time of this backup, and the first copy
+        # could not tell what the instance before it had started (decision 141).
+        forget_starts_in(db, now)
     restored.mark_in(db, backup_at, now)
     return [
         Item(

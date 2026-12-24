@@ -4,16 +4,18 @@ Every instance is a fresh temporary directory with a made-up person, a simulated
 controlled clock.
 
 Two kinds of tests. Those that take ``cli`` make, restore and release a backup with the real
-commands. Such a backup is made now, by the real clock, so it is always older than the simulated
-nights. The two tests around the moment of the backup need one made at a chosen second of the
-test clock. They take no ``cli`` and use ``copy_of``, which writes the restore's own mark into a
-fresh database with the functions of ``pebbo.restored``, and do not run the commands.
+commands. ``brought_back`` sets the clock the two commands read, so the backup is made and restored
+at a moment of the test clock, and no test depends on the day it runs. The cases around the
+moment of the backup, and the one without a repeated time, need many such moments. They take no
+``cli`` and use ``copy_of``, which writes the restore's own mark into a fresh database with the
+functions of ``pebbo.restored``, and do not run the commands.
 """
 
 from __future__ import annotations
 
 import asyncio
 import sqlite3
+import time
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -46,10 +48,26 @@ def zurich(monkeypatch: pytest.MonkeyPatch) -> None:
     assert str(clock.timezone()) == "Europe/Zurich"
 
 
-def brought_back(cli: Cli, data_dir: Path, target: Path, into: Path) -> Path:
-    """Back the instance up and restore it. The copy waits for its review and starts nothing."""
-    assert cli("create", target, "--data-dir", data_dir)[0] == 0
-    assert cli("restore", target, "--into", into)[0] == 0
+def storage_clock(monkeypatch: pytest.MonkeyPatch, moment: datetime) -> None:
+    """Set the clock of the routine tables. They keep it until it is set again."""
+    monkeypatch.setattr("pebbo.routines.storage.time", SimpleNamespace(time=moment.timestamp))
+
+
+def brought_back(
+    cli: Cli, data_dir: Path, target: Path, into: Path, monkeypatch: pytest.MonkeyPatch, made: datetime
+) -> Path:
+    """Back the instance up at a moment of the test clock and restore it a minute later.
+
+    The copy waits for its review and starts nothing.
+    """
+    later = SimpleNamespace(
+        time=(made + timedelta(minutes=1)).timestamp, strftime=time.strftime, gmtime=time.gmtime
+    )
+    with monkeypatch.context() as wall:
+        wall.setattr("pebbo.archive.time", SimpleNamespace(time=made.timestamp))
+        wall.setattr("pebbo.setup.restore.time", later)
+        assert cli("create", target, "--data-dir", data_dir)[0] == 0
+        assert cli("restore", target, "--into", into)[0] == 0
     with pytest.raises(restored.NotReleased):
         Store(into / "pebbo.sqlite3")
     return into / "pebbo.sqlite3"
@@ -59,7 +77,7 @@ def resume(store: Store, monkeypatch: pytest.MonkeyPatch, moment: datetime) -> N
     """Resume the one routine at a moment of the test clock, which the routine tables keep from then on."""
     [paused] = routine_book(store).routines()
     assert (paused.status, paused.approved_by) == ("paused", None)
-    monkeypatch.setattr("pebbo.routines.storage.time", SimpleNamespace(time=moment.timestamp))
+    storage_clock(monkeypatch, moment)
     assert routine_book(store).activate(paused)
 
 
@@ -67,18 +85,19 @@ def test_nothing_planned_starts_from_a_restored_instance_until_someone_resumes_i
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     zurich(monkeypatch)
+    due = datetime(2027, 7, 5, 7, 0, tzinfo=clock.timezone())
+    storage_clock(monkeypatch, due - timedelta(days=3))
     store = Store(database)
     person = store.add_person("Alex", "owner")
     active_routine(store, person, trigger={"type": "time", "at": "07:00"}, actions=[LIGHT])
     store.close()
-    copy = brought_back(cli, data_dir, target, into)
+    copy = brought_back(cli, data_dir, target, into, monkeypatch, made=due - timedelta(days=2))
     assert release(cli, into)[0] == 0
     zurich(monkeypatch)
 
     store = Store(copy)
     lights = Lights()
     scheduler = RoutineScheduler(store, registry_with_lights(lights))
-    due = datetime(2027, 7, 5, 7, 0, tzinfo=clock.timezone())
     # Released, but nobody resumed the routine: its time passes without a start or a reservation.
     yesterday = due - timedelta(days=1)
     assert today_routines(store, person, yesterday - timedelta(hours=1)) == []
@@ -105,6 +124,7 @@ def test_resuming_a_restored_routine_does_not_repeat_the_start_the_backup_knows(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     zurich(monkeypatch)
+    storage_clock(monkeypatch, FIRST - timedelta(days=1))
     store = Store(database)
     person = store.add_person("Alex", "owner")
     active_routine(store, person, trigger={"type": "time", "at": "02:30"}, actions=[LIGHT])
@@ -114,15 +134,18 @@ def test_resuming_a_restored_routine_does_not_repeat_the_start_the_backup_knows(
     tick(scheduler, FIRST + timedelta(seconds=2))
     assert len(lights.calls) == 1
     store.close()
-    copy = brought_back(cli, data_dir, target, into)
+    # Backed up 25 minutes after the first 02:30, late enough for the backup to know of the start.
+    made = FIRST + timedelta(minutes=25)
+    copy = brought_back(cli, data_dir, target, into, monkeypatch, made=made)
     assert release(cli, into)[0] == 0
     zurich(monkeypatch)
 
     # Restored, released and resumed between the two 02:30 of that night.
     store = Store(copy)
-    [kept] = routine_book(store).routines()
-    assert kept.reserved_start == "2027-10-31 02:30"
-    resume(store, monkeypatch, FIRST + timedelta(minutes=15))
+    book = routine_book(store)
+    [kept] = book.routines()
+    assert (kept.reserved_start, book.backup_at) == ("2027-10-31 02:30", made.timestamp())
+    resume(store, monkeypatch, FIRST + timedelta(minutes=40))
     scheduler = RoutineScheduler(store, registry_with_lights(lights))
     before = (SECOND - timedelta(seconds=3)).astimezone(clock.timezone())
     assert today_routines(store, person, before) == []
@@ -141,16 +164,17 @@ def test_a_restored_device_routine_still_skips_a_time_the_clock_leaves_out(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     zurich(monkeypatch)
+    jump = datetime.fromisoformat("2027-03-28T01:00Z")
+    storage_clock(monkeypatch, jump - timedelta(days=2))
     store = Store(database)
     person = store.add_person("Alex", "owner")
     active_routine(store, person, trigger={"type": "time", "at": "02:55"}, actions=[LIGHT])
     store.close()
-    copy = brought_back(cli, data_dir, target, into)
+    copy = brought_back(cli, data_dir, target, into, monkeypatch, made=jump - timedelta(days=1))
     assert release(cli, into)[0] == 0
     zurich(monkeypatch)
 
     store = Store(copy)
-    jump = datetime.fromisoformat("2027-03-28T01:00Z")
     resume(store, monkeypatch, jump - timedelta(minutes=10))
     lights = Lights()
     scheduler = RoutineScheduler(store, registry_with_lights(lights))
@@ -174,25 +198,27 @@ def test_a_copy_resumed_between_two_equal_times_leaves_the_second_one_out(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     zurich(monkeypatch)
+    storage_clock(monkeypatch, FIRST - timedelta(days=2))
     store = Store(database)
     person = store.add_person("Alex", "owner")
     trigger = {"type": "time", "at": "02:30"}
     active_routine(store, person, name="Alt", trigger=trigger, actions=[ROOMS[0]])
     store.close()
-    # The backup is older than that night. What the instance it was made of did at the first 02:30
-    # is not in it: it may have switched the lamp, or have been off.
-    copy = brought_back(cli, data_dir, target, into)
+    # The backup is a day older than that night. What the instance it was made of did at the first
+    # 02:30 is not in it: it may have switched the lamp, or have been off.
+    made = FIRST - timedelta(days=1)
+    copy = brought_back(cli, data_dir, target, into, monkeypatch, made=made)
     assert release(cli, into)[0] == 0
     zurich(monkeypatch)
 
     store = Store(copy)
+    assert routine_book(store).backup_at == made.timestamp()
     resume(store, monkeypatch, FIRST + timedelta(minutes=15))
     # A routine taught in the copy after the restore is no one's but the copy's.
-    with monkeypatch.context() as wall:
-        wall.setattr("pebbo.routines.storage.time", SimpleNamespace(time=lambda: FIRST.timestamp() + 960))
-        fresh = routine_book(store).add(
-            person.id, "Neu", "", trigger, [], [ROOMS[1]], cooldown_minutes=0, daily_limit=5, status="active"
-        )
+    storage_clock(monkeypatch, FIRST + timedelta(minutes=16))
+    fresh = routine_book(store).add(
+        person.id, "Neu", "", trigger, [], [ROOMS[1]], cooldown_minutes=0, daily_limit=5, status="active"
+    )
     lights = Lights()
     scheduler = RoutineScheduler(store, registry_with_lights(lights))
     before = (SECOND - timedelta(seconds=3)).astimezone(clock.timezone())
@@ -326,15 +352,20 @@ def test_a_backup_from_before_starts_were_reserved_is_restored(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     zurich(monkeypatch)
+    storage_clock(monkeypatch, FIRST - timedelta(days=1))
     store = Store(database)
     person = store.add_person("Alex", "owner")
-    routine = active_routine(store, person, trigger={"type": "time", "at": "07:00"}, actions=[LIGHT])
+    routine = active_routine(store, person, trigger={"type": "time", "at": "02:30"}, actions=[LIGHT])
     store.close()
     with closing(sqlite3.connect(database)) as old, old:
         old.execute("ALTER TABLE routines DROP COLUMN reserved_start")
         assert "reserved_start" not in {row[1] for row in old.execute("PRAGMA table_info(routines)")}
 
-    copy = brought_back(cli, data_dir, target, into)
+    # The earlier Pebbo may have started the routine at the first 02:30. Its backup, made 25 minutes
+    # later, has no place where it could say so.
+    brought = FIRST + timedelta(minutes=26)
+    storage_clock(monkeypatch, brought)
+    copy = brought_back(cli, data_dir, target, into, monkeypatch, made=brought - timedelta(minutes=1))
     assert release(cli, into)[0] == 0
     zurich(monkeypatch)
     # The instance the backup was made of is untouched, the copy has the column.
@@ -342,5 +373,65 @@ def test_a_backup_from_before_starts_were_reserved_is_restored(
         assert "reserved_start" not in {row[1] for row in old.execute("PRAGMA table_info(routines)")}
     store = Store(copy)
     [found] = routine_book(store).routines()
-    assert (found.uid, found.status, found.reserved_start) == (routine.uid, "paused", "")
+    assert (found.uid, found.status) == (routine.uid, "paused")
+    assert found.starts_unknown_until == brought.timestamp(), "an empty value would say: not started"
+
+    # Resumed in the same hour, the copy leaves the second 02:30 out and starts the next day.
+    resume(store, monkeypatch, FIRST + timedelta(minutes=40))
+    lights = Lights()
+    scheduler = RoutineScheduler(store, registry_with_lights(lights))
+    before = (SECOND - timedelta(seconds=3)).astimezone(clock.timezone())
+    assert today_routines(store, person, before) == []
+    tick(scheduler, SECOND - timedelta(seconds=3))
+    tick(scheduler, SECOND + timedelta(seconds=2))
+    assert not lights.calls and scheduler.book.runs() == []
+    monday = datetime.fromisoformat("2027-11-01T01:30Z")
+    tick(scheduler, monday - timedelta(seconds=3))
+    tick(scheduler, monday + timedelta(seconds=2))
+    assert len(lights.calls) == 1
+    [started] = scheduler.book.routines()
+    assert started.reserved_start == "2027-11-01 02:30"
+    store.close()
+
+
+def test_a_copy_of_a_copy_does_not_take_the_first_copys_silence_for_no_start(
+    database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    zurich(monkeypatch)
+    storage_clock(monkeypatch, FIRST - timedelta(days=2))
+    store = Store(database)
+    person = store.add_person("Alex", "owner")
+    active_routine(store, person, trigger={"type": "time", "at": "02:30"}, actions=[LIGHT])
+    store.close()
+    # The first copy is resumed after the first 02:30. It cannot tell whether the instance before it
+    # started the routine then, so it reserves nothing.
+    first = brought_back(cli, data_dir, target, into, monkeypatch, made=FIRST - timedelta(days=1))
+    assert release(cli, into)[0] == 0
+    zurich(monkeypatch)
+    store = Store(first)
+    resume(store, monkeypatch, FIRST + timedelta(minutes=5))
+    store.close()
+
+    # Its own backup is made 25 minutes after that time, holds no start for it, and replaces the
+    # time of the first backup in the copy made of it.
+    again, made = into.with_name("Pebbo nochmals"), FIRST + timedelta(minutes=25)
+    copy = brought_back(cli, into, target.with_name("zweite.backup"), again, monkeypatch, made=made)
+    assert release(cli, again)[0] == 0
+    zurich(monkeypatch)
+    store = Store(copy)
+    book = routine_book(store)
+    [kept] = book.routines()
+    assert (book.backup_at, kept.starts_unknown_until) == (made.timestamp(), made.timestamp() + 60)
+    resume(store, monkeypatch, FIRST + timedelta(minutes=40))
+    lights = Lights()
+    scheduler = RoutineScheduler(store, registry_with_lights(lights))
+    before = (SECOND - timedelta(seconds=3)).astimezone(clock.timezone())
+    assert today_routines(store, person, before) == []
+    tick(scheduler, SECOND - timedelta(seconds=3))
+    tick(scheduler, SECOND + timedelta(seconds=2))
+    assert not lights.calls and scheduler.book.runs() == []
+    monday = datetime.fromisoformat("2027-11-01T01:30Z")
+    tick(scheduler, monday - timedelta(seconds=3))
+    tick(scheduler, monday + timedelta(seconds=2))
+    assert len(lights.calls) == 1
     store.close()
