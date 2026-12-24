@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from fake_ollama import fake_ollama
+from pipecat.services.stt_latency import WHISPER_TTFS_P99
 from routine_probe import TURN_OFF
 from test_routine_chat import TEACH, YES, light
 from test_routine_versions import drop, put, stored
@@ -32,6 +33,7 @@ from pebbo.voice.assistant import LEFT_UNDONE, WORD_MISSING
 from pebbo.voice.backchannel import Utterance, classify
 from pebbo.voice.floor import Floor
 from pebbo.voice.session import ConversationState
+from pebbo.voice.turn_end import UNFINISHED_PAUSE_SECONDS
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
@@ -206,6 +208,12 @@ def test_lost_words_stop_the_action_whoever_gave_up_on_them(
 # A turn with several parts --------------------------------------------------------
 
 
+# Just less than the end of a turn waits for her to go on, and for the transcript of her last words.
+MOMENT = 0.01
+LONGEST_PAUSE = UNFINISHED_PAUSE_SECONDS - MOMENT
+LONGEST_RECOGNITION = WHISPER_TTFS_P99 - MOMENT
+
+
 async def teach(stage: Stage) -> Callable[[], None]:
     """Sara teaches a routine. Pebbo has answered and still puts the routine together."""
     stage.does(TEACH, routine=light())
@@ -216,11 +224,13 @@ async def teach(stage: Stage) -> Callable[[], None]:
     return structure.set
 
 
-async def go_on(stage: Stage, text: str, *, paused: bool) -> None:
+async def go_on(stage: Stage, text: str, *, paused: bool, pause: float = 0.0) -> None:
     """Sara begins a new request that is not over yet: after a pause, or as she speaks on."""
     stage.finished = not paused
     if paused:
         await stage.say(stage.sara.id, text)
+        if pause:
+            await stage.clock.advance(pause)
         await stage.start_speaking()
     else:
         await stage.start_speaking()
@@ -237,9 +247,78 @@ def test_a_short_end_does_not_lose_the_request_it_belongs_to(play: Play, end: st
         release = await teach(stage)
         stage.does(LIGHT)
         before = len(stage.turns())
-        await go_on(stage, "Und am Wochenende erst um acht", paused=paused)
+        # She takes as long as she may, and so does speech recognition with her last words.
+        stage.clock.stop()
+        await go_on(stage, "Und am Wochenende erst um acht", paused=paused, pause=LONGEST_PAUSE)
         await stage.stop_speaking(stage.sara.id)
+        await stage.clock.advance(LONGEST_RECOGNITION)
         assert stage.floor.owes() and len(stage.turns()) == before, "both are still open"
+        await stage.transcript(end)
+        await stage.until(lambda: stage.lit() == 1)
+        release()
+        await stage.silence()
+        assert stage.turns()[before:] == [f"Und am Wochenende erst um acht {end}"]
+        assert stage.lit() == 1 and "active" not in stage.routines() and not question(stage)
+
+    play(scene)
+
+
+@pytest.mark.parametrize("too_late", ["she goes on", "her last words are understood"])
+@pytest.mark.parametrize("end", ["okay?", "Radio", "Mach ich!"])
+def test_a_short_end_that_comes_too_late_changes_nothing(play: Play, end: str, too_late: str) -> None:
+    """The request is carried out as it was understood by then, once."""
+
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        stage.does(LIGHT)
+        before = len(stage.turns())
+        request = "Und am Wochenende erst um acht"
+        stage.clock.stop()
+        if too_late == "she goes on":
+            stage.finished = False
+            await stage.say(stage.sara.id, request)
+            await stage.clock.advance(LONGEST_PAUSE)
+            assert len(stage.turns()) == before, "she may still go on"
+        else:
+            await go_on(stage, request, paused=True)
+            await stage.stop_speaking(stage.sara.id)
+            await stage.clock.advance(LONGEST_RECOGNITION)
+            assert len(stage.turns()) == before, "her last words may still be understood"
+        await stage.clock.advance(2 * MOMENT)
+        await stage.until(lambda: len(stage.turns()) > before)
+        stage.finished = True
+        if too_late == "she goes on":
+            await stage.until(lambda: stage.lit() == 1)
+            await stage.say(stage.sara.id, end)
+        else:
+            # Pebbo does nothing before it knows that her last words are no "Stopp".
+            await stage.settle()
+            assert stage.lit() == 0
+            await stage.transcript(end)
+            await stage.until(lambda: stage.lit() == 1)
+        release()
+        await stage.silence()
+        assert stage.turns()[before:] == [request]
+        assert stage.lit() == 1 and "active" not in stage.routines() and not question(stage)
+
+    play(scene)
+
+
+@pytest.mark.parametrize("end", ["okay?", "Radio", "Mach ich!"])
+def test_a_transcript_that_she_overtakes_does_not_end_the_request(play: Play, end: str) -> None:
+    """Speech recognition took the words for her last ones. Meanwhile she has gone on."""
+
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        stage.does(LIGHT)
+        before = len(stage.turns())
+        stage.clock.stop()
+        await stage.start_speaking()
+        await stage.stop_speaking(stage.sara.id)
+        await stage.start_speaking()
+        await stage.transcript("Und am Wochenende erst um acht", last=True)
+        await stage.stop_speaking(stage.sara.id)
+        assert stage.floor.owes() and len(stage.turns()) == before, "her last words are still to come"
         await stage.transcript(end)
         await stage.until(lambda: stage.lit() == 1)
         release()
