@@ -359,6 +359,7 @@ def test_a_goodbye_that_ended_the_conversation_is_no_half_of_a_call(play: Play) 
     async def scene(stage: Stage) -> None:
         release = await light_and_goodbye(stage)
         turns = len(stage.turns())
+        stage.clock.stop()  # Two halves of a call belong together for a few seconds.
         await stage.say(stage.sara.id, "Gute Nacht, Pebbo")
         await stage.say(stage.sara.id, "Gute Nacht")
         release()
@@ -368,7 +369,9 @@ def test_a_goodbye_that_ended_the_conversation_is_no_half_of_a_call(play: Play) 
     play(scene)
 
 
-def test_a_greeting_from_before_the_end_is_no_half_of_a_call_but_one_after_it_is(play: Play) -> None:
+def test_a_greeting_from_before_the_end_is_no_half_of_a_call_but_one_after_it_is(
+    play: Play, strategies: list[wake.PebboWakeStrategy]
+) -> None:
     async def scene(stage: Stage) -> None:
         release = await light_and_goodbye(stage)
         conversation, turns = stage.state.conversation, len(stage.turns())
@@ -381,7 +384,20 @@ def test_a_greeting_from_before_the_end_is_no_half_of_a_call_but_one_after_it_is
         assert stage.lit() == 1 and len(stage.turns()) == turns
         await stage.clock.advance(20)  # Nothing said before belongs to it any more.
         await stage.say(stage.sara.id, "Hey")
-        await stage.say(stage.sara.id, f"Pebbo, {SWITCH_ON}")
+        await stage.clock.advance(4.1)
+        await stage.say(stage.sara.id, "Pebbo")
+        assert strategies[0].asleep, "too far apart"
+        await stage.clock.advance(20)
+        stage.quiet()
+        await stage.say(stage.sara.id, "Hey")
+        await stage.clock.advance(3.9)
+        assert strategies[0].asleep
+        await stage.say(stage.sara.id, "Pebbo")
+        assert not strategies[0].asleep
+        await stage.silence()
+        # Without the wake phrase.
+        stage.does(LIGHT)
+        await stage.say(stage.sara.id, SWITCH_ON)
         await stage.silence()
         assert stage.lit() == 2
 
