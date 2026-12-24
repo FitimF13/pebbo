@@ -830,6 +830,28 @@ def test_two_facts_of_one_decision_are_both_kept(
     assert texts(store, alex.id) == sorted(pair)
 
 
+@pytest.mark.parametrize("pair", TOLD_TOGETHER)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("explicit", [True, False])
+def test_a_fact_that_the_same_decision_confirmed_is_not_replaced_either(
+    store: Store, pair: tuple[str, str], reverse: bool, explicit: bool
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    kept, new = pair[::-1] if reverse else pair
+    before = store.add_memory(alex.id, "fact", kept)
+
+    decision = Decision(runner)
+    assert decision.remember(kept, explicit=explicit).outcome == "known"
+    result = decision.remember(new, explicit=explicit)
+
+    assert (result.outcome, result.say) == ("stored", stored(new) if explicit else "")
+    assert before in store.facts(alex.id) and texts(store, alex.id) == sorted(pair)
+    # Its text still says that it no longer holds, as in every decision.
+    assert decision.remember(new, replaces=kept).say == changed(new)
+    assert texts(store, alex.id) == [new]
+
+
 def test_two_numbers_of_one_decision_replace_the_one_stored_before(store: Store) -> None:
     runner = Runner(store)
     alex = runner.state.person = store.add_person("Alex", "owner")

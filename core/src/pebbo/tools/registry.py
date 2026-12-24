@@ -170,6 +170,9 @@ class ToolContext:
     # Read in the same moment the context is made, with nothing waited for in between.
     facts_at_decision: list[Memory] | None = field(init=False, default=None, repr=False)
     last_created: Memory | None = field(init=False, default=None, repr=False)
+    # The texts of the facts this decision remembers. Whoever runs all its calls sets them before the
+    # first one, so the order of the calls makes no difference. ``remember`` adds its own.
+    told: list[str] = field(init=False, default_factory=list, repr=False)
     spoken_turn: SpokenTurn | None = field(init=False, default=None, repr=False)
     utterance: str = field(init=False, repr=False)
     _conversation: int = field(init=False)
@@ -257,14 +260,6 @@ class ToolContext:
             if self._taken_up < change.at
             and change.asked <= self._taken_up
             and (change.person_id, change.epoch) == voice
-        ]
-
-    def stored_for_this(self) -> list[Memory]:
-        """The facts the memory tools stored for this very sentence, in earlier calls."""
-        return [
-            change.stored
-            for change in self._own_changes()
-            if change.asked == self._taken_up and change.stored is not None
         ]
 
     def facts_in_view(self) -> tuple[list[Memory], list[Memory]] | None:

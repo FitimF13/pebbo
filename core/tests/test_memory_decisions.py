@@ -207,6 +207,30 @@ def test_the_confirmation_names_each_effect_as_it_happened(
     ]
 
 
+@pytest.mark.parametrize("known_first", [True, False])
+@pytest.mark.parametrize(
+    ("known", "new"),
+    [
+        ("Nimmt um 8 Uhr Ibuprofen", "Nimmt um 20 Uhr Ibuprofen"),
+        ("Takes ibuprofen at 8 in the morning", "Takes ibuprofen at 9 in the morning"),
+        ("Trinkt Kaffee mit Zimt", "Trinkt Kaffee mit Milch"),
+    ],
+)
+def test_a_fact_said_again_beside_a_new_one_stays_and_nothing_is_called_changed(
+    store: Store, monkeypatch: pytest.MonkeyPatch, known: str, new: str, known_first: bool
+) -> None:
+    conversation = Conversation(store, monkeypatch)
+    alex = conversation.state.person = store.add_person("Alex", "owner")
+    before = store.add_memory(alex.id, "fact", known)
+    calls = [("remember", {"text": text, "explicit": True}) for text in (known, new)]
+
+    spoken = conversation.say("Merk dir bitte beides", calls if known_first else calls[::-1])
+
+    assert spoken == [f"Hab ich mir gemerkt: {new}."]
+    assert before in store.facts(alex.id)
+    assert sorted(m.text for m in store.facts(alex.id)) == sorted([known, new])
+
+
 def test_another_voice_does_not_see_what_the_person_before_said(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -45,7 +45,7 @@ from pebbo.store import QUOTED_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import known_facts, overlap
 from pebbo.tools.registry import CUT_OFF as CUT_OFF_OUTCOME
-from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult, passive
+from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult, passive, text_argument
 from pebbo.voice.actions import GUEST, check_consent, choose_actions
 from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame, AnnouncementStopFrame
 from pebbo.voice.floor import Floor
@@ -664,6 +664,7 @@ class ActionAgent:
             return await self._consent(person, messages, action, context.stands)
 
         context.consent = consent
+        context.told = [text_argument(arguments, "text") for name, arguments in chosen if name == "remember"]
         for name, arguments in chosen:
             result = CUT_OFF
             if not (talk.ended and name in ROUTINE_TOOLS):

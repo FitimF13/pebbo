@@ -100,13 +100,18 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     facts = store.facts(person.id)
     old = memory_text(text_argument(arguments, "replaces"))
     view = context.facts_in_view()
+    context.told.append(fact)
     if not old:
-        # Two facts of one decision were said together ("um 8 und um 20 Uhr"). Without a name the
-        # second says nothing about the first, unless it is the same text.
-        apart = [m for m in context.stored_for_this() if not same_fact(m.text, fact)]
-        facts = [m for m in facts if m not in apart]
+        # Facts of one decision were said together ("um 8 und um 20 Uhr"). Without a name none says
+        # that another no longer holds, whether that one is new, stored before or still to come.
+        others = [text for text in context.told if not same_fact(text, fact)]
+
+        def apart(memories: list[Memory]) -> list[Memory]:
+            return [m for m in memories if not any(same_fact(m.text, text) for text in others)]
+
+        facts = apart(facts)
         if view is not None:
-            view = [m for m in view[0] if m not in apart], view[1]
+            view = apart(view[0]), view[1]
     stored = settle(facts, fact, old)
     quiet = passive(arguments)
     if stored.known:

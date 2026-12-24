@@ -836,7 +836,7 @@ def test_a_fact_the_decision_stored_is_only_its_own_while_nobody_else_changed_it
             assert store.add_memory(room.alex.id, "fact", SWEET).id == own.id
     before = store.facts(room.alex.id)
     result = asyncio.run(registry.call(*fact(PLAIN, SWEET if named else ""), context))
-    if named or change == "reused":
+    if named:
         assert (result.ok, result.outcome, result.say) == (False, "changed", "")
         assert store.facts(room.alex.id) == before
     else:
@@ -1101,7 +1101,7 @@ def test_a_further_correction_needs_the_successor_as_the_conversation_stored_it(
     before = store.facts(room.alex.id)
     tool, arguments = further(names)
     result = asyncio.run(builtin_tools().call(tool, arguments, context))
-    if names == "nothing" and meanwhile in ("edited", "deleted"):
+    if names == "nothing" and meanwhile != "voice reset":
         # Without a name it does not depend on the successor, which the same decision stored.
         assert (result.outcome, result.say) == ("stored", f"Hab ich mir gemerkt: {arguments['text']}.")
         assert [memory for memory in store.facts(room.alex.id) if memory.text != arguments["text"]] == before
