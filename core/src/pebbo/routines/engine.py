@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
+import time
+import weakref
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -31,6 +33,10 @@ from pebbo.tools.registry import ToolContext, ToolRegistry
 Speak = Callable[[str], Awaitable[int]]
 # A time trigger missed by more than this, for example while the computer slept, is skipped.
 CATCH_UP = timedelta(minutes=10)
+# A draft nobody said yes to is removed after this long. Its question is stale much earlier.
+DRAFT_SECONDS = 60 * 60
+NOT_APPROVED = "der Besitzer die Routine freigegeben hat"
+CHANGED = "die Geräte dieselben sind wie beim Beibringen"
 
 
 @dataclass(frozen=True)
@@ -52,6 +58,27 @@ class StateSource(Protocol):
     async def get_state(self, entity: str) -> str | None: ...
 
     def subscribe(self, listener: Callable[[StateChange], None]) -> None: ...
+
+
+_sources: weakref.WeakKeyDictionary[Store, list[StateSource]] = weakref.WeakKeyDictionary()
+_sources_lock = threading.Lock()
+
+
+def state_sources(store: Store) -> list[StateSource]:
+    """The device state sources of the Pebbo instance that owns this database.
+
+    Shared by the scheduler and the teaching tools, so a dry run sees the same states.
+    """
+    with _sources_lock:
+        return _sources.setdefault(store, [])
+
+
+def approved(store: Store, routine: Routine) -> bool:
+    """Whether a routine that needs the owner has the approval of someone who still is the owner."""
+    if not routine.needs_owner:
+        return True
+    approver = store.person(routine.approved_by) if routine.approved_by is not None else None
+    return approver is not None and approver.role == "owner"
 
 
 @dataclass(frozen=True)
@@ -77,14 +104,14 @@ class RoutineEngine:
         registry: ToolRegistry,
         speak: Speak | None = None,
         presence: PresenceService | None = None,
-        sources: Sequence[StateSource] = (),
+        sources: Sequence[StateSource] | None = None,
     ) -> None:
         self.store = store
         self.book: RoutineBook = routine_book(store)
         self.registry = registry
         self.speak = speak
         self.presence = presence or presence_for(store)
-        self.sources: list[StateSource] = list(sources)
+        self.sources: list[StateSource] = state_sources(store) if sources is None else list(sources)
 
     async def device_state(self, entity: str) -> str | None:
         for source in self.sources:
@@ -126,16 +153,25 @@ class RoutineEngine:
         """Whose permissions the actions use: the approving owner, otherwise the person who taught it."""
         if routine.approved_by is not None:
             approver = self.store.person(routine.approved_by)
-            if approver is not None:
+            if approver is not None and approver.role == "owner":
                 return approver
         return self.store.person(routine.person_id)
 
-    async def fire(self, routine: Routine, firing: Firing, moment: datetime | None = None) -> RoutineRun:
-        """Run a routine because its trigger fired, respecting its cooldown and daily limit."""
+    async def fire(
+        self, routine: Routine, firing: Firing, moment: datetime | None = None
+    ) -> RoutineRun | None:
+        """Run a routine because its trigger fired, respecting its cooldown and daily limit.
+
+        Returns ``None`` if it was paused or deleted in the meantime.
+        """
         moment = moment or clock.now()
         stamp = moment.timestamp()
-        # Read it again: an earlier event in the same check may just have run it.
-        routine = self.book.routine(routine.id) or routine
+        # Read it again: an earlier event in the same check may just have run it, and someone may
+        # have paused or deleted it.
+        current = self.book.routine(routine.id)
+        if current is None or current.status != "active":
+            return None
+        routine = current
         if routine.last_run_at is not None and stamp - routine.last_run_at < routine.cooldown_minutes * 60:
             return self.book.record_run(routine.id, firing.text, [], [], "cooldown", started_at=stamp)
         midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -155,6 +191,12 @@ class RoutineEngine:
             ok = await self.check(condition, moment)
             outcome.conditions.append({"text": describe_condition(condition, names), "ok": ok})
             met = met and ok
+        # A draft has no permission yet, so its dry run shows what it would do with one.
+        saved = not dry_run or routine.status != "draft"
+        missing = await self._missing_permission(routine) if met and saved else ""
+        if missing:
+            outcome.conditions.append({"text": missing, "ok": False})
+            met = False
         result: RunResult
         if dry_run:
             outcome.actions = [
@@ -180,6 +222,22 @@ class RoutineEngine:
         if not dry_run:
             logger.info("Routine {} ran: {}", routine.id, result)
         return run
+
+    async def _missing_permission(self, routine: Routine) -> str:
+        """What a routine lacks to act now, or "". Both can change after it was saved."""
+        calls = [action for action in routine.actions if action["type"] == "tool"]
+        if calls:
+            # Brings the device lists of the integrations up to date.
+            await self.registry.context(ToolContext(self.store, self.runner(routine)))
+        for call in calls:
+            plan = self.registry.preview(call["tool"], call.get("arguments", {}))
+            # A lamp's name may now belong to a lock, or a lock may have moved into the room. Nobody
+            # agreed to that, also not the owner who approved the routine as it was.
+            same = not plan.problem and call.get("guarded") and call.get("spoken") == plan.text
+            if plan.needs_owner and not same:
+                return CHANGED
+        # The person who approved it may no longer be the owner.
+        return "" if approved(self.store, routine) else NOT_APPROVED
 
     async def _act(self, routine: Routine, moment: datetime, outcome: _Outcome) -> None:
         person = self.runner(routine)
@@ -311,8 +369,9 @@ class RoutineScheduler:
         with self._events_lock:
             events = list(self._events)
             self._events.clear()
+        self.book.expire_drafts(time.time() - DRAFT_SECONDS)
         active = self.book.routines(status="active")
-        runs: list[RoutineRun] = []
+        runs: list[RoutineRun | None] = []
         for event in events:
             for routine in active:
                 firing = self._matches(routine, event)
@@ -327,7 +386,7 @@ class RoutineScheduler:
                     if moment is not None:
                         text = describe_trigger(routine.trigger, Names(self.engine.store, None))[0]
                         runs.append(await self.engine.fire(routine, Firing(text[:1].upper() + text[1:]), now))
-        return runs
+        return [run for run in runs if run is not None]
 
     def _matches(self, routine: Routine, event: PresenceEvent | StateChange) -> Firing | None:
         trigger = routine.trigger

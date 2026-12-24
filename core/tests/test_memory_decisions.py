@@ -77,6 +77,7 @@ class Conversation:
             facts: Any,
             reminders: Any,
             devices: Any = (),
+            *_more: Any,
             timeout: float = 30.0,
         ) -> Decision:
             self.seen.append(
@@ -504,6 +505,15 @@ def test_model_replies_are_parsed_defensively() -> None:
         ]
     }
     assert parse_tool_calls(reply) == [("forget", {"what": "zuletzt"})]
+    # Before acting, a damaged call counts for all: forgetting without remembering loses a fact.
+    with pytest.raises(ValueError):
+        parse_tool_calls(reply, strict=True)
+    replies: list[Any] = [{}, {"choices": []}, {"choices": [{"message": None}]}, []]
+    for damaged in replies:
+        with pytest.raises(ValueError):
+            parse_tool_calls(damaged)
+    odd = {"choices": [{"message": {"tool_calls": [{"function": {"name": "forget", "arguments": {}}}]}}]}
+    assert parse_tool_calls(odd, strict=True) == [("forget", {})]
     assert "noch nichts" in known_block("Alex", [], [])
 
 

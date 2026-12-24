@@ -42,6 +42,9 @@ _CLAIMS = [
     r"\bnach\s+(?:der|meiner)\s+antwort\b",
     # "Ich schick dir gleich eine Erinnerung"
     r"\bich\s+(?:schick|schicke|sende|send|stell|stelle)\s+dir\b.{0,30}\berinnerung",
+    # "Die Routine läuft jetzt", "Deine Routine ist eingerichtet": only the routine tools know that.
+    r"\broutine\b[^.!?]{0,30}\b(?:gespeichert|eingerichtet|angelegt|erstellt|aktiv|aktiviert|gelöscht|"
+    r"pausiert|läuft|gilt)\b(?![^.!?]*\?)",
     # Passing something on, which Pebbo cannot do: "Ich sag's der Sarah", "Ich richte es ihr aus"
     r"\b(?:ich\s+(?:sag|sage|erzähl|erzähle)|(?:sag|sage|erzähl|erzähle)\s+ich)(?:['’]?s)?\s+(?:es\s+|das\s+)?"
     r"(?:der|dem|ihr|ihm)\b",

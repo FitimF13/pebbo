@@ -18,6 +18,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from pebbo import clock
+from pebbo.tools.registry import Consent
 from pebbo.voice.ollama_setup import llm_request
 
 # How many earlier lines the decision sees, for "das" or "ja, mach das". More lines confuse small models.
@@ -59,6 +60,52 @@ NOTHING: dict[str, Any] = {
 }
 
 
+# The second look at a sentence before something happens in the home or a routine is saved. It is a
+# separate short request, because the decision above already made up its mind when it erred.
+CONSENT_PROMPT = "\n".join(
+    [
+        "Du bist eine Sicherheitsprüfung. Pebbo, ein kleiner Tischroboter, will gleich etwas tun. Du liest, "
+        "was die Person zuletzt gesagt hat, und prüfst, ob sie genau das jetzt möchte.",
+        "",
+        "meaning ist, was die letzte Äusserung ist:",
+        "- bitte: Die Person bittet Pebbo, genau das jetzt zu tun, auch höflich wie 'Kannst du das Licht "
+        "anmachen?'.",
+        "- zustimmung: Die Person sagt ohne Änderung Ja zu dem, was Pebbo gerade gefragt hat.",
+        "- frage: Die Person will etwas wissen, zum Beispiel ob ein Gerät an ist oder wann etwas passiert.",
+        "- aenderung: Die Person will es anders, zum Beispiel zu einer anderen Zeit oder mit einem anderen "
+        "Gerät, auch wenn sie mit Ja beginnt.",
+        "- ablehnung: Die Person will es nicht.",
+        "- anderes: Alles andere, zum Beispiel wenn sie nur erzählt, Pebbo später etwas tun soll oder ihr Ja "
+        "zu einer anderen Frage gehört.",
+        "wanted ist nur dann true, wenn die Person genau das jetzt möchte. Im Zweifel false.",
+    ]
+)
+_MEANINGS: dict[str, Consent] = {
+    "bitte": "given",
+    "zustimmung": "given",
+    "frage": "question",
+    "aenderung": "change",
+    "ablehnung": "refused",
+    "anderes": "unclear",
+}
+CONSENT_FORMAT: dict[str, Any] = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "consent",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "meaning": {"type": "string", "enum": list(_MEANINGS)},
+                "wanted": {"type": "boolean"},
+            },
+            "required": ["meaning", "wanted"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
 def known_block(name: str, facts: Sequence[str], reminders: Sequence[str]) -> str:
     """What Pebbo already knows, so the decision can avoid duplicates and resolve corrections."""
     if name == GUEST:
@@ -92,11 +139,13 @@ def decision_message(
     facts: Sequence[str] = (),
     reminders: Sequence[str] = (),
     devices: Sequence[str] = (),
+    open_question: str = "",
 ) -> str:
     """Everything that changes between turns: the time, who speaks, what Pebbo knows, the lines.
 
     ``devices`` are the device lists of the integrations (see ``pebbo.tools.mcp``), so the agent
-    knows the names and rooms of the devices. They are never given for guests.
+    knows the names and rooms of the devices. They are never given for guests. ``open_question``
+    says what Pebbo waits for an answer to (see ``pebbo.routines.talk``).
     """
     moment = clock.now()
     speaker = "Es spricht ein Gast mit unbekannter Stimme." if name == GUEST else f"Es spricht {name}."
@@ -108,7 +157,7 @@ def decision_message(
             "",
             known_block(name, facts, reminders),
             "",
-            *[f"{block}\n" for block in devices if block],
+            *[f"{block}\n" for block in (*devices, open_question) if block],
             recent_lines(messages, name),
         ]
     )
@@ -123,9 +172,13 @@ def choose_actions(
     facts: Sequence[str] = (),
     reminders: Sequence[str] = (),
     devices: Sequence[str] = (),
+    open_question: str = "",
     timeout: float = 30.0,
 ) -> list[tuple[str, dict[str, Any]]]:
     """Ask the model what to do after the person's last sentence. Returns ``(name, arguments)`` pairs.
+
+    Raises ``ValueError`` if the reply is damaged, also in part: half of a correction, such as
+    forgetting the old fact without storing the new one, is worse than doing nothing.
 
     The request ends after ``timeout`` seconds. The model server then stops working on it, so
     a decision nobody waits for any more does not keep the model busy.
@@ -139,11 +192,14 @@ def choose_actions(
             # The system prompt and the tools stay the same from turn to turn, so Ollama reuses
             # them from its cache and only reads the short message (0.2 instead of 1.1 seconds).
             {"role": "system", "content": DECISION_PROMPT},
-            {"role": "user", "content": decision_message(messages, name, facts, reminders, devices)},
+            {
+                "role": "user",
+                "content": decision_message(messages, name, facts, reminders, devices, open_question),
+            },
         ],
     }
     reply = json.loads(llm_request(base_url, "/v1/chat/completions", body, timeout=timeout))
-    return parse_tool_calls(reply)
+    return parse_tool_calls(reply, strict=True)
 
 
 def warm_up(base_url: str, model: str, tools: Sequence[dict[str, Any]]) -> None:
@@ -154,16 +210,65 @@ def warm_up(base_url: str, model: str, tools: Sequence[dict[str, Any]]) -> None:
     choose_actions(base_url, model, tools, [{"role": "user", "content": "Hallo"}], GUEST, timeout=120)
 
 
-def parse_tool_calls(reply: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
-    message = reply.get("choices", [{}])[0].get("message", {})
+def _message(reply: Any) -> dict[str, Any]:
+    """The model's message in a chat completion. Raises ``ValueError`` if there is none."""
+    try:
+        message = reply["choices"][0]["message"]
+    except (KeyError, IndexError, TypeError) as error:
+        raise ValueError("The model's reply has no message.") from error
+    if not isinstance(message, dict):
+        raise ValueError("The model's reply has no message.")
+    return message
+
+
+def parse_tool_calls(reply: Any, *, strict: bool = False) -> list[tuple[str, dict[str, Any]]]:
+    """The tool calls in a chat completion. Damaged calls are left out, or an error if ``strict``."""
     actions = []
-    for call in message.get("tool_calls") or []:
-        function = call.get("function", {})
-        name = str(function.get("name", ""))
-        try:
-            arguments = json.loads(function.get("arguments") or "{}")
-        except json.JSONDecodeError:
+    calls = _message(reply).get("tool_calls") or []
+    for call in calls if isinstance(calls, list) else []:
+        function = call.get("function") if isinstance(call, dict) else None
+        name = function.get("name") if isinstance(function, dict) else None
+        if name == "nothing":
             continue
-        if name and name != "nothing" and isinstance(arguments, dict):
+        arguments = function.get("arguments") if isinstance(function, dict) else None
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments or "{}")
+            except json.JSONDecodeError:
+                arguments = name = None
+        elif arguments is None:
+            arguments = {}
+        if isinstance(name, str) and name and isinstance(arguments, dict):
             actions.append((name, arguments))
+        elif strict:
+            raise ValueError("The model's reply has a damaged tool call.")
     return actions
+
+
+def check_consent(
+    base_url: str, model: str, messages: Sequence[dict[str, Any]], name: str, action: str
+) -> Consent:
+    """Read the person's last sentence again: do they want ``action`` now?
+
+    Both answers of the model have to agree before something counts as wanted. Raises an error if
+    the model does not answer in the format.
+    """
+    body = {
+        "model": model,
+        "stream": False,
+        "temperature": 0,
+        "max_tokens": 60,
+        "response_format": CONSENT_FORMAT,
+        "messages": [
+            {"role": "system", "content": CONSENT_PROMPT},
+            {"role": "user", "content": f"{recent_lines(messages, name)}\n\nPebbo will jetzt: {action}"},
+        ],
+    }
+    reply = json.loads(llm_request(base_url, "/v1/chat/completions", body, timeout=10))
+    answer = json.loads(str(_message(reply).get("content") or ""))
+    if not isinstance(answer, dict) or str(answer.get("meaning")) not in _MEANINGS:
+        raise ValueError("The second look has no usable answer")
+    meaning = _MEANINGS[str(answer["meaning"])]
+    if meaning == "given" and answer.get("wanted") is not True:
+        return "unclear"
+    return meaning
