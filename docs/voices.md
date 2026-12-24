@@ -4,7 +4,9 @@ A short instruction after a pause might come from a different speaker. Pebbo can
 
 ## Evidence in a turn
 
-Each stretch of speech between pauses must be complete and match the person independently. A combined match can guide the conversation but cannot authorise anything. A short, unclear opening call is the one exception. It must last at most one second in total, have its own transcript containing only a greeting, Pebbo's name or both, and show no clear sign of a different speaker. Everything after it must match. “Hey Pebbo” can qualify. “Pebbo, ja” cannot.
+Each stretch of speech between pauses must be complete and match the person independently. What several stretches sound like together can guide the conversation but cannot authorise anything. A short, unclear opening call is the one exception. It must last at most one second in total, have its own transcript containing only a greeting, Pebbo's name or both, and show no clear sign of a different speaker. Everything after it must match. “Hey Pebbo” can qualify. “Pebbo, ja” cannot.
+
+What several stretches sound like together is only a guess at who is speaking, used while the newest stretch does not clearly match a person on its own. The audio before it can hold Pebbo's echo or a “mhm” from someone else, and it stays after Pebbo has dropped those words. A clear sentence right after them is therefore still recognised. Words that were not dropped remain in the turn, so another voice still makes it uncertain.
 
 Pipecat may keep a turn open through a pause, a late transcript or an interruption by Pebbo. All voices whose words might still be in it count. For an action, Pebbo can disregard a sound before more than five seconds of silence if it left no words in the turn. Quotes also require fresh audio from that turn alone.
 
