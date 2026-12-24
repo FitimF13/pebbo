@@ -11,7 +11,7 @@ import asyncio
 import contextlib
 import threading
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
@@ -49,6 +49,7 @@ from test_turn_speakers import Voices
 
 from pebbo.approvals.service import Approvals
 from pebbo.config import VoiceConfig
+from pebbo.delivery import Said, delivery_for
 from pebbo.models_router import ComputeDevice
 from pebbo.people.speaker import SAMPLE_RATE
 from pebbo.routines.storage import routine_book
@@ -56,9 +57,12 @@ from pebbo.routines.structure import llm_structurer
 from pebbo.store import Store
 from pebbo.tools import builtin_tools
 from pebbo.voice import assistant, pipeline
+from pebbo.voice.announce import Announcements, AnnouncementStartFrame, DiscreetTTSService
+from pebbo.voice.backchannel import SpokenTextMemory
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech
 
+Announcer = Callable[[str, Callable[[], bool]], Awaitable[Said]]
 LIGHT: Call = (TURN_ON, {"name": "Küchenlicht"})
 _RATE = 16_000
 
@@ -120,28 +124,31 @@ class _Answers(FrameProcessor):
         if not isinstance(frame, LLMContextFrame):
             await self.push_frame(frame, direction)
             return
+        self._stage.seen.append(str(frame.context.get_messages()))
         await self.push_frame(LLMFullResponseStartFrame())
         await self.push_frame(LLMTextFrame(self._stage.answer))
         await self.push_frame(LLMFullResponseEndFrame())
 
 
-class _Voice(TTSService):
+class _Voice(DiscreetTTSService, TTSService):
     """Stands in for speech synthesis: every sentence is a tone of a length the test sets."""
 
-    def __init__(self, stage: Stage, honest: HonestSpeech) -> None:
+    def __init__(self, stage: Stage, honest: HonestSpeech, announcements: Announcements) -> None:
         super().__init__(
             sample_rate=_RATE,
             push_start_frame=True,
             push_stop_frames=True,
             stop_frame_timeout_s=0.1,
             settings=TTSSettings(model=None, voice=None, language=None),
-            text_transforms=[("*", honest.transform)],
+            text_transforms=announcements.watched([honest.transform]),
         )
         self._stage = stage
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
         if any(part in text for part in self._stage.silent):
             return
+        if any(part in text for part in self._stage.broken):
+            raise RuntimeError(f"cannot say {text}")
         tone = np.full(int(_RATE * self._stage.sentence_seconds), 8000, dtype=np.int16).tobytes()
         yield TTSAudioRawFrame(tone, _RATE, 1, context_id=context_id)
 
@@ -212,9 +219,18 @@ class Stage:
         self.sentence_seconds = 0.12
         # Speech synthesis fails for texts with one of these in them.
         self.silent: set[str] = set()
+        # It raises an error that quotes the text for texts with one of these in them.
+        self.broken: set[str] = set()
+        # What the conversation model was given, once for each answer.
+        self.seen: list[str] = []
+        # Says something private, as the reminder scheduler does. Set once a client is connected.
+        self.announce: Announcer | None = None
+        # How many private announcements were let go to the loudspeaker.
+        self.announced = 0
         self.played: list[str] = []
         self.speaking = False
         self.floor = Floor()
+        self.spoken = SpokenTextMemory()
         self.home = SlowHome()
         # What the model answers, and what a request of one kind waits for.
         self.script: dict[Kind, dict[str, Any]] = {}
@@ -286,6 +302,11 @@ class Stage:
         await self.stop_speaking(who, seconds)
         await self.transcript(text)
 
+    def remind(self, text: str, allowed: Callable[[], bool] = lambda: True) -> asyncio.Future[Said]:
+        """A private reminder is due. The result is what became of it."""
+        assert self.announce is not None
+        return asyncio.ensure_future(self.announce(text, allowed))
+
     async def begin(self) -> None:
         """Sara wakes Pebbo and it answers, so the conversation is under way."""
         self.answer = "Hallo Sara!"
@@ -327,6 +348,19 @@ class Stage:
         asked = [body["messages"][-1]["content"] for body in self._ollama.asked("decide")]
         return [str(text).rsplit("\n", 1)[-1] for text in asked]
 
+    def requests(self) -> list[dict[str, Any]]:
+        """Everything a model was asked."""
+        return [body for kind in self.script for body in self._ollama.asked(kind)]
+
+    def hush(self) -> None:
+        """Someone begins to speak at another Pebbo."""
+        heard = delivery_for(self.store).whereabouts
+        heard.voice_unclear(heard.voice_started(object()))
+
+    def memory_seconds(self, seconds: float) -> None:
+        """How long Pebbo remembers what it said, to recognise its echo."""
+        self.spoken._window = seconds
+
     def routines(self) -> list[str]:
         return [routine.status for routine in routine_book(self.store).routines()]
 
@@ -337,6 +371,7 @@ class Stage:
         monkeypatch.setattr(pipeline, "SileroVADAnalyzer", lambda **_options: None)
         monkeypatch.setattr(pipeline, "LocalSmartTurnAnalyzerV3", lambda **_options: _SmartTurn(self))
         monkeypatch.setattr(pipeline, "Floor", lambda: self.floor)
+        monkeypatch.setattr(pipeline, "SpokenTextMemory", lambda: self.spoken)
         monkeypatch.setattr(assistant, "_CONFIRMATION_PAUSE_SECONDS", 0.05)
         heard = assistant.HeardConfirmation
 
@@ -362,18 +397,21 @@ class Stage:
         async def nothing_due() -> None:
             return None
 
+        def connect(_speak: object, _source: object, announce: Announcer) -> None:
+            self.announce = announce
+
         services = SimpleNamespace(
             config=config,
             store=self.store,
             registry=registry,
             recognizer=Voices(),
             scheduler=SimpleNamespace(
-                connect=lambda _speak: None, disconnect=lambda _speak: None, deliver_due=nothing_due
+                connect=connect, disconnect=lambda _speak: None, deliver_due=nothing_due
             ),
             device=lambda: ComputeDevice(0, "Test", self._url, "test", 0),
             stt=_Recognition,
             llm=lambda _device: _Answers(self),
-            tts=lambda honest: _Voice(self, honest),
+            tts=lambda honest, announcements: _Voice(self, honest, announcements),
         )
         ready = asyncio.Event()
 
@@ -387,6 +425,7 @@ class Stage:
         task = asyncio.create_task(converse())
         await ready.wait()
         await asyncio.sleep(0.3)
+        await self._transport.handlers["on_client_connected"](None, None)
         try:
             await self.begin()
             yield self
@@ -400,7 +439,9 @@ class Stage:
     def _note(self, frame: Frame, direction: FrameDirection) -> None:
         if direction != FrameDirection.DOWNSTREAM:
             return
-        if isinstance(frame, TTSTextFrame):
+        if isinstance(frame, AnnouncementStartFrame):
+            self.announced += 1
+        elif isinstance(frame, TTSTextFrame):
             self.played.append(frame.text)
         elif isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):
             self.speaking = isinstance(frame, BotStartedSpeakingFrame)

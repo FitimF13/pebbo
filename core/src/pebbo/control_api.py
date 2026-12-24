@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from pebbo import clock
+from pebbo.delivery import delivery_for
 from pebbo.people.speaker import merged
 from pebbo.store import Device, Memory, Person, Reminder, Role, Store, VoiceClaim
 
@@ -185,6 +186,9 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
         if body.name is not None:
             check_name(body.name, person_id)
         store.update_person(person_id, name=body.name, voice_enabled=body.voice_enabled)
+        if body.voice_enabled is not None:
+            # What Pebbo heard before the switch says nothing about now.
+            delivery_for(store).forget_voice(person_id)
         return _person(require_person(person_id))
 
     @router.delete("/people/{person_id}", status_code=204)
@@ -192,6 +196,8 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
         if require_person(person_id).role == "owner":
             raise HTTPException(400, "Der Besitzer kann nicht entfernt werden.")
         store.remove_person(person_id)
+        # A later person may get the same number and must not inherit where this one was.
+        delivery_for(store).forget_person(person_id)
         if on_person_removed is not None:
             on_person_removed()
 
@@ -199,6 +205,8 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
     def reset_voice(person_id: int) -> None:
         require_person(person_id)
         store.reset_voice(person_id)
+        # The voice Pebbo took for this person may have been someone else's.
+        delivery_for(store).forget_voice(person_id)
 
     @router.get("/voice-claims")
     def voice_claims() -> list[VoiceClaimOut]:

@@ -5,10 +5,13 @@ from __future__ import annotations
 import time
 from collections import deque
 from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
+    CancelFrame,
+    EndFrame,
     Frame,
     InputAudioRawFrame,
     VADUserStartedSpeakingFrame,
@@ -42,15 +45,23 @@ class SpeakerTap(FrameProcessor):
     identified by a part of it: when Pebbo begins to speak in the middle of one, all of it is
     kept until it ends. A segment whose start no longer fits, during which a turn was handled
     or whose audio did not arrive is reported as incomplete.
+
+    Whether Pebbo may say something private is decided per segment as well (``pebbo.delivery``):
+    the conversation learns of a segment when it begins, and of how it ended in every case,
+    also when the conversation ends in the middle of it.
     """
 
-    def __init__(self, state: ConversationState, clock: Callable[[], float] = time.monotonic) -> None:
-        super().__init__()
+    def __init__(
+        self, state: ConversationState, clock: Callable[[], float] = time.monotonic, **kwargs: Any
+    ) -> None:
+        super().__init__(**kwargs)
         self._state = state
         self._clock = clock
         self._chunks: list[np.ndarray] = []
         # The newest stretch of speech on its own.
         self._stretch: list[np.ndarray] = []
+        # What the conversation gave for the stretch that is being spoken.
+        self._ticket: int | None = None
         self._pre_roll: deque[np.ndarray] = deque()
         self._rate = SAMPLE_RATE
         self._collecting = False
@@ -79,7 +90,7 @@ class SpeakerTap(FrameProcessor):
                 self._start_over()
         elif isinstance(frame, VADUserStartedSpeakingFrame) and not self._collecting:
             self._collecting = True
-            self._state.speech_began()
+            self._ticket = self._state.speech_began()
             if self._chunks and self._clock() - self._stopped_at > JOIN_SECONDS:
                 self._chunks = []
             self._joined = bool(self._chunks)
@@ -93,19 +104,33 @@ class SpeakerTap(FrameProcessor):
             self._collecting = False
             self._stopped_at = self._clock()
             turn = self._state.turn_count
+            ticket, self._ticket = self._ticket, None
             self._state.identify_in_background(
                 self._samples(self._chunks),
                 fresh=not self._cut and self._since == turn,
                 alone=self._samples(self._stretch) if self._joined else None,
                 whole=bool(self._stretch_pieces) and not self._stretch_cut and self._stretch_since == turn,
+                ticket=ticket,
             )
             self._stretch = []
             if self._answered:
                 self._start_over()
+        elif isinstance(frame, (EndFrame, CancelFrame)):
+            self._drop()
         elif isinstance(frame, InputAudioRawFrame):
             self._rate = frame.sample_rate
             self._add(np.frombuffer(frame.audio, dtype=np.int16))
         await self.push_frame(frame, direction)
+
+    async def cleanup(self) -> None:
+        await super().cleanup()
+        self._drop()
+
+    def _drop(self) -> None:
+        """The conversation ends in the middle of a stretch of speech: nobody learns whose it was."""
+        ticket, self._ticket = self._ticket, None
+        if ticket is not None:
+            self._state.speech_dropped(ticket)
 
     def _start_over(self) -> None:
         """Pebbo speaks: what was identified until now is not identified with later speech again."""

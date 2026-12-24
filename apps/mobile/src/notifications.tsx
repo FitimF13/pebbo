@@ -1,14 +1,14 @@
 /**
- * Due reminders while the app is open. The app asks the core every few seconds, shows what
- * is due and acknowledges it. Push notifications while the app is closed need the push
- * gateway, which is not built yet (see docs/phone.md).
+ * Due reminders while the app is open. The app asks the core every few seconds for the
+ * person's outbox, shows it and acknowledges exactly the entries that were on the screen.
+ * Push notifications while the app is closed need the push gateway, which is not built yet
+ * (see docs/phone.md and docs/delivery.md).
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { AppNotification } from '@pebbo/contracts';
 import { useLatestStrings } from './i18n';
-import { acknowledgedUntil } from './pending';
 import { useSession } from './session';
 
 export const POLL_MS = 15_000;
@@ -74,11 +74,13 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
   }, [poll]);
 
   const acknowledge = useCallback(() => {
-    const until = acknowledgedUntil(pending);
-    if (until === undefined) return;
+    // Only what the person saw: an entry that arrived since, or whose answer got lost on
+    // the way here, stays in the outbox.
+    const shown = pending.map((notification) => notification.id);
+    if (shown.length === 0) return;
     setPending([]);
     // If the core does not hear it, the next question brings the reminders back.
-    client.acknowledge(until).catch(handle);
+    client.acknowledge(shown).catch(handle);
   }, [client, pending, handle]);
 
   const value = useMemo(() => ({ pending, acknowledge, reachable }), [pending, acknowledge, reachable]);

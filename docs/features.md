@@ -37,22 +37,26 @@ When the reminder is due, Pebbo picks the delivery:
 
 | Situation | Delivery |
 | --- | --- |
-| The person is home and was recently heard near Pebbo | Spoken out loud. Without an acknowledgement ("ok", "danke") within a few minutes, it also goes to the phone. |
-| The person is home but not near Pebbo | Push to the phone, optionally also spoken |
+| The person was recently heard near Pebbo, and nobody else was | Spoken out loud. After a few minutes it also goes to the phone, where the person acknowledges it. |
+| The person is home but not near Pebbo, or someone else may listen | Push to the phone |
 | The person is away | Push only. Pebbo stays silent at home so it does not announce private things to others. |
 | Presence unknown | Push to the phone |
 | Quiet hours | Push only, unless the reminder is marked urgent |
+
+Current state: these rules run in the core, with a per-person phone outbox instead of push, which is not built yet (decision 108). See [delivering reminders](delivery.md).
 
 ### Presence detection
 
 All signals are local. Pebbo never tracks GPS location.
 
-- **Voice near Pebbo:** recent speech recognised as that person. Strongest signal. This is the only signal implemented so far (see [presence](routines.md#presence)).
+- **Voice near Pebbo:** recent speech recognised as that person. Strongest signal, and the only one that lets Pebbo speak a reminder.
 - **Phone on the home Wi-Fi:** the person's phone is seen on the local network. Phones may sleep, so this is combined with other signals.
 - **Phone app connection:** whether the app is connected through the home network or through the relay.
 - **Optional:** Bluetooth presence beacons, or a manual "I'm away" switch in the app.
 
 Each person sees and can change their delivery rules in the app.
+
+Current state: the voice, the app's requests from the home network and the away switch are used. Watching for phones on the Wi-Fi, the relay and beacons are open, and the app has no screen for the rules yet, only the API.
 
 ## Proactive behaviour
 

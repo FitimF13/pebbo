@@ -28,12 +28,14 @@ from pipecat.turns.user_turn_strategies import StrategyMode, UserTurnStrategies,
 from pipecat.workers.runner import WorkerRunner
 
 from pebbo.config import VoiceConfig
+from pebbo.delivery import Allowed, Said, delivery_for
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import SpeakerRecognizer
 from pebbo.reminders import ReminderScheduler
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolRegistry
+from pebbo.voice.announce import Announcements, DiscreetTTSService, TextTransform, private_speech_path
 from pebbo.voice.assistant import (
     TRANSCRIPT_LEVEL,
     ActionGate,
@@ -80,6 +82,10 @@ class SpokenTextRecorder(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+class SpeechService(DiscreetTTSService, PocketTTSService):
+    """Pocket TTS, whose errors do not repeat what it was asked to say."""
+
+
 class VoiceServices:
     """Models that are loaded once and shared by all sessions."""
 
@@ -121,10 +127,20 @@ class VoiceServices:
         stt.keep_gpu_awake = self.config.keep_gpu_awake and device != "cpu"
         return stt
 
-    def tts(self, honest: HonestSpeech) -> PocketTTSService:
-        tts = PocketTTSService(
-            settings=PocketTTSService.Settings(voice=self.config.tts_voice, language=self.language),
-            text_transforms=[("*", honest.transform), ("*", speech_transform)],
+    def tts(self, honest: HonestSpeech, announcements: Announcements | None = None) -> SpeechService:
+        """Speech synthesis for one conversation.
+
+        ``announcements`` watches the text on its way to the voice, so that a private one
+        stays out of the logs in every form it takes.
+        """
+        transforms: list[TextTransform] = [honest.transform, speech_transform]
+        tts = SpeechService(
+            settings=SpeechService.Settings(voice=self.config.tts_voice, language=self.language),
+            text_transforms=(
+                announcements.watched(transforms)
+                if announcements is not None
+                else [("*", transform) for transform in transforms]
+            ),
         )
         if self.config.speak_first_clause:
             # Pipecat has no parameter for the aggregator that cuts the answer into sentences.
@@ -156,6 +172,7 @@ def webrtc_transport(connection: SmallWebRTCConnection) -> SmallWebRTCTransport:
 
 Events = Callable[[dict[str, str]], Awaitable[None]]
 WakeHandler = Callable[[], Awaitable[None]]
+AbortHandler = Callable[[], None]
 
 
 async def run_conversation(
@@ -163,6 +180,7 @@ async def run_conversation(
     services: VoiceServices,
     events: Events | None = None,
     on_wake_handler: Callable[[WakeHandler], None] | None = None,
+    on_abort_handler: Callable[[AbortHandler], None] | None = None,
 ) -> None:
     """Run one conversation until the client disconnects.
 
@@ -172,6 +190,8 @@ async def run_conversation(
         events: Where face events go. By default they go to the PC app as RTVI messages.
         on_wake_handler: Receives a function that wakes Pebbo, for clients with their own
             wake word.
+        on_abort_handler: Receives a function to call when the client stopped playing on
+            its own, so that nothing private counts as played.
     """
     config = services.config
     device = services.device()
@@ -183,6 +203,7 @@ async def run_conversation(
     floor = Floor()
     gate = ActionGate(floor)
     state = ConversationState(services.store, services.recognizer)
+    announcements = Announcements()
     worker: PipelineWorker | None = None
 
     async def send(data: dict[str, str]) -> None:
@@ -200,6 +221,27 @@ async def run_conversation(
             await send({"type": "emotion", "emotion": "curious"})
             honest.allow(text)
             await worker.queue_frames([TTSSpeakFrame(text)])
+
+    async def announce(text: str, allowed: Allowed) -> Said:
+        """Say something private, such as a due reminder, and report whether it was played.
+
+        ``allowed`` is asked before speech synthesis and again right at the audio output.
+        """
+        running = worker
+        if running is None:
+            return "withheld"
+
+        async def queue(frame: Frame) -> None:
+            await running.queue_frames([frame])
+
+        return await announcements.say(text, allowed, queue)
+
+    async def on_private_played(text: str) -> None:
+        # Its echo in the microphone is Pebbo's own voice, like that of any answer, and must not
+        # become part of the conversation.
+        spoken.add_private(text)
+        state.routines.spoke_of_something_else()
+        await send({"type": "emotion", "emotion": "curious"})
 
     def summarise(person: Person, messages: list[dict[str, Any]]) -> None:
         """Keep a short summary of a conversation for the person it belongs to."""
@@ -276,23 +318,29 @@ async def run_conversation(
             EmotionTagProcessor(on_emotion),
             StageNoteFilter(),
             ShortAnswerFilter(honest.filter),
-            services.tts(honest),
-            PitchShifter(config.tts_pitch),
-            SpokenTextRecorder(spoken, answer),
-            transport.output(),
-            HeardConfirmation(gate),
+            *private_speech_path(
+                announcements,
+                [services.tts(honest, announcements), PitchShifter(config.tts_pitch)],
+                [SpokenTextRecorder(spoken, answer), transport.output(), HeardConfirmation(gate)],
+                on_say=honest.allow,
+                on_play=on_private_played,
+            ),
             assistant_aggregator,
         ]
     )
     worker = PipelineWorker(pipeline, params=PipelineParams(enable_metrics=True))
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
+    # Speech at any Pebbo stops what this one is saying to one person only.
+    unsubscribe = delivery_for(services.store).whereabouts.subscribe(announcements.hush)
+    if on_abort_handler is not None:
+        on_abort_handler(announcements.hush)
 
     @transport.event_handler("on_client_connected")
     async def on_connected(_transport: object, _client: object) -> None:
         logger.info("Client connected")
         await send({"type": "wake", "state": "asleep" if config.require_wake_phrase else "awake"})
-        services.scheduler.connect(speak)
+        services.scheduler.connect(speak, state.voice_source, announce)
         await services.scheduler.deliver_due()
 
     @transport.event_handler("on_client_disconnected")
@@ -302,4 +350,7 @@ async def run_conversation(
         await end_conversation()
         await runner.cancel()
 
-    await runner.run()
+    try:
+        await runner.run()
+    finally:
+        unsubscribe()

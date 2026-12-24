@@ -47,6 +47,7 @@ from pebbo.tools.memory import claim_voice, known_facts
 from pebbo.tools.registry import CUT_OFF as CUT_OFF_OUTCOME
 from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult, passive
 from pebbo.voice.actions import GUEST, check_consent, choose_actions
+from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame, AnnouncementStopFrame
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech, promises
 from pebbo.voice.ollama_setup import llm_request
@@ -300,13 +301,14 @@ class HeardConfirmation(FrameProcessor):
     """Sits after the output and tells the gate that a confirmation was played to its end.
 
     An interruption drops the frames that wait for the output, so a confirmation that was cut
-    off is never reported. Neither is one of which no audio came.
+    off is never reported. Neither is one of which no audio came: a private announcement that was
+    let go in between is not its audio.
     """
 
     def __init__(self, gate: ActionGate) -> None:
         super().__init__()
         self._gate = gate
-        self._audible = False
+        self._audible = self._private = False
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -315,7 +317,9 @@ class HeardConfirmation(FrameProcessor):
                 self._gate.heard(frame.turn)
             self._audible = False
             return
-        if isinstance(frame, OutputAudioRawFrame):
+        if isinstance(frame, (AnnouncementStartFrame, AnnouncementEndFrame, InterruptionFrame)):
+            self._private = isinstance(frame, AnnouncementStartFrame)
+        elif isinstance(frame, OutputAudioRawFrame) and not self._private:
             self._audible = True
         await self.push_frame(frame, direction)
 
@@ -345,7 +349,9 @@ class ActionGate(FrameProcessor):
         # Said instead of nothing if the answer promised to do something.
         self._if_promised: str = ""
         self._answer = ""
-        # Until when a confirmation that was handed to speech synthesis counts as still to come.
+        # The confirmation that was handed to speech synthesis, and until when it counts as still
+        # to come.
+        self._said = ""
         self._unheard_until = 0.0
         # How much speech had never been understood when it was handed over (``Floor.lost``).
         self._lost = 0
@@ -417,11 +423,23 @@ class ActionGate(FrameProcessor):
             self._say_later(0.0)
             return
         say, self._after = self._after, ""
-        self._unheard_until = time.monotonic() + _SPOKEN_AT_MOST_SECONDS
+        self._said, self._unheard_until = say, time.monotonic() + _SPOKEN_AT_MOST_SECONDS
         self._lost = self._floor.lost
         turn = self._turn
         for frame in (ConfirmationFrame(turn), TTSSpeakFrame(say), ConfirmationFrame(turn, ends=True)):
             await self.push_frame(frame)
+
+    def _announcement_stopped(self) -> None:
+        """A private announcement was stopped, and with it everything Pebbo was about to play.
+
+        Nobody cut this turn off, so what its tools did is still said. Its answer is not: whatever
+        was missing of it does not come any more.
+        """
+        if self._unheard_until:
+            self._after, self._unheard_until = self._said, 0.0
+        self._answer_ended = True
+        if self._open:
+            self._say_later(_CONFIRMATION_PAUSE_SECONDS)
 
     def _say_later(self, pause: float) -> None:
         self._later(self._say_after_pause(self._turn, pause))
@@ -441,7 +459,9 @@ class ActionGate(FrameProcessor):
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
-        if isinstance(frame, InterruptionFrame) and self._answer_started:
+        if isinstance(frame, AnnouncementStopFrame):
+            self._announcement_stopped()
+        elif isinstance(frame, InterruptionFrame) and self._answer_started:
             # The interruption that begins a turn can arrive after begin(), but always before
             # that turn's answer. Only an answer that was under way loses its confirmation.
             self.drop()
@@ -781,6 +801,8 @@ class PersonalContext(FrameProcessor):
                 # the turn after.
                 self._note_what_pebbo_said()
                 self._said_in, self._answers = self._answers, None
+        elif isinstance(frame, AnnouncementStopFrame):
+            pass  # Whoever spoke has not cut Pebbo off. What they said is sorted once it is understood.
         elif isinstance(frame, InterruptionFrame) and self._unfinished():
             self._state.routines.cut_off()
         if isinstance(frame, LLMContextFrame):

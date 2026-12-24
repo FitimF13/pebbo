@@ -82,6 +82,11 @@ class RoutineTalk:
         self.cuts += 1
         self.unheard()
 
+    def spoke_of_something_else(self) -> None:
+        """Pebbo said something else after its question, which a bare yes may now be about."""
+        if self.question is not None:
+            self.question.direct = False
+
     def unheard(self) -> None:
         """What Pebbo was about to say was never spoken. A bare yes does not answer its question."""
         if self.question is not None:
