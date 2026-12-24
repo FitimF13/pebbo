@@ -258,7 +258,11 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
         Item(
             "decisions",
             "ok",
-            f"Closed without an effect: {requests} request(s) or call(s) and {handoffs} handoff(s).",
+            f"Closed without an effect: {requests} request(s) or call(s).",
+        ),
+        # Never "without an effect": the owner can have approved one after the backup was made.
+        Item(
+            "handoffs", "ok", _HANDOFFS.format(handoffs) if handoffs else "No handoff was waiting for a yes."
         ),
         Item(
             "voices",
@@ -302,6 +306,10 @@ def _close_handoffs(db: sqlite3.Connection, now: float) -> int:
     return len(closed)
 
 
+_HANDOFFS = (
+    "Closed as not confirmed: {} handoff(s) that waited for a yes. They may have been delivered after this "
+    "backup was made, so check at the other end before preparing one again."
+)
 _MOVED = (
     "Removed: the word that {} server(s) are the home's Home Assistant. It was said for another address or "
     "for a server that is gone, and must not count again if that address comes back."

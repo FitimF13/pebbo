@@ -290,7 +290,8 @@ def test_a_backup_becomes_an_instance_only_after_its_review(
     code, report = cli("restore", target, "--into", into)
     assert code == 0 and items(report) == items(preview) | {"instance": "created"}
     assert "1 phone(s), 1 body or bodies, 2 other instance(s) and 3 pairing(s)" in message(report, "pairings")
-    assert "2 request(s) or call(s) and 1 handoff(s)" in message(report, "decisions")
+    assert message(report, "decisions") == "Closed without an effect: 2 request(s) or call(s)."
+    assert message(report, "handoffs").startswith("Closed as not confirmed: 1 handoff(s)")
     assert "1 voice fingerprint(s) and 1 question(s)" in message(report, "voices")
     assert "2 routine(s)" in message(report, "routines")
     assert len(report["next"]) == 1 and "pebbo backup review --data-dir" in report["next"][0]

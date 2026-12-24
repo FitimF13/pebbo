@@ -52,6 +52,16 @@ INSERT INTO handoffs VALUES
 RULES = ("handoff_person_changed", "handoff_peer_changed", "handoff_changed", "handoff_closed")
 
 
+def told(count: int) -> str:
+    """The report cannot know what happened after the backup, so it must not say that nothing arrived."""
+    if not count:
+        return "No handoff was waiting for a yes."
+    return (
+        f"Closed as not confirmed: {count} handoff(s) that waited for a yes. They may have been delivered "
+        "after this backup was made, so check at the other end before preparing one again."
+    )
+
+
 def offline(store: Store) -> Peers:
     return Peers(store, "Work", LOCAL, transport=lambda *_: pytest.fail("Unexpected transport"))
 
@@ -84,7 +94,8 @@ def test_private_handoffs_through_two_restores(
         count = len(pending) if number == 1 else 0
         for extras in [("--dry-run",), ()]:
             code, report = cli("restore", doc, "--into", target, *extras)
-            assert code == 0 and f"and {count} handoff(s)" in message(report, "decisions")
+            assert code == 0 and "handoff" not in message(report, "decisions")
+            assert message(report, "handoffs") == told(count)
             assert target.exists() is not bool(extras)
         restored = target / "pebbo.sqlite3"
         assert (TEXT.encode() in restored.read_bytes()) is (version == "upgraded")
@@ -162,7 +173,7 @@ def test_the_restore_itself_empties_open_drafts_and_ends_every_link() -> None:
     with closing(taken_out()) as db:
         with db:
             report = {item.id: item.message for item in restore._take_out(db, 1.0, 9.0)}
-        assert "and 3 handoff(s)" in report["decisions"] and "1 other instance(s)" in report["pairings"]
+        assert report["handoffs"] == told(3) and "1 other instance(s)" in report["pairings"]
         for table in ("peers", "peer_invites", "handoff_people"):
             assert not db.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608
         rows = db.execute("SELECT id, status, content, person_name, decided_at FROM handoffs ORDER BY id")
