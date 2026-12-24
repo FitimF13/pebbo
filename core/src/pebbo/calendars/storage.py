@@ -14,13 +14,14 @@ import time
 import weakref
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from datetime import time as wall_time
 from zoneinfo import ZoneInfo
 
 from pebbo import clock
 from pebbo.calendars.ics import IcsEvent, occurrences
-from pebbo.store import Store
+from pebbo.calendars.times import spoken_time
+from pebbo.store import Person, Store
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS calendar_sources (
@@ -96,9 +97,8 @@ class CalendarView:
     """The speaker's calendar when the turn began, before any model or consent check."""
 
     reference: datetime
-    person_id: int
-    person_created_at: float | None
-    person_name: str
+    # As they were when the turn began, with the voice epoch that authorised it.
+    person: Person
     # Defer decoding until a cancellation actually names an event.
     rows: tuple[sqlite3.Row, ...]
 
@@ -131,6 +131,7 @@ class CalendarBook:
         self._db, self._lock = store.extension(SCHEMA)
         # Not the store itself: ``_books`` must not keep a closed store alive.
         self._vault = store.vault
+        self._store = weakref.ref(store)
 
     # Events ---------------------------------------------------------------
 
@@ -202,49 +203,44 @@ class CalendarBook:
             return False
         return True
 
-    def view(self, person_id: int) -> CalendarView:
+    def view(self, person: Person) -> CalendarView:
         with self._lock:
-            return self._view(person_id)
+            return self._view(person)
 
-    def _view(self, person_id: int) -> CalendarView:
+    def _view(self, person: Person) -> CalendarView:
         now = clock.now()
-        person = self._db.execute("SELECT created_at, name FROM people WHERE id = ?", (person_id,)).fetchone()
-        if person is None:
-            return CalendarView(now, person_id, None, "", ())
         today = datetime.combine(now.date(), wall_time(), now.tzinfo)
         rows = self._db.execute(
             "SELECT * FROM calendar_events WHERE (person_id = ? OR person_id IS NULL) "
             "AND (starts_at >= ? OR rrule IS NOT NULL) ORDER BY id",
-            (person_id, today.timestamp()),
+            (person.id, today.timestamp()),
         )
-        return CalendarView(now, person_id, person["created_at"], person["name"], tuple(rows))
+        return CalendarView(now, person, tuple(rows))
 
     def cancel_event(self, seen: CalendarView, event: CalendarEvent, *, origin: str, pairing: str) -> bool:
-        """Keep the selection valid through the delete, including when SQLite reuses an id."""
+        """Keep the selection valid through the delete, including when SQLite reuses an id.
+
+        Raises ``LookupError`` if the voice or the pairing that asked for it is gone.
+        """
         candidates = seen.named(event.title)
-        if event not in candidates or event.source_id is not None or event.rrule:
+        store = self._store()
+        if store is None or event not in candidates or event.source_id is not None or event.rrule:
             return False
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            if origin == "voice":
-                if not self._db.execute(
-                    "SELECT 1 FROM people WHERE id = ? AND voice_enabled = 1", (seen.person_id,)
-                ).fetchone():
-                    return False
-            elif origin.startswith("phone:"):
+            if origin.startswith("phone:"):
+                # A chat belongs to its pairing. Deleting the person's voice does not end it.
                 phone = self._db.execute(
                     "SELECT id FROM phones WHERE person_id = ? AND token_hash = ?",
-                    (seen.person_id, pairing),
+                    (seen.person.id, pairing),
                 ).fetchone()
-                if not pairing or phone is None or origin != f"phone:{phone['id']}":
-                    return False
-            elif origin and not origin.startswith("routine:"):
-                return False
-            current = self._view(seen.person_id)
+                if phone is None or origin != f"phone:{phone['id']}":
+                    raise LookupError("The pairing this was asked through has ended.")
+            else:
+                store.check_voice_epoch_locked(seen.person.id, seen.person.voice_epoch)
+            current = self._view(seen.person)
             if (
-                current.person_created_at != seen.person_created_at
-                or current.person_name != seen.person_name
-                or current.named(event.title) != candidates
+                current.named(event.title) != candidates
                 or current.reference.date() != seen.reference.date()
                 or (not event.all_day and event.starts_at < current.reference.timestamp())
             ):
@@ -279,6 +275,9 @@ class CalendarBook:
         zone = start.tzinfo or clock.timezone()
         found: list[Occurrence] = []
         for event in events:
+            if event.source_id is None:
+                found.extend(_local_occurrences(event, start, end, zone, require_complete=require_complete))
+                continue
             event_zone = _zone(event.time_zone)
             first = datetime.fromtimestamp(event.starts_at, event_zone)
             duration = timedelta(seconds=(event.ends_at - event.starts_at)) if event.ends_at else timedelta(0)
@@ -294,7 +293,7 @@ class CalendarBook:
             ):
                 local = moment.astimezone(zone)
                 found.append(Occurrence(event, local, local + duration if event.ends_at else None))
-        return sorted(found, key=lambda o: (not o.all_day, o.start))
+        return sorted(found, key=lambda o: (not o.all_day, o.start.timestamp()))
 
     def replace_source_events(self, source_id: int, person_id: int | None, events: list[IcsEvent]) -> int:
         """Swap the events of a subscription for freshly read ones."""
@@ -388,6 +387,50 @@ class CalendarBook:
         )
 
 
+def _local_occurrences(
+    event: CalendarEvent, start: datetime, end: datetime, zone: tzinfo, *, require_complete: bool = False
+) -> list[Occurrence]:
+    """Keep stored instants for single appointments and civil starts for a series."""
+    lower, upper = start.timestamp(), end.timestamp()
+    finish = event.ends_at
+    if not event.rrule:
+        if event.starts_at >= upper:
+            return []
+        if finish is None or finish <= event.starts_at:
+            if event.starts_at < lower:
+                return []
+        elif finish <= lower:
+            return []
+        begins = datetime.fromtimestamp(event.starts_at, zone)
+        ends = datetime.fromtimestamp(finish, zone) if finish is not None else None
+        return [Occurrence(event, begins, ends)]
+
+    event_zone = _zone(event.time_zone)
+    first = datetime.fromtimestamp(event.starts_at, event_zone)
+    skipped = tuple(datetime.fromtimestamp(stamp, event_zone) for stamp in event.exdates)
+    duration = timedelta(seconds=finish - event.starts_at) if finish is not None else timedelta()
+    if event.all_day and finish is not None:
+        duration = datetime.fromtimestamp(finish, event_zone).date() - first.date()
+    # Ask the recurrence engine for starts, including those before the window that
+    # could still overlap it. Only whole days advance on the local clock.
+    basis = event_zone if event.all_day else UTC
+    earliest = start.astimezone(basis) - duration
+    found = []
+    for moment in occurrences(
+        first,
+        event.rrule,
+        earliest,
+        end.astimezone(UTC),
+        exdates=skipped,
+        require_complete=require_complete,
+    ):
+        until = (moment.astimezone(basis) + duration).astimezone(zone) if finish is not None else None
+        if until is not None and duration > timedelta() and until.timestamp() <= lower:
+            continue
+        found.append(Occurrence(event, moment.astimezone(zone), until))
+    return found
+
+
 def _zone(name: str | None) -> tzinfo:
     if name:
         try:
@@ -431,4 +474,4 @@ def spoken_occurrence(occurrence: Occurrence) -> str:
     """An appointment as Pebbo says it, for example "um 09:00 Zahnarzt" or "ganztägig Ferien"."""
     if occurrence.all_day:
         return f"ganztägig {occurrence.title}"
-    return f"um {occurrence.start.strftime('%H:%M')} {occurrence.title}"
+    return f"um {spoken_time(occurrence.start)} {occurrence.title}"

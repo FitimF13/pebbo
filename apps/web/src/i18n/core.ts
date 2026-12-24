@@ -50,9 +50,36 @@ const KNOWN = new Map<string, Translation>([
   ),
   // Calendar
   same('Datum oder Uhrzeit stimmen nicht.', 'The date or time is not valid.'),
+  same('Das Datum stimmt nicht.', 'The date is not valid.'),
+  same(
+    'Datum oder Uhrzeit liegen ausserhalb des gültigen Bereichs.',
+    'The date or time is outside the valid range.',
+  ),
+  same('Bitte gib Datum und Uhrzeit als JJJJ-MM-TTTHH:MM an.', 'Please enter the date and time as YYYY-MM-DDTHH:MM.'),
+  same(
+    'Diese Uhrzeit gibt es an diesem Tag nicht. Bitte wähle eine andere.',
+    'This time does not exist on that day. Please choose another one.',
+  ),
+  [
+    'Diese Uhrzeit gibt es zweimal. Bitte gib den UTC-Versatz an oder wähle eine andere.',
+    // The form has no field for an offset.
+    {
+      de: 'Diese Uhrzeit gibt es an diesem Tag zweimal. Bitte wähle eine andere.',
+      en: 'This time occurs twice on that day. Please choose another one.',
+    },
+  ],
+  same('Diesen Tag gibt es in dieser Zeitzone nicht.', 'This day does not exist in this time zone.'),
+  same(
+    'Für einen ganzen Tag ist das Ende der Beginn des nächsten Tages.',
+    'A whole day ends when the next day begins.',
+  ),
+  same('Das Ende muss nach dem Beginn liegen.', 'The end must be after the start.'),
   same('Diesen Kalender gibt es nicht mehr.', 'This calendar no longer exists.'),
   same('Der Termin konnte nicht gelesen werden.', 'The appointment could not be read.'),
   same('Diesen Termin gibt es nicht mehr.', 'This appointment no longer exists.'),
+  same('Dieser Termin hat sich geändert. Bitte prüfe ihn noch einmal.', 'This appointment has changed. Please check it again.'),
+  same('Bitte bestätige das Löschen der ganzen Serie.', 'Please confirm that the whole series is to be deleted.'),
+  same('Dieses Datum kann ich nicht anzeigen.', 'This date cannot be shown.'),
   same('Termine aus einem abonnierten Kalender sind nur lesbar.', 'Appointments from a subscribed calendar are read-only.'),
   same('Der Kalender konnte nicht gelesen werden.', 'The calendar could not be read.'),
   same('Der Kalender ist zu gross.', 'The calendar is too large.'),
@@ -91,9 +118,15 @@ const KNOWN = new Map<string, Translation>([
   same('Diese Instanz ist nicht verbunden.', 'This instance is not connected.'),
   same('Dieser Code ist ungültig oder abgelaufen.', 'This code is invalid or has expired.'),
   same('Die andere Instanz ist nicht erreichbar.', 'The other instance cannot be reached.'),
-  same('Die andere Instanz ist nicht mehr verbunden.', 'The other instance is no longer connected.'),
+  same(
+    'Die andere Instanz ist nicht erreichbar. Prüfe die Adresse.',
+    'The other instance cannot be reached. Check the address.',
+  ),
+  same('Prüfe den Namen der anderen Instanz.', 'Check the name of the other instance.'),
   same('Die Kopplung hat nicht geklappt.', 'Pairing did not work.'),
   same('Diese Übergabe wartet nicht mehr auf eine Freigabe.', 'This handoff is no longer waiting for approval.'),
+  // An earlier core sends these while it still runs beside the updated page.
+  same('Die andere Instanz ist nicht mehr verbunden.', 'The other instance is no longer connected.'),
   same('Die Übergabe konnte nicht gespeichert werden.', 'The handoff could not be saved.'),
   same('Die Übergabe ist verschwunden.', 'The handoff is gone.'),
   [

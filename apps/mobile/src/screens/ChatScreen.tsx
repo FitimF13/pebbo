@@ -10,7 +10,7 @@ import { Face } from '../components/Face';
 import { NativeButton } from '../components/NativeButton';
 import { Ring } from '../components/Ring';
 import { AppText, Done, Muted, Title } from '../components/ui';
-import { useStrings } from '../i18n';
+import { useLatestStrings, useStrings } from '../i18n';
 import { useKeyboardOpen } from '../keyboard';
 import { useNotifications } from '../notifications';
 import { useReport, useSession } from '../session';
@@ -22,6 +22,7 @@ const EMOTION_MS = 6000;
 export function ChatScreen() {
   const theme = useTheme();
   const strings = useStrings();
+  const latest = useLatestStrings();
   const { client, credentials, announce } = useSession();
   const report = useReport();
   const { reachable } = useNotifications();
@@ -50,7 +51,7 @@ export function ChatScreen() {
       const reply = pebboMessage(await client.chat(message.text));
       setMessages((current) => appendMessages(current, reply.message));
       setExpression(reply.emotion);
-      announce(spoken('Pebbo', reply.message, strings.chat.done));
+      announce(spoken('Pebbo', reply.message, latest.current.chat.done));
     } catch (error) {
       const code = report(error);
       setMessages((current) => markFailed(current, message.id, code));

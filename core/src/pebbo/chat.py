@@ -218,7 +218,7 @@ class TextChat:
             return self._paired(phone_id, person, pairing)
 
         # A previous message or a context source may keep this request waiting.
-        calendar = calendar_book(self._store).view(person.id)
+        calendar = calendar_book(self._store).view(person)
         async with session.lock:
             state = session.state
             # An earlier message of this phone may have held the lock for a while.

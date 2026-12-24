@@ -287,6 +287,8 @@ export const de = {
     showDay: 'Tag anzeigen',
     emptyDay: 'Keine Termine an diesem Tag.',
     allDay: 'Ganztägig',
+    offset: (offset: string) => `UTC${offset}`,
+    zone: (zone: string) => `Tage und Zeiten gelten in der Zeitzone des Haushalts: ${zone}.`,
     recurring: 'wiederholt sich',
     subscribed: 'abonniert',
     deleteQuestion: (title: string) => `Diesen Termin wirklich löschen: «${title}»?`,
@@ -460,6 +462,8 @@ export const de = {
     connect: 'Verbinden',
     connected: 'Instanz verbunden.',
     handoffs: 'Übergaben',
+    noText: 'Text nicht gespeichert',
+    unconfirmed: '«Empfang nicht bestätigt» heisst nicht, dass nichts ankam. Auch ein Entwurf, den ein Update oder eine Wiederherstellung geschlossen hat, kann schon zugestellt sein. Prüfe das auf der anderen Seite, bevor du ihn neu vorbereitest.',
     to: (peer: string) => `An ${peer}`,
     from: (peer: string) => `Von ${peer}`,
     status: {

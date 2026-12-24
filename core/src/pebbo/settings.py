@@ -23,6 +23,8 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from pebbo import speech_sources
+from pebbo.languages import LANGUAGES
 from pebbo.netguard import is_home_address, is_local_address
 
 FILE_NAME = "settings.json"
@@ -113,6 +115,24 @@ def _model(value: str) -> str:
     return value.strip()
 
 
+def _whisper(value: str) -> str:
+    # Whether a folder is there is looked up later, and never for a path to another computer.
+    if not value.strip() or not value.isprintable() or speech_sources.unusable_whisper(value):
+        raise ValueError(
+            "must be the name of a Whisper model, a folder on this computer or "
+            f"{speech_sources.REPOSITORY_FORM}, not a network path or another address"
+        )
+    return value.strip()
+
+
+def _voice(value: str) -> str:
+    if not value.strip() or not value.isprintable() or speech_sources.unusable_voice(value):
+        raise ValueError(
+            "must be a voice of Pocket TTS or a file on this computer, not a network path or an address"
+        )
+    return value.strip()
+
+
 def _directory(value: str) -> str:
     if not Path(value).is_absolute():
         raise ValueError("must be an absolute path")
@@ -167,11 +187,12 @@ SETTINGS = {
         Setting("llm_model", _model),
         Setting("llm_base_model", _model),
         Setting("decision_model", _model, empty=True),
-        Setting("whisper_model", _model),
-        Setting("whisper_cpu_model", _model),
+        Setting("language", _one_of(*LANGUAGES)),
+        Setting("whisper_model", _whisper),
+        Setting("whisper_cpu_model", _whisper),
         Setting("whisper_device", _one_of("auto", "cuda", "cpu")),
         Setting("whisper_compute_type", _model),
-        Setting("tts_voice", _model),
+        Setting("tts_voice", _voice),
         Setting("tts_pitch", _number(0.5, 2)),
         Setting("conversation_timeout", _number(1, 600)),
         Setting("require_wake_phrase", _switch),

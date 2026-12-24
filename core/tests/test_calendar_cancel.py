@@ -87,8 +87,13 @@ def test_exact_title_and_day_are_both_required_when_given(store: Store) -> None:
     assert book.events() == [second]
 
 
+@pytest.mark.parametrize("language", ["de", "en"])
 @pytest.mark.parametrize("day", ["morgen", "tomorrow", "Mittwoch", "Wednesday"])
-def test_clarify_with_local_time_then_calendar(store: Store, day: str) -> None:
+def test_clarify_with_local_time_then_calendar(
+    store: Store, monkeypatch: pytest.MonkeyPatch, day: str, language: str
+) -> None:
+    # The speech language never decides which day names a request may use.
+    monkeypatch.setenv("PEBBO_LANGUAGE", language)
     person = store.add_person("Kai", "adult")
     other = store.add_person("Lou", "owner")
     book = calendar_book(store)
@@ -195,7 +200,8 @@ def test_change_between_selection_and_delete(
 
     monkeypatch.setattr(book, "cancel_event", change_first)
     result = cancel(store, person, day="morgen")
-    assert not result.ok and result.outcome == "changed" and not result.data
+    outcome = "revoked" if change == "speaker" else "changed"
+    assert not result.ok and result.outcome == outcome and not result.data
     assert book.events() == expected
 
 
@@ -206,8 +212,8 @@ def test_permission_withdrawn_after_selection(store: Store, monkeypatch: pytest.
     context = ToolContext(store, person, allowed=lambda: True)
     select = book.view
 
-    def revoke(person_id: int) -> CalendarView:
-        seen = select(person_id)
+    def revoke(person: Person) -> CalendarView:
+        seen = select(person)
         context.allowed = lambda: False
         return seen
 
@@ -274,19 +280,25 @@ def test_registry_binds_before_consent_even_without_a_model(store: Store) -> Non
     assert [row.person_id for row in book.events()] == [None]
 
 
-@pytest.mark.parametrize("change", ["midnight", "voice off", "wrong phone", "unsure"])
+@pytest.mark.parametrize(
+    "change", ["midnight", "voice off", "voice deleted", "same name", "wrong phone", "phone removed"]
+)
 def test_channel_and_time_still_apply_at_deletion(
     store: Store, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
+    # The clock can repeat, so neither the name nor the time of creation tells two people apart.
+    monkeypatch.setattr("pebbo.store.time.time", lambda: NOW.timestamp())
     person = store.add_person("Kai", "adult")
     book = calendar_book(store)
     event = book.add_event(None, "Training", TOMORROW)
-    context = ToolContext(store, person, origin="voice", unsure=change == "unsure")
-    if change == "wrong phone":
+    context = ToolContext(store, person, origin="voice")
+    phone = None
+    if "phone" in change:
         store.create_phone_pairing(person.id, "code", expires_at=100, now=1)
         phone = store.redeem_phone_pairing("code", "Test", "pairing", 3, now=2)
         assert phone is not None
-        context.origin, context.pairing = f"phone:{phone.id + 1}", "pairing"
+        number = phone.id + 1 if change == "wrong phone" else phone.id
+        context.origin, context.pairing = f"phone:{number}", "pairing"
     execute = book.cancel_event
 
     def change_first(*args: Any, **kwargs: Any) -> bool:
@@ -294,6 +306,13 @@ def test_channel_and_time_still_apply_at_deletion(
             monkeypatch.setattr(clock, "now", lambda: TOMORROW.replace(hour=0))
         if change == "voice off":
             store.update_person(person.id, voice_enabled=False)
+        if change == "voice deleted":
+            store.reset_voice(person.id)
+        if change == "same name":
+            store.remove_person(person.id)
+            assert store.add_person("Kai", "adult").id == person.id
+        if change == "phone removed":
+            assert phone is not None and store.remove_phone(phone.id)
         return execute(*args, **kwargs)
 
     monkeypatch.setattr(book, "cancel_event", change_first)
@@ -302,20 +321,97 @@ def test_channel_and_time_still_apply_at_deletion(
     assert not result.ok and not result.data and book.events() == [event]
 
 
+def test_an_unsure_voice_selects_nothing(store: Store) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    book.add_event(person.id, "Training", TOMORROW)
+    before = book.events()
+    context = ToolContext(store, None, origin="voice", unsure=True)
+    result = asyncio.run(builtin_tools().call("delete_event", {"what": "Training"}, context))
+    assert result.outcome == "denied" and "Training" not in result.say
+    assert context.calendar is None and book.events() == before
+
+
+def test_an_approved_call_without_its_selection_deletes_nothing(store: Store) -> None:
+    """An approval runs the tool later and directly, with the words alone."""
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    event = book.add_event(person.id, "Training", TOMORROW)
+    tool = builtin_tools().get("delete_event")
+    assert tool is not None
+    context = ToolContext(store, person, origin="approval:1", requester=person)
+
+    async def approved() -> ToolResult:
+        return await tool.run(context, {"what": "Training"})
+
+    result = asyncio.run(approved())
+    assert not result.ok and result.outcome == "changed" and book.events() == [event]
+
+
+def test_a_deleted_voice_does_not_end_a_phones_request(store: Store) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    book.add_event(person.id, "Training", TOMORROW)
+    store.create_phone_pairing(person.id, "code", expires_at=100, now=1)
+    phone = store.redeem_phone_pairing("code", "Test", "pairing", 3, now=2)
+    assert phone is not None
+    context = ToolContext(store, person, origin=f"phone:{phone.id}", pairing="pairing")
+    context.calendar = book.view(person)
+    store.reset_voice(person.id)
+    assert asyncio.run(builtin_tools().call("delete_event", {"what": "Training"}, context)).ok
+    assert not book.events()
+
+
+def test_a_repeated_clock_time_is_ambiguous_until_one_entry_is_chosen(store: Store) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    first, second = (
+        book.add_event(person.id, "Training", datetime(2027, 10, 31, 2, 30, tzinfo=NOW.tzinfo, fold=fold))
+        for fold in (0, 1)
+    )
+    args = {"day": "2027-10-31", "time": "02:30"}
+    assert cancel(store, person, **args).outcome == "ambiguous"
+    assert book.events() == [first, second]
+    client = local_client(create_app(store=store))
+    route = "/api/control/calendar/events"
+    rows = client.get(route, params={"day": "2027-10-31"}).json()
+    assert [row["start_offset"] for row in rows] == ["+02:00", "+01:00"]
+    assert client.delete(f"{route}/{first.id}?version={rows[0]['version']}").status_code == 204
+    assert cancel(store, person, **args).ok
+    assert not book.events()
+
+
+def test_a_series_moved_by_the_clock_change_still_competes(store: Store) -> None:
+    """02:30 does not exist on 28 March 2027. The agenda shows that occurrence at 03:30."""
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    book.add_event(
+        person.id, "Training", datetime(2027, 3, 21, 2, 30, tzinfo=NOW.tzinfo), rrule="FREQ=WEEKLY"
+    )
+    book.add_event(person.id, "Training", datetime(2027, 3, 28, 3, 30, tzinfo=NOW.tzinfo))
+    before = book.events()
+    assert cancel(store, person, day="2027-03-28", time="03:30").outcome == "ambiguous"
+    assert book.events() == before
+
+
 @pytest.fixture
 def scripted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("pebbo.chat.complete", lambda *_: "Appointment cancelled.")
-    monkeypatch.setattr(assistant, "check_consent", lambda *_: "given")
+    monkeypatch.setattr(assistant, "check_consent", lambda *_, **kw: "given")
     monkeypatch.setattr(
         assistant, "choose_actions", lambda *_, **kw: [("delete_event", {"what": "Training"})]
     )
 
 
 @pytest.mark.usefixtures("scripted")
-@pytest.mark.parametrize("change", ["replacement", "profile", "consent", "interrupted", "question"])
+@pytest.mark.parametrize(
+    "change",
+    ["nothing", "replacement", "profile", "same name", "voice deleted", "consent", "interrupted", "question"],
+)
 def test_voice_cancellation_stays_with_the_original_request(
     store: Store, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
+    monkeypatch.setattr("pebbo.store.time.time", lambda: NOW.timestamp())
     person = store.add_person("Kai", "adult")
     book = calendar_book(store)
     event = book.add_event(person.id, "Training", TOMORROW)
@@ -325,16 +421,18 @@ def test_voice_cancellation_stays_with_the_original_request(
         if change == "replacement":
             book.delete_event(event.id)
             book.add_event(None, event.title, TOMORROW)
-        if change == "profile":
+        if change == "voice deleted":
+            store.reset_voice(person.id)
+        if change in {"profile", "same name"}:
             store.remove_person(person.id)
-            new = store.add_person("Lou", "adult")
+            new = store.add_person("Lou" if change == "profile" else person.name, "adult")
             assert new.id == person.id
             book.add_event(new.id, event.title, TOMORROW)
         if change == "interrupted":
             state.reset()
         return [("delete_event", {"what": "Training"})]
 
-    def consent(*args: Any) -> str:
+    def consent(*args: Any, **kwargs: Any) -> str:
         if change == "consent":
             book.delete_event(event.id)
             book.add_event(None, event.title, TOMORROW)
@@ -345,6 +443,9 @@ def test_voice_cancellation_stays_with_the_original_request(
     agent = assistant.ActionAgent(state, "unused", "scripted")
     message = "When is training?" if change == "question" else "Sag das Training ab."
     results = asyncio.run(agent.act(person, [{"role": "user", "content": message}]))
+    if change == "nothing":
+        assert not book.events() and [result.outcome for _, result in results] == ["deleted"]
+        return
     assert len(book.events()) == 1
     assert not any(result.ok for _, result in results)
 

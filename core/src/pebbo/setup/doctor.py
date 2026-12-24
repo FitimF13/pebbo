@@ -2,7 +2,9 @@
 
 The doctor changes nothing. It contacts only what this instance already uses: Pebbo itself and
 Ollama at their configured addresses, and the MCP servers the owner added. A server with an
-allowed public address is reported but not contacted.
+allowed public address is reported but not contacted. In a restored instance that the owner has not
+released yet it contacts nothing, because its addresses are not reviewed. The same goes for a database
+that cannot be read, because it can be the one of such an instance.
 """
 
 from __future__ import annotations
@@ -11,7 +13,6 @@ import asyncio
 import errno
 import json
 import os
-import re
 import shutil
 import socket
 import sqlite3
@@ -19,15 +20,16 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
-from importlib import metadata, util
+from importlib import metadata
 from pathlib import Path
 
-from pebbo import settings, vault
+from pebbo import restored, settings, speech_sources, vault
 from pebbo.access import REFUSAL
 from pebbo.config import ServerConfig, VoiceConfig
+from pebbo.languages import DEFAULT
 from pebbo.local_http import NotLocalError, request
 from pebbo.models_router import has_model, listed_models
-from pebbo.setup import credentials, home, models
+from pebbo.setup import credentials, home, models, speech
 from pebbo.setup.home import HomeStack
 from pebbo.setup.install import DATABASE
 from pebbo.setup.report import Item, Report, command, shell_path
@@ -53,6 +55,20 @@ def run_doctor(
         stack: The managed home stack, if this version has one.
     """
     report = Report("doctor", data_dir)
+    if restored.is_work_directory(data_dir):
+        message = "This is the temporary directory of an unfinished restore."
+        fix = "Keep it private. If the command stopped, restore again into a new directory."
+        report.items.append(Item("restore", "error", message, fix))
+        return report
+    # Restore can only publish at a missing name. Check the database only in a directory that
+    # already exists, and never look again under a missing name, even for optional checks.
+    if not data_dir.exists():
+        fix = command("setup", data_dir)
+        report.items += [
+            Item("data_dir", "error", f"{data_dir} does not exist.", fix),
+            Item("database", "error", "There is no database yet.", fix),
+        ]
+        return report
     voice, server = VoiceConfig(), ServerConfig()
     database = data_dir / DATABASE
     checks: list[tuple[str, Callable[[], list[Item]]]] = [
@@ -60,15 +76,31 @@ def run_doctor(
         ("data_dir", lambda: _data_dir(data_dir)),
         ("database", lambda: _database(database, data_dir)),
         ("credentials", lambda: credentials.check(database, data_dir)),
+        ("language", lambda: _language(voice, data_dir)),
         ("graphics_card", lambda: _graphics_card(voice, data_dir)),
         ("speech_models", lambda: _speech_models(voice, data_dir)),
-        ("speaker_model", lambda: _speaker_model(data_dir)),
+        ("speaker_model", lambda: _speaker_model(voice, data_dir)),
         ("language_model", lambda: _language_model(voice, database, data_dir)),
         ("port", lambda: _port(server, data_dir)),
         ("web_app", lambda: _web_app(server)),
         ("home_assistant", lambda: _servers(database, report)),
     ]
-    if stack is not None:
+    standing = restored.standing(database)
+    if standing != "free":
+        # They contact something, advise a download that is refused until then, or look at a path
+        # that was written for the earlier computer.
+        later = (
+            "graphics_card",
+            "language_model",
+            "port",
+            "home_assistant",
+            "speech_models",
+            "speaker_model",
+            "web_app",
+        )
+        checks = [check for check in checks if check[0] not in later]
+        report.items.append(_not_free(standing, database, data_dir))
+    if stack is not None and standing == "free":
         checks.append(("managed_home", lambda: stack.check(data_dir)))
     for name, check in checks:
         try:
@@ -79,6 +111,26 @@ def run_doctor(
     if report.ok:
         report.next.append(command("serve", data_dir))
     return report
+
+
+def _not_free(standing: restored.Standing, database: Path, data_dir: Path) -> Item:
+    """Why models, services, the port and the web app are not checked, and what to do first."""
+    later = "Models, services and the web app are checked after that."
+    if standing == "held":
+        message = "This instance was restored from a backup and is held back until you release it."
+        return Item("restore", "error", f"{message} {later}", command("backup review", data_dir))
+    unknown = "so nobody can tell whether this instance was restored from a backup and is still held back."
+    if standing == "interrupted":
+        message = f"An earlier change to the database was cut off, {unknown} {later}"
+        fix = (
+            f"{command('serve', data_dir)} undoes the unfinished change first, and does not start an "
+            f"instance that is held back. Until then keep {database.name} and {database.name}-journal "
+            "together."
+        )
+        return Item("restore", "error", message, fix)
+    message = f"The database cannot be read, {unknown} {later}"
+    fix = f"Follow the fix for the database in this report, then repeat {command('doctor', data_dir)}"
+    return Item("restore", "error", message, fix)
 
 
 def _settings(data_dir: Path, environ: Mapping[str, str], invalid: Sequence[str]) -> list[Item]:
@@ -106,8 +158,6 @@ def _settings(data_dir: Path, environ: Mapping[str, str], invalid: Sequence[str]
 
 
 def _data_dir(data_dir: Path) -> list[Item]:
-    if not data_dir.exists():
-        return [Item("data_dir", "error", f"{data_dir} does not exist.", command("setup", data_dir))]
     if not data_dir.is_dir() or not os.access(data_dir, os.R_OK | os.W_OK | os.X_OK):
         fix = "Give your user write access or choose another directory with --data-dir."
         return [Item("data_dir", "error", f"{data_dir} is not a writable directory.", fix)]
@@ -132,7 +182,11 @@ def _database(database: Path, data_dir: Path) -> list[Item]:
     except sqlite3.DatabaseError:
         healthy, owner = False, None
     if not healthy:
-        fix = f"To restore your last backup, {credentials.going_back(database)} Keep the damaged files."
+        fix = (
+            "Restore an encrypted backup into a new directory with uv run pebbo backup restore, see "
+            "docs/backup.md. To use a copy of the database instead, "
+            f"{credentials.going_back(database)} Keep the damaged files."
+        )
         return [Item("database", "error", "The database is damaged.", fix)]
     items = [Item("database", "ok", "The database is healthy.")]
     if sys.platform != "win32" and database.stat().st_mode & 0o077:
@@ -144,6 +198,15 @@ def _database(database: Path, data_dir: Path) -> list[Item]:
         fix = "Start Pebbo and enter your first name in the control centre."
         items.append(Item("owner", "warning", "This Pebbo has no owner yet.", fix))
     return items
+
+
+def _language(voice: VoiceConfig, data_dir: Path) -> list[Item]:
+    language = voice.speech_language
+    if language.code == DEFAULT:
+        return [Item("language", "ok", f"Pebbo listens and speaks in {language.name}.")]
+    message = f"Speech is set to {language.name}, but Pebbo still thinks and answers in German."
+    fix = f"For conversations, go back with {command(f'setup --set language={DEFAULT}', data_dir)}"
+    return [Item("language", "warning", message, fix)]
 
 
 def _graphics_card(voice: VoiceConfig, data_dir: Path) -> list[Item]:
@@ -207,64 +270,73 @@ def _speech_models(voice: VoiceConfig, data_dir: Path) -> list[Item]:
 
     whisper = speech_model(
         voice.whisper_model, voice.whisper_device, voice.whisper_compute_type, voice.whisper_cpu_model
-    )[0]
-    missing = []
-    if not whisper_downloaded(whisper):
-        missing.append(f"Whisper {whisper}")
-    if not voice_downloaded(voice.tts_voice):
-        missing.append("the German Pocket TTS voice")
-    if missing:
-        message = f"Not downloaded yet: {' and '.join(missing)}."
-        return [Item("speech_models", "error", message, command("setup --download-models", data_dir))]
-    return [Item("speech_models", "ok", "The speech models are on this computer.")]
-
-
-def whisper_downloaded(name: str) -> bool:
-    """Whether the model is in the local cache. Never contacts a server."""
-    from faster_whisper.utils import download_model
-    from huggingface_hub.errors import LocalEntryNotFoundError
-
-    if Path(name).is_dir():
-        return (Path(name) / "model.bin").is_file()
-    try:
-        return (Path(download_model(name, local_files_only=True)) / "model.bin").is_file()
-    except (LocalEntryNotFoundError, ValueError):  # Missing, or no such model.
-        return False
-
-
-def voice_downloaded(voice: str) -> bool:
-    """Whether the German Pocket TTS files are in the local cache. Never contacts a server."""
-    from huggingface_hub import try_to_load_from_cache
-    from huggingface_hub.constants import HF_HUB_CACHE
-
-    # Read the pinned files from the package without importing it, which would load PyTorch.
-    package = util.find_spec("pocket_tts")
-    if package is None or package.origin is None:
-        return False
-    config = (Path(package.origin).parent / "config" / "german.yaml").read_text(encoding="utf-8")
-
-    def cached(key: str) -> bool:
-        match = re.search(rf"^\s*{key}: hf://([^/\s]+/[^/\s]+)/(\S+)@(\w+)\s*$", config, re.MULTILINE)
-        return match is not None and isinstance(
-            try_to_load_from_cache(match[1], match[2], revision=match[3]), str
-        )
-
-    weights = cached("weights_path") or cached("weights_path_without_voice_cloning")
-    repository = Path(HF_HUB_CACHE) / "models--kyutai--pocket-tts-without-voice-cloning"
-    pattern = f"snapshots/*/languages/german/embeddings/{voice}.safetensors"
-    known_voice = Path(voice).is_file() or (
-        re.fullmatch(r"\w+", voice) is not None and any(repository.glob(pattern))
     )
-    return weights and cached("tokenizer_path") and known_voice
+    language, chosen = voice.speech_language, voice.tts_voice
+    if problem := speech.mismatch(language, whisper, chosen):
+        message, setting = problem
+        return [Item("speech_models", "error", message, command(f"setup --set {setting}", data_dir))]
+    source = speech.whisper_source(whisper[0])
+    files, own_folder = speech.missing_whisper_files(whisper[0]), source.kind == "folder"
+    if files and own_folder:
+        message = f"The folder of the Whisper model is incomplete. Missing: {', '.join(files)}."
+        other = command(f"setup --set {speech.multilingual_setting(whisper)}", data_dir)
+        return [Item("speech_models", "error", message, f"Add what is missing, or run {other}")]
+    missing = []
+    if files:
+        part = "" if files == [speech.WHOLE_MODEL] else f" (incomplete, without {', '.join(files)})"
+        missing.append(f"Whisper {whisper[0]}{part}")
+    if not speech.tts_model_downloaded(language, chosen):
+        missing.append(f"the {language.name} Pocket TTS model")
+    if not speech.voice_downloaded(language, chosen):
+        missing.append(f"the voice {chosen} for {language.name}")
+    if missing:
+        message = f"Not downloaded yet: {', '.join(missing)}."
+        return [Item("speech_models", "error", message, _download(voice, data_dir))]
+    message = f"The {language.name} speech models are on this computer."
+    if chosen.endswith(".safetensors"):
+        message += f" Whether the voice file was made for {language.name} cannot be checked."
+    if own_folder:
+        message += f" Whether your own Whisper model understands {language.name} shows when Pebbo starts."
+    if source.kind == "unclear":
+        message += (
+            " The Whisper model is written as owner/name, so Pebbo uses its copy on this computer and "
+            f"never asks for a newer one. To allow that, write {speech_sources.REPOSITORY_FORM}."
+        )
+    return [Item("speech_models", "ok", message)]
 
 
-def _speaker_model(data_dir: Path) -> list[Item]:
+def _before_download(voice: VoiceConfig, data_dir: Path) -> str:
+    """What has to happen before the download can work, as the start of a fix. Mostly nothing.
+
+    The download refuses a Whisper model written as owner/name, also one that is complete on this
+    computer. Advice to download would then lead nowhere, so the way out of that comes first.
+    """
+    from pebbo.hardware import speech_model
+
+    whisper = speech_model(
+        voice.whisper_model, voice.whisper_device, voice.whisper_compute_type, voice.whisper_cpu_model
+    )
+    if speech.whisper_source(whisper[0]).kind != "unclear":
+        return ""
+    usual = speech.multilingual_setting(whisper)
+    named = command(f"setup --set {usual.partition('=')[0]}={speech_sources.REPOSITORY_FORM}", data_dir)
+    return (
+        "The download refuses a Whisper model written as owner/name. First name its repository with "
+        f"{named} or take the usual model with {command(f'setup --set {usual}', data_dir)}. Then: "
+    )
+
+
+def _download(voice: VoiceConfig, data_dir: Path) -> str:
+    return _before_download(voice, data_dir) + command("setup --download-models", data_dir)
+
+
+def _speaker_model(voice: VoiceConfig, data_dir: Path) -> list[Item]:
     from pebbo.people.speaker import MODEL_FILE
 
     if (data_dir / "models" / MODEL_FILE).is_file():
         return [Item("speaker_model", "ok", "The speaker recognition model is on this computer.")]
     message = "Without the speaker recognition model, everyone is a guest."
-    return [Item("speaker_model", "warning", message, command("setup --download-models", data_dir))]
+    return [Item("speaker_model", "warning", message, _download(voice, data_dir))]
 
 
 def _model_state(base_url: str, model: str) -> tuple[str, set[str]]:
@@ -293,9 +365,9 @@ def _language_model(voice: VoiceConfig, database: Path, data_dir: Path) -> list[
         if not here:
             fix = f"Create {model} on that computer or choose one it has, see docs/compute.md."
         elif has_model(installed, base):
-            fix = create
+            fix = _download(voice, data_dir)
         else:
-            fix = f"ollama pull {base}, then {create}"
+            fix = f"{_before_download(voice, data_dir)}ollama pull {base}, then {create}"
     else:
         message = f"No Ollama answers at {where}."
         fix = (
