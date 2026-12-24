@@ -436,9 +436,10 @@ async function prepare(call, run) {
     if (seen.size < 2) problems.push(`${run.name}, ${state}: the Tab key reached ${seen.size} controls`);
   };
   const open = async (section, kind = 'long') => {
-    await page('Page.navigate', { url: `${origin}/?case=${kind}&run=${encodeURIComponent(run.name)}#/control/${section}` });
+    const { errorText } = await page('Page.navigate', { url: `${origin}/?case=${kind}&run=${encodeURIComponent(run.name)}#/control/${section}` });
+    if (errorText) throw new Error(`${run.name}, ${section}: the page did not load, ${errorText}`);
     const loaded = () => location.search.length > 1 && document.querySelector('.control-main .panel') && !document.querySelector('.loading');
-    await until(`${run.name} ${section}`, () => evaluate(loaded).catch(() => false));
+    await until(`${run.name} ${section}`, () => evaluate(loaded).catch(() => false), 30_000);
     await evaluate(() => document.fonts.ready.then(() => undefined));
   };
   const close = () => call('Target.disposeBrowserContext', { browserContextId });
@@ -657,15 +658,17 @@ try {
 }
 // Whatever happened, nothing of it stays: first the browser, then the server and the profile.
 if (browser) {
-  await Promise.race([call?.('Browser.close').catch(() => undefined), sleep(2000)]);
+  // On a busy computer the end takes a while, and until then its files cannot be removed.
+  call?.('Browser.close').catch(() => undefined);
+  await Promise.race([exited, sleep(call ? 10_000 : 0)]);
   browser.kill();
-  await Promise.race([exited, sleep(5000)]);
+  await Promise.race([exited, sleep(20_000)]);
 }
 server.close();
 server.closeAllConnections();
 if (profile) {
   try {
-    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   } catch (error) {
     console.error(`The profile ${profile} is still there: ${error.message}`);
     process.exitCode = 1;
