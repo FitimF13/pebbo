@@ -3,6 +3,7 @@
     python notices.py                               # the inventory against the pinned sources
     python notices.py --build build/xiaozhi         # and against the records of a finished build
     python notices.py --build ... --write NOTICES.txt
+    python notices.py --build ... --release         # fails while anything forbids passing it on
 
 It works offline and only reads: no download, no ESP-IDF, no device. ``notices/inventory.json``
 says what was found in the checked image, under which licence, on what evidence, and what is
@@ -47,6 +48,7 @@ WORDING = {
     "LicenseRef-Espressif-Modified-MIT": "Permission is hereby granted for use EXCLUSIVELY with Espressif Systems",
     # Many permissive licences, listed by file.
     "LicenseRef-Picolibc": "Upstream-Name: picolibc",
+    "LicenseRef-gifdec-Public-Domain": "gifdec is released into the\npublic domain",
     "MIT": "Permission is hereby granted, free of charge",
     "MPL-2.0": "Mozilla Public License Version 2.0",
     "OFL-1.1": "SIL OPEN FONT LICENSE",
@@ -96,6 +98,11 @@ GUESS = re.compile(
     r"|points? to|stands? for|must be from|by (its|their) names?)\b",
     re.IGNORECASE,
 )
+# What read_build.py writes for a header with a copyright line but no terms, and for unknown terms.
+NO_TERMS = "no terms"
+UNKNOWN = "not recognised"
+# Which of the licences that a file offers is used is the owner's choice, whatever the entry says.
+CHOICE_GAP = "Choice between offered licences"
 TEXTS_GAP = "Texts without a local source"
 REQUIRED = ("name", "licence", "source", "evidence", "texts")
 CONTRIBUTION = re.compile(r"^ (\S+)? +0x([0-9a-f]+) +0x([0-9a-f]+) (\S.*)$")
@@ -112,7 +119,7 @@ LIMITS = (
 NO_CLEARANCE = "This is neither a proof of completeness nor a clearance to pass an image on."
 BLOCKED = "{count} points are open. No image may be passed on while one of them is."
 # Who can settle an open point. Each point names at least one.
-WHO = ("a download after an audit", "the maker", "the owner")
+WHO = ("a download after an audit", "the maker", "the owner", "this project")
 
 
 def load() -> dict[str, Any]:
@@ -123,6 +130,12 @@ def load() -> dict[str, Any]:
 def text_path(name: str) -> Path:
     """A text of the notices, or with a folder in its name a file of the repository."""
     return ROOT / name if "/" in name else NOTICES / "texts" / name
+
+
+def text_contents(inventory: dict[str, Any]) -> dict[str, str]:
+    """The texts that the entries name and that exist."""
+    names = {name for entry in inventory["image"] for name in entry.get("texts", [])}
+    return {name: text_path(name).read_text(encoding="utf-8") for name in names if text_path(name).is_file()}
 
 
 def digest(content: bytes) -> str:
@@ -235,7 +248,8 @@ def licence_covered(stated: str, licences: set[str]) -> bool:
     def has(licence: str) -> bool:
         if licence == "BSD":  # without a number of clauses
             return any(name.startswith("BSD-") or name == "LicenseRef-Picolibc" for name in licences)
-        return licence in licences
+        # Picolibc's text covers many licences, which it names one by one.
+        return licence in licences or (licence.startswith("LicenseRef-Picolibc-") and "LicenseRef-Picolibc" in licences)
 
     return any(all(has(part) for part in choice.split(" AND ")) for choice in stated.split(" OR "))
 
@@ -253,6 +267,54 @@ def holder(line: str) -> str:
     return words(re.sub(r"\b\d{4}\b|<[^>]*>", " ", line))
 
 
+def worded(contents: dict[str, str]) -> dict[str, str]:
+    return {name: words(content) for name, content in contents.items()}
+
+
+def check_notice(
+    file: str, licences: list[str], copyrights: list[str], entries: list[dict[str, Any]], texts: dict[str, str]
+) -> list[str]:
+    """What a file states itself and its entries do not have."""
+    accepted = {part for entry in entries for part in entry.get("licence", "").split(" AND ")}
+    problems = [
+        f"{file}: no entry for its licence: {stated}" for stated in licences if not licence_covered(stated, accepted)
+    ]
+    # An offer of the GPL as well leaves a choice, and the entry must say who has to make it.
+    if any("GPL-" in choice and " OR " in stated for stated in licences for choice in stated.split(" OR ")) and not any(
+        CHOICE_GAP in entry.get("open", []) for entry in entries
+    ):
+        problems.append(f"{file}: offers a choice of licences that no entry names as open")
+    own_texts = [texts.get(name, "") for entry in entries for name in entry.get("texts", [])]
+    named = words("\n".join(entry.get("copyright", "") for entry in entries))
+    # Apache-2.0 asks for no list of the lines in each file: the name in the entry is enough.
+    apache = any("Apache-2.0" in stated.split(" OR ") for stated in licences)
+    return problems + [
+        f"{file}: not in the texts of its entries: {line}"
+        for line in copyrights
+        if not any(words(line) in text for text in own_texts)
+        and not (apache and holder(line).strip() and holder(line) in named)
+    ]
+
+
+def check_terms(inventory: dict[str, Any]) -> list[str]:
+    """Headers read whose own words are not enough: each needs a record of where its terms are."""
+    path = NOTICES / "headers.txt"
+    if not path.is_file():
+        return ["headers.txt: The list is missing"]
+    rows = [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith("#")]
+    if not rows or any(len(row) != 3 for row in rows):
+        return ["headers.txt: A line is not understood, or there is none"]
+    without = {header for header, licences, _ in rows if licences == NO_TERMS}
+    recorded = inventory.get("headers_without_terms", {})
+    problems = [f"{header}: terms that are not recognised" for header, licences, _ in rows if UNKNOWN in licences]
+    problems += [
+        f"{header}: has no terms, and no record of where they are"
+        for header in sorted(without)
+        if not recorded.get(header)
+    ]
+    return problems + [f"{header}: has terms or was not read" for header in sorted(recorded.keys() - without)]
+
+
 def check_headers(inventory: dict[str, Any], contents: dict[str, str], objects: set[str]) -> list[str]:
     """Problems of the header code: every line of header-code.txt needs an entry that has its notice."""
     try:
@@ -260,30 +322,15 @@ def check_headers(inventory: dict[str, Any], contents: dict[str, str], objects: 
     except ValueError as error:
         return [f"header-code.txt: {error}"]
     problems = []
-    texts = {name: words(content) for name, content in contents.items()}
+    texts = worded(contents)
     for header, found in code.items():
         entries = [entry for entry in inventory["image"] if covers(entry, header)]
         if not entries:
             problems.append(f"No entry for the header {header}, with code in {', '.join(sorted(found.objects))}")
             continue
-        licences = {part for entry in entries for part in entry.get("licence", "").split(" AND ")}
-        problems += [
-            f"{header}: no entry for its licence: {stated}"
-            for stated in found.licences
-            if not licence_covered(stated, licences)
-        ]
+        problems += check_notice(header, found.licences, found.copyrights, entries, texts)
         if not found.licences and len(entries) > 1:
             problems.append(f"{header}: states no licence, and more than one entry names it")
-        own_texts = [texts.get(name, "") for entry in entries for name in entry.get("texts", [])]
-        named = words("\n".join(entry.get("copyright", "") for entry in entries))
-        # Apache-2.0 asks for no list of the lines in each file: the name in the entry is enough.
-        apache = any("Apache-2.0" in stated.split(" OR ") for stated in found.licences)
-        problems += [
-            f"{header}: not in the texts of its entries: {line}"
-            for line in found.copyrights
-            if not any(words(line) in text for text in own_texts)
-            and not (apache and holder(line).strip() and holder(line) in named)
-        ]
         problems += [f"{header}: {item} is not in the checked image" for item in sorted(found.objects.keys() - objects)]
     for entry in inventory["image"]:
         title = entry.get("name")
@@ -389,6 +436,7 @@ def check_inventory(inventory: dict[str, Any], lock: str) -> list[str]:
 
     objects = checked_objects()
     problems += check_headers(inventory, contents, objects)
+    problems += check_terms(inventory)
     claims = {claim for entry in inventory["image"] for claim in entry.get("objects", [])}
     problems += [f"No entry for {item}" for item in sorted(objects) if not claims & claim_for(item)]
     possible = {claim for item in objects for claim in claim_for(item)}
@@ -432,10 +480,20 @@ def check_inventory(inventory: dict[str, Any], lock: str) -> list[str]:
 def open_points(inventory: dict[str, Any]) -> str:
     """The open points, who can settle each, and what they mean for passing an image on."""
     lines = [
-        f"- {gap['about']}: {gap['missing']} Can be settled by: {', '.join(gap['who'])}."
-        for gap in inventory["gaps"]
+        f"- {gap['about']}: {gap['missing']} Can be settled by: {', '.join(gap['who'])}." for gap in inventory["gaps"]
     ]
     return "\n".join(["Open points:", *lines, BLOCKED.format(count=len(lines))])
+
+
+def release_blocks(inventory: dict[str, Any], built: bool) -> list[str]:
+    """Why no image may be passed on. An empty list is still no proof that everything is right."""
+    reasons = [f"Open point: {gap['about']}" for gap in inventory["gaps"]]
+    reasons += [
+        f"Not accepted by the project: {entry['name']} ({entry['licence']})"
+        for entry in inventory["image"]
+        if entry.get("status") == "finding"
+    ]
+    return reasons + ([] if built else ["No build was compared: use --build"])
 
 
 def check_build(inventory: dict[str, Any], source: Path) -> list[str]:
@@ -500,6 +558,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--build", type=Path, help="the firmware sources with a finished build inside")
     parser.add_argument("--write", type=Path, help="write all notices into this file")
+    parser.add_argument("--release", action="store_true", help="fail while anything forbids passing the image on")
     arguments = parser.parse_args()
 
     inventory = load()
@@ -508,6 +567,8 @@ def main() -> None:
         problems += check_build(inventory, arguments.build)
     if problems:
         raise SystemExit("The notices do not match:\n" + "\n".join(f"- {problem}" for problem in problems))
+    if arguments.release and (reasons := release_blocks(inventory, bool(arguments.build))):
+        raise SystemExit("No image may be passed on:\n" + "\n".join(f"- {reason}" for reason in reasons))
     if arguments.write:
         arguments.write.write_text(bundle(inventory), encoding="utf-8", newline="\n")
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]

@@ -7,46 +7,46 @@ compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/stdarg.h	GPL-3.0-or-later WITH GC
 compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/stdatomic.h	GPL-3.0-or-later WITH GCC-exception-3.1	32
 compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/stdbool.h	GPL-3.0-or-later WITH GCC-exception-3.1	653
 compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/stddef.h	GPL-3.0-or-later WITH GCC-exception-3.1	702
-compiler/picolibc/include/alloca.h	not recognised	688
+compiler/picolibc/include/alloca.h	no terms	688
 compiler/picolibc/include/assert.h	BSD	677
 compiler/picolibc/include/ctype.h	BSD	122
 compiler/picolibc/include/dirent.h	BSD-3-Clause	9
 compiler/picolibc/include/errno.h	BSD	134
 compiler/picolibc/include/fcntl.h	BSD	10
-compiler/picolibc/include/inttypes.h	not recognised	581
-compiler/picolibc/include/limits.h	not recognised	406
+compiler/picolibc/include/inttypes.h	LicenseRef-Picolibc-Other-1	581
+compiler/picolibc/include/limits.h	no terms	406
 compiler/picolibc/include/locale.h	BSD	51
-compiler/picolibc/include/machine/_default_types.h	not recognised	702
-compiler/picolibc/include/machine/_endian.h	not recognised	334
-compiler/picolibc/include/machine/_time.h	not recognised	154
-compiler/picolibc/include/machine/_types.h	not recognised	564
-compiler/picolibc/include/machine/endian.h	not recognised	334
-compiler/picolibc/include/machine/fastmath.h	not recognised	7
-compiler/picolibc/include/machine/ieeefp.h	not recognised	702
-compiler/picolibc/include/machine/malloc.h	not recognised	2
+compiler/picolibc/include/machine/_default_types.h	no terms	702
+compiler/picolibc/include/machine/_endian.h	no terms	334
+compiler/picolibc/include/machine/_time.h	no terms	154
+compiler/picolibc/include/machine/_types.h	no terms	564
+compiler/picolibc/include/machine/endian.h	no terms	334
+compiler/picolibc/include/machine/fastmath.h	LicenseRef-Picolibc-Other-6	7
+compiler/picolibc/include/machine/ieeefp.h	LicenseRef-Picolibc-Other-6	702
+compiler/picolibc/include/machine/malloc.h	no terms	2
 compiler/picolibc/include/machine/math.h	BSD-3-Clause	16
-compiler/picolibc/include/machine/param.h	not recognised	94
-compiler/picolibc/include/machine/stdlib.h	not recognised	688
-compiler/picolibc/include/machine/types.h	not recognised	244
+compiler/picolibc/include/machine/param.h	no terms	94
+compiler/picolibc/include/machine/stdlib.h	no terms	688
+compiler/picolibc/include/machine/types.h	LicenseRef-Picolibc-Other-6	244
 compiler/picolibc/include/malloc.h	BSD	2
 compiler/picolibc/include/math.h	BSD	16
 compiler/picolibc/include/picolibc.h	-	702
-compiler/picolibc/include/pthread.h	not recognised	72
-compiler/picolibc/include/sched.h	not recognised	72
+compiler/picolibc/include/pthread.h	LicenseRef-Picolibc-Other-7	72
+compiler/picolibc/include/sched.h	LicenseRef-Picolibc-Other-7	72
 compiler/picolibc/include/signal.h	BSD	2
-compiler/picolibc/include/stdint.h	not recognised	702
+compiler/picolibc/include/stdint.h	LicenseRef-Picolibc-Other-1	702
 compiler/picolibc/include/stdio-bufio.h	BSD-3-Clause	2
 compiler/picolibc/include/stdio.h	BSD	526
 compiler/picolibc/include/stdlib.h	BSD	688
 compiler/picolibc/include/string.h	BSD	490
 compiler/picolibc/include/strings.h	BSD	491
-compiler/picolibc/include/sys/_default_fcntl.h	not recognised	96
-compiler/picolibc/include/sys/_intsup.h	not recognised	702
-compiler/picolibc/include/sys/_locale.h	not recognised	694
-compiler/picolibc/include/sys/_pthreadtypes.h	not recognised	244
+compiler/picolibc/include/sys/_default_fcntl.h	no terms	96
+compiler/picolibc/include/sys/_intsup.h	LicenseRef-Picolibc-Other-1	702
+compiler/picolibc/include/sys/_locale.h	no terms	694
+compiler/picolibc/include/sys/_pthreadtypes.h	LicenseRef-Picolibc-Other-7	244
 compiler/picolibc/include/sys/_select.h	BSD	154
 compiler/picolibc/include/sys/_sigset.h	BSD	148
-compiler/picolibc/include/sys/_stdint.h	not recognised	702
+compiler/picolibc/include/sys/_stdint.h	LicenseRef-Picolibc-Other-1	702
 compiler/picolibc/include/sys/_timespec.h	BSD-3-Clause	244
 compiler/picolibc/include/sys/_timeval.h	BSD-2-Clause-FreeBSD	154
 compiler/picolibc/include/sys/_types.h	BSD	564
@@ -56,14 +56,14 @@ compiler/picolibc/include/sys/config.h	BSD	702
 compiler/picolibc/include/sys/dirent.h	-	9
 compiler/picolibc/include/sys/errno.h	BSD	140
 compiler/picolibc/include/sys/fcntl.h	BSD	96
-compiler/picolibc/include/sys/features.h	not recognised	702
-compiler/picolibc/include/sys/lock.h	not recognised	528
+compiler/picolibc/include/sys/features.h	LicenseRef-Picolibc-Other-7	702
+compiler/picolibc/include/sys/lock.h	no terms	528
 compiler/picolibc/include/sys/param.h	BSD	94
 compiler/picolibc/include/sys/queue.h	BSD	84
-compiler/picolibc/include/sys/sched.h	not recognised	244
+compiler/picolibc/include/sys/sched.h	LicenseRef-Picolibc-Other-7	244
 compiler/picolibc/include/sys/select.h	BSD	148
 compiler/picolibc/include/sys/stat.h	BSD	12
-compiler/picolibc/include/sys/string.h	not recognised	490
+compiler/picolibc/include/sys/string.h	no terms	490
 compiler/picolibc/include/sys/syslimits.h	BSD	461
 compiler/picolibc/include/sys/time.h	BSD-3-Clause	154
 compiler/picolibc/include/sys/times.h	BSD	1
@@ -73,7 +73,7 @@ compiler/picolibc/include/time.h	BSD	193
 compiler/picolibc/include/unistd.h	BSD	148
 compiler/picolibc/include/utime.h	BSD	7
 compiler/picolibc/include/wchar.h	BSD	52
-compiler/picolibc/include/wctype.h	not recognised	39
+compiler/picolibc/include/wctype.h	no terms	39
 compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/atomic_word.h	GPL-3.0-or-later WITH GCC-exception-3.1	42
 compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/c++allocator.h	GPL-3.0-or-later WITH GCC-exception-3.1	58
 compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/c++config.h	GPL-3.0-or-later WITH GCC-exception-3.1	64
@@ -680,7 +680,7 @@ esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/efuse.h	Apache-2.0	31
 esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/ets_sys.h	Apache-2.0	61
 esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/hmac.h	Apache-2.0	1
 esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/libc_stubs.h	Apache-2.0	1
-esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/opi_flash.h	not recognised	29
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/opi_flash.h	no terms	29
 esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/rom_layout.h	Apache-2.0	1
 esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/rsa_pss.h	Apache-2.0	4
 esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/rtc.h	Apache-2.0	15
@@ -920,7 +920,7 @@ esp-idf/components/lwip/lwip/src/include/lwip/timeouts.h	BSD	16
 esp-idf/components/lwip/lwip/src/include/lwip/udp.h	BSD	18
 esp-idf/components/lwip/lwip/src/include/netif/etharp.h	-	1
 esp-idf/components/lwip/lwip/src/include/netif/ethernet.h	BSD	6
-esp-idf/components/lwip/lwip/src/include/netif/ppp/ppp_impl.h	not recognised	1
+esp-idf/components/lwip/lwip/src/include/netif/ppp/ppp_impl.h	LicenseRef-lwIP-PPP	1
 esp-idf/components/lwip/lwip/src/include/netif/ppp/ppp_opts.h	BSD	3
 esp-idf/components/lwip/port/esp32xx/include/arch/cc.h	BSD-3-Clause	87
 esp-idf/components/lwip/port/esp32xx/include/arch/vfs_lwip.h	Apache-2.0	1
@@ -1253,7 +1253,7 @@ esp-idf/components/spiffs/include/esp_spiffs.h	Apache-2.0	1
 esp-idf/components/tcp_transport/include/esp_transport.h	Apache-2.0	8
 esp-idf/components/tcp_transport/include/esp_transport_ssl.h	Apache-2.0	2
 esp-idf/components/tcp_transport/include/esp_transport_tcp.h	Apache-2.0	2
-esp-idf/components/tcp_transport/include/esp_transport_ws.h	-	2
+esp-idf/components/tcp_transport/include/esp_transport_ws.h	no terms	2
 esp-idf/components/tcp_transport/private_include/esp_transport_internal.h	Apache-2.0	4
 esp-idf/components/vfs/include/esp_private/nullfs.h	Apache-2.0	1
 esp-idf/components/vfs/include/esp_private/socket.h	Apache-2.0	3
@@ -1530,8 +1530,8 @@ xiaozhi-esp32/managed_components/espressif__esp_lvgl_port/include/esp_lvgl_port_
 xiaozhi-esp32/managed_components/espressif__esp_lvgl_port/include/esp_lvgl_port_touch.h	Apache-2.0	3
 xiaozhi-esp32/managed_components/espressif__esp_lvgl_port/include/esp_lvgl_port_usbhid.h	Apache-2.0	3
 xiaozhi-esp32/managed_components/espressif__esp_lvgl_port/priv_include/esp_lvgl_port_priv.h	Apache-2.0	2
-xiaozhi-esp32/managed_components/espressif__esp_new_jpeg/include/esp_jpeg_common.h	not recognised	1
-xiaozhi-esp32/managed_components/espressif__esp_new_jpeg/include/esp_jpeg_enc.h	not recognised	1
+xiaozhi-esp32/managed_components/espressif__esp_new_jpeg/include/esp_jpeg_common.h	no terms	1
+xiaozhi-esp32/managed_components/espressif__esp_new_jpeg/include/esp_jpeg_enc.h	no terms	1
 xiaozhi-esp32/managed_components/espressif__led_strip/include/led_strip.h	Apache-2.0	4
 xiaozhi-esp32/managed_components/espressif__led_strip/include/led_strip_rmt.h	Apache-2.0	4
 xiaozhi-esp32/managed_components/espressif__led_strip/include/led_strip_spi.h	Apache-2.0	4
@@ -1671,7 +1671,7 @@ xiaozhi-esp32/managed_components/lvgl__lvgl/src/font/lv_font.h	-	115
 xiaozhi-esp32/managed_components/lvgl__lvgl/src/font/lv_symbol_def.h	-	115
 xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_gridnav.h	-	29
 xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_indev.h	-	106
-xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_indev_gesture.h	not recognised	37
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_indev_gesture.h	no terms	37
 xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_indev_private.h	-	8
 xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_indev_scroll.h	-	9
 xiaozhi-esp32/managed_components/lvgl__lvgl/src/layouts/flex/lv_flex.h	-	114

@@ -350,8 +350,18 @@ def test_the_headers_with_instructions_in_the_image_are_listed_and_counted(
     # Not one of the headers whose holders were new is among them, and the point says what that does not show.
     assert not set(code) & set(NEW_HOLDER_HEADERS)
     assert len(NEW_HOLDER_HEADERS) == 13
-    assert "none of them has instructions in the image" in gap["known"]
-    assert "Line tables show instructions only." in gap["missing"]
+    rest = next(gap for gap in inventory["gaps"] if "Notices of headers without code" in gap["about"])
+    assert rest["who"] == ["this project"]
+    assert "line tables do not show constants, macros and data layouts" in rest["missing"]
+    # What no text has is listed, and it is only from headers without code in the image.
+    lines = (FIRMWARE / "notices" / "header-notices.txt").read_text(encoding="utf-8").splitlines()
+    unknown = [line for line in lines if re.match(r"\d+\t-\t", line)]
+    users = {line[1:] for line in lines if line.startswith("\t")}
+    assert (
+        f"5 paragraphs and {len(unknown) - 5} copyright lines are in no text, from {len(users)} headers"
+        in (rest["missing"])
+    )
+    assert users <= read - set(code)
 
 
 def test_the_runtime_finding_names_compiled_objects_and_header_code_apart(
@@ -402,7 +412,11 @@ def test_a_header_of_an_unknown_package_is_found(
     ("lines", "problem"),
     [
         (["licence\tApache-2.0", "copyright\tCopyright 2015-2020 Espressif Systems (Shanghai) CO LTD"], None),
-        (["licence\tApache-2.0 OR GPL-2.0-or-later"], None),
+        (["licence\tApache-2.0 OR MIT"], None),
+        (
+            ["licence\tApache-2.0 OR GPL-2.0-or-later"],
+            "offers a choice of licences that no entry names as open",
+        ),
         ([], None),
         (["licence\tMIT"], "no entry for its licence: MIT"),
         (["licence\tApache-2.0 AND MIT"], "no entry for its licence: Apache-2.0 AND MIT"),
@@ -427,6 +441,90 @@ def test_a_header_of_a_known_package_needs_its_licence_and_holder_there(
     entry["header_objects"] = sorted({*entry["header_objects"], ITEM})
     expected = [f"{HEADER}: {problem}"] if problem else []
     assert notices.check_inventory(inventory, LOCK) == expected
+
+
+def test_the_choice_between_licences_stays_open(notices: ModuleType, inventory: dict[str, Any]) -> None:
+    gap = next(gap for gap in inventory["gaps"] if gap["about"] == notices.CHOICE_GAP)
+    assert gap["who"] == ["the owner"]
+    offers = [
+        path
+        for path, header in notices.checked_headers().items()
+        if any("GPL-2.0" in licence for licence in header.licences)
+    ]
+    assert {path.split("/")[-1] for path in offers} >= {"list.h", "os.h", "wpabuf.h"}
+    for entry in inventory["image"]:
+        entry["open"] = [point for point in entry.get("open", []) if point != notices.CHOICE_GAP]
+    assert notices.check_inventory(inventory, LOCK) == [
+        f"{path}: offers a choice of licences that no entry names as open" for path in offers
+    ]
+
+
+@pytest.mark.parametrize(
+    ("line", "problem"),
+    [
+        ("esp-idf/new.h\tnot recognised\t1", "esp-idf/new.h: terms that are not recognised"),
+        ("esp-idf/new.h\tno terms\t1", "esp-idf/new.h: has no terms, and no record of where they are"),
+        ("esp-idf/new.h\tno terms", "headers.txt: A line is not understood, or there is none"),
+    ],
+)
+def test_a_header_whose_terms_are_not_known_is_found(
+    notices: ModuleType, inventory: dict[str, Any], own_notices: Path, line: str, problem: str
+) -> None:
+    with (own_notices / "headers.txt").open("a", encoding="utf-8", newline="\n") as listed:
+        listed.write(f"{line}\n")
+    assert notices.check_inventory(inventory, LOCK) == [problem]
+
+
+def test_headers_without_terms_say_where_theirs_are(notices: ModuleType, inventory: dict[str, Any]) -> None:
+    recorded = inventory["headers_without_terms"]
+    assert len(recorded) == 20
+    recorded["esp-idf/other.h"] = recorded.pop("compiler/picolibc/include/alloca.h")
+    assert notices.check_inventory(inventory, LOCK) == [
+        "compiler/picolibc/include/alloca.h: has no terms, and no record of where they are",
+        "esp-idf/other.h: has terms or was not read",
+    ]
+
+
+def test_picolibcs_own_names_for_licences_are_only_covered_by_its_text(notices: ModuleType) -> None:
+    assert notices.licence_covered("LicenseRef-Picolibc-Other-1", {"LicenseRef-Picolibc"})
+    assert not notices.licence_covered("LicenseRef-Picolibc-Other-1", {"BSD-3-Clause", "MIT"})
+    assert not notices.licence_covered("no terms", {"BSD-3-Clause", "MIT"})
+
+
+def test_evidence_does_not_say_more_than_was_read(inventory: dict[str, Any]) -> None:
+    evidence = {entry["name"]: entry["evidence"] for entry in inventory["image"]}
+    assert "only Opus" not in evidence["espressif/esp_audio_codec"]
+    assert "Only the encoder" not in evidence["espressif/esp_new_jpeg"]
+    assert "The other five objects have no line table" in evidence["Picolibc"]
+    gap = next(gap for gap in inventory["gaps"] if gap["about"] == "Picolibc")
+    assert "are concluded from their names" in gap["missing"]
+
+
+def test_an_image_cannot_be_released_while_anything_forbids_it(
+    notices: ModuleType,
+    inventory: dict[str, Any],
+    build: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = tmp_path / "NOTICES.txt"
+    monkeypatch.setattr(notices, "load", lambda: inventory)
+    monkeypatch.setattr(sys.stdout, "reconfigure", lambda **_: None, raising=False)
+    arguments = ["notices.py", "--build", str(build), "--release", "--write", str(target)]
+    monkeypatch.setattr(sys, "argv", arguments)
+    with pytest.raises(SystemExit) as stopped:
+        notices.main()
+    # A text as the code of SystemExit is printed as an error, and the program ends with 1.
+    said = str(stopped.value.code)
+    for gap in inventory["gaps"]:
+        assert f"Open point: {gap['about']}" in said
+    assert "Not accepted by the project: Boost smart pointers in libstdc++ (BSL-1.0)" in said
+    assert not target.exists()
+    # Findings, and a missing build, are reasons of their own.
+    assert len(notices.release_blocks({**inventory, "gaps": []}, True)) == 2
+    accepted: dict[str, Any] = {"image": [], "gaps": []}
+    assert notices.release_blocks(accepted, False) == ["No build was compared: use --build"]
+    assert notices.release_blocks(accepted, True) == []
 
 
 def test_a_new_object_with_known_header_code_is_found(
@@ -608,7 +706,7 @@ def test_every_runtime_object_names_its_files_and_how_far_their_notice_was_read(
             if file.endswith((".cc", ".S")) and "tree.cc" not in file:
                 assert state == "not read", file
     gap = next(gap for gap in inventory["gaps"] if gap["about"] == notices.RUNTIME_GAP)
-    assert set(gap["who"]) == set(notices.WHO)
+    assert set(gap["who"]) == set(notices.WHO) - {"this project"}
     assert "30 runtime sources" in gap["missing"]
     assert "eligible compilation processes" in gap["missing"]
     assert "The project rule against bundled GPL code is unchanged." in gap["missing"]
@@ -692,7 +790,7 @@ def test_passing_an_image_on_stays_blocked_while_points_are_open(
     monkeypatch.setattr(sys.stdout, "reconfigure", lambda **_: None, raising=False)
     notices.main()
     blocked = f"{len(inventory['gaps'])} points are open. No image may be passed on while one of them is."
-    assert len(inventory["gaps"]) == 15
+    assert len(inventory["gaps"]) == 17
     for said in (target.read_text(encoding="utf-8"), capsys.readouterr().out):
         assert blocked in said
         for gap in inventory["gaps"]:

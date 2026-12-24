@@ -12,9 +12,12 @@ compiler package, ``readelf``.
 2. The line tables of the program and the bootloader say which file each instruction came from, and
    the linker's records in which object it lies: ``notices/header-code.txt``, with the licence and
    the copyright lines that each header states itself.
-3. The line tables also name the sources of the compiler's runtime objects. They must be those in
+3. The licence words of all these headers are compared with ``notices/texts/``:
+   ``notices/header-notices.txt``.
+4. The notices of the source files compiled here must be in the entries of their objects.
+5. The line tables also name the sources of the compiler's runtime objects. They must be those in
    ``notices/inventory.json``.
-4. The licence texts must have the wording of the local files that the inventory compares them with.
+6. The licence texts must have the wording of the local files that the inventory compares them with.
 
 Input that is missing, ends early or is not understood is an error. Names in the lists are relative
 to the three sources, so that no path of a computer gets into them. What line tables cannot show is
@@ -45,9 +48,10 @@ GENERATED = "xiaozhi-esp32/build/"
 READELF = ("bin/xtensa-esp-elf-readelf", "bin/xtensa-esp-elf-readelf.exe")
 
 # Words of a header that name its licence, besides an SPDX identifier. "BSD" is one without a number
-# of clauses, and UNKNOWN is a copyright line with other terms or none.
+# of clauses, NO_TERMS a copyright line or a pointer without terms, and UNKNOWN terms that are none of these.
 DUAL = "GPL-2.0-only OR BSD"
-UNKNOWN = "not recognised"
+NO_TERMS = notices.NO_TERMS
+UNKNOWN = notices.UNKNOWN
 LICENCE_WORDS = {
     "GCC Runtime Library Exception": notices.RUNTIME_LICENCE,
     "Permission to use, copy, modify, distribute and sell this software": "HPND-sell-variant",
@@ -57,6 +61,13 @@ LICENCE_WORDS = {
     "This software is provided 'as-is', without any express": "Zlib",
     notices.WORDING["LicenseRef-Espressif-MIT"]: "LicenseRef-Espressif-MIT",
     notices.WORDING["LicenseRef-Espressif-Modified-MIT"]: "LicenseRef-Espressif-Modified-MIT",
+    # Terms that picolibc's own list of licences names like this.
+    "Permission to use, copy, modify, and distribute this software is freely granted": "LicenseRef-Picolibc-Other-1",
+    "Redistribution, modification, and use in source and binary forms is permitted": "LicenseRef-Picolibc-Other-6",
+    "distribute this software for any purpose without fee is hereby granted, provided that this entire notice": (
+        "LicenseRef-Picolibc-Other-7"
+    ),
+    "The authors hereby grant permission to use, copy, modify, distribute, and license": "LicenseRef-lwIP-PPP",
     "Redistribution and use in source and binary forms": "BSD",
     "under the terms of the BSD license": "BSD",
     "Alternatively, this software may be distributed under the terms of BSD license": DUAL,
@@ -64,11 +75,22 @@ LICENCE_WORDS = {
     "GNU Lesser General Public License": "LGPL",
     "Mozilla Public License": "MPL",
 }
+BSD_ALONE = notices.BSD + "|under the terms of the BSD license"
 COPYRIGHT = re.compile(
     r"SPDX-FileCopyrightText: |(?:portions )?copyright (?:\(c\)|©|\d{4}|the (?-i:[A-Z]))"
     r"|\(?c\) (?-i:[A-Z])|\(c\) \d{4}",
     re.IGNORECASE,
 )
+# Words that make a paragraph of a comment part of a notice.
+NOTICE = re.compile(
+    r"\bredistribut|\bpermission (?:is|to use)\b|\bhereby grant|\blicen[sc]ed? (?:under|as|terms|agreement|v\d|version)"
+    r"|\bpublic licen[sc]e|\bfree software|\bpublic domain|\bwarrant(?:y|ies)\b|\bcopyright notice|\bfile 'LICEN"
+    r"|(?<!\bin )\bterms of|\bis distributed|\bderived from material|\bunder the .{0,20}licen[sc]e",
+    re.IGNORECASE,
+)
+# A header with these words has no terms of its own either: they are in its package's file.
+POINTER = "This file is subject to the terms and conditions defined in file 'LICENSE'"
+COMMENT = re.compile(r"/\*.*?\*/|(?:^[ \t]*//[^\n]*(?:\n|\Z))+", re.DOTALL | re.MULTILINE)
 # The steps of a line table that readelf writes, without those that move neither address nor file.
 STEP = re.compile(
     r"(?P<row>Copy)(?: \(view \d+\))?"
@@ -382,6 +404,11 @@ def plain(text: str) -> str:
     return " ".join(re.sub(r"\*+/|/\*+|(?<!\S)[*-](?!\S)", " ", " ".join(lines)).split())
 
 
+def has_name(line: str) -> bool:
+    """Whether a copyright line names a holder, or only years."""
+    return bool(re.search(r"[A-Za-z]{3}", re.sub(r"copyright|\(c\)", "", line, flags=re.IGNORECASE)))
+
+
 def own_notice(text: str) -> Header:
     """The licences and copyright lines that a file states."""
     words = plain(text)
@@ -391,7 +418,9 @@ def own_notice(text: str) -> Header:
     }
     stated = {licence for phrase, licence in LICENCE_WORDS.items() if phrase in words}
     if stated & {notices.RUNTIME_LICENCE, DUAL}:
-        stated -= {"GPL", "BSD"}  # they are part of these
+        stated.discard("GPL")  # it is part of these
+    if DUAL in stated and not re.search(BSD_ALONE, words):
+        stated.discard("BSD")
     named = " ".join(licences)
     licences |= {licence for licence in stated if licence not in named}
     copyrights = []
@@ -402,13 +431,33 @@ def own_notice(text: str) -> Header:
         line = plain(raw)
         if not COPYRIGHT.match(line):
             continue
-        if not re.search(r"[A-Za-z]{2}", re.sub(r"copyright|\(c\)", "", line, flags=re.IGNORECASE)):
+        if not has_name(line):
             line = f"{line} {next((plain(later) for later in lines[number + 1 :] if plain(later)), '')}"
         if line not in copyrights:
             copyrights.append(line)
-    if copyrights and not licences:
-        licences = {UNKNOWN}
+    if not licences and (terms := notice_words(text)):
+        licences = {NO_TERMS if all(POINTER in paragraph for paragraph in terms) else UNKNOWN}
+    elif not licences and copyrights:
+        licences = {NO_TERMS}
     return Header(sorted(licences), copyrights)
+
+
+def notice_words(text: str) -> list[str]:
+    """The paragraphs of a file's comments that state terms, without the copyright lines."""
+    found = []
+    for comment in COMMENT.findall(text):
+        for paragraph in re.split(r"\n[ \t]*(?:\*+|/{2,}|#+)?[ \t]*(?=\n)", comment):
+            kept = []
+            nameless = False  # the holder is on the next line
+            for line in filter(None, map(plain, paragraph.split("\n"))):
+                if COPYRIGHT.match(line) or nameless:
+                    nameless = not nameless and not has_name(line)
+                elif "SPDX-" not in line:
+                    kept.append(line)
+            words = " ".join(kept)
+            if NOTICE.search(words) and words not in found:
+                found.append(words)
+    return found
 
 
 # -- the lists ---------------------------------------------------------------------------
@@ -427,6 +476,36 @@ def headers_list(read: dict[str, set[str]], own: dict[str, Header]) -> str:
     for name in sorted(users):
         licences = "generated" if name.startswith(GENERATED) else "; ".join(own[name].licences) or "-"
         lines.append(f"{name}\t{licences}\t{len(users[name])}")
+    return "\n".join(lines) + "\n"
+
+
+def notices_list(notes: dict[str, list[str]], own: dict[str, Header], texts: dict[str, str]) -> str:
+    """Every different paragraph of the headers' notices, and the texts that have the same words."""
+    users = defaultdict(set)
+    for name, paragraphs in notes.items():
+        for paragraph in paragraphs:
+            users[paragraph].add(name)
+    known = {name: plain(text) for name, text in texts.items()}
+    lines = [
+        "# The different notices in the headers of headers.txt, by paragraph. Written by read_build.py.",
+        "# Number of headers, the texts with the same words (- for none), and how it begins. A paragraph",
+        "# that no text has is here in full, with its headers below. The same for copyright lines that no",
+        "# text has, except under Apache-2.0, which needs no list of them.",
+    ]
+    for paragraph in sorted(users, key=lambda words: (-len(users[words]), words)):
+        having = sorted(name for name, text in known.items() if paragraph in text)
+        begin = paragraph if not having or len(paragraph) <= 90 else f"{paragraph[:90].rstrip()} ..."
+        lines.append(f"{len(users[paragraph])}\t{', '.join(having) or '-'}\t{begin}")
+        lines += [] if having else [f"\t{name}" for name in sorted(users[paragraph])]
+    holders = notices.worded(texts).values()
+    missing = defaultdict(set)
+    for name, header in own.items():
+        if not any("Apache-2.0" in licence.split(" OR ") for licence in header.licences):
+            for line in header.copyrights:
+                if not any(notices.words(line) in text for text in holders):
+                    missing[line].add(name)
+    for line in sorted(missing):
+        lines += [f"{len(missing[line])}\t-\t{line}", *(f"\t{name}" for name in sorted(missing[line]))]
     return "\n".join(lines) + "\n"
 
 
@@ -548,8 +627,18 @@ def line_table_size(elf: bytes) -> int:
     raise fail("The program has no line tables")
 
 
-def read_build(build: Path, sources: Sources) -> tuple[dict[str, str], dict[str, list[str]], list[str]]:
-    """The two lists, the files of the runtime objects and a few numbers."""
+class Reading(NamedTuple):
+    """What was read from a build."""
+
+    lists: dict[str, str]
+    runtime: dict[str, list[str]]
+    compiled: dict[str, set[str]]
+    facts: list[str]
+
+
+def read_build(build: Path, sources: Sources, texts: dict[str, str]) -> Reading:
+    """The lists, the files of the runtime objects, the sources of the others and a few numbers."""
+    compiled: dict[str, set[str]] = defaultdict(set)
     read: dict[str, set[str]] = defaultdict(set)
     code: dict[tuple[str, str], int] = defaultdict(int)
     runtime: dict[str, list[str]] = {}
@@ -561,7 +650,12 @@ def read_build(build: Path, sources: Sources) -> tuple[dict[str, str], dict[str,
         linked = {item for _, _, item in parts}
         everything |= linked
         deps = read_deps(needed(base / ".ninja_deps").read_bytes())
-        here = headers_read(linked, needed(base / "build.ninja").read_text(encoding="utf-8"), deps, sources)
+        ninja = needed(base / "build.ninja").read_text(encoding="utf-8")
+        here = headers_read(linked, ninja, deps, sources)
+        for item, paths in members(ninja).items():
+            if item in linked:
+                files = (sources.name(file) for path in paths for file in deps.get(path, []))
+                compiled[item] |= {file for file in files if SOURCE.search(file) and not file.startswith(GENERATED)}
         for item, names in here.items():
             read[item] |= names
         elf = needed(base / f"{name}.elf")
@@ -577,13 +671,34 @@ def read_build(build: Path, sources: Sources) -> tuple[dict[str, str], dict[str,
     if everything != notices.checked_objects():
         raise fail("The build does not have the object files of the checked image")
     names = {name for found in read.values() for name in found}
-    own = {name: own_notice(sources.text(name)) for name in names if not name.startswith(GENERATED)}
+    contents = {name: sources.text(name) for name in names if not name.startswith(GENERATED)}
+    own = {name: own_notice(text) for name, text in contents.items()}
+    notes = {name: notice_words(text) for name, text in contents.items()}
     with_code, users = {name for name, _ in code}, {item for _, item in code}
     facts += [
         f"{len(names)} headers read for {len(read)} objects; {len(everything) - len(read)} objects came compiled",
         f"{len(with_code)} headers with {sum(code.values())} bytes of instructions in {len(users)} objects",
     ]
-    return {"headers.txt": headers_list(read, own), "header-code.txt": code_list(code, own)}, runtime, facts
+    lists = {
+        "headers.txt": headers_list(read, own),
+        "header-code.txt": code_list(code, own),
+        "header-notices.txt": notices_list(notes, own, texts),
+    }
+    return Reading(lists, runtime, compiled, facts)
+
+
+def compare_sources(inventory: dict[str, Any], compiled: dict[str, set[str]], sources: Sources) -> list[str]:
+    """Source files compiled here whose own notice is not in the entries of their object."""
+    problems = []
+    texts = notices.worded(notices.text_contents(inventory))
+    for item, files in sorted(compiled.items()):
+        claims = notices.claim_for(item)
+        entries = [entry for entry in inventory["image"] if claims & set(entry.get("objects", []))]
+        for file in sorted(files):
+            own = own_notice(sources.text(file))
+            stated = [licence for licence in own.licences if licence != NO_TERMS]
+            problems += notices.check_notice(file, stated, own.copyrights, entries, texts)
+    return problems
 
 
 def differences(lists: dict[str, str], runtime: dict[str, list[str]], inventory: dict[str, Any]) -> list[str]:
@@ -615,8 +730,9 @@ def main() -> None:
     build = arguments.build.resolve()
     try:
         sources = sources_of(build)
-        lists, runtime, facts = read_build(build, sources)
-        problems = compare_texts(inventory, sources)
+        texts = notices.text_contents(inventory)
+        lists, runtime, compiled, facts = read_build(build, sources, texts)
+        problems = compare_texts(inventory, sources) + compare_sources(inventory, compiled, sources)
     except (ValueError, KeyError, struct.error) as error:
         raise SystemExit(f"The build could not be read: {error}") from None
     if arguments.write:
@@ -626,6 +742,7 @@ def main() -> None:
     print("\n".join(facts))
     if problems:
         raise SystemExit("The build and the notices do not match:\n" + "\n".join(f"- {line}" for line in problems))
+    print(f"The notices of {len(set().union(*compiled.values()))} source files are in the entries of their objects.")
     compared = sum("compared" in record for record in inventory["texts"].values())
     print(f"The lists in notices/ are those of this build, and {compared} texts have the wording of its sources.")
 

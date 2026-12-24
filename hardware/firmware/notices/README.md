@@ -9,15 +9,17 @@ What was found in a BOX-3 image made by [build_firmware.py](../build_firmware.py
 | [texts/](texts/) | The licence texts and notices, unchanged from the packages or their official sources, with checksums in the inventory. A few are taken from the headers of source files, without the comment signs |
 | [headers.txt](headers.txt) | Every header the compiler read for an object in that image, with the licences it states itself |
 | [header-code.txt](header-code.txt) | The headers with instructions in that image: the licences and copyright lines each states itself, and its objects with bytes |
+| [header-notices.txt](header-notices.txt) | The different notices in all these headers by paragraph, with the texts that have the same words, and what no text has |
 | [notices.py](../notices.py) | The check, and one file with all notices |
-| [read_build.py](../read_build.py) | Makes the two lists of headers from a finished build, or compares them with it |
+| [read_build.py](../read_build.py) | Makes the three lists of headers from a finished build, or compares them with it |
 
 ```sh
 python hardware/firmware/notices.py
 python hardware/firmware/notices.py --build hardware/firmware/build/xiaozhi --write NOTICES.txt
+python hardware/firmware/notices.py --build hardware/firmware/build/xiaozhi --release
 ```
 
-The first line needs no build and also runs in the core's tests. A new commit, component version, asset file or a changed text stops it until the inventory was checked again. The second one also reads the linker's records of a finished build: its object files must be exactly those in `objects.txt`, and fonts, sounds and pages must be the checked files. A record that ends early or has a line that is not understood is an error. Both work offline and change nothing in the build.
+The first line needs no build and also runs in the core's tests. A new commit, component version, asset file or a changed text stops it until the inventory was checked again. The second one also reads the linker's records of a finished build: its object files must be exactly those in `objects.txt`, and fonts, sounds and pages must be the checked files. A record that ends early or has a line that is not understood is an error. The third one ends with an error while anything forbids passing an image on: an open point, a licence that is only recorded as a finding, or no build to compare. All of them work offline and change nothing in the build.
 
 A new object file therefore stops the check even in a known library. Look up what it is and which licence it has, add an entry if it needs one, and only then add it to `objects.txt`.
 
@@ -26,7 +28,9 @@ The same holds for headers. An object compiled here can contain code from a head
 - `headers` in an entry names the headers it stands for, or their folder. The licences that a header states must be those of its entries, and of alternatives (`OR`) one is enough. Its copyright lines must be in their texts. For Apache-2.0 the holder's name in the entry is enough.
 - `header_objects` names the objects that contain code from these headers and that `objects` of the same entry does not name. It must be exactly the list that `header-code.txt` gives.
 
-`evidence` says only what was read. What is concluded from a name, a compiler mark or a likeness is in the open points, and `open` in the entry names the point. The check stops at words of doubt in `evidence`, but it cannot tell whether a sentence is true.
+A header with a copyright line but no terms of its own (`no terms` in `headers.txt`) must be under `headers_without_terms` in the inventory, with the place of its terms.
+
+`evidence` says only what was read. What is concluded from a name, a compiler mark or a likeness is in the open points, and `open` in the entry names the point. The check stops at words of doubt in `evidence`, but it cannot tell whether a sentence is true. All of them were held against their sources by hand on 2026-12-24.
 
 ## Fonts and symbols in the image
 
@@ -58,7 +62,8 @@ The `gaps` in the inventory are open, among them the versions of the Noto and Ma
 | --- | --- |
 | a download after an audit | A public source that was not on the machine, such as the sources of the compiler package. Nothing is downloaded before its origin and contents were checked |
 | the maker | Only whoever made the part can say, for example Espressif for its compiled libraries |
-| the owner | A decision of Pebbo's owner, such as whether code under the GCC runtime exception or Boost's licence is accepted at all |
+| this project | The files are here, but nobody has read them for this yet |
+| the owner | A decision of Pebbo's owner, such as whether code under the GCC runtime exception or Boost's licence is accepted at all, and which licence is used where a file offers several |
 
 No image may be passed on while a point is open. The check says so every time and refuses an inventory without open points, or with a point that names nobody.
 
@@ -70,25 +75,27 @@ Several of Espressif's libraries may only be used with Espressif's chips. Three 
 
 ## How the check build was read
 
-[read_build.py](../read_build.py) reads the records of a finished build and makes the two lists of headers. It works offline, changes nothing in the build and needs the sources the build was made from: the folder of the firmware, the pinned ESP-IDF and the pinned compiler package. It finds them through the build's own `project_description.json` and refuses others. It runs `git` to check the pinned commits and `readelf` from that compiler package, and no other program.
+[read_build.py](../read_build.py) reads the records of a finished build and makes the three lists of headers. It works offline, changes nothing in the build and needs the sources the build was made from: the folder of the firmware, the pinned ESP-IDF and the pinned compiler package. It finds them through the build's own `project_description.json` and refuses others. It runs `git` to check the pinned commits and `readelf` from that compiler package, and no other program.
 
 ```sh
 python hardware/firmware/read_build.py --build hardware/firmware/build/xiaozhi --check
 ```
 
-`--check` compares with the lists kept here, `--write` writes them anew. The same build always gives the same lists, with names relative to the three sources. Input that is missing, ends early or is not understood is an error. It does four things:
+`--check` compares with the lists kept here, `--write` writes them anew. The same build always gives the same lists, with names relative to the three sources. Input that is missing, ends early or is not understood is an error. It does six things:
 
 1. **Headers read.** Ninja's records (`.ninja_deps`) name the headers the compiler read for each object: 1830 headers for the 740 objects compiled in the check build, in `headers.txt`.
 2. **Headers with code.** The line tables (`.debug_line` of the program and the bootloader) say which file each instruction came from, and the linker's records in which object it lies: 150924 bytes from 221 headers in 361 objects, in `header-code.txt`. An inline function that several objects brought along is in the image once and counts once.
-3. **Runtime objects.** The files that the line tables name for the 32 runtime objects of GCC must be those in the inventory.
-4. **Wording of the texts.** Each text with a `compared` record in the inventory must have the wording of the local files named there, which are identified by git blob or SHA-256. A caption above a section, or a name in brackets behind a line, says which file it is from.
+3. **Words of the headers.** The paragraphs of all these headers that state terms are compared with the texts, in `header-notices.txt`. Five paragraphs and 64 copyright lines are in no text, all from headers without code in the image.
+4. **Source files.** The licences and copyright lines of the files compiled here must be in the entries of their objects.
+5. **Runtime objects.** The files that the line tables name for the 32 runtime objects of GCC must be those in the inventory.
+6. **Wording of the texts.** Each text with a `compared` record in the inventory must have the wording of the local files named there, which are identified by git blob or SHA-256. A caption above a section, or a name in brackets behind a line, says which file it is from.
 
 Limits of the line tables:
 
 - They show instructions only. A constant, a macro or the layout of a structure taken from a header leaves no trace of the header, so one that is only in `headers.txt` may still have shaped the image.
 - For code from a macro they name the file that uses the macro, not the header that defines it.
 - 631 of the 1371 objects came compiled, from Espressif's libraries and the compiler package. Which headers were read for them is not known, and some of them have no line tables.
-- A header's licence is read from its own words. 32 of the headers read have a copyright line with other terms or none, shown as `not recognised`. None of these has code in the image.
+- A header's licence is read from its own words. 20 of the headers read have a copyright line or a pointer to a file `LICENSE`, but no terms, and 386 say nothing at all. That these are under the licence of their package is concluded from where they are. A header with terms that are not known is `not recognised`, and the check refuses it.
 
 The compiler mark (`.comment`), the names of functions and the text in the data of compiled libraries were read once by hand. A mark or a name is what a file says about itself, not proof of an origin.
 

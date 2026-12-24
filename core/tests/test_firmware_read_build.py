@@ -155,7 +155,7 @@ def build(reader: ModuleType, sources: Any, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_the_lists_of_a_small_build(reader: ModuleType, build: Path, sources: Any, tmp_path: Path) -> None:
-    lists, runtime, facts = reader.read_build(build, sources)
+    lists, runtime, compiled, facts = reader.read_build(build, sources, {"t.txt": "Nothing about it."})
     rows = [line for line in lists["headers.txt"].splitlines() if not line.startswith("#")]
     assert rows == ["esp-idf/bare.h\t-\t2", "esp-idf/mit.h\tMIT\t2"]
     rows = [line for line in lists["header-code.txt"].splitlines() if not line.startswith("#")]
@@ -173,8 +173,11 @@ def test_the_lists_of_a_small_build(reader: ModuleType, build: Path, sources: An
     assert reader.notices.header_code(lists["header-code.txt"]) == {
         "esp-idf/mit.h": (["MIT"], ["Copyright (c) 2020 Example Ltd"], {A: 16, B: 8})
     }
-    assert reader.read_build(build, sources)[0] == lists
-    everything = json.dumps([lists, runtime, facts])
+    assert reader.read_build(build, sources, {"t.txt": "Nothing about it."}).lists == lists
+    assert compiled == {A: {"esp-idf/a.c"}, B: {"esp-idf/b.c"}}
+    rows = [line for line in lists["header-notices.txt"].splitlines() if not line.startswith("#")]
+    assert rows == ["1\t-\tCopyright (c) 2020 Example Ltd", "\tesp-idf/mit.h"]
+    everything = json.dumps([lists, runtime, facts, sorted(compiled)])
     assert tmp_path.as_posix() not in everything
     assert tmp_path.name not in everything
 
@@ -193,7 +196,7 @@ def test_the_lists_of_a_small_build(reader: ModuleType, build: Path, sources: An
 def test_an_incomplete_build_is_refused(reader: ModuleType, build: Path, sources: Any, missing: str) -> None:
     (build / "build" / missing).unlink()
     with pytest.raises(ValueError, match=r"The build is not complete: .* is missing") as error:
-        reader.read_build(build, sources)
+        reader.read_build(build, sources, {})
     assert str(build) not in str(error.value)
 
 
@@ -203,11 +206,11 @@ def test_another_image_or_a_missing_header_is_refused(
     header = sources.folders["esp-idf"] / "mit.h"
     header.unlink()
     with pytest.raises(ValueError, match=r"Missing: esp-idf/mit\.h"):
-        reader.read_build(build, sources)
+        reader.read_build(build, sources, {})
     header.write_text(MIT, encoding="utf-8")
     monkeypatch.setattr(reader.notices, "checked_objects", lambda: {A})
     with pytest.raises(ValueError, match="object files of the checked image"):
-        reader.read_build(build, sources)
+        reader.read_build(build, sources, {})
 
 
 def run(reader: ModuleType, monkeypatch: pytest.MonkeyPatch, build: Path, task: str) -> None:
@@ -227,7 +230,8 @@ def test_check_compares_with_the_kept_lists_and_write_makes_them(
     kept.mkdir()
     monkeypatch.setattr(reader.notices, "NOTICES", kept)
     files: dict[str, Any] = {item: {} for item in reader.notices.RUNTIME_OBJECTS}
-    monkeypatch.setattr(reader.notices, "load", lambda: {"image": [{"files": files}], "texts": {}})
+    entry = {"files": files, "objects": ["liba.a"], "licence": "MIT", "copyright": "", "texts": []}
+    monkeypatch.setattr(reader.notices, "load", lambda: {"image": [entry], "texts": {}})
     monkeypatch.setattr(reader, "sources_of", lambda _: sources)
     with pytest.raises(SystemExit, match=r"headers\.txt differs"):
         run(reader, monkeypatch, build, "--check")
@@ -235,6 +239,12 @@ def test_check_compares_with_the_kept_lists_and_write_makes_them(
     run(reader, monkeypatch, build, "--write")
     run(reader, monkeypatch, build, "--check")
     assert "The lists in notices/ are those of this build" in capsys.readouterr().out
+    # A source file with a notice that the entry of its object does not have.
+    source = sources.folders["esp-idf"] / "a.c"
+    source.write_text(MIT.replace("MIT", "Zlib"), encoding="utf-8")
+    with pytest.raises(SystemExit, match=r"a\.c: no entry for its licence: Zlib\n.*a\.c: not in the texts"):
+        run(reader, monkeypatch, build, "--check")
+    source.write_text("", encoding="utf-8")
     listed = kept / "header-code.txt"
     good = listed.read_text(encoding="utf-8")
     # One byte count, one line less, and another order are all found.
@@ -408,10 +418,47 @@ def test_readelf_is_only_taken_from_the_compiler_package(reader: ModuleType, tmp
     [
         ("#pragma once\nint copyright_year;\n", [], []),
         (MIT, ["MIT"], ["Copyright (c) 2020 Example Ltd"]),
-        ("// (C) 2020 Example Ltd\n", ["not recognised"], ["(C) 2020 Example Ltd"]),
+        ("// (C) 2020 Example Ltd\n", ["no terms"], ["(C) 2020 Example Ltd"]),
+        (
+            "// (C) 2020 Example Ltd\n// Permission is granted to look at this.\n",
+            ["not recognised"],
+            ["(C) 2020 Example Ltd"],
+        ),
+        ("/* Public domain; no rights reserved. */\n", ["not recognised"], []),
+        (
+            "/* This file is subject to the terms and conditions defined in\n"
+            " * file 'LICENSE', like others. */\n",
+            ["no terms"],
+            [],
+        ),
+        # Of a file under two licences both stay, whatever the first one is.
+        (
+            "// GNU General Public License. See the GCC Runtime Library Exception.\n"
+            "// Redistribution and use in source and binary forms\n",
+            ["BSD", "GPL-3.0-or-later WITH GCC-exception-3.1"],
+            [],
+        ),
+        (
+            "/* GNU General Public License version 2. Alternatively, this software may be\n"
+            " * distributed under the terms of BSD license. */\n",
+            ["GPL-2.0-only OR BSD"],
+            [],
+        ),
+        (
+            "/* GNU General Public License version 2. Alternatively, this software may be\n"
+            " * distributed under the terms of BSD license. */\n"
+            "/* Redistribution and use in source and binary forms */\n",
+            ["BSD", "GPL-2.0-only OR BSD"],
+            [],
+        ),
+        (
+            "/* Permission to use, copy, modify, and distribute this software\n * is freely granted. */\n",
+            ["LicenseRef-Picolibc-Other-1"],
+            [],
+        ),
         (
             "/* Copyright (c) 1991\n *\tExample Ltd. */\n",
-            ["not recognised"],
+            ["no terms"],
             ["Copyright (c) 1991 Example Ltd."],
         ),
         (
@@ -438,6 +485,33 @@ def test_what_a_header_states_itself(
     reader: ModuleType, text: str, licences: list[str], copyrights: list[str]
 ) -> None:
     assert reader.own_notice(text) == (licences, copyrights)
+
+
+def test_the_notices_of_headers_are_grouped_by_their_words(reader: ModuleType) -> None:
+    terms = " * Redistribution and use\n * is fine.\n"
+    files = {
+        "esp-idf/a.h": f"/*\n * Copyright (c) 2020 One\n *\n{terms} */\nint free_software;\n",
+        "esp-idf/b.h": f"/*\n * Copyright (c) 2021\n * Two and others\n{terms} */\n",
+        "esp-idf/c.h": "// Public domain.\n#include <x.h>\n",
+        "esp-idf/d.h": "// SPDX-License-Identifier: Apache-2.0\n// Copyright 2020 Three\n",
+    }
+    notes = {name: reader.notice_words(text) for name, text in files.items()}
+    assert notes == {
+        "esp-idf/a.h": ["Redistribution and use is fine."],
+        "esp-idf/b.h": ["Redistribution and use is fine."],
+        "esp-idf/c.h": ["Public domain."],
+        "esp-idf/d.h": [],
+    }
+    own = {name: reader.own_notice(text) for name, text in files.items()}
+    texts = {"one.txt": "Copyright 2020 One\n\nRedistribution and\nuse is fine.\n"}
+    rows = [line for line in reader.notices_list(notes, own, texts).splitlines() if not line.startswith("#")]
+    assert rows == [
+        "2\tone.txt\tRedistribution and use is fine.",
+        "1\t-\tPublic domain.",
+        "\tesp-idf/c.h",
+        "1\t-\tCopyright (c) 2021 Two and others",
+        "\tesp-idf/b.h",
+    ]
 
 
 ONE = "/*\n * Copyright (c) 2020 One\n *\n * Do what you want,\n * but keep this.\n */\n"
@@ -500,7 +574,7 @@ def test_git_names_a_file_like_this(reader: ModuleType) -> None:
 
 
 def test_the_kept_lists_and_records_name_no_local_path() -> None:
-    for name in ("headers.txt", "header-code.txt", "inventory.json"):
+    for name in ("headers.txt", "header-code.txt", "header-notices.txt", "inventory.json"):
         text = (FIRMWARE / "notices" / name).read_text(encoding="utf-8")
         assert "\r" not in text
         for sign in ("C:/", "C:\\", "/Users/", "/home/", "/builds/", "/.espressif"):

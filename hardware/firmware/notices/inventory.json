@@ -57,7 +57,7 @@
       "texts": [
         "docs/LICENSE"
       ],
-      "evidence": "Drawn by faces/make_faces.py in this repository. They replace the Noto Color Emoji pictures of xiaozhi-fonts, none of which is in the image."
+      "evidence": "Drawn by faces/make_faces.py in this repository. The build packs them as the emoji pictures, and no object or packed file is named after Noto Color Emoji."
     },
     {
       "name": "xiaozhi-esp32",
@@ -95,6 +95,21 @@
       ]
     },
     {
+      "name": "gifdec in xiaozhi-esp32",
+      "licence": "LicenseRef-gifdec-Public-Domain",
+      "source": "https://github.com/78/xiaozhi-esp32/tree/831ffd14188553cc887408b75396ae38618538e0/main/display/lvgl_display/gif",
+      "objects": [
+        "libmain.a(gifdec.c.obj)"
+      ],
+      "texts": [
+        "gifdec.txt"
+      ],
+      "evidence": "LICENSE.txt in the same folder releases the source code of gifdec into the public domain and names no holder. README.md there says that the code is ported from LVGL's GIF program and lists changes. gifdec.c itself has no notice.",
+      "open": [
+        "GIF decoder in xiaozhi-esp32 (gifdec.c)"
+      ]
+    },
+    {
       "name": "xiaozhi-esp32 sounds",
       "licence": "MIT",
       "copyright": "2025 Shenzhen Xinzhi Future Technology Co., Ltd., 2025 Project Contributors",
@@ -124,7 +139,7 @@
       "texts": [
         "xiaozhi-esp32.txt"
       ],
-      "evidence": "German spoken prompts and five signals. The only licence file in the repository is its LICENSE.",
+      "evidence": "15 files of main/assets/locales/de-DE and five of main/assets/common. No notice lies next to them, and the LICENSE of the repository is the MIT licence.",
       "open": [
         "Sounds of xiaozhi-esp32"
       ]
@@ -239,7 +254,7 @@
       "texts": [
         "noto-emoji.txt"
       ],
-      "evidence": "The header of the font file names NotoEmoji-Regular.ttf and 21 characters. No picture of Noto Color Emoji is in the image.",
+      "evidence": "The header of the font file names NotoEmoji-Regular.ttf and 21 characters.",
       "open": [
         "Noto fonts"
       ]
@@ -320,7 +335,7 @@
       "texts": [
         "lodepng.txt"
       ],
-      "evidence": "Header of the file in LVGL. Changed by LVGL."
+      "evidence": "Header of the file in LVGL. A comment in it describes a change made for LVGL."
     },
     {
       "name": "TLSF allocator in LVGL",
@@ -442,13 +457,13 @@
       "texts": [
         "esp-mqtt.txt"
       ],
-      "evidence": "LICENSE of the package. Linked although Pebbo refuses MQTT connections."
+      "evidence": "LICENSE of the package. Objects of it are in the image, although Pebbo's patch takes the MQTT protocol out of xiaozhi-esp32."
     },
     {
       "name": "MQTT message code in espressif/mqtt",
       "licence": "BSD-3-Clause",
       "copyright": "2014 Stephen Robinson",
-      "source": "https://github.com/espressif/esp-mqtt/blob/master/lib/mqtt_msg.c",
+      "source": "https://github.com/espressif/esp-mqtt/blob/1a1e5788a5cf57a0f44a3c6c061407f6c9be1026/lib/mqtt_msg.c",
       "objects": [
         "libespressif__mqtt.a"
       ],
@@ -459,7 +474,7 @@
       "texts": [
         "mqtt-msg.txt"
       ],
-      "evidence": "The header of lib/mqtt_msg.c names the holder and BSD-3-Clause, without the wording. README.md of the package names Stephen Robinson's contiki-mqtt as the origin and says that the package is based on github.com/tuanpmt/esp_mqtt, whose mqtt/mqtt_msg.c has the full notice.",
+      "evidence": "idf_component.yml of the package names this commit of esp-mqtt. The header of lib/mqtt_msg.c names the holder and BSD-3-Clause, without the wording. README.md of the package names Stephen Robinson's contiki-mqtt as the origin and says that the package is based on github.com/tuanpmt/esp_mqtt, whose mqtt/mqtt_msg.c has the full notice.",
       "open": [
         "Texts without a local source"
       ]
@@ -487,7 +502,7 @@
       "texts": [
         "esp-sr.txt"
       ],
-      "evidence": "LICENSE of the package. Mostly compiled libraries. No speech model is in the image.",
+      "evidence": "LICENSE of the package. Three of its objects were compiled in the checked build, the others came compiled. The build's settings turn the wake word off and select no command model, and the packed assets have no model file.",
       "open": [
         "Compiled libraries of esp-sr"
       ]
@@ -522,7 +537,10 @@
       "texts": [
         "esp-audio.txt"
       ],
-      "evidence": "LICENSE of the package. Of its codecs only Opus is in the image."
+      "evidence": "LICENSE of the package. Its settings and headers offer several codecs. The linked objects have no copyright line, so which of them belong to which codec is an open point.",
+      "open": [
+        "Opus in esp_audio_codec"
+      ]
     },
     {
       "name": "Opus in esp_audio_codec",
@@ -584,14 +602,14 @@
       "texts": [
         "esp-new-jpeg.txt"
       ],
-      "evidence": "LICENSE of the package. Only the encoder is in the image."
+      "evidence": "LICENSE of the package. It came compiled. Two of its headers, which were only read, name the same holder without terms."
     },
     {
       "name": "espressif/dl_fft",
       "package": "espressif/dl_fft",
       "version": "0.8.0",
       "licence": "MIT AND Apache-2.0",
-      "copyright": "2021 Espressif Systems (Shanghai) Co., Ltd.",
+      "copyright": "2021 Espressif Systems (Shanghai) Co., Ltd., 2018-2019 Espressif Systems (Shanghai) PTE LTD, 2018-2025 Espressif Systems (Shanghai) CO LTD",
       "source": "https://components.espressif.com/components/espressif/dl_fft/versions/0.8.0",
       "objects": [
         "libespressif__dl_fft.a"
@@ -600,7 +618,7 @@
         "esp-dl.txt",
         "apache-2.0.txt"
       ],
-      "evidence": "idf_component.yml of the package declares MIT and names a commit of esp-dl; the package has no licence file. The MIT text is the LICENSE of esp-dl at that commit.",
+      "evidence": "idf_component.yml of the package declares MIT and names a commit of esp-dl; the package has no licence file. The MIT text is the LICENSE of esp-dl at that commit. Four of the linked source files state Apache-2.0 themselves.",
       "open": [
         "Texts without a local source"
       ]
@@ -610,7 +628,7 @@
       "package": "espressif/esp-dsp",
       "version": "1.8.0",
       "licence": "Apache-2.0",
-      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "copyright": "2018-2019 Espressif Systems (Shanghai) PTE LTD, Espressif Systems (Shanghai) CO LTD",
       "source": "https://components.espressif.com/components/espressif/esp-dsp/versions/1.8.0",
       "objects": [
         "libespressif__esp-dsp.a"
@@ -752,16 +770,67 @@
         "libesp_system.a",
         "libesp_timer.a",
         "libesp_wifi.a",
+        "libfreertos.a(app_startup.c.obj)",
+        "libfreertos.a(heap_idf.c.obj)",
+        "libfreertos.a(idf_additions.c.obj)",
+        "libfreertos.a(port_common.c.obj)",
+        "libfreertos.a(port_systick.c.obj)",
         "libhal.a",
         "libheap.a",
         "liblog.a",
+        "liblwip.a(acd_dhcp_check.c.obj)",
+        "liblwip.a(dhcpserver.c.obj)",
+        "liblwip.a(lwip_default_hooks.c.obj)",
+        "liblwip.a(sockets_ext.c.obj)",
+        "liblwip.a(tcp_isn_default.c.obj)",
+        "liblwip.a(vfs_lwip.c.obj)",
+        "libmain.a(bootloader_start.c.obj)",
+        "libmbedtls.a(esp_crt_bundle.c.obj)",
+        "libmbedtls.a(esp_mbedtls_dynamic_impl.c.obj)",
+        "libmbedtls.a(esp_mem.c.obj)",
+        "libmbedtls.a(esp_platform_time.c.obj)",
+        "libmbedtls.a(esp_psa_crypto_init.c.obj)",
+        "libmbedtls.a(esp_ssl_cli.c.obj)",
+        "libmbedtls.a(esp_ssl_srv.c.obj)",
+        "libmbedtls.a(esp_ssl_tls.c.obj)",
         "libnvs_flash.a",
         "libnvs_sec_provider.a",
         "libpthread.a",
         "libsoc.a",
         "libspi_flash.a",
         "libtcp_transport.a",
-        "libvfs.a"
+        "libtfpsacrypto.a(bignum_alt.c.obj)",
+        "libtfpsacrypto.a(esp_aes_dma_core.c.obj)",
+        "libtfpsacrypto.a(esp_aes_gdma_impl.c.obj)",
+        "libtfpsacrypto.a(esp_crypto_shared_gdma.c.obj)",
+        "libtfpsacrypto.a(esp_hardware.c.obj)",
+        "libtfpsacrypto.a(esp_psa_its.c.obj)",
+        "libtfpsacrypto.a(esp_sha.c.obj)",
+        "libtfpsacrypto.a(esp_sha_gdma_impl.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_aes.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_aes_gcm.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_cmac.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_hmac_opaque.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_hmac_transparent.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_md5.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_rsa_ds.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_rsa_ds_utilities.c.obj)",
+        "libtfpsacrypto.a(psa_crypto_driver_esp_sha.c.obj)",
+        "libtfpsacrypto.a(sha.c.obj)",
+        "libvfs.a",
+        "libwpa_supplicant.a(crypto_mbedtls-bignum.c.obj)",
+        "libwpa_supplicant.a(crypto_mbedtls-ec.c.obj)",
+        "libwpa_supplicant.a(crypto_mbedtls.c.obj)",
+        "libwpa_supplicant.a(crypto_ops.c.obj)",
+        "libwpa_supplicant.a(eloop.c.obj)",
+        "libwpa_supplicant.a(esp_common.c.obj)",
+        "libwpa_supplicant.a(esp_hostap.c.obj)",
+        "libwpa_supplicant.a(esp_owe.c.obj)",
+        "libwpa_supplicant.a(esp_wpa3.c.obj)",
+        "libwpa_supplicant.a(esp_wpa_main.c.obj)",
+        "libwpa_supplicant.a(esp_wpas_glue.c.obj)",
+        "libwpa_supplicant.a(esp_wps.c.obj)",
+        "libwpa_supplicant.a(fastpsk.c.obj)"
       ],
       "headers": [
         "esp-idf/components/bootloader_support/",
@@ -805,36 +874,27 @@
         "lib78__esp-ml307.a(esp_udp.cc.obj)",
         "lib78__esp-wifi-connect.a(dns_server.cc.obj)",
         "lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)",
-        "libfreertos.a(app_startup.c.obj)",
         "libfreertos.a(event_groups.c.obj)",
-        "libfreertos.a(heap_idf.c.obj)",
-        "libfreertos.a(idf_additions.c.obj)",
         "libfreertos.a(port.c.obj)",
-        "libfreertos.a(port_systick.c.obj)",
         "libfreertos.a(queue.c.obj)",
         "libfreertos.a(tasks.c.obj)",
         "libfreertos.a(timers.c.obj)",
         "liblvgl_port_lib.a(esp_lvgl_port.c.obj)",
-        "liblwip.a(dhcpserver.c.obj)",
         "libmbedtls.a(net_sockets.c.obj)",
         "libmbedx509.a(x509_crt.c.obj)",
-        "libtfpsacrypto.a(esp_aes_dma_core.c.obj)",
-        "libtfpsacrypto.a(esp_crypto_shared_gdma.c.obj)",
-        "libtfpsacrypto.a(psa_crypto_driver_esp_hmac_opaque.c.obj)",
-        "libtfpsacrypto.a(psa_crypto_driver_esp_rsa_ds.c.obj)",
         "libtfpsacrypto.a(psa_crypto_driver_esp_sha1.c.obj)",
         "libtfpsacrypto.a(psa_crypto_driver_esp_sha256.c.obj)",
         "libtfpsacrypto.a(psa_crypto_driver_esp_sha512.c.obj)",
-        "libtfpsacrypto.a(sha.c.obj)",
-        "libwpa_supplicant.a(crypto_mbedtls-bignum.c.obj)",
-        "libwpa_supplicant.a(crypto_mbedtls-ec.c.obj)",
         "libxtensa.a(xtensa_intr.c.obj)"
       ],
       "texts": [
         "apache-2.0.txt",
         "esp-idf-headers.txt"
       ],
-      "evidence": "LICENSE and docs/en/COPYRIGHT.rst of the pinned commit, and the headers of the linked source files. Includes the bootloader. Among them components/spi_flash/spi_flash_hpm_enable.c, git blob 6b303b0d01473b8627f77abee2c830fd7e152df2: 2020-2026 Espressif Systems (Shanghai) CO LTD, Apache-2.0. esp-idf-headers.txt has the notices of two headers that were read for linked objects and name Francesco Giancane besides Espressif; one of them, endian.h, is under BSD-2-Clause-FreeBSD AND Apache-2.0. None of them is the origin of instructions in the checked image."
+      "evidence": "LICENSE and docs/en/COPYRIGHT.rst of the pinned commit, and the headers of the linked source files. Includes the bootloader. 51 objects are named one by one: their source files are in the components of FreeRTOS, lwIP, Mbed TLS and wpa_supplicant or in the bootloader's main, and state Espressif and Apache-2.0, two of them besides another notice. Among them components/spi_flash/spi_flash_hpm_enable.c, git blob 6b303b0d01473b8627f77abee2c830fd7e152df2: 2020-2026 Espressif Systems (Shanghai) CO LTD, Apache-2.0. esp-idf-headers.txt has the notices of two headers that were read for linked objects and name Francesco Giancane besides Espressif; one of them, endian.h, is under BSD-2-Clause-FreeBSD AND Apache-2.0. None of them is the origin of instructions in the checked image.",
+      "open": [
+        "Notices of headers without code in the image"
+      ]
     },
     {
       "name": "Wi-Fi, radio and coexistence libraries of ESP-IDF",
@@ -889,7 +949,10 @@
         "wpa-supplicant.txt",
         "wpa-supplicant-headers.txt"
       ],
-      "evidence": "README and headers of the linked files. COPYING there says that the earlier choice of GPL-2.0 no longer applies since 2012; three headers with code in the image, list.h, os.h and wpabuf.h, still name it besides the BSD licence. wpa-supplicant-headers.txt has the notices of the eight headers with code in the image and of wnm_sta.h and dpp.h, which were only read."
+      "evidence": "README and headers of the linked files. COPYING there says that the project uses only the BSD option since February 11, 2012; three headers with code in the image, list.h, os.h and wpabuf.h, still name it besides the BSD licence. wpa-supplicant-headers.txt has the notices of the eight headers with code in the image and of wnm_sta.h and dpp.h, which were only read.",
+      "open": [
+        "Choice between offered licences"
+      ]
     },
     {
       "name": "FreeRTOS kernel",
@@ -970,7 +1033,7 @@
         "freertos-headers.txt",
         "xtensa.txt"
       ],
-      "evidence": "LICENSE.md, which has no copyright line, and the notices of the linked files and of two headers with code in the image, all in freertos-headers.txt; the processor's part is by Cadence."
+      "evidence": "LICENSE.md, which has no copyright line, and the notices of the linked files and of two headers with code in the image, all in freertos-headers.txt; portasm.S, port.c and portmacro.h for the processor name Cadence."
     },
     {
       "name": "Xtensa processor code",
@@ -1026,7 +1089,10 @@
       "texts": [
         "apache-2.0.txt"
       ],
-      "evidence": "Offered under Apache-2.0 or GPL-2.0-or-later. Used under Apache-2.0."
+      "evidence": "Offered under Apache-2.0 or GPL-2.0-or-later. This entry has the text of Apache-2.0; the choice is an open point.",
+      "open": [
+        "Choice between offered licences"
+      ]
     },
     {
       "name": "Mozilla's certificate authorities",
@@ -1038,7 +1104,7 @@
       "texts": [
         "mpl-2.0.txt"
       ],
-      "evidence": "This list only, not the firmware around it. The header of cacrt_all.pem says that it was made from Mozilla's certdata.txt, last updated on 2026-02-11. certdata.txt is under MPL-2.0. The image holds the names and public keys of these certificates.",
+      "evidence": "This list only, not the firmware around it. The header of cacrt_all.pem says that it was made from Mozilla's certdata.txt, last updated on 2026-02-11. certdata.txt is under MPL-2.0. ESP-IDF's gen_crt_bundle.py writes the names and public keys of these certificates into the image.",
       "open": [
         "Mozilla's certificate authorities"
       ]
@@ -1111,7 +1177,7 @@
       "texts": [
         "picolibc.txt"
       ],
-      "evidence": "The C library of the compiler package: the linked libc.a is part of it. The package's build settings name the branch esp-1.8.10_20251204 of Espressif's picolibc, and the line tables of the checked build name picolibc-git-1738c754 as its source folder. The text is the one in that package. ESP-IDF's copy in components/esp_libc is from another state of picolibc, with 395 instead of 400 file entries, and is no longer used here. The text covers the whole project and also names a build script under AGPL and two tests under GPL; no linked file is among those. For 120 of the 125 objects the line tables name 119 source files and 9 headers: 127 are listed by name and one, newlib/libm/machine/xtensa/sf_sqrt.c, falls under the general entry.",
+      "evidence": "The linker's records take libc.a from the picolibc folder of the compiler package. The package's build settings name the branch esp-1.8.10_20251204 of Espressif's picolibc, and the line tables of the checked build name picolibc-git-1738c754 as its source folder. The text is the one in that package. ESP-IDF's copy in components/esp_libc is from another state of picolibc, with 395 instead of 400 file entries, and is no longer used here. The text covers the whole project and also names a build script under AGPL and two tests under GPL. For 120 of the 125 objects the line tables name 119 source files and 9 headers: 127 are listed by name and one, newlib/libm/machine/xtensa/sf_sqrt.c, falls under the general entry. None of these 128 is among the files under AGPL or GPL. The other five objects have no line table, see the open points.",
       "open": [
         "Picolibc"
       ]
@@ -1515,8 +1581,8 @@
     },
     {
       "about": "GIF decoder in xiaozhi-esp32 (gifdec.c)",
-      "known": "lvgl_gif.h calls it the gifdec library; github.com/lecram/gifdec is public domain.",
-      "missing": "A notice in the file or a named origin of this changed copy.",
+      "known": "LICENSE.txt in the folder of the file releases gifdec into the public domain. The changes by xiaozhi-esp32 are in a repository under MIT.",
+      "missing": "Which version of LVGL and of gifdec the copy was made from, and whether changes by LVGL, whose own code is under MIT, are in it.",
       "who": [
         "a download after an audit",
         "the maker"
@@ -1556,10 +1622,26 @@
     },
     {
       "about": "Header files",
-      "known": "740 of the 1371 objects were compiled in the checked build. The compiler read 1830 headers for them, listed in headers.txt with the licences they state. The line tables of the build name 221 of the 1830 headers as the origin of instructions in the image, 150924 bytes in 361 objects, listed in header-code.txt with their notices. 54 of them are the compiler's own C++ headers, 58 state neither licence nor holder and belong to a package or project with an entry. Each of the 221 is covered by an entry with its licence, and its copyright lines are in the texts here or, under Apache-2.0, its holder is named in the entry. In a reading by hand, all but 13 of the other headers with a notice named holders that the texts have; the notices of these 13 are in the texts now, and none of them has instructions in the image.",
-      "missing": "Line tables show instructions only. Constants, macros and data layouts taken from a header leave no trace there, so a header outside header-code.txt may still have shaped the image. For the other 631 objects, from compiled libraries, the headers are unknown; their line tables name 28 headers on the makers' build machines, which were not read. The wording of the licences in the 1609 headers without instructions in the image was not compared; 32 headers have a copyright line with other terms or none.",
+      "known": "740 of the 1371 objects were compiled in the checked build. The compiler read 1830 headers for them, listed in headers.txt with the licences they state. The line tables of the build name 221 of the 1830 headers as the origin of instructions in the image, 150924 bytes in 361 objects, listed in header-code.txt with their notices. 54 of them are the compiler's own C++ headers, 58 state neither licence nor holder and belong to a package or project with an entry. Each of the 221 is covered by an entry with its licence, and its copyright lines are in the texts here or, under Apache-2.0, its holder is named in the entry.",
+      "missing": "For the 631 objects from compiled libraries the headers are unknown; their line tables name 28 headers on the makers' build machines, which were not read.",
       "who": [
         "the maker"
+      ]
+    },
+    {
+      "about": "Notices of headers without code in the image",
+      "known": "The words of the licences in all 1830 headers were grouped by paragraph and compared with the texts, see header-notices.txt: 53 different paragraphs are in a text. 20 headers have a copyright line or a pointer to a LICENSE without terms of their own, and headers_without_terms names where their terms are. No header has terms that were not recognised.",
+      "missing": "5 paragraphs and 64 copyright lines are in no text, from 109 headers. None of these has instructions in the image, but line tables do not show constants, macros and data layouts, so a header outside header-code.txt may still have shaped it. Whether that is so for these headers was not read, nor whether their notices must go along. 386 headers say nothing about a licence or a holder; that they are under the licence of their package is concluded from where they are.",
+      "who": [
+        "this project"
+      ]
+    },
+    {
+      "about": "Choice between offered licences",
+      "known": "Three headers of wpa_supplicant with code in the image, list.h, os.h and wpabuf.h, offer GPL-2.0-only or BSD. Mbed TLS and TF-PSA-Crypto offer Apache-2.0 or GPL-2.0-or-later. The entries have the texts of BSD-3-Clause and Apache-2.0.",
+      "missing": "The decision to use the BSD licence for the three headers and Apache-2.0 for Mbed TLS.",
+      "who": [
+        "the owner"
       ]
     },
     {
@@ -1575,7 +1657,7 @@
     {
       "about": "Picolibc",
       "known": "The text of the compiler package that the linked libc.a is part of, and from the line tables the source files of 120 of its 125 objects.",
-      "missing": "The sources of that state of picolibc were not read: whether each linked file carries the notice that the text assigns to it, and which notice newlib/libm/machine/xtensa/sf_sqrt.c carries, which the text covers only by its general entry. Five objects hold data only and have no line table; their source files are concluded from their names.",
+      "missing": "The sources of that state of picolibc were not read: whether each linked file carries the notice that the text assigns to it, and which notice newlib/libm/machine/xtensa/sf_sqrt.c carries, which the text covers only by its general entry. Five objects hold data only and have no line table; their source files, and that none is one of the files under AGPL or GPL, are concluded from their names.",
       "who": [
         "a download after an audit"
       ]
@@ -1607,7 +1689,7 @@
     {
       "about": "Texts without a local source",
       "known": "The other texts were compared word for word with the local files of the pinned sources, listed under compared, or are the packages' own licence files.",
-      "missing": "These texts were taken from the web and not compared with a pinned local file: esp-dl.txt, feather.txt, freebsd-net80211.txt, mpl-2.0.txt, mqtt-msg.txt, noto-emoji.txt, noto-sans-arabic.txt, noto-sans-cjk.txt, noto-sans-thai.txt, noto-sans.txt, opus.txt, webrtc.txt. For mqtt-msg.txt it is also open whether the notice in tuanpmt/esp_mqtt is the one that the package means.",
+      "missing": "These texts were taken from the web and not compared with a pinned local file: esp-dl.txt, feather.txt, freebsd-net80211.txt, mpl-2.0.txt, mqtt-msg.txt, noto-emoji.txt, noto-sans-arabic.txt, noto-sans-cjk.txt, noto-sans-thai.txt, noto-sans.txt, opus.txt, webrtc.txt. For mqtt-msg.txt it is also open whether the notice in tuanpmt/esp_mqtt is the one that the package means. mqtt-msg.txt and webrtc.txt were taken from a branch (master, m125_release), and nothing on the machine names the commit.",
       "who": [
         "a download after an audit"
       ],
@@ -1627,6 +1709,28 @@
       ]
     }
   ],
+  "headers_without_terms": {
+    "compiler/picolibc/include/alloca.h": "picolibc.txt lists newlib/libc/include/alloca.h under Default-1",
+    "compiler/picolibc/include/limits.h": "picolibc.txt lists newlib/libc/include/limits.h under Default-1",
+    "compiler/picolibc/include/machine/_default_types.h": "picolibc.txt lists newlib/libc/include/machine/_default_types.h under Default-1",
+    "compiler/picolibc/include/machine/_endian.h": "picolibc.txt lists newlib/libc/include/machine/_endian.h under Default-1",
+    "compiler/picolibc/include/machine/_time.h": "picolibc.txt lists newlib/libc/include/machine/_time.h under Default-1",
+    "compiler/picolibc/include/machine/_types.h": "picolibc.txt lists newlib/libc/include/machine/_types.h under Default-1",
+    "compiler/picolibc/include/machine/endian.h": "picolibc.txt lists newlib/libc/include/machine/endian.h under Default-1",
+    "compiler/picolibc/include/machine/malloc.h": "picolibc.txt lists newlib/libc/include/machine/malloc.h under Default-1",
+    "compiler/picolibc/include/machine/param.h": "picolibc.txt lists newlib/libc/include/machine/param.h under Default-1",
+    "compiler/picolibc/include/machine/stdlib.h": "picolibc.txt lists newlib/libc/include/machine/stdlib.h under Default-1",
+    "compiler/picolibc/include/sys/_default_fcntl.h": "picolibc.txt lists newlib/libc/include/sys/_default_fcntl.h under Default-1",
+    "compiler/picolibc/include/sys/_locale.h": "picolibc.txt lists newlib/libc/include/sys/_locale.h under Default-1",
+    "compiler/picolibc/include/sys/lock.h": "picolibc.txt lists newlib/libc/include/sys/lock.h under Default-1",
+    "compiler/picolibc/include/sys/string.h": "picolibc.txt lists newlib/libc/include/sys/string.h under Default-1",
+    "compiler/picolibc/include/wctype.h": "picolibc.txt lists newlib/libc/include/wctype.h under Default-1",
+    "esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/opi_flash.h": "docs/en/COPYRIGHT.rst of ESP-IDF puts its original source code under Apache-2.0, see LICENSE there",
+    "esp-idf/components/tcp_transport/include/esp_transport_ws.h": "It refers to a file LICENSE. The one of ESP-IDF, which it is part of, is Apache-2.0",
+    "xiaozhi-esp32/managed_components/espressif__esp_new_jpeg/include/esp_jpeg_common.h": "LICENSE of the package, esp-new-jpeg.txt",
+    "xiaozhi-esp32/managed_components/espressif__esp_new_jpeg/include/esp_jpeg_enc.h": "LICENSE of the package, esp-new-jpeg.txt",
+    "xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_indev_gesture.h": "LICENCE.txt of the package, lvgl.txt"
+  },
   "content_files": {
     "main/assets/common/exclamation.ogg": "61d0a91d7658e62c2ee0a940bd8b99e2062c4b760848f0ba2d793c852def4716",
     "main/assets/common/low_battery.ogg": "a0d9eebf8b55db5f3da9b325f76eee5db9123e4215d134804204fc56eb3191d1",
@@ -2108,6 +2212,12 @@
         "esp-idf/components/freertos/FreeRTOS-Kernel/tasks.c": "git blob ee5b800eabd136efded02fdcfb179f6a07ef4495",
         "esp-idf/components/freertos/FreeRTOS-Kernel/timers.c": "git blob c0e55d58c9b260cada938bd3cfa7ef37f5d121f5"
       }
+    },
+    "gifdec.txt": {
+      "sha256": "910f11cb457d2b125544615a038af00ad73b59516e51af42cecf084543beccbc",
+      "package_files": [
+        "main/display/lvgl_display/gif/LICENSE.txt"
+      ]
     }
   }
 }
