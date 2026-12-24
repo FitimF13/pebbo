@@ -886,7 +886,7 @@ def test_every_docker_command_names_its_engine(tmp_path: Path) -> None:
         ["ps", "--all", "--quiet", "--no-trunc", "--filter", "label=com.docker.compose.project=pebbo-home"],
         ["exec", "synthetic", "true"],
         ["stop", "synthetic"],
-        ["stop", "--timeout", "30", "one", "two"],
+        ["stop", "-t", "30", "one", "two"],
     ]
 
 

@@ -228,7 +228,8 @@ class _Seal:
             else "The home stack is not shown to be open to this computer only."
         )
         logs = ["See: docker compose logs sandbox"] if self.network else []
-        return [lost, *([self.outcome] if self.outcome else []), *self.network, *self.access, *logs]
+        reasons = dict.fromkeys([*self.network, *self.access])
+        return [lost, *([self.outcome] if self.outcome else []), *reasons, *logs]
 
 
 def _names(services: list[str]) -> str:
@@ -471,7 +472,7 @@ class HomeStack:
     def restart(self, data_dir: Path) -> None:
         """Restart both services, unless Home Assistant's configuration has errors."""
         docker = self._installed(data_dir)
-        self._require_complete_data(docker)
+        self._require_data_at_rest(docker)
         found = self._services(docker)
         if _ready(found, HOME_ASSISTANT):
             (container, *_) = [s.container for s in found if s.name == HOME_ASSISTANT and s.ready]
@@ -492,6 +493,9 @@ class HomeStack:
             seal = self._secure(docker)
             if not seal.holds:
                 raise HomeStackError(" ".join(["Nothing was restarted.", *seal.sentences]))
+            # Again, because the configuration check takes minutes and a restart also starts
+            # a service that has ended.
+            self._require_data_at_rest(docker)
             if not docker.compose("restart", HOME_ASSISTANT, MUSIC_ASSISTANT, timeout=900).ok:
                 raise self._failure(docker, "The home stack could not be restarted.")
         self._up(docker)
@@ -731,6 +735,15 @@ class HomeStack:
                 "A snapshot or a restore still runs in Docker. Wait until it has ended, then try again."
             )
 
+    def _require_data_at_rest(self, docker: engine.Docker) -> None:
+        """Refuse to start a service while a snapshot or restore works on the data or left it
+        unfinished. The tool comes first: what it has not finished yet is not left over."""
+        try:
+            self._require_no_tool(docker)
+        except HomeStackError as error:
+            raise self._failure(docker, f"{error} Nothing was started.") from None
+        self._require_complete_data(docker)
+
     def _missing_images(self, docker: engine.Docker) -> list[str]:
         """The images the installed compose file names and Docker says it does not have."""
         names = {image.reference: image.name for image in images.IMAGES}
@@ -838,13 +851,10 @@ class HomeStack:
 
         The two services never keep running on a network that is not shown to be sealed,
         whether they were started a moment ago or ran before: they are stopped first, and only
-        then is the reason looked for. Nothing starts while a restore is unfinished.
+        then is the reason looked for. Nothing starts while a snapshot or restore is at work or
+        a restore is unfinished.
         """
-        self._require_complete_data(docker)
-        try:
-            self._require_no_tool(docker)
-        except HomeStackError as error:
-            raise self._failure(docker, f"{error} Nothing was started.") from None
+        self._require_data_at_rest(docker)
         started = docker.up()
         waiting = self._not_ready(docker)
         if SANDBOX not in waiting and self._rejoin(docker):
@@ -881,7 +891,7 @@ class HomeStack:
         try:
             found = docker.services()
         except engine.StateUnknown as error:
-            return _Seal([str(error)], [])
+            return _Seal([str(error)], [str(error)])  # Neither of the two is known.
         sealed = f"{self.settings.project}_{SEALED_NETWORK}"
         if docker.inspect("network", sealed).get("Internal") is not True:
             network.append("Docker does not report the stack's network as internal.")

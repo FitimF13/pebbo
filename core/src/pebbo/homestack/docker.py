@@ -378,7 +378,8 @@ class Docker:
         Works on restarting and paused ones too. ``seconds`` replaces the time each of them has
         to end by itself. Only :meth:`services` shows afterwards whether they ended.
         """
-        limit = [] if seconds is None else ["--timeout", str(seconds)]
+        # The long form was called --time before Docker's client 28. The short one is in all of them.
+        limit = [] if seconds is None else ["-t", str(seconds)]
         return self._docker("stop", *limit, *containers, timeout=600 if seconds is None else seconds + 60)
 
     def tool(self, service: str, *command: str, timeout: float = 3600) -> Completed:

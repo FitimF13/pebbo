@@ -367,7 +367,7 @@ class Docker:
         found: list[tuple[int | None, list[str]]] = []
         for line in self.calls:
             if line[1] == "stop":
-                timed = line[2] == "--timeout"
+                timed = line[2] == "-t"
                 names = [word.removeprefix("id-") for word in line[4 if timed else 2 :]]
                 found.append((int(line[3]) if timed else None, names))
         return found
@@ -432,7 +432,7 @@ class Docker:
             return self._exec(line[2].removeprefix("id-"), line[3:])
         if line[1] == "stop":
             self.silent = self.silent_after.pop("stop", self.silent)
-            return self._stop([word.removeprefix("id-") for word in line[4 if "--timeout" in line else 2 :]])
+            return self._stop([word.removeprefix("id-") for word in line[4 if line[2] == "-t" else 2 :]])
         assert line[1:8] == [
             "compose",
             "--project-name",
@@ -1616,13 +1616,116 @@ def test_a_tool_that_is_still_at_work_keeps_the_services_stopped(
     with pytest.raises(HomeStackError, match=r"were not started again\. A snapshot or a restore still"):
         stack.snapshot(tmp_path)
     assert states(docker) == ["exited"] * 2 and len(docker.compose("start")) == starts
-    with pytest.raises(HomeStackError, match="still runs in Docker"):
-        stack.start(tmp_path)
+    ups = len(docker.compose("up"))
+    for begin in (stack.start, stack.restart):
+        with pytest.raises(HomeStackError, match=r"still runs in Docker\. .* Nothing was started\."):
+            begin(tmp_path)
+        assert states(docker) == ["exited"] * 2
+    assert docker.compose("restart") == [] and len(docker.compose("up")) == ups
 
     docker.containers["snapshot"]["State"] = "exited"
     stack.start(tmp_path)
     assert states(docker) == ["running"] * 2
     assert [service.name for service in stack.status(tmp_path)] == list(layout.SERVICES)
+
+
+@pytest.mark.parametrize("state", ["created", "running", "paused", "restarting", "removing", "synthetic"])
+@pytest.mark.parametrize("services", ["running", "exited"])
+def test_restart_refuses_while_a_tool_may_be_at_work(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, services: str, state: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    if services == "exited":
+        stack.stop(tmp_path)
+        docker.containers[SANDBOX].update(State="running", Health="healthy")
+    docker.containers["snapshot"] = {"State": state, "Health": "", "StartedAt": "synthetic"}
+    before, changes = tree(tmp_path), len(docker.changes())
+
+    if state == "created":  # It never ran, so it is not at work.
+        stack.restart(tmp_path)
+        assert len(docker.compose("restart")) == 1 and states(docker) == ["running"] * 2
+        return
+    with pytest.raises(HomeStackError, match=r"still runs in Docker\. .* Nothing was started\."):
+        stack.restart(tmp_path)
+
+    assert len(docker.changes()) == changes and tree(tmp_path) == before
+    assert states(docker) == [services] * 2
+
+
+@pytest.mark.parametrize("fault", [*FAULTS, "sandbox"])
+def test_restart_stops_an_open_stack_while_a_tool_is_at_work(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, fault: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    docker.containers["snapshot"] = {"State": "running", "Health": "", "StartedAt": "synthetic"}
+    if fault == "sandbox":
+        docker.containers[SANDBOX]["Health"], message = "unhealthy", INSIDE
+    else:
+        message = open_up(docker, fault)
+    ups = len(docker.compose("up"))
+
+    with pytest.raises(HomeStackError, match="still runs in Docker") as raised:
+        stack.restart(tmp_path)
+
+    assert message in str(raised.value) and f"{BOTH} were stopped." in str(raised.value)
+    assert docker.stops() == [URGENT] and states(docker) == ["exited"] * 2
+    assert docker.compose("restart") == [] and len(docker.compose("up")) == ups
+    assert docker.containers["snapshot"]["State"] == "running"
+
+
+def test_restart_looks_for_a_tool_again_right_before_it_restarts(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    ups, real = len(docker.compose("up")), docker._exec
+
+    def checking(name: str, command: list[str]) -> Completed:
+        if "check_config" in command:  # Takes minutes, in which the services end and a tool begins.
+            docker._stop([HOME_ASSISTANT, MUSIC_ASSISTANT])
+            docker.containers["snapshot"] = {"State": "running", "Health": "", "StartedAt": "synthetic"}
+        return real(name, command) if name == SANDBOX else Completed(0, "")
+
+    monkeypatch.setattr(docker, "_exec", checking)
+    with pytest.raises(HomeStackError, match="still runs in Docker"):
+        stack.restart(tmp_path)
+    assert docker.compose("restart") == [] and len(docker.compose("up")) == ups
+    assert states(docker) == ["exited"] * 2
+
+
+def test_restart_names_the_tool_at_work_before_what_it_left_so_far(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    # Moving the folder away, the advice for a restore that ended, would harm one at work.
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    stack.stop(tmp_path)
+    (tmp_path / "home-stack" / ".restore-synthetic").mkdir()
+    docker.containers["snapshot"] = {"State": "running", "Health": "", "StartedAt": "synthetic"}
+    for act in (stack.start, stack.restart):
+        with pytest.raises(HomeStackError, match="still runs in Docker") as raised:
+            act(tmp_path)
+        assert ".restore-" not in str(raised.value)
+    assert docker.compose("restart") == [] and states(docker) == ["exited"] * 2
+
+
+def test_check_does_not_call_the_access_fine_when_docker_stops_answering(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    real = stack._seal_checks
+
+    def later(*arguments: Any) -> Any:
+        docker.silent = -1  # The first question was answered, the next ones are not.
+        return real(*arguments)
+
+    monkeypatch.setattr(stack, "_seal_checks", later)
+    checks = {check.id: check for check in stack.check(tmp_path)}
+    for name in ("home_stack_network", "home_stack_access"):
+        assert checks[name].status == "error" and UNKNOWN in checks[name].message
 
 
 # --- the first run of Home Assistant ---
