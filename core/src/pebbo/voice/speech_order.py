@@ -12,11 +12,14 @@ this is compared with the newest start right before the transcript is handled.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pipecat.frames.frames import Frame, TranscriptionFrame, VADUserStartedSpeakingFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.stt_service import SegmentedSTTService
 
-from pebbo.voice.session import ConversationState
+if TYPE_CHECKING:
+    from pebbo.voice.session import ConversationState
 
 _SPEECH = "pebbo_speech"
 
@@ -40,12 +43,15 @@ class SpeechOrder(SegmentedSTTService):
 def check_order(user_aggregator: FrameProcessor, state: ConversationState) -> None:
     """Take back ``finalized`` for words that were overtaken, before anyone acts on them.
 
-    A transcript that does not say which speech it is of stays as it is.
+    If Pebbo's own speech recognition does not know which speech its words are of, they are
+    nobody's. A transcript of another service, which never says so, stays as it is.
     """
 
     async def check(_processor: FrameProcessor, frame: Frame) -> None:
-        if isinstance(frame, TranscriptionFrame):
-            speech = frame.metadata.get(_SPEECH)
-            frame.finalized = frame.finalized and speech in (None, state.newest_speech)
+        if isinstance(frame, TranscriptionFrame) and _SPEECH in frame.metadata:
+            speech = frame.metadata[_SPEECH]
+            frame.finalized = frame.finalized and speech is not None and speech == state.newest_speech
+            if speech is None:
+                state.words_from_unknown_speech()
 
     user_aggregator.add_event_handler("on_before_process_frame", check)

@@ -96,8 +96,8 @@ class Voices:
         stranger = level in (GUEST, OTHER_GUEST)
         return Identification(None if stranger else level, 0.2 if stranger else 0.9, embedding)
 
-    def learn(self, person_id: int, embedding: np.ndarray) -> None:
-        self.learned.append((person_id, embedding))
+    def learn(self, person: Person, embedding: np.ndarray) -> None:
+        self.learned.append((person.id, embedding))
 
 
 class Decisions:

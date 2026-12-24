@@ -258,6 +258,8 @@ class ConversationState:
     newest_speech: int | None = None
     # Whether someone is speaking right now, as far as the speaker tap knows.
     _speaking: bool = False
+    # A number may change hands even before the audio reaches the recognizer.
+    _at_start: dict[int, int] | None = None
     # Whether someone has spoken since the newest words that were transcribed, and whose words
     # may therefore still have been on their way when the last turn began.
     _behind: bool = False
@@ -273,20 +275,25 @@ class ConversationState:
         return self.person is None
 
     def history_person(self) -> Person | None:
-        """The person the conversation in the context belongs to, ``None`` if only guests spoke."""
-        return self.store.person(self.history_owner) if self.history_owner is not None else None
+        """Who spoke the words in the context, while that same voice still exists."""
+        if self.history_owner is None:
+            return None
+        person = self.store.person(self.history_owner)
+        if person is None or self._epochs.get(person.id) != person.voice_epoch:
+            return None
+        return person
 
     def still(self, person: Person) -> Person | None:
         """The person as they are now, ``None`` once what they were recognised by is gone.
 
-        In a spoken conversation that is their stored voice, which ends with the profile. A
+        In a spoken conversation that is their stored voice, which ends when they are removed. A
         chat belongs to a pairing, which the chat checks itself.
         """
         now = self.store.person(person.id)
         return now if now is not None and (self.by_phone or now.voice_epoch == person.voice_epoch) else None
 
     def drop_ended(self) -> set[tuple[int, int]]:
-        """Let go of everyone whose profile or voice was removed since they were recognised.
+        """Let go of everyone who was removed or whose voice was deleted since they were recognised.
 
         Their number may belong to someone else by now. Nothing they said, asked for or were
         asked counts any more, for nobody. Returns the numbers and voice epochs that are valid.
@@ -347,7 +354,12 @@ class ConversationState:
         ticket for :meth:`identify_in_background` or :meth:`speech_dropped`.
         """
         self._speaking = self._behind = True
+        if self.recognizer is not None:
+            self._at_start = self._voice_epochs()
         return delivery_for(self.store).whereabouts.voice_started(self.voice_source)
+
+    def _voice_epochs(self) -> dict[int, int]:
+        return {person.id: person.voice_epoch for person in self.store.people()}
 
     def words_arrived(self, text: str, latest: bool) -> None:
         """Speech was transcribed. ``latest`` is false if someone has spoken again since then.
@@ -376,6 +388,10 @@ class ConversationState:
             waiting[0].said = text
         else:
             self._mixed_up = True
+
+    def words_from_unknown_speech(self) -> None:
+        """Words arrive that cannot be tied to any speech, so the turn they are in is nobody's."""
+        self._voices.insert(0, Voice(self._heard, fresh=False, whole=False, done=True, worded=True))
 
     def words_dropped(self, latest: bool) -> None:
         """The words transcribed until now, such as a "mhm" while Pebbo speaks, are in no turn.
@@ -435,6 +451,7 @@ class ConversationState:
 
     def speech_dropped(self, ticket: int) -> None:
         """Nobody will learn whose speech it was: the conversation ended in the middle of it."""
+        self._at_start = None
         delivery_for(self.store).whereabouts.voice_unclear(ticket)
 
     def identify_in_background(
@@ -482,7 +499,10 @@ class ConversationState:
             either = {oldest.worded, following.worded}
             following.worded = True if True in either else None if None in either else False
             self._mixed_up = self._mixed_up or None in either
-        task = self._pending = asyncio.create_task(self._identify(samples, voice, alone, ticket))
+        before, self._at_start = self._at_start, None
+        if before is None:  # Audio supplied all at once, without a speech start.
+            before = self._voice_epochs()
+        task = self._pending = asyncio.create_task(self._identify(samples, voice, before, alone, ticket))
         self._identifying.add(task)
         task.add_done_callback(self._identifying.discard)
 
@@ -520,6 +540,7 @@ class ConversationState:
         self,
         samples: np.ndarray,
         voice: Voice,
+        before: dict[int, int],
         alone: np.ndarray | None = None,
         ticket: int | None = None,
     ) -> None:
@@ -527,7 +548,6 @@ class ConversationState:
         if recognizer is None:
             return
         seconds = len(samples) / SAMPLE_RATE
-        before = {person.id: person.voice_epoch for person in self.store.people()}
 
         def identify() -> tuple[Identification | None, Identification | None]:
             # Speech of which no audio arrived is too short to say anything about.
@@ -584,9 +604,11 @@ class ConversationState:
             return
         self.person, self.score = self.store.person(result.person_id), result.score
         if self.person:
-            self.people_in_conversation.add(self.person.id)
-            # If the voice was deleted since, this says nothing about who has the number now.
             epoch = self._epochs.get(self.person.id, self.person.voice_epoch)
+            if self.person.voice_epoch != epoch:
+                self.person, self.score = None, 0.0
+                return
+            self.people_in_conversation.add(self.person.id)
             presence_for(self.store).heard(self.person.id, epoch=epoch)
 
     def _learn(self, own: Identification) -> None:
@@ -601,7 +623,7 @@ class ConversationState:
         # matching speech until it has a few samples.
         young = self.person.voice_samples < YOUNG_VOICEPRINT
         if own.score >= (MATCH_THRESHOLD if young else LEARN_THRESHOLD):
-            self.recognizer.learn(self.person.id, own.embedding)
+            self.recognizer.learn(self.person, own.embedding)
 
     def reset(self) -> None:
         """Start a fresh conversation. Who is speaking is decided again from the next utterance."""

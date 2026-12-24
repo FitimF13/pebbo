@@ -13,7 +13,7 @@ from pebbo import clock
 from pebbo.delivery import Said, delivery_for
 from pebbo.people.speaker import MATCH_THRESHOLD, Identification, best_match, merged, normalise
 from pebbo.reminders import ReminderScheduler, reminder_text
-from pebbo.store import LEGACY_SUMMARY, QUOTED_SUMMARY, Store
+from pebbo.store import LEGACY_SUMMARY, QUOTED_SUMMARY, Person, Store
 from pebbo.voice.session import ConversationState
 
 ZURICH = ZoneInfo("Europe/Zurich")
@@ -139,6 +139,8 @@ def test_the_conversation_history_belongs_to_the_recognised_person(store: Store)
     state = ConversationState(store, recognizer=None)
     state.people_in_conversation.add(sara.id)
     assert state.history_person() is None  # Only guests spoke so far.
+    state.person = sara
+    state.drop_ended()
     state.history_owner = sara.id
     assert state.history_person() == sara
     state.reset()
@@ -224,8 +226,8 @@ class LearningRecorder:
     def identify(self, _samples: np.ndarray) -> Identification:
         return Identification(1, 0.6, normalise(np.ones(8, dtype=np.float32)))
 
-    def learn(self, person_id: int, _embedding: np.ndarray) -> None:
-        self.learned.append(person_id)
+    def learn(self, person: Person, _embedding: np.ndarray) -> None:
+        self.learned.append(person.id)
 
 
 async def say_something(state: ConversationState) -> None:

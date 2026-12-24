@@ -564,7 +564,7 @@ class ActionAgent:
         sentence about a routine only does that (see :func:`pebbo.routines.tools.one_step`);
         anything else the agent picked is left out, noted as :data:`LEFT_OUT`.
 
-        A person whose profile or voice was removed gets nothing done from then on, and what
+        A person who was removed or whose voice was deleted gets nothing done from then on, and what
         was already found out for them is not said.
         """
 
@@ -914,7 +914,7 @@ class PersonalContext(FrameProcessor):
         return self._turn is not None and not any(m is self._turn for m in context.get_messages())
 
     def _let_go_of_removed(self, context: LLMContext) -> None:
-        """Remove the part of a person whose profile or voice was removed (decision 160).
+        """Remove the part of a person who was removed or whose voice was deleted (decision 160).
 
         It is not summarised: the person is gone, or nobody knows any more whether it was them.
         If that happens while their turn is handled, the turn goes on as nobody's.
@@ -1019,7 +1019,10 @@ class PersonalContext(FrameProcessor):
     async def wait_for_decisions(self) -> None:
         """Wait until the decisions still running in the background are done."""
         while self._background:
-            await asyncio.gather(*self._background, return_exceptions=True)
+            pending = self._background.copy()
+            await asyncio.gather(*pending, return_exceptions=True)
+            # If all tasks were already done, gather may return before their discard callbacks run.
+            self._background.difference_update(pending)
 
     def end_conversation(self, context: LLMContext) -> None:
         """Hand the finished conversation over for its summary and start the next one fresh.
@@ -1060,7 +1063,7 @@ class PersonalContext(FrameProcessor):
         owner = state.history_owner
         speaker = self._part[0] if isinstance(self._part, tuple) else None
         if (owner is not None and speaker != owner) or (state.history_guest and speaker is not None):
-            previous = state.store.person(owner) if owner is not None else None
+            previous = state.history_person()
             # Everything filed so far. The new turn is not, and neither is a sentence that
             # arrived while Pebbo was busy with it.
             before = [m for m in context.get_messages() if id(m) in self._parts]

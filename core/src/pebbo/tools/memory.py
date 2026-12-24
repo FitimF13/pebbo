@@ -91,9 +91,18 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
         # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
         return ToolResult(outcome="known")
     replaced = _replaced(store, person.id, text_argument(arguments, "replaces"), fact)
-    if replaced is not None:
-        store.delete_memory(replaced.id)
-    memory = store.add_memory(person.id, "fact", fact, source="learned" if quiet else "said")
+    try:
+        # The control centre may remove the person at any moment, and their number may be given away.
+        memory = store.add_memory(
+            person.id,
+            "fact",
+            fact,
+            source="learned" if quiet else "said",
+            epoch=person.voice_epoch,
+            replaces=replaced,
+        )
+    except LookupError:
+        return ToolResult(ok=False, outcome="revoked")
     if context.same_conversation():
         context.state.created_memories.append(memory.id)
     if replaced is not None:
@@ -130,7 +139,10 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     store = context.store
     candidates = store.facts(person.id)
     # A quote from a conversation could still hold what is to be forgotten, in any wording.
-    store.withdraw_summaries(person.id)
+    try:
+        store.withdraw_summaries(person.id, epoch=person.voice_epoch)
+    except LookupError:
+        return ToolResult(ok=False, outcome="revoked")
     created: list[int] = []
     if context.same_conversation():
         context.state.note_forget()
@@ -143,7 +155,11 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         target = best if overlap(best.text, what) > 0 else None
     if target is None:
         return ToolResult("Dazu hatte ich nichts gespeichert.", ok=False, outcome="missing")
-    store.delete_memory(target.id)
+    try:
+        if not store.forget_memory(target, epoch=person.voice_epoch):
+            return ToolResult("Der Eintrag hat sich inzwischen geändert.", ok=False, outcome="changed")
+    except LookupError:
+        return ToolResult(ok=False, outcome="revoked")
     if target.id in created:
         created.remove(target.id)
     return ToolResult(f"Okay, vergessen: {target.text}.", outcome="deleted", data={"text": target.text})

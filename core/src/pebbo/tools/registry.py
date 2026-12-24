@@ -98,8 +98,8 @@ class ToolContext:
     # turn. ``person`` is then ``None``: nothing is done for them or read about them.
     unsure: bool = False
     # Asked right before a tool runs, see :meth:`stands`. ``False`` once whoever asked lost the
-    # right to, for example a phone that was unpaired, or a person whose profile or voice was
-    # removed, while the model decided. Then nothing runs.
+    # right to, for example a phone that was unpaired, or a person who was removed or whose
+    # voice was deleted, while the model decided. Then nothing runs.
     allowed: Callable[[], bool] | None = None
     # Whether someone is speaking right now, in a voice conversation.
     floor: Listening | None = None
@@ -161,6 +161,17 @@ class ToolContext:
     def stands(self) -> bool:
         """Whether whoever asked still may. Ask again after every wait, right before acting."""
         return self.allowed is None or self.allowed()
+
+    def refresh_person(self) -> bool:
+        """Read the current role before checking the right to act.
+
+        Reading afterwards could pick up someone else who just got the same number.
+        """
+        person = self.store.person(self.person.id) if self.person is not None else None
+        if not self.stands():
+            return False
+        self.person = person
+        return True
 
     def _cuts_now(self) -> int:
         return int(getattr(self.talk, "cuts", 0))
@@ -409,10 +420,8 @@ class ToolRegistry:
         """
         if self._tools.get(tool.name) is not tool:
             return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
-        if not context.stands():
+        if not context.refresh_person():
             return ToolResult(ok=False, outcome="revoked")
-        if context.person is not None:
-            context.person = context.store.person(context.person.id)
         denied = self.denial(tool, context)
         if denied is not None:
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
@@ -428,12 +437,8 @@ class ToolRegistry:
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(ok=False, outcome="unknown")
-        if not context.stands():
+        if not context.refresh_person():
             return ToolResult(ok=False, outcome="revoked")
-        if context.person is not None:
-            # The model took its time to decide. The person may have been removed or have another
-            # role by now, so the permission is checked for who they are at this moment.
-            context.person = context.store.person(context.person.id)
         denied = self.denial(tool, context)
         if denied is not None:
             # Something the agent chose on its own is not worth a refusal.

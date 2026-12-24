@@ -27,6 +27,7 @@ Pebbo holds natural spoken conversations in German on a PC or in its own body, r
 | [Vision](docs/vision.md) | What Pebbo is, its personality and guiding principles |
 | [Features](docs/features.md) | What each capability does and the rules it follows |
 | [Architecture](docs/architecture.md) | Components, what runs where, data, security and network policy |
+| [Whose words count](docs/voices.md) | Which voice evidence a request needs, and how long it is good for |
 | [Decisions](docs/decisions.md) | What was decided and why |
 | [Roadmap](docs/roadmap.md) | Phases and acceptance checks |
 | [Research](docs/research.md) | Evaluated components and projects, open checks |

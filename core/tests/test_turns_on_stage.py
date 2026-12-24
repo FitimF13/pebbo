@@ -17,6 +17,7 @@ from test_turn_speakers import GUEST
 from voice_stage import LIGHT, Stage
 
 from pebbo.tools.mcp import DONE
+from pebbo.tools.registry import ToolContext, ToolResult
 from pebbo.voice.assistant import LEFT_UNDONE
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
@@ -102,12 +103,23 @@ def test_words_from_before_a_stop_do_not_pass_with_her_voice(play: Play) -> None
     play(scene)
 
 
-def test_nothing_is_sent_for_a_voice_deleted_while_pebbo_listens_first(play: Play) -> None:
+def test_nothing_is_sent_for_a_voice_deleted_while_pebbo_listens_first(
+    play: Play, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async def scene(stage: Stage) -> None:
+        listening = asyncio.Event()
+        halted = ToolContext.halted
+
+        async def noted(context: ToolContext) -> ToolResult | None:
+            if context.floor is stage.floor and stage.floor.open:
+                listening.set()
+            return await halted(context)
+
         release = await ask_for_light(stage)
         await stage.start_speaking()
+        monkeypatch.setattr(ToolContext, "halted", noted)
         release()
-        await asyncio.sleep(0.2)
+        await asyncio.wait_for(listening.wait(), 10)  # The tool now waits for what is being said.
         stage.store.reset_voice(stage.sara.id)
         await stage.stop_speaking(stage.alex.id)
         await stage.transcript("Mhm")

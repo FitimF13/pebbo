@@ -141,7 +141,7 @@ class Voices:
             return Identification(None, 0.5, embedding)
         return Identification(level, 0.9, embedding)
 
-    def learn(self, _person_id: int, _embedding: np.ndarray) -> None:
+    def learn(self, _person: Person, _embedding: np.ndarray) -> None:
         return None
 
 

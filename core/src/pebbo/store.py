@@ -351,15 +351,20 @@ class Store:
         source: str = "said",
         *,
         epoch: int | None = None,
+        replaces: Memory | None = None,
     ) -> Memory:
-        """Keep a memory. With ``epoch``, raises ``LookupError`` if this number's voice was deleted since."""
+        """Keep a memory and replace the old one, if unchanged, in the same transaction.
+
+        With ``epoch``, raises ``LookupError`` if this number's voice was deleted since.
+        """
         text = " ".join(text.split())
         if not text:
             raise ValueError("A memory needs text.")
         now = time.time()
         with self._lock, self._db:
-            if epoch is not None and person_id is not None and self._voice_epochs.get(person_id, 0) != epoch:
-                raise LookupError("The voice this was recognised by was deleted.")
+            self._check_epoch(person_id, epoch)
+            if replaces is not None and replaces.person_id == person_id:
+                self._delete_same(replaces)
             cursor = self._db.execute(
                 "INSERT INTO memories (person_id, kind, text, source, created_at) VALUES (?, ?, ?, ?, ?)",
                 (person_id, kind, text, source, now),
@@ -415,17 +420,44 @@ class Store:
         with self._lock, self._db:
             return self._db.execute("DELETE FROM memories WHERE id = ?", (memory_id,)).rowcount > 0
 
-    def withdraw_summaries(self, person_id: int) -> None:
-        """Stop using a person's quoted summaries. They stay visible until someone deletes them."""
+    def forget_memory(self, memory: Memory, *, epoch: int) -> bool:
+        """Delete this very memory of a person. Raises ``LookupError`` like :meth:`add_memory`."""
         with self._lock, self._db:
+            self._check_epoch(memory.person_id, epoch)
+            return self._delete_same(memory)
+
+    def _delete_same(self, memory: Memory) -> bool:
+        """Call it with the lock held. The number of a deleted memory may be another one's by now."""
+        return (
+            self._db.execute(
+                "DELETE FROM memories WHERE id = ? AND person_id IS ? AND kind = ? AND text = ? "
+                "AND source = ? AND created_at = ?",
+                (memory.id, memory.person_id, memory.kind, memory.text, memory.source, memory.created_at),
+            ).rowcount
+            > 0
+        )
+
+    def _check_epoch(self, person_id: int | None, epoch: int | None) -> None:
+        """Call it with the lock held, in the same transaction as what is written."""
+        if epoch is not None and person_id is not None and self._voice_epochs.get(person_id, 0) != epoch:
+            raise LookupError("The voice this was recognised by was deleted.")
+
+    def withdraw_summaries(self, person_id: int, *, epoch: int | None = None) -> None:
+        """Stop using a person's quoted summaries. They stay visible until someone deletes them.
+
+        With ``epoch``, raises ``LookupError`` like :meth:`add_memory`.
+        """
+        with self._lock, self._db:
+            self._check_epoch(person_id, epoch)
             self._db.execute(
                 "UPDATE memories SET source = ? WHERE person_id = ? AND kind = 'summary' AND source = ?",
                 (WITHDRAWN_SUMMARY, person_id, QUOTED_SUMMARY),
             )
 
-    def prune_summaries(self, person_id: int, keep: int = 20) -> None:
+    def prune_summaries(self, person_id: int, keep: int = 20, *, epoch: int | None = None) -> None:
         """Keep the newest quoted summaries. Those no longer in use are never removed here."""
         with self._lock, self._db:
+            self._check_epoch(person_id, epoch)
             self._db.execute(
                 "DELETE FROM memories WHERE person_id = ? AND kind = 'summary' AND source = ? AND id NOT IN "
                 "(SELECT id FROM memories WHERE person_id = ? AND kind = 'summary' AND source = ? "

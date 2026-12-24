@@ -88,7 +88,10 @@ def withdraw_if_asked(store: Store, person: Person | None, text: str) -> None:
     the database, but none reaches the language model again.
     """
     if person is not None and asks_to_forget(text):
-        store.withdraw_summaries(person.id)
+        try:
+            store.withdraw_summaries(person.id, epoch=person.voice_epoch)
+        except LookupError:
+            return  # The request no longer belongs to whoever has this number.
 
 
 def _corrects(text: str) -> bool:
@@ -166,7 +169,7 @@ def keep_summary(store: Store, person: Person, messages: Sequence[dict[str, Any]
         if text is None:
             return
         store.add_memory(person.id, "summary", text, source=QUOTED_SUMMARY, epoch=person.voice_epoch)
-        store.prune_summaries(person.id)
+        store.prune_summaries(person.id, epoch=person.voice_epoch)
     except LookupError:
         logger.info("No conversation summary: the person or their voice was removed")
         return

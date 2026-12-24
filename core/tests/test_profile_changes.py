@@ -41,7 +41,8 @@ from test_turn_speakers import (
 from pebbo.app import create_app
 from pebbo.people.speaker import SpeakerRecognizer
 from pebbo.routines.tools import NOTHING_OPEN
-from pebbo.store import Person, Store
+from pebbo.store import QUOTED_SUMMARY, Memory, Person, Store
+from pebbo.tools import builtin_tools
 from pebbo.tools.registry import GUEST_UNKNOWN, ContextSource, Tool, ToolContext, ToolRegistry, ToolResult
 from pebbo.voice import assistant, summary
 from pebbo.voice.summary import keep_summary
@@ -54,7 +55,7 @@ WAYS = ["replaced", "removed", "voice reset", "voice off"]
 
 
 def end(store: Store, person: Person, how: str) -> Person | None:
-    """End a profile or its voice. Returns who has the number afterwards."""
+    """Remove a person or their voice. Returns who has the number afterwards."""
     if how == "voice reset":
         store.reset_voice(person.id)
     elif how == "voice off":
@@ -136,6 +137,66 @@ def test_a_summary_being_written_does_not_reach_the_next_person(monkeypatch: pyt
     assert store.all_memories() == []
 
 
+@pytest.mark.parametrize("switch", [True, False])
+def test_the_owner_of_the_history_changes_just_as_the_summary_is_handed_over(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    async def talk(room: Room) -> None:
+        await room.turn(room.alex.id, TENNIS)
+        await room.personal.wait_for_decisions()
+        person = room.store.person
+        replaced = False
+
+        def read(person_id: int) -> Person | None:
+            nonlocal replaced
+            if person_id == room.alex.id and not replaced:
+                replaced = True
+                end(room.store, room.alex, "replaced")
+            return person(person_id)
+
+        monkeypatch.setattr(room.store, "person", read)
+        if switch:
+            await room.turn(room.sara.id, COFFEE)
+        room.end()
+        assert replaced and room.quotes(room.alex) == []
+        if switch:
+            assert room.quotes(room.sara) == [f"Sara sagte: «{COFFEE}»"]
+
+    scene(talk)
+
+
+@pytest.mark.parametrize("when", ["in the turn", "at the end", "after saving"])
+def test_an_old_conversation_cannot_withdraw_or_prune_the_next_persons_quotes(
+    monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    store = Store(":memory:")
+    alex = store.add_person("Alex", "adult")
+    add = store.add_memory
+    quotes: list[Memory] = []
+
+    def replace() -> None:
+        mia = end(store, alex, "replaced")
+        assert mia is not None
+        for n in range(21):  # More than the twenty quotes kept when a conversation ends.
+            quotes.append(add(mia.id, "summary", f"Mia sagte: «Satz {n}.»", source=QUOTED_SUMMARY))
+
+    def save(*args: Any, **kwargs: Any) -> Memory:
+        saved = add(*args, **kwargs)
+        replace()
+        return saved
+
+    if when == "after saving":
+        monkeypatch.setattr(store, "add_memory", save)
+        keep_summary(store, alex, [{"role": "user", "content": TENNIS, "confirmed": True}])
+    else:
+        replace()
+        if when == "in the turn":
+            summary.withdraw_if_asked(store, alex, "Vergiss das")
+        else:
+            keep_summary(store, alex, [{"role": "user", "content": "Vergiss das"}])
+    assert store.memories(alex.id, source=QUOTED_SUMMARY) == quotes[::-1]
+
+
 def test_removing_someone_else_changes_nothing_for_the_person_who_speaks(decisions: Decisions) -> None:
     async def talk(room: Room) -> None:
         await room.ask(room.alex.id, TENNIS, [])
@@ -187,6 +248,31 @@ def test_a_late_identification_does_not_quote_the_next_person(how: str) -> None:
         room.end()
 
     assert not any("Kaffee" in memory.text for memory in scene(talk).store.all_memories())
+
+
+@pytest.mark.parametrize("queued", [False, True])
+def test_a_voice_replaced_before_identification_starts_cannot_authorise_old_audio(
+    decisions: Decisions, queued: bool
+) -> None:
+    async def talk(room: Room) -> None:
+        await room.start_speaking()
+        await room.audio(room.alex.id, 2.0)
+        if queued:
+            await room.stop_speaking()  # Recognition is queued but has not run yet.
+        end(room.store, room.alex, "replaced")
+        if not queued:
+            await room.stop_speaking()
+        await room.state.settled()
+        decisions.next = [("switch_light", {})]
+        room.write(SAID)
+        await room.handle()
+        await room.acted()
+        assert decisions.told[-1] == ("Gast", []) and room.switched == []
+        assert room.voices.learned == []
+        room.end()
+        assert room.quotes(room.alex) == []
+
+    scene(talk, decisions)
 
 
 @pytest.mark.parametrize("how", WAYS)
@@ -263,6 +349,91 @@ def test_a_tool_runs_only_if_the_right_to_it_outlasts_the_second_look() -> None:
     assert (result.outcome, result.say, ran) == ("revoked", "", [])
 
 
+@pytest.mark.parametrize("tool", ["remember", "replace", "forget"])
+def test_a_person_replaced_while_a_fact_is_written_leaves_the_next_one_alone(
+    monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """The control centre works in other threads, so this can happen between two steps of a tool."""
+    store = Store(":memory:")
+    alex = store.add_person("Alex", "adult")
+    coffee = store.add_memory(alex.id, "fact", "Trinkt Kaffee mit Zucker")
+    facts = store.facts
+    replaced: list[Person] = []
+
+    def read(person_id: int | None) -> list[Memory]:
+        found = facts(person_id)
+        if not replaced:
+            store.remove_person(alex.id)
+            replaced.append(store.add_person("Mia", "adult"))
+            assert replaced[0].id == alex.id
+            assert store.add_memory(alex.id, "fact", coffee.text).id == coffee.id
+            store.add_memory(alex.id, "summary", "Mia sagte: «Hallo.»", source=QUOTED_SUMMARY)
+        return found
+
+    monkeypatch.setattr(store, "facts", read)
+    call: dict[str, tuple[str, dict[str, Any]]] = {
+        "remember": ("remember", {"text": "Spielt Tennis", "explicit": True}),
+        "replace": ("remember", {"text": "Trinkt Kaffee ohne Zucker", "explicit": True}),
+        "forget": ("forget", {"what": "Kaffee"}),
+    }
+    name, arguments = call[tool]
+    context = ToolContext(store, alex, allowed=lambda: not replaced)
+    result = asyncio.run(builtin_tools().call(name, arguments, context))
+    assert (result.outcome, result.say) == ("revoked", "")
+    assert [memory.text for memory in facts(alex.id)] == [coffee.text]
+    assert len(store.memories(alex.id, source=QUOTED_SUMMARY)) == 1
+
+
+def test_a_number_given_away_while_the_right_is_checked_is_not_the_person_who_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = Store(":memory:")
+    alex = store.add_person("Alex", "adult")
+    person, reads = store.person, 0
+
+    def read(person_id: int) -> Person | None:
+        nonlocal reads
+        reads += 1
+        if reads == 2:  # Directly before the tool runs.
+            store.remove_person(alex.id)
+            store.add_person("Mia", "adult")
+        return person(person_id)
+
+    monkeypatch.setattr(store, "person", read)
+    context = ToolContext(store, alex, allowed=lambda: store.voice_epoch(alex.id) == alex.voice_epoch)
+    arguments = {"text": "Spielt Tennis", "explicit": True}
+    result = asyncio.run(builtin_tools().call("remember", arguments, context))
+    assert result.outcome == "revoked" and store.facts(alex.id) == []
+
+
+def test_a_replaced_fact_is_only_deleted_if_it_is_still_the_same() -> None:
+    store = Store(":memory:")
+    alex = store.add_person("Alex", "adult")
+    old = store.add_memory(alex.id, "fact", "Trinkt Kaffee mit Zucker")
+    store.update_memory(old.id, "Trinkt Tee")  # In the control centre, at this moment.
+    store.add_memory(alex.id, "fact", "Trinkt Kaffee ohne Zucker", replaces=old)
+    assert {memory.text for memory in store.facts(alex.id)} == {"Trinkt Tee", "Trinkt Kaffee ohne Zucker"}
+    assert not store.forget_memory(old, epoch=alex.voice_epoch)
+
+
+def test_forget_does_not_report_a_deletion_when_the_fact_changed(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = Store(":memory:")
+    alex = store.add_person("Alex", "adult")
+    old = store.add_memory(alex.id, "fact", "Trinkt Kaffee")
+    facts = store.facts
+
+    def read(person_id: int | None) -> list[Memory]:
+        found = facts(person_id)
+        store.update_memory(old.id, "Trinkt Tee")
+        return found
+
+    monkeypatch.setattr(store, "facts", read)
+    context = ToolContext(store, alex)
+    result = asyncio.run(builtin_tools().call("forget", {"what": "Kaffee"}, context))
+    assert not result.ok and result.outcome != "deleted" and old.text not in result.say
+    assert [memory.text for memory in facts(alex.id)] == ["Trinkt Tee"]
+
+
 Play = Callable[[Callable[[VoiceRoom], Coroutine[Any, Any, None]]], None]
 
 
@@ -326,7 +497,7 @@ def test_a_confirmation_that_waits_for_a_pause_ends_with_the_voice(
         if how != "nothing":
             end(room.store, room.alex, how)
         await gate(VADUserStoppedSpeakingFrame())
-        await asyncio.sleep(0.05)
+        await asyncio.gather(*room.gate._pauses)  # What Pebbo says after the pause, if anything.
         said = [frame.text for frame in room.frames if isinstance(frame, TTSSpeakFrame)]
         assert said == (["Hab ich mir gemerkt: Trinkt gern Pfefferminztee."] if how == "nothing" else [])
         assert room.gate.owes == (how == "nothing")
@@ -365,12 +536,17 @@ def test_learning_from_a_sentence_does_not_bring_a_deleted_voice_back(store: Sto
     store.save_voiceprint(alex.id, VOICE, 3)
     recognizer = SpeakerRecognizer.__new__(SpeakerRecognizer)  # Without the model.
     recognizer._store = store
-    recognizer.learn(alex.id, VOICE)
+    recognizer.learn(alex, VOICE)
     assert store.voiceprints()[alex.id][1] == 4
     end(store, alex, how)
-    recognizer.learn(alex.id, VOICE)
+    recognizer.learn(alex, VOICE)
     assert not store.save_voiceprint(alex.id, VOICE, 5, epoch=alex.voice_epoch)
     assert store.voiceprints() == {}
+    if how == "replaced":
+        store.save_voiceprint(alex.id, VOICE[::-1], 3)
+        recognizer.learn(alex, VOICE)
+        vector, samples = store.voiceprints()[alex.id]
+        assert samples == 3 and np.array_equal(vector, VOICE[::-1])
 
 
 def test_confirming_a_voice_for_a_person_who_is_removed_at_that_moment(

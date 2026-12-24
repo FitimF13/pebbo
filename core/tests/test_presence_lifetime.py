@@ -156,7 +156,9 @@ def test_a_voice_that_is_deleted_during_synthesis_keeps_a_real_pipeline_silent()
             home.store.reset_voice(home.alex.id)
             stage.voice.wait.set()
             assert await rounds(home, 1) == [("queued", "withdrawn")]
-            await asyncio.sleep(0.3)
+            # What comes after it is heard, so the reminder would have been by now as well.
+            await stage.answer("Gern.")
+            await until(lambda: stage.loudspeaker.heard(2) > 0)
             assert stage.loudspeaker.heard(1) == 0 and stage.played == []
 
     scene(play)

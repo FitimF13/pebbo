@@ -22,7 +22,7 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.whisper.stt import WhisperSTTService
 from pipecat.workers.runner import WorkerRunner
-from test_turn_order import CALLED, HERS, UNLOCK, WINDOW, LiveRoom, Recognition, asks_again
+from test_turn_order import CALLED, HERS, UNLOCK, WINDOW, LiveRoom, Recognition, asks_again, until
 from test_turn_speakers import DENTIST, GUEST, OTHER_GUEST, Decisions, decisions
 
 from pebbo.people.speaker import SAMPLE_RATE
@@ -45,6 +45,8 @@ class Ears(VADAnalyzer):
         super().__init__(sample_rate=SAMPLE_RATE)
         self.slow = False
         self.look = asyncio.Semaphore(0)
+        # How many pieces of audio it has begun to look at.
+        self.begun = 0
 
     def num_frames_required(self) -> int:
         return 512
@@ -53,6 +55,7 @@ class Ears(VADAnalyzer):
         return 0.0
 
     async def analyze_audio(self, buffer: bytes) -> VADState:
+        self.begun += 1
         if self.slow:
             await self.look.acquire()
         return VADState.SPEAKING if any(buffer) else VADState.QUIET
@@ -64,11 +67,14 @@ class SlowRecognition(Recognition):
     def __init__(self) -> None:
         super().__init__()
         self.sent: list[tuple[str, bool]] = []
+        # How many pieces of audio were passed on.
+        self.passed = 0
 
     async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
         await super().push_frame(frame, direction)
         if isinstance(frame, TranscriptionFrame):
             self.sent.append((frame.text, frame.finalized))
+        self.passed += isinstance(frame, InputAudioRawFrame)
 
 
 class BusyRoom(LiveRoom):
@@ -80,10 +86,11 @@ class BusyRoom(LiveRoom):
 
     async def piece(self, who: int, seconds: float) -> None:
         samples = np.full(int(SAMPLE_RATE * seconds), who * 3277, dtype=np.int16)
+        passed = self.recognition.passed
         await self.worker.queue_frames(
             [InputAudioRawFrame(audio=samples.tobytes(), sample_rate=SAMPLE_RATE, num_channels=1)]
         )
-        await asyncio.sleep(0.02)
+        await until(lambda: self.recognition.passed > passed)
 
     async def speaks(self, who: int, seconds: float = 2.0) -> None:
         """Someone speaks, and nothing is in the way."""
@@ -92,10 +99,14 @@ class BusyRoom(LiveRoom):
         await self.piece(0, 0.1)
         await self.calm()
 
-    async def recognised(self, text: str) -> None:
+    async def recognised(self, text: str, *, handled: bool = True) -> None:
+        sent = len(self.recognition.sent)
         self.recognition.texts.append(text)
         self.recognition.ready.release()
-        await self.calm()
+        if text:
+            await until(lambda: len(self.recognition.sent) > sent)
+        if handled:
+            await self.calm()
 
     async def asks(self, who: int, text: str) -> None:
         await self.speaks(who)
@@ -103,15 +114,22 @@ class BusyRoom(LiveRoom):
 
     async def overtake(self, text: str, who: int, seconds: float = 2.0, *, stops: bool = True) -> None:
         """``text`` is sent as the newest words, and ``who`` speaks before it is handled."""
-        turns, self.ears.slow = len(self.state.turns), True
+        turns, begun, self.ears.slow = len(self.state.turns), self.ears.begun, True
         await self.piece(who, 0.1)
-        await self.recognised(text)
+        await until(lambda: self.ears.begun == begun + 1)
+        await self.recognised(text, handled=False)
         assert self.recognition.sent[-1] == (text, True)
-        for level, length in [(who, 0.1), (who, seconds), (0, 0.1), (0, 0.1)][: 4 if stops else 1]:
+        pieces = [(who, 0.1), (who, seconds), (0, 0.1), (0, 0.1)] if stops else [(who, 0.1)]
+        for count, (level, length) in enumerate(pieces, begun + 2):
             await self.piece(level, length)
             self.ears.look.release()
-            await self.calm()
-        assert len(self.state.turns) == turns and self.state._speaking is not stops
+            await until(lambda count=count: self.ears.begun == count)  # type: ignore[misc]
+            if count == begun + 2:
+                await until(lambda: self.state._speaking)
+        if stops:
+            await until(lambda: not self.state._speaking)
+            await self.state.settled(5)
+        assert len(self.state.turns) == turns
         self.ears.slow = False
         self.ears.look.release()
         await self.calm()
@@ -135,11 +153,16 @@ def busy(decisions: Decisions, talk: Callable[[BusyRoom], Coroutine[Any, Any, No
     return asyncio.run(asyncio.wait_for(run(), 30))
 
 
-def everything_was_handled(room: BusyRoom, *texts: str) -> None:
+async def everything_was_handled(room: BusyRoom, *texts: str) -> None:
     """All of these words reached a decision, so that nothing happened is not just being early."""
-    assert room.decisions is not None
-    seen = [text for conversation in room.decisions.seen for text in conversation]
-    assert all(any(text in turn for turn in seen) for text in texts)
+
+    def decided() -> bool:
+        assert room.decisions is not None
+        seen = [text for conversation in room.decisions.seen for text in conversation]
+        return all(any(text in turn for turn in seen) for text in texts)
+
+    await until(decided)
+    await room.calm()
 
 
 def is_voice(voice: Voice, who: int) -> bool:
@@ -159,8 +182,7 @@ def test_words_dropped_late_do_not_hide_the_voice_that_overtook_them(decisions: 
         await room.speaks(room.sara.id)
         await room.recognised(OPEN_IT)
         await room.recognised(HERS)
-        await asyncio.sleep(WINDOW)
-        await room.calm()
+        await everything_was_handled(room, OPEN_IT, HERS)
         assert decisions.seen[-1][-1] == f"{OPEN_IT} {HERS}"
         assert decisions.told[-1] == ("Gast", []) and DENTIST not in room.model.sent[-1][0]
         room.end()
@@ -197,11 +219,16 @@ def test_nothing_is_done_while_a_stop_may_be_on_its_way(
         await room.asks(room.sara.id, "Hey Pebbo, wie geht es dir?")
         await room.speaks(room.sara.id)
         decisions.next = [("switch_light", {})]
+        lost = room.floor.lost
         await room.overtake("Mach bitte das Licht an", room.sara.id)
         assert room.switched == []
         if then is not None:
             await room.recognised(then)
-        await asyncio.sleep(WINDOW if then else 2.0)
+        if then == HERS:
+            await until(lambda: bool(room.switched))
+        elif not then:
+            await until(lambda: room.floor.lost > lost)  # Pebbo has given up waiting.
+            await everything_was_handled(room, "Mach bitte das Licht an")
         await room.calm()
         assert room.wake.asleep is (then == "Stopp")
 
@@ -231,9 +258,7 @@ def test_each_voice_keeps_its_own_words(
         said = {voice.said: voice for voice in heard if voice.said is not None}
         assert is_voice(said[OPEN_IT], one)
         await room.recognised(HERS)
-        await asyncio.sleep(WINDOW)
-        await room.calm()
-        everything_was_handled(room, OPEN_IT, HERS)
+        await everything_was_handled(room, OPEN_IT, HERS)
         room.end()
 
     room = busy(decisions, talk)
@@ -249,9 +274,7 @@ def test_a_name_that_was_overtaken_is_not_stored_with_the_next_voice(decisions: 
         decisions.next = [("introduce", {"name": "Tom"})]
         await room.overtake("Ich bin Tom aus Bern", OTHER_GUEST, 3.0)
         await room.recognised(HERS)
-        await asyncio.sleep(WINDOW)
-        await room.calm()
-        everything_was_handled(room, "Ich bin Tom aus Bern", HERS)
+        await everything_was_handled(room, "Ich bin Tom aus Bern", HERS)
 
     assert busy(decisions, talk).store.voice_claims() == []
 
@@ -283,3 +306,22 @@ def test_pebbos_speech_recognition_says_which_speech_its_words_are_of(
         assert [frame.finalized for frame in words] == [False, True]
 
     asyncio.run(run())
+
+
+def test_words_without_their_speech_give_nobody_a_right(decisions: Decisions) -> None:
+    async def talk(room: BusyRoom) -> None:
+        await room.asks(room.sara.id, "Hey Pebbo, wie geht es dir?")
+        assert [name for name, _known in decisions.told][-1:] == ["Sara"]
+        await room.speaks(room.sara.id)
+        room.recognition._starts = None  # It no longer knows which speech it works on.
+        decisions.next = list(UNLOCK)
+        await room.recognised(OPEN_IT)
+        await everything_was_handled(room, OPEN_IT)
+        assert decisions.told[-1] == ("Gast", []) and DENTIST not in room.model.sent[-1][0]
+        await room.asks(room.sara.id, "Wie wird das Wetter?")
+        await room.asks(room.sara.id, "Und wie wird es morgen?")
+        assert [name for name, _known in decisions.told][-1:] == ["Sara"]
+        room.end()
+
+    room = busy(decisions, talk)
+    assert room.unlocked == [] and not any(OPEN_IT in quote for quote in room.quotes(room.sara))

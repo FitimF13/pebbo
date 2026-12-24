@@ -239,6 +239,19 @@ def test_a_yes_in_the_echo_of_a_reminder_is_no_consent(play: Play, said: str) ->
     play(scene)
 
 
+async def answer_once(stage: Stage, *, ask_again: bool = False) -> None:
+    """One yes reaches the agent once. It either saves one draft or repeats the question."""
+    assert stage.routines() == ["draft"] and question(stage)
+    before, questions = len(stage.turns()), str(stage.played).count(SAVE_QUESTION)
+    stage.does(YES)
+    await stage.say(stage.sara.id, "Ja")
+    await stage.silence()
+    assert stage.turns()[before:] == ["Ja"]
+    assert str(stage.played).count(SAVE_QUESTION) == questions + int(ask_again)
+    assert stage.routines() == (["draft"] if ask_again else ["active"])
+    assert stage.lit() == 0
+
+
 @pytest.mark.parametrize("end", ["played", "lost"])
 def test_words_understood_after_a_reminder_do_not_reopen_the_question_before_it(play: Play, end: str) -> None:
     async def scene(stage: Stage) -> None:
@@ -254,17 +267,12 @@ def test_words_understood_after_a_reminder_do_not_reopen_the_question_before_it(
         if end == "lost":
             stage.hush()
         assert await reminder == end
-        await asyncio.sleep(0.2)  # The stop has passed the whole pipeline.
+        await stage.handled()
         await stage.transcript("Ja, genau, okay")
         await stage.silence()
         assert str(stage.played).count(SAVE_QUESTION) == 1, "it was played, so it is not said again"
-        stage.does(YES)
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["draft"] and str(stage.played).count(SAVE_QUESTION) == 2
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["active"]
+        await answer_once(stage, ask_again=True)
+        await answer_once(stage)
 
     play(scene)
 
@@ -277,10 +285,7 @@ def test_a_question_heard_after_a_reminder_can_be_answered(play: Play) -> None:
         assert await reminder == "played"
         await stage.until(lambda: question(stage) and not stage.speaking)
         await stage.silence()
-        stage.does(YES)
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["active"]
+        await answer_once(stage)
 
     play(scene)
 
@@ -302,10 +307,7 @@ def test_a_question_that_waited_behind_a_reminder_can_be_answered(play: Play) ->
         asked.set()
         await stage.until(lambda: question(stage) and not stage.speaking)
         await stage.silence()
-        stage.does(YES)
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["active"]
+        await answer_once(stage)
 
     play(scene)
 
@@ -356,13 +358,9 @@ def test_a_yes_after_a_reminder_does_not_answer_the_question_before_it(play: Pla
         assert question(stage)
         assert await (await reminded(stage)) == "played"
         await stage.silence()
-        stage.does(YES)
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["draft"] and str(stage.played).count(SAVE_QUESTION) == 2
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["active"]
+        assert str(stage.played).count(SAVE_QUESTION) == 1
+        await answer_once(stage, ask_again=True)
+        await answer_once(stage)
 
     play(scene)
 

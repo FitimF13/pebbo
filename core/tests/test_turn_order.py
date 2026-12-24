@@ -39,6 +39,7 @@ from pipecat.services.settings import STTSettings
 from pipecat.turns.user_turn_strategies import StrategyMode, UserTurnStrategies, UserTurnStrategiesParams
 from pipecat.workers.runner import WorkerRunner
 from test_turn_speakers import DENTIST, GUEST, OTHER_GUEST, SEASIDE, TENNIS, Decisions, Room, decisions
+from voice_stage import _Marker
 
 from pebbo.people.speaker import SAMPLE_RATE
 from pebbo.store import QUOTED_SUMMARY
@@ -106,6 +107,20 @@ class Model(FrameProcessor):
             await self.broadcast_frame(BotStoppedSpeakingFrame)
 
 
+class End(FrameProcessor):
+    """The last of the pipeline. Whatever comes here has passed all others."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waiting: dict[int, asyncio.Event] = {}
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if isinstance(frame, _Marker):
+            self.waiting.pop(frame.id).set()
+        await self.push_frame(frame, direction)
+
+
 class Recognition(SpeechOrder):
     """Pipecat's speech recognition with its real order of work. Only the model is a stand-in."""
 
@@ -133,15 +148,16 @@ class LiveRoom(Room):
         self.stt = stt
         self.turns = Finished()
         self.model = Model()
+        self.sink = End()
         self.done: list[list[str]] = []
-        floor = Floor()
+        self.floor = Floor()
         self.personal = PersonalContext(
             self.state,
             "http://127.0.0.1:1",
             "test",
             registry=self._tools(),
             on_history_dropped=self._keep,
-            floor=floor,
+            floor=self.floor,
         )
         self.wake = PebboWakeStrategy(timeout=60, on_dropped=self.state.words_dropped)
 
@@ -158,7 +174,7 @@ class LiveRoom(Room):
                         self.wake,
                         BackchannelAwareTurnStartStrategy(
                             spoken=SpokenTextMemory(),
-                            floor=floor,
+                            floor=self.floor,
                             on_words=self.state.words_arrived,
                             on_dropped=self.state.words_dropped,
                         ),
@@ -170,17 +186,25 @@ class LiveRoom(Room):
         )
         check_order(user, self.state)
         self.live_tap = SpeakerTap(self.state, clock=lambda: time.monotonic() + self.silence)
+        after = (self.personal, self.model, assistant, self.sink)
         self.worker = PipelineWorker(
-            Pipeline([self.live_tap, *([stt] if stt else []), user, self.personal, self.model, assistant]),
+            Pipeline([self.live_tap, *([stt] if stt else []), user, *after]),
             enable_rtvi=False,
         )
 
     async def calm(self) -> None:
         """Let the pipeline work off everything that is queued."""
-        await asyncio.sleep(0.05)
-        await self.state.settled(5)
-        await self.personal.wait_for_decisions()
-        await asyncio.sleep(0.05)
+        for _ in range(4):
+            await self.handled()
+            await self.state.settled(5)
+            await self.personal.wait_for_decisions()
+
+    async def handled(self) -> None:
+        """Wait until all processors have handled what was sent so far, however busy the machine is."""
+        marker = _Marker()
+        arrived = self.sink.waiting[marker.id] = asyncio.Event()
+        await self.worker.queue_frames([marker])
+        await asyncio.wait_for(arrived.wait(), 15)
 
     async def hear(self, who: int, seconds: float, *, start: bool = True, stop: bool = True) -> None:
         """Someone speaks. What they say is transcribed later, with :meth:`understand`."""
@@ -211,6 +235,12 @@ class LiveRoom(Room):
         await self.understand(text)
 
 
+async def until(done: Callable[[], bool]) -> None:
+    async with asyncio.timeout(10):
+        while not done():
+            await asyncio.sleep(0.005)
+
+
 def live(
     decisions: Decisions,
     talk: Callable[[LiveRoom], Coroutine[Any, Any, None]],
@@ -230,6 +260,31 @@ def live(
         return room
 
     return asyncio.run(asyncio.wait_for(run(), 30))
+
+
+def test_a_finished_decision_does_not_block_the_loop_before_its_callback_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        personal = Room().personal
+        finished = asyncio.create_task(asyncio.sleep(0))
+        await finished
+        personal._background.add(finished)
+        finished.add_done_callback(personal._background.discard)
+        gather, calls = asyncio.gather, 0
+
+        def bounded(*tasks: Any, **options: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            assert calls == 1, "waiting twice for the same finished task would spin forever"
+            return gather(*tasks, **options)
+
+        monkeypatch.setattr(asyncio, "gather", bounded)
+        await personal.wait_for_decisions()
+        await asyncio.sleep(0)
+        assert not personal._background
+
+    asyncio.run(run())
 
 
 def test_a_recognised_request_runs_through_the_real_aggregators(decisions: Decisions) -> None:
@@ -276,7 +331,8 @@ def test_words_that_come_after_their_turn_do_not_pass_with_the_next_voice(decisi
         room.turns.complete = True
         await room.hear(room.sara.id, 4.0)
         await room.hear(GUEST, 0.6)
-        await asyncio.sleep(WINDOW)  # Pipecat no longer waits for more words.
+        await until(lambda: len(decisions.seen) == 2)  # Pipecat stopped waiting for more words.
+        await room.calm()
         assert decisions.seen[-1][-1] == "Sag mal"
         decisions.next = list(UNLOCK)
         await room.understand("wie spät ist es?", latest=False)
@@ -331,8 +387,7 @@ def test_removing_the_person_while_the_running_pipeline_decides(decisions: Decis
         await room.worker.queue_frames(
             [TranscriptionFrame("Mach das Licht an", "user", "now", finalized=True)]
         )
-        while len(decisions.seen) < 2:
-            await asyncio.sleep(0.01)
+        await until(lambda: len(decisions.seen) == 2)
         room.store.remove_person(room.alex.id)
         assert room.store.add_person("Mia", "adult").id == room.alex.id
         deciding.set()
@@ -605,6 +660,49 @@ def test_words_that_are_known_when_the_conversation_ends_are_not_the_next_voices
     live(decisions, talk)
 
 
+@pytest.mark.usefixtures("patient")
+@pytest.mark.parametrize("late", [False, True], ids=["one after the other", "words late"])
+@pytest.mark.parametrize("pause", [0, 6])
+def test_words_ignored_while_pebbo_sleeps_take_what_was_left_before_them_along(
+    decisions: Decisions, pause: int, late: bool
+) -> None:
+    left, ignored = "Halt mal kurz, mach die Tür auf", "Wir reden hier nur"
+    request = "Hey Pebbo, mach das Licht an"
+
+    async def talk(room: LiveRoom) -> None:
+        async def interrupts() -> None:
+            room.turns.complete = False
+            await room.hear(GUEST, 2.0)
+            await room.understand(left)
+
+        await goodbye(room, interrupts)
+        room.turns.complete = True
+        room.silence += pause
+        await room.hear(OTHER_GUEST, 2.0)
+        if late:
+            await room.hear(room.sara.id, 2.0)  # Before the words that Pebbo ignores are known.
+            await room.understand(ignored, latest=False)
+        else:
+            await room.understand(ignored)
+            await room.hear(room.sara.id, 2.0)
+        assert room.wake.asleep
+        decisions.next = [("switch_light", {})]
+        turns = len(decisions.seen)
+        await room.understand(request)
+        assert decisions.seen[turns:] == [[request]], "her words are alone in their turn"
+        assert decisions.told[-1][0] == ("Gast" if late else "Sara")
+        assert room.switched == ([] if late else ["Sara"])
+        await room.says(room.sara.id, TENNIS)
+        assert decisions.told[-1][0] == "Sara" and room.unlocked == []
+        room.end()
+
+    room = live(decisions, talk)
+    kept = [memory.text for memory in room.store.all_memories()]
+    assert any(TENNIS in text for text in kept)
+    for conversation in (*room.model.sent, *decisions.seen, *decisions.second_looks, kept):
+        assert not any(left in text or ignored in text for text in conversation)
+
+
 async def ends(room: LiveRoom, how: str, who: int) -> None:
     """The conversation ends before the last words, which are ``who``'s, were transcribed."""
     if how == "stop":
@@ -617,6 +715,7 @@ async def ends(room: LiveRoom, how: str, who: int) -> None:
     else:
         room.wake._timeout = 0.01  # Nobody speaks for a while.
         room.wake._timeout_event.set()
+        await until(lambda: room.wake.asleep)
     await room.calm()
     room.wake._timeout = 60
     assert room.wake.asleep and room.state.conversation == 1
