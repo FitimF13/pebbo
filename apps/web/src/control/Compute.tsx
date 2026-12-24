@@ -1,137 +1,98 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useState } from 'react';
+import { useI18n, type Messages } from '../i18n';
+import { computeApi, ollamaUrl, type ComputeDevice } from './computeApi';
+import { ActionButton, Badge, Entry, FaceNote, Field, FormCard, Panel, RemoveButton } from './ui';
+import { useResource } from './useResource';
 
-/** Compute devices: the computers Pebbo thinks on, in the order Pebbo tries them. */
+const REFRESH_MS = 5000;
 
-interface ComputeDevice {
-  id: number;
-  name: string;
-  base_url: string;
-  model: string;
-  position: number;
-  reachable: boolean | null;
-  active: boolean;
-  removable: boolean;
+function statusText(device: ComputeDevice, t: Messages): string {
+  if (device.active) return t.compute.thinksHere;
+  if (device.reachable === null) return t.compute.checking;
+  return device.reachable ? t.compute.standby : t.compute.unreachable;
 }
 
-const BASE = '/api/control/compute';
-
-async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const init: RequestInit = { method };
-  if (body !== undefined) {
-    init.headers = { 'Content-Type': 'application/json' };
-    init.body = JSON.stringify(body);
-  }
-  const response = await fetch(`${BASE}${path}`, init);
-  if (!response.ok) {
-    const detail = (await response.json().catch(() => undefined)) as { detail?: unknown } | undefined;
-    throw new Error(typeof detail?.detail === 'string' ? detail.detail : 'Das hat nicht geklappt.');
-  }
-  return (response.status === 204 ? undefined : await response.json()) as T;
-}
-
-function status(device: ComputeDevice): string {
-  if (device.active) return 'Pebbo denkt gerade hier';
-  if (device.reachable === null) return 'Wird geprüft';
-  return device.reachable ? 'Erreichbar, als Reserve' : 'Nicht erreichbar';
-}
-
+/** The computers Pebbo thinks on, in the order Pebbo tries them. */
 export function Compute() {
-  const [devices, setDevices] = useState<ComputeDevice[]>();
-  const [error, setError] = useState<string>();
+  const { t } = useI18n();
+  const resource = useResource(computeApi.list, REFRESH_MS);
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
   const [model, setModel] = useState('pebbo-ministral');
 
-  const load = useCallback(async () => {
-    try {
-      setDevices(await call<ComputeDevice[]>(''));
-    } catch {
-      setError('Die Rechner konnten nicht geladen werden.');
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-    const interval = window.setInterval(() => void load(), 5000);
-    return () => window.clearInterval(interval);
-  }, [load]);
-
-  async function run(action: () => Promise<unknown>) {
-    try {
-      await action();
-      setError(undefined);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Das hat nicht geklappt.');
-    }
-    await load();
-  }
-
-  function add(event: FormEvent) {
-    event.preventDefault();
-    const base = address.trim().replace(/\/$/, '');
-    const url = /\/v1$/.test(base) ? base : `${base.includes(':') && base.split(':').length > 2 ? base : `${base}:11434`}/v1`;
-    void run(() => call('', 'POST', { name: name.trim(), base_url: url, model: model.trim() }));
-    setName('');
-    setAddress('');
-  }
-
-  if (!devices) return <p className="control-empty">Lädt …</p>;
   return (
-    <div className="stack">
-      {error && (
-        <p className="control-error" role="alert">
-          {error}
-        </p>
+    <Panel resource={resource}>
+      {(devices) => (
+        <>
+          {devices.length === 0 ? (
+            <FaceNote face="curious" title={t.compute.emptyTitle}>
+              {t.compute.empty}
+            </FaceNote>
+          ) : (
+            <ol className="entries" aria-label={t.compute.list}>
+              {devices.map((device, index) => (
+                <Entry
+                  key={device.id}
+                  mark={<span className="rank">{index + 1}</span>}
+                  title={device.name}
+                  badge={device.active && <Badge tone="good">{t.compute.active}</Badge>}
+                  actions={
+                    <>
+                      {index > 0 && (
+                        <ActionButton
+                          label={t.compute.moveUp}
+                          item={device.name}
+                          onClick={() => void resource.run(() => computeApi.moveUp(device.id), t.compute.movedUp(device.name))}
+                        />
+                      )}
+                      {device.removable && (
+                        <RemoveButton
+                          label={t.common.remove}
+                          item={device.name}
+                          question={t.compute.removeQuestion(device.name)}
+                          onRemove={() => resource.run(() => computeApi.remove(device.id), t.common.removed)}
+                        />
+                      )}
+                    </>
+                  }
+                >
+                  <p className={device.reachable === false ? 'entry-problem' : 'entry-meta'}>{statusText(device, t)}</p>
+                  <p className="entry-meta">
+                    {device.model} · {device.base_url}
+                  </p>
+                </Entry>
+              ))}
+            </ol>
+          )}
+          <FormCard
+            title={t.compute.addTitle}
+            submit={t.common.add}
+            ready={name.trim() !== '' && address.trim() !== '' && model.trim() !== ''}
+            onSubmit={() => resource.run(() => computeApi.add(name.trim(), ollamaUrl(address), model.trim()), t.compute.added(name.trim()))}
+            onDone={() => {
+              setName('');
+              setAddress('');
+            }}
+            note={<p className="hint">{t.compute.hint}</p>}
+          >
+            <Field label={t.common.name}>
+              <input value={name} onChange={(event) => setName(event.target.value)} maxLength={40} placeholder={t.compute.nameExample} />
+            </Field>
+            <Field label={t.compute.address} grow>
+              <input
+                value={address}
+                onChange={(event) => setAddress(event.target.value)}
+                inputMode="url"
+                autoComplete="off"
+                placeholder="http://192.168.1.30"
+              />
+            </Field>
+            <Field label={t.compute.model}>
+              <input value={model} onChange={(event) => setModel(event.target.value)} />
+            </Field>
+          </FormCard>
+        </>
       )}
-      <ul className="list" aria-label="Rechner">
-        {devices.map((device, index) => (
-          <li key={device.id} className="card item">
-            <div className="item-main">
-              <p className="item-title">
-                {device.name}{' '}
-                <span className={device.active ? 'badge online' : 'badge'}>{device.active ? 'Aktiv' : `#${index + 1}`}</span>
-              </p>
-              <p className="item-meta">
-                {status(device)} · {device.model} · {device.base_url}
-              </p>
-            </div>
-            <div className="row">
-              {index > 0 && (
-                <button type="button" className="quiet" onClick={() => void run(() => call(`/${device.id}`, 'PATCH', { position: -1 }))}>
-                  Nach oben
-                </button>
-              )}
-              {device.removable && (
-                <button type="button" className="danger" onClick={() => void run(() => call(`/${device.id}`, 'DELETE'))}>
-                  Entfernen
-                </button>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
-      <form className="card form-row" onSubmit={add}>
-        <label className="field">
-          <span>Name</span>
-          <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Gaming-PC" maxLength={40} />
-        </label>
-        <label className="field grow">
-          <span>Adresse mit Ollama</span>
-          <input value={address} onChange={(event) => setAddress(event.target.value)} placeholder="http://192.168.1.30" />
-        </label>
-        <label className="field">
-          <span>Modell</span>
-          <input value={model} onChange={(event) => setModel(event.target.value)} />
-        </label>
-        <button type="submit" className="primary" disabled={!name.trim() || !address.trim() || !model.trim()}>
-          Hinzufügen
-        </button>
-      </form>
-      <p className="hint">
-        Pebbo nimmt den ersten erreichbaren Rechner in dieser Reihenfolge und prüft alle 20 Sekunden neu. Ist der
-        Gaming-PC aus, denkt Pebbo auf dem nächsten weiter, mit einem kleineren Modell etwas einfacher. Rechner müssen im
-        Heimnetz oder im privaten VPN sein.
-      </p>
-    </div>
+    </Panel>
   );
 }
