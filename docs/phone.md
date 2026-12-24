@@ -177,7 +177,7 @@ Later parts of phase 4 connect here: a demo mode for the store review passes its
 
 These parts of phase 4 need external accounts or services and are not built yet:
 
-- **Push notifications while the app is closed:** the push gateway for the App Store app, Apple Push Notification service, UnifiedPush or Firebase Cloud Messaging, and the end-to-end encryption of notifications (see [architecture](architecture.md#network-and-outbound-policy)). Until then, due reminders reach the phone only while the app is open.
+- **Push notifications while the app is closed:** the push gateway for the App Store app, Apple Push Notification service, UnifiedPush or Firebase Cloud Messaging, and the end-to-end encryption of notifications (see [architecture](architecture.md#network-and-outbound-policy)). The gateway's own rules exist as a separate package that is checked against stand-in providers only and is not used by the core or the app (see [push gateway](push-gateway.md)). Until then, due reminders reach the phone only while the app is open.
 - **Away from home:** the relay on the VPS (decision 38). The app works only on the home network.
 - **App Store release** and signed builds through Codemagic (decision 29), with a demo mode for the review (phase 8).
 - **Delivery settings in the app:** the core decides between speaking and the phone outbox by where the person is (decision 108), but the app has no screens for the delivery settings, the away switch and urgency yet.
