@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { radius, TOUCH, useTheme } from '../theme';
 import { Icon } from './Icons';
 import type { NativeButtonProps } from './nativeButton.types';
@@ -6,6 +6,9 @@ import type { NativeButtonProps } from './nativeButton.types';
 /**
  * Stand-in for the platforms' own buttons where there are none: the screen tests. Phones use
  * NativeButton.ios.tsx (SwiftUI) and NativeButton.android.tsx (Jetpack Compose).
+ *
+ * Not a `Pressable`: react-native-web passes it `disabled` and `onPress` in an effect after the
+ * render. Until that ran, a button that already looks free would still ignore a tap.
  */
 export function NativeButton({ label, onPress, kind = 'primary', icon, disabled = false, wide = false }: NativeButtonProps) {
   const theme = useTheme();
@@ -15,12 +18,11 @@ export function NativeButton({ label, onPress, kind = 'primary', icon, disabled 
     danger: [theme.danger, theme.dangerText],
   }[kind] as [string, string];
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
+    <View
+      role="button"
+      aria-label={label}
+      aria-disabled={disabled}
+      onClick={disabled ? undefined : () => onPress()}
       style={[
         styles.button,
         icon ? styles.icon : styles.text,
@@ -28,7 +30,7 @@ export function NativeButton({ label, onPress, kind = 'primary', icon, disabled 
       ]}
     >
       {icon ? <Icon name={icon} color={color} size={20} /> : <Text style={[styles.label, { color }]}>{label}</Text>}
-    </Pressable>
+    </View>
   );
 }
 
