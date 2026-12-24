@@ -39,6 +39,7 @@ GUEST_UNCONFIRMED = (
     "Danach sag es mir einfach nochmal."
 )
 OWNER_ONLY = "Das darf bei mir nur der Besitzer."
+TOOL_CHANGED = "Das hat sich gerade geändert. Sag es bitte noch einmal."
 NOT_WANTED = "Getan habe ich nichts, weil ich nicht sicher war, ob du das jetzt möchtest."
 NOT_CHECKED = (
     "Getan habe ich nichts, weil ich gerade nicht prüfen konnte, ob du das möchtest. Versuch es bitte noch "
@@ -64,8 +65,10 @@ class ToolContext:
     state: Any = None
     # Set in a conversation. A routine runs without it: the person agreed when they saved it.
     consent: ConsentCheck | None = None
-    # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". It names the channel in
-    # approvals and their log and grants nothing.
+    # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
+    # carries the call out sets it, never a model or a client. It names the channel in approvals
+    # and their log. For a routine it also says which routine's approval the call may rest on,
+    # which the approvals service then checks step by step against what the owner approved.
     origin: str = ""
     # Who asked for the call when that is not the person whose permissions it uses, for example
     # the person who taught a routine that runs with the owner's approval.
@@ -146,6 +149,9 @@ class Guard(Protocol):
 
     async def check(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult | None:
         """``None`` lets the call run. A result is returned instead of running it."""
+
+    async def approve_routine(self, routine_id: int) -> None:
+        """Remember what the owner approved with a routine, right after they approved it."""
 
 
 class ToolRegistry:
@@ -253,7 +259,18 @@ class ToolRegistry:
                 return unwanted
             # Last of all, so a request for approval is only made for what the person asked for.
             held = await self.guard.check(tool, arguments, context) if self.guard is not None else None
-            return held if held is not None else await tool.run(context, arguments)
+            if held is not None:
+                return held
+            # The checks took a moment. What runs must be what was checked, for who the person
+            # is now: a source may have registered the tool again, with another meaning.
+            if self._tools.get(name) is not tool:
+                return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+            if context.person is not None:
+                context.person = context.store.person(context.person.id)
+            denied = self.denial(tool, context)
+            if denied is not None:
+                return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
+            return await tool.run(context, arguments)
         except Exception as error:
             logger.exception("Tool {} failed", name)
             return ToolResult(

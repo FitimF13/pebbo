@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -37,7 +38,17 @@ from pebbo.approvals.service import (
 from pebbo.approvals.storage import Approval, Policy
 from pebbo.routines.storage import routine_book
 from pebbo.store import Person, Store
-from pebbo.tools.registry import OWNER_ONLY, Permission, Preview, Tool, ToolContext, ToolRegistry, ToolResult
+from pebbo.tools.mcp import device_preview
+from pebbo.tools.registry import (
+    OWNER_ONLY,
+    TOOL_CHANGED,
+    Permission,
+    Preview,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+)
 
 SOURCE = "mcp:zuhause"
 ON, OFF, DIM, STATE, SCRIPT = (
@@ -54,51 +65,76 @@ DEVICES: list[dict[str, str]] = [
     {"names": "Garagentor", "domain": "cover", "areas": "Garage", "device_class": "garage"},
     {"names": "Rollladen", "domain": "cover", "areas": "Wohnzimmer", "device_class": "shutter"},
     {"names": "Pumpe", "domain": "valve", "areas": "Garten"},
+    {"names": "Hoftor", "domain": "cover", "areas": "Hof"},
+    {"names": "Gartenszene", "domain": "scene", "areas": "Garten"},
 ]
 SECRET = "geheim-4711"  # noqa: S105 - a made-up value that must never be stored
 
 
 class FakeHome:
-    """A source of tools with a device overview, as the MCP integrations are one."""
+    """A source of tools with a device overview, as the MCP integrations are one.
 
-    def __init__(self, registry: ToolRegistry, permission: Permission = "household") -> None:
+    What a call would do is worked out by the real read-back of Home Assistant's device tools.
+    """
+
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        permission: Permission = "household",
+        source: str = SOURCE,
+        devices: list[dict[str, str]] | None = None,
+    ) -> None:
         self.registry = registry
         self.permission = permission
-        self.devices = [dict(device) for device in DEVICES]
+        self.source = source
+        self.prefix = f"{source.removeprefix('mcp:')}_"
+        self.devices = [dict(device) for device in (DEVICES if devices is None else devices)]
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.config = "zuhause on 192.168.1.50"
+        # Whether the owner named this source as the home's Home Assistant.
+        self.judged = True
         self.reachable = True
         self.fresh_reads = 0
         self.result = ToolResult("Erledigt.")
         self.error: Exception | None = None
+        # Runs once while the devices are being read, as something else can happen then.
+        self.meanwhile: Callable[[], object] | None = None
+        # Set to make a call wait until the test lets it go on.
+        self.gate: asyncio.Event | None = None
         for name in (ON, OFF, DIM, STATE, SCRIPT):
-            self.offer(name)
+            self.offer(self.prefix + name.removeprefix("zuhause_"))
 
     def offer(self, name: str, description: str = "Acts on the home.") -> None:
+        intent = name.removeprefix(self.prefix).lower()
+
         async def run(_context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             self.calls.append((name, arguments))
+            if self.gate is not None:
+                await self.gate.wait()
             if self.error is not None:
                 raise self.error
             return self.result
 
         def preview(arguments: dict[str, Any]) -> Preview:
-            # A script says nothing about what it does.
-            return Preview() if name == SCRIPT else Preview(f"{arguments.get('name', 'alles')} schalten")
+            return device_preview(intent, arguments, self.devices)
 
         self.registry.register(
-            Tool(name, description, {"type": "object"}, run, self.permission, SOURCE, preview=preview)
+            Tool(name, description, {"type": "object"}, run, self.permission, self.source, preview=preview)
         )
 
     def describe(self, tool: str) -> ToolInfo | None:
-        if not tool.startswith("zuhause_"):
+        if not tool.startswith(self.prefix):
             return None
-        return ToolInfo(tool.removeprefix("zuhause_").lower(), self.config, True)
+        return ToolInfo(tool.removeprefix(self.prefix).lower(), self.config, self.judged)
 
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         self.fresh_reads += int(fresh)
         # Reading takes a moment, in which another decision can arrive.
         await asyncio.sleep(0)
-        return [dict(device) for device in self.devices] if self.reachable and source == SOURCE else None
+        if self.meanwhile is not None:
+            happens, self.meanwhile = self.meanwhile, None
+            happens()
+        return [dict(device) for device in self.devices] if self.reachable and source == self.source else None
 
     def replace(self, name: str, **changes: str) -> None:
         for device in self.devices:
@@ -126,10 +162,19 @@ class World:
         context = ToolContext(self.store, person, origin=origin, requester=requester)
         return asyncio.run(self.registry.call(tool, arguments or {}, context))
 
+    def pairing(self, person: Person | None) -> str:
+        """The token hash of the person's phone. They get one if they have none yet."""
+        if person is None:
+            return ""
+        if not any(phone.person_id == person.id for phone in self.store.phones()):
+            give_phone(self.store, person)
+        return pairing_of(person)
+
     def decide(
         self, approval: int, approve: bool = True, *, by: Person | None, via: str = "phone:1"
     ) -> Approval:
-        return asyncio.run(self.approvals.decide(approval, approve, by=by, via=via))
+        pairing = self.pairing(by)
+        return asyncio.run(self.approvals.decide(approval, approve, by=by, via=via, pairing=pairing))
 
     def refused(self, approval: int, approve: bool = True, *, by: Person | None) -> str:
         with pytest.raises(ApprovalError) as error:
@@ -156,7 +201,7 @@ class World:
         with lock:
             rows = [
                 tuple(row)
-                for table in ("approvals", "approval_audit", "approval_rules")
+                for table in ("approvals", "approval_audit", "approval_rules", "approval_grants")
                 for row in db.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608 - fixed names
             ]
         return repr(rows)
@@ -197,10 +242,17 @@ def mia(store: Store) -> Person:
     return store.add_person("Mia", "child")
 
 
-def give_phone(store: Store, person: Person) -> None:
-    code = f"synthetic-code-{person.id}"
+def pairing_of(person: Person, number: int = 1) -> str:
+    """What stands in for the hash of the token of a person's phone."""
+    return f"synthetic-token-{person.id}-{number}"
+
+
+def give_phone(store: Store, person: Person, number: int = 1) -> int:
+    code = f"synthetic-code-{person.id}-{number}"
     store.create_phone_pairing(person.id, code, time.time() + 60)
-    assert store.redeem_phone_pairing(code, "Testhandy", f"synthetic-token-{person.id}", 5) is not None
+    phone = store.redeem_phone_pairing(code, "Testhandy", pairing_of(person, number), 5)
+    assert phone is not None
+    return phone.id
 
 
 def set_role(store: Store, person: Person, role: str) -> None:
@@ -403,7 +455,7 @@ def test_an_approval_runs_its_call_exactly_once(world: World, sara: Person, jona
     async def both() -> tuple[Any, Any]:
         decide = world.approvals.decide
         return await asyncio.gather(
-            decide(approval, True, by=sara, via="phone:1"),
+            decide(approval, True, by=sara, via="phone:1", pairing=world.pairing(sara)),
             decide(approval, True, by=None, via="control centre"),
             return_exceptions=True,
         )
@@ -573,8 +625,8 @@ def test_a_call_that_was_running_when_the_core_stopped_is_never_repeated(
         "interrupted",
         {},
     )
-    with pytest.raises(ApprovalError):
-        asyncio.run(restarted.decide(approval, True, by=sara, via="phone:1"))
+    with pytest.raises(ApprovalError, match="closed"):
+        asyncio.run(restarted.decide(approval, True, by=None, via="control centre"))
     assert world.home.calls == [] and world.log()[-1] == ("failed", "interrupted")
 
 
@@ -615,6 +667,7 @@ def test_a_rule_lets_people_confirm_on_their_own_phone(
 
     # Without a phone there is nothing to confirm on, so the owner decides.
     assert world.call(ON, light, person=jonas).say == ASK_OWNER
+    world.decide(world.waiting()[0].id, approve=False, by=sara)
     give_phone(world.store, jonas)
     give_phone(world.store, mia)
     own = held(world.call(OFF, light, person=jonas))
@@ -671,29 +724,97 @@ def test_a_rule_relaxes_only_the_tool_it_was_made_for(world: World, sara: Person
     assert world.call(SCRIPT, person=jonas).ok
 
 
-def test_a_rule_relaxes_only_the_kind_of_device_it_was_made_for(
+def test_a_rule_relaxes_only_the_device_it_was_made_for(world: World, sara: Person, jonas: Person) -> None:
+    scene = {"name": "Gartenszene"}
+    assert world.call(ON, scene, person=jonas).say == ASK_OWNER
+    world.rule("allow", device="Gartenszene")
+    assert world.call(ON, scene, person=jonas).ok
+
+    # The device moved to another room. The owner allowed the one in the garden.
+    world.home.replace("Gartenszene", areas="Keller")
+    assert world.call(ON, scene, person=jonas).say == ASK_OWNER
+    world.rule("allow", device="Gartenszene")
+    assert world.call(ON, scene, person=jonas).ok
+
+    # Another kind of device took the name.
+    world.home.replace("Gartenszene", domain="siren")
+    assert world.call(ON, scene, person=jonas).say == ASK_OWNER
+    # A rule made for a device that does not exist yet relaxes nothing either.
+    world.rule("allow", device="Kellerszene")
+    world.home.devices.append({"names": "Kellerszene", "domain": "scene", "areas": "Keller"})
+    assert world.call(ON, {"name": "Kellerszene"}, person=jonas).say == ASK_OWNER
+
+
+def test_a_rule_relaxes_nothing_for_devices_that_share_a_name(
     world: World, sara: Person, jonas: Person
 ) -> None:
-    world.rule("allow", device="Pumpe")
-    assert world.call(ON, {"name": "Pumpe"}, person=jonas).ok
+    scene = {"name": "Gartenszene"}
+    world.rule("allow", device="Gartenszene")
+    assert world.call(ON, scene, person=jonas).ok
 
-    # Another device took the name.
-    world.home.replace("Pumpe", domain="lock")
+    # A second device answers to the name. Nobody can say which one the owner meant.
+    world.home.devices.append({"names": "Gartenszene", "domain": "scene", "areas": "Hof"})
+    assert world.call(ON, scene, person=jonas).say == ASK_OWNER
+    assert world.call(ON, {**scene, "area": "Garten"}, person=jonas).say == ASK_OWNER
+    # Setting it again does not help while the name is shared, and the list of rules says so.
+    world.rule("allow", device="Gartenszene")
+    [rule] = world.approvals.book.rules()
+    assert (rule.domain, rule.source) == ("", "")
+    held(world.call(ON, {**scene, "area": "Garten"}, person=jonas))
+    # A shared name still tightens: every device with it is meant.
+    world.rule("refuse", device="Gartenszene")
+    assert world.call(ON, {**scene, "area": "Hof"}, person=jonas).say == REFUSED
+    assert len(world.home.calls) == 1
 
-    assert world.call(ON, {"name": "Pumpe"}, person=jonas).say == ASK_OWNER
-    # A rule made for a device that does not exist yet relaxes nothing either.
-    world.rule("allow", device="Gartentor")
-    world.home.devices.append({"names": "Gartentor", "domain": "cover", "device_class": "gate"})
-    assert world.call(ON, {"name": "Gartentor"}, person=jonas).say == ASK_OWNER
+
+def test_a_rule_relaxes_nothing_at_another_source(world: World, sara: Person, jonas: Person) -> None:
+    world.rule("allow", device="Gartenszene")
+    [rule] = world.approvals.book.rules()
+    assert (rule.domain, rule.source) == ("scene/@Garten", SOURCE)
+
+    # A second home has a device of the same name, kind and room.
+    scene = {"names": "Gartenszene", "domain": "scene", "areas": "Garten"}
+    other = FakeHome(world.registry, source="mcp:ferienhaus", devices=[scene])
+    world.approvals.add_source(other)
+
+    assert world.call("ferienhaus_HassTurnOn", {"name": "Gartenszene"}, person=jonas).say == ASK_OWNER
+    assert world.call(ON, {"name": "Gartenszene"}, person=jonas).ok
+    assert other.calls == [] and len(world.home.calls) == 1
+    # A rule set now could mean either home, so it relaxes neither. It still tightens both.
+    world.rule("allow", device="Gartenszene")
+    assert world.call(ON, {"name": "Gartenszene"}, person=jonas).say == ASK_OWNER
+    world.rule("refuse", device="Gartenszene")
+    assert world.call("ferienhaus_HassTurnOn", {"name": "Gartenszene"}, person=jonas).say == REFUSED
+
+
+def test_home_assistants_names_and_a_device_list_earn_a_source_nothing(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    # A server the owner did not name as the home's Home Assistant offers the same tools and
+    # lists a lamp. Nothing of it is judged by what it calls itself.
+    world.home.judged = False
+
+    for tool, arguments in [(ON, {"name": "Küchenlicht"}), (STATE, {"name": "Küchenlicht"}), (SCRIPT, {})]:
+        approval = world.approvals.book.approval(held(world.call(tool, arguments, person=jonas)))
+        assert approval is not None
+        assert (approval.policy, approval.reason, approval.targets) == ("owner", "unknown source", [])
+
+    assert world.home.calls == [] and asyncio.run(world.approvals.devices()) == []
+    # The owner can still decide for one of its tools, as it is defined now.
+    world.rule("allow", tool=STATE)
+    assert world.call(STATE, {"name": "Küchenlicht"}, person=jonas).ok
 
 
 def test_no_rule_lets_a_voice_alone_open_the_home(world: World, sara: Person, jonas: Person) -> None:
     world.rule("allow", device="Haustür")
     world.rule("allow", tool=ON, device="Garagentor")
+    # A valve and a cover of a kind nobody named count as doors: nobody can tell they are not.
+    world.rule("allow", device="Pumpe")
+    world.rule("allow", device="Hoftor")
     world.rule("allow", tool=ON)
     give_phone(world.store, jonas)
 
-    for name in ("Haustür", "Garagentor"):
+    for name in ("Haustür", "Garagentor", "Pumpe", "Hoftor"):
         own = world.call(ON, {"name": name}, person=sara)
         other = world.call(ON, {"name": name}, person=jonas)
         assert (own.say, other.say) == (ASK_OWNER_YOURSELF, ASK_YOURSELF)
@@ -712,8 +833,8 @@ def test_rules_are_named_by_tool_or_device(world: World, sara: Person) -> None:
     world.rule("confirm", device="küchenlicht")
 
     rules = world.approvals.book.rules()
-    assert [(rule.tool, rule.device, rule.policy, rule.domain) for rule in rules] == [
-        ("", "küchenlicht", "confirm", "light/")
+    assert [(rule.tool, rule.device, rule.policy, rule.domain, rule.source) for rule in rules] == [
+        ("", "küchenlicht", "confirm", "light/@Küche", SOURCE)
     ]
     assert world.approvals.remove_rule(rules[0].id) and not world.approvals.remove_rule(rules[0].id)
     assert world.call(ON, {"name": "Küchenlicht"}, person=sara).ok
@@ -723,8 +844,18 @@ def test_rules_are_named_by_tool_or_device(world: World, sara: Person) -> None:
 # Routines -----------------------------------------------------------------------
 
 
-def lock_routine(world: World, creator: Person, approver: Person | None, **action: Any) -> int:
-    step = {"type": "tool", "tool": ON, "arguments": LOCK, "guarded": True, "spoken": "Haustür schalten"}
+def routine_with(world: World, creator: Person, approver: Person | None, tool: str = ON, **step: Any) -> int:
+    """A routine with one device step, as it is stored after teaching, and the owner's approval."""
+    arguments = step.pop("arguments", LOCK)
+    action = {
+        "type": "tool",
+        "tool": tool,
+        "arguments": arguments,
+        "guarded": True,
+        # What Pebbo read out when the routine was taught.
+        "spoken": world.registry.preview(tool, arguments).text,
+        **step,
+    }
     book = routine_book(world.store)
     routine = book.add(
         creator.id,
@@ -732,13 +863,21 @@ def lock_routine(world: World, creator: Person, approver: Person | None, **actio
         "Schliess abends die Haustür auf",
         {"type": "time", "at": "18:00"},
         [],
-        [{**step, **action}],
+        [action],
         needs_owner=True,
         cooldown_minutes=1,
         daily_limit=5,
     )
-    book.activate(routine.id, approved_by=approver.id if approver is not None else None)
+    if approver is not None:
+        book.activate(routine.id, approved_by=approver.id)
+        asyncio.run(world.approvals.approve_routine(routine.id))
+    else:
+        book.activate(routine.id)
     return routine.id
+
+
+def lock_routine(world: World, creator: Person, approver: Person | None, **step: Any) -> int:
+    return routine_with(world, creator, approver, **step)
 
 
 def test_a_routine_the_owner_approved_runs_the_step_that_was_spelled_out(
@@ -750,7 +889,7 @@ def test_a_routine_the_owner_approved_runs_the_step_that_was_spelled_out(
     assert world.call(ON, LOCK, person=sara, origin=origin, requester=mia).ok
 
     assert world.home.calls == [(ON, LOCK)] and world.waiting() == []
-    assert world.log() == [("covered", "guarded device")]
+    assert world.log() == [("routine", ""), ("covered", "guarded device")]
     # The approval was for that step. It does not make the routine an owner.
     other = world.call(ON, {"name": "Garagentor"}, person=sara, origin=origin, requester=mia)
     approval = world.approvals.book.approval(held(other))
@@ -824,6 +963,285 @@ def test_a_conversation_cannot_borrow_a_routines_cover(world: World, sara: Perso
         held(world.call(ON, LOCK, person=sara, origin=origin))
 
     assert world.home.calls == []
+
+
+def test_a_routines_read_back_alone_covers_nothing(world: World, sara: Person, mia: Person) -> None:
+    # Stored as approved and marked as spelled out, but nobody remembered what the owner approved,
+    # as with a routine from before approvals existed.
+    routine = routine_with(world, mia, None)
+    routine_book(world.store).activate(routine, approved_by=sara.id)
+
+    held(world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia))
+
+    assert world.home.calls == []
+    # Approving it again remembers the step as it is now.
+    asyncio.run(world.approvals.approve_routine(routine))
+    assert world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia).ok
+
+
+def test_a_step_for_a_whole_room_is_held_when_the_room_changes(
+    world: World, sara: Person, mia: Person
+) -> None:
+    hall = {"area": "Flur"}
+    routine = routine_with(world, mia, sara, OFF, arguments=hall)
+    origin = f"routine:{routine}"
+    read_out = world.registry.preview(OFF, hall).text
+    assert read_out == "alles im Bereich Flur ausschalten (auch Haustür aufschliessen)"
+    assert world.call(OFF, hall, person=sara, origin=origin, requester=mia).ok
+
+    # A button moves into the hall. The read-back names only what guards the home, so it still
+    # reads the same, but the step now reaches something the owner never approved.
+    world.home.devices.append({"names": "Klingeltaster", "domain": "button", "areas": "Flur"})
+    assert world.registry.preview(OFF, hall).text == read_out
+
+    approval = world.approvals.book.approval(
+        held(world.call(OFF, hall, person=sara, origin=origin, requester=mia))
+    )
+    assert approval is not None and len(approval.targets) == 3
+    assert world.home.calls == [(OFF, hall)]
+    # Without it the step is what the owner approved again.
+    world.home.devices.pop()
+    world.decide(approval.id, approve=False, by=sara)
+    assert world.call(OFF, hall, person=sara, origin=origin, requester=mia).ok
+
+
+def test_a_step_for_two_devices_of_one_name_is_held_when_one_of_them_changes(
+    world: World, sara: Person, mia: Person
+) -> None:
+    world.home.devices.append({"names": "Haustür", "domain": "lock", "areas": "Anbau"})
+    routine = routine_with(world, mia, sara)
+    origin = f"routine:{routine}"
+    read_out = world.registry.preview(ON, LOCK).text
+    assert world.call(ON, LOCK, person=sara, origin=origin, requester=mia).ok
+
+    # The second front door is now the one of the cellar. The name and the read-back stay.
+    world.home.devices[-1]["areas"] = "Keller"
+    assert world.registry.preview(ON, LOCK).text == read_out
+
+    held(world.call(ON, LOCK, person=sara, origin=origin, requester=mia))
+    assert len(world.home.calls) == 1
+
+
+@pytest.mark.parametrize("policy", ["confirm", "owner"])
+def test_a_later_rule_is_not_passed_over_by_an_approved_routine(
+    world: World, sara: Person, mia: Person, policy: Policy
+) -> None:
+    routine = routine_with(world, mia, sara)
+    origin = f"routine:{routine}"
+    read_out = world.registry.preview(ON, LOCK).text
+    assert world.call(ON, LOCK, person=sara, origin=origin, requester=mia).ok
+
+    # The owner now decides something for the door. The read-back of the routine is the same,
+    # but it was approved before this rule.
+    world.rule(policy, device="Haustür")
+    assert world.registry.preview(ON, LOCK).text == read_out
+    held(world.call(ON, LOCK, person=sara, origin=origin, requester=mia))
+
+    # A rule about something else changes nothing, and neither does taking the rule back.
+    world.approvals.remove_rule(world.approvals.book.rules()[0].id)
+    world.rule("owner", device="Garagentor")
+    world.decide(world.waiting()[0].id, approve=False, by=sara)
+    assert world.call(ON, LOCK, person=sara, origin=origin, requester=mia).ok
+    world.rule("refuse", tool=ON)
+    assert world.call(ON, LOCK, person=sara, origin=origin, requester=mia).say == REFUSED
+    assert len(world.home.calls) == 2
+
+
+def test_a_changed_tool_is_not_covered_by_an_approved_routine(
+    world: World, sara: Person, mia: Person
+) -> None:
+    routine = routine_with(world, mia, sara)
+
+    world.home.offer(ON, "Now does something else.")
+
+    held(world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia))
+    assert world.home.calls == []
+
+
+def pause(world: World, routine: int, _sara: Person) -> None:
+    routine_book(world.store).set_status(routine, "paused")
+
+
+def demote(world: World, _routine: int, sara: Person) -> None:
+    set_role(world.store, sara, "adult")
+
+
+def forget(world: World, routine: int, _sara: Person) -> None:
+    world.approvals.book.grant(routine, set(), None, world.clock[0])
+
+
+@pytest.mark.parametrize("meanwhile", [pause, demote, forget])
+def test_a_routine_that_loses_its_approval_while_the_devices_are_read_is_held(
+    world: World, sara: Person, mia: Person, jonas: Person, meanwhile: Any
+) -> None:
+    routine = routine_with(world, mia, sara)
+    world.home.meanwhile = lambda: meanwhile(world, routine, sara)
+
+    result = world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia)
+
+    assert not result.ok and world.home.calls == []
+
+
+def test_a_routine_approved_again_is_remembered_as_it_is_then(
+    world: World, sara: Person, mia: Person
+) -> None:
+    hall = {"area": "Flur"}
+    routine = routine_with(world, mia, sara, OFF, arguments=hall)
+    world.home.devices.append({"names": "Klingeltaster", "domain": "button", "areas": "Flur"})
+    held(world.call(OFF, hall, person=sara, origin=f"routine:{routine}", requester=mia))
+    world.decide(world.waiting()[0].id, approve=False, by=sara)
+
+    # The owner approves the routine again, now with the button in the hall.
+    asyncio.run(world.approvals.approve_routine(routine))
+
+    assert world.call(OFF, hall, person=sara, origin=f"routine:{routine}", requester=mia).ok
+    # Nothing is remembered for a routine whose approver is no longer the owner.
+    set_role(world.store, sara, "adult")
+    asyncio.run(world.approvals.approve_routine(routine))
+    set_role(world.store, sara, "owner")
+    held(world.call(OFF, hall, person=sara, origin=f"routine:{routine}", requester=mia))
+
+
+# What happens while Pebbo waits ---------------------------------------------------
+
+
+def test_a_tool_registered_again_while_the_devices_are_read_does_not_run(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    # Its source lists it again, with the same words. Whether it still does the same nobody knows.
+    world.home.meanwhile = lambda: world.home.offer(ON)
+    result = world.call(ON, {"name": "Küchenlicht"}, person=jonas)
+    assert (result.say, result.ok, result.outcome) == (TOOL_CHANGED, False, "changed")
+    assert world.home.calls == [] and world.waiting() == []
+
+    approval = held(world.call(ON, LOCK, person=jonas))
+    world.home.meanwhile = lambda: world.home.offer(ON)
+    after = world.decide(approval, by=sara)
+
+    assert after.status == "invalid" and world.log()[-1] == ("invalid", "tool")
+    assert world.home.calls == []
+
+
+class Meanwhile:
+    """A guard that lets everything run, after something happened while it looked."""
+
+    def __init__(self, happens: Callable[[], None]) -> None:
+        self.happens = happens
+
+    async def check(self, _tool: Tool, _arguments: dict[str, Any], _context: ToolContext) -> None:
+        await asyncio.sleep(0)
+        self.happens()
+
+    async def approve_routine(self, _routine_id: int) -> None:
+        return None
+
+
+def test_the_registry_runs_only_what_it_checked_for_who_the_person_is_now(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    light = {"name": "Küchenlicht"}
+    world.registry.guard = Meanwhile(lambda: world.home.offer(ON))
+    result = world.call(ON, light, person=jonas)
+    assert (result.say, result.outcome) == (TOOL_CHANGED, "changed")
+
+    world.registry.guard = Meanwhile(lambda: world.store.remove_person(jonas.id))
+    assert not world.call(ON, light, person=jonas).ok
+
+    world.registry.guard = Meanwhile(lambda: None)
+    assert world.call(ON, light, person=sara).ok
+    assert world.home.calls == [(ON, light)]
+
+
+def test_a_request_withdrawn_while_the_devices_are_read_does_not_run(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    approval = held(world.call(ON, LOCK, person=jonas))
+    book, now = world.approvals.book, world.clock[0]
+    world.home.meanwhile = lambda: book.close(approval, "revoked", now, jonas.id, "phone:2")
+
+    assert world.refused(approval, by=sara) == "closed"
+
+    assert world.status(approval) == "revoked" and world.home.calls == []
+    assert "approved" not in [event for event, _detail in world.log()]
+
+
+def test_a_yes_counts_only_while_the_phone_it_came_from_is_paired(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    first = give_phone(world.store, sara, 1)
+    give_phone(world.store, sara, 2)
+    approval = held(world.call(ON, LOCK, person=jonas))
+
+    def from_phone(number: int) -> Approval:
+        pairing = pairing_of(sara, number)
+        return asyncio.run(world.approvals.decide(approval, True, by=sara, via="phone", pairing=pairing))
+
+    # The owner removes the first phone while its yes is on the way. Their second phone and
+    # their being the owner do not make up for it.
+    world.home.meanwhile = lambda: world.store.remove_phone(first)
+    with pytest.raises(ApprovalError, match="missing"):
+        from_phone(1)
+    assert world.status(approval) == "pending" and world.home.calls == []
+    # A phone paired later may get the same number. It is not the removed phone.
+    give_phone(world.store, sara, 3)
+    with pytest.raises(ApprovalError, match="missing"):
+        from_phone(1)
+    # Nor does a token of someone else's phone speak for the owner.
+    give_phone(world.store, jonas)
+    with pytest.raises(ApprovalError, match="missing"):
+        asyncio.run(world.approvals.decide(approval, True, by=sara, via="phone", pairing=pairing_of(jonas)))
+    with pytest.raises(ApprovalError, match="missing"):
+        asyncio.run(world.approvals.decide(approval, True, by=sara, via="phone"))
+    assert world.status(approval) == "pending" and world.home.calls == []
+
+    assert from_phone(2).status == "done" and world.home.calls == [(ON, LOCK)]
+
+
+def test_a_call_that_is_cut_off_counts_as_used(world: World, sara: Person, jonas: Person) -> None:
+    approval = held(world.call(ON, LOCK, person=jonas))
+    pairing = world.pairing(sara)
+
+    async def cut_off() -> None:
+        world.home.gate = asyncio.Event()
+        deciding = asyncio.create_task(
+            world.approvals.decide(approval, True, by=sara, via="phone:1", pairing=pairing)
+        )
+        while not world.home.calls:
+            await asyncio.sleep(0)
+        assert world.status(approval) == "executing"
+        deciding.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await deciding
+
+    asyncio.run(cut_off())
+    world.home.gate = None
+
+    stored = world.approvals.book.approval(approval)
+    assert stored is not None
+    assert (stored.status, stored.outcome, stored.arguments) == ("failed", "interrupted", {})
+    assert world.log()[-1] == ("failed", "interrupted")
+    # Nobody knows how far it got, so it is not tried again.
+    assert world.refused(approval, by=sara) == "closed" and world.home.calls == [(ON, LOCK)]
+
+
+def test_what_someone_told_pebbos_own_tool_is_not_shown_to_the_owner(
+    world: World, sara: Person, mia: Person
+) -> None:
+    world.rule("owner", tool="merken")
+    told = {"text": SECRET}
+
+    approval = world.approvals.book.approval(held(world.call("merken", told, person=mia)))
+
+    assert approval is not None and approval.source == "pebbo"
+    assert world.approvals.arguments_for(approval, sara) is None
+    assert world.approvals.arguments_for(approval, None) is None
+    assert world.approvals.arguments_for(approval, mia) == told
+    # The owner decides whether it runs, and it runs with exactly what was said.
+    assert world.decide(approval.id, by=sara).status == "done"
+    assert world.home.calls == [("merken", told)]
+    # What a device tool is asked to do is what the approver has to see.
+    door = world.approvals.book.approval(held(world.call(ON, LOCK, person=mia)))
+    assert door is not None and world.approvals.arguments_for(door, sara) == LOCK
 
 
 # The control centre and the phone app -------------------------------------------
@@ -932,6 +1350,51 @@ def test_a_phone_speaks_for_its_person_as_they_are_now(served: Served, sara: Per
     assert world.home.calls == []
 
 
+def test_a_phone_removed_while_its_yes_is_checked_approves_nothing(
+    served: Served, sara: Person, jonas: Person
+) -> None:
+    world, phone = served.world, served.network()
+    first, second = served.phone(sara), served.phone(sara)
+    approval = held(world.call(ON, LOCK, person=jonas))
+    [removed, _kept] = [found.id for found in world.store.phones() if found.person_id == sara.id]
+
+    world.home.meanwhile = lambda: world.store.remove_phone(removed)
+    reply = phone.post(f"/api/app/approvals/{approval}", json={"approve": True}, headers=first)
+
+    assert reply.status_code == 404 and world.status(approval) == "pending" and world.home.calls == []
+    assert (
+        phone.post(f"/api/app/approvals/{approval}", json={"approve": True}, headers=first).status_code == 401
+    )
+    done = phone.post(f"/api/app/approvals/{approval}", json={"approve": True}, headers=second)
+    assert done.status_code == 200 and done.json()["status"] == "done"
+    assert world.home.calls == [(ON, LOCK)]
+
+
+def test_the_owner_does_not_read_what_someone_told_pebbos_own_tool(
+    served: Served, sara: Person, mia: Person
+) -> None:
+    world, phone = served.world, served.network()
+    owner, child = served.phone(sara), served.phone(mia)
+    world.rule("owner", tool="remember")
+    told = {"text": SECRET}
+    approval = held(world.call("remember", told, person=mia))
+
+    [own] = phone.get("/api/app/approvals", headers=child).json()
+    [waiting] = phone.get("/api/app/approvals", headers=owner).json()
+    [listed] = served.control.get("/api/control/approvals").json()
+
+    assert own["arguments"] == told
+    assert waiting["arguments"] is None and listed["arguments"] is None
+    assert (waiting["tool"], waiting["requester"]["name"], waiting["can_approve"]) == (
+        "remember",
+        "Mia",
+        True,
+    )
+    assert SECRET not in served.control.get("/api/control/approvals/audit").text
+    denied = phone.post(f"/api/app/approvals/{approval}", json={"approve": False}, headers=owner)
+    assert denied.status_code == 200 and SECRET not in denied.text
+
+
 def test_the_app_api_is_not_reachable_from_outside(served: Served, sara: Person) -> None:
     owner = served.phone(sara)
     approval = held(served.world.call(ON, LOCK, person=sara))
@@ -1004,14 +1467,18 @@ def test_the_owner_sets_rules_in_the_control_centre(served: Served, sara: Person
     assert control.put("/api/control/approvals/rules", json=unknown).status_code == 404
     wrong = {"device": "Pumpe", "policy": "sometimes"}
     assert control.put("/api/control/approvals/rules", json=wrong).status_code == 422
-    made = control.put("/api/control/approvals/rules", json={"device": "Pumpe", "policy": "allow"})
+    made = control.put("/api/control/approvals/rules", json={"device": "Gartenszene", "policy": "allow"})
     assert made.status_code == 200 and made.json()["current"] is True
-    assert served.world.call(ON, {"name": "Pumpe"}, person=sara).ok
+    assert served.world.call(ON, {"name": "Gartenszene"}, person=sara).ok
 
     # The rule says so when it no longer fits what it was made for.
-    served.world.home.replace("Pumpe", domain="lock")
+    served.world.home.replace("Gartenszene", domain="lock")
     [rule] = control.get("/api/control/approvals/rules").json()["rules"]
-    assert (rule["device"], rule["policy"], rule["current"]) == ("pumpe", "allow", False)
+    assert (rule["device"], rule["policy"], rule["current"]) == ("gartenszene", "allow", False)
+    served.world.home.replace("Gartenszene", domain="scene")
+    assert control.get("/api/control/approvals/rules").json()["rules"][0]["current"] is True
+    served.world.home.devices.append({"names": "Gartenszene", "domain": "scene", "areas": "Hof"})
+    assert control.get("/api/control/approvals/rules").json()["rules"][0]["current"] is False
 
     assert control.delete(f"/api/control/approvals/rules/{rule['id']}").status_code == 204
     assert control.delete(f"/api/control/approvals/rules/{rule['id']}").status_code == 404

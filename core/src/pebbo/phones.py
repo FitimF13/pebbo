@@ -197,6 +197,9 @@ class AppSession:
 
     phone: Phone
     person: Person
+    # The hash of the token this request came with. It names this one pairing: a phone's number
+    # can be given out again after the phone is removed, its token cannot.
+    pairing: str = ""
 
 
 class PairIn(BaseModel):
@@ -275,14 +278,15 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
     router = APIRouter(prefix="/api/app")
 
     def session(authorization: Annotated[str, Header()] = "") -> AppSession:
-        phone = store.phone_by_token_hash(token_hash(_bearer(authorization))) if authorization else None
+        pairing = token_hash(_bearer(authorization)) if authorization else ""
+        phone = store.phone_by_token_hash(pairing) if authorization else None
         person = store.person(phone.person_id) if phone is not None else None
         if phone is None or person is None:
             raise HTTPException(401, NOT_PAIRED, headers={"WWW-Authenticate": "Bearer"})
         now = time.time()
         if phone.last_seen_at is None or now - phone.last_seen_at > _TOUCH_SECONDS:
             store.touch_phone(phone.id, now)
-        return AppSession(phone, person)
+        return AppSession(phone, person, pairing)
 
     Session = Annotated[AppSession, Depends(session)]
 

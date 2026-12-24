@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS approval_rules (
     -- What the rule was made for. A rule relaxes only that, see pebbo.approvals.policy.
     domain TEXT NOT NULL DEFAULT '',
     definition TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
     updated_at REAL NOT NULL,
     UNIQUE (tool, device)
 );
@@ -66,6 +67,20 @@ CREATE TABLE IF NOT EXISTS approvals (
     decided_via TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS approvals_by_status ON approvals (status, expires_at);
+-- The MCP servers the owner named as the home's Home Assistant, each with the address it had then.
+CREATE TABLE IF NOT EXISTS approval_homes (
+    server_id INTEGER PRIMARY KEY,
+    anchor TEXT NOT NULL,
+    marked_at REAL NOT NULL
+);
+-- What the owner approved with a routine: one fingerprint per step, see Approvals.approve_routine.
+CREATE TABLE IF NOT EXISTS approval_grants (
+    routine_id INTEGER NOT NULL,
+    digest TEXT NOT NULL,
+    approved_by INTEGER NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (routine_id, digest)
+);
 -- No foreign keys: the log outlives the approvals and the people it names.
 CREATE TABLE IF NOT EXISTS approval_audit (
     id INTEGER PRIMARY KEY,
@@ -91,9 +106,11 @@ class Rule:
     # A device's name in lower case, or "" for every device.
     device: str
     policy: Policy
-    # The kind of device and the definition of the tool the rule was made for.
+    # The device (kind and room), the definition of the tool and the source the rule was made
+    # for. Empty when the rule was not made for one known thing, so it can only tighten.
     domain: str
     definition: str
+    source: str
     updated_at: float
 
 
@@ -156,15 +173,17 @@ class ApprovalBook:
             rows = self._db.execute("SELECT * FROM approval_rules ORDER BY id").fetchall()
         return [_rule(row) for row in rows]
 
-    def set_rule(self, tool: str, device: str, policy: Policy, domain: str, definition: str) -> Rule:
+    def set_rule(
+        self, tool: str, device: str, policy: Policy, domain: str, definition: str, source: str
+    ) -> Rule:
         """Add the rule for this tool and device, or replace it."""
         with self._lock, self._db:
             self._db.execute(
-                "INSERT INTO approval_rules (tool, device, policy, domain, definition, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (tool, device) DO UPDATE SET "
+                "INSERT INTO approval_rules (tool, device, policy, domain, definition, source, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (tool, device) DO UPDATE SET "
                 "policy = excluded.policy, domain = excluded.domain, definition = excluded.definition, "
-                "updated_at = excluded.updated_at",
-                (tool, device, policy, domain, definition, time.time()),
+                "source = excluded.source, updated_at = excluded.updated_at",
+                (tool, device, policy, domain, definition, source, time.time()),
             )
             row = self._db.execute(
                 "SELECT * FROM approval_rules WHERE tool = ? AND device = ?", (tool, device)
@@ -178,6 +197,47 @@ class ApprovalBook:
                 return None
             self._db.execute("DELETE FROM approval_rules WHERE id = ?", (rule_id,))
         return _rule(row)
+
+    # Home Assistant ---------------------------------------------------------
+
+    def home(self, server_id: int) -> str:
+        """What the owner named as the home's Home Assistant under this number, or ""."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT anchor FROM approval_homes WHERE server_id = ?", (server_id,)
+            ).fetchone()
+        return str(row["anchor"]) if row else ""
+
+    def set_home(self, server_id: int, anchor: str) -> None:
+        """Remember, or with an empty ``anchor`` forget, that a server is the home's Home Assistant."""
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM approval_homes WHERE server_id = ?", (server_id,))
+            if anchor:
+                self._db.execute(
+                    "INSERT INTO approval_homes (server_id, anchor, marked_at) VALUES (?, ?, ?)",
+                    (server_id, anchor, time.time()),
+                )
+
+    # Routines ---------------------------------------------------------------
+
+    def grant(self, routine_id: int, digests: set[str], approved_by: int | None, now: float) -> None:
+        """Replace what the owner approved with a routine. No digests: nothing is approved."""
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM approval_grants WHERE routine_id = ?", (routine_id,))
+            if approved_by is not None:
+                self._db.executemany(
+                    "INSERT INTO approval_grants (routine_id, digest, approved_by, created_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    [(routine_id, digest, approved_by, now) for digest in sorted(digests)],
+                )
+
+    def granted(self, routine_id: int, approved_by: int) -> set[str]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT digest FROM approval_grants WHERE routine_id = ? AND approved_by = ?",
+                (routine_id, approved_by),
+            ).fetchall()
+        return {str(row["digest"]) for row in rows}
 
     # Approvals ------------------------------------------------------------
 
@@ -387,6 +447,7 @@ def _rule(row: sqlite3.Row) -> Rule:
         row["policy"],
         row["domain"],
         row["definition"],
+        row["source"],
         row["updated_at"],
     )
 

@@ -502,6 +502,9 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             book.confirm(routine.id)
         else:
             book.activate(routine.id, approved_by=person.id if approving else None)
+            if approving and registry.guard is not None:
+                # What the owner approved is what was just read out, with the devices as they are.
+                await registry.guard.approve_routine(routine.id)
         saved = book.routine(routine.id)
         if saved is None or not (saved.status == "active" or saved.waiting_for_owner):
             return ToolResult(NOT_SAVED, ok=False, outcome="failed")

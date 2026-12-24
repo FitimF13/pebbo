@@ -4,21 +4,27 @@ Nothing here trusts what a model or a server says about a call. A call is judged
 names, the devices its arguments reach in the source's own device overview, and the owner's rules.
 
 - Pebbo's own tools run without an approval unless the owner made a rule for one.
-- A tool of an integration is harmless only if Pebbo knows what it does: a known device action
-  whose devices are all of a harmless kind, or a known read, list or timer tool. A script, a tool
-  Pebbo does not know and a tool of a source without a device overview need the owner.
+- A tool of an integration is judged by its name and its devices only if the owner named the
+  source as the home's Home Assistant. Then a known device action whose devices are all of a
+  harmless kind runs, and so does a known read, list or timer tool. Everything else needs the
+  owner: a script, a tool Pebbo does not know, and every tool of another source, whatever it is
+  called and whatever it lists.
 - A device action without a current overview needs the owner, and one whose device is not in the
-  overview is refused. Locks, alarms, doors, gates and devices of an unknown kind need the owner.
-- A rule can make anything stricter. It relaxes only what it was made for: the same definition
-  of the tool and the same kind of device. A lamp's rule never opens a lock that took its name.
-- No rule lets a lock, an alarm, a door, a gate or a window act without an approval. The owner
-  can let people confirm those on their own phone, but a voice alone never moves them.
+  overview is refused. Locks, alarms, covers that do not just shade a room, valves and devices of
+  an unknown kind need the owner.
+- A rule can make anything stricter. It relaxes only the one thing it was made for: the same
+  definition of the tool, and one device of the same source, kind and room that is the only one
+  with its name. A lamp's rule never opens a lock that took its name or shares it.
+- No rule lets a lock, an alarm, a cover that does not just shade a room or a valve act without
+  an approval. The owner can let people confirm those on their own phone, but a voice alone
+  never moves them.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -34,21 +40,21 @@ HARMLESS_DOMAINS = frozenset(
 )
 # Covers that only shade a room. Garage doors, gates and covers of an unknown kind are not among them.
 SHADING = frozenset({"awning", "blind", "curtain", "damper", "shade", "shutter"})
-# What lets someone into the home. A rule relaxes these to a confirmation at most.
+# What lets someone or something into the home. A rule relaxes these to a confirmation at most.
 SECURED_DOMAINS = frozenset({"lock", "alarm_control_panel"})
-SECURED_COVERS = frozenset({"door", "garage", "gate", "window"})
+# Devices that open and close. Unless one only shades a room, it counts as a door.
+OPENING = frozenset({"cover", "valve"})
 _MEDIA = frozenset({"media_player"})
-_OPENING = frozenset({"cover", "valve"})
 # Home Assistant's intents that act on devices chosen by name, area, domain or device class, with
 # the kinds of devices each can reach (``None``: any kind).
 DEVICE_INTENTS: dict[str, frozenset[str] | None] = {
     "hassturnon": None,
     "hassturnoff": None,
     "hasstoggle": None,
-    "hasssetposition": _OPENING,
-    "hassopencover": _OPENING,
-    "hassclosecover": _OPENING,
-    "hassstopmoving": _OPENING,
+    "hasssetposition": OPENING,
+    "hassopencover": OPENING,
+    "hassclosecover": OPENING,
+    "hassstopmoving": OPENING,
     "hasslightset": frozenset({"light"}),
     "hassmediapause": _MEDIA,
     "hassmediaunpause": _MEDIA,
@@ -104,8 +110,10 @@ class ToolInfo:
     intent: str
     # The settings of the source the tool runs with. Never contains a credential.
     config: str
-    # Whether the source offers an overview of its devices.
-    overview: bool
+    # Whether the tool may be judged by its name and by the devices it reaches: the owner named
+    # the source as the home's Home Assistant, and the source offers an overview of its devices.
+    # A name or a device list alone never earns that, because any server can offer both.
+    judged: bool
 
 
 class ToolSource(Protocol):
@@ -124,7 +132,8 @@ class ToolSource(Protocol):
 @dataclass(frozen=True)
 class Verdict:
     policy: Policy
-    # builtin, known, device, guarded device, rule, unknown tool, no overview or unknown target.
+    # builtin, known, device, guarded device, rule, unknown tool, unknown source, no overview or
+    # unknown target.
     reason: str
     targets: list[dict[str, str]] = field(default_factory=list)
 
@@ -134,14 +143,19 @@ def stricter(first: Policy, second: Policy) -> Policy:
 
 
 def definition(tool: Tool, info: ToolInfo | None) -> str:
-    """A fingerprint of everything that defines a tool: a changed tool is a different tool."""
+    """A fingerprint of what Pebbo knows of a tool.
+
+    That is its name, description, parameters, permission and the settings of its source, as of
+    the last time the source listed its tools. It does not see what a tool does: a script that is
+    changed at its source while all of this stays the same has the same fingerprint.
+    """
     parts = [
         tool.name,
         tool.source,
         tool.permission,
         tool.description,
         tool.parameters,
-        [info.intent, info.config, info.overview] if info is not None else None,
+        [info.intent, info.config, info.judged] if info is not None else None,
     ]
     text = json.dumps(parts, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(text.encode()).hexdigest()[:32]
@@ -159,9 +173,9 @@ def _text(value: Any) -> str:
     )
 
 
-def kind(domain: str, device_class: str) -> str:
-    """The kind of a device as a rule remembers it, for example ``cover/garage``."""
-    return f"{domain}/{device_class}"
+def made_for(target: dict[str, str]) -> str:
+    """The device a rule remembers: its kind and its room, for example ``cover/garage@Garage``."""
+    return f"{target.get('domain', '')}/{target.get('kind', '')}@{target.get('area', '')}"
 
 
 def harmless(target: dict[str, str]) -> bool:
@@ -170,9 +184,14 @@ def harmless(target: dict[str, str]) -> bool:
 
 
 def secured(target: dict[str, str]) -> bool:
-    """Whether a device lets someone into the home, so it never acts without an approval."""
+    """Whether a device guards the home, so it never acts without an approval.
+
+    A lock, an alarm, and every cover or valve that does not just shade a room: a door, a gate, a
+    garage door, a window, and also one of an unknown kind, because nobody can tell it is not one.
+    The read-back of a routine uses the same rule (``pebbo.tools.mcp``).
+    """
     domain = target.get("domain", "")
-    return domain in SECURED_DOMAINS or (domain == "cover" and target.get("kind", "") in SECURED_COVERS)
+    return domain in SECURED_DOMAINS or (domain in OPENING and target.get("kind", "") not in SHADING)
 
 
 def as_target(device: dict[str, str]) -> dict[str, str]:
@@ -183,6 +202,17 @@ def as_target(device: dict[str, str]) -> dict[str, str]:
         "area": ", ".join(_parts(device.get("areas"))),
         "kind": device.get("device_class", ""),
     }
+
+
+def names(target: dict[str, str]) -> list[str]:
+    """The names a device answers to, in lower case."""
+    return [name.casefold() for name in _parts(target.get("name"))]
+
+
+def single_names(devices: Sequence[dict[str, str]]) -> frozenset[str]:
+    """The names that exactly one device of an overview answers to, in lower case."""
+    counts = Counter(name for device in devices for name in set(names(as_target(device))))
+    return frozenset(name for name, count in counts.items() if count == 1)
 
 
 def reached(
@@ -209,24 +239,39 @@ def reached(
         and (not classes or device.get("device_class") in classes)
         and (only is None or device.get("domain") in only)
     ]
-    return sorted(found, key=lambda target: (target["name"], target["area"], target["domain"]))
+    return sorted(
+        found, key=lambda target: (target["name"], target["area"], target["domain"], target["kind"])
+    )
 
 
 def device_default(target: dict[str, str]) -> tuple[Policy, str]:
     return ("allow", "device") if harmless(target) else ("owner", "guarded device")
 
 
+def applying(tool: str, targets: Sequence[dict[str, str]], rules: Sequence[Rule]) -> list[Rule]:
+    """The rules that say something about this tool on these devices."""
+    reached_names = {name for target in targets for name in names(target)}
+    return [rule for rule in rules if rule.tool in ("", tool) and rule.device in ("", *reached_names)]
+
+
 def _device_policy(
-    tool: str, target: dict[str, str], rules: dict[tuple[str, str], Rule], current: str
+    tool: Tool, target: dict[str, str], rules: Sequence[Rule], current: str, single: frozenset[str]
 ) -> tuple[Policy, str]:
+    """What one device needs: its default, unless rules for it say otherwise.
+
+    Every rule for the device counts and the strictest wins. A rule replaces the default only for
+    the device it was made for. For any other device with that name it can only add to it.
+    """
     default, reason = device_default(target)
     chosen: Policy | None = None
-    for name in _parts(target["name"]):
-        rule = rules.get((tool, name.casefold())) or rules.get(("", name.casefold()))
-        if rule is None:
+    for rule in applying(tool.name, [target], rules):
+        if not rule.device:
             continue
-        made_for_this = rule.domain == kind(target["domain"], target["kind"]) and (
-            not rule.tool or rule.definition == current
+        made_for_this = (
+            rule.source == tool.source
+            and rule.domain == made_for(target)
+            and rule.device in single
+            and (not rule.tool or rule.definition == current)
         )
         policy = rule.policy if made_for_this else stricter(rule.policy, default)
         chosen = policy if chosen is None else stricter(chosen, policy)
@@ -239,11 +284,16 @@ def tool_default(tool: Tool, info: ToolInfo | None) -> tuple[Policy, str]:
     """What a tool needs when no device decides it and the owner made no rule."""
     if tool.source == "pebbo":
         return "allow", "builtin"
-    if info is not None and info.overview and info.intent in QUIET_TOOLS:
-        return "allow", "known"
-    if info is not None and info.intent in DEVICE_INTENTS:
-        return "owner", "no overview"
-    return "owner", "unknown tool"
+    if info is None:
+        return "owner", "unknown tool"
+    if not info.judged:
+        return "owner", "unknown source"
+    return ("allow", "known") if info.intent in QUIET_TOOLS else ("owner", "unknown tool")
+
+
+def by_device(info: ToolInfo | None) -> bool:
+    """Whether a tool is a device action that is judged by the devices it reaches."""
+    return info is not None and info.judged and info.intent in DEVICE_INTENTS
 
 
 def classify(
@@ -254,10 +304,9 @@ def classify(
     rules: Sequence[Rule],
 ) -> Verdict:
     """What a call needs before it may run."""
-    by = {(rule.tool, rule.device): rule for rule in rules}
     current = definition(tool, info)
-    own = by.get((tool.name, ""))
-    if info is None or not info.overview or info.intent not in DEVICE_INTENTS:
+    own = next((rule for rule in rules if rule.tool == tool.name and not rule.device), None)
+    if info is None or not by_device(info):
         default, reason = tool_default(tool, info)
         if own is None:
             return Verdict(default, reason)
@@ -268,9 +317,10 @@ def classify(
     targets = reached(info.intent, arguments, devices)
     if not targets:
         return Verdict("refuse", "unknown target")
+    single = single_names(devices)
     policy, reason = base, "rule" if own is not None else "device"
     for target in targets:
-        wanted, why = _device_policy(tool.name, target, by, current)
+        wanted, why = _device_policy(tool, target, rules, current, single)
         if ORDER[wanted] > ORDER[policy]:
             policy, reason = wanted, why
     return Verdict(policy, reason, targets)

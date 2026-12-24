@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal, Protocol
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from pebbo.approvals.policy import kind
+from pebbo.approvals.policy import made_for, names
 from pebbo.approvals.service import ApprovalError, Approvals
 from pebbo.approvals.storage import Approval, Policy, Rule, Status
 from pebbo.store import Person, Phone, Store
@@ -43,8 +43,9 @@ class ApprovalOut(BaseModel):
     id: int
     tool: str
     source: str
-    # The exact arguments the call will run with. Empty once the approval is closed.
-    arguments: dict[str, Any]
+    # The exact arguments the call will run with. Empty once the approval is closed. ``None``
+    # when they are not this person's to read: what someone told one of Pebbo's own tools.
+    arguments: dict[str, Any] | None
     targets: list[TargetOut]
     policy: Literal["confirm", "owner"]
     reason: str
@@ -90,8 +91,10 @@ class RuleOut(BaseModel):
     tool: str
     device: str
     policy: Policy
-    # False when the tool or the device is no longer what the rule was made for. Such a rule
-    # still makes things stricter, but no longer relaxes anything until the owner sets it again.
+    # False when the tool or the device is not, or no longer, the one thing the rule was made
+    # for: the tool changed, the device is of another kind, in another room or of another
+    # source, or several devices share the name. Such a rule still makes things stricter, but
+    # relaxes nothing until the owner sets it again.
     current: bool
     updated_at: float
 
@@ -128,6 +131,9 @@ class Caller(Protocol):
     @property
     def person(self) -> Person: ...
 
+    @property
+    def pairing(self) -> str: ...
+
 
 def _error(error: ApprovalError) -> HTTPException:
     status, message = _ERRORS.get(error.code, (400, "Das geht gerade nicht."))
@@ -143,7 +149,7 @@ def _out(store: Store, approvals: Approvals, approval: Approval, viewer: Person 
         id=approval.id,
         tool=approval.tool,
         source=approval.source,
-        arguments=approval.arguments,
+        arguments=approvals.arguments_for(approval, viewer),
         targets=[TargetOut(**target) for target in approval.targets],
         policy="confirm" if approval.policy == "confirm" else "owner",
         reason=approval.reason,
@@ -193,10 +199,10 @@ def approval_control_router(store: Store, approvals: Approvals) -> APIRouter:
 
     def rule_out(rule: Rule, definitions: dict[str, str], devices: list[dict[str, str]]) -> RuleOut:
         tool_fits = not rule.tool or definitions.get(rule.tool) == rule.definition
-        device_fits = not rule.device or any(
-            rule.device in [name.strip().casefold() for name in device["name"].split(",")]
-            and kind(device["domain"], device["kind"]) == rule.domain
-            for device in devices
+        meant = [device for device in devices if rule.device in names(device)]
+        device_fits = not rule.device or (
+            len([device for device in meant if device["source"] == rule.source]) == 1
+            and all(made_for(device) == rule.domain for device in meant if device["source"] == rule.source)
         )
         return RuleOut(
             id=rule.id,
@@ -263,7 +269,11 @@ def add_app_routes(
     async def decide(approval_id: int, body: DecisionIn, current: Session) -> ApprovalOut:
         try:
             approval = await approvals.decide(
-                approval_id, body.approve, by=current.person, via=f"phone:{current.phone.id}"
+                approval_id,
+                body.approve,
+                by=current.person,
+                via=f"phone:{current.phone.id}",
+                pairing=current.pairing,
             )
         except ApprovalError as error:
             raise _error(error) from error

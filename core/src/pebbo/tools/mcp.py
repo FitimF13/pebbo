@@ -46,7 +46,8 @@ from mcp.types import CallToolResult, Implementation, TextContent
 from mcp.types import Tool as McpTool
 
 from pebbo import __version__, netguard
-from pebbo.approvals.policy import SHADING, ToolInfo
+from pebbo.approvals.policy import OPENING, ToolInfo, secured
+from pebbo.approvals.storage import approval_book
 from pebbo.store import McpServer, Store
 from pebbo.tools.registry import ContextSource, Preview, Tool, ToolContext, ToolRegistry, ToolResult
 
@@ -133,6 +134,23 @@ def tool_name(server_name: str, name: str) -> str:
 
 def source_of(server: McpServer) -> str:
     return f"mcp:{server.name}"
+
+
+def home_anchor(server: McpServer) -> str:
+    """What the owner's word "this is my Home Assistant" is tied to: this entry at this address.
+
+    Another address, or a new entry that got the same number, is a server the owner did not name.
+    """
+    return json.dumps([server.id, server.url.rstrip("/"), server.created_at])
+
+
+def is_home(store: Store, server: McpServer) -> bool:
+    """Whether the owner named this server as the home's Home Assistant, at the address it has now."""
+    return approval_book(store).home(server.id) == home_anchor(server)
+
+
+def set_home(store: Store, server: McpServer, home: bool) -> None:
+    approval_book(store).set_home(server.id, home_anchor(server) if home else "")
 
 
 def parameters(schema: dict[str, Any] | None) -> dict[str, Any]:
@@ -279,11 +297,9 @@ _GROUPS = {
     "cover": "alle Storen und Tore",
     "lock": "alle Schlösser",
 }
-_OPENING = frozenset({"cover", "valve"})
+_OPENING = OPENING
 # Intents that leave every other kind of device in a room alone.
 _ONLY = {"hasssetposition": _OPENING, "hasslightset": frozenset({"light"})}
-# Covers that only shade a room. Garage doors, gates and covers of an unknown kind are not among them.
-_HARMLESS_COVERS = SHADING
 
 
 def _parts(value: Any) -> list[str]:
@@ -300,10 +316,8 @@ def _verb(verbs: tuple[str, str, str], domains: set[str]) -> str:
 
 
 def _guards_the_home(device: dict[str, str]) -> bool:
-    domain = device.get("domain", "")
-    if domain in ("lock", "alarm_control_panel"):
-        return True
-    return domain in _OPENING and device.get("device_class", "") not in _HARMLESS_COVERS
+    """The same devices that never act without an approval (``pebbo.approvals.policy.secured``)."""
+    return secured({"domain": device.get("domain", ""), "kind": device.get("device_class", "")})
 
 
 def device_preview(intent: str, arguments: dict[str, Any], devices: list[dict[str, str]]) -> Preview:
@@ -675,7 +689,10 @@ class McpTools:
             return None
         # The settings a call runs with. The token is left out: it must not end up in a fingerprint.
         config = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
-        return ToolInfo(intent=known[1], config=config, overview=server.id in self._live)
+        # Offering Home Assistant's tool names and a device list does not make a server one. Its
+        # tools are judged by them only if the owner said that this is the home's Home Assistant.
+        judged = server.id in self._live and is_home(self._store, server)
+        return ToolInfo(intent=known[1], config=config, judged=judged)
 
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         """The devices of a tool source, or ``None`` without a current overview. Never raises.
@@ -685,7 +702,8 @@ class McpTools:
         """
         server_id = next((key for key, value in self._sources.items() if value == source), None)
         live = self._live.get(server_id) if server_id is not None else None
-        if server_id is None or live is None:
+        server = self._store.mcp_server(server_id) if server_id is not None else None
+        if server_id is None or live is None or server is None or not is_home(self._store, server):
             return None
         if fresh and live.task is not None and not live.task.done():
             await asyncio.wait({live.task}, timeout=CALL_TIMEOUT + 1)

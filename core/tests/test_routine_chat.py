@@ -20,6 +20,7 @@ from routine_probe import TURN_OFF, TURN_ON, SimulatedHome
 
 from pebbo import app, clock, phones
 from pebbo.app import create_app
+from pebbo.approvals.service import Approvals
 from pebbo.chat import (
     NOT_POSSIBLE,
     NOTHING_DONE,
@@ -46,6 +47,7 @@ from pebbo.routines.tools import (
     SAVE_QUESTION,
     matching,
     one_step,
+    routine_text,
 )
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
@@ -93,7 +95,8 @@ class Home:
         monkeypatch.setattr("pebbo.app._registry", lambda: self.registry)
         core = create_app(store=store, chat=TextChat(store, lambda: model, self.registry))
         # The simulated home is not an MCP server, so it tells the approvals about its devices itself.
-        core.state.approvals.add_source(self.devices)
+        self.approvals: Approvals = core.state.approvals
+        self.approvals.add_source(self.devices)
         self.client = local_client(core)
         self.spoken: list[str] = []
         self.scheduler = RoutineScheduler(store, self.registry, self._speak)
@@ -555,7 +558,8 @@ def test_only_the_owner_resumes_what_needed_an_approval(home: Home, sara: Person
     phone, mias = home.phone(sara), home.phone(mia)
     mias.says("Schliess um vier die Haustür auf", TEACH, routine=unlocking())
     mias.says("Ja", YES)
-    home.book.activate(home.only().id, approved_by=sara.id)
+    approve = home.client.post(f"/api/control/routines/{home.only().id}/status", json={"status": "active"})
+    assert approve.status_code == 200 and home.only().approved_by == sara.id
     said = phone.says("Pausier die Haustür", ("pause_routine", {"name": "Haustür auf"}), consent="bitte")
     assert said == "«Haustür auf» von Mia ist pausiert."
 
@@ -569,6 +573,29 @@ def test_only_the_owner_resumes_what_needed_an_approval(home: Home, sara: Person
     assert said == "«Haustür auf» von Mia läuft wieder."
     home.at("16:00", day=2)
     assert home.switched == [("Haustür", "unlocked")]
+
+
+def test_an_approved_routine_for_a_room_waits_when_the_room_changed(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    said = phone.says("Mach um vier im Flur alles aus", TEACH, routine=unlocking(area="Flur"))
+    read_out = "werde ich alles im Bereich Flur ausschalten (auch Haustür aufschliessen)."
+    assert read_out in said
+    phone.says("Ja, gib sie frei", YES)
+    home.at("16:00")
+    switched = list(home.switched)
+    assert ("Haustür", "unlocked") in switched
+
+    # A button moves into the hall. The routine still reads the same, so nothing tells the
+    # owner. It reaches more than they approved, and the step waits for a new approval.
+    home.devices.devices["Klingeltaster"] = {"domain": "button", "areas": "Flur", "state": "off"}
+    assert read_out in routine_text(home.only(), home.store, sara)
+    home.at("16:00", day=2)
+
+    assert home.switched == switched
+    assert [action["outcome"] for action in home.book.runs(home.only().id)[0].actions] == ["held"]
+    [waiting] = [found for found in home.approvals.visible(None) if found.status == "pending"]
+    assert (waiting.origin, waiting.approver_id) == (f"routine:{home.only().id}", sara.id)
+    assert "Klingeltaster" in [target["name"] for target in waiting.targets]
 
 
 def test_an_approved_alarm_routine_does_not_run_blindly(home: Home, sara: Person) -> None:
