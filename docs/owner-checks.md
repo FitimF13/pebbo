@@ -66,12 +66,12 @@ Each card ends with a small sheet. Write only **yes**, **no** or **not checked**
 
 **Ready when:** the test instance runs, `doctor` reports no error and no missing speaker model, the microphone works in the browser, and you agree that Pebbo learns your voice. It keeps a voice fingerprint on this computer, not a recording. With a screen reader, use headphones.
 
-Speak in whole sentences. Pebbo needs about a second of speech or more to recognise you. If it is unsure, it asks you to repeat.
+Speak in whole sentences and without a long pause in between. Pebbo needs about a second of speech or more to recognise you, and it recognises each part between pauses by itself. If it is unsure, it asks you to repeat.
 
 1. **Introduce yourself.** Open the app and then **Kontrollzentrum / Control centre**. On first use, enter a first name or a made-up one. Go back, choose **Pebbo aufwecken / Wake Pebbo up** and allow the microphone. When you see **Sag «Hey Pebbo» / Say “Hey Pebbo”**, say:
    - "Hey Pebbo, ich bin \<name\>." (Hey Pebbo, I am \<name\>.)
 
-   If Pebbo asks for another sentence, say one. Then confirm the request in the control centre with **Ja, das ist … / Yes, that is …**. Confirm only your own voice.
+   If Pebbo asks you to introduce yourself again, say your name again in a whole sentence, for example "Ich bin \<name\>, und ich möchte mich vorstellen." (I am \<name\>, and I would like to introduce myself.) Any other sentence does not help. Then confirm the request in the control centre with **Ja, das ist … / Yes, that is …**. Confirm only your own voice.
 2. **Interrupt.** Say:
    - "Hey Pebbo, erzähl mir eine lange Geschichte über einen Leuchtturm." (Tell me a long story about a lighthouse.)
    - While it talks: "Mhm." Pebbo should continue.

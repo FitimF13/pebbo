@@ -4,7 +4,9 @@ A short instruction after a pause might come from a different speaker. Pebbo can
 
 ## Evidence in a turn
 
-Each stretch of speech between pauses must be complete and match the person independently. A combined match can guide the conversation but cannot authorise anything. A short, unclear opening call is the one exception. It must last at most one second in total, have its own transcript containing only a greeting, Pebbo's name or both, and show no clear sign of a different speaker. Everything after it must match. “Hey Pebbo” can qualify. “Pebbo, ja” cannot.
+Each stretch of speech between pauses must be complete and match the person independently. What several stretches sound like together can guide the conversation but cannot authorise anything. A short, unclear opening call is the one exception. It must last at most one second in total, have its own transcript containing only a greeting, Pebbo's name or both, and show no clear sign of a different speaker. Everything after it must match. “Hey Pebbo” can qualify. “Pebbo, ja” cannot.
+
+What several stretches sound like together is only a guess at who is speaking, used while the newest stretch does not clearly match a person on its own. The audio before it can hold Pebbo's echo or a “mhm” from someone else, and it stays after Pebbo has dropped those words. A clear sentence right after them is therefore still recognised. Words that were not dropped remain in the turn, so another voice still makes it uncertain.
 
 Pipecat may keep a turn open through a pause, a late transcript or an interruption by Pebbo. All voices whose words might still be in it count. For an action, Pebbo can disregard a sound before more than five seconds of silence if it left no words in the turn. Quotes also require fresh audio from that turn alone.
 
@@ -15,6 +17,8 @@ A new speech start cancels the proposal even before another transcript arrives. 
 ## Late and discarded words
 
 Speech detection can report another voice while a transcript marked as final is still in the queue. Pebbo's speech recogniser attaches the start of the corresponding stretch to each transcript. Just before aggregation, Pebbo checks whether another stretch has started. An older transcript cannot answer for a newer voice or rule out a pending “Stopp”. A transcript that the recogniser cannot associate with any stretch gives no personal rights.
+
+Pebbo can still be doing what a sentence with a goodbye asked for when its own goodbye has ended. The voices of the conversation end with that goodbye, and whoever speaks afterwards is recognised anew (decision 161).
 
 After a stop, goodbye or timeout, words can still be on their way or in an unfinished sentence. Pebbo keeps a marker without a name, fingerprint or text. A later sound without a transcript cannot clear words already in that sentence. A turn that may contain these words stands alone. It grants no personal rights and supplies no quote, name or exception for the opening call.
 

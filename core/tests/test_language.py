@@ -84,18 +84,27 @@ def cache(clean_process: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.fixture(autouse=True)
-def no_network_path(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+def no_network_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     """No test here reaches another computer through a path, whatever the code under test does.
 
     An attempt to look at a path that starts like a network path ends here, is answered as if
     nothing were there, and fails the test. The rule is written out again and does not use the
     code under test: a mistake there must not open the way.
+
+    Only the long form of this test's own folder is let through. Hugging Face's library writes a
+    path that way on Windows once it has 256 characters, which a deep temporary folder reaches.
     """
     seen: list[str] = []
+    own_folder = f"\\\\?\\{tmp_path}{os.sep}"
+
+    def elsewhere(path: str) -> bool:
+        if path.startswith(own_folder) and ".." not in path:
+            return False
+        return re.match(r"\s*[\\/]([\\/]|\?\?[\\/])", path) is not None
 
     def guard(original: Callable[..., Any], *, missing: Any) -> Callable[..., Any]:
         def look(path: Any = "", *arguments: Any, **options: Any) -> Any:
-            if isinstance(path, str | os.PathLike) and re.match(r"\s*[\\/]([\\/]|\?\?[\\/])", str(path)):
+            if isinstance(path, str | os.PathLike) and elsewhere(str(path)):
                 seen.append(str(path))
                 if isinstance(missing, Exception):
                     raise missing
@@ -1261,8 +1270,24 @@ def test_the_doctor_names_the_way_out_before_a_download_that_would_be_refused(
         assert loaded == [("load", (way_out, "cpu", "int8"), ENGLISH, "vera")]
 
 
-def test_settings_that_setup_cannot_read_are_corrected_by_hand(tmp_path: Path) -> None:
+def test_a_restored_network_path_is_replaced_with_setup_or_by_hand(tmp_path: Path) -> None:
     stored = json.dumps({"version": 1, "settings": {"tts_voice": f"{NETWORK[0]}/voice.safetensors"}})
+    contents = archive.Contents(b"", None, stored.encode(), "0", 0.0, 0, 0)
+
+    item = backup.describe(contents, tmp_path)[-1]
+
+    # Setup replaces or removes a value it does not accept when the call names that setting.
+    assert item.status == "warning" and "tts_voice must be" in item.message
+    assert "pebbo setup --set tts_voice=VALUE --data-dir DIRECTORY" in item.fix
+    assert "pebbo setup --unset tts_voice --data-dir DIRECTORY" in item.fix
+    assert "DIRECTORY is the restored directory" in item.fix
+    assert "by hand" in item.fix and "settings.json" in item.fix
+    assert "synthetic.invalid" not in item.message + item.fix
+
+
+def test_settings_that_setup_cannot_read_are_corrected_by_hand(tmp_path: Path) -> None:
+    # No version stored a list, so setup has nothing to replace: it refuses the file as it is.
+    stored = json.dumps({"version": 1, "settings": {"tts_voice": [f"{NETWORK[0]}/voice.safetensors"]}})
     contents = archive.Contents(b"", None, stored.encode(), "0", 0.0, 0, 0)
 
     item = backup.describe(contents, tmp_path)[-1]

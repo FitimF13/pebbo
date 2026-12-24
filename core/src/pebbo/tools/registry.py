@@ -134,9 +134,13 @@ class ToolContext:
     # Pebbo waited for someone's words, and the devices may have changed meanwhile. The approvals
     # then read them once instead of relying on a recent reading, and clear this.
     look_again: bool = False
-    # Set by the registry while it runs a tool: whether the call may still be sent, checked as
-    # right before the run and without waiting. For a tool that takes a moment before it sends.
+    # Set while a tool runs, by the registry or by the approvals for a call that was approved:
+    # whether the call may still be sent, checked as right before the run and without waiting. For
+    # a tool that takes a moment before it sends. A result it returns is handed back as it is.
     still_stands: Callable[[], ToolResult | None] | None = None
+    # Set by the guard when it lets a call run: whether it still would, for the same devices.
+    # Waits for nothing.
+    still_free: Callable[[], bool] | None = None
     # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
     # carries the call out sets it, never a model or a client. It names the channel in approvals
     # and their log. For a routine it also says which routine's approval the call may rest on,
@@ -161,6 +165,10 @@ class ToolContext:
     cuts: int | None = None
     # How often speech had never been understood when the turn began (``floor.lost``), likewise.
     lost: int | None = None
+    # For a timer that is stopped by a stop word: the number of the newest timer that ran when the
+    # word was heard (``LocalTimers.newest``). A timer started since is not meant. Only the
+    # conversation sets it, never a model or a client.
+    timers_until: int | None = None
     # The fingerprint of the unknown voice that spoke this turn, if it was surely a single one. Kept
     # from the start of the turn, because someone else may speak while a tool is decided on.
     voice: Any = field(init=False)
@@ -176,7 +184,8 @@ class ToolContext:
     spoken_turn: SpokenTurn | None = field(init=False, default=None, repr=False)
     utterance: str = field(init=False, repr=False)
     _conversation: int = field(init=False)
-    _turn: int = field(init=False)
+    # The newest turn when the tool was asked for.
+    _turn: SpokenTurn | None = field(init=False, default=None, repr=False)
     # When the sentence was taken up (see ``_MOMENTS``).
     _taken_up: int = field(init=False)
 
@@ -191,7 +200,7 @@ class ToolContext:
         # Refreshing the role must never refresh the voice that authorised a request.
         self.voice_epoch = self.person.voice_epoch if self.origin == "voice" and self.person else None
         self._conversation = getattr(self.state, "conversation", 0)
-        self._turn = getattr(self.state, "turn_count", 0)
+        self._turn = self._newest_turn()
         self.utterance = getattr(self.state, "last_utterance", "")
         if self.state is not None and self.person is not None:
             if self.state.turns:
@@ -211,11 +220,15 @@ class ToolContext:
         holds belongs to the next one otherwise."""
         return self.state is not None and getattr(self.state, "conversation", 0) == self._conversation
 
+    def _newest_turn(self) -> SpokenTurn | None:
+        turns = getattr(self.state, "turns", None)
+        return turns[-1] if turns else None
+
     def same_turn(self) -> bool:
         """Whether nobody has said anything new since the tool was asked for."""
         return (
             self.same_conversation()
-            and getattr(self.state, "turn_count", 0) == self._turn
+            and self._newest_turn() is self._turn
             and self.state.newest_speech == self.state.turn_speech
         )
 
@@ -570,6 +583,9 @@ class ToolRegistry:
         denied = self.denial(tool, context)
         if denied is not None:
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
+        if context.still_free is not None and not context.still_free():
+            # A rule or the source's settings changed, or the approval of the routine ended.
+            return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
         return context.interrupted() if tool.consent else None
 
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:

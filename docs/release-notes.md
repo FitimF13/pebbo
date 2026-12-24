@@ -25,6 +25,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 ### Act
 
+- Short timers for everyone who speaks to Pebbo, also guests: from 5 seconds to 2 hours, up to three per body, kept in memory only and ended with one spoken sentence at the body where they were set. See [timers](features.md#timers).
 - Smart home and music through Home Assistant's MCP server (and Music Assistant inside it): Pebbo uses its tools like its own and knows the state of the devices. Any MCP server can be added in the control centre. See [smart home and music](smart-home.md).
 - The home's Home Assistant is used only with the devices exposed to Assist. Its address may not be `/api/mcp`, which reaches every entity: the control centre, `pebbo setup` and `pebbo doctor` refuse it and say to use `/api/mcp/assist`. An entry stored like this before stays but is not connected, also when it is no longer named and after a restored backup, until its address is corrected with **Adresse ändern** and it is named again. A stored token stays with its address: another address needs its token typed again. The word **Als Home Assistant führen** and an allowed public address do not go along to another address or host either, and do not come back with the earlier one. An address that can be read as more than one server, for example with a backslash or a host written as an unusual number, is not taken and not used.
 - In preparation: a Home Assistant and Music Assistant of Pebbo's own, in containers that only the instance's computer reaches and that have no way to the internet, with a local page that keeps their web pages from loading anything from the internet in the browser. See [home stack](home-stack.md).
@@ -58,6 +59,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - `pebbo setup` prepares an instance and can be repeated safely, `pebbo doctor` explains what is missing. Both have JSON output for agents. Nothing is downloaded without `--download-models`. See the [guide for the owner's agent](owner-agent.md).
 - `pebbo serve` reads the stored settings and serves the built PC app without environment variables.
+- After an update, a computer or setting with an address Pebbo no longer accepts is not used or contacted. You enter the address again in the control centre or with `pebbo setup --set`. `pebbo doctor` says separately whether Pebbo runs and whether its control centre can be opened, and checks no default in place of a setting or variable it cannot use. See [compute devices](compute.md#after-an-update-an-address-pebbo-no-longer-accepts).
 
 ### Security and privacy
 

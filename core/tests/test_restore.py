@@ -1908,7 +1908,7 @@ def test_the_release_forgets_a_home_whose_address_changed_since_the_restore(
 
 
 def test_without_its_key_a_held_instance_is_not_released(
-    held: tuple[Path, SimpleNamespace], cli: Cli
+    held: tuple[Path, SimpleNamespace], cli: Cli, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     into, _old = held
     code = reviewed(cli, into)
@@ -1916,6 +1916,16 @@ def test_without_its_key_a_held_instance_is_not_released(
     for arguments in (("review",), ("release", "--reviewed", code)):
         status, report = cli(*arguments, "--data-dir", into)
         assert status == 1 and items(report) == {"credentials": "failed"}
+        assert "Restore the backup again" in report["items"][0]["fix"]
+
+    # The control centre does not start before the release, so nothing sends the owner there.
+    for words in (["doctor"], ["secrets", "migrate"], ["secrets", "rotate"]):
+        assert main([*words, "--json", "--data-dir", str(into)]) == 1
+        report = json.loads(capsys.readouterr().out)
+        [found] = [item for item in report["items"] if item["id"] == "credentials"]
+        assert "control centre" not in found["fix"] and "Restore the backup again" in found["fix"], words
+    status, report = cli("create", tmp_path / "another.backup", "--data-dir", into)
+    assert status == 1 and "Restore the backup again" in report["items"][0]["fix"]
 
 
 def test_the_review_shows_what_matters_and_nothing_can_hide_in_it(

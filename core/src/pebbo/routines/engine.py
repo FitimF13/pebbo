@@ -31,7 +31,7 @@ from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolContext, ToolRegistry
 
 # Says a text in every connected conversation and returns in how many.
-Speak = Callable[[str], Awaitable[int]]
+Speak = Callable[[str, Callable[[], bool]], Awaitable[int]]
 # A draft nobody said yes to is removed after this long. Its question is stale much earlier.
 DRAFT_SECONDS = 60 * 60
 NOT_APPROVED = "der Besitzer die Routine freigegeben hat"
@@ -211,6 +211,10 @@ class RoutineEngine:
         if missing:
             outcome.conditions.append({"text": missing, "ok": False})
             met = False
+        # The people first, the routine after them. It goes with the person who taught it and loses its
+        # approval with the owner who gave it. If both still stand, nobody else has their number.
+        person, teacher = self.runner(routine), self.store.person(routine.person_id)
+        current = self._unchanged(routine)
         result: RunResult
         if dry_run:
             outcome.actions = [
@@ -218,7 +222,7 @@ class RoutineEngine:
                 for action in routine.actions
             ]
             result = "test"
-        elif self._unchanged(routine) is None:
+        elif current is None or (met and current.approved_by != routine.approved_by):
             # Checking devices took a moment. From here until the first action is called nothing is
             # awaited. The action itself may wait, for example a tool call for the approvals: they
             # compare the version again for a step that rests on the owner's approval.
@@ -227,7 +231,7 @@ class RoutineEngine:
             result = "skipped"
         else:
             try:
-                await self._act(routine, firing, moment, outcome)
+                await self._act(routine, person, teacher, firing, moment, outcome)
             except BaseException:
                 # A step raised an error, or the core stops in the middle of it. Whether that step
                 # took effect is not known. The log says so and keeps what ran before it, so the
@@ -272,57 +276,89 @@ class RoutineEngine:
             same = not plan.problem and call.get("guarded") and call.get("spoken") == plan.text
             if plan.needs_owner and not same:
                 return CHANGED
-        # The person who approved it may no longer be the owner.
-        return "" if approved(self.store, routine) else NOT_APPROVED
+        # The person who approved it may no longer be the owner, or may be gone, which leaves the
+        # version of the routine as it was. Their number may be someone else's.
+        return "" if approved(self.store, self._unchanged(routine) or routine) else NOT_APPROVED
 
-    async def _act(self, routine: Routine, firing: Firing, moment: datetime, outcome: _Outcome) -> None:
-        person = self.runner(routine)
+    def _still_here(self, *people: Person | None) -> bool:
+        """Whether these are still the same people, not someone who got a number that became free.
+
+        Deleting a voice counts like removing its person: both change the same counter.
+        """
+        for person in people:
+            now = self.store.person(person.id) if person is not None else None
+            if now is None or person is None or now.voice_epoch != person.voice_epoch:
+                return False
+        return True
+
+    async def _act(
+        self,
+        routine: Routine,
+        person: Person | None,
+        teacher: Person | None,
+        firing: Firing,
+        moment: datetime,
+        outcome: _Outcome,
+    ) -> None:
+        """Carry out the actions for ``person``, whose permissions they use, as ``teacher`` taught them.
+
+        Each may take a while. If one of the two was removed meanwhile, nothing more is done, said
+        or planned: the words are theirs, and their number may already be someone else's.
+        """
+
+        def allowed() -> bool:
+            return self._still_here(person, teacher)
+
         reports: list[str] = []
         for action in routine.actions:
             entry: dict[str, Any] = {"text": describe_action(action, True)}
             kind = action["type"]
-            if kind == "say":
-                entry.update(await self._say(action["text"], moment))
+            if person is None or not allowed():
+                entry.update(ok=False, outcome="no person")
+            elif kind == "say":
+                entry.update(await self._say(action["text"], moment, allowed))
             elif kind == "remind":
-                if person is None:
+                due = moment.timestamp() + int(action.get("in_minutes", 0)) * 60
+                try:
+                    self.store.add_reminder(person.id, action["text"], due, epoch=person.voice_epoch)
+                    entry.update(ok=True, outcome="planned")
+                except (LookupError, sqlite3.IntegrityError):
+                    # The person was removed in this very moment.
                     entry.update(ok=False, outcome="no person")
-                else:
-                    due = moment.timestamp() + int(action.get("in_minutes", 0)) * 60
-                    try:
-                        self.store.add_reminder(person.id, action["text"], due)
-                        entry.update(ok=True, outcome="planned")
-                    except sqlite3.IntegrityError:
-                        # The person was removed while an earlier action of this run took its time.
-                        entry.update(ok=False, outcome="no person")
             else:
                 # The call uses the runner's permissions, but it stays the request of the person who
-                # taught the routine. A call that needs an approval is held like any other.
+                # taught the routine. A call that needs an approval is held like any other. It ends
+                # with either of them, also while the tool still connects.
                 context = ToolContext(
                     self.store,
                     person,
                     None,
                     origin=f"routine:{routine.id}",
-                    requester=self.store.person(routine.person_id),
+                    requester=teacher,
+                    allowed=allowed,
                     by_clock=firing.by_clock,
                     routine_version=routine.version,
                 )
                 result = await self.registry.call(action["tool"], dict(action.get("arguments", {})), context)
-                entry.update(ok=result.ok, outcome=result.outcome or ("done" if result.ok else "failed"))
+                ended = "no person" if result.outcome == "revoked" else result.outcome
+                entry.update(ok=result.ok, outcome=ended or ("done" if result.ok else "failed"))
                 if result.say:
                     entry["say"] = result.say
                     if result.ok:
                         reports.append(result.say)
             outcome.actions.append(entry)
-        if routine.report and reports:
-            await self._say(" ".join(reports), moment)
+        if routine.report and reports and allowed():
+            await self._say(" ".join(reports), moment, allowed)
 
-    async def _say(self, text: str, moment: datetime) -> dict[str, Any]:
+    async def _say(self, text: str, moment: datetime, allowed: Callable[[], bool]) -> dict[str, Any]:
         if clock.in_quiet_hours(moment):
             return {"ok": True, "outcome": "quiet hours"}
         if self.speak is None:
             return {"ok": False, "outcome": "no Pebbo connected"}
-        heard = await self.speak(text)
-        return {"ok": heard > 0, "outcome": "spoken" if heard else "no Pebbo connected"}
+        heard = await self.speak(text, allowed)
+        if heard:
+            return {"ok": True, "outcome": "spoken"}
+        return {"ok": False, "outcome": "no Pebbo connected" if allowed() else "no person"}
 
 
 def _result(actions: list[dict[str, Any]]) -> RunResult:

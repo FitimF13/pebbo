@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import Any
 
 from pebbo import clock
@@ -58,18 +58,92 @@ ROUTINE_TOOLS = (
 )
 # Works out what a tool call would do (see ToolRegistry.preview).
 PreviewTool = Callable[[str, dict[str, Any]], Preview]
+# The names of the arguments a tool takes.
+ToolFields = Callable[[str], Collection[str]]
 DEFAULT_COOLDOWN_MINUTES = 15
 DEFAULT_DAILY_LIMIT = 6
 MAX_ACTIONS = 10
 
 _SHORT_DAYS = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
-_DAY_PREFIXES = {
-    "mo": 0, "di": 1, "mi": 2, "do": 3, "fr": 4, "sa": 5, "so": 6,
-    "mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6,
-}  # fmt: skip
-_WORKDAYS = ("werktag", "wochentag", "weekday", "workday", "arbeitstag", "mo-fr", "montag bis freitag")
-_WEEKEND = ("wochenende", "weekend", "sa-so")
-_EVERY_DAY = ("täglich", "taeglich", "jeden tag", "daily", "alle tage", "immer")
+_DAY_NAMES = {
+    name: day
+    for day, names in enumerate(
+        (
+            ("mo", "montag", "montags", "mon", "monday", "mondays"),
+            ("di", "dienstag", "dienstags", "tue", "tues", "tuesday", "tuesdays"),
+            ("mi", "mittwoch", "mittwochs", "wed", "weds", "wednesday", "wednesdays"),
+            ("do", "donnerstag", "donnerstags", "thu", "thur", "thurs", "thursday", "thursdays"),
+            ("fr", "freitag", "freitags", "fri", "friday", "fridays"),
+            ("sa", "samstag", "samstags", "sonnabend", "sonnabends", "sat", "saturday", "saturdays"),
+            ("so", "sonntag", "sonntags", "sun", "sunday", "sundays"),
+        )
+    )
+    for name in names
+}
+_WORKDAYS = (
+    "werktag", "werktags", "werktage", "werktagen", "wochentag", "wochentags", "wochentage",
+    "wochentagen", "arbeitstag", "arbeitstags", "arbeitstage", "arbeitstagen", "mo-fr",
+    "montag bis freitag", "weekday", "weekdays", "workday", "workdays", "mon-fri", "monday to friday",
+)  # fmt: skip
+_WEEKEND = ("wochenende", "wochenenden", "wochenends", "am wochenende", "weekend", "weekends", "sa-so")
+_EVERY_DAY = ("täglich", "taeglich", "jeden tag", "daily", "every day", "alle tage", "immer")
+_ASK_DAYS = "An welchen Wochentagen soll die Routine laufen?"
+_UNCLEAR_CONDITION = "Eine Bedingung habe ich nicht verstanden."
+_UNCLEAR_TRIGGER = "Eine Angabe zum Start habe ich nicht verstanden. Wann soll die Routine laufen?"
+_UNCLEAR_ACTION = "Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal."
+# What the core reads of a routine: beside its parts, and in each kind of part besides its type.
+ROUTINE_FIELDS = frozenset(
+    (
+        *("name", "text", "trigger", "conditions", "actions", "report", "affects_others"),
+        *("cooldown_minutes", "daily_limit"),
+    )
+)
+READ_FIELDS: dict[str, dict[str, tuple[str, ...]]] = {
+    "trigger": {
+        "time": ("at", "weekdays"),
+        "sunrise": ("offset_minutes", "weekdays"),
+        "sunset": ("offset_minutes", "weekdays"),
+        "arrive": ("who",),
+        "leave": ("who",),
+        "device": ("entity", "to"),
+    },
+    "conditions": {
+        "weekday": ("days", "weekdays"),
+        "time_window": ("from", "to"),
+        "quiet_hours": (),
+        "outside_quiet_hours": (),
+        "person_home": ("who",),
+        "person_away": ("who",),
+        "nobody_home": (),
+        "someone_home": (),
+        "device_state": ("entity", "state"),
+    },
+    "actions": {
+        "say": ("text", "spoken"),
+        "remind": ("text", "spoken", "in_minutes"),
+        "tool": ("tool", "arguments", "spoken"),
+    },
+}
+# The names parse_weekdays knows, found within longer words and sentences. The short ones have to be
+# words of their own.
+_NAMED_DAYS = {
+    **{name: {day} for name, day in _DAY_NAMES.items()},
+    **{name: set(range(5)) for name in _WORKDAYS},
+    **{name: {5, 6} for name in _WEEKEND},
+}
+_LONG_DAYS = re.compile(
+    "|".join(name for name in _NAMED_DAYS if re.fullmatch(r"\w{6,}", name)), re.IGNORECASE
+)
+_SHORT_NAMES = frozenset(name for name in _DAY_NAMES if len(name) <= 5)
+# The fields a model mixes up with those that hold the days.
+_DAYS_FIELDS = frozenset({"day", "days", "weekday", "weekdays"})
+# A text of nothing but days and a time, such as "Jeden Montag um zwei".
+_HOUR = r"(?:\d{1,2}|eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)"
+_TIME = rf"(?:um\s+{_HOUR}(?:[:.]\d{{2}})?|\d{{1,2}}:\d{{2}})(?:\s+uhr)?"
+_DAY_OR_FILLER = rf"(?:{'|'.join(name for name in _NAMED_DAYS if name.isalpha())})\.?|jeden|am|und"
+_JUST_DAYS = re.compile(rf"(?:(?:{_TIME}|{_DAY_OR_FILLER})(?:[\s,]+|\.?$))+", re.IGNORECASE)
+_DAY_WORD = re.compile(r"(?<![^\W\d_])(?:days?(?:of\w*)?|tage?n?)(?![^\W\d_])", re.IGNORECASE)
+_CONDITION_FIELD = re.compile(r"condition|bedingung", re.IGNORECASE)
 _SELF = {"", "ich", "mich", "mir", "me", "self", "selbst", "du", "dich"}
 _ANYONE = {"jemand", "irgendwer", "irgendjemand", "anyone", "someone", "egal", "wer auch immer", "alle"}
 _LAST = {"letzte", "der letzte", "die letzte", "letzter", "last", "niemand mehr", "zuletzt"}
@@ -149,43 +223,174 @@ def _clock_text(value: Any) -> str:
 
 
 def parse_weekdays(value: Any) -> list[int]:
-    """Weekdays as numbers (Monday is 0) from names, abbreviations, numbers or "werktags".
+    """Convert teaching input (Monday = 1) to stored days (Monday = 0).
 
-    An empty result means every day.
+    An empty result means every day. Never drop an invalid item to get there.
     """
-    if value in (None, "", []):
-        return []
-    items = value if isinstance(value, list) else re.split(r"[,;/]|\bund\b", str(value))
+    if isinstance(value, str):
+        items = re.split(r"[,;/]|\b(?:und|and)\b", value, flags=re.IGNORECASE)
+    else:
+        items = value if isinstance(value, list) else [value]
     days: set[int] = set()
-    numbers = [item for item in items if isinstance(item, int) and not isinstance(item, bool)]
-    # Models write 0 to 6 or 1 to 7. A zero means the first.
-    one_based = bool(numbers) and 0 not in numbers
     for item in items:
-        if isinstance(item, bool):
-            continue
-        if isinstance(item, int):
-            day = item - 1 if one_based else item
-            if 0 <= day <= 6:
-                days.add(day)
-            continue
-        word = str(item).strip().lower().rstrip(".s")
-        if not word:
-            continue
-        if any(word.startswith(every) for every in _EVERY_DAY):
-            return []
-        if any(word.startswith(workday) for workday in _WORKDAYS):
+        if isinstance(item, str):
+            item = item.strip().lower()
+            item = int(item) if re.fullmatch("[1-7]", item) else item.removesuffix(".")
+        if isinstance(item, int) and not isinstance(item, bool) and 1 <= item <= 7:
+            days.add(item - 1)
+        elif not isinstance(item, str):
+            raise RoutineError(_ASK_DAYS)
+        elif item in _DAY_NAMES:
+            days.add(_DAY_NAMES[item])
+        elif item in _WORKDAYS:
             days.update(range(5))
-        elif any(word.startswith(weekend) for weekend in _WEEKEND):
+        elif item in _WEEKEND:
             days.update((5, 6))
-        elif word.isdigit():
-            days.add(int(word) % 7)
-        elif word[:3] in _DAY_PREFIXES:
-            days.add(_DAY_PREFIXES[word[:3]])
-        elif word[:2] in _DAY_PREFIXES:
-            days.add(_DAY_PREFIXES[word[:2]])
+        elif item in _EVERY_DAY and len(items) == 1:
+            return []
         else:
-            raise RoutineError(f"Den Wochentag «{item}» verstehe ich nicht.")
+            raise RoutineError(_ASK_DAYS)
     return [] if len(days) == 7 else sorted(days)
+
+
+def _blank(value: Any) -> bool:
+    """Whether a field says nothing. Small models fill in unused ones like this. 0 and false say something."""
+    return value is None or value in ("", [], {})
+
+
+def _days_in(text: str) -> set[int]:
+    """The days of the week a text names, also within a sentence."""
+    days: set[int] = set()
+    for long_name in _LONG_DAYS.findall(text):
+        days |= _NAMED_DAYS[long_name.lower()]
+    words = re.findall(r"[^\W\d_]+", text)
+    for before, word, after in zip(["", *words], words, [*words[1:], ""], strict=False):
+        # In a sentence a small "so" or "do" is an ordinary word, except where a day belongs.
+        expected = before.lower() in ("jeden", "nur", "am", "und") or after.lower() == "um"
+        ordinary = len(words) > 1 and word in ("so", "do") and not expected
+        ordinary = ordinary or (word.lower() == "so" and after == "wie")
+        if word.lower() in _SHORT_NAMES and not ordinary:
+            days |= _NAMED_DAYS[word.lower()]
+    return days
+
+
+def _names_a_day(value: Any) -> bool:
+    """Whether a value names a day of the week anywhere, also inside a list, an object or a sentence."""
+    if isinstance(value, dict):
+        return any(_is_day_field(field) or _names_a_day(inner) for field, inner in value.items())
+    if isinstance(value, list):
+        return any(_names_a_day(item) for item in value)
+    return isinstance(value, str) and bool(_days_in(value))
+
+
+def _is_day_field(field: str) -> bool:
+    words = re.sub(r"(?<=[a-zäöü])(?=[A-Z])", " ", field)
+    return bool(_DAY_WORD.search(words)) or _names_a_day(words)
+
+
+def _allows_every_day(value: Any) -> bool:
+    try:
+        return not parse_weekdays(value)
+    except RoutineError:
+        return False
+
+
+def _understood_days(routine: dict[str, Any]) -> set[int]:
+    """The days the trigger and the conditions limit the routine to. All seven, or none if unclear."""
+    days = set(range(7))
+    for place in ("trigger", "conditions"):
+        for part in _parts_of(routine, place):
+            read = READ_FIELDS[place].get(_text(part.get("type")).lower(), ())
+            for field in ("days", "weekdays"):
+                if field in read and field in part:
+                    try:
+                        days &= set(parse_weekdays(part[field])) or days
+                    except RoutineError:
+                        return set()
+    return days
+
+
+def _only_repeats(field: str, value: Any, understood: set[int], *, words: bool) -> bool:
+    """Whether a field names just the days that limit the routine anyway, so leaving it out loses none.
+
+    With ``words`` also a text of nothing but days and a time, where models add descriptions.
+    """
+    if field in _DAYS_FIELDS:
+        try:
+            days = set(parse_weekdays(value))
+        except RoutineError:
+            return False
+        return bool(days) and days == understood
+    if not words or not isinstance(value, str) or _is_day_field(field) or not _JUST_DAYS.fullmatch(value):
+        return False
+    named = [_NAMED_DAYS.get(word.lower(), set()) for word in re.findall(r"\w+", value)]
+    return any(named) and set().union(*named) == understood
+
+
+def _parts_of(routine: dict[str, Any], place: str) -> list[dict[str, Any]]:
+    parts = routine.get(place)
+    return [part for part in (parts if isinstance(parts, list) else [parts]) if isinstance(part, dict)]
+
+
+def _action_kind(raw: dict[str, Any]) -> str:
+    return _text(raw.get("type")).lower() or ("tool" if raw.get("tool") else "")
+
+
+def refuse_lost_limits(routine: dict[str, Any], tool_fields: ToolFields) -> None:
+    """Ask when the model named a day where nothing reads it. Leaving it out would allow more days.
+
+    Needs the routine as the model sent it, before anything is cut from it. A trigger and a condition
+    say when a routine may run, so there a field the format does not have is refused whatever it says.
+    Elsewhere models add harmless fields, so only those that name a day count. A field that only repeats
+    the days is no loss.
+    """
+    understood = _understood_days(routine)
+    _refuse_lost_in("routine", routine, ROUTINE_FIELDS, understood)
+    for place, kinds in READ_FIELDS.items():
+        for part in _parts_of(routine, place):
+            kind = _action_kind(part)
+            if kind not in kinds:
+                continue  # normalise refuses the part.
+            _refuse_lost_in(place, part, {"type", *kinds[kind]}, understood)
+            arguments = part.get("arguments")
+            if kind != "tool" or _blank(arguments):
+                continue
+            if not isinstance(arguments, dict):
+                # Taken for none, they would lose the device too, and the tool would reach every one.
+                raise RoutineError(_ASK_DAYS if _names_a_day(arguments) else _UNCLEAR_ACTION)
+            # A day that the tool asks for is the tool's.
+            taken = tool_fields(_text(part.get("tool")))
+            for name, given in arguments.items():
+                if name in taken or _blank(given) or _only_repeats(name, given, understood, words=True):
+                    continue
+                if _names_a_day({name: given}):
+                    raise RoutineError(_ASK_DAYS)
+
+
+def _refuse_lost_in(place: str, part: dict[str, Any], read: Collection[str], understood: set[int]) -> None:
+    """Check one part. ``read`` is what this kind of part uses."""
+    known_there = set().union(*READ_FIELDS.get(place, {}).values())
+    holds_days = place == "routine" or "weekdays" in read
+    strict = place in ("trigger", "conditions")
+    for field, value in part.items():
+        if field in read:
+            # Parts and days are checked on their own. Any other field holds a single value.
+            own = field in ("trigger", "conditions", "actions", "arguments", "days", "weekdays")
+            if isinstance(value, (dict, list)) and _names_a_day(value) and not own:
+                raise RoutineError(_ASK_DAYS)
+            continue
+        if _blank(value) or _only_repeats(field, value, understood, words=not strict):
+            continue
+        if field in _DAYS_FIELDS and not holds_days and _allows_every_day(value):
+            continue  # Models fill these in for "every day", which loses nothing where no days are read.
+        if _is_day_field(field) or _names_a_day(value):
+            raise RoutineError(_ASK_DAYS)
+        if field in known_there:
+            continue
+        if place == "conditions" or _CONDITION_FIELD.search(field):
+            raise RoutineError(_UNCLEAR_CONDITION)
+        if place == "trigger":
+            raise RoutineError(_UNCLEAR_TRIGGER)
 
 
 def _who(value: Any, store: Store, person: Person, allowed: Sequence[str]) -> int | str:
@@ -223,7 +428,7 @@ def normalise_trigger(raw: Any, store: Store, person: Person) -> dict[str, Any]:
             at = _clock_text(raw["at"])
         except ValueError as error:
             raise RoutineError(str(error)) from error
-        return {"type": "time", "at": at, "weekdays": parse_weekdays(raw.get("weekdays"))}
+        return {"type": "time", "at": at, "weekdays": parse_weekdays(raw.get("weekdays", []))}
     if kind in ("sunrise", "sunset"):
         if not sun_configured():
             raise RoutineError(
@@ -231,7 +436,7 @@ def normalise_trigger(raw: Any, store: Store, person: Person) -> dict[str, Any]:
                 "den Einstellungen mit PEBBO_LATITUDE und PEBBO_LONGITUDE eintragen."
             )
         offset = _int(raw.get("offset_minutes"), 0, -720, 720)
-        return {"type": kind, "offset_minutes": offset, "weekdays": parse_weekdays(raw.get("weekdays"))}
+        return {"type": kind, "offset_minutes": offset, "weekdays": parse_weekdays(raw.get("weekdays", []))}
     if kind in ("arrive", "leave"):
         allowed = ("anyone", "first") if kind == "arrive" else ("anyone", "last")
         return {"type": kind, "who": _who(raw.get("who"), store, person, allowed)}
@@ -249,9 +454,13 @@ def normalise_condition(raw: Any, store: Store, person: Person) -> dict[str, Any
         raw = {"type": raw}
     kind = _text(raw.get("type") if isinstance(raw, dict) else "").lower()
     if not isinstance(raw, dict) or kind not in CONDITION_TYPES:
-        raise RoutineError("Eine Bedingung habe ich nicht verstanden.")
+        raise RoutineError(_UNCLEAR_CONDITION)
     if kind == "weekday":
-        days = parse_weekdays(raw.get("days") or raw.get("weekdays"))
+        if "days" in raw and "weekdays" in raw:
+            raise RoutineError(_ASK_DAYS)
+        days = parse_weekdays(raw.get("days", raw.get("weekdays")))
+        if not days:
+            raise RoutineError(_ASK_DAYS)
         return {"type": kind, "days": days}
     if kind == "time_window":
         try:
@@ -272,9 +481,7 @@ def normalise_condition(raw: Any, store: Store, person: Person) -> dict[str, Any
 def normalise_action(raw: Any, preview: PreviewTool) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise RoutineError("Was soll ich dann tun?")
-    kind = _text(raw.get("type")).lower()
-    if not kind and raw.get("tool"):
-        kind = "tool"
+    kind = _action_kind(raw)
     if kind == "say":
         text = _text(raw.get("text")) or _text(raw.get("spoken"))
         if not text:
@@ -290,12 +497,12 @@ def normalise_action(raw: Any, preview: PreviewTool) -> dict[str, Any]:
         if name in ROUTINE_TOOLS:
             raise RoutineError(f"Das kann ich in einer Routine noch nicht: {name}.")
         arguments = raw.get("arguments")
-        # Small models fill unused arguments with empty values, which tools may reject.
-        given = {
-            key: value
-            for key, value in (arguments if isinstance(arguments, dict) else {}).items()
-            if value not in (None, "", [], {})
-        }
+        if _blank(arguments):
+            arguments = {}
+        if not isinstance(arguments, dict):
+            raise RoutineError(_UNCLEAR_ACTION)
+        # Tools may reject the empty values of unused arguments.
+        given = {key: value for key, value in arguments.items() if not _blank(value)}
         plan = preview(name, given)
         if plan.problem:
             raise RoutineError(plan.problem)
@@ -312,17 +519,30 @@ def normalise_action(raw: Any, preview: PreviewTool) -> dict[str, Any]:
 
 
 def normalise(
-    trigger: Any,
-    conditions: Any,
-    actions: Any,
+    routine: dict[str, Any],
     store: Store,
     person: Person,
     preview: PreviewTool,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Check and clean what the action agent sent. Raises :class:`RoutineError`."""
-    clean_trigger = normalise_trigger(trigger, store, person)
-    raw_conditions = conditions if isinstance(conditions, list) else [conditions] if conditions else []
+    """Check and clean what the action agent sent. Raises :class:`RoutineError`.
+
+    Reads only the fields it knows, so :func:`refuse_lost_limits` has to come first.
+    """
+    conditions, actions = routine.get("conditions"), routine.get("actions")
+    clean_trigger = normalise_trigger(routine.get("trigger"), store, person)
+    raw_conditions = (
+        conditions if isinstance(conditions, list) else [] if _blank(conditions) else [conditions]
+    )
     clean_conditions = [normalise_condition(c, store, person) for c in raw_conditions]
+    # A sun offset can move the event to another day, when the conditions are checked.
+    possible = set(range(7))
+    if clean_trigger.get("weekdays") and not clean_trigger.get("offset_minutes"):
+        possible.intersection_update(clean_trigger["weekdays"])
+    for condition in clean_conditions:
+        if condition["type"] == "weekday":
+            possible.intersection_update(condition["days"])
+    if not possible:
+        raise RoutineError(_ASK_DAYS)
     raw_actions = actions if isinstance(actions, list) else [actions] if actions else []
     if not raw_actions:
         raise RoutineError("Was soll ich dann tun?")

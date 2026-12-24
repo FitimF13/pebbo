@@ -15,7 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from pebbo.homestack import layout
-from pebbo.homestack.stack import LOGIN_FILE, HomeStack, HomeStackError
+from pebbo.homestack.stack import LOGIN_FILE, OFFLINE, HomeStack, HomeStackError
 
 
 def _arguments(arguments: Sequence[str] | None) -> argparse.Namespace:
@@ -56,7 +56,8 @@ def _run(options: argparse.Namespace) -> int:
     elif command == "install":
         connection = stack.install(data_dir)
         print(f"Home Assistant is ready. Pebbo reaches it at {connection.url}.")
-        print(f"Open {stack.page_url} in a browser on this computer.")
+        print(OFFLINE)
+        print(f"Then open {stack.page_url} in a browser on this computer.")
         print(f"Your first sign-in is in {layout.stack_directory(data_dir) / layout.SECRETS / LOGIN_FILE}.")
     elif command == "check":
         checks = stack.check(data_dir)
@@ -71,6 +72,8 @@ def _run(options: argparse.Namespace) -> int:
                 print("The home stack is not installed here.")
         return 1 if any(check.status == "error" for check in checks) else 0
     elif command == "status":
+        if work := stack.at_work(data_dir):
+            print(work)
         for service in stack.status(data_dir):
             print(f"{service.name}: {service.state} {service.health}".rstrip())
     elif command == "snapshot":

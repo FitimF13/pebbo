@@ -37,6 +37,8 @@ class RoutineRequest:
     said: str = ""
     # The routine Pebbo just read back, as JSON in the routine format, when the person changes it.
     draft: str = ""
+    # What Pebbo had to ask because the fields of the last attempt were not usable.
+    refused: str = ""
     # Name and short description of each tool a routine action may use.
     tools: Sequence[tuple[str, str]] = ()
     # The device lists of the integrations, so tool actions name real devices and rooms.
@@ -56,6 +58,7 @@ PROMPT = "\n".join(
         "teach_routine um. Pebbo ist ein kleiner Tischroboter bei einer Familie. Jetzt ist {now}, {weekday}.",
         "{draft}",
         "{said}",
+        "{refused}",
         "Werkzeuge, die eine Aktion vom Typ tool benutzen kann:",
         "{tools}",
         "{devices}",
@@ -84,6 +87,13 @@ def prompt(request: RoutineRequest) -> str:
         if request.said and request.said != request.text
         else ""
     )
+    refused = (
+        f"Dein letzter Aufruf war nicht brauchbar, Pebbo musste fragen: «{request.refused}» Benutze nur die "
+        "Felder von teach_routine. Wochentage stehen nur in weekdays des Auslösers time, sunrise oder "
+        "sunset oder in einer Bedingung weekday, und arguments ist ein Objekt."
+        if request.refused
+        else ""
+    )
     tools = "\n".join(f"- {name}: {description}" for name, description in request.tools) or "- (keine)"
     return PROMPT.format(
         person=request.person,
@@ -91,6 +101,7 @@ def prompt(request: RoutineRequest) -> str:
         weekday=clock.WEEKDAYS[moment.weekday()],
         draft=draft,
         said=said,
+        refused=refused,
         tools=tools,
         devices="\n".join(block for block in request.devices if block),
     )

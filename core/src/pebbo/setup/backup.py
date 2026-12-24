@@ -35,10 +35,10 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TextIO
 
-from pebbo import archive, settings, vault
+from pebbo import archive, restored, settings, vault
 from pebbo.setup import credentials
 from pebbo.setup.home import SetupError
-from pebbo.setup.install import DATABASE
+from pebbo.setup.install import DATABASE, prepare, replace_unusable
 from pebbo.setup.report import Item, Report, command, shell_path
 
 _NOTHING = "No backup was made."
@@ -61,7 +61,7 @@ def create(
     database = data_dir / DATABASE
     target = _target(file, data_dir)
     if not database.exists():
-        fix = command("setup", data_dir)
+        fix = prepare(data_dir)
         report.items.append(Item("database", "failed", f"There is no database yet. {_NOTHING}", fix))
         return report
     try:
@@ -117,7 +117,7 @@ def _create(database: Path, target: Path, password: str, environ: Mapping[str, s
         raise archive.TooLarge
     with credentials.session(database, report.dry_run) as db:
         state = vault.survey(db, key_dir)
-        if problem := credentials.blocked(state, key_dir):
+        if problem := credentials.blocked(state, key_dir, held=restored.waits(db)):
             message = f"{problem.message} {_NOTHING}"
             report.items.append(Item("credentials", "failed", message, problem.fix))
             return
@@ -177,8 +177,8 @@ def describe(contents: archive.Contents, data_dir: Path) -> list[Item]:
     except settings.SettingsError as error:
         # Kept as it is: paths and time zones can be right on one computer and wrong on another.
         message = f"The backup holds the settings, but they do not work on this computer: {error}"
-        # Setup reads the file before it changes it, so it cannot repair one that is not valid.
-        fix = f"Correct {settings.FILE_NAME} in the restored directory by hand before Pebbo uses it."
+        by_hand = f"Correct {settings.FILE_NAME} in the restored directory by hand before Pebbo uses it."
+        fix = replace_unusable(error, otherwise=by_hand)
         return [*items, Item("settings", "warning", message, fix)]
     return [*items, Item("settings", "ok", "The settings can be used on this computer.")]
 

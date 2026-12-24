@@ -33,6 +33,7 @@ from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import SpeakerRecognizer
 from pebbo.reminders import ReminderScheduler
 from pebbo.store import Person, Store
+from pebbo.timers import LocalTimers
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolRegistry
 from pebbo.voice.announce import Announcements, DiscreetTTSService, TextTransform, private_speech_path
@@ -43,7 +44,12 @@ from pebbo.voice.assistant import (
     PersonalContext,
     SpokenAnswer,
 )
-from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, Overheard, SpokenTextMemory
+from pebbo.voice.backchannel import (
+    BackchannelAwareTurnStartStrategy,
+    Overheard,
+    SpokenTextMemory,
+    words,
+)
 from pebbo.voice.brevity import ShortAnswerFilter
 from pebbo.voice.emotion import EmotionTagProcessor
 from pebbo.voice.first_words import FirstClauseAggregator
@@ -57,6 +63,7 @@ from pebbo.voice.speaker_tap import SpeakerTap
 from pebbo.voice.speech_order import check_order
 from pebbo.voice.speech_text import StageNoteFilter, speech_transform
 from pebbo.voice.summary import keep_summary
+from pebbo.voice.timer_stop import TimerStop
 from pebbo.voice.turn_end import TranscriptTurnStopStrategy
 from pebbo.voice.wake import RECOGNITION_HOTWORDS, PebboWakeStrategy
 
@@ -238,6 +245,10 @@ async def run_conversation(
 
         return await announcements.say(text, allowed, queue)
 
+    # Short timers of this PC app or body. Their end is said here and nowhere else, after whoever
+    # is speaking, and they are gone when the client disconnects (decision 146).
+    timers = state.timers = LocalTimers(announce, language=config.language, hear_out=floor.understood)
+
     async def on_private_played(text: str) -> None:
         # Its echo in the microphone is Pebbo's own voice, like that of any answer, and must not
         # become part of the conversation.
@@ -249,15 +260,24 @@ async def run_conversation(
         """Keep a short summary of a conversation for the person it belongs to."""
         keep_summary(services.store, person, messages)
 
-    async def end_conversation() -> None:
+    def end_conversation() -> None:
         """Summarise the finished conversation and start the next one fresh."""
         personal.end_conversation(context)
 
+    def own_voice_in_a_stop(text: str) -> bool:
+        """Whether a sentence that stopped Pebbo may be, or hold, what Pebbo itself just said."""
+        return interruptions.overheard(text) is not None or spoken.recent_words().issuperset(words(text))
+
+    # "Stopp den Timer" stops Pebbo like every stop word, and also the timer here (decision 146).
+    timer_stop = TimerStop(
+        timers, services.registry, services.store, state, own_voice=own_voice_in_a_stop, floor=floor
+    )
     stt = services.stt()
     interruptions = BackchannelAwareTurnStartStrategy(
         spoken=spoken,
         floor=floor,
         ends_speech=not config.require_wake_phrase,
+        on_stop=timer_stop.heard,
         on_words=state.words_arrived,
         on_dropped=state.words_dropped,
     )
@@ -266,7 +286,13 @@ async def run_conversation(
         wake = PebboWakeStrategy(
             timeout=config.conversation_timeout,
             own_voice=lambda text: interruptions.overheard(text) is Overheard.ECHO,
+            on_stop=timer_stop.heard,
+            on_stop_again=timer_stop.again,
             on_dropped=state.words_dropped,
+            owes=lambda: floor.owes(),
+            changes_nothing=interruptions.changes_nothing,
+            on_only_work_left=state.part_early,
+            on_new_call=end_conversation,
         )
         stt.asleep = lambda: wake.asleep
 
@@ -279,7 +305,7 @@ async def run_conversation(
         async def on_sleep(_strategy: object) -> None:
             logger.info("Conversation ended")
             await send({"type": "wake", "state": "asleep"})
-            await end_conversation()
+            end_conversation()
 
         start_strategies.insert(0, wake)
 
@@ -315,6 +341,7 @@ async def run_conversation(
         on_history_dropped=summarise,
         answer=answer,
         floor=floor,
+        leaving=lambda: config.require_wake_phrase and wake.leaving,
     )
     pipeline = Pipeline(
         [
@@ -351,16 +378,20 @@ async def run_conversation(
         logger.info("Client connected")
         await send({"type": "wake", "state": "asleep" if config.require_wake_phrase else "awake"})
         services.scheduler.connect(speak, state.voice_source, announce)
+        timers.watch()
         await services.scheduler.deliver_due()
 
     @transport.event_handler("on_client_disconnected")
     async def on_disconnected(_transport: object, _client: object) -> None:
         logger.info("Client disconnected")
         services.scheduler.disconnect(speak)
-        await end_conversation()
+        end_conversation()
         await runner.cancel()
 
     try:
         await runner.run()
     finally:
+        # However the conversation ended: its timers end with it and are never said later.
+        await timers.close()
+        await timer_stop.close()
         unsubscribe()

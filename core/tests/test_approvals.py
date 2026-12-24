@@ -1661,6 +1661,31 @@ def test_a_call_that_is_cut_off_counts_as_used(world: World, sara: Person, jonas
     assert world.refused(approval, by=sara) == "closed" and world.home.calls == [(ON, LOCK)]
 
 
+def test_an_approved_tool_that_waits_can_ask_whether_it_may_still_act(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    done: list[str] = []
+    phone = give_phone(world.store, jonas)
+
+    async def slow(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+        await asyncio.sleep(0)
+        if arguments["lose"]:
+            world.store.remove_phone(phone)
+        if not context.stands():
+            return ToolResult(ok=False, outcome="cut off")
+        done.append("acted")
+        return ToolResult("Erledigt.")
+
+    world.registry.register(Tool("langsam", "Takes its time.", {"type": "object"}, slow))
+    world.rule("owner", tool="langsam")
+    asked: dict[str, Any] = {"person": jonas, "origin": f"phone:{phone}", "pairing": pairing_of(jonas)}
+
+    assert world.decide(held(world.call("langsam", {"lose": False}, **asked)), by=sara).status == "done"
+    assert done == ["acted"]
+    after = world.decide(held(world.call("langsam", {"lose": True}, **asked)), by=sara)
+    assert (after.status, after.outcome) == ("failed", "cut off") and done == ["acted"]
+
+
 def test_what_someone_told_pebbos_own_tool_is_not_shown_to_the_owner(
     world: World, sara: Person, mia: Person
 ) -> None:
