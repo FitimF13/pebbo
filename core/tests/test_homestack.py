@@ -14,7 +14,6 @@ import re
 import shutil
 import struct
 import threading
-import time
 from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,6 +22,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 import pytest
+from folders import move_folder
 
 from pebbo import netguard
 from pebbo.homestack import HomeStack, HomeStackError, Settings, images, layout
@@ -1755,17 +1755,6 @@ def folders(root: Path) -> list[str]:
     return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_dir())
 
 
-def move(source: Any, target: Any, replace: Callable[[Any, Any], None] = os.replace) -> None:
-    """Rename a folder. Windows refuses for a moment while another program, such as a virus
-    scanner, still looks at the files written to it."""
-    for _ in range(50):
-        try:
-            return replace(source, target)
-        except PermissionError:
-            time.sleep(0.1)
-    replace(source, target)
-
-
 def swap_away(directory: Path, *names: str) -> None:
     """The state in the middle of a restore: folders moved out, the new ones not in place."""
     for name in names:
@@ -1773,7 +1762,7 @@ def swap_away(directory: Path, *names: str) -> None:
         kept.mkdir(exist_ok=True)
         waiting.mkdir(exist_ok=True)
         shutil.copytree(directory / name, waiting / name)
-        move(directory / name, kept / name)
+        move_folder(directory / name, kept / name)
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -1790,12 +1779,15 @@ def test_install_does_not_get_in_the_way_of_a_restore_that_swaps_the_folders(
     stack.stop(tmp_path)
     docker.containers["snapshot"] = {"State": "running", "Health": "", "StartedAt": "synthetic"}
     changes, real, seen = len(docker.changes()), os.replace, []
+    monkeypatch.setattr(snapshot, "MOVE_SECONDS", 0.3)
 
     def replace(source: Any, target: Any) -> None:
-        seen.append(Path(target).name)
-        if fails and len(seen) == 4:  # The second folder cannot be put in place, so all goes back.
+        if (source, target) not in seen:
+            seen.append((source, target))
+        if fails and seen.index((source, target)) == 3:
+            # The second folder can never be put in place, so all goes back.
             raise PermissionError("synthetic")
-        move(source, target, real)
+        move_folder(source, target, real)
         # After every single step somebody runs setup again.
         monkeypatch.setattr(os, "replace", real)
         before = tree(directory), folders(directory)
@@ -2468,13 +2460,16 @@ def test_nothing_starts_while_a_restore_is_unfinished(
     first = stack.install(tmp_path)
     directory = tmp_path / "home-stack"
     name = stack.snapshot(tmp_path)
-    real, count = os.replace, [0]
+    real, seen = os.replace, []
+    monkeypatch.setattr(snapshot, "MOVE_SECONDS", 0.3)
 
     def replace(source: Any, target: Any) -> None:
-        count[0] += 1
-        if count[0] in (4, 5):  # the second folder cannot be put in place, nor the first taken back
+        if (source, target) not in seen:
+            seen.append((source, target))
+        if seen.index((source, target)) in (3, 4):
+            # The second folder can never be put in place, nor the first taken back.
             raise PermissionError("synthetic")
-        real(source, target)
+        move_folder(source, target, real)
 
     monkeypatch.setattr(os, "replace", replace)
     with pytest.raises(HomeStackError, match="stay stopped"):
