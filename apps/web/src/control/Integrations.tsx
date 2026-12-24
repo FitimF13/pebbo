@@ -23,7 +23,7 @@ export function Integrations() {
   const { t } = useI18n();
   const resource = useResource(integrationsApi.list, REFRESH_MS);
   return (
-    <Panel resource={resource}>
+    <Panel area={t.control.sections.integrations.label} resource={resource}>
       {(integrations) => (
         <>
           {integrations.length === 0 ? (

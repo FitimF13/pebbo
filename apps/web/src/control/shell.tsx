@@ -50,6 +50,8 @@ export function Shell({ children }: { children: ReactNode }) {
   const restores = useRef<(() => void)[]>([]);
   const nameOf = useRef(t.common.listGoesOn);
   const answer = useRef<((confirmed: boolean) => void) | undefined>(undefined);
+  /** Back to where the question came from. */
+  const goBack = useRef<(() => void) | undefined>(undefined);
 
   useEffect(() => {
     if (!notice) return;
@@ -79,7 +81,9 @@ export function Shell({ children }: { children: ReactNode }) {
         answer.current?.(false);
         answer.current = resolve;
         setQuestion(next);
-        // A modal dialog keeps the focus inside, closes with Escape and gives the focus back.
+        // A refresh can remove the entry while the question about it is open.
+        if (!dialog.current?.open) goBack.current = rememberFocus((item) => nameOf.current(item));
+        // A modal dialog keeps the focus inside, closes with Escape and gives the focus back if it can.
         dialog.current?.showModal();
       }),
     [],
@@ -90,6 +94,9 @@ export function Shell({ children }: { children: ReactNode }) {
     answer.current?.(confirmed);
     answer.current = undefined;
     if (dialog.current?.open) dialog.current.close();
+    // Does nothing if the browser gave the focus back or someone has already moved on.
+    goBack.current?.();
+    goBack.current = undefined;
   };
 
   return (

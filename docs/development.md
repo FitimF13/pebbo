@@ -4,7 +4,7 @@
 
 | Path | Content |
 | --- | --- |
-| `core/` | Core service in Python: FastAPI, the Pipecat voice pipeline, the network guard, and in `tools/` the [end-to-end voice script and the model probes](running.md#testing-without-a-microphone) |
+| `core/` | Core service in Python: FastAPI, the Pipecat voice pipeline, the network guard, and in `tools/` the [end-to-end voice script, the latency measurement and the model probes](running.md#testing-without-a-microphone) |
 | `apps/web/` | PC app with face and voice client, and web settings (React, Vite) |
 | `apps/mobile/` | Native iOS and Android app (Expo, React Native), see [phone app](phone.md) |
 | `packages/contracts/` | TypeScript types for the core's API, shared by the apps |
@@ -77,10 +77,43 @@ The direct uvicorn start above is for the health endpoint only. It skips the ser
 - **Messages of the core** are German. Add the English version of a new one to `apps/web/src/i18n/core.ts`; until then the interface quotes it, marked as German. Show status messages of the core with `CoreMessage` and wrap other texts it wrote itself in `CoreText`.
 - **Dates and times** go through `format` from `useI18n()`.
 - **States** come from `modeOf` and `faceOf` in `apps/web/src/face/expressions.ts`. A new state needs a face, a light and a posture in `styles/robot.css` and a text, and a sign in `face/Face.tsx` if its face could be mistaken for another one.
-- **Data in the control centre** goes through `useResource` and `Panel`, which handle loading, errors and outdated data. Use `RemoveButton` for everything that cannot be undone, or `confirm` from `useShell()` if it is not a button. `run` puts the keyboard focus close by when the control that had it is gone, and closing its error returns to the control that failed. A refresh does the same, but only if the focused control really left the page. Errors of actions and notices share the `.tray` of `Shell`; give nothing else there a position of its own. Lists of requests that move up need `useDecisions`, so a double click cannot decide about the next one.
+- **Data in the control centre** goes through `useResource` and `Panel`, which handle loading, errors and outdated data. Use `RemoveButton` for everything that cannot be undone, or `confirm` from `useShell()` if it is not a button. `run` puts the keyboard focus close by when the control that had it is gone, and closing its error returns to the control that failed. `confirm` does the same when the entry behind the question disappeared meanwhile. `Panel` needs the name of its `area`, which its errors and their buttons carry, because several areas can fail together. An error lives in its `useResource`, so it goes when the section is left; the one of `ControlCenter` (people and new voices) stays in every section. A refresh does the same, but only if the focused control really left the page. Errors of actions and notices share the `.tray` of `Shell`; give nothing else there a position of its own. Lists of requests that move up need `useDecisions`, so a double click cannot decide about the next one.
 - **Colours** are tokens in `apps/web/src/styles/tokens.css`. `styles.test.ts` checks their contrast in both schemes. Style sheets load nothing from elsewhere.
 - **Motion:** `data-motion="reduced"` on the page stops all CSS animations. Timers and values that follow the sound must check `useMotion()` themselves.
-- **Tests** use the synthetic core in `apps/web/src/test/core.tsx` and the synthetic microphone and connection in `test/voice.ts`. jsdom has no layout, so look at new screens in a browser, narrow and wide, light and dark, in both languages.
+- **Tests** use the synthetic core in `apps/web/src/test/core.tsx` and the synthetic microphone and connection in `test/voice.ts`. jsdom has no layout, so run the [layout check](#layout-check-in-a-browser) after a change to styles, texts or screens, and look at new screens yourself, narrow and wide, light and dark, in both languages.
+
+## Layout check in a browser
+
+`apps/web/tools/layout-check.mjs` opens the built control centre in a headless Chromium that is already on the computer. It is not part of `pnpm check`, because that needs no browser:
+
+```sh
+pnpm --filter @pebbo/web build
+node apps/web/tools/layout-check.mjs --browser <path to a Chromium> --screenshots <folder>
+```
+
+It fills every section with synthetic names of 60 characters without a space, long addresses and long errors, and reports everything that leaves the page sideways, scrolls sideways or does not fit into its own box. It then goes through the controls with the Tab key and back again, and reports each one that is covered or outside the window when it gets the focus. The states are: loaded, a question, an error, two errors with a notice, nothing loaded, empty, a pairing code, an open list to choose from, the open menu, and the bar with the mute button. At the end it removes an entry behind an open question and checks where the focus goes.
+
+Two more runs, 700 and 840 pixels wide, press the first button below the open menu with a real mouse and touch sequence and check that this button gets the click. Then the Tab key must close the menu exactly when it leaves it. If the menu closed as soon as the focus moved, the button would jump up by more than 400 pixels between pressing and letting go, and something else would get the click.
+
+Measured on 2026-12-24 with Chromium 159 on Windows, in German and English, without a finding:
+
+| Window in CSS pixels | Text | Colours |
+| --- | --- | --- |
+| 320 × 640 (305 wide beside the scroll bar) | 200 % (32 px), set in the browser | Light |
+| 320 × 480 | 200 % (32 px), set in the browser | Dark |
+| 320 × 640 | 200 %, set by a style on the page, which media queries do not notice | Light |
+| 320 × 640 | 100 % (16 px) | Light |
+| 1280 × 900 | 100 % (16 px) | Light, and dark without the Tab key |
+| 700 × 1000 in German, 840 × 1000 in English, only mouse and touch next to the open menu | 100 % (16 px) | Light |
+
+Before, the page was up to 1105 pixels wide at the first setting. What this does not show:
+
+- Other browsers and a real screen reader were not tried. The face view is not part of the check.
+- At 200 % long words break where the line ends, without a hyphen.
+- Text fields scroll their own text sideways, as everywhere. The closed list to choose from wraps a long name only in browsers that know `appearance: base-select`. Others cut it off there and show it in the open list.
+- Errors take up to 45 % of the height and scroll up and down in their place. A notice covers what is behind it for five seconds.
+
+The page and the synthetic core come from the script itself, on a random port of 127.0.0.1. The browser gets an empty profile that is deleted afterwards, and its background services are switched off. The same port is its proxy, also for addresses on this computer: it answers only for itself, passes nothing on, and makes the check fail if anything else was asked for, such as another service on this computer. The script first proves that with a second port of its own. If the browser does not start, stops or gives no answer in time, the check fails with the reason and still removes the browser and its profile. The microphone and the connection are stand-ins inside the page. Never point it at a running core or at your own browser profile.
 
 ## Network guard
 
