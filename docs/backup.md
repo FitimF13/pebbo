@@ -40,7 +40,7 @@ None of the steps contacts or starts anything. Stop the Pebbo the backup was mad
 - **Only a new directory.** `--into` names a directory that does not exist yet, in one that does. Anything that has this name already is refused, also an empty directory and a link, and so is a place inside another instance. The backup, the instance it was made of and every other file stay as they are. There is no way to restore over an instance.
 - **Checked before anything is written.** The whole backup is opened and checked in memory, and what must not come back is taken out there. A wrong password, a damaged file, a backup from a newer Pebbo and a database with parts this Pebbo does not know leave nothing behind. A backup from an earlier Pebbo is brought up to date.
 - **For your user only.** The directory and the files in it are created with access for your user only, on Windows also for the system and administrators. A drive that keeps no access rights, as most USB drives, is refused. Nothing unencrypted is written anywhere else. As with `create`, the operating system can move memory to its swap file.
-- **If it fails or you stop it,** the command removes what it wrote, and only that. If something is left, for example because another program put a file there, the report names the directory.
+- **If it fails or you stop it,** the command removes what it wrote, and only that. It tries every file, the key first, also if one of them cannot be removed because another program has it open. If something is left, the report names the directory: delete it yourself, it can hold credentials and memories.
 - **If its process is killed or the power fails,** the directory can stay. It is marked as not complete: it cannot be reviewed, released or started. It can hold credentials and memories, so delete it and restore again.
 - **The disk has to confirm the names** of the new directory and its files, so a finished restore survives a power failure. A file system that never confirms names, as on some network drives, makes every restore there fail, and everything written is removed again: choose a directory on another drive. Windows has no such confirmation for names. There the command relies on the file system, as `create` does, and does not fail for this reason. If the power fails right after a restore on Windows, run `review`. If it finds no instance or says that it is not complete, restore again.
 
@@ -53,6 +53,7 @@ What does not come back:
 | Waiting approvals, calls that were running | Closed and logged. Nothing that was interrupted runs again. |
 | Handoffs that waited for a yes | Kept as failed |
 | Voice fingerprints, the setting that allows voice recognition, open questions about an unknown voice | Removed, and recognition is off for everyone, see [voices need a new yes](#voices-need-a-new-yes) |
+| The word that a server is the home's Home Assistant, if it was said for another address than the server has in the backup | Removed. Otherwise it would count again once the earlier address comes back. Name the server again in the control centre. |
 | Routines | Kept, but every one is paused, and what the owner approved with it is gone. Resuming a routine in the control centre decides about it as it is then. A draft without its person's yes is removed. |
 | Reminders that are due before the release | Not said aloud, because the earlier Pebbo has probably said them. They wait in the phone app of their person once a phone is paired. |
 
@@ -78,11 +79,20 @@ Change settings with `pebbo setup --data-dir <directory> --set <name>=<value>` o
 
 The last line is the release command with a **code**. It is made of this one restore and everything the review covers. If anything of that changes, or the code is from another restore, `release` refuses it. So nobody can say yes to something the review did not show. The code is no secret and no password. An agent that sees the output can use it, so an agent must [show the review to the owner](owner-agent.md#several-instances-and-updates) and wait for their word.
 
+#### If the review cannot read the instance
+
+- **An earlier change was cut off,** for example because the process of a release or of `pebbo secrets rotate` was killed. The journal of that change, `pebbo.sqlite3-journal`, is then still next to the database. Reading alone cannot undo the change, so nobody can tell yet whether the instance is held back. Until that is clear Pebbo treats it like a held one: `doctor` contacts and probes nothing, and `download-models` and adding a service or models with `setup` are refused.
+  1. Keep `pebbo.sqlite3` and `pebbo.sqlite3-journal` together. Do not delete, move or copy only one of them.
+  2. Run `pebbo serve --data-dir <directory>` once. Before anything else it undoes the unfinished change, so everything is as it was before that change. If the instance is held back, it stops there with "not released yet". An instance that was never restored, or is released already, simply starts.
+  3. If it was held back, run `review` again and go on from there. Repeating `release` with the code you have undoes the change as well.
+- **The database cannot be read for another reason,** such as another program that uses it, missing access rights or damage: the same is refused, and `pebbo doctor` says what to do. If a restored database is damaged, delete the directory and restore the backup again into a new one.
+- **`settings.json` cannot be read or is not valid:** the report names it, and the instance stays held back. Correct the file or its access rights, then review again.
+
 ### 3. Release
 
 `release --reviewed <code>` lets the instance be used. `--without <entry>` leaves out an entry of the review, such as `--without rule-1 --without integration-2`. Everything happens in one step or not at all.
 
-Until then nothing opens this database: `serve`, `download-models` and adding a service with `setup` are refused, and `doctor` names the review first, contacts nothing and leaves out the checks of models, services and the web app. The mark is in the database, so a copy of the directory and a backup of it are held back as well.
+Until then the instance cannot be used: `serve`, `download-models` and adding a service or models with `setup` are refused, and `doctor` names the review first, contacts nothing and leaves out the checks of models, services and the web app. `setup` can still change settings, and `pebbo secrets` and `pebbo backup create` still work, because they contact nothing and release nothing. The mark is in the database, so a copy of the directory and a backup of it are held back as well.
 
 Afterwards:
 

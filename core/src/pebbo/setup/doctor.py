@@ -3,7 +3,8 @@
 The doctor changes nothing. It contacts only what this instance already uses: Pebbo itself and
 Ollama at their configured addresses, and the MCP servers the owner added. A server with an
 allowed public address is reported but not contacted. In a restored instance that the owner has not
-released yet it contacts nothing, because its addresses are not reviewed.
+released yet it contacts nothing, because its addresses are not reviewed. The same goes for a database
+that cannot be read, because it can be the one of such an instance.
 """
 
 from __future__ import annotations
@@ -69,18 +70,14 @@ def run_doctor(
         ("web_app", lambda: _web_app(server)),
         ("home_assistant", lambda: _servers(database, report)),
     ]
-    if held := restored.held(database):
+    standing = restored.standing(database)
+    if standing != "free":
         # They contact something, advise a download that is refused until then, or look at a path
         # that was written for the earlier computer.
         later = ("language_model", "port", "home_assistant", "speech_models", "speaker_model", "web_app")
         checks = [check for check in checks if check[0] not in later]
-        message = (
-            "This instance was restored from a backup and is held back until you release it. Models, "
-            "services and the web app are checked after that."
-        )
-        fix = command("backup review", data_dir)
-        report.items.append(Item("restore", "error", message, fix))
-    if stack is not None and not held:
+        report.items.append(_not_free(standing, database, data_dir))
+    if stack is not None and standing == "free":
         checks.append(("managed_home", lambda: stack.check(data_dir)))
     for name, check in checks:
         try:
@@ -91,6 +88,26 @@ def run_doctor(
     if report.ok:
         report.next.append(command("serve", data_dir))
     return report
+
+
+def _not_free(standing: restored.Standing, database: Path, data_dir: Path) -> Item:
+    """Why models, services, the port and the web app are not checked, and what to do first."""
+    later = "Models, services and the web app are checked after that."
+    if standing == "held":
+        message = "This instance was restored from a backup and is held back until you release it."
+        return Item("restore", "error", f"{message} {later}", command("backup review", data_dir))
+    unknown = "so nobody can tell whether this instance was restored from a backup and is still held back."
+    if standing == "interrupted":
+        message = f"An earlier change to the database was cut off, {unknown} {later}"
+        fix = (
+            f"{command('serve', data_dir)} undoes the unfinished change first, and does not start an "
+            f"instance that is held back. Until then keep {database.name} and {database.name}-journal "
+            "together."
+        )
+        return Item("restore", "error", message, fix)
+    message = f"The database cannot be read, {unknown} {later}"
+    fix = f"Follow the fix for the database in this report, then repeat {command('doctor', data_dir)}"
+    return Item("restore", "error", message, fix)
 
 
 def _settings(data_dir: Path, environ: Mapping[str, str], invalid: Sequence[str]) -> list[Item]:

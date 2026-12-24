@@ -387,8 +387,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _secrets(arguments, data_dir)
         if arguments.command == "backup":
             return _backup(arguments, data_dir)
-        if restored.held(data_dir / "pebbo.sqlite3"):
-            raise SetupError(str(restored.NotReleased()))
+        standing = restored.standing(data_dir / "pebbo.sqlite3")
+        # Starting goes on if that cannot be told: the store repairs what it can and then decides itself,
+        # before anything is contacted.
+        if standing == "held" or (standing != "free" and arguments.command != "serve"):
+            raise SetupError(restored.why_not(standing))
         os.environ["PEBBO_DATA_DIR"] = str(data_dir)
         settings.apply(settings.load(data_dir).values, os.environ)
         _check_configuration()

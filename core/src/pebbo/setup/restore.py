@@ -42,8 +42,13 @@ from pebbo.setup.report import Item, Report, command, shell_path
 
 _NOTHING = "Nothing was restored."
 _NOT_RELEASED = "Nothing was changed, and the instance is still held back."
-# What a restore writes, in the order in which it is removed again. Never anything else.
-_FILES = tuple(f"{DATABASE}{ending}" for ending in ("", credentials.UNFINISHED, "-journal", "-wal", "-shm"))
+# What a restore writes, in the order in which it is removed again. Never anything else. The database
+# is the last: as long as it is there, it says that this is no instance.
+_FILES = (
+    f"{vault.KEY_DIR}/{vault.KEY_FILE}",
+    settings.FILE_NAME,
+    *(f"{DATABASE}{ending}" for ending in ("-journal", "-wal", "-shm", credentials.UNFINISHED, "")),
+)
 # Settings that describe the computer or the network the backup comes from.
 _OF_THE_COMPUTER = {
     "host": "decides from where Pebbo can be reached",
@@ -246,6 +251,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
         "UPDATE handoffs SET status = 'failed', decided_at = ? WHERE status = 'pending'", (now,)
     ).rowcount
     voices, questions = forget_voices_in(db)
+    homes = _forget_moved_homes(db)
     requests = void_in(db, now)
     routines = stop_all_in(db, now)
     restored.mark_in(db, backup_at, now)
@@ -274,7 +280,34 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
             f"Paused: {routines} routine(s) that were active or waited for the owner. What was approved "
             "with a routine is gone. Resume each in the control centre, which approves it as it is then.",
         ),
+        *([Item("homes", "ok", _MOVED.format(homes))] if homes else []),
     ]
+
+
+_MOVED = (
+    "Removed: the word that {} server(s) are the home's Home Assistant. It was said for another address or "
+    "for a server that is gone, and must not count again if that address comes back."
+)
+
+
+def _forget_moved_homes(db: sqlite3.Connection) -> int:
+    """Remove the owner's word for a home from every server that is not at the address it was said for.
+
+    Such a word has no effect as it is. It would count again without anyone saying so once the entry
+    gets its earlier address back.
+    """
+    from pebbo.store import mcp_server
+    from pebbo.tools.mcp import home_anchor
+
+    servers = [mcp_server(row, "", False) for row in db.execute("SELECT * FROM mcp_servers")]
+    named = {server.id: home_anchor(server) for server in servers}
+    moved = [
+        (row["server_id"],)
+        for row in db.execute("SELECT * FROM approval_homes").fetchall()
+        if named.get(row["server_id"]) != row["anchor"]
+    ]
+    db.executemany("DELETE FROM approval_homes WHERE server_id = ?", moved)
+    return len(moved)
 
 
 # Writing it ---------------------------------------------------------------------
@@ -338,14 +371,17 @@ def _check_written(target: Path, database: bytes, contents: archive.Contents) ->
 
 
 def _removed(target: Path) -> bool:
-    """Remove what a restore wrote, and only that. Whether nothing is left."""
-    keys = target / vault.KEY_DIR
-    with contextlib.suppress(OSError, KeyboardInterrupt):
-        for path in (*(target / name for name in _FILES), target / settings.FILE_NAME, keys / vault.KEY_FILE):
-            path.unlink(missing_ok=True)
-        if keys.is_dir():
-            keys.rmdir()
-        target.rmdir()  # Fails if someone else put something in it.
+    """Remove what a restore wrote, and only that. Whether nothing is left.
+
+    Each file is tried, whatever happened to the one before, so a key does not stay because of a
+    database that another program has open.
+    """
+    for name in _FILES:
+        with contextlib.suppress(OSError, KeyboardInterrupt):
+            (target / name).unlink(missing_ok=True)
+    for directory in (target / vault.KEY_DIR, target):
+        with contextlib.suppress(OSError, KeyboardInterrupt):
+            directory.rmdir()  # Fails if something is left in it, also if someone else put it there.
     return not os.path.lexists(target)
 
 
@@ -429,7 +465,9 @@ def release(data_dir: Path, reviewed: str, without: Sequence[str] = ()) -> Repor
             for name in dict.fromkeys(without):
                 for statement, values in left_out[name]:
                     db.execute(statement, values)
-            forget_voices_in(db)  # As the review says, whatever happened to the copy since the restore.
+            # As the review says, whatever happened to the copy since the restore.
+            forget_voices_in(db)
+            _forget_moved_homes(db)
             silent = keep_silent_in(db, now)
             restored.set_state(db, "released", now)
         report.items += [Item(name, "changed", "Left out.") for name in dict.fromkeys(without)]
@@ -460,23 +498,31 @@ def release(data_dir: Path, reviewed: str, without: Sequence[str] = ()) -> Repor
 
 def _guarded(work: Callable[[], None], data_dir: Path, report: Report) -> None:
     database = data_dir / DATABASE
-    if not database.exists():
-        report.items.append(Item("database", "failed", "There is no instance in this directory."))
-        return
     try:
+        if not database.exists():
+            report.items.append(Item("database", "failed", "There is no instance in this directory."))
+            return
         work()
     except settings.SettingsError as error:
         message = f"The settings cannot be used, so they cannot be reviewed: {error} {_NOT_RELEASED}"
-        fix = f"Correct {data_dir / settings.FILE_NAME}."
+        fix = f"Correct {data_dir / settings.FILE_NAME}, or let your user read it. Then repeat the command."
         report.items.append(Item("settings", "failed", message, fix))
+    except OSError as error:
+        message = f"A file of this instance could not be read ({type(error).__name__}). Nothing was changed."
+        fix = f"Let your user read {shell_path(data_dir)} and the files in it. Then repeat the command."
+        report.items.append(Item("instance", "failed", message, fix))
     except sqlite3.Error as error:
         if vault.was_interrupted(error):
-            message = f"An earlier release was cut off. {_NOT_RELEASED}"
+            message = (
+                "An earlier change to the database was cut off, so it cannot be read. Nothing was changed."
+            )
             fix = (
-                "Repeat the release command with the code you have, which undoes the unfinished change first."
+                f"{command('serve', data_dir)} undoes the unfinished change first, and does not start an "
+                "instance that is held back. Then review again. Until then keep "
+                f"{DATABASE} and {DATABASE}-journal together."
             )
         else:
-            message, fix = f"The database could not be used. {_NOT_RELEASED}", command("doctor", data_dir)
+            message, fix = "The database could not be used. Nothing was changed.", command("doctor", data_dir)
         report.items.append(Item("database", "failed", message, fix))
     except KeyboardInterrupt:
         message = "The command was stopped. The review says whether the instance is still held back."
@@ -515,7 +561,13 @@ _REVIEWED = (
 
 def _review(db: sqlite3.Connection, data_dir: Path, mark: str) -> _Review:
     path = data_dir / settings.FILE_NAME
-    content = path.read_bytes() if path.exists() else None
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError:
+        content = None
+    except OSError as error:
+        problem = f"{settings.FILE_NAME} cannot be read ({type(error).__name__})."
+        raise settings.SettingsError([problem]) from None
     entries = [
         *_people(db),
         *_rules(db),

@@ -75,9 +75,9 @@ def run_setup(
     report = Report("setup", data_dir, dry_run=options.dry_run)
     if data_dir.exists() and not data_dir.is_dir():
         raise SetupError("The data directory path is a file.")
-    held = restored.held(data_dir / DATABASE)
-    if held and (options.home_assistant_url or options.managed_home or options.download_models):
-        raise SetupError(f"{restored.NotReleased()} Until then setup only changes its settings.")
+    standing = restored.standing(data_dir / DATABASE)
+    if standing != "free" and (options.home_assistant_url or options.managed_home or options.download_models):
+        raise SetupError(f"{restored.why_not(standing)} Until then setup only changes its settings.")
     stored = settings.load(data_dir)
     target = stored.changed(options.changes, options.unset)
     steps = [
@@ -93,8 +93,9 @@ def run_setup(
         report.notes.append(f"{name} is set in the environment and wins over the settings file.")
     if options.dry_run:
         report.next.append("Run the same command without --dry-run to apply it.")
-    elif held:
-        report.next.append(command("backup review", data_dir))
+    elif standing != "free":
+        following = {"held": "backup review", "interrupted": "serve", "unreadable": "doctor"}
+        report.next.append(command(following[standing], data_dir))
     else:
         report.next.append(command("doctor", data_dir))
         if report.ok:

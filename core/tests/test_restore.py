@@ -8,6 +8,7 @@ replayed against an application with the restored store, at the same address.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -43,7 +44,16 @@ from test_backup import (
     target,
     text,
 )
-from test_credentials import add_many, files, key_material, killed, legacy_instance, protected_instance
+from test_credentials import (
+    add_many,
+    cut_off,
+    files,
+    key_material,
+    killed,
+    legacy_instance,
+    protected_instance,
+    stored,
+)
 from test_phones import bearer
 
 import pebbo
@@ -57,8 +67,9 @@ from pebbo.instances.peers import Peers
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import SAMPLE_RATE, SpeakerRecognizer, normalise
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
-from pebbo.setup import credentials, restore
+from pebbo.setup import credentials, doctor, home, restore
 from pebbo.setup.home import SetupError
+from pebbo.setup.install import SetupOptions, run_setup
 from pebbo.store import Store
 from pebbo.tools import mcp
 from pebbo.tools.memory import introduce
@@ -983,6 +994,41 @@ def test_what_someone_else_put_into_the_new_directory_is_never_removed(
     assert inside(into) == {"note.txt": b"someone else's"}
 
 
+@pytest.mark.parametrize("stuck", ["pebbo.sqlite3", "settings.json", "keyring.json"])
+def test_a_file_that_cannot_be_removed_does_not_keep_the_others(
+    database: Path,
+    data_dir: Path,
+    target: Path,
+    into: Path,
+    cli: Cli,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    stuck: str,
+) -> None:
+    linked_instance(database, services)
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+    unlink = Path.unlink
+
+    def in_use(path: Path, missing_ok: bool = False) -> None:
+        if path.name == stuck:
+            raise PermissionError("synthetic")
+        unlink(path, missing_ok=missing_ok)
+
+    def fails(*_arguments: Any) -> None:
+        raise OSError("synthetic")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", in_use)
+        patch.setattr(restore, "_check_written", fails)
+        code, report = cli("restore", target, "--into", into)
+
+    assert code == 1 and [Path(name).name for name in inside(into)] == [stuck]
+    assert "Delete" in message(report, "unfinished") and into.name in message(report, "unfinished")
+    if stuck == "pebbo.sqlite3":
+        with pytest.raises(restored.NotReleased):
+            Store(into / stuck)
+
+
 KILLED = """
 import os, sys
 from pathlib import Path
@@ -1188,6 +1234,227 @@ def test_an_interrupted_change_is_named_and_undone(held: tuple[Path, SimpleNames
     status, _report = cli("release", "--data-dir", into, "--reviewed", code)
     assert status == 0
     Store(into / "pebbo.sqlite3").close()
+
+
+LATER = {"language_model", "port", "home_assistant", "managed_home", "speech_models", "speaker_model"}
+LATER |= {"web_app"}
+
+
+class Stack:
+    """A managed home stack that must not be asked anything."""
+
+    url = "http://127.0.0.1:8123"
+
+    def _asked(self, _data_dir: Path) -> Any:
+        raise AssertionError("The managed home was contacted.")
+
+    plan = install = check = _asked
+
+
+def nothing_is_contacted(directory: Path, services: Services, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Try everything that contacts something. Returns what the doctor says about the instance."""
+
+    def touched(*_arguments: Any) -> Any:
+        raise AssertionError("Something was contacted or looked for.")
+
+    before = files(directory)
+    services.calls.clear()
+    with monkeypatch.context() as patch:
+        patch.setenv("PEBBO_LLM_BASE_URL", f"{services.url}/v1")
+        for name in ("_model_state", "_bind_problem", "whisper_downloaded", "voice_downloaded"):
+            patch.setattr(doctor, name, touched)
+        patch.setattr("pebbo.__main__._download_models", touched)
+        patch.setattr(home, "check_local", touched)
+        report = doctor.run_doctor(directory, os.environ, stack=Stack())
+        assert not report.ok and not report.next
+        found = {item.id: item for item in report.items}
+        assert not LATER & set(found) and not [name for name in found if name.startswith("integration")]
+        assert "--download-models" not in report.as_text()
+        assert main(["download-models", "--data-dir", str(directory)]) == 2
+        for wanted in (
+            SetupOptions(directory, download_models=True),
+            SetupOptions(directory, download_models=True, dry_run=True),
+            SetupOptions(directory, home_assistant_url=services.url),
+            SetupOptions(directory, managed_home=True),
+        ):
+            with pytest.raises(SetupError):
+                run_setup(wanted, os.environ, Stack(), touched)
+    assert not services.calls and files(directory) == before
+    assert report.items[0].id == "restore" and report.items[0].status == "error"
+    return f"{report.items[0].message} {report.items[0].fix}"
+
+
+def test_an_interrupted_held_instance_contacts_nothing_until_serve_undoes_the_change(
+    held: tuple[Path, SimpleNamespace],
+    cli: Cli,
+    services: Services,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    into, _old = held
+    database = into / "pebbo.sqlite3"
+    add_many(database)
+    assert credentials.run("migrate", into).ok
+    code = reviewed(cli, into)
+    killed("rotate", into, "values")
+    with pytest.raises(sqlite3.OperationalError):
+        vault.inspect(database)
+
+    said = nothing_is_contacted(into, services, monkeypatch)
+    assert "cut off" in said and "pebbo serve" in said and "-journal" in said
+    status, report = cli("review", "--data-dir", into)
+    assert status == 1 and "pebbo serve" in report["items"][0]["fix"]
+
+    # Settings can still be changed. The next step is the same.
+    settings_before = (into / "settings.json").read_bytes()
+    assert main(["setup", "--set", "port=8300", "--data-dir", str(into), "--json"]) == 0
+    [following] = json.loads(capsys.readouterr().out)["next"]
+    assert "pebbo serve" in following
+    (into / "settings.json").write_bytes(settings_before)
+
+    # Serve looks for itself: it undoes the change and still does not start.
+    assert main(["serve", "--data-dir", str(into)]) == 1
+    assert "not released" in capsys.readouterr().err and not services.calls
+    assert not database.with_name("pebbo.sqlite3-journal").exists()
+    assert restored.standing(database) == "held" and reviewed(cli, into) == code
+    assert release(cli, into)[0] == 0 and restored.standing(database) == "free"
+
+
+def test_an_interrupted_ordinary_instance_waits_as_well_and_recovers_by_starting(
+    database: Path, data_dir: Path, services: Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = cut_off("rotate", database)
+
+    said = nothing_is_contacted(data_dir, services, monkeypatch)
+    assert "cut off" in said and "pebbo serve" in said
+
+    # The real command, without models and without listening.
+    started: list[str] = []
+
+    def repaired(step: str) -> Callable[..., None]:
+        def run(*_arguments: Any) -> None:
+            assert not database.with_name("pebbo.sqlite3-journal").exists() and not services.calls
+            started.append(step)
+
+        return run
+
+    monkeypatch.setenv("PEBBO_LLM_BASE_URL", f"{services.url}/v1")
+    monkeypatch.setenv("PEBBO_WHISPER_DEVICE", "cpu")
+    monkeypatch.setattr(ModelRouter, "refresh", repaired("router"))
+    monkeypatch.setattr("pebbo.voice.models.preload", repaired("models"))
+    monkeypatch.setattr("pebbo.voice.ollama_setup.warm_up", lambda *_model: None)
+    monkeypatch.setattr("uvicorn.run", lambda *_app, **_options: started.append("served"))
+    assert main(["serve", "--data-dir", str(data_dir)]) == 0 and started == ["router", "models", "served"]
+    assert stored(database) == before and restored.standing(database) == "free"
+
+
+@pytest.mark.parametrize("why", ["damaged", "a directory", "in use", "no access"])
+def test_nothing_is_contacted_while_the_database_cannot_be_read(
+    database: Path, data_dir: Path, services: Services, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    protected_instance(database)
+    with contextlib.ExitStack() as cleanup:
+        if why == "damaged":
+            database.write_bytes(b"damaged " * 200)
+        elif why == "a directory":
+            database.unlink()
+            database.mkdir()
+        elif why == "in use":
+            other = cleanup.enter_context(closing(sqlite3.connect(database, isolation_level=None)))
+            other.execute("BEGIN EXCLUSIVE")
+            connect = sqlite3.connect
+            # Without the wait of five seconds that comes with every look.
+            monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, **{"timeout": 0.0, **k}))
+        else:
+
+            def refused(_path: Path) -> bool:
+                raise PermissionError("synthetic")
+
+            monkeypatch.setattr(restored, "_exists", refused)
+        assert restored.standing(database) == "unreadable"
+        if why == "in use" and sys.platform == "win32":
+            monkeypatch.setitem(globals(), "files", lambda _directory: {})  # The lock covers the bytes.
+
+        said = nothing_is_contacted(data_dir, services, monkeypatch)
+    assert "cannot be read" in said and "pebbo doctor" in said and "journal" not in said
+
+
+def test_a_database_that_is_free_again_is_read_again(database: Path) -> None:
+    assert restored.standing(database) == "free"  # There is none yet.
+    protected_instance(database)
+    assert restored.standing(database) == "free"
+
+
+def test_settings_that_cannot_be_read_are_named(held: tuple[Path, SimpleNamespace], cli: Cli) -> None:
+    into, _old = held
+    code = reviewed(cli, into)
+    stored_settings = into / "settings.json"
+    aside = stored_settings.read_bytes()
+    stored_settings.unlink()
+    stored_settings.mkdir()  # Reading it fails for every user on every system.
+
+    for arguments in (("review",), ("release", "--reviewed", code)):
+        status, report = cli(*arguments, "--data-dir", into)
+        assert status == 1 and items(report) == {"settings": "failed"}
+        assert "settings.json cannot be read" in message(report, "settings")
+        assert (
+            "still held back" in message(report, "settings") and "settings.json" in report["items"][0]["fix"]
+        )
+    assert restored.standing(into / "pebbo.sqlite3") == "held"
+
+    stored_settings.rmdir()
+    stored_settings.write_bytes(aside)
+    assert reviewed(cli, into) == code
+
+
+def moved(database: Path, url: str) -> None:
+    """The light server has another address than the one the owner named as the home."""
+    sql(database, "UPDATE mcp_servers SET url = ? WHERE name = 'Licht'", url)
+
+
+def test_the_word_for_a_home_at_another_address_does_not_come_back(
+    database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, services: Services
+) -> None:
+    lived_in(database, services)
+    [(named,)] = sql(database, "SELECT url FROM mcp_servers WHERE name = 'Licht'")
+    moved(database, "http://192.168.1.99:8123/api/mcp")
+    sql(database, "INSERT INTO approval_homes VALUES (99, 'of a server that was removed', 0)")
+    source = sql(database, "SELECT * FROM approval_homes")
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+    code, report = cli("restore", target, "--into", into)
+
+    assert code == 0 and "2 server(s)" in message(report, "homes")
+    copy = into / "pebbo.sqlite3"
+    assert sql(copy, "SELECT * FROM approval_homes") == []
+    assert sql(database, "SELECT * FROM approval_homes") == source
+    code, report = cli("review", "--data-dir", into)
+    assert "every device action needs the owner" in message(report, "home")
+    assert release(cli, into)[0] == 0
+    moved(copy, named)  # Someone enters the old address again.
+    store = Store(copy)
+    assert not [server.name for server in store.mcp_servers() if mcp.is_home(store, server)]
+    assert len(approval_book(store).rules()) == 2
+    store.close()
+
+
+def test_the_release_forgets_a_home_whose_address_changed_since_the_restore(
+    held: tuple[Path, SimpleNamespace], cli: Cli
+) -> None:
+    into, _old = held
+    copy = into / "pebbo.sqlite3"
+    [(named,)] = sql(copy, "SELECT url FROM mcp_servers WHERE name = 'Licht'")
+    code = reviewed(cli, into)
+    moved(copy, "http://192.168.1.99:8123/api/mcp")
+    assert cli("release", "--data-dir", into, "--reviewed", code)[0] == 1
+
+    status, report = cli("review", "--data-dir", into)
+    assert status == 0 and items(report)["home"] == "ok" and "home-1" not in items(report)
+    assert release(cli, into)[0] == 0
+    assert sql(copy, "SELECT * FROM approval_homes") == []
+    moved(copy, named)
+    store = Store(copy)
+    assert not [server.name for server in store.mcp_servers() if mcp.is_home(store, server)]
+    store.close()
 
 
 def test_without_its_key_a_held_instance_is_not_released(

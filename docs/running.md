@@ -130,7 +130,7 @@ The copy in `backups` is not an [encrypted backup](backup.md#not-the-same-as-the
 If the process was killed or the power failed, run the same command again. It first undoes what was not finished and then starts over. Starting Pebbo undoes it as well. Until then:
 
 - **Keep `pebbo.sqlite3` and `pebbo.sqlite3-journal` together.** The second file is the journal of the unfinished change, and SQLite needs it to restore the state from before. Do not delete it, and do not copy, move or replace only one of the two.
-- `pebbo doctor` and `--dry-run` only read, so they cannot undo the change. They say that it was interrupted and change nothing.
+- `pebbo doctor` and `--dry-run` only read, so they cannot undo the change. They say that it was interrupted and change nothing. Until it is undone nobody can tell whether the instance is a [restored one that waits for its release](backup.md#if-the-review-cannot-read-the-instance), so `doctor` checks no models, services or port, and downloads and new services are refused.
 - An interrupted copy keeps the ending `.unfinished`. It is no backup, and it can contain credentials unencrypted. `pebbo doctor` names it, and no command deletes it, because another one could still be writing it. Delete it yourself when no `pebbo` command is running.
 - Every further attempt to encrypt makes another copy in `backups`.
 

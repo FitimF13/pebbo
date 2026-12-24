@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS {TABLE} (
 );
 """
 State = Literal["unfinished", "review", "released"]
+# What a look from outside says about a database. free: never restored, released, or not there yet.
+# interrupted: a change to it was cut off, and only a connection that may write can undo that.
+# unreadable: anything else that keeps it from being read, such as another program or damage.
+Standing = Literal["free", "held", "interrupted", "unreadable"]
 
 HEADER = "X-Pebbo-Restored"
 CONTROL_PATH = "/api/control/"
@@ -88,20 +92,46 @@ def found_in(db: sqlite3.Connection) -> Restored | None:
     return Restored(str(row[0]), row[1], float(row[2]), float(row[3])) if row else None
 
 
-def held(database: Path) -> bool:
-    """Whether this database waits for its release. Changes nothing.
+def standing(database: Path) -> Standing:
+    """Whether this database waits for its release, as far as reading can tell. Changes nothing.
 
-    A database that cannot be read counts as not held here. :class:`pebbo.store.Store` looks again
-    when it opens the database, and is the one that decides.
+    Whoever is about to contact, download or probe anything for the instance goes on only with
+    ``free``: a database that cannot be read may be one that nobody has reviewed. Starting the core
+    is different. :class:`pebbo.store.Store` undoes a change that was cut off, looks again and is the
+    one that decides, before anything else happens.
     """
-    if not database.exists():
-        return False
     try:
+        if not _exists(database):
+            return "free"
         with closing(vault.read_only(database)) as db:
             found = found_in(db)
-    except sqlite3.Error:
+    except sqlite3.Error as error:
+        return "interrupted" if vault.was_interrupted(error) else "unreadable"
+    except OSError:
+        return "unreadable"
+    return "free" if found is None or found.state == "released" else "held"
+
+
+def _exists(database: Path) -> bool:
+    """Unlike ``Path.exists``, a link that leads nowhere is there. Raises if nobody can tell."""
+    try:
+        database.lstat()
+    except (FileNotFoundError, NotADirectoryError):
         return False
-    return found is not None and found.state != "released"
+    return True
+
+
+def why_not(found: Standing) -> str:
+    """Why nothing is contacted, downloaded or probed for an instance that is not ``free``."""
+    if found == "held":
+        return str(NotReleased())
+    unknown = "so Pebbo cannot tell whether this instance was restored from a backup and still waits for its"
+    if found == "interrupted":
+        return (
+            f"An earlier change to the database was cut off, {unknown} release. Run 'pebbo serve' for this "
+            "instance: it undoes the unfinished change first, and does not start an instance that waits."
+        )
+    return f"The database cannot be read, {unknown} release. Run 'pebbo doctor'."
 
 
 class SamePage:
