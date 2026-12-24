@@ -503,6 +503,20 @@ def test_the_microphones_are_free_up_to_the_glass(changed: Changed) -> None:
         assert status(changed({"visor": plugged}), "open:microphones") == "FAIL"
 
 
+def test_the_grille_is_measured_where_the_source_puts_it(changed: Changed) -> None:
+    supplied = check_print.grille_area(changed())
+    height = "GRILLE_HEIGHT = 0.47"
+    for up in (-3.0, 3.0):
+        torso = SUPPLIED["torso"] + np.array([0, 0, up])
+        moved = {height: f"GRILLE_HEIGHT = 0.47 + {up} / TORSO_H"}
+        assert check_print.grille_area(changed({"torso": torso}, moved)) == pytest.approx(supplied, rel=0.01)
+        # Moved only in the file or only in the source, a part of it would not be counted.
+        for case in (changed({"torso": torso}), changed(edits=moved)):
+            found = run(case, "open:sound")["open:sound"]
+            assert found.status == "FAIL" and "beside its place" in found.text
+    assert status(changed(edits={height: ""}), "open:sound") == "open"
+
+
 def test_the_wires_need_a_way_out_of_plunger_and_guide(changed: Changed) -> None:
     case = changed()
     assert status(case, "mute:wires") == "FAIL"

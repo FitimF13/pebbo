@@ -5,9 +5,7 @@ overlaps a printed part. It ends with 0 only if every body is a valid solid, eve
 and shares (close to) nothing. Anything else is printed and ends with 1.
 It builds all parts anew with the CAD library. check_print.py checks the supplied STL files without it.
 
-Run it in the CAD environment from ../README.md, with build123d 0.13.0:
-
-    python check_fit.py
+Run it in the CAD environment from ../README.md.
 """
 
 from __future__ import annotations

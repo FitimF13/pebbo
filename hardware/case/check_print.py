@@ -884,7 +884,7 @@ def check_sound(case: Case, step: float = 0.25) -> Iterator[Result]:
 def grille_area(case: Case, step: float = 0.1) -> float:
     s = case.source
     half_width, half_height, _ = s.series("GRILLE", 3)
-    middle = s["Z_TORSO"] + s["TORSO_H"] * 0.47
+    middle = s["Z_TORSO"] + s["TORSO_H"] * s["GRILLE_HEIGHT"]
     window = (
         np.array([-half_width - 2, -math.inf, middle - half_height - 2]),
         np.array([half_width + 2, math.inf, middle + half_height + 2]),
@@ -892,9 +892,13 @@ def grille_area(case: Case, step: float = 0.1) -> float:
     found = crossings(case.solid("torso"), Y, step, window)
     # Only the wall counts, not the shelf of the bracket behind it, which is 3 mm wider than the bracket.
     wall = np.unique(found.ray[found.depth < case.box_y - s["BRACKET_D"] / 2 - 3.2])
-    x, z = ray_places(wall, step).T
-    across = ((x / (half_width + 1.2)) ** 2 + ((z - middle) / (half_height + 1.2)) ** 2 <= 1).sum()
-    return float(math.pi * (half_width + 1.2) * (half_height + 1.2) - across * step**2)
+    cover = box((0, 0, middle), (2 * half_width + 9, 1, 2 * half_height + 9))
+    x, z = ray_places(np.setdiff1d(crossings(cover, Y, step, window).ray, wall), step).T
+    inside = (x / (half_width + 1.2)) ** 2 + ((z - middle) / (half_height + 1.2)) ** 2 <= 1
+    beside = float((~inside).sum()) * step**2
+    if beside > 1.0:  # then a part of it is not counted, and too small a grille passes too easily
+        raise ValueError(f"{beside:.0f} mm2 of the grille are open beside its place in the source")
+    return float(inside.sum()) * step**2
 
 
 def check_breakout(case: Case) -> Iterator[Result]:

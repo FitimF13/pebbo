@@ -126,7 +126,7 @@ These need the real parts. Until then, the numbers in the source are assumptions
 | Name | What | If it is missing |
 | --- | --- | --- |
 | `PARTS` with all names of the list above. Further parts named `cap_...` belong to the cap, so `cap` (dome) and `cap_floor` work | parts to look for | `FAIL` |
-| The constants of `pebbo_case.py`, under their present names | sizes and places | `open`, or `assembly` `FAIL` without any further check if the place of a bought part depends on it, as with `FIT` or `BOX_D` |
+| The constants of `pebbo_case.py`, under their present names, also `GRILLE_HEIGHT` (middle of the grille as a share of `TORSO_H`) | sizes and places | `open`, or `assembly` `FAIL` without any further check if the place of a bought part depends on it, as with `FIT` or `BOX_D` |
 | `head_split_y()`, `torso_head_screws()`, `dowels()`, `mute_xy()`, `cap_center()`, `visor_front()`, `mic_z()`, `wing_root()`, `box_y()`, built from arithmetic and `box_front_y()` only | places of screws, dowels and openings. `box_front_y()` itself is read off the back of the visor | `open` |
 | `PLUNGER_GUIDE_GAP`, `PLUNGER_CAP_GAP` | clearance on each side in mm | `open` |
 | `source.sha256` next to the STL files | SHA-256 of the source as UTF-8 with `\n` line ends, in hexadecimal, as the first word | `open` |

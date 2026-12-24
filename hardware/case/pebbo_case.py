@@ -7,9 +7,8 @@ two angel-wing fins with two glowing slots each, a glowing ring and a puffy lave
 All concept proportions are kept. Because the BOX-3 (66 x 61 mm) is taller than the
 concept's display module, everything is scaled by ``K``.
 
-Run with build123d (Apache-2.0) to regenerate the STL and STEP files in ``print/``:
-
-    uv run --with build123d python pebbo_case.py
+Run it in the CAD environment from ../README.md to regenerate the STL and STEP files in ``print/``.
+It needs build123d (Apache-2.0).
 
 Coordinates: millimetres, Z up, the face looks towards -Y. The BOX-3 main unit stays closed
 (its glass, speaker box and microphone covers are glued in by Espressif and tuned for its
@@ -414,6 +413,7 @@ def mute_plunger() -> Part:
 
 # Torso ---------------------------------------------------------------------
 GRILLE = (35.0 * K / 2, 20.0 * K / 2, 3.3)  # half width, half height, pitch
+GRILLE_HEIGHT = 0.47  # middle of the grille, as a share of the torso's height
 
 
 def torso_radius(z: float) -> float:
@@ -506,7 +506,7 @@ def torso() -> Part:
         body -= Pos(x, y, TORSO_H - 3.0) * Cylinder(CLEAR_M3 / 2, 3.0, align=BOTTOM)
     # Oval dot grille on the front, staggered rows like the concept.
     half_w, half_h, pitch = GRILLE
-    z_mid = TORSO_H * 0.47
+    z_mid = TORSO_H * GRILLE_HEIGHT
     rows = int(half_h * 2 / (pitch * 0.87)) + 1
     for row in range(rows):
         z = z_mid + (row - (rows - 1) / 2) * pitch * 0.87

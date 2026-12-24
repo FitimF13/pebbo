@@ -56,14 +56,18 @@ uv run python ../hardware/case/check_print.py     # the supplied STL files; ends
 
 It needs neither the CAD library nor the network. It checks the files, not a printed part.
 
-To change a size, edit the constants at the top of [case/pebbo_case.py](case/pebbo_case.py) and run:
+To change a size, edit the constants at the top of [case/pebbo_case.py](case/pebbo_case.py) and run it in the CAD environment. All three scripts share this one. Installing it needs the internet, running them does not:
 
 ```sh
 cd hardware/case
-uv run --with build123d==0.13.0 python pebbo_case.py      # writes print/*.stl and *.step
-uv run --with build123d==0.13.0 python check_fit.py       # no part may overlap another or the BOX-3
-uv run --with vtk==9.7.2 --with pillow==13.0.0 --with build123d==0.13.0 python render.py   # preview images
+uv venv --python 3.12 .venv
+uv pip install --exclude-newer 2026-11-21 build123d==0.13.0 vtk==9.7.2 pillow==13.0.0
+.venv/Scripts/python pebbo_case.py      # writes print/*.stl and *.step; .venv/bin/python on Linux and macOS
+.venv/Scripts/python check_fit.py       # no part may overlap another or the BOX-3
+.venv/Scripts/python render.py          # preview images
 ```
+
+The date keeps out every package published later, also those that these three install, so the same versions are chosen each time. Whoever raises a version moves the date as well, to at least 7 days before the day of the change.
 
 `check_fit.py` builds the parts anew, places the BOX-3, its bracket and the LED ring and ends with 1 if anything collides. It also ends with 1, with the line `NOT CHECKED`, if a body is empty or not valid, or if the library cannot work out an intersection or gives an impossible volume. It does not notice loose pieces, parts that cannot be put in, or a damaged export. Run `check_print.py` after every export for that. The BOX-3 position is computed: as far forward as the head allows, so its screen sits close to the visor. Seen from 30 degrees above, nothing of the screen is hidden. From 38 degrees (a seated person at a desk), about 2 mm are.
 
