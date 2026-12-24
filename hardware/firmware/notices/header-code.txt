@@ -1,224 +1,1866 @@
-# Headers that the line tables of the checked build name as the origin of instructions in the image:
-# path, bytes of instructions, objects with such instructions. esp-idf/ is the pinned ESP-IDF,
-# xiaozhi-esp32/ the firmware sources with their components, compiler/ the compiler package.
-compiler/picolibc/include/ctype.h	164	5
-compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/gthr-default.h	797	15
-compiler/xtensa-esp-elf/include/c++/15.2.0/array	230	1
-compiler/xtensa-esp-elf/include/c++/15.2.0/atomic	131	9
-compiler/xtensa-esp-elf/include/c++/15.2.0/bit	10	4
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/alloc_traits.h	376	7
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/allocator.h	74	10
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/atomic_base.h	957	11
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/atomic_wait.h	384	17
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.h	15465	35
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.tcc	4711	27
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/char_traits.h	3264	32
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/charconv.h	1126	3
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/chrono.h	194	5
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/deque.tcc	1167	4
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/invoke.h	97	4
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/move.h	1480	18
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/new_allocator.h	2635	33
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/predefined_ops.h	139	6
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_base.h	9	2
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr.h	250	4
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr_base.h	1497	5
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_function.h	10917	29
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_mutex.h	689	15
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_algo.h	1843	8
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_algobase.h	1782	28
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_construct.h	1271	18
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_deque.h	1889	4
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_function.h	76	5
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_heap.h	644	2
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator.h	951	13
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator_base_funcs.h	263	12
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_map.h	239	5
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_pair.h	61	3
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_tempbuf.h	80	1
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_tree.h	2601	6
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_uninitialized.h	1259	18
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_vector.h	4520	19
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/string_view.tcc	29	2
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unique_lock.h	578	6
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unique_ptr.h	2358	18
-compiler/xtensa-esp-elf/include/c++/15.2.0/bits/vector.tcc	1685	15
-compiler/xtensa-esp-elf/include/c++/15.2.0/charconv	317	2
-compiler/xtensa-esp-elf/include/c++/15.2.0/cmath	35	2
-compiler/xtensa-esp-elf/include/c++/15.2.0/compare	31	6
-compiler/xtensa-esp-elf/include/c++/15.2.0/condition_variable	166	4
-compiler/xtensa-esp-elf/include/c++/15.2.0/expected	523	8
-compiler/xtensa-esp-elf/include/c++/15.2.0/ext/aligned_buffer.h	14	2
-compiler/xtensa-esp-elf/include/c++/15.2.0/ext/atomicity.h	229	5
-compiler/xtensa-esp-elf/include/c++/15.2.0/ext/string_conversions.h	141	1
-compiler/xtensa-esp-elf/include/c++/15.2.0/initializer_list	11	1
-compiler/xtensa-esp-elf/include/c++/15.2.0/optional	594	5
-compiler/xtensa-esp-elf/include/c++/15.2.0/string_view	316	10
-compiler/xtensa-esp-elf/include/c++/15.2.0/tuple	214	16
-compiler/xtensa-esp-elf/include/c++/15.2.0/variant	531	1
-esp-idf/components/bootloader_support/include/bootloader_memory_utils.h	57	1
-esp-idf/components/bootloader_support/include/bootloader_util.h	55	1
-esp-idf/components/esp-tls/private_include/esp_tls_mbedtls.h	24	1
-esp-idf/components/esp_hal_ana_conv/esp32s3/include/hal/adc_ll.h	2103	4
-esp-idf/components/esp_hal_ana_conv/esp32s3/include/hal/temperature_sensor_ll.h	307	2
-esp-idf/components/esp_hal_clock/esp32s3/include/hal/clk_gate_ll.h	543	1
-esp-idf/components/esp_hal_clock/esp32s3/include/hal/clk_tree_ll.h	3160	6
-esp-idf/components/esp_hal_dma/esp32s3/include/hal/gdma_ll.h	1105	3
-esp-idf/components/esp_hal_dma/include/hal/dma_types.h	16	1
-esp-idf/components/esp_hal_gpio/esp32s3/include/hal/gpio_ll.h	1835	4
-esp-idf/components/esp_hal_gpio/esp32s3/include/hal/rtc_io_ll.h	684	4
-esp-idf/components/esp_hal_gpspi/esp32s3/include/hal/spi_ll.h	3276	5
-esp-idf/components/esp_hal_i2c/esp32s3/include/hal/i2c_ll.h	2822	3
-esp-idf/components/esp_hal_i2s/esp32s3/include/hal/i2s_ll.h	4471	6
-esp-idf/components/esp_hal_ledc/esp32s3/include/hal/ledc_ll.h	655	2
-esp-idf/components/esp_hal_mspi/esp32s3/include/hal/gpspi_flash_ll.h	1500	2
-esp-idf/components/esp_hal_mspi/esp32s3/include/hal/mspi_ll.h	996	4
-esp-idf/components/esp_hal_mspi/esp32s3/include/hal/spi_flash_encrypted_ll.h	155	1
-esp-idf/components/esp_hal_mspi/esp32s3/include/hal/spimem_flash_ll.h	3644	4
-esp-idf/components/esp_hal_mspi/spi_flash_hal_common.inc	487	2
-esp-idf/components/esp_hal_pmu/esp32s3/include/hal/brownout_ll.h	369	3
-esp-idf/components/esp_hal_pmu/esp32s3/include/hal/rtc_cntl_ll.h	38	1
-esp-idf/components/esp_hal_regi2c/esp32s3/include/hal/regi2c_ctrl_ll.h	133	3
-esp-idf/components/esp_hal_rmt/esp32s3/include/hal/rmt_ll.h	1794	3
-esp-idf/components/esp_hal_rtc_timer/esp32s3/include/hal/rtc_timer_ll.h	75	2
-esp-idf/components/esp_hal_security/esp32s3/include/hal/aes_ll.h	407	3
-esp-idf/components/esp_hal_security/esp32s3/include/hal/ds_ll.h	239	3
-esp-idf/components/esp_hal_security/esp32s3/include/hal/hmac_ll.h	293	2
-esp-idf/components/esp_hal_security/esp32s3/include/hal/mpi_ll.h	331	2
-esp-idf/components/esp_hal_security/esp32s3/include/hal/mpu_ll.h	84	1
-esp-idf/components/esp_hal_security/esp32s3/include/hal/sha_ll.h	227	2
-esp-idf/components/esp_hal_systimer/esp32s3/include/hal/systimer_ll.h	653	3
-esp-idf/components/esp_hal_timg/esp32s3/include/hal/timg_ll.h	294	3
-esp-idf/components/esp_hal_uart/esp32s3/include/hal/uart_ll.h	530	7
-esp-idf/components/esp_hal_usb/esp32s3/include/hal/usb_serial_jtag_ll.h	139	3
-esp-idf/components/esp_http_server/include/esp_http_server.h	31	1
-esp-idf/components/esp_http_server/src/port/esp32/osal.h	52	1
-esp-idf/components/esp_hw_support/include/esp_cpu.h	186	5
-esp-idf/components/esp_hw_support/include/esp_memory_utils.h	483	12
-esp-idf/components/esp_hw_support/include/spinlock.h	395	5
-esp-idf/components/esp_lcd/priv_include/esp_lcd_common.h	54	1
-esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h	455	13
-esp-idf/components/freertos/FreeRTOS-Kernel/portable/xtensa/include/freertos/portmacro.h	4052	54
-esp-idf/components/freertos/esp_additions/freertos_tasks_c_additions.h	645	1
-esp-idf/components/freertos/esp_additions/include/esp_private/freertos_idf_additions_priv.h	35	2
-esp-idf/components/freertos/esp_additions/include/freertos/idf_additions.h	81	4
-esp-idf/components/hal/esp32s3/include/hal/cache_ll.h	1485	6
-esp-idf/components/hal/esp32s3/include/hal/cpu_utility_ll.h	260	2
-esp-idf/components/hal/esp32s3/include/hal/crosscore_int_ll.h	39	1
-esp-idf/components/hal/esp32s3/include/hal/efuse_ll.h	405	3
-esp-idf/components/hal/esp32s3/include/hal/memprot_ll.h	2449	1
-esp-idf/components/hal/esp32s3/include/hal/mmu_ll.h	457	3
-esp-idf/components/hal/esp32s3/include/hal/rng_ll.h	23	2
-esp-idf/components/hal/esp32s3/include/hal/sar_ctrl_ll.h	121	1
-esp-idf/components/hal/include/hal/hal_utils.h	60	1
-esp-idf/components/heap/heap_private.h	114	2
-esp-idf/components/heap/multi_heap_platform.h	15	1
-esp-idf/components/heap/tlsf/tlsf_block_functions.h	862	2
-esp-idf/components/heap/tlsf/tlsf_control_functions.h	3063	1
-esp-idf/components/log/include/esp_log_level.h	433	37
-esp-idf/components/lwip/include/apps/dhcpserver/dhcpserver.h	5	1
-esp-idf/components/lwip/include/lwip/netdb.h	105	3
-esp-idf/components/lwip/include/lwip/sockets.h	1097	13
-esp-idf/components/lwip/port/include/lwipopts.h	10	1
-esp-idf/components/mbedtls/mbedtls/include/mbedtls/ssl.h	12	2
-esp-idf/components/mbedtls/mbedtls/library/mbedtls_utils.h	132	3
-esp-idf/components/mbedtls/mbedtls/library/ssl_ciphersuites_internal.h	95	3
-esp-idf/components/mbedtls/mbedtls/library/ssl_misc.h	944	5
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/alignment.h	2532	11
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/psa_crypto_driver_wrappers.h	1832	1
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/psa_crypto_slot_management.h	99	2
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/tf_psa_crypto_common.h	991	8
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/cipher.h	97	6
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum_core.h	2	1
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum_internal.h	10	2
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/ctr.h	53	1
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/extras/pk_internal.h	311	3
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/md.h	55	3
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/private/pk_private.h	55	2
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/psa_util.h	6	2
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_extra.h	14	3
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_struct.h	1008	18
-esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/utilities/constant_time_impl.h	939	10
-esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_opaque_common.h	16	2
-esp-idf/components/mbedtls/port/sha/core/include/esp_sha_internal.h	18	3
-esp-idf/components/nvs_flash/include/nvs_handle.hpp	170	1
-esp-idf/components/nvs_flash/src/compressed_enum_table.hpp	205	2
-esp-idf/components/nvs_flash/src/intrusive_list.h	893	7
-esp-idf/components/nvs_flash/src/nvs_handle_simple.hpp	13	1
-esp-idf/components/nvs_flash/src/nvs_item_hash_list.hpp	12	1
-esp-idf/components/nvs_flash/src/nvs_memory_management.hpp	224	8
-esp-idf/components/nvs_flash/src/nvs_page.hpp	110	3
-esp-idf/components/nvs_flash/src/nvs_partition_manager.hpp	17	1
-esp-idf/components/nvs_flash/src/nvs_storage.hpp	43	2
-esp-idf/components/nvs_flash/src/nvs_types.hpp	155	2
-esp-idf/components/vfs/private_include/esp_vfs_private.h	95	2
-esp-idf/components/wpa_supplicant/esp_supplicant/src/crypto/p256_common.h	1215	2
-esp-idf/components/wpa_supplicant/include/utils/wpabuf.h	486	8
-esp-idf/components/wpa_supplicant/port/include/os.h	76	1
-esp-idf/components/wpa_supplicant/src/ap/wpa_auth.h	34	2
-esp-idf/components/wpa_supplicant/src/common/defs.h	63	2
-esp-idf/components/wpa_supplicant/src/common/wpa_common.h	39	1
-esp-idf/components/wpa_supplicant/src/utils/common.h	1720	14
-esp-idf/components/wpa_supplicant/src/utils/const_time.h	249	2
-esp-idf/components/wpa_supplicant/src/utils/list.h	193	4
-esp-idf/components/xtensa/include/esp_cpu_utils.h	62	1
-esp-idf/components/xtensa/include/xt_utils.h	863	39
-esp-idf/components/xtensa/include/xtensa/semihosting.h	8	1
-xiaozhi-esp32/main/application.h	580	8
-xiaozhi-esp32/main/assets.h	323	5
-xiaozhi-esp32/main/assets/lang_config.h	180	3
-xiaozhi-esp32/main/audio/audio_codec.h	56	5
-xiaozhi-esp32/main/audio/audio_service.h	179	2
-xiaozhi-esp32/main/audio/demuxer/ogg_demuxer.h	92	2
-xiaozhi-esp32/main/audio/engines/afe_audio_engine.h	24	1
-xiaozhi-esp32/main/audio/fixed_queue.h	595	1
-xiaozhi-esp32/main/audio/wake_words/custom_wake_word.h	44	1
-xiaozhi-esp32/main/audio/wake_words/wake_word_audio_cache.h	24	2
-xiaozhi-esp32/main/boards/common/board.h	276	6
-xiaozhi-esp32/main/boards/common/wifi_board.h	55	1
-xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/core_address.h	30	2
-xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/core_only_network.h	128	2
-xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/touch_panel.h	11	1
-xiaozhi-esp32/main/cjson_utils.h	39	3
-xiaozhi-esp32/main/device_state_machine.h	10	1
-xiaozhi-esp32/main/display/display.h	652	6
-xiaozhi-esp32/main/display/lcd_display.h	84	1
-xiaozhi-esp32/main/display/lvgl_display/dynamic_glyph_cache.h	133	2
-xiaozhi-esp32/main/display/lvgl_display/emoji_collection.h	5	1
-xiaozhi-esp32/main/display/lvgl_display/lvgl_display.h	21	1
-xiaozhi-esp32/main/display/lvgl_display/lvgl_font.h	82	3
-xiaozhi-esp32/main/display/lvgl_display/lvgl_image.h	48	1
-xiaozhi-esp32/main/display/lvgl_display/lvgl_theme.h	848	5
-xiaozhi-esp32/main/display/lvgl_psram_pool.h	45	1
-xiaozhi-esp32/main/display/text_glyph.h	559	4
-xiaozhi-esp32/main/led/led.h	25	1
-xiaozhi-esp32/main/mcp_server.h	2421	2
-xiaozhi-esp32/main/notify/notify_player.h	88	2
-xiaozhi-esp32/main/ota.h	9	1
-xiaozhi-esp32/main/protocols/protocol.h	127	3
-xiaozhi-esp32/main/settings.h	77	5
-xiaozhi-esp32/managed_components/78__esp-ml307/include/http.h	65	2
-xiaozhi-esp32/managed_components/78__esp-ml307/include/http_client.h	122	1
-xiaozhi-esp32/managed_components/78__esp-ml307/include/mqtt.h	248	2
-xiaozhi-esp32/managed_components/78__esp-ml307/include/network_error.h	101	4
-xiaozhi-esp32/managed_components/78__esp-ml307/include/tcp.h	204	3
-xiaozhi-esp32/managed_components/78__esp-ml307/include/udp.h	86	2
-xiaozhi-esp32/managed_components/78__esp-ml307/include/web_socket.h	24	1
-xiaozhi-esp32/managed_components/78__esp-ml307/src/esp/esp_resolve.h	159	2
-xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/ssid_manager.h	241	4
-xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/wifi_configuration_ap.h	6	1
-xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/wifi_manager.h	176	2
-xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/wifi_station.h	159	2
-xiaozhi-esp32/managed_components/78__xiaozhi-fonts/include/material_symbols.h	42	1
-xiaozhi-esp32/managed_components/78__xiaozhi-fonts/include/noto_emoji.h	48	1
-xiaozhi-esp32/managed_components/espressif__mqtt/lib/include/mqtt_msg.h	122	2
-xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_style.h	376	11
-xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_style_gen.h	8017	25
-xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_buf.h	59	3
-xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_area.h	687	19
-xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_array.h	22	2
-xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_bidi.h	10	1
-xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_color.h	1709	7
-xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_style.h	388	4
-xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_text_private.h	387	3
-xiaozhi-esp32/managed_components/lvgl__lvgl/src/stdlib/lv_string.h	741	37
+# The headers whose instructions are in the checked image. Written by read_build.py.
+# Below each: the licences and copyright lines it states itself, then every object with such
+# instructions and their bytes. Constants, macros and data layouts do not show here.
+compiler/picolibc/include/ctype.h
+	licence	BSD
+	copyright	Copyright (c) 1991, 1993 The Regents of the University of California. All rights reserved.
+	copyright	c) UNIX System Laboratories, Inc.
+	code	libespressif__cjson.a(cJSON.c.obj)	20
+	code	liblwip.a(dns.c.obj)	25
+	code	liblwip.a(ip4_addr.c.obj)	24
+	code	liblwip.a(ip6_addr.c.obj)	49
+	code	libmqtt_utils_lib.a(mqtt_utils.c.obj)	46
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/gthr-default.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 1997-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	42
+	code	lib78__esp-ml307.a(http_client.cc.obj)	75
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	24
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	31
+	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	79
+	code	libmain.a(afe_audio_engine.cc.obj)	81
+	code	libmain.a(application.cc.obj)	25
+	code	libmain.a(audio_service.cc.obj)	109
+	code	libmain.a(box_audio_codec.cc.obj)	26
+	code	libmain.a(circular_strip.cc.obj)	28
+	code	libmain.a(custom_wake_word.cc.obj)	72
+	code	libmain.a(device_state_machine.cc.obj)	18
+	code	libmain.a(notify_player.cc.obj)	86
+	code	libmain.a(pebbo_box3_board.cc.obj)	28
+	code	libmain.a(wake_word_audio_cache.cc.obj)	22
+compiler/xtensa-esp-elf/include/c++/15.2.0/array
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2007-2025 Free Software Foundation, Inc.
+	code	libmain.a(audio_service.cc.obj)	230
+compiler/xtensa-esp-elf/include/c++/15.2.0/atomic
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2008-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	10
+	code	lib78__esp-ml307.a(http_client.cc.obj)	5
+	code	libmain.a(afe_audio_engine.cc.obj)	3
+	code	libmain.a(application.cc.obj)	8
+	code	libmain.a(audio_service.cc.obj)	10
+	code	libmain.a(circular_strip.cc.obj)	14
+	code	libmain.a(device_state_machine.cc.obj)	18
+	code	libmain.a(lvgl_display.cc.obj)	17
+	code	libmain.a(wifi_board.cc.obj)	8
+compiler/xtensa-esp-elf/include/c++/15.2.0/bit
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2018-2025 Free Software Foundation, Inc.
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	3
+	code	libmain.a(core_address.cc.obj)	2
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	3
+	code	libmain.a(ota.cc.obj)	2
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/alloc_traits.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2011-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	47
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	6
+	code	libmain.a(afe_audio_engine.cc.obj)	83
+	code	libmain.a(application.cc.obj)	32
+	code	libmain.a(custom_wake_word.cc.obj)	110
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	89
+	code	libmain.a(lvgl_display.cc.obj)	9
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/allocator.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1996-1997 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	9
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	15
+	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	3
+	code	libmain.a(application.cc.obj)	6
+	code	libmain.a(assets.cc.obj)	9
+	code	libmain.a(core_only_network.cc.obj)	2
+	code	libmain.a(mcp_server.cc.obj)	18
+	code	libmain.a(notify_player.cc.obj)	3
+	code	libmain.a(protocol.cc.obj)	3
+	code	libmain.a(websocket_protocol.cc.obj)	6
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/atomic_base.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2008-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	61
+	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	86
+	code	lib78__esp-ml307.a(esp_udp.cc.obj)	88
+	code	lib78__esp-ml307.a(http_client.cc.obj)	9
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	112
+	code	lib78__esp-wifi-connect.a(dns_server.cc.obj)	29
+	code	libmain.a(afe_audio_engine.cc.obj)	151
+	code	libmain.a(audio_service.cc.obj)	81
+	code	libmain.a(core_only_network.cc.obj)	84
+	code	libmain.a(custom_wake_word.cc.obj)	98
+	code	libmain.a(pebbo_box3_board.cc.obj)	122
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/atomic_wait.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2020-2025 Free Software Foundation, Inc.
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	14
+	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	14
+	code	libmain.a(application.cc.obj)	28
+	code	libmain.a(assets.cc.obj)	29
+	code	libmain.a(audio_service.cc.obj)	15
+	code	libmain.a(board.cc.obj)	14
+	code	libmain.a(circular_strip.cc.obj)	15
+	code	libmain.a(custom_wake_word.cc.obj)	14
+	code	libmain.a(lcd_display.cc.obj)	14
+	code	libmain.a(lvgl_display.cc.obj)	42
+	code	libmain.a(main.cc.obj)	15
+	code	libmain.a(mcp_server.cc.obj)	14
+	code	libmain.a(pebbo_box3_board.cc.obj)	42
+	code	libmain.a(protocol.cc.obj)	14
+	code	libmain.a(text_glyph_payload.cc.obj)	14
+	code	libmain.a(websocket_protocol.cc.obj)	15
+	code	libmain.a(wifi_board.cc.obj)	29
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 1997-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(esp_mqtt.cc.obj)	121
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	93
+	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	52
+	code	lib78__esp-ml307.a(esp_udp.cc.obj)	40
+	code	lib78__esp-ml307.a(http_client.cc.obj)	1278
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	639
+	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	257
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	389
+	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	110
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	195
+	code	libmain.a(afe_audio_engine.cc.obj)	205
+	code	libmain.a(application.cc.obj)	786
+	code	libmain.a(assets.cc.obj)	351
+	code	libmain.a(audio_codec.cc.obj)	71
+	code	libmain.a(audio_service.cc.obj)	14
+	code	libmain.a(backlight.cc.obj)	24
+	code	libmain.a(board.cc.obj)	1165
+	code	libmain.a(core_address.cc.obj)	54
+	code	libmain.a(core_only_network.cc.obj)	201
+	code	libmain.a(custom_wake_word.cc.obj)	111
+	code	libmain.a(display.cc.obj)	85
+	code	libmain.a(emoji_collection.cc.obj)	74
+	code	libmain.a(lcd_display.cc.obj)	50
+	code	libmain.a(lvgl_display.cc.obj)	90
+	code	libmain.a(lvgl_theme.cc.obj)	113
+	code	libmain.a(mcp_server.cc.obj)	2141
+	code	libmain.a(notify_player.cc.obj)	358
+	code	libmain.a(ota.cc.obj)	1029
+	code	libmain.a(pebbo_box3_board.cc.obj)	173
+	code	libmain.a(protocol.cc.obj)	582
+	code	libmain.a(settings.cc.obj)	90
+	code	libmain.a(system_info.cc.obj)	59
+	code	libmain.a(text_glyph_payload.cc.obj)	23
+	code	libmain.a(websocket_protocol.cc.obj)	743
+	code	libmain.a(wifi_board.cc.obj)	404
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.tcc
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 1997-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(esp_mqtt.cc.obj)	151
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	94
+	code	lib78__esp-ml307.a(http_client.cc.obj)	193
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	152
+	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	165
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	34
+	code	libmain.a(afe_audio_engine.cc.obj)	110
+	code	libmain.a(application.cc.obj)	154
+	code	libmain.a(assets.cc.obj)	5
+	code	libmain.a(audio_codec.cc.obj)	5
+	code	libmain.a(board.cc.obj)	78
+	code	libmain.a(core_address.cc.obj)	68
+	code	libmain.a(core_only_network.cc.obj)	140
+	code	libmain.a(custom_wake_word.cc.obj)	155
+	code	libmain.a(display.cc.obj)	38
+	code	libmain.a(emoji_collection.cc.obj)	17
+	code	libmain.a(lvgl_display.cc.obj)	120
+	code	libmain.a(lvgl_theme.cc.obj)	46
+	code	libmain.a(mcp_server.cc.obj)	122
+	code	libmain.a(notify_player.cc.obj)	62
+	code	libmain.a(ota.cc.obj)	250
+	code	libmain.a(pebbo_box3_board.cc.obj)	112
+	code	libmain.a(protocol.cc.obj)	152
+	code	libmain.a(settings.cc.obj)	33
+	code	libmain.a(system_info.cc.obj)	115
+	code	libmain.a(websocket_protocol.cc.obj)	333
+	code	libmain.a(wifi_board.cc.obj)	80
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/char_traits.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 1997-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(esp_mqtt.cc.obj)	33
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	27
+	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	3
+	code	lib78__esp-ml307.a(esp_udp.cc.obj)	3
+	code	lib78__esp-ml307.a(http_client.cc.obj)	236
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	142
+	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	64
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	70
+	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	6
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	44
+	code	libmain.a(afe_audio_engine.cc.obj)	71
+	code	libmain.a(application.cc.obj)	132
+	code	libmain.a(assets.cc.obj)	85
+	code	libmain.a(audio_codec.cc.obj)	46
+	code	libmain.a(board.cc.obj)	39
+	code	libmain.a(core_address.cc.obj)	66
+	code	libmain.a(core_only_network.cc.obj)	25
+	code	libmain.a(custom_wake_word.cc.obj)	34
+	code	libmain.a(display.cc.obj)	9
+	code	libmain.a(emoji_collection.cc.obj)	43
+	code	libmain.a(lvgl_display.cc.obj)	21
+	code	libmain.a(lvgl_theme.cc.obj)	33
+	code	libmain.a(mcp_server.cc.obj)	266
+	code	libmain.a(notify_player.cc.obj)	103
+	code	libmain.a(ota.cc.obj)	184
+	code	libmain.a(pebbo_box3_board.cc.obj)	36
+	code	libmain.a(protocol.cc.obj)	53
+	code	libmain.a(settings.cc.obj)	42
+	code	libmain.a(system_info.cc.obj)	31
+	code	libmain.a(text_glyph_payload.cc.obj)	22
+	code	libmain.a(websocket_protocol.cc.obj)	123
+	code	libmain.a(wifi_board.cc.obj)	12
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/charconv.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2017-2025 Free Software Foundation, Inc.
+	code	libmain.a(board.cc.obj)	154
+	code	libmain.a(mcp_server.cc.obj)	331
+	code	libmain.a(websocket_protocol.cc.obj)	155
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/chrono.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2008-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	97
+	code	libmain.a(audio_service.cc.obj)	49
+	code	libmain.a(lvgl_display.cc.obj)	8
+	code	libmain.a(protocol.cc.obj)	32
+	code	libmain.a(websocket_protocol.cc.obj)	8
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/deque.tcc
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1997 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	243
+	code	libmain.a(afe_audio_engine.cc.obj)	302
+	code	libmain.a(application.cc.obj)	131
+	code	libmain.a(custom_wake_word.cc.obj)	370
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/invoke.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2016-2025 Free Software Foundation, Inc.
+	code	libmain.a(application.cc.obj)	16
+	code	libmain.a(lcd_display.cc.obj)	2
+	code	libmain.a(mcp_server.cc.obj)	76
+	code	libmain.a(websocket_protocol.cc.obj)	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/move.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2007-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	92
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	41
+	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	64
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	151
+	code	libmain.a(afe_audio_engine.cc.obj)	123
+	code	libmain.a(application.cc.obj)	298
+	code	libmain.a(audio_service.cc.obj)	129
+	code	libmain.a(button.cc.obj)	28
+	code	libmain.a(circular_strip.cc.obj)	28
+	code	libmain.a(core_only_network.cc.obj)	64
+	code	libmain.a(custom_wake_word.cc.obj)	36
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	30
+	code	libmain.a(lvgl_display.cc.obj)	6
+	code	libmain.a(lvgl_gif.cc.obj)	34
+	code	libmain.a(notify_player.cc.obj)	169
+	code	libmain.a(protocol.cc.obj)	120
+	code	libmain.a(websocket_protocol.cc.obj)	18
+	code	libmain.a(wifi_board.cc.obj)	28
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/new_allocator.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(esp_mqtt.cc.obj)	24
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	9
+	code	lib78__esp-ml307.a(http_client.cc.obj)	140
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	112
+	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	122
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	62
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	54
+	code	libmain.a(afe_audio_engine.cc.obj)	282
+	code	libmain.a(application.cc.obj)	160
+	code	libmain.a(assets.cc.obj)	99
+	code	libmain.a(audio_codec.cc.obj)	18
+	code	libmain.a(audio_service.cc.obj)	86
+	code	libmain.a(board.cc.obj)	9
+	code	libmain.a(circular_strip.cc.obj)	39
+	code	libmain.a(core_address.cc.obj)	8
+	code	libmain.a(core_only_network.cc.obj)	9
+	code	libmain.a(custom_wake_word.cc.obj)	272
+	code	libmain.a(device_state_machine.cc.obj)	81
+	code	libmain.a(display.cc.obj)	20
+	code	libmain.a(emoji_collection.cc.obj)	54
+	code	libmain.a(lcd_display.cc.obj)	48
+	code	libmain.a(lvgl_display.cc.obj)	37
+	code	libmain.a(lvgl_theme.cc.obj)	40
+	code	libmain.a(mcp_server.cc.obj)	141
+	code	libmain.a(notify_player.cc.obj)	25
+	code	libmain.a(ota.cc.obj)	44
+	code	libmain.a(pebbo_box3_board.cc.obj)	9
+	code	libmain.a(protocol.cc.obj)	9
+	code	libmain.a(settings.cc.obj)	9
+	code	libmain.a(system_info.cc.obj)	23
+	code	libmain.a(text_glyph_payload.cc.obj)	74
+	code	libmain.a(websocket_protocol.cc.obj)	44
+	code	libmain.a(wifi_board.cc.obj)	9
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/predefined_ops.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2013-2025 Free Software Foundation, Inc.
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	40
+	code	libmain.a(application.cc.obj)	7
+	code	libmain.a(lvgl_display.cc.obj)	3
+	code	libmain.a(mcp_server.cc.obj)	3
+	code	libnvs_flash.a(nvs_partition_manager.cpp.obj)	2
+	code	libnvs_flash.a(nvs_storage.cpp.obj)	84
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_base.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2019-2025 Free Software Foundation, Inc.
+	code	libmain.a(afe_audio_engine.cc.obj)	3
+	code	libmain.a(websocket_protocol.cc.obj)	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr.h
+	licence	BSL-1.0
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2007-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 2001, 2002, 2003 Peter Dimov and Multi Media Ltd.
+	copyright	Copyright (C) 1998, 1999 Greg Colvin and Beman Dawes.
+	copyright	Copyright (C) 2001, 2002, 2003 Peter Dimov
+	copyright	Copyright (C) 2002 Peter Dimov
+	code	libmain.a(assets.cc.obj)	7
+	code	libmain.a(lcd_display.cc.obj)	141
+	code	libmain.a(lvgl_display.cc.obj)	78
+	code	libmain.a(websocket_protocol.cc.obj)	24
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr_base.h
+	licence	BSL-1.0
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2007-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 2001, 2002, 2003 Peter Dimov and Multi Media Ltd.
+	copyright	Copyright (C) 1998, 1999 Greg Colvin and Beman Dawes.
+	copyright	Copyright (C) 2001, 2002, 2003 Peter Dimov
+	copyright	Copyright (C) 2002 Peter Dimov
+	code	libmain.a(assets.cc.obj)	441
+	code	libmain.a(lcd_display.cc.obj)	458
+	code	libmain.a(lvgl_display.cc.obj)	92
+	code	libmain.a(lvgl_theme.cc.obj)	48
+	code	libmain.a(websocket_protocol.cc.obj)	315
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_function.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2004-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(esp_mqtt.cc.obj)	68
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	58
+	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	59
+	code	lib78__esp-ml307.a(esp_udp.cc.obj)	41
+	code	lib78__esp-ml307.a(http_client.cc.obj)	126
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	426
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	62
+	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	436
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	213
+	code	libmain.a(afe_audio_engine.cc.obj)	313
+	code	libmain.a(application.cc.obj)	3030
+	code	libmain.a(assets.cc.obj)	15
+	code	libmain.a(audio_service.cc.obj)	700
+	code	libmain.a(button.cc.obj)	95
+	code	libmain.a(circular_strip.cc.obj)	443
+	code	libmain.a(core_only_network.cc.obj)	562
+	code	libmain.a(custom_wake_word.cc.obj)	70
+	code	libmain.a(device_state_machine.cc.obj)	122
+	code	libmain.a(lcd_display.cc.obj)	65
+	code	libmain.a(lvgl_display.cc.obj)	65
+	code	libmain.a(lvgl_gif.cc.obj)	69
+	code	libmain.a(mcp_server.cc.obj)	1303
+	code	libmain.a(notify_player.cc.obj)	559
+	code	libmain.a(ogg_demuxer.cc.obj)	31
+	code	libmain.a(ota.cc.obj)	43
+	code	libmain.a(pebbo_box3_board.cc.obj)	374
+	code	libmain.a(protocol.cc.obj)	162
+	code	libmain.a(websocket_protocol.cc.obj)	472
+	code	libmain.a(wifi_board.cc.obj)	199
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_mutex.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2003-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	21
+	code	lib78__esp-ml307.a(http_client.cc.obj)	40
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	10
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	17
+	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	78
+	code	libmain.a(afe_audio_engine.cc.obj)	30
+	code	libmain.a(application.cc.obj)	6
+	code	libmain.a(audio_service.cc.obj)	78
+	code	libmain.a(box_audio_codec.cc.obj)	12
+	code	libmain.a(circular_strip.cc.obj)	17
+	code	libmain.a(custom_wake_word.cc.obj)	25
+	code	libmain.a(device_state_machine.cc.obj)	12
+	code	libmain.a(notify_player.cc.obj)	63
+	code	libmain.a(pebbo_box3_board.cc.obj)	11
+	code	libmain.a(wake_word_audio_cache.cc.obj)	17
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_algo.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1996 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	3
+	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	19
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	336
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	246
+	code	libmain.a(notify_player.cc.obj)	1156
+	code	libmain.a(ota.cc.obj)	40
+	code	libnvs_flash.a(nvs_api.cpp.obj)	15
+	code	libnvs_flash.a(nvs_storage.cpp.obj)	28
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_algobase.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1996-1998 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	66
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	44
+	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	42
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	69
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	79
+	code	libcxx.a(cxx_guards.cpp.obj)	5
+	code	libmain.a(afe_audio_engine.cc.obj)	205
+	code	libmain.a(application.cc.obj)	100
+	code	libmain.a(assets.cc.obj)	12
+	code	libmain.a(audio_service.cc.obj)	52
+	code	libmain.a(circular_strip.cc.obj)	3
+	code	libmain.a(custom_wake_word.cc.obj)	169
+	code	libmain.a(device_state_machine.cc.obj)	10
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	136
+	code	libmain.a(emoji_collection.cc.obj)	3
+	code	libmain.a(lvgl_display.cc.obj)	17
+	code	libmain.a(lvgl_theme.cc.obj)	3
+	code	libmain.a(mcp_server.cc.obj)	90
+	code	libmain.a(notify_player.cc.obj)	344
+	code	libmain.a(ogg_demuxer.cc.obj)	6
+	code	libmain.a(ota.cc.obj)	66
+	code	libmain.a(text_glyph_payload.cc.obj)	5
+	code	libmain.a(wake_word_audio_cache.cc.obj)	6
+	code	libnvs_flash.a(nvs_api.cpp.obj)	23
+	code	libnvs_flash.a(nvs_page.cpp.obj)	88
+	code	libnvs_flash.a(nvs_pagemanager.cpp.obj)	2
+	code	libnvs_flash.a(nvs_partition_manager.cpp.obj)	4
+	code	libnvs_flash.a(nvs_storage.cpp.obj)	33
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_construct.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1996,1997 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	17
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	14
+	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	127
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	24
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	60
+	code	libmain.a(afe_audio_engine.cc.obj)	87
+	code	libmain.a(application.cc.obj)	74
+	code	libmain.a(assets.cc.obj)	56
+	code	libmain.a(audio_service.cc.obj)	10
+	code	libmain.a(circular_strip.cc.obj)	29
+	code	libmain.a(custom_wake_word.cc.obj)	63
+	code	libmain.a(device_state_machine.cc.obj)	42
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	359
+	code	libmain.a(lcd_display.cc.obj)	15
+	code	libmain.a(mcp_server.cc.obj)	123
+	code	libmain.a(notify_player.cc.obj)	44
+	code	libmain.a(ota.cc.obj)	18
+	code	libmain.a(text_glyph_payload.cc.obj)	63
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_deque.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1997 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	329
+	code	libmain.a(afe_audio_engine.cc.obj)	376
+	code	libmain.a(application.cc.obj)	353
+	code	libmain.a(custom_wake_word.cc.obj)	708
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_function.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1996-1998 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	14
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	14
+	code	libmain.a(assets.cc.obj)	17
+	code	libmain.a(emoji_collection.cc.obj)	17
+	code	libmain.a(lvgl_theme.cc.obj)	14
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_heap.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1997 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	380
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	264
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1996-1998 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	7
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	15
+	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	64
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	17
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	14
+	code	libmain.a(afe_audio_engine.cc.obj)	43
+	code	libmain.a(application.cc.obj)	18
+	code	libmain.a(custom_wake_word.cc.obj)	32
+	code	libmain.a(device_state_machine.cc.obj)	14
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	228
+	code	libmain.a(lvgl_display.cc.obj)	2
+	code	libmain.a(mcp_server.cc.obj)	91
+	code	libmain.a(notify_player.cc.obj)	406
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator_base_funcs.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1996-1998 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(esp_mqtt.cc.obj)	3
+	code	lib78__esp-ml307.a(http_client.cc.obj)	23
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	23
+	code	libmain.a(afe_audio_engine.cc.obj)	24
+	code	libmain.a(application.cc.obj)	18
+	code	libmain.a(custom_wake_word.cc.obj)	27
+	code	libmain.a(display.cc.obj)	3
+	code	libmain.a(lvgl_display.cc.obj)	3
+	code	libmain.a(mcp_server.cc.obj)	5
+	code	libmain.a(notify_player.cc.obj)	103
+	code	libmain.a(ota.cc.obj)	5
+	code	libmain.a(websocket_protocol.cc.obj)	5
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_map.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1996,1997 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	130
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	15
+	code	libmain.a(assets.cc.obj)	43
+	code	libmain.a(emoji_collection.cc.obj)	36
+	code	libmain.a(lvgl_theme.cc.obj)	15
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_pair.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1996,1997 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	12
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	3
+	code	libmain.a(device_state_machine.cc.obj)	46
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_tempbuf.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1996,1997 Silicon Graphics Computer Systems, Inc.
+	code	libmain.a(notify_player.cc.obj)	80
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_tree.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1996,1997 Silicon Graphics Computer Systems, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	code	lib78__esp-ml307.a(http_client.cc.obj)	580
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	495
+	code	libmain.a(assets.cc.obj)	508
+	code	libmain.a(emoji_collection.cc.obj)	477
+	code	libmain.a(lcd_display.cc.obj)	26
+	code	libmain.a(lvgl_theme.cc.obj)	437
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_uninitialized.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1996,1997 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	96
+	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	85
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	57
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	32
+	code	libmain.a(afe_audio_engine.cc.obj)	193
+	code	libmain.a(application.cc.obj)	62
+	code	libmain.a(audio_service.cc.obj)	88
+	code	libmain.a(circular_strip.cc.obj)	58
+	code	libmain.a(custom_wake_word.cc.obj)	126
+	code	libmain.a(device_state_machine.cc.obj)	34
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	189
+	code	libmain.a(lcd_display.cc.obj)	8
+	code	libmain.a(lvgl_display.cc.obj)	11
+	code	libmain.a(mcp_server.cc.obj)	138
+	code	libmain.a(notify_player.cc.obj)	10
+	code	libmain.a(ota.cc.obj)	14
+	code	libmain.a(text_glyph_payload.cc.obj)	16
+	code	libmain.a(websocket_protocol.cc.obj)	14
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_vector.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1996 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	96
+	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	237
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	158
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	201
+	code	libmain.a(afe_audio_engine.cc.obj)	539
+	code	libmain.a(application.cc.obj)	303
+	code	libmain.a(audio_codec.cc.obj)	14
+	code	libmain.a(audio_service.cc.obj)	602
+	code	libmain.a(circular_strip.cc.obj)	72
+	code	libmain.a(custom_wake_word.cc.obj)	351
+	code	libmain.a(device_state_machine.cc.obj)	104
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	761
+	code	libmain.a(lcd_display.cc.obj)	53
+	code	libmain.a(lvgl_display.cc.obj)	55
+	code	libmain.a(mcp_server.cc.obj)	331
+	code	libmain.a(notify_player.cc.obj)	121
+	code	libmain.a(ota.cc.obj)	108
+	code	libmain.a(text_glyph_payload.cc.obj)	149
+	code	libmain.a(websocket_protocol.cc.obj)	106
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/string_view.tcc
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2013-2025 Free Software Foundation, Inc.
+	code	libmain.a(afe_audio_engine.cc.obj)	5
+	code	libmain.a(core_address.cc.obj)	24
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unique_lock.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2008-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	65
+	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	80
+	code	libmain.a(afe_audio_engine.cc.obj)	22
+	code	libmain.a(application.cc.obj)	23
+	code	libmain.a(audio_service.cc.obj)	220
+	code	libmain.a(custom_wake_word.cc.obj)	25
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unique_ptr.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2008-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(esp_network.cc.obj)	102
+	code	lib78__esp-ml307.a(http_client.cc.obj)	63
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	86
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	92
+	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	178
+	code	libmain.a(afe_audio_engine.cc.obj)	102
+	code	libmain.a(application.cc.obj)	286
+	code	libmain.a(assets.cc.obj)	101
+	code	libmain.a(audio_service.cc.obj)	203
+	code	libmain.a(core_only_network.cc.obj)	143
+	code	libmain.a(lcd_display.cc.obj)	212
+	code	libmain.a(lvgl_display.cc.obj)	71
+	code	libmain.a(mcp_server.cc.obj)	327
+	code	libmain.a(notify_player.cc.obj)	99
+	code	libmain.a(ota.cc.obj)	56
+	code	libmain.a(websocket_protocol.cc.obj)	67
+	code	libnvs_flash.a(nvs_pagemanager.cpp.obj)	40
+	code	libnvs_flash.a(nvs_storage.cpp.obj)	26
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/vector.tcc
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	licence	HPND-sell-variant
+	copyright	Copyright (C) 2001-2025 Free Software Foundation, Inc.
+	copyright	Copyright (c) 1994 Hewlett-Packard Company
+	copyright	Copyright (c) 1996 Silicon Graphics Computer Systems, Inc.
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	43
+	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	290
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	58
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	42
+	code	libmain.a(afe_audio_engine.cc.obj)	353
+	code	libmain.a(application.cc.obj)	24
+	code	libmain.a(audio_service.cc.obj)	94
+	code	libmain.a(circular_strip.cc.obj)	47
+	code	libmain.a(custom_wake_word.cc.obj)	133
+	code	libmain.a(device_state_machine.cc.obj)	69
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	266
+	code	libmain.a(mcp_server.cc.obj)	122
+	code	libmain.a(notify_player.cc.obj)	11
+	code	libmain.a(ota.cc.obj)	14
+	code	libmain.a(text_glyph_payload.cc.obj)	99
+compiler/xtensa-esp-elf/include/c++/15.2.0/charconv
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2017-2025 Free Software Foundation, Inc.
+	code	libmain.a(core_address.cc.obj)	153
+	code	libmain.a(ota.cc.obj)	164
+compiler/xtensa-esp-elf/include/c++/15.2.0/cmath
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 1997-2025 Free Software Foundation, Inc.
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	7
+	code	libmain.a(mcp_server.cc.obj)	28
+compiler/xtensa-esp-elf/include/c++/15.2.0/compare
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2019-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	5
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	5
+	code	libmain.a(assets.cc.obj)	5
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	6
+	code	libmain.a(emoji_collection.cc.obj)	5
+	code	libmain.a(lvgl_theme.cc.obj)	5
+compiler/xtensa-esp-elf/include/c++/15.2.0/condition_variable
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2008-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	86
+	code	libmain.a(afe_audio_engine.cc.obj)	18
+	code	libmain.a(audio_service.cc.obj)	44
+	code	libmain.a(custom_wake_word.cc.obj)	18
+compiler/xtensa-esp-elf/include/c++/15.2.0/expected
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright The GNU Toolchain Authors.
+	code	lib78__esp-ml307.a(esp_mqtt.cc.obj)	4
+	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	36
+	code	lib78__esp-ml307.a(esp_udp.cc.obj)	36
+	code	libmain.a(core_only_network.cc.obj)	10
+	code	libmain.a(mcp_server.cc.obj)	365
+	code	libmain.a(notify_player.cc.obj)	3
+	code	libmain.a(ota.cc.obj)	66
+	code	libmain.a(websocket_protocol.cc.obj)	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/ext/aligned_buffer.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2013-2025 Free Software Foundation, Inc.
+	code	libmain.a(assets.cc.obj)	10
+	code	libmain.a(lcd_display.cc.obj)	4
+compiler/xtensa-esp-elf/include/c++/15.2.0/ext/atomicity.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2004-2025 Free Software Foundation, Inc.
+	code	libmain.a(assets.cc.obj)	13
+	code	libmain.a(lcd_display.cc.obj)	48
+	code	libmain.a(lvgl_display.cc.obj)	12
+	code	libmain.a(lvgl_theme.cc.obj)	12
+	code	libmain.a(websocket_protocol.cc.obj)	60
+compiler/xtensa-esp-elf/include/c++/15.2.0/ext/string_conversions.h
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2008-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	141
+compiler/xtensa-esp-elf/include/c++/15.2.0/initializer_list
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2008-2025 Free Software Foundation, Inc.
+	code	libmain.a(mcp_server.cc.obj)	11
+compiler/xtensa-esp-elf/include/c++/15.2.0/optional
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2013-2025 Free Software Foundation, Inc.
+	copyright	Copyright The GNU Toolchain Authors.
+	code	lib78__esp-ml307.a(http_client.cc.obj)	51
+	code	libmain.a(audio_service.cc.obj)	178
+	code	libmain.a(core_address.cc.obj)	8
+	code	libmain.a(core_only_network.cc.obj)	50
+	code	libmain.a(mcp_server.cc.obj)	307
+compiler/xtensa-esp-elf/include/c++/15.2.0/string_view
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2013-2025 Free Software Foundation, Inc.
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	14
+	code	libmain.a(afe_audio_engine.cc.obj)	8
+	code	libmain.a(application.cc.obj)	126
+	code	libmain.a(audio_service.cc.obj)	6
+	code	libmain.a(core_address.cc.obj)	62
+	code	libmain.a(core_only_network.cc.obj)	12
+	code	libmain.a(lvgl_display.cc.obj)	7
+	code	libmain.a(mcp_server.cc.obj)	62
+	code	libmain.a(ota.cc.obj)	12
+	code	libmain.a(wifi_board.cc.obj)	7
+compiler/xtensa-esp-elf/include/c++/15.2.0/tuple
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2007-2025 Free Software Foundation, Inc.
+	code	lib78__esp-ml307.a(esp_network.cc.obj)	23
+	code	lib78__esp-ml307.a(http_client.cc.obj)	29
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	12
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	4
+	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	6
+	code	libmain.a(afe_audio_engine.cc.obj)	2
+	code	libmain.a(application.cc.obj)	11
+	code	libmain.a(assets.cc.obj)	13
+	code	libmain.a(audio_service.cc.obj)	43
+	code	libmain.a(core_only_network.cc.obj)	14
+	code	libmain.a(emoji_collection.cc.obj)	8
+	code	libmain.a(lvgl_display.cc.obj)	3
+	code	libmain.a(lvgl_theme.cc.obj)	14
+	code	libmain.a(mcp_server.cc.obj)	28
+	code	libmain.a(notify_player.cc.obj)	2
+	code	libnvs_flash.a(nvs_partition_manager.cpp.obj)	2
+compiler/xtensa-esp-elf/include/c++/15.2.0/variant
+	licence	GPL-3.0-or-later WITH GCC-exception-3.1
+	copyright	Copyright (C) 2016-2025 Free Software Foundation, Inc.
+	code	libmain.a(mcp_server.cc.obj)	531
+esp-idf/components/bootloader_support/include/bootloader_memory_utils.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2010-2026 Espressif Systems (Shanghai) CO LTD
+	code	libbootloader_support.a(esp_image_format.c.obj)	57
+esp-idf/components/bootloader_support/include/bootloader_util.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2018-2021 Espressif Systems (Shanghai) CO LTD
+	code	libbootloader_support.a(esp_image_format.c.obj)	55
+esp-idf/components/esp-tls/private_include/esp_tls_mbedtls.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2019-2024 Espressif Systems (Shanghai) CO LTD
+	code	libesp-tls.a(esp_tls.c.obj)	24
+esp-idf/components/esp_hal_ana_conv/esp32s3/include/hal/adc_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libbootloader_support.a(bootloader_random_esp32s3.c.obj)	906
+	code	libesp_hal_ana_conv.a(adc_hal_common.c.obj)	1092
+	code	libesp_hw_support.a(adc_share_hw_ctrl.c.obj)	68
+	code	libesp_hw_support.a(sar_periph_ctrl.c.obj)	37
+esp-idf/components/esp_hal_ana_conv/esp32s3/include/hal/temperature_sensor_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hal_ana_conv.a(temperature_sensor_hal.c.obj)	106
+	code	libesp_hw_support.a(sar_tsens_ctrl.c.obj)	201
+esp-idf/components/esp_hal_clock/esp32s3/include/hal/clk_gate_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hw_support.a(periph_ctrl.c.obj)	543
+esp-idf/components/esp_hal_clock/esp32s3/include/hal/clk_tree_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hal_clock.a(clk_tree_hal.c.obj)	192
+	code	libesp_hw_support.a(esp_clk.c.obj)	28
+	code	libesp_hw_support.a(esp_clk_tree.c.obj)	20
+	code	libesp_hw_support.a(esp_clk_tree_common.c.obj)	29
+	code	libesp_hw_support.a(rtc_clk.c.obj)	2715
+	code	libesp_hw_support.a(rtc_time.c.obj)	176
+esp-idf/components/esp_hal_dma/esp32s3/include/hal/gdma_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2026 Espressif Systems (Shanghai) CO LTD
+	code	libesp_driver_dma.a(gdma.c.obj)	66
+	code	libesp_hal_dma.a(gdma_hal_ahb_v1.c.obj)	998
+	code	libtfpsacrypto.a(esp_crypto_shared_gdma.c.obj)	41
+esp-idf/components/esp_hal_dma/include/hal/dma_types.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2024 Espressif Systems (Shanghai) CO LTD
+	code	libtfpsacrypto.a(esp_aes_dma_core.c.obj)	16
+esp-idf/components/esp_hal_gpio/esp32s3/include/hal/gpio_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+	code	libesp_driver_gpio.a(gpio.c.obj)	1266
+	code	libesp_hal_gpio.a(gpio_hal.c.obj)	388
+	code	libesp_hw_support.a(sleep_gpio.c.obj)	29
+	code	libesp_lcd.a(esp_lcd_panel_io_spi.c.obj)	152
+esp-idf/components/esp_hal_gpio/esp32s3/include/hal/rtc_io_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+	code	libesp_driver_gpio.a(rtc_io.c.obj)	245
+	code	libesp_hal_gpio.a(rtc_io_hal.c.obj)	280
+	code	libesp_hw_support.a(io_mux.c.obj)	54
+	code	libesp_hw_support.a(sleep_gpio.c.obj)	105
+esp-idf/components/esp_hal_gpspi/esp32s3/include/hal/spi_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+	code	libesp_driver_spi.a(spi_common.c.obj)	85
+	code	libesp_driver_spi.a(spi_master.c.obj)	57
+	code	libesp_hal_gpspi.a(spi_hal.c.obj)	380
+	code	libesp_hal_gpspi.a(spi_hal_iram.c.obj)	2554
+	code	libesp_hw_support.a(spi_share_hw_ctrl.c.obj)	200
+esp-idf/components/esp_hal_i2c/esp32s3/include/hal/i2c_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2026 Espressif Systems (Shanghai) CO LTD
+	code	libesp_driver_i2c.a(i2c_common.c.obj)	137
+	code	libesp_driver_i2c.a(i2c_master.c.obj)	1457
+	code	libesp_hal_i2c.a(i2c_hal.c.obj)	1228
+esp-idf/components/esp_hal_i2s/esp32s3/include/hal/i2s_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2021-2026 Espressif Systems (Shanghai) CO LTD
+	code	libesp_driver_i2s.a(i2s_common.c.obj)	281
+	code	libesp_driver_i2s.a(i2s_pdm.c.obj)	370
+	code	libesp_driver_i2s.a(i2s_platform.c.obj)	178
+	code	libesp_driver_i2s.a(i2s_std.c.obj)	152
+	code	libesp_driver_i2s.a(i2s_tdm.c.obj)	152
+	code	libesp_hal_i2s.a(i2s_hal.c.obj)	3338
+esp-idf/components/esp_hal_ledc/esp32s3/include/hal/ledc_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2026 Espressif Systems (Shanghai) CO LTD
+	code	libesp_driver_ledc.a(ledc.c.obj)	376
+	code	libesp_hal_ledc.a(ledc_hal_iram.c.obj)	279
+esp-idf/components/esp_hal_mspi/esp32s3/include/hal/gpspi_flash_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hal_mspi.a(spi_flash_hal.c.obj)	49
+	code	libesp_hal_mspi.a(spi_flash_hal_gpspi.c.obj)	1451
+esp-idf/components/esp_hal_mspi/esp32s3/include/hal/mspi_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2024-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hw_support.a(mspi_timing_by_mspi_delay.c.obj)	661
+	code	libesp_hw_support.a(mspi_timing_config.c.obj)	117
+	code	libesp_hw_support.a(mspi_timing_tuning.c.obj)	108
+	code	libesp_system.a(cache_err_int.c.obj)	110
+esp-idf/components/esp_hal_mspi/esp32s3/include/hal/spi_flash_encrypted_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hal_mspi.a(spi_flash_encrypt_hal_iram.c.obj)	155
+esp-idf/components/esp_hal_mspi/esp32s3/include/hal/spimem_flash_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libbootloader_support.a(bootloader_flash.c.obj)	1089
+	code	libesp_hal_mspi.a(spi_flash_hal.c.obj)	46
+	code	libesp_hal_mspi.a(spi_flash_hal_iram.c.obj)	2477
+	code	libspi_flash.a(esp_flash_spi_init.c.obj)	32
+esp-idf/components/esp_hal_mspi/spi_flash_hal_common.inc
+	licence	Apache-2.0
+	copyright	Copyright 2015-2019 Espressif Systems (Shanghai) PTE LTD
+	code	libesp_hal_mspi.a(spi_flash_hal_gpspi.c.obj)	241
+	code	libesp_hal_mspi.a(spi_flash_hal_iram.c.obj)	246
+esp-idf/components/esp_hal_pmu/esp32s3/include/hal/brownout_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2023-2024 Espressif Systems (Shanghai) CO LTD
+	code	libbootloader_support.a(bootloader_esp32s3.c.obj)	38
+	code	libesp_hal_pmu.a(brownout_hal.c.obj)	274
+	code	libesp_hw_support.a(brownout.c.obj)	57
+esp-idf/components/esp_hal_pmu/esp32s3/include/hal/rtc_cntl_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2026 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hw_support.a(sleep_gpio.c.obj)	38
+esp-idf/components/esp_hal_regi2c/esp32s3/include/hal/regi2c_ctrl_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+	code	libbootloader_support.a(bootloader_random_esp32s3.c.obj)	39
+	code	libesp_hw_support.a(rtc_clk_init.c.obj)	35
+	code	libesp_hw_support.a(sar_periph_ctrl_common.c.obj)	59
+esp-idf/components/esp_hal_rmt/esp32s3/include/hal/rmt_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2022-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_driver_rmt.a(rmt_common.c.obj)	399
+	code	libesp_driver_rmt.a(rmt_tx.c.obj)	1102
+	code	libesp_hal_rmt.a(rmt_hal.c.obj)	293
+esp-idf/components/esp_hal_rtc_timer/esp32s3/include/hal/rtc_timer_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hw_support.a(hw_random.c.obj)	38
+	code	libesp_hw_support.a(rtc_time.c.obj)	37
+esp-idf/components/esp_hal_security/esp32s3/include/hal/aes_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hal_security.a(aes_hal.c.obj)	304
+	code	libesp_security.a(esp_crypto_periph_clk.c.obj)	69
+	code	libtfpsacrypto.a(esp_aes_dma_core.c.obj)	34
+esp-idf/components/esp_hal_security/esp32s3/include/hal/ds_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hal_security.a(ds_hal.c.obj)	176
+	code	libesp_security.a(esp_crypto_periph_clk.c.obj)	55
+	code	libesp_security.a(esp_ds.c.obj)	8
+esp-idf/components/esp_hal_security/esp32s3/include/hal/hmac_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hal_security.a(hmac_hal.c.obj)	237
+	code	libesp_security.a(esp_crypto_periph_clk.c.obj)	56
+esp-idf/components/esp_hal_security/esp32s3/include/hal/mpi_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2023-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hal_security.a(mpi_hal.c.obj)	231
+	code	libesp_security.a(esp_crypto_periph_clk.c.obj)	100
+esp-idf/components/esp_hal_security/esp32s3/include/hal/mpu_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2023 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hal_security.a(mpu_hal.c.obj)	84
+esp-idf/components/esp_hal_security/esp32s3/include/hal/sha_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hal_security.a(sha_hal.c.obj)	141
+	code	libesp_security.a(esp_crypto_periph_clk.c.obj)	86
+esp-idf/components/esp_hal_systimer/esp32s3/include/hal/systimer_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2021-2026 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hal_systimer.a(systimer_hal.c.obj)	464
+	code	libesp_timer.a(esp_timer_impl_systimer.c.obj)	67
+	code	libfreertos.a(port_systick.c.obj)	122
+esp-idf/components/esp_hal_timg/esp32s3/include/hal/timg_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2021-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hw_support.a(rtc_time.c.obj)	144
+	code	libesp_system.a(int_wdt.c.obj)	75
+	code	libesp_system.a(task_wdt_impl_timergroup.c.obj)	75
+esp-idf/components/esp_hal_uart/esp32s3/include/hal/uart_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
+	code	libbootloader_support.a(bootloader_console.c.obj)	145
+	code	libesp_driver_uart.a(uart_vfs.c.obj)	40
+	code	libesp_hal_uart.a(uart_hal_iram.c.obj)	34
+	code	libesp_hw_support.a(brownout.c.obj)	79
+	code	libesp_system.a(cpu_start.c.obj)	145
+	code	libesp_system.a(panic.c.obj)	8
+	code	libesp_system.a(system_internal.c.obj)	79
+esp-idf/components/esp_hal_usb/esp32s3/include/hal/usb_serial_jtag_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2021-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_driver_usb_serial_jtag.a(usb_serial_jtag_connection_monitor.c.obj)	13
+	code	libesp_driver_usb_serial_jtag.a(usb_serial_jtag_vfs.c.obj)	100
+	code	libesp_system.a(panic.c.obj)	26
+esp-idf/components/esp_http_server/include/esp_http_server.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2018-2026 Espressif Systems (Shanghai) CO LTD
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	31
+esp-idf/components/esp_http_server/src/port/esp32/osal.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2018-2022 Espressif Systems (Shanghai) CO LTD
+	code	libesp_http_server.a(httpd_main.c.obj)	52
+esp-idf/components/esp_hw_support/include/esp_cpu.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2026 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hw_support.a(intr_alloc.c.obj)	141
+	code	libesp_system.a(panic_handler.c.obj)	11
+	code	libesp_system.a(system_internal.c.obj)	6
+	code	libesp_wifi.a(esp_adapter.c.obj)	26
+	code	libfreertos.a(tasks.c.obj)	2
+esp-idf/components/esp_hw_support/include/esp_memory_utils.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2010-2026 Espressif Systems (Shanghai) CO LTD
+	code	libesp_driver_dma.a(gdma.c.obj)	133
+	code	libesp_driver_spi.a(spi_common.c.obj)	5
+	code	libesp_hw_support.a(intr_alloc.c.obj)	17
+	code	libesp_libc.a(assert.c.obj)	16
+	code	libesp_mm.a(esp_cache_utils.c.obj)	12
+	code	libesp_system.a(debug_helpers.c.obj)	98
+	code	libfreertos.a(heap_idf.c.obj)	58
+	code	libheap.a(heap_caps_base.c.obj)	12
+	code	libspi_flash.a(esp_flash_api.c.obj)	21
+	code	libspi_flash.a(memspi_host_driver.c.obj)	49
+	code	libtfpsacrypto.a(esp_aes_dma_core.c.obj)	28
+	code	libtfpsacrypto.a(sha.c.obj)	34
+esp-idf/components/esp_hw_support/include/spinlock.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2024 Espressif Systems (Shanghai) CO LTD
+	code	libesp_driver_rmt.a(rmt_tx.c.obj)	9
+	code	libfreertos.a(event_groups.c.obj)	7
+	code	libfreertos.a(port.c.obj)	334
+	code	libfreertos.a(queue.c.obj)	29
+	code	libheap.a(heap_caps_init.c.obj)	16
+esp-idf/components/esp_lcd/priv_include/esp_lcd_common.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2021-2024 Espressif Systems (Shanghai) CO LTD
+	code	libesp_lcd.a(esp_lcd_panel_io_spi.c.obj)	54
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h
+	licence	MIT
+	copyright	Copyright (C) 2021 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+	copyright	SPDX-FileCopyrightText: 2021 Amazon.com, Inc. or its affiliates
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	31
+	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	31
+	code	lib78__esp-ml307.a(esp_udp.cc.obj)	31
+	code	lib78__esp-wifi-connect.a(dns_server.cc.obj)	34
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	30
+	code	libesp_wifi.a(esp_adapter.c.obj)	13
+	code	libesp_wifi.a(smartconfig_ack.c.obj)	30
+	code	libmain.a(afe_audio_engine.cc.obj)	63
+	code	libmain.a(application.cc.obj)	39
+	code	libmain.a(audio_service.cc.obj)	61
+	code	libmain.a(custom_wake_word.cc.obj)	31
+	code	libmain.a(notify_player.cc.obj)	31
+	code	libmain.a(wifi_board.cc.obj)	30
+esp-idf/components/freertos/FreeRTOS-Kernel/portable/xtensa/include/freertos/portmacro.h
+	licence	MIT
+	copyright	Copyright (C) 2015-2019 Cadence Design Systems, Inc.
+	copyright	Copyright (C) 2021 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+	copyright	SPDX-FileCopyrightText: 2015-2019 Cadence Design Systems, Inc
+	copyright	SPDX-FileCopyrightText: 2021 Amazon.com, Inc. or its affiliates
+	code	libcxx.a(cxx_guards.cpp.obj)	13
+	code	libesp_coex.a(esp_coex_adapter.c.obj)	9
+	code	libesp_driver_dma.a(gdma.c.obj)	277
+	code	libesp_driver_gpio.a(gpio.c.obj)	241
+	code	libesp_driver_gpio.a(rtc_io.c.obj)	68
+	code	libesp_driver_i2c.a(i2c_common.c.obj)	10
+	code	libesp_driver_i2c.a(i2c_master.c.obj)	405
+	code	libesp_driver_i2s.a(i2s_common.c.obj)	42
+	code	libesp_driver_i2s.a(i2s_pdm.c.obj)	49
+	code	libesp_driver_i2s.a(i2s_platform.c.obj)	26
+	code	libesp_driver_i2s.a(i2s_std.c.obj)	25
+	code	libesp_driver_i2s.a(i2s_tdm.c.obj)	25
+	code	libesp_driver_ledc.a(ledc.c.obj)	270
+	code	libesp_driver_rmt.a(rmt_common.c.obj)	20
+	code	libesp_driver_rmt.a(rmt_tx.c.obj)	158
+	code	libesp_driver_spi.a(spi_master.c.obj)	7
+	code	libesp_driver_uart.a(uart.c.obj)	10
+	code	libesp_driver_uart.a(uart_vfs.c.obj)	49
+	code	libesp_driver_usb_serial_jtag.a(usb_serial_jtag_vfs.c.obj)	31
+	code	libesp_hw_support.a(adc_share_hw_ctrl.c.obj)	34
+	code	libesp_hw_support.a(esp_clk.c.obj)	33
+	code	libesp_hw_support.a(intr_alloc.c.obj)	136
+	code	libesp_hw_support.a(io_mux.c.obj)	48
+	code	libesp_hw_support.a(periph_ctrl.c.obj)	196
+	code	libesp_hw_support.a(regi2c_ctrl.c.obj)	81
+	code	libesp_hw_support.a(rtc_module.c.obj)	40
+	code	libesp_hw_support.a(sar_periph_ctrl.c.obj)	80
+	code	libesp_hw_support.a(sar_periph_ctrl_common.c.obj)	82
+	code	libesp_hw_support.a(sar_tsens_ctrl.c.obj)	34
+	code	libesp_hw_support.a(sleep_modes.c.obj)	79
+	code	libesp_hw_support.a(spi_bus_lock.c.obj)	41
+	code	libesp_libc.a(locks.c.obj)	30
+	code	libesp_libc.a(stdatomic.c.obj)	358
+	code	libesp_mm.a(esp_cache_msync.c.obj)	87
+	code	libesp_mm.a(esp_cache_utils.c.obj)	20
+	code	libesp_ringbuf.a(ringbuf.c.obj)	55
+	code	libesp_system.a(apb_backup_dma.c.obj)	9
+	code	libesp_system.a(crosscore_int.c.obj)	28
+	code	libesp_system.a(freertos_hooks.c.obj)	26
+	code	libesp_system.a(task_wdt.c.obj)	38
+	code	libesp_timer.a(esp_timer.c.obj)	27
+	code	libesp_timer.a(esp_timer_impl_systimer.c.obj)	21
+	code	libesp_wifi.a(esp_adapter.c.obj)	6
+	code	libespressif__button.a(iot_button.c.obj)	33
+	code	libfreertos.a(event_groups.c.obj)	62
+	code	libfreertos.a(port.c.obj)	30
+	code	libfreertos.a(queue.c.obj)	120
+	code	libfreertos.a(tasks.c.obj)	362
+	code	libfreertos.a(timers.c.obj)	25
+	code	libheap.a(heap_caps_init.c.obj)	33
+	code	libheap.a(multi_heap.c.obj)	18
+	code	libpthread.a(pthread.c.obj)	12
+	code	libpthread.a(pthread_cond_var.c.obj)	11
+	code	libpthread.a(pthread_local_storage.c.obj)	22
+esp-idf/components/freertos/esp_additions/freertos_tasks_c_additions.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libfreertos.a(tasks.c.obj)	645
+esp-idf/components/freertos/esp_additions/include/esp_private/freertos_idf_additions_priv.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2023 Espressif Systems (Shanghai) CO LTD
+	code	libfreertos.a(queue.c.obj)	11
+	code	libfreertos.a(tasks.c.obj)	24
+esp-idf/components/freertos/esp_additions/include/freertos/idf_additions.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2023-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_driver_i2c.a(i2c_master.c.obj)	30
+	code	libesp_driver_i2s.a(i2s_common.c.obj)	30
+	code	libesp_hw_support.a(spi_bus_lock.c.obj)	14
+	code	liblvgl_port_lib.a(esp_lvgl_port.c.obj)	7
+esp-idf/components/hal/esp32s3/include/hal/cache_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2022-2026 Espressif Systems (Shanghai) CO LTD
+	code	libbootloader_support.a(bootloader_utility.c.obj)	140
+	code	libesp_mm.a(esp_mmu_map.c.obj)	227
+	code	libesp_psram.a(esp_psram.c.obj)	191
+	code	libesp_system.a(cache_err_int.c.obj)	204
+	code	libesp_system.a(cpu_start.c.obj)	80
+	code	libhal.a(cache_hal.c.obj)	643
+esp-idf/components/hal/esp32s3/include/hal/cpu_utility_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2024-2025 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hw_support.a(cpu.c.obj)	169
+	code	libesp_system.a(cpu_start.c.obj)	91
+esp-idf/components/hal/esp32s3/include/hal/crosscore_int_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2024 Espressif Systems (Shanghai) CO LTD
+	code	libesp_system.a(crosscore_int.c.obj)	39
+esp-idf/components/hal/esp32s3/include/hal/efuse_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2021-2025 Espressif Systems (Shanghai) CO LTD
+	code	libbootloader_support.a(bootloader_flash.c.obj)	16
+	code	libesp_hw_support.a(rtc_init.c.obj)	118
+	code	libhal.a(efuse_hal.c.obj)	271
+esp-idf/components/hal/esp32s3/include/hal/memprot_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2022 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hw_support.a(esp_memprot.c.obj)	2449
+esp-idf/components/hal/esp32s3/include/hal/mmu_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2022-2023 Espressif Systems (Shanghai) CO LTD
+	code	libbootloader_support.a(bootloader_flash.c.obj)	8
+	code	libesp_mm.a(esp_mmu_map.c.obj)	78
+	code	libhal.a(mmu_hal.c.obj)	371
+esp-idf/components/hal/esp32s3/include/hal/rng_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+	code	libbootloader_support.a(bootloader_random.c.obj)	10
+	code	libesp_hw_support.a(hw_random.c.obj)	13
+esp-idf/components/hal/esp32s3/include/hal/sar_ctrl_ll.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2022-2023 Espressif Systems (Shanghai) CO LTD
+	code	libesp_hw_support.a(sar_periph_ctrl.c.obj)	121
+esp-idf/components/hal/include/hal/hal_utils.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2023-2024 Espressif Systems (Shanghai) CO LTD
+	code	libesp_driver_rmt.a(rmt_encoder_bytes.c.obj)	60
+esp-idf/components/heap/heap_private.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libheap.a(heap_caps.c.obj)	12
+	code	libheap.a(heap_caps_base.c.obj)	102
+esp-idf/components/heap/multi_heap_platform.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2023 Espressif Systems (Shanghai) CO LTD
+	code	libheap.a(multi_heap.c.obj)	15
+esp-idf/components/heap/tlsf/tlsf_block_functions.h
+	licence	BSD-3-Clause
+	copyright	SPDX-FileCopyrightText: 2006-2016 Matthew Conte
+	code	libheap.a(multi_heap.c.obj)	3
+	code	libheap.a(tlsf.c.obj)	859
+esp-idf/components/heap/tlsf/tlsf_control_functions.h
+	licence	BSD-3-Clause
+	copyright	SPDX-FileCopyrightText: 2024 Matthew Conte
+	code	libheap.a(tlsf.c.obj)	3063
+esp-idf/components/log/include/esp_log_level.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2023-2024 Espressif Systems (Shanghai) CO LTD
+	code	libbootloader_support.a(bootloader_flash.c.obj)	6
+	code	libefuse.a(esp_efuse_utility.c.obj)	3
+	code	libesp_driver_dma.a(gdma_link.c.obj)	12
+	code	libesp_driver_ledc.a(ledc.c.obj)	18
+	code	libesp_driver_rmt.a(rmt_tx.c.obj)	3
+	code	libesp_driver_spi.a(spi_common.c.obj)	15
+	code	libesp_driver_spi.a(spi_master.c.obj)	165
+	code	libesp_hw_support.a(brownout.c.obj)	3
+	code	libesp_hw_support.a(esp_clk_tree.c.obj)	3
+	code	libesp_hw_support.a(mspi_timing_by_mspi_delay.c.obj)	3
+	code	libesp_hw_support.a(rtc_clk.c.obj)	3
+	code	libesp_hw_support.a(rtc_init.c.obj)	3
+	code	libesp_hw_support.a(sar_periph_ctrl_common.c.obj)	3
+	code	libesp_hw_support.a(sleep_modes.c.obj)	3
+	code	libesp_hw_support.a(spi_bus_lock.c.obj)	12
+	code	libesp_hw_support.a(spi_share_hw_ctrl.c.obj)	3
+	code	libesp_mm.a(esp_cache_msync.c.obj)	18
+	code	libesp_mm.a(esp_mmu_map.c.obj)	3
+	code	libesp_psram.a(esp_psram.c.obj)	12
+	code	libesp_psram.a(esp_psram_impl_octal.c.obj)	6
+	code	libesp_stdio.a(stdio_vfs.c.obj)	6
+	code	libesp_system.a(clk.c.obj)	3
+	code	libesp_system.a(cpu_start.c.obj)	15
+	code	libesp_system.a(startup.c.obj)	3
+	code	libesp_system.a(task_wdt.c.obj)	26
+	code	libesp_timer.a(esp_timer.c.obj)	9
+	code	libesp_timer.a(esp_timer_impl_systimer.c.obj)	9
+	code	libfreertos.a(port.c.obj)	3
+	code	libheap.a(memory_layout_utils.c.obj)	3
+	code	liblog.a(tag_log_level.c.obj)	5
+	code	libspi_flash.a(esp_flash_api.c.obj)	24
+	code	libspi_flash.a(esp_flash_spi_init.c.obj)	12
+	code	libspi_flash.a(memspi_host_driver.c.obj)	3
+	code	libspi_flash.a(spi_flash_chip_generic.c.obj)	3
+	code	libspi_flash.a(spi_flash_chip_mxic_opi.c.obj)	3
+	code	libspi_flash.a(spi_flash_oct_flash_init.c.obj)	6
+	code	libtfpsacrypto.a(psa_crypto_driver_esp_rsa_ds.c.obj)	3
+esp-idf/components/lwip/include/apps/dhcpserver/dhcpserver.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	liblwip.a(dhcpserver.c.obj)	5
+esp-idf/components/lwip/include/lwip/netdb.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2022-2024 Espressif Systems (Shanghai) CO LTD
+	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	37
+	code	lib78__esp-ml307.a(esp_udp.cc.obj)	38
+	code	libesp-tls.a(esp_tls.c.obj)	30
+esp-idf/components/lwip/include/lwip/sockets.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2022-2024 Espressif Systems (Shanghai) CO LTD
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	8
+	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	144
+	code	lib78__esp-ml307.a(esp_udp.cc.obj)	78
+	code	lib78__esp-wifi-connect.a(dns_server.cc.obj)	82
+	code	libesp-tls.a(esp_tls.c.obj)	196
+	code	libesp_http_server.a(ctrl_sock.c.obj)	36
+	code	libesp_http_server.a(httpd_main.c.obj)	205
+	code	libesp_http_server.a(httpd_sess.c.obj)	16
+	code	libesp_http_server.a(httpd_txrx.c.obj)	38
+	code	libesp_wifi.a(smartconfig_ack.c.obj)	159
+	code	libmbedtls.a(net_sockets.c.obj)	6
+	code	libmbedx509.a(x509_crt.c.obj)	14
+	code	libtcp_transport.a(transport_ssl.c.obj)	115
+esp-idf/components/lwip/port/include/lwipopts.h
+	licence	BSD-3-Clause
+	copyright	SPDX-FileCopyrightText: 2001-2003 Swedish Institute of Computer Science
+	code	liblwip.a(dhcp.c.obj)	10
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/ssl.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libesp-tls.a(esp_tls_mbedtls.c.obj)	10
+	code	libmbedtls.a(esp_mbedtls_dynamic_impl.c.obj)	2
+esp-idf/components/mbedtls/mbedtls/library/mbedtls_utils.h
+	code	libmbedtls.a(ssl_tls12_client.c.obj)	44
+	code	libmbedtls.a(ssl_tls12_server.c.obj)	44
+	code	libmbedx509.a(x509_crt.c.obj)	44
+esp-idf/components/mbedtls/mbedtls/library/ssl_ciphersuites_internal.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libmbedtls.a(ssl_tls.c.obj)	25
+	code	libmbedtls.a(ssl_tls12_client.c.obj)	29
+	code	libmbedtls.a(ssl_tls12_server.c.obj)	41
+esp-idf/components/mbedtls/mbedtls/library/ssl_misc.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libmbedtls.a(ssl_client.c.obj)	210
+	code	libmbedtls.a(ssl_msg.c.obj)	22
+	code	libmbedtls.a(ssl_tls.c.obj)	309
+	code	libmbedtls.a(ssl_tls12_client.c.obj)	304
+	code	libmbedtls.a(ssl_tls12_server.c.obj)	99
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/alignment.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libmbedtls.a(ssl_client.c.obj)	155
+	code	libmbedtls.a(ssl_msg.c.obj)	99
+	code	libmbedtls.a(ssl_tls.c.obj)	127
+	code	libmbedtls.a(ssl_tls12_client.c.obj)	212
+	code	libmbedtls.a(ssl_tls12_server.c.obj)	277
+	code	libtfpsacrypto.a(aes.c.obj)	512
+	code	libtfpsacrypto.a(cmac.c.obj)	55
+	code	libtfpsacrypto.a(gcm.c.obj)	487
+	code	libtfpsacrypto.a(psa_crypto.c.obj)	22
+	code	libtfpsacrypto.a(psa_crypto_storage.c.obj)	347
+	code	libtfpsacrypto.a(sha256.c.obj)	239
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/psa_crypto_driver_wrappers.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libtfpsacrypto.a(psa_crypto.c.obj)	1832
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/psa_crypto_slot_management.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libtfpsacrypto.a(psa_crypto.c.obj)	36
+	code	libtfpsacrypto.a(psa_crypto_slot_management.c.obj)	63
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/tf_psa_crypto_common.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libmbedtls.a(ssl_msg.c.obj)	27
+	code	libtfpsacrypto.a(aes.c.obj)	237
+	code	libtfpsacrypto.a(ccm.c.obj)	115
+	code	libtfpsacrypto.a(cmac.c.obj)	136
+	code	libtfpsacrypto.a(gcm.c.obj)	374
+	code	libtfpsacrypto.a(md.c.obj)	52
+	code	libtfpsacrypto.a(pkcs5.c.obj)	26
+	code	libtfpsacrypto.a(psa_crypto.c.obj)	24
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/cipher.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libtfpsacrypto.a(ccm.c.obj)	2
+	code	libtfpsacrypto.a(cipher.c.obj)	51
+	code	libtfpsacrypto.a(cmac.c.obj)	25
+	code	libtfpsacrypto.a(gcm.c.obj)	2
+	code	libtfpsacrypto.a(pkcs5.c.obj)	8
+	code	libtfpsacrypto.a(psa_crypto_cipher.c.obj)	9
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum_core.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libtfpsacrypto.a(rsa.c.obj)	2
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum_internal.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libtfpsacrypto.a(bignum.c.obj)	5
+	code	libtfpsacrypto.a(bignum_core.c.obj)	5
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/ctr.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libtfpsacrypto.a(aes.c.obj)	53
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/extras/pk_internal.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libmbedtls.a(ssl_tls.c.obj)	104
+	code	libmbedtls.a(ssl_tls12_server.c.obj)	100
+	code	libmbedx509.a(x509_crt.c.obj)	107
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/md.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libtfpsacrypto.a(pk.c.obj)	32
+	code	libtfpsacrypto.a(psa_crypto_rsa.c.obj)	6
+	code	libtfpsacrypto.a(rsa.c.obj)	17
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/private/pk_private.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libtfpsacrypto.a(pk.c.obj)	28
+	code	libtfpsacrypto.a(pk_wrap.c.obj)	27
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/psa_util.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libtfpsacrypto.a(psa_crypto_ecp.c.obj)	3
+	code	libtfpsacrypto.a(psa_crypto_rsa.c.obj)	3
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_extra.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libtfpsacrypto.a(pk.c.obj)	4
+	code	libtfpsacrypto.a(pk_rsa.c.obj)	5
+	code	libtfpsacrypto.a(psa_crypto_slot_management.c.obj)	5
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_struct.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libesp-tls.a(esp_tls_mbedtls.c.obj)	39
+	code	libmbedtls.a(esp_crt_bundle.c.obj)	18
+	code	libmbedtls.a(ssl_tls.c.obj)	227
+	code	libmbedtls.a(ssl_tls12_client.c.obj)	32
+	code	libmbedtls.a(ssl_tls12_server.c.obj)	35
+	code	libmbedx509.a(x509_crt.c.obj)	3
+	code	libtfpsacrypto.a(pk.c.obj)	132
+	code	libtfpsacrypto.a(pk_ecc.c.obj)	32
+	code	libtfpsacrypto.a(pk_rsa.c.obj)	41
+	code	libtfpsacrypto.a(pk_wrap.c.obj)	59
+	code	libtfpsacrypto.a(psa_crypto.c.obj)	131
+	code	libtfpsacrypto.a(psa_crypto_aead.c.obj)	3
+	code	libtfpsacrypto.a(psa_crypto_driver_esp_aes.c.obj)	3
+	code	libtfpsacrypto.a(psa_crypto_driver_esp_cmac.c.obj)	33
+	code	libtfpsacrypto.a(psa_crypto_driver_esp_hmac_opaque.c.obj)	5
+	code	libtfpsacrypto.a(psa_crypto_slot_management.c.obj)	26
+	code	libwpa_supplicant.a(crypto_mbedtls-ec.c.obj)	86
+	code	libwpa_supplicant.a(crypto_mbedtls.c.obj)	103
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/utilities/constant_time_impl.h
+	licence	Apache-2.0 OR GPL-2.0-or-later
+	copyright	Copyright The Mbed TLS Contributors
+	code	libmbedtls.a(ssl_msg.c.obj)	159
+	code	libtfpsacrypto.a(base64.c.obj)	29
+	code	libtfpsacrypto.a(bignum.c.obj)	78
+	code	libtfpsacrypto.a(bignum_core.c.obj)	205
+	code	libtfpsacrypto.a(cipher.c.obj)	133
+	code	libtfpsacrypto.a(cmac.c.obj)	12
+	code	libtfpsacrypto.a(constant_time.c.obj)	24
+	code	libtfpsacrypto.a(psa_crypto.c.obj)	25
+	code	libtfpsacrypto.a(psa_crypto_cipher.c.obj)	86
+	code	libtfpsacrypto.a(psa_crypto_driver_esp_aes.c.obj)	188
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_opaque_common.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+	code	libtfpsacrypto.a(psa_crypto_driver_esp_hmac_opaque.c.obj)	11
+	code	libtfpsacrypto.a(psa_crypto_driver_esp_rsa_ds.c.obj)	5
+esp-idf/components/mbedtls/port/sha/core/include/esp_sha_internal.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
+	code	libtfpsacrypto.a(psa_crypto_driver_esp_sha1.c.obj)	6
+	code	libtfpsacrypto.a(psa_crypto_driver_esp_sha256.c.obj)	6
+	code	libtfpsacrypto.a(psa_crypto_driver_esp_sha512.c.obj)	6
+esp-idf/components/nvs_flash/include/nvs_handle.hpp
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2019-2026 Espressif Systems (Shanghai) CO LTD
+	code	libnvs_flash.a(nvs_api.cpp.obj)	170
+esp-idf/components/nvs_flash/src/compressed_enum_table.hpp
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libnvs_flash.a(nvs_page.cpp.obj)	107
+	code	libnvs_flash.a(nvs_storage.cpp.obj)	98
+esp-idf/components/nvs_flash/src/intrusive_list.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libnvs_flash.a(nvs_api.cpp.obj)	91
+	code	libnvs_flash.a(nvs_item_hash_list.cpp.obj)	97
+	code	libnvs_flash.a(nvs_page.cpp.obj)	6
+	code	libnvs_flash.a(nvs_pagemanager.cpp.obj)	186
+	code	libnvs_flash.a(nvs_partition.cpp.obj)	6
+	code	libnvs_flash.a(nvs_partition_manager.cpp.obj)	252
+	code	libnvs_flash.a(nvs_storage.cpp.obj)	255
+esp-idf/components/nvs_flash/src/nvs_handle_simple.hpp
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libnvs_flash.a(nvs_partition_manager.cpp.obj)	13
+esp-idf/components/nvs_flash/src/nvs_item_hash_list.hpp
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libnvs_flash.a(nvs_item_hash_list.cpp.obj)	12
+esp-idf/components/nvs_flash/src/nvs_memory_management.hpp
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2022-2024 Espressif Systems (Shanghai) CO LTD
+	code	libnvs_flash.a(nvs_api.cpp.obj)	18
+	code	libnvs_flash.a(nvs_handle_simple.cpp.obj)	9
+	code	libnvs_flash.a(nvs_item_hash_list.cpp.obj)	27
+	code	libnvs_flash.a(nvs_pagemanager.cpp.obj)	17
+	code	libnvs_flash.a(nvs_partition.cpp.obj)	6
+	code	libnvs_flash.a(nvs_partition_lookup.cpp.obj)	12
+	code	libnvs_flash.a(nvs_partition_manager.cpp.obj)	56
+	code	libnvs_flash.a(nvs_storage.cpp.obj)	79
+esp-idf/components/nvs_flash/src/nvs_page.hpp
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libnvs_flash.a(nvs_page.cpp.obj)	69
+	code	libnvs_flash.a(nvs_pagemanager.cpp.obj)	30
+	code	libnvs_flash.a(nvs_storage.cpp.obj)	11
+esp-idf/components/nvs_flash/src/nvs_partition_manager.hpp
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libnvs_flash.a(nvs_partition_manager.cpp.obj)	17
+esp-idf/components/nvs_flash/src/nvs_storage.hpp
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libnvs_flash.a(nvs_handle_simple.cpp.obj)	27
+	code	libnvs_flash.a(nvs_partition_manager.cpp.obj)	16
+esp-idf/components/nvs_flash/src/nvs_types.hpp
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libnvs_flash.a(nvs_page.cpp.obj)	111
+	code	libnvs_flash.a(nvs_storage.cpp.obj)	44
+esp-idf/components/vfs/private_include/esp_vfs_private.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2015-2025 Espressif Systems (Shanghai) CO LTD
+	code	libvfs.a(vfs.c.obj)	44
+	code	libvfs.a(vfs_calls.c.obj)	51
+esp-idf/components/wpa_supplicant/esp_supplicant/src/crypto/p256_common.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
+	code	libwpa_supplicant.a(crypto_mbedtls-bignum.c.obj)	557
+	code	libwpa_supplicant.a(crypto_mbedtls-ec.c.obj)	658
+esp-idf/components/wpa_supplicant/include/utils/wpabuf.h
+	licence	GPL-2.0-only OR BSD
+	copyright	Copyright (c) 2007-2012, Jouni Malinen <j@w1.fi>
+	code	libwpa_supplicant.a(comeback_token.c.obj)	41
+	code	libwpa_supplicant.a(esp_owe.c.obj)	102
+	code	libwpa_supplicant.a(esp_wpa3.c.obj)	10
+	code	libwpa_supplicant.a(ieee802_11.c.obj)	53
+	code	libwpa_supplicant.a(sae.c.obj)	108
+	code	libwpa_supplicant.a(sae_pk.c.obj)	25
+	code	libwpa_supplicant.a(wpa.c.obj)	111
+	code	libwpa_supplicant.a(wpabuf.c.obj)	36
+esp-idf/components/wpa_supplicant/port/include/os.h
+	licence	GPL-2.0-only OR BSD
+	copyright	Copyright (c) 2005-2009, Jouni Malinen <j@w1.fi>
+	code	libwpa_supplicant.a(eloop.c.obj)	76
+esp-idf/components/wpa_supplicant/src/ap/wpa_auth.h
+	licence	BSD
+	copyright	Copyright (c) 2004-2007, Jouni Malinen <j@w1.fi>
+	code	libwpa_supplicant.a(wpa_auth.c.obj)	25
+	code	libwpa_supplicant.a(wpa_auth_ie.c.obj)	9
+esp-idf/components/wpa_supplicant/src/common/defs.h
+	licence	BSD
+	copyright	Copyright (c) 2004-2015, Jouni Malinen <j@w1.fi>
+	code	libwpa_supplicant.a(wpa.c.obj)	49
+	code	libwpa_supplicant.a(wpa_auth.c.obj)	14
+esp-idf/components/wpa_supplicant/src/common/wpa_common.h
+	licence	BSD
+	copyright	Copyright (c) 2002-2018, Jouni Malinen <j@w1.fi>
+	code	libwpa_supplicant.a(wpa.c.obj)	39
+esp-idf/components/wpa_supplicant/src/utils/common.h
+	licence	BSD
+	copyright	Copyright (c) 2002-2007, Jouni Malinen <j@w1.fi>
+	code	libwpa_supplicant.a(aes-ccm.c.obj)	56
+	code	libwpa_supplicant.a(aes-gcm.c.obj)	273
+	code	libwpa_supplicant.a(ccmp.c.obj)	17
+	code	libwpa_supplicant.a(comeback_token.c.obj)	26
+	code	libwpa_supplicant.a(esp_owe.c.obj)	8
+	code	libwpa_supplicant.a(ieee802_11.c.obj)	9
+	code	libwpa_supplicant.a(ieee802_11_common.c.obj)	64
+	code	libwpa_supplicant.a(sae.c.obj)	30
+	code	libwpa_supplicant.a(sha256-prf.c.obj)	20
+	code	libwpa_supplicant.a(wpa.c.obj)	292
+	code	libwpa_supplicant.a(wpa_auth.c.obj)	72
+	code	libwpa_supplicant.a(wpa_auth_ie.c.obj)	428
+	code	libwpa_supplicant.a(wpa_common.c.obj)	230
+	code	libwpa_supplicant.a(wpa_ie.c.obj)	195
+esp-idf/components/wpa_supplicant/src/utils/const_time.h
+	licence	BSD
+	copyright	Copyright (c) 2019, The Linux Foundation
+	code	libwpa_supplicant.a(dragonfly.c.obj)	70
+	code	libwpa_supplicant.a(sae.c.obj)	179
+esp-idf/components/wpa_supplicant/src/utils/list.h
+	licence	GPL-2.0-only OR BSD
+	copyright	Copyright (c) 2009, Jouni Malinen <j@w1.fi>
+	code	libwpa_supplicant.a(eloop.c.obj)	82
+	code	libwpa_supplicant.a(esp_hostap.c.obj)	8
+	code	libwpa_supplicant.a(esp_wpa3.c.obj)	31
+	code	libwpa_supplicant.a(ieee802_11.c.obj)	72
+esp-idf/components/xtensa/include/esp_cpu_utils.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2021 Espressif Systems (Shanghai) CO LTD
+	code	libesp_system.a(debug_helpers.c.obj)	62
+esp-idf/components/xtensa/include/xt_utils.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2020-2025 Espressif Systems (Shanghai) CO LTD
+	code	libbootloader_support.a(bootloader_panic.c.obj)	9
+	code	libbootloader_support.a(bootloader_random.c.obj)	6
+	code	libbootloader_support.a(esp_image_format.c.obj)	26
+	code	libesp_driver_gpio.a(gpio.c.obj)	12
+	code	libesp_hw_support.a(brownout.c.obj)	6
+	code	libesp_hw_support.a(cpu.c.obj)	63
+	code	libesp_hw_support.a(esp_memory_utils.c.obj)	3
+	code	libesp_hw_support.a(esp_memprot.c.obj)	24
+	code	libesp_hw_support.a(hw_random.c.obj)	3
+	code	libesp_hw_support.a(intr_alloc.c.obj)	51
+	code	libesp_hw_support.a(rtc_clk_init.c.obj)	6
+	code	libesp_libc.a(abort.c.obj)	6
+	code	libesp_libc.a(getreent.c.obj)	3
+	code	libesp_mm.a(esp_cache_utils.c.obj)	3
+	code	libesp_ringbuf.a(ringbuf.c.obj)	28
+	code	libesp_system.a(cache_err_int.c.obj)	6
+	code	libesp_system.a(clk.c.obj)	6
+	code	libesp_system.a(cpu_start.c.obj)	42
+	code	libesp_system.a(crosscore_int.c.obj)	21
+	code	libesp_system.a(esp_ipc.c.obj)	12
+	code	libesp_system.a(esp_ipc_isr.c.obj)	6
+	code	libesp_system.a(freertos_hooks.c.obj)	18
+	code	libesp_system.a(int_wdt.c.obj)	21
+	code	libesp_system.a(panic.c.obj)	18
+	code	libesp_system.a(panic_handler.c.obj)	24
+	code	libesp_system.a(startup.c.obj)	6
+	code	libesp_system.a(system_internal.c.obj)	8
+	code	libesp_system.a(task_wdt.c.obj)	18
+	code	libfreertos.a(app_startup.c.obj)	6
+	code	libfreertos.a(event_groups.c.obj)	6
+	code	libfreertos.a(idf_additions.c.obj)	6
+	code	libfreertos.a(port.c.obj)	45
+	code	libfreertos.a(port_systick.c.obj)	18
+	code	libfreertos.a(queue.c.obj)	42
+	code	libfreertos.a(tasks.c.obj)	240
+	code	libfreertos.a(timers.c.obj)	6
+	code	liblog.a(log_timestamp.c.obj)	9
+	code	libspi_flash.a(cache_utils.c.obj)	18
+	code	libxtensa.a(xtensa_intr.c.obj)	12
+esp-idf/components/xtensa/include/xtensa/semihosting.h
+	licence	Apache-2.0
+	copyright	SPDX-FileCopyrightText: 2022 Espressif Systems (Shanghai) CO LTD
+	code	libesp_system.a(panic.c.obj)	8
+xiaozhi-esp32/main/application.h
+	code	libmain.a(application.cc.obj)	281
+	code	libmain.a(assets.cc.obj)	20
+	code	libmain.a(circular_strip.cc.obj)	21
+	code	libmain.a(lvgl_display.cc.obj)	28
+	code	libmain.a(main.cc.obj)	20
+	code	libmain.a(mcp_server.cc.obj)	41
+	code	libmain.a(pebbo_box3_board.cc.obj)	65
+	code	libmain.a(websocket_protocol.cc.obj)	20
+xiaozhi-esp32/main/assets.h
+	code	libmain.a(application.cc.obj)	23
+	code	libmain.a(assets.cc.obj)	163
+	code	libmain.a(custom_wake_word.cc.obj)	26
+	code	libmain.a(protocol.cc.obj)	56
+	code	libmain.a(text_glyph_payload.cc.obj)	55
+xiaozhi-esp32/main/assets/lang_config.h
+	code	libmain.a(application.cc.obj)	162
+	code	libmain.a(lvgl_display.cc.obj)	9
+	code	libmain.a(wifi_board.cc.obj)	9
+xiaozhi-esp32/main/audio/audio_codec.h
+	code	libmain.a(afe_audio_engine.cc.obj)	15
+	code	libmain.a(application.cc.obj)	4
+	code	libmain.a(audio_service.cc.obj)	28
+	code	libmain.a(custom_wake_word.cc.obj)	6
+	code	libmain.a(lvgl_display.cc.obj)	3
+xiaozhi-esp32/main/audio/audio_service.h
+	code	libmain.a(application.cc.obj)	22
+	code	libmain.a(audio_service.cc.obj)	157
+xiaozhi-esp32/main/audio/demuxer/ogg_demuxer.h
+	code	libmain.a(audio_service.cc.obj)	46
+	code	libmain.a(notify_player.cc.obj)	46
+xiaozhi-esp32/main/audio/engines/afe_audio_engine.h
+	code	libmain.a(afe_audio_engine.cc.obj)	24
+xiaozhi-esp32/main/audio/fixed_queue.h
+	code	libmain.a(audio_service.cc.obj)	595
+xiaozhi-esp32/main/audio/wake_words/custom_wake_word.h
+	code	libmain.a(custom_wake_word.cc.obj)	44
+xiaozhi-esp32/main/audio/wake_words/wake_word_audio_cache.h
+	code	libmain.a(afe_audio_engine.cc.obj)	12
+	code	libmain.a(custom_wake_word.cc.obj)	12
+xiaozhi-esp32/main/boards/common/board.h
+	code	libmain.a(audio_service.cc.obj)	26
+	code	libmain.a(board.cc.obj)	17
+	code	libmain.a(lvgl_display.cc.obj)	23
+	code	libmain.a(notify_player.cc.obj)	25
+	code	libmain.a(websocket_protocol.cc.obj)	30
+	code	libmain.a(wifi_board.cc.obj)	28
+xiaozhi-esp32/main/boards/common/wifi_board.h
+	code	libmain.a(wifi_board.cc.obj)	55
+xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/core_address.h
+	code	libmain.a(core_address.cc.obj)	8
+	code	libmain.a(core_only_network.cc.obj)	22
+xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/core_only_network.h
+	code	libmain.a(core_only_network.cc.obj)	76
+	code	libmain.a(pebbo_box3_board.cc.obj)	11
+xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/touch_panel.h
+	code	libmain.a(pebbo_box3_board.cc.obj)	11
+xiaozhi-esp32/main/cjson_utils.h
+	code	libmain.a(assets.cc.obj)	9
+	code	libmain.a(mcp_server.cc.obj)	12
+	code	libmain.a(ota.cc.obj)	18
+xiaozhi-esp32/main/device_state_machine.h
+	code	libmain.a(application.cc.obj)	5
+xiaozhi-esp32/main/display/display.h
+	code	libmain.a(board.cc.obj)	63
+	code	libmain.a(display.cc.obj)	103
+	code	libmain.a(lcd_display.cc.obj)	77
+	code	libmain.a(lvgl_display.cc.obj)	3
+	code	libmain.a(lvgl_theme.cc.obj)	58
+	code	libmain.a(mcp_server.cc.obj)	4
+xiaozhi-esp32/main/display/lcd_display.h
+	code	libmain.a(lcd_display.cc.obj)	42
+xiaozhi-esp32/main/display/lvgl_display/dynamic_glyph_cache.h
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	128
+	code	libmain.a(lvgl_display.cc.obj)	5
+xiaozhi-esp32/main/display/lvgl_display/emoji_collection.h
+	code	libmain.a(assets.cc.obj)	5
+xiaozhi-esp32/main/display/lvgl_display/lvgl_display.h
+	code	libmain.a(lcd_display.cc.obj)	7
+xiaozhi-esp32/main/display/lvgl_display/lvgl_font.h
+	code	libmain.a(assets.cc.obj)	12
+	code	libmain.a(lcd_display.cc.obj)	52
+	code	libmain.a(lvgl_font.cc.obj)	18
+xiaozhi-esp32/main/display/lvgl_display/lvgl_image.h
+	code	libmain.a(lvgl_image.cc.obj)	48
+xiaozhi-esp32/main/display/lvgl_display/lvgl_theme.h
+	code	libmain.a(assets.cc.obj)	82
+	code	libmain.a(lcd_display.cc.obj)	655
+	code	libmain.a(lvgl_display.cc.obj)	26
+	code	libmain.a(lvgl_theme.cc.obj)	45
+	code	libmain.a(mcp_server.cc.obj)	25
+xiaozhi-esp32/main/display/lvgl_psram_pool.h
+	code	liblvgl__lvgl.a(lv_mem_core_builtin.c.obj)	45
+xiaozhi-esp32/main/display/text_glyph.h
+	code	libmain.a(application.cc.obj)	75
+	code	libmain.a(dynamic_glyph_cache.cc.obj)	381
+	code	libmain.a(lvgl_display.cc.obj)	36
+	code	libmain.a(text_glyph_payload.cc.obj)	61
+xiaozhi-esp32/main/led/led.h
+	code	libmain.a(board.cc.obj)	25
+xiaozhi-esp32/main/mcp_server.h
+	code	libmain.a(application.cc.obj)	32
+	code	libmain.a(mcp_server.cc.obj)	2389
+xiaozhi-esp32/main/notify/notify_player.h
+	code	libmain.a(application.cc.obj)	60
+	code	libmain.a(notify_player.cc.obj)	28
+xiaozhi-esp32/main/ota.h
+	code	libmain.a(application.cc.obj)	9
+xiaozhi-esp32/main/protocols/protocol.h
+	code	libmain.a(application.cc.obj)	4
+	code	libmain.a(protocol.cc.obj)	5
+	code	libmain.a(websocket_protocol.cc.obj)	113
+xiaozhi-esp32/main/settings.h
+	code	libmain.a(application.cc.obj)	21
+	code	libmain.a(board.cc.obj)	12
+	code	libmain.a(core_only_network.cc.obj)	14
+	code	libmain.a(ota.cc.obj)	18
+	code	libmain.a(websocket_protocol.cc.obj)	12
+xiaozhi-esp32/managed_components/78__esp-ml307/include/http.h
+	code	lib78__esp-ml307.a(http_client.cc.obj)	57
+	code	libmain.a(core_only_network.cc.obj)	8
+xiaozhi-esp32/managed_components/78__esp-ml307/include/http_client.h
+	code	lib78__esp-ml307.a(http_client.cc.obj)	122
+xiaozhi-esp32/managed_components/78__esp-ml307/include/mqtt.h
+	code	lib78__esp-ml307.a(esp_mqtt.cc.obj)	60
+	code	libmain.a(core_only_network.cc.obj)	129
+xiaozhi-esp32/managed_components/78__esp-ml307/include/network_error.h
+	code	lib78__esp-ml307.a(esp_mqtt.cc.obj)	12
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	19
+	code	lib78__esp-ml307.a(http_client.cc.obj)	46
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	24
+xiaozhi-esp32/managed_components/78__esp-ml307/include/tcp.h
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	16
+	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	14
+	code	libmain.a(core_only_network.cc.obj)	126
+xiaozhi-esp32/managed_components/78__esp-ml307/include/udp.h
+	code	lib78__esp-ml307.a(esp_udp.cc.obj)	38
+	code	libmain.a(core_only_network.cc.obj)	48
+xiaozhi-esp32/managed_components/78__esp-ml307/include/web_socket.h
+	code	lib78__esp-ml307.a(web_socket.cc.obj)	24
+xiaozhi-esp32/managed_components/78__esp-ml307/src/esp/esp_resolve.h
+	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	82
+	code	lib78__esp-ml307.a(esp_udp.cc.obj)	77
+xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/ssid_manager.h
+	code	lib78__esp-wifi-connect.a(ssid_manager.cc.obj)	93
+	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	69
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	27
+	code	libmain.a(wifi_board.cc.obj)	24
+xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/wifi_configuration_ap.h
+	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	6
+xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/wifi_manager.h
+	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	136
+	code	libmain.a(wifi_board.cc.obj)	40
+xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/wifi_station.h
+	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	28
+	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	131
+xiaozhi-esp32/managed_components/78__xiaozhi-fonts/include/material_symbols.h
+	code	libmain.a(lcd_display.cc.obj)	42
+xiaozhi-esp32/managed_components/78__xiaozhi-fonts/include/noto_emoji.h
+	code	libmain.a(lcd_display.cc.obj)	48
+xiaozhi-esp32/managed_components/espressif__mqtt/lib/include/mqtt_msg.h
+	licence	BSD-3-Clause
+	copyright	SPDX-FileCopyrightText: 2014 Stephen Robinson
+	code	libespressif__mqtt.a(mqtt_client.c.obj)	102
+	code	libespressif__mqtt.a(mqtt_msg.c.obj)	20
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_style.h
+	code	liblvgl__lvgl.a(lv_buttonmatrix.c.obj)	10
+	code	liblvgl__lvgl.a(lv_flex.c.obj)	52
+	code	liblvgl__lvgl.a(lv_grid.c.obj)	10
+	code	liblvgl__lvgl.a(lv_indev.c.obj)	11
+	code	liblvgl__lvgl.a(lv_indev_scroll.c.obj)	20
+	code	liblvgl__lvgl.a(lv_obj.c.obj)	25
+	code	liblvgl__lvgl.a(lv_obj_pos.c.obj)	66
+	code	liblvgl__lvgl.a(lv_obj_scroll.c.obj)	52
+	code	liblvgl__lvgl.a(lv_obj_style.c.obj)	66
+	code	liblvgl__lvgl.a(lv_roller.c.obj)	11
+	code	libmain.a(lcd_display.cc.obj)	53
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_style_gen.h
+	code	liblvgl__lvgl.a(lv_arc.c.obj)	231
+	code	liblvgl__lvgl.a(lv_bar.c.obj)	193
+	code	liblvgl__lvgl.a(lv_buttonmatrix.c.obj)	259
+	code	liblvgl__lvgl.a(lv_checkbox.c.obj)	310
+	code	liblvgl__lvgl.a(lv_dropdown.c.obj)	209
+	code	liblvgl__lvgl.a(lv_flex.c.obj)	537
+	code	liblvgl__lvgl.a(lv_grid.c.obj)	703
+	code	liblvgl__lvgl.a(lv_image.c.obj)	60
+	code	liblvgl__lvgl.a(lv_indev.c.obj)	66
+	code	liblvgl__lvgl.a(lv_indev_scroll.c.obj)	236
+	code	liblvgl__lvgl.a(lv_label.c.obj)	319
+	code	liblvgl__lvgl.a(lv_layout.c.obj)	36
+	code	liblvgl__lvgl.a(lv_line.c.obj)	11
+	code	liblvgl__lvgl.a(lv_obj.c.obj)	566
+	code	liblvgl__lvgl.a(lv_obj_draw.c.obj)	1206
+	code	liblvgl__lvgl.a(lv_obj_pos.c.obj)	609
+	code	liblvgl__lvgl.a(lv_obj_scroll.c.obj)	314
+	code	liblvgl__lvgl.a(lv_obj_style.c.obj)	270
+	code	liblvgl__lvgl.a(lv_refr.c.obj)	198
+	code	liblvgl__lvgl.a(lv_roller.c.obj)	153
+	code	liblvgl__lvgl.a(lv_scale.c.obj)	616
+	code	liblvgl__lvgl.a(lv_slider.c.obj)	263
+	code	liblvgl__lvgl.a(lv_switch.c.obj)	147
+	code	liblvgl__lvgl.a(lv_table.c.obj)	223
+	code	liblvgl__lvgl.a(lv_textarea.c.obj)	282
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_buf.h
+	code	liblvgl__lvgl.a(lv_bin_decoder.c.obj)	26
+	code	liblvgl__lvgl.a(lv_draw_buf.c.obj)	30
+	code	liblvgl__lvgl.a(lv_image_decoder.c.obj)	3
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_area.h
+	code	liblvgl__lvgl.a(lv_bar.c.obj)	33
+	code	liblvgl__lvgl.a(lv_buttonmatrix.c.obj)	30
+	code	liblvgl__lvgl.a(lv_checkbox.c.obj)	12
+	code	liblvgl__lvgl.a(lv_draw_image.c.obj)	20
+	code	liblvgl__lvgl.a(lv_draw_sw_arc.c.obj)	11
+	code	liblvgl__lvgl.a(lv_draw_sw_border.c.obj)	8
+	code	liblvgl__lvgl.a(lv_draw_sw_box_shadow.c.obj)	30
+	code	liblvgl__lvgl.a(lv_draw_sw_fill.c.obj)	22
+	code	liblvgl__lvgl.a(lv_draw_sw_img.c.obj)	66
+	code	liblvgl__lvgl.a(lv_draw_sw_mask.c.obj)	32
+	code	liblvgl__lvgl.a(lv_flex.c.obj)	16
+	code	liblvgl__lvgl.a(lv_grid.c.obj)	16
+	code	liblvgl__lvgl.a(lv_obj.c.obj)	77
+	code	liblvgl__lvgl.a(lv_obj_pos.c.obj)	105
+	code	liblvgl__lvgl.a(lv_refr.c.obj)	50
+	code	liblvgl__lvgl.a(lv_slider.c.obj)	70
+	code	liblvgl__lvgl.a(lv_switch.c.obj)	23
+	code	liblvgl__lvgl.a(lv_table.c.obj)	21
+	code	liblvgl__lvgl.a(lv_textarea.c.obj)	45
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_array.h
+	code	liblvgl__lvgl.a(lv_event.c.obj)	10
+	code	liblvgl__lvgl.a(lv_scale.c.obj)	12
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_bidi.h
+	code	liblvgl__lvgl.a(lv_label.c.obj)	10
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_color.h
+	code	liblvgl__lvgl.a(lv_draw_sw_blend_to_argb8888.c.obj)	51
+	code	liblvgl__lvgl.a(lv_draw_sw_blend_to_i1.c.obj)	62
+	code	liblvgl__lvgl.a(lv_draw_sw_blend_to_l8.c.obj)	71
+	code	liblvgl__lvgl.a(lv_draw_sw_blend_to_rgb565.c.obj)	48
+	code	liblvgl__lvgl.a(lv_draw_sw_blend_to_rgb565_swapped.c.obj)	1195
+	code	liblvgl__lvgl.a(lv_draw_sw_img.c.obj)	240
+	code	liblvgl__lvgl.a(lv_draw_sw_transform.c.obj)	42
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_style.h
+	code	liblvgl__lvgl.a(lv_obj.c.obj)	62
+	code	liblvgl__lvgl.a(lv_obj_style.c.obj)	163
+	code	liblvgl__lvgl.a(lv_style.c.obj)	84
+	code	liblvgl__lvgl.a(lv_theme_default.c.obj)	79
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_text_private.h
+	code	liblvgl__lvgl.a(lv_draw_label.c.obj)	140
+	code	liblvgl__lvgl.a(lv_font.c.obj)	128
+	code	liblvgl__lvgl.a(lv_text.c.obj)	119
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/stdlib/lv_string.h
+	code	liblvgl__lvgl.a(lv_anim.c.obj)	12
+	code	liblvgl__lvgl.a(lv_array.c.obj)	8
+	code	liblvgl__lvgl.a(lv_buttonmatrix.c.obj)	7
+	code	liblvgl__lvgl.a(lv_cache_lru_rb.c.obj)	9
+	code	liblvgl__lvgl.a(lv_color.c.obj)	16
+	code	liblvgl__lvgl.a(lv_display.c.obj)	9
+	code	liblvgl__lvgl.a(lv_draw.c.obj)	11
+	code	liblvgl__lvgl.a(lv_draw_arc.c.obj)	12
+	code	liblvgl__lvgl.a(lv_draw_blur.c.obj)	12
+	code	liblvgl__lvgl.a(lv_draw_buf.c.obj)	42
+	code	liblvgl__lvgl.a(lv_draw_image.c.obj)	12
+	code	liblvgl__lvgl.a(lv_draw_label.c.obj)	21
+	code	liblvgl__lvgl.a(lv_draw_line.c.obj)	12
+	code	liblvgl__lvgl.a(lv_draw_mask.c.obj)	9
+	code	liblvgl__lvgl.a(lv_draw_rect.c.obj)	48
+	code	liblvgl__lvgl.a(lv_draw_sw_arc.c.obj)	35
+	code	liblvgl__lvgl.a(lv_draw_sw_blend_to_al88.c.obj)	28
+	code	liblvgl__lvgl.a(lv_draw_sw_blend_to_argb8888.c.obj)	28
+	code	liblvgl__lvgl.a(lv_draw_sw_blend_to_argb8888_premultiplied.c.obj)	28
+	code	liblvgl__lvgl.a(lv_draw_sw_border.c.obj)	18
+	code	liblvgl__lvgl.a(lv_draw_sw_box_shadow.c.obj)	22
+	code	liblvgl__lvgl.a(lv_draw_sw_img.c.obj)	45
+	code	liblvgl__lvgl.a(lv_draw_sw_letter.c.obj)	18
+	code	liblvgl__lvgl.a(lv_draw_sw_line.c.obj)	45
+	code	liblvgl__lvgl.a(lv_draw_sw_mask.c.obj)	17
+	code	liblvgl__lvgl.a(lv_draw_sw_mask_rect.c.obj)	9
+	code	liblvgl__lvgl.a(lv_event.c.obj)	10
+	code	liblvgl__lvgl.a(lv_font.c.obj)	11
+	code	liblvgl__lvgl.a(lv_grid.c.obj)	20
+	code	liblvgl__lvgl.a(lv_image_decoder.c.obj)	41
+	code	liblvgl__lvgl.a(lv_indev.c.obj)	12
+	code	liblvgl__lvgl.a(lv_init.c.obj)	12
+	code	liblvgl__lvgl.a(lv_mem.c.obj)	7
+	code	liblvgl__lvgl.a(lv_obj_style.c.obj)	25
+	code	liblvgl__lvgl.a(lv_rb.c.obj)	12
+	code	liblvgl__lvgl.a(lv_refr.c.obj)	24
+	code	liblvgl__lvgl.a(lv_style.c.obj)	34

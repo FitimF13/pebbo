@@ -6,8 +6,10 @@
 
 It works offline and only reads: no download, no ESP-IDF, no device. ``notices/inventory.json``
 says what was found in the checked image, under which licence, on what evidence, and what is
-open. ``notices/objects.txt`` names every object file the linker took into that image, and
-``notices/texts/`` holds the licence texts and copyright notices.
+open. ``notices/objects.txt`` names every object file the linker took into that image,
+``notices/header-code.txt`` every header with instructions in it, and ``notices/texts/`` holds the
+licence texts and copyright notices. Every line of both lists must be covered by an entry.
+``read_build.py`` makes the lists of headers from a finished build and compares them with one.
 
 With ``--build`` the object files of the program and the bootloader must be exactly those of
 the checked image. No difference means just that. It proves neither that the inventory is
@@ -23,7 +25,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import build_firmware
 
@@ -76,8 +78,25 @@ RUNTIME_NOTICE = (
     "not read",
 )
 RUNTIME_GAP = "GCC runtime objects"
+# Two headers of libstdc++ are based on Boost. Its licence is a finding as well, for these two only.
+BOOST_LICENCE = "BSL-1.0"
+BOOST_WORDING = "Boost Software License - Version 1.0"
+BOOST_HEADERS = frozenset(
+    f"compiler/xtensa-esp-elf/include/c++/15.2.0/bits/{name}.h" for name in ("shared_ptr", "shared_ptr_base")
+)
+BOOST_GAP = "Boost code in headers of libstdc++"
+# Licences that are no more than a finding, each with the open point that must name it.
+FINDINGS = {RUNTIME_LICENCE: RUNTIME_GAP, BOOST_LICENCE: BOOST_GAP}
 # Content rather than code: each of these needs an entry of its own, not just one for its library.
 CONTENT = re.compile(r"^(lv_)?font_\w+_\d+\.|\.(ogg|html|png|gif|bin|pem)\.|crt_bundle\.S")
+# Evidence is what was read. What somebody concludes from it belongs into an open point.
+GUESS = re.compile(
+    r"\b(probabl[ey]|presumabl[ey]|likely|perhaps|maybe|might|could|seems?|seemingly|appears? to|apparently|suggests?"
+    r"|assum\w+|suppos\w+|guess\w*|conclud\w+|conclusions?"
+    r"|points? to|stands? for|must be from|by (its|their) names?)\b",
+    re.IGNORECASE,
+)
+TEXTS_GAP = "Texts without a local source"
 REQUIRED = ("name", "licence", "source", "evidence", "texts")
 CONTRIBUTION = re.compile(r"^ (\S+)? +0x([0-9a-f]+) +0x([0-9a-f]+) (\S.*)$")
 NOT_LOADED = (".debug", ".comment", ".xt")
@@ -87,6 +106,7 @@ LIMITS = (
     "Third-party code inside compiled libraries, and copied into files without a notice, is not seen.",
     "The packed assets are compared by their file names and the font, not by reading a finished image.",
     "It is not checked that the linker's records belong to a particular image file.",
+    "Of headers only instructions are seen, not constants, macros or data layouts taken from them.",
     "The attributions were made by reading. The check cannot tell whether they are right.",
 )
 NO_CLEARANCE = "This is neither a proof of completeness nor a clearance to pass an image on."
@@ -117,8 +137,8 @@ def locked_components(lock: str) -> dict[str, str]:
     return {name: re.findall(r"^    version: (\S+)$", body, re.MULTILINE)[-1] for name, body in entries}
 
 
-def linked_objects(linker_map: str) -> set[str]:
-    """Every ``library(object)`` with at least one byte in the program.
+def contributions(linker_map: str) -> list[tuple[int, int, str]]:
+    """Address, size and ``library(object)`` of every part that the linker put into the program.
 
     A map that ends early, or a line about an object file that is not understood, is an error:
     skipping it would hide a part of the image.
@@ -127,7 +147,7 @@ def linked_objects(linker_map: str) -> set[str]:
     body, ended, _ = body.partition("\nOUTPUT(")
     if not found or not ended:
         raise ValueError("Not a complete linker map")
-    items = set()
+    parts = set()
     section = ""
     for line in body.split("\n"):
         # The linker writes a long section name on a line of its own.
@@ -137,13 +157,18 @@ def linked_objects(linker_map: str) -> set[str]:
         if match := CONTRIBUTION.match(line):
             name, address, size, file = match.groups()
             if int(address, 16) and int(size, 16) and not (name or section).startswith(NOT_LOADED):
-                items.add(re.split(r"[/\\]", file.strip())[-1])
+                parts.add((int(address, 16), int(size, 16), re.split(r"[/\\]", file.strip())[-1]))
         elif re.search(r"\.o(bj)?\)?\s*$", line) and not line.startswith("LOAD "):
             raise ValueError(f"A line of the linker map is not understood: {line.split()[0]}")
         section = ""
-    if not items:
+    if not parts:
         raise ValueError("The linker map names no object file")
-    return items
+    return sorted(parts)
+
+
+def linked_objects(linker_map: str) -> set[str]:
+    """Every ``library(object)`` with at least one byte in the program."""
+    return {item for _, _, item in contributions(linker_map)}
 
 
 def claim_for(item: str) -> set[str]:
@@ -156,23 +181,157 @@ def checked_objects() -> set[str]:
     return set((NOTICES / "objects.txt").read_text(encoding="utf-8").split("\n")) - {""}
 
 
+class HeaderCode(NamedTuple):
+    """What header-code.txt says about one header."""
+
+    licences: list[str]
+    copyrights: list[str]
+    objects: dict[str, int]
+
+
+def header_code(text: str) -> dict[str, HeaderCode]:
+    """The headers with instructions in the checked image. A line that is not understood is an error."""
+    found: dict[str, HeaderCode] = {}
+    header = None
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if not line or line.startswith("#"):
+            continue
+        if "\t" not in line and line not in found:
+            header = found[line] = HeaderCode([], [], {})
+            continue
+        match line.split("\t"):
+            case ["", "licence", licence] if header and licence:
+                header.licences.append(licence)
+            case ["", "copyright", words] if header and words:
+                header.copyrights.append(words)
+            case ["", "code", item, size] if (
+                header and item not in header.objects and re.fullmatch("[1-9][0-9]*", size)
+            ):
+                header.objects[item] = int(size)
+            case _:
+                raise ValueError(f"A line is not understood: {' '.join(line.split())[:80]}")
+    if not found or not all(entry.objects for entry in found.values()):
+        raise ValueError("No header, or a header without an object")
+    return found
+
+
+def checked_headers() -> dict[str, HeaderCode]:
+    path = NOTICES / "header-code.txt"
+    if not path.is_file():
+        raise ValueError("The list is missing")
+    return header_code(path.read_text(encoding="utf-8"))
+
+
+def covers(entry: dict[str, Any], header: str) -> bool:
+    """Whether the entry names the header, or with a slash at the end a folder it is in."""
+    return any(
+        header == claim or (claim.endswith("/") and header.startswith(claim)) for claim in entry.get("headers", [])
+    )
+
+
+def licence_covered(stated: str, licences: set[str]) -> bool:
+    """Whether the licences of the entries are what a header states: of alternatives, one is enough."""
+
+    def has(licence: str) -> bool:
+        if licence == "BSD":  # without a number of clauses
+            return any(name.startswith("BSD-") or name == "LicenseRef-Picolibc" for name in licences)
+        return licence in licences
+
+    return any(all(has(part) for part in choice.split(" AND ")) for choice in stated.split(" OR "))
+
+
+def words(text: str) -> str:
+    """Copyright lines as single words, whatever marks, comment signs and line breaks they have."""
+    text = re.sub(
+        r"SPDX-FileCopyrightText:|\bcopyright\b|\(?\bc\)|©|all rights reserved", " ", text, flags=re.IGNORECASE
+    )
+    return f" {' '.join(re.findall(r'[^\W_]+', text.lower()))} "
+
+
+def holder(line: str) -> str:
+    """The name in a copyright line, without years and address."""
+    return words(re.sub(r"\b\d{4}\b|<[^>]*>", " ", line))
+
+
+def check_headers(inventory: dict[str, Any], contents: dict[str, str], objects: set[str]) -> list[str]:
+    """Problems of the header code: every line of header-code.txt needs an entry that has its notice."""
+    try:
+        code = checked_headers()
+    except ValueError as error:
+        return [f"header-code.txt: {error}"]
+    problems = []
+    texts = {name: words(content) for name, content in contents.items()}
+    for header, found in code.items():
+        entries = [entry for entry in inventory["image"] if covers(entry, header)]
+        if not entries:
+            problems.append(f"No entry for the header {header}, with code in {', '.join(sorted(found.objects))}")
+            continue
+        licences = {part for entry in entries for part in entry.get("licence", "").split(" AND ")}
+        problems += [
+            f"{header}: no entry for its licence: {stated}"
+            for stated in found.licences
+            if not licence_covered(stated, licences)
+        ]
+        if not found.licences and len(entries) > 1:
+            problems.append(f"{header}: states no licence, and more than one entry names it")
+        own_texts = [texts.get(name, "") for entry in entries for name in entry.get("texts", [])]
+        named = words("\n".join(entry.get("copyright", "") for entry in entries))
+        # Apache-2.0 asks for no list of the lines in each file: the name in the entry is enough.
+        apache = any("Apache-2.0" in stated.split(" OR ") for stated in found.licences)
+        problems += [
+            f"{header}: not in the texts of its entries: {line}"
+            for line in found.copyrights
+            if not any(words(line) in text for text in own_texts)
+            and not (apache and holder(line).strip() and holder(line) in named)
+        ]
+        problems += [f"{header}: {item} is not in the checked image" for item in sorted(found.objects.keys() - objects)]
+    for entry in inventory["image"]:
+        title = entry.get("name")
+        problems += [
+            f"{title}: no header in {claim} has code in the checked image"
+            for claim in entry.get("headers", [])
+            if not any(covers({"headers": [claim]}, header) for header in code)
+        ]
+        claimed = set(entry.get("objects", []))
+        used = {item for header, found in code.items() if covers(entry, header) for item in found.objects}
+        used = {item for item in used if not claim_for(item) & claimed}
+        listed = entry.get("header_objects", [])
+        problems += [f"{title}: header code in {item} is not named" for item in sorted(used - set(listed))]
+        problems += [f"{title}: no header code of it in {item}" for item in sorted(set(listed) - used)]
+        if len(set(listed)) != len(listed):
+            problems.append(f"{title}: an object is named twice for its header code")
+    return problems
+
+
 def check_entries(inventory: dict[str, Any], contents: dict[str, str]) -> list[str]:
     """Problems of the single entries: something missing, or a licence that is not accepted."""
     problems = []
-    findings = 0
+    findings: set[str] = set()
     for number, entry in enumerate(inventory["image"], 1):
         title = entry.get("name") or f"Entry {number}"
         missing = [field for field in REQUIRED if not entry.get(field)]
-        if not entry.get("objects") and not entry.get("assets"):
-            missing.append("objects or assets")
+        if not any(entry.get(field) for field in ("objects", "assets", "headers")):
+            missing.append("objects, assets or headers")
         if missing:
             problems.append(f"{title}: without {', '.join(missing)}")
             continue
+        if guess := GUESS.search(entry["evidence"]):
+            problems.append(f"{title}: a guess in the evidence: {guess[0]}")
         texts = "\n".join(contents.get(name, "") for name in entry["texts"])
-        if entry["licence"] == RUNTIME_LICENCE:
-            findings += 1
-            if entry.get("status") != "finding" or findings > 1:
-                problems.append(f"{title}: {RUNTIME_LICENCE} is not accepted, only recorded once as a finding")
+        licence = entry["licence"]
+        if licence in FINDINGS:
+            if entry.get("status") != "finding" or licence in findings:
+                problems.append(f"{title}: {licence} is not accepted, only recorded once as a finding")
+            findings.add(licence)
+            if FINDINGS[licence] not in entry.get("open", []):
+                problems.append(f"{title}: does not name its open point: {FINDINGS[licence]}")
+        if licence == BOOST_LICENCE:
+            if set(entry.get("headers", [])) != BOOST_HEADERS or entry.get("objects") or entry.get("assets"):
+                problems.append(f"{title}: other files than the two headers of the checked image")
+            if BOOST_WORDING not in texts:
+                problems.append(f"{title}: no text of {BOOST_LICENCE}")
+            continue
+        if licence == RUNTIME_LICENCE:
             if set(entry.get("objects", [])) != RUNTIME_OBJECTS or entry.get("assets"):
                 problems.append(f"{title}: other objects than the runtime objects of the checked image")
             if RUNTIME_WORDING not in texts:
@@ -229,6 +388,7 @@ def check_inventory(inventory: dict[str, Any], lock: str) -> list[str]:
     problems += check_entries(inventory, contents)
 
     objects = checked_objects()
+    problems += check_headers(inventory, contents, objects)
     claims = {claim for entry in inventory["image"] for claim in entry.get("objects", [])}
     problems += [f"No entry for {item}" for item in sorted(objects) if not claims & claim_for(item)]
     possible = {claim for item in objects for claim in claim_for(item)}
@@ -251,9 +411,21 @@ def check_inventory(inventory: dict[str, Any], lock: str) -> list[str]:
             who = gap.get("who")
             if not isinstance(who, list) or not who or any(name not in WHO for name in who):
                 problems.append(f"Open point without somebody who can settle it: {gap['about']}")
-        found = any(entry.get("licence") == RUNTIME_LICENCE for entry in inventory["image"])
-        if found and not any(gap["about"] == RUNTIME_GAP for gap in inventory["gaps"]):
-            problems.append(f"The open point about the runtime exception is missing: {RUNTIME_GAP}")
+        points = {gap["about"] for gap in inventory["gaps"]}
+        wanted = {point for entry in inventory["image"] for point in entry.get("open", [])}
+        wanted |= {FINDINGS[entry["licence"]] for entry in inventory["image"] if entry.get("licence") in FINDINGS}
+        problems += [f"An open point is missing: {point}" for point in sorted(wanted - points)]
+        # A text is a file of its package, was compared with local files, or stays open.
+        unsure = {
+            name
+            for name, text in inventory["texts"].items()
+            if not text.get("package_files") and not text.get("compared")
+        }
+        said = {name for gap in inventory["gaps"] if gap["about"] == TEXTS_GAP for name in gap.get("texts", [])}
+        problems += [
+            f"Not compared with a local source, and not an open point: {name}" for name in sorted(unsure - said)
+        ]
+        problems += [f"Compared or unknown, but still an open point: {name}" for name in sorted(said - unsure)]
     return problems
 
 
@@ -299,6 +471,7 @@ def check_build(inventory: dict[str, Any], source: Path) -> list[str]:
 def bundle(inventory: dict[str, Any]) -> str:
     """All notices as one text."""
     rule = "=" * 78
+    code = checked_headers()
     parts = [
         "Third-party notices for Pebbo's body firmware (ESP32-S3-BOX-3)",
         NO_CLEARANCE + " Each licence is that of the named part, not of the firmware as a whole.",
@@ -309,6 +482,11 @@ def bundle(inventory: dict[str, Any]) -> str:
         lines = [f"{entry['name']} {entry.get('version', '')}".strip(), f"Licence: {entry['licence']}"]
         lines += [f"Copyright: {entry['copyright']}"] if "copyright" in entry else []
         lines += ["Status: found in the image, not accepted by the project"] if entry.get("status") == "finding" else []
+        if headers := [header for header in code if covers(entry, header)]:
+            inside = len({item for header in headers for item in code[header].objects})
+            used = f"instructions from {len(headers)} of its headers are in {inside} objects compiled in the build"
+            lines += [f"Header code: {used}"]
+        lines += [f"Open: {', '.join(entry['open'])}"] if entry.get("open") else []
         lines += [f"Source: {entry['source']}", f"Texts: {', '.join(entry['texts'])}"]
         parts.append("\n".join(lines))
     parts.append(open_points(inventory))
@@ -340,6 +518,9 @@ def main() -> None:
     print(NO_CLEARANCE)
     print(f"\nFound, but not accepted by the project: {len(RUNTIME_OBJECTS)} runtime objects of the compiler")
     print(f"under {RUNTIME_LICENCE}. Whether the conditions of the exception are met is open.")
+    for entry in inventory["image"]:
+        if entry["licence"] in FINDINGS:
+            print(f"Header code under {entry['licence']} is in {len(entry['header_objects'])} more objects.")
     print("\n" + open_points(inventory))
     print("\nWhat this check cannot see:")
     for limit in LIMITS:

@@ -162,3 +162,11 @@ REVISION HISTORY
   Ported to lwIP.
 97-11-05 Guy Lancaster <glanca@gesn.com>, Global Election Systems Inc.
   Original derived from BSD codes.
+
+----------------------------------------------------------------------
+
+lwipopts.h
+
+SPDX-FileCopyrightText: 2001-2003 Swedish Institute of Computer Science
+
+SPDX-License-Identifier: BSD-3-Clause

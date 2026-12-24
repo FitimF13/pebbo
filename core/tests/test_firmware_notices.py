@@ -12,6 +12,9 @@ from typing import Any
 import pytest
 
 FIRMWARE = Path(__file__).parents[2] / "hardware" / "firmware"
+# A header that no package has, and an object to put its code into.
+HEADER = "esp-idf/components/new/include/new.h"
+ITEM = "libmain.a(application.cc.obj)"
 LOCK = (FIRMWARE / "xiaozhi" / "dependencies.lock").read_text(encoding="utf-8")
 
 
@@ -62,6 +65,12 @@ def own_notices(notices: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyP
     shutil.copytree(FIRMWARE / "notices", folder)
     monkeypatch.setattr(notices, "NOTICES", folder)
     return folder
+
+
+def add_header(notices: Path, header: str, lines: list[str]) -> None:
+    """One more header with code in the image, with what it states itself."""
+    with (notices / "header-code.txt").open("a", encoding="utf-8", newline="\n") as listed:
+        listed.write("\n".join([header, *(f"\t{line}" for line in lines), f"\tcode\t{ITEM}\t8", ""]))
 
 
 def runtime_entry(inventory: dict[str, Any]) -> dict[str, Any]:
@@ -201,7 +210,7 @@ def test_an_empty_entry_is_a_problem(
     else:
         entry[field] = type(entry[field])()
     title = f"Entry {number + 1}" if field == "name" else "Noto Emoji"
-    wanted = "objects or assets" if field == "objects" else field
+    wanted = "objects, assets or headers" if field == "objects" else field
     assert f"{title}: without {wanted}" in notices.check_inventory(inventory, LOCK)
 
 
@@ -297,15 +306,12 @@ def test_the_notices_of_the_headers_belong_to_the_entry_of_their_package(
     entry = next(entry for entry in inventory["image"] if entry["name"] == name)
     content = notices.text_path(text).read_text(encoding="utf-8")
     assert text in entry["texts"]
-    assert (
-        "git blob" in inventory["texts"][text]["source"]
-        or "lvgl/lvgl 9.5.0" in inventory["texts"][text]["source"]
-    )
+    assert inventory["texts"][text]["compared"]
     for word in words:
         assert word in content
     assert notices.check_inventory(inventory, LOCK) == []
     entry["texts"].remove(text)
-    assert notices.check_inventory(inventory, LOCK) == [f"Text without an entry: {text}"]
+    assert f"Text without an entry: {text}" in notices.check_inventory(inventory, LOCK)
 
 
 def test_the_header_whose_notice_names_no_licence_is_checked_in_a_build(
@@ -317,26 +323,252 @@ def test_the_header_whose_notice_names_no_licence_is_checked_in_a_build(
     assert notices.check_build(inventory, build) == [f"Missing or not the checked file: {header}"]
 
 
-def test_the_headers_with_instructions_in_the_image_are_listed_and_counted(inventory: dict[str, Any]) -> None:
-    lines = (FIRMWARE / "notices" / "header-code.txt").read_text(encoding="utf-8").splitlines()
-    rows = [line.split("\t") for line in lines if not line.startswith("#")]
-    paths = [path for path, _, _ in rows]
-    assert paths == sorted(set(paths))
-    assert all(int(size) > 0 and int(objects) > 0 for _, size, objects in rows)
-    assert {path.split("/")[0] for path in paths} == {"compiler", "esp-idf", "xiaozhi-esp32"}
+def test_the_headers_with_instructions_in_the_image_are_listed_and_counted(
+    notices: ModuleType, inventory: dict[str, Any]
+) -> None:
+    code = notices.checked_headers()
+    assert list(code) == sorted(code)
+    assert {path.split("/")[0] for path in code} == {"compiler", "esp-idf", "xiaozhi-esp32"}
+    read = {
+        line.split("\t")[0]
+        for line in (FIRMWARE / "notices" / "headers.txt").read_text(encoding="utf-8").splitlines()
+        if not line.startswith("#")
+    }
+    assert len(read) == 1830
+    assert set(code) <= read
+    assert set(NEW_HOLDER_HEADERS) <= read
     gap = next(gap for gap in inventory["gaps"] if gap["about"] == "Header files")
-    size = sum(int(size) for _, size, _ in rows)
+    size = sum(sum(header.objects.values()) for header in code.values())
+    objects = {item for header in code.values() for item in header.objects}
     assert (
-        f"{len(rows)} of the 1830 headers as the origin of instructions in the image, {size} bytes"
-        in gap["known"]
+        f"{len(code)} of the 1830 headers as the origin of instructions in the image, "
+        f"{size} bytes in {len(objects)} objects" in gap["known"]
     )
-    own = sum("/include/c++/" in path for path in paths)
-    assert f"{own} are the compiler's own, all with the notice of the GCC runtime exception" in gap["known"]
+    own = [header for path, header in code.items() if "/include/c++/" in path]
+    assert f"{len(own)} of them are the compiler's own C++ headers" in gap["known"]
+    assert all(notices.RUNTIME_LICENCE in header.licences for header in own)
     # Not one of the headers whose holders were new is among them, and the point says what that does not show.
-    assert not set(paths) & set(NEW_HOLDER_HEADERS)
+    assert not set(code) & set(NEW_HOLDER_HEADERS)
     assert len(NEW_HOLDER_HEADERS) == 13
-    assert "None of the 13 headers is among them." in gap["known"]
+    assert "none of them has instructions in the image" in gap["known"]
     assert "Line tables show instructions only." in gap["missing"]
+
+
+def test_the_runtime_finding_names_compiled_objects_and_header_code_apart(
+    notices: ModuleType, inventory: dict[str, Any]
+) -> None:
+    entry = runtime_entry(inventory)
+    code = notices.checked_headers()
+    compiled_here = {
+        item for path, header in code.items() if "/include/c++/" in path for item in header.objects
+    }
+    assert set(entry["header_objects"]) == compiled_here
+    assert len(compiled_here) == 52
+    assert not compiled_here & notices.RUNTIME_OBJECTS
+    assert "32 objects of libstdc++ and libgcc" in entry["evidence"]
+    assert "54 headers of libstdc++, all with that notice, in 52 objects" in entry["evidence"]
+    entry["header_objects"].remove("libmain.a(application.cc.obj)")
+    entry["header_objects"].append("liblog.a(log.c.obj)")
+    assert notices.check_inventory(inventory, LOCK) == [
+        f"{entry['name']}: header code in libmain.a(application.cc.obj) is not named",
+        f"{entry['name']}: no header code of it in liblog.a(log.c.obj)",
+    ]
+
+
+def test_every_line_of_the_header_code_needs_an_entry(notices: ModuleType, inventory: dict[str, Any]) -> None:
+    """Without the entries' claims, each of the 221 headers is a problem, and each with all its objects."""
+    code = notices.checked_headers()
+    objects = notices.checked_objects()
+    for entry in inventory["image"]:
+        entry.pop("headers", None)
+        entry.pop("header_objects", None)
+    assert notices.check_headers(inventory, {}, objects) == [
+        f"No entry for the header {path}, with code in {', '.join(sorted(header.objects))}"
+        for path, header in code.items()
+    ]
+
+
+@pytest.mark.parametrize("lines", [[], ["licence\tMIT"]])
+def test_a_header_of_an_unknown_package_is_found(
+    notices: ModuleType, inventory: dict[str, Any], own_notices: Path, lines: list[str]
+) -> None:
+    add_header(own_notices, HEADER, lines)
+    assert notices.check_inventory(inventory, LOCK) == [
+        f"No entry for the header {HEADER}, with code in {ITEM}"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("lines", "problem"),
+    [
+        (["licence\tApache-2.0", "copyright\tCopyright 2015-2020 Espressif Systems (Shanghai) CO LTD"], None),
+        (["licence\tApache-2.0 OR GPL-2.0-or-later"], None),
+        ([], None),
+        (["licence\tMIT"], "no entry for its licence: MIT"),
+        (["licence\tApache-2.0 AND MIT"], "no entry for its licence: Apache-2.0 AND MIT"),
+        (["licence\tApache-2.0", "licence\tGPL"], "no entry for its licence: GPL"),
+        (["licence\tnot recognised"], "no entry for its licence: not recognised"),
+        (
+            ["licence\tApache-2.0", "copyright\tCopyright (c) 2020 Example Ltd"],
+            "not in the texts of its entries: Copyright (c) 2020 Example Ltd",
+        ),
+    ],
+)
+def test_a_header_of_a_known_package_needs_its_licence_and_holder_there(
+    notices: ModuleType,
+    inventory: dict[str, Any],
+    own_notices: Path,
+    lines: list[str],
+    problem: str | None,
+) -> None:
+    add_header(own_notices, HEADER, lines)
+    entry = next(entry for entry in inventory["image"] if entry["name"] == "ESP-IDF")
+    entry["headers"].append("esp-idf/components/new/")
+    entry["header_objects"] = sorted({*entry["header_objects"], ITEM})
+    expected = [f"{HEADER}: {problem}"] if problem else []
+    assert notices.check_inventory(inventory, LOCK) == expected
+
+
+def test_a_new_object_with_known_header_code_is_found(
+    notices: ModuleType, inventory: dict[str, Any], own_notices: Path
+) -> None:
+    listed = own_notices / "header-code.txt"
+    header = "compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_function.h"
+    item = "liblog.a(log.c.obj)"
+    assert (
+        item
+        not in listed.read_text(encoding="utf-8").partition(f"\n{header}\n")[2].partition("\ncompiler/")[0]
+    )
+    text = listed.read_text(encoding="utf-8")
+    first = text.index("\tcode\t", text.index(f"\n{header}\n"))
+    listed.write_text(f"{text[:first]}\tcode\t{item}\t4\n{text[first:]}", encoding="utf-8")
+    problems = notices.check_inventory(inventory, LOCK)
+    assert f"{runtime_entry(inventory)['name']}: header code in {item} is not named" in problems
+
+
+@pytest.mark.parametrize("name", ["FreeRTOS kernel", "wpa_supplicant", "TLSF allocator in ESP-IDF"])
+def test_the_copyright_lines_of_header_code_must_be_in_the_texts(
+    notices: ModuleType, inventory: dict[str, Any], name: str
+) -> None:
+    """The text that was added for the headers of each of these packages cannot go again."""
+    entry = next(entry for entry in inventory["image"] if entry["name"] == name)
+    entry["texts"] = [text for text in entry["texts"] if not text.endswith("-headers.txt")]
+    problems = notices.check_inventory(inventory, LOCK)
+    assert any("not in the texts of its entries: " in problem for problem in problems)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "# only a comment\n",
+        "a.h\n",
+        "\tcode\tliba.a(b.o)\t4\n",
+        "a.h\n\tcode\tliba.a(b.o)\n",
+        "a.h\n\tcode\tliba.a(b.o)\t0\n",
+        "a.h\n\tcode\tliba.a(b.o)\t4\n\tcode\tliba.a(b.o)\t4\n",
+        "a.h\n\tcode\tliba.a(b.o)\t4\na.h\n\tcode\tliba.a(c.o)\t4\n",
+        "a.h\n\tnote\tsomething\n\tcode\tliba.a(b.o)\t4\n",
+        "a.h\nb.h\n\tcode\tliba.a(b.o)\t4\n",
+        None,
+    ],
+)
+def test_a_damaged_list_of_header_code_does_not_pass(
+    notices: ModuleType, inventory: dict[str, Any], own_notices: Path, text: str | None
+) -> None:
+    if text is None:
+        (own_notices / "header-code.txt").unlink()
+    else:
+        (own_notices / "header-code.txt").write_text(text, encoding="utf-8")
+    problems = notices.check_inventory(inventory, LOCK)
+    assert len(problems) == 1
+    assert problems[0].startswith("header-code.txt: ")
+
+
+def test_claims_without_header_code_are_found(notices: ModuleType, inventory: dict[str, Any]) -> None:
+    entry = next(entry for entry in inventory["image"] if entry["name"] == "LVGL")
+    entry["headers"].append("xiaozhi-esp32/managed_components/other/")
+    entry["header_objects"].append(entry["header_objects"][0])
+    assert notices.check_inventory(inventory, LOCK) == [
+        "LVGL: no header in xiaozhi-esp32/managed_components/other/ has code in the checked image",
+        "LVGL: an object is named twice for its header code",
+    ]
+
+
+@pytest.mark.parametrize("change", ["status", "another header", "an object", "open", "a second"])
+def test_boost_is_only_a_finding_for_two_headers(
+    notices: ModuleType, inventory: dict[str, Any], change: str
+) -> None:
+    entry = next(entry for entry in inventory["image"] if entry["licence"] == notices.BOOST_LICENCE)
+    name = entry["name"]
+    assert notices.BOOST_LICENCE not in notices.WORDING
+    expected = f"{name}: other files than the two headers of the checked image"
+    if change == "status":
+        del entry["status"]
+        expected = f"{name}: BSL-1.0 is not accepted, only recorded once as a finding"
+    elif change == "another header":
+        entry["headers"].append("compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_function.h")
+    elif change == "an object":
+        entry["objects"] = ["libmain.a"]
+    elif change == "open":
+        entry["open"] = []
+        expected = f"{name}: does not name its open point: {notices.BOOST_GAP}"
+    else:
+        inventory["image"].append({**entry, "name": "Second"})
+        expected = "Second: BSL-1.0 is not accepted, only recorded once as a finding"
+    assert expected in notices.check_inventory(inventory, LOCK)
+
+
+@pytest.mark.parametrize(
+    "guess",
+    [
+        "Probably from Feather.",
+        "The names point to WebRTC.",
+        "It could be version 1.4.",
+        "Assumed to be Opus.",
+    ],
+)
+def test_evidence_has_no_guess(notices: ModuleType, inventory: dict[str, Any], guess: str) -> None:
+    entry = next(entry for entry in inventory["image"] if entry["name"] == "Noto Emoji")
+    entry["evidence"] += f" {guess}"
+    problems = notices.check_inventory(inventory, LOCK)
+    assert len(problems) == 1
+    assert problems[0].startswith("Noto Emoji: a guess in the evidence: ")
+
+
+def test_what_is_only_concluded_is_an_open_point(notices: ModuleType, inventory: dict[str, Any]) -> None:
+    entries = {entry["name"]: entry for entry in inventory["image"]}
+    for name in (
+        "Noto Sans",
+        "Noto Emoji",
+        "Material Symbols Outlined",
+        "Feather icons in the Wi-Fi setup page",
+        "MQTT message code in espressif/mqtt",
+        "WebRTC audio processing in esp-sr",
+        "Opus in esp_audio_codec",
+        "FreeBSD net80211 in the Wi-Fi library",
+        "Picolibc",
+    ):
+        assert entries[name]["open"], name
+    point = entries["Feather icons in the Wi-Fi setup page"]["open"][0]
+    inventory["gaps"] = [gap for gap in inventory["gaps"] if gap["about"] != point]
+    assert notices.check_inventory(inventory, LOCK) == [f"An open point is missing: {point}"]
+
+
+def test_a_text_is_compared_with_a_local_source_or_open(
+    notices: ModuleType, inventory: dict[str, Any]
+) -> None:
+    del inventory["texts"]["lwip.txt"]["compared"]
+    gap = next(gap for gap in inventory["gaps"] if gap["about"] == notices.TEXTS_GAP)
+    assert len(gap["texts"]) == 12
+    assert all(name in gap["missing"] for name in gap["texts"])
+    gap["texts"].remove("opus.txt")
+    gap["texts"].append("lvgl.txt")
+    assert notices.check_inventory(inventory, LOCK) == [
+        "Not compared with a local source, and not an open point: lwip.txt",
+        "Not compared with a local source, and not an open point: opus.txt",
+        "Compared or unknown, but still an open point: lvgl.txt",
+    ]
 
 
 def test_the_text_of_picolibc_is_the_one_of_the_compiler_package(
@@ -409,9 +641,7 @@ def test_the_runtime_exception_stays_an_open_point_even_if_every_notice_were_rea
             files[file] = "read in GCC 15.2.0"
     assert notices.check_inventory(inventory, LOCK) == []
     inventory["gaps"] = [gap for gap in inventory["gaps"] if gap["about"] != notices.RUNTIME_GAP]
-    assert notices.check_inventory(inventory, LOCK) == [
-        "The open point about the runtime exception is missing: GCC runtime objects"
-    ]
+    assert notices.check_inventory(inventory, LOCK) == ["An open point is missing: GCC runtime objects"]
 
 
 @pytest.mark.parametrize("who", [None, [], "the maker", ["somebody"], ["the maker", "a guess"]])
@@ -462,7 +692,7 @@ def test_passing_an_image_on_stays_blocked_while_points_are_open(
     monkeypatch.setattr(sys.stdout, "reconfigure", lambda **_: None, raising=False)
     notices.main()
     blocked = f"{len(inventory['gaps'])} points are open. No image may be passed on while one of them is."
-    assert len(inventory["gaps"]) == 12
+    assert len(inventory["gaps"]) == 15
     for said in (target.read_text(encoding="utf-8"), capsys.readouterr().out):
         assert blocked in said
         for gap in inventory["gaps"]:
@@ -624,6 +854,10 @@ def test_the_written_notices_have_every_entry_text_and_open_point(
     assert "No build was compared" in said
     assert notices.RUNTIME_LICENCE in said
     assert "Found, but not accepted by the project: 32 runtime objects" in said
+    assert f"Header code under {notices.RUNTIME_LICENCE} is in 52 more objects." in said
+    assert (
+        "Header code: instructions from 54 of its headers are in 52 objects compiled in the build" in written
+    )
     assert "Status: found in the image, not accepted by the project" in written
 
 

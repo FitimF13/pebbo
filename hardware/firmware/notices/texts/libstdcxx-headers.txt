@@ -1,0 +1,88 @@
+Copyright (C) 1997-2025 Free Software Foundation, Inc. (xtensa-esp-elf/esp32s3/no-rtti/bits/gthr-default.h, bits/basic_string.h, bits/basic_string.tcc, bits/char_traits.h, cmath)
+Copyright (C) 2001-2025 Free Software Foundation, Inc. (bits/allocator.h, bits/deque.tcc, bits/new_allocator.h, bits/stl_algo.h, bits/stl_algobase.h, bits/stl_construct.h, bits/stl_deque.h, bits/stl_function.h, bits/stl_heap.h, bits/stl_iterator.h, bits/stl_iterator_base_funcs.h, bits/stl_map.h, bits/stl_pair.h, bits/stl_tempbuf.h, bits/stl_tree.h, bits/stl_uninitialized.h, bits/stl_vector.h, bits/vector.tcc)
+Copyright (C) 2003-2025 Free Software Foundation, Inc. (bits/std_mutex.h)
+Copyright (C) 2004-2025 Free Software Foundation, Inc. (bits/std_function.h, ext/atomicity.h)
+Copyright (C) 2007-2025 Free Software Foundation, Inc. (array, bits/move.h, bits/shared_ptr.h, bits/shared_ptr_base.h, tuple)
+Copyright (C) 2008-2025 Free Software Foundation, Inc. (atomic, bits/atomic_base.h, bits/chrono.h, bits/unique_lock.h, bits/unique_ptr.h, condition_variable, ext/string_conversions.h, initializer_list)
+Copyright (C) 2011-2025 Free Software Foundation, Inc. (bits/alloc_traits.h)
+Copyright (C) 2013-2025 Free Software Foundation, Inc. (bits/predefined_ops.h, bits/string_view.tcc, ext/aligned_buffer.h, optional, string_view)
+Copyright (C) 2016-2025 Free Software Foundation, Inc. (bits/invoke.h, variant)
+Copyright (C) 2017-2025 Free Software Foundation, Inc. (bits/charconv.h, charconv)
+Copyright (C) 2018-2025 Free Software Foundation, Inc. (bit)
+Copyright (C) 2019-2025 Free Software Foundation, Inc. (bits/ranges_base.h, compare)
+Copyright (C) 2020-2025 Free Software Foundation, Inc. (bits/atomic_wait.h)
+Copyright The GNU Toolchain Authors. (expected, optional)
+
+----------------------------------------------------------------------
+
+array, atomic, bit, bits/alloc_traits.h, bits/allocator.h, bits/atomic_base.h, bits/atomic_wait.h, bits/basic_string.h, bits/basic_string.tcc, bits/char_traits.h, bits/charconv.h, bits/chrono.h, bits/deque.tcc, bits/invoke.h, bits/move.h, bits/new_allocator.h, bits/predefined_ops.h, bits/ranges_base.h, bits/shared_ptr.h, bits/shared_ptr_base.h, bits/std_function.h, bits/std_mutex.h, bits/stl_algo.h, bits/stl_algobase.h, bits/stl_construct.h, bits/stl_deque.h, bits/stl_function.h, bits/stl_heap.h, bits/stl_iterator.h, bits/stl_iterator_base_funcs.h, bits/stl_map.h, bits/stl_pair.h, bits/stl_tempbuf.h, bits/stl_tree.h, bits/stl_uninitialized.h, bits/stl_vector.h, bits/string_view.tcc, bits/unique_lock.h, bits/unique_ptr.h, bits/vector.tcc, charconv, cmath, condition_variable, expected, ext/aligned_buffer.h, ext/atomicity.h, ext/string_conversions.h, optional, string_view, tuple, variant
+
+This file is part of the GNU ISO C++ Library.  This library is free
+software; you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the
+Free Software Foundation; either version 3, or (at your option)
+any later version.
+
+This library is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+Under Section 7 of GPL version 3, you are granted additional
+permissions described in the GCC Runtime Library Exception, version
+3.1, as published by the Free Software Foundation.
+
+You should have received a copy of the GNU General Public License and
+a copy of the GCC Runtime Library Exception along with this program;
+see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
+<http://www.gnu.org/licenses/>.
+
+----------------------------------------------------------------------
+
+compare, initializer_list
+
+This file is part of GCC.
+
+GCC is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 3, or (at your option)
+any later version.
+
+GCC is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+Under Section 7 of GPL version 3, you are granted additional
+permissions described in the GCC Runtime Library Exception, version
+3.1, as published by the Free Software Foundation.
+
+You should have received a copy of the GNU General Public License and
+a copy of the GCC Runtime Library Exception along with this program;
+see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
+<http://www.gnu.org/licenses/>.
+
+----------------------------------------------------------------------
+
+xtensa-esp-elf/esp32s3/no-rtti/bits/gthr-default.h
+
+This file is part of GCC.
+
+GCC is free software; you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free
+Software Foundation; either version 3, or (at your option) any later
+version.
+
+GCC is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+for more details.
+
+Under Section 7 of GPL version 3, you are granted additional
+permissions described in the GCC Runtime Library Exception, version
+3.1, as published by the Free Software Foundation.
+
+You should have received a copy of the GNU General Public License and
+a copy of the GCC Runtime Library Exception along with this program;
+see the files COPYING3 and COPYING.RUNTIME respectively.  If not, see
+<http://www.gnu.org/licenses/>.
