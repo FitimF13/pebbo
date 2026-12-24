@@ -597,15 +597,18 @@ class ConversationState:
         if voice.order <= self._applied:
             logger.debug("A late speaker identification is ignored, someone spoke since")
             return
-        if result is None:
+        # The audio before may be Pebbo's echo or someone else's, also if its words were dropped. It
+        # helps to guess who is speaking only while the newest stretch does not say so on its own.
+        guess = own if own is not None and own.person_id is not None else result
+        if guess is None:
             logger.info("Speaker: {:.1f} s of speech is too short to identify", seconds)
             return
         self._applied = voice.order
-        self.apply(result, seconds)
+        self.apply(guess, seconds)
         if own is not None and voice.whole:
             self._learn(own)
         who = f"person {self.person.id}" if self.person else "guest"
-        logger.info("Speaker: {} (similarity {:.2f}, {:.1f} s)", who, result.score, seconds)
+        logger.info("Speaker: {} (similarity {:.2f}, {:.1f} s)", who, guess.score, seconds)
 
     def apply(self, result: Identification, seconds: float = _SECONDS_TO_LOSE_IDENTITY) -> None:
         """Update who is speaking. A short uncertain turn keeps the previous speaker."""
