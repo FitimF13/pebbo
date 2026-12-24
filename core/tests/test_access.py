@@ -128,7 +128,7 @@ def test_a_request_passed_on_by_a_proxy_is_refused() -> None:
         assert not allowed(scope("/api/app/me", **relayed)), name
         assert not allowed(scope("/api/app/me", client=PHONE, host="192.168.1.10:8100", **relayed)), name
         assert not allowed(scope("/xiaozhi/ota/", client=PHONE, host="192.168.1.10:8100", **relayed)), name
-        assert not allowed(scope("/api/peer/handoff", client=("10.0.0.5", 50000), **relayed)), name
+        assert not allowed(scope("/api/peer/v2/handoff", client=("10.0.0.5", 50000), **relayed)), name
 
 
 def test_websockets_follow_the_same_rules() -> None:

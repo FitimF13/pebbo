@@ -7,6 +7,12 @@ the core starts. Its ``uid`` is drawn once and says which routine it is, also af
 Every change names the version it was decided for and happens in one statement that expects it, so
 it reaches exactly that routine in exactly that state, or nothing. The same statement stores when it
 happened, ``changed_at``, so a time that had passed by then does not start the changed routine.
+
+The clock starts a routine once for a planned time. The scheduler writes that time into
+``reserved_start`` before anything can happen, in one statement that expects the version it checked
+and another time than the one it reserves. The value stays with the routine through changes and
+restarts, and does not depend on the run log, which keeps only the newest runs. Where nobody knows
+which planned times started a routine, the value says up to when: see ``forget_starts_in``.
 """
 
 from __future__ import annotations
@@ -20,6 +26,7 @@ import weakref
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from pebbo import restored
 from pebbo.store import Store
 
 RoutineStatus = Literal["draft", "active", "paused"]
@@ -53,7 +60,10 @@ CREATE TABLE IF NOT EXISTS routines (
     -- Drawn once. Unlike the number, no other routine ever gets it.
     uid TEXT NOT NULL DEFAULT '',
     -- When someone last changed it. 0 in a database from before this was stored.
-    changed_at REAL NOT NULL DEFAULT 0
+    changed_at REAL NOT NULL DEFAULT 0,
+    -- The planned time the clock last started it for. '' if none yet. See RoutineBook.reserve.
+    -- Perhaps after a note that says up to when its starts are unknown. See forget_starts_in.
+    reserved_start TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS routine_runs (
     id INTEGER PRIMARY KEY,
@@ -72,6 +82,17 @@ CREATE INDEX IF NOT EXISTS routine_runs_by_routine ON routine_runs (routine_id, 
 def _random() -> str:
     """A value no routine ever had, also none that a restored backup does not know."""
     return secrets.token_hex(16)
+
+
+# What ``reserved_start`` begins with where it holds a note, see ``forget_starts_in``.
+UNKNOWN_UNTIL = "unknown until "
+
+
+def _last_start(reserved: str) -> str:
+    """The planned time in a reservation, with or without a note before it."""
+    if not reserved.startswith(UNKNOWN_UNTIL):
+        return reserved
+    return reserved.removeprefix(UNKNOWN_UNTIL).partition(" ")[2]
 
 
 @dataclass(frozen=True)
@@ -100,6 +121,21 @@ class Routine:
     uid: str
     # When it became what it is now. No time up to then starts it.
     changed_at: float
+    # The planned time the clock last started it for, as stored: perhaps after a note, see
+    # ``forget_starts_in``. Read ``last_start`` and ``starts_unknown_until``.
+    reserved_start: str
+
+    @property
+    def last_start(self) -> str:
+        """The planned time the clock last started it for. That time does not start it again."""
+        return _last_start(self.reserved_start)
+
+    @property
+    def starts_unknown_until(self) -> float | None:
+        """Up to when nobody knows which planned times started it. ``None`` if that is known."""
+        if not self.reserved_start.startswith(UNKNOWN_UNTIL):
+            return None
+        return float(self.reserved_start.removeprefix(UNKNOWN_UNTIL).partition(" ")[0])
 
     @property
     def waiting_for_owner(self) -> bool:
@@ -128,9 +164,14 @@ class RoutineBook:
     """
 
     def __init__(self, store: Store) -> None:
+        self._store: Store = weakref.proxy(store)
         self._db, self._lock = store.extension(SCHEMA)
         with self._lock, self._db:
             add_missing_columns(self._db)
+            found = restored.found_in(self._db)
+            # When the backup was made that this database was restored from. ``None`` if it never
+            # was. What the instance the backup was made of did after that is not in here.
+            self.backup_at: float | None = found.backup_at if found is not None else None
             # The core just started, perhaps with a restored backup. Nothing shown before counts.
             numbers = [row["id"] for row in self._db.execute("SELECT id FROM routines")]
             self._db.executemany(
@@ -156,8 +197,10 @@ class RoutineBook:
         cooldown_minutes: int,
         daily_limit: int,
         status: RoutineStatus = "draft",
+        epoch: int | None = None,
     ) -> Routine:
         with self._lock, self._db:
+            self._store.check_voice_epoch_locked(person_id, epoch)
             now = time.time()
             cursor = self._db.execute(
                 "INSERT INTO routines (person_id, name, text, trigger, conditions, actions, report, status, "
@@ -181,7 +224,9 @@ class RoutineBook:
                     now,
                 ),
             )
-        routine = self.routine(int(cursor.lastrowid or 0))
+            # Read back under the same lock. A removed person's routine number can be reused too.
+            row = self._db.execute("SELECT * FROM routines WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        routine = _routine(row) if row else None
         if routine is None:
             raise RuntimeError("The new routine could not be read back.")
         return routine
@@ -308,6 +353,24 @@ class RoutineBook:
             rows = self._db.execute(query, values).fetchall()
         return [_run(row) for row in rows]
 
+    def reserve(self, routine: Routine, start: str) -> bool:
+        """Take the one start of a planned time for this routine, before it does anything.
+
+        ``False`` if that start was taken before, also by a check that is still running, or if the
+        routine is no longer the active version that was checked. Reserving is no change: the
+        version stays, and so does everything that was decided about the routine.
+        """
+        with self._lock, self._db:
+            return (
+                self._db.execute(
+                    "UPDATE routines SET reserved_start = ? "
+                    "WHERE id = ? AND version = ? AND status = 'active' AND reserved_start != ? "
+                    "AND reserved_start NOT LIKE ?",
+                    (start, routine.id, routine.version, start, f"{UNKNOWN_UNTIL}% {start}"),
+                ).rowcount
+                > 0
+            )
+
     def executed_since(self, routine_id: int, since: float) -> int:
         """How often the routine really acted since a point in time."""
         marks = ", ".join("?" for _ in EXECUTED)
@@ -321,15 +384,49 @@ class RoutineBook:
 
 
 def add_missing_columns(db: sqlite3.Connection) -> None:
-    """Bring the table of a database from before versions existed up to date."""
-    columns = [row["name"] for row in db.execute("PRAGMA table_info(routines)")]
-    for column, kind in (
-        ("version", "TEXT NOT NULL DEFAULT ''"),
-        ("uid", "TEXT NOT NULL DEFAULT ''"),
-        ("changed_at", "REAL NOT NULL DEFAULT 0"),
-    ):
-        if column not in columns:
-            db.execute(f"ALTER TABLE routines ADD COLUMN {column} {kind}")
+    """Bring the table of a database from before versions or reserved starts existed up to date.
+
+    The column for reserved starts and the note that says they are unknown are committed together.
+    Python opens no transaction for ``ALTER TABLE`` by itself, so a core stopped in between, or a
+    database locked just then, would leave the column without the note, for good.
+    """
+    own = not db.in_transaction
+    if own:
+        db.execute("BEGIN IMMEDIATE")
+    try:
+        columns = [row["name"] for row in db.execute("PRAGMA table_info(routines)")]
+        for column, kind in (
+            ("version", "TEXT NOT NULL DEFAULT ''"),
+            ("uid", "TEXT NOT NULL DEFAULT ''"),
+            ("changed_at", "REAL NOT NULL DEFAULT 0"),
+            ("reserved_start", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if column not in columns:
+                db.execute(f"ALTER TABLE routines ADD COLUMN {column} {kind}")
+                if column == "reserved_start":
+                    forget_starts_in(db, time.time())
+    except BaseException:
+        if own:
+            db.rollback()
+        raise
+    if own:
+        db.commit()
+
+
+def forget_starts_in(db: sqlite3.Connection, now: float) -> None:
+    """Note for every routine that nobody knows which planned times started it up to now.
+
+    That is so in a database from before starts were reserved, and in a copy of a restored copy:
+    the first copy could not tell what the instance before it had started, and reserved nothing
+    for it. An empty value would say that nothing started. The scheduler then leaves out the second
+    of two equal times whose first lay before this moment. A start that is known stays behind the
+    note and stays taken. The next reservation replaces both.
+    """
+    rows = db.execute("SELECT id, reserved_start FROM routines").fetchall()
+    db.executemany(
+        "UPDATE routines SET reserved_start = ? WHERE id = ?",
+        [(f"{UNKNOWN_UNTIL}{now!r} {_last_start(row[1])}".rstrip(), row[0]) for row in rows],
+    )
 
 
 def stop_all_in(db: sqlite3.Connection, now: float) -> int:
@@ -393,6 +490,7 @@ def _routine(row: sqlite3.Row) -> Routine:
         version=row["version"],
         uid=row["uid"],
         changed_at=float(row["changed_at"]),
+        reserved_start=row["reserved_start"],
     )
 
 

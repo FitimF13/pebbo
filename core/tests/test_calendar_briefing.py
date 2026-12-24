@@ -5,6 +5,7 @@ import threading
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -218,7 +219,9 @@ def test_calendar_tools_add_list_and_delete(store: Store, monkeypatch: pytest.Mo
     assert run_tool(store, alex, "list_events", day="heute").say == "Heute hast du keine Termine."
 
 
-def test_briefing_names_todays_events_reminders_and_routines(store: Store) -> None:
+def test_briefing_names_todays_events_reminders_and_routines(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
     alex = store.add_person("Alex", "owner")
     today = date(2026, 11, 23)
     book = calendar_book(store)
@@ -227,6 +230,7 @@ def test_briefing_names_todays_events_reminders_and_routines(store: Store) -> No
     book.add_event(alex.id, "Morgen", at(today + timedelta(days=1), 9))
     store.add_reminder(alex.id, "Paket mitnehmen", at(today, 12).timestamp())
     store.add_reminder(alex.id, "Nächste Woche", at(today + timedelta(days=7), 12).timestamp())
+    monkeypatch.setattr("pebbo.routines.storage.time", SimpleNamespace(time=at(today, 7).timestamp))
     routine_book(store).add(
         alex.id,
         "Lüften",

@@ -34,11 +34,17 @@ export interface I18n {
   format: Format;
 }
 
-/** The texts and formats of the chosen language. The choice is kept in this browser. */
-export function useI18n(): I18n {
+/**
+ * The texts and formats of the chosen language. The choice is kept in this browser. Dates and times
+ * are in the browser's time zone unless another one is given.
+ */
+export function useI18n(timeZone?: string): I18n {
   const stored = usePreference('language');
   const language = isLanguage(stored) ? stored : detectLanguage();
-  return useMemo(() => ({ language, t: MESSAGES[language], format: createFormat(language) }), [language]);
+  return useMemo(
+    () => ({ language, t: MESSAGES[language], format: createFormat(language, undefined, timeZone) }),
+    [language, timeZone],
+  );
 }
 
 /** Tells the browser and screen readers which language the page speaks and what it shows. */
