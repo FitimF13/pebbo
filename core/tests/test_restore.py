@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from contextlib import closing
@@ -70,7 +71,7 @@ from pebbo.instances.peers import Peers
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import SAMPLE_RATE, SpeakerRecognizer, normalise
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
-from pebbo.setup import backup, credentials, doctor, home, restore
+from pebbo.setup import backup, credentials, doctor, home, models, restore
 from pebbo.setup.home import SetupError
 from pebbo.setup.install import SetupOptions, run_setup
 from pebbo.store import Store
@@ -1229,6 +1230,177 @@ def held(
     assert cli("restore", target, "--into", into)[0] == 0
     services.calls.clear()
     return into, old
+
+
+@pytest.fixture
+def waiting_copy(database: Path, data_dir: Path, target: Path, into: Path, cli: Cli) -> Path:
+    """A real restore with synthetic endpoints. Tests replace all clients before any probe."""
+    with closing(Store(database)) as store:
+        person = store.add_person("Sam", "owner")
+        store.add_reminder(person.id, "During release", 150)
+        store.add_reminder(person.id, "After release", 201)
+        store.add_mcp_server("Test", "http://127.0.0.1:9001/mcp", "synthetic-only")
+        ModelRouter(store, ComputeDevice(0, "", "", "", 0)).add("Test", "http://127.0.0.1:9002", "m")
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+    assert cli("restore", target, "--into", into)[0] == 0
+    return into
+
+
+def test_doctor_never_adopts_a_late_restore(
+    waiting_copy: Path, cli: Cli, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    destination = waiting_copy.with_name("late")
+    before = inside(waiting_copy)
+    probes: list[str] = []
+    exists = Path.exists
+
+    def publish(path: Path) -> bool:
+        present = exists(path)
+        if path == destination and not present:
+            backup.rename_new(waiting_copy, destination)
+        return present
+
+    def no_session(server: Any) -> None:
+        if server.token:
+            probes.append("integration")
+        raise OSError("synthetic")
+
+    def unavailable(url: str, _model: str) -> tuple[str, set[str]]:
+        probes.append("worker" if url.endswith(":9002") else "default")
+        return "unreachable", set()
+
+    monkeypatch.setattr(doctor, "_graphics_card", lambda *_: [])
+    monkeypatch.setattr(doctor, "_speech_models", lambda *_: [])
+    monkeypatch.setattr(doctor, "_model_state", unavailable)
+    monkeypatch.setattr(doctor, "_bind_problem", lambda *_: probes.append("port"))
+    monkeypatch.setattr(mcp, "open_session", no_session)
+    args = ["doctor", "--data-dir", str(destination), "--json"]
+    with monkeypatch.context() as race:
+        race.setattr(Path, "exists", publish)
+        assert main(args) == 1
+    assert inside(destination) == before and not probes
+    assert items(json.loads(capsys.readouterr().out))["data_dir"] == "error"
+    assert main(args) == 1 and not probes
+    assert items(json.loads(capsys.readouterr().out))["restore"] == "error"
+    assert release(cli, destination)[0] == 0
+    assert main(args) == 1
+    assert set(probes) == {"integration", "default", "worker", "port"}
+
+
+def test_download_never_adopts_a_late_restore(
+    waiting_copy: Path,
+    cli: Cli,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    destination = waiting_copy.with_name("late")
+    before = inside(waiting_copy)
+    events: list[str] = []
+
+    def speech(_config: Any) -> None:
+        try:
+            backup.rename_new(waiting_copy, destination)
+        except FileExistsError:
+            events.append("reserved")
+
+    def speaker(_url: str, path: Path) -> None:
+        events.append("speaker")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"synthetic")
+
+    def offline(_url: str) -> set[str]:
+        events.append("offline")
+        raise OSError("synthetic")
+
+    def available(_url: str, _model: str) -> bool:
+        events.append("worker")
+        return True
+
+    monkeypatch.setattr("pebbo.__main__._download_speech_models", speech)
+    monkeypatch.setattr("pebbo.runtime.download", speaker)
+    monkeypatch.setattr(models, "listed_models", offline)
+    monkeypatch.setattr(models, "model_available", available)
+    status = main(["download-models", "--data-dir", str(destination)])
+    assert events == ["reserved", "speaker", "offline"]
+    assert status == 1 and "No Ollama" in capsys.readouterr().out
+    assert inside(waiting_copy) == before and list(inside(destination).values()) == [b"synthetic"]
+    assert main(["download-models", "--data-dir", str(waiting_copy)]) == 2
+    assert events == ["reserved", "speaker", "offline"]
+    assert release(cli, waiting_copy)[0] == 0
+    monkeypatch.setattr("pebbo.__main__._download_speech_models", lambda *_: None)
+    assert main(["download-models", "--data-dir", str(waiting_copy)]) == 0
+    assert events[3:] == ["speaker", "offline", "worker"]
+
+
+@pytest.mark.parametrize("command", ["serve", "download-models"])
+def test_a_restore_winning_the_directory_stops_startup_before_any_work(
+    waiting_copy: Path, monkeypatch: pytest.MonkeyPatch, command: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    destination = waiting_copy.with_name("late")
+    before = inside(waiting_copy)
+    monkeypatch.setattr("pebbo.__main__._serve", lambda: pytest.fail("started service"))
+    monkeypatch.setattr("pebbo.__main__._download_models", lambda: pytest.fail("started download"))
+    args = [command, "--data-dir", str(destination)]
+    with monkeypatch.context() as invalid:
+        invalid.setenv("PEBBO_PORT", "invalid")
+        assert main(args) == 2 and not destination.exists()
+    # The name was free through the entire preflight. Only exclusive creation can settle this race.
+    monkeypatch.setattr(
+        "pebbo.__main__._check_configuration", lambda: backup.rename_new(waiting_copy, destination)
+    )
+    assert main(args) == 2 and "doctor" in capsys.readouterr().err
+    assert inside(destination) == before
+
+
+def test_release_dates_reminders_after_waiting_for_the_writer(
+    waiting_copy: Path, cli: Cli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code = reviewed(cli, waiting_copy)
+    database = waiting_copy / "pebbo.sqlite3"
+    started = threading.Event()
+    connect = credentials._open
+    now = 100
+
+    def observe(path: Path) -> sqlite3.Connection:
+        db = connect(path)
+        db.set_trace_callback(lambda statement: started.set() if statement == "BEGIN IMMEDIATE" else None)
+        return db
+
+    monkeypatch.setattr(restore, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(credentials, "_open", observe)
+    with closing(sqlite3.connect(database)) as other, other:
+        other.execute("BEGIN IMMEDIATE")
+        worker, results = background(lambda: restore.release(waiting_copy, code))
+        assert started.wait(5)
+        now = 200
+    assert finished(worker) and results[0].ok
+    assert sql(database, "SELECT released_at FROM restored_from_backup") == [(200,)]
+    with closing(Store(database)) as store:
+        book = delivery_for(store).book
+        assert book.take_due(200) == []
+        assert [entry.reminder_id for entry in book.outbox(store.people()[0].id)] == [1]
+        assert [item.text for item in store.due_reminders(201)] == ["After release"]
+
+
+def test_review_hides_address_paths_but_binds_the_code_to_them(waiting_copy: Path, cli: Cli) -> None:
+    path = waiting_copy / "settings.json"
+    names = ("llm_base_url", "public_url", "app_address")
+    host = "http://127.0.0.1:9001"
+
+    def check(part: str) -> str:
+        values = dict.fromkeys(names, f"{host}/{part}/v1")
+        path.write_text(json.dumps({"settings": values}), encoding="utf-8")
+        status, report = cli("review", "--data-dir", waiting_copy)
+        assert status == 0 and part not in text(report)
+        for name in names:
+            shown = message(report, f"setting-{name}")
+            assert host in shown and "not shown" in shown
+        return reviewed(cli, waiting_copy)
+
+    first = check("synthetic-first")
+    assert check("synthetic-second") != first
+    assert cli("release", "--reviewed", first, "--data-dir", waiting_copy)[0] == 1
+    assert release(cli, waiting_copy)[0] == 0
 
 
 @pytest.mark.parametrize("command", ["serve", "download-models", "setup"])

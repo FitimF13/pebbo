@@ -60,6 +60,15 @@ def run_doctor(
         fix = "Keep it private. If the command stopped, restore again into a new directory."
         report.items.append(Item("restore", "error", message, fix))
         return report
+    # Restore can only publish at a missing name. Check the database only in a directory that
+    # already exists, and never look again under a missing name, even for optional checks.
+    if not data_dir.exists():
+        fix = command("setup", data_dir)
+        report.items += [
+            Item("data_dir", "error", f"{data_dir} does not exist.", fix),
+            Item("database", "error", "There is no database yet.", fix),
+        ]
+        return report
     voice, server = VoiceConfig(), ServerConfig()
     database = data_dir / DATABASE
     checks: list[tuple[str, Callable[[], list[Item]]]] = [
@@ -148,8 +157,6 @@ def _settings(data_dir: Path, environ: Mapping[str, str], invalid: Sequence[str]
 
 
 def _data_dir(data_dir: Path) -> list[Item]:
-    if not data_dir.exists():
-        return [Item("data_dir", "error", f"{data_dir} does not exist.", command("setup", data_dir))]
     if not data_dir.is_dir() or not os.access(data_dir, os.R_OK | os.W_OK | os.X_OK):
         fix = "Give your user write access or choose another directory with --data-dir."
         return [Item("data_dir", "error", f"{data_dir} is not a writable directory.", fix)]

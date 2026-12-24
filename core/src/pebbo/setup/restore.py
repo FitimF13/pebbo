@@ -491,7 +491,6 @@ def release(data_dir: Path, reviewed: str, without: Sequence[str] = ()) -> Repor
         from pebbo.delivery.book import keep_silent_in
         from pebbo.store import forget_voices_in
 
-        now = time.time()
         with credentials.session(data_dir / DATABASE, False) as db:
             db.row_factory = sqlite3.Row
             found = _waiting(db, data_dir, report)
@@ -514,6 +513,8 @@ def release(data_dir: Path, reviewed: str, without: Sequence[str] = ()) -> Repor
             # As the review says, whatever happened to the copy since the restore.
             forget_voices_in(db)
             _forget_moved_homes(db)
+            # A reminder may have become due while waiting for the write lock or checking the review.
+            now = time.time()
             silent = keep_silent_in(db, now)
             restored.set_state(db, "released", now)
             # Setup takes the same lock. Also catch edits made outside Pebbo during the transaction.
@@ -797,7 +798,10 @@ def _settings(path: Path, content: bytes | None, data_dir: Path) -> list[_Entry]
     entries, others = [], []
     for name, value in stored.values.items():
         if name in _OF_THE_COMPUTER:
-            message = f"{name}={_shown(value)} comes from the earlier computer. It {_OF_THE_COMPUTER[name]}."
+            shown = (
+                _address(value)[0] if name in ("llm_base_url", "app_address", "public_url") else _shown(value)
+            )
+            message = f"{name}={shown} comes from the earlier computer. It {_OF_THE_COMPUTER[name]}."
             fix = f"If it is not right here: {command(f'setup --unset {name}', data_dir)}, then review again."
             entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix)))
         elif name in _MODELS and _can_be_a_path(str(value)):

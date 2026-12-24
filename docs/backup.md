@@ -41,6 +41,7 @@ None of the steps contacts or starts anything. Stop the Pebbo the backup was mad
 - **Checked before anything is written.** The whole backup is opened and checked in memory, and what must not come back is taken out there. A wrong password, a damaged file, a backup from a newer Pebbo and a database with parts this Pebbo does not know leave nothing behind. A backup from an earlier Pebbo is brought up to date.
 - **For your user only.** The directory and the files in it are created with access for your user only, on Windows also for the system and administrators. A drive that keeps no access rights, as most USB drives, is refused. Nothing unencrypted is written anywhere else. As with `create`, the operating system can move memory to its swap file.
 - **The new directory starts with a temporary name** like `.pebbo-<32 random hex digits>.unfinished` in the same parent directory. Pebbo reserves these names and blocks use even if the process stopped before writing the database. Only after checking the files does Pebbo rename the directory to the name you chose. If another program took that name, even for an empty directory, the restore fails and leaves it alone. Use a local drive that supports this operation.
+- **Wait for the restore to finish before using the directory.** If `doctor` finds no directory, it reports that and stops. For a missing directory, `download-models` and `serve` use only defaults and the environment, then create the directory exclusively before doing any work. If the restore got the name first, the other command stops. If the other command got it first, restore into another new directory. This relies on Pebbo never replacing an existing directory. Do not move, remove or redirect the directory while a command uses it.
 - **If it fails or you stop it,** Pebbo tries to remove its own files under the temporary name, starting with the key. If settings, keys or other entries remain, it keeps the database that blocks startup with them. A killed process can also leave a temporary directory. Keep it private, as it can contain credentials and memories. Restore again into a new directory. Once no restore is running, remove only the files you know belong to the failed restore.
 - **If the disk cannot confirm directory changes,** choose another drive. A file system that never confirms them will fail every restore. If the last confirmation fails after the rename, Pebbo reports failure and leaves the held copy alone. After reconnecting the drive, check the requested directory with `review`. If it is missing or incomplete, restore again. Windows has no such confirmation for names. There Pebbo relies on the file system and does not fail for this reason. After a power failure, make the same check.
 
@@ -55,7 +56,7 @@ What does not come back:
 | Voice fingerprints, the setting that allows voice recognition, open questions about an unknown voice | Removed, and recognition is off for everyone, see [voices need a new yes](#voices-need-a-new-yes) |
 | The word that a server is the home's Home Assistant, if it was said for another address than the server has in the backup | Removed. Otherwise it would count again once the earlier address comes back. Name the server again in the control centre. |
 | Routines | Kept, but every one is paused, and what the owner approved with it is gone. Resuming a routine in the control centre decides about it as it is then. A draft without its person's yes is removed. |
-| Reminders that are due before the release | Not said aloud, because the earlier Pebbo has probably said them. They wait in the phone app of their person once a phone is paired. |
+| Reminders due by the release time | Not said aloud, because the earlier Pebbo has probably said them. They wait in the phone app of their person once a phone is paired. Pebbo records the release time after it has the database write lock and has checked the review, so this includes reminders that fell due while it waited. |
 
 People with their roles, memories, later reminders, calendars, integrations with their credentials, compute devices, approval rules with new numbers, the log and the settings come back as they were.
 
@@ -70,6 +71,8 @@ Whoever wants to be recognised agrees again: turn recognition on for this person
 **Run this step yourself in a private local terminal.** The review includes household data and the code for release. Never give either to an agent, a chat or a log. Pebbo refuses redirected input or output, including with `--json`. A terminal check cannot tell who is using or recording the terminal.
 
 `review` changes nothing. It lists the people and their roles, says that nobody is recognised by voice until they agree again, and lists every rule of the owner, which server counts as the home's Home Assistant, every integration, calendar and compute device with its address, and the settings. A `warning` marks what makes Pebbo act without asking, reach outside the home network or send what people say to another computer, and settings that belong to the earlier computer: `host`, `app_address`, `public_url`, `web_dist` and `llm_base_url`. The same goes for `whisper_model`, `whisper_cpu_model` and `tts_voice` if the value is more than a plain name, because it can be a file or directory of the earlier computer. The review judges this by the text alone. It does not look for the file and downloads nothing. Addresses are shown without parts that can be secret.
+
+For `llm_base_url`, `app_address` and `public_url`, the review shows the host and port and warns about hidden paths. If you are unsure what a path contains, reset the setting or replace it with a known address before release. Changing even a hidden path invalidates the previous code.
 
 Look for what you would not set up like this today:
 
@@ -102,7 +105,7 @@ Afterwards:
 
 1. Start it with `--data-dir <directory>`, or move the directory to the [place of an ordinary instance](running.md#memory-and-reminders) while no Pebbo runs, if nothing is there. Moving on the same drive keeps the access rights. `pebbo doctor` warns if others can read the key.
 2. Reload every page of the control centre that was open. Pebbo refuses changes from a page of before the restore, see below.
-3. Download the models, pair the phones, bodies and the other instance, and resume the routines you still want. If the review named a file or directory for a model or voice that is not on this computer, first go back to the default with `pebbo setup --unset <name>`.
+3. If the review named a missing model or voice file, reset the setting in the restored instance with `uv run pebbo setup --data-dir <directory> --unset <name>`. Download the models with `uv run pebbo setup --data-dir <directory> --download-models`, pair the phones, bodies and the other instance, and resume the routines you still want.
 4. Turn voice recognition on for each person who [agrees to it now](#voices-need-a-new-yes), and let them introduce themselves again.
 5. Replace credentials at their services if someone may have had them since the backup. A restore brings back the key and the credentials of that time.
 6. Keep the earlier data directory until the restored instance works, then delete it.
@@ -123,7 +126,7 @@ The control centre has no sign-in and names people and other entries by their nu
 
 | Not in the backup | What to do |
 | --- | --- |
-| Speech, voice and language models | Download them again with `pebbo setup --download-models` and `ollama pull`. A model you made yourself in Ollama needs its own backup. |
+| Speech, voice and language models | Download them again with `pebbo setup --data-dir <directory> --download-models` and `ollama pull`. A model you made yourself in Ollama needs its own backup. |
 | Home Assistant, Music Assistant, Ollama and other services Pebbo talks to | They have their own backups. The backup holds only their address and the token Pebbo uses. |
 | The managed [home stack](home-stack.md) in `home-stack/`, with its data, sign-ins and snapshots | Make a snapshot with `python -m pebbo.homestack snapshot`. A snapshot is not encrypted and leaves out `secrets/`, see [what its files hold](home-stack.md#files). |
 | `PEBBO_*` environment variables | The command names the variables that are set and stand for a [setting](running.md#settings) `pebbo setup` can store, never their values. Store them with `pebbo setup --set` if they belong to the instance. It does not name `PEBBO_DATA_DIR`, `PEBBO_LOG_TRANSCRIPTS` and `PEBBO_PRESENCE_NEAR_MINUTES`, which exist only as variables, so note those yourself. |

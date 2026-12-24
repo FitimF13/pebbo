@@ -408,12 +408,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         if standing != "free":
             raise SetupError(restored.why_not(standing))
         os.environ["PEBBO_DATA_DIR"] = str(data_dir)
-        values = settings.load(data_dir).values
-        if new_place and (standing := restored.standing(database)) != "free":
-            # A concurrent restore may have just given the directory its final name.
-            raise SetupError(restored.why_not(standing))
-        settings.apply(values, os.environ)
+        if new_place:
+            taken = "The data directory appeared during startup. Run 'pebbo doctor' first."
+            if data_dir.exists():
+                raise SetupError(taken)
+        else:
+            settings.apply(settings.load(data_dir).values, os.environ)
         _check_configuration()
+        if new_place:
+            # A restore cannot replace a directory. Claim the name before any download or startup
+            # work, even when the first operation (such as fetching speech models) uses only a cache.
+            try:
+                data_dir.mkdir(mode=0o700, parents=True)
+            except FileExistsError:
+                raise SetupError(taken) from None
+            except OSError:
+                raise SetupError(
+                    "Cannot create the data directory. Check its parent and permissions."
+                ) from None
         return _serve() if arguments.command == "serve" else _download_models()
     except (settings.SettingsError, SetupError) as error:
         problems, code = getattr(error, "problems", [str(error)]), 2
