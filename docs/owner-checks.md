@@ -1,12 +1,12 @@
 # Three short checks for the owner
 
-Each card below takes one area of Pebbo and plans about 15 minutes for it. The cards do not depend on a date or on each other's results. Do one, two or all three, in any order. Preparation is not part of the 15 minutes. If time runs out, stop, clean up and mark the rest "not checked".
+Each card below takes one area of Pebbo and plans about 15 minutes for it. The cards do not depend on a date or on each other's results. Do one, two or all three, in any order. Preparation is not part of the 15 minutes. If time runs out, go to the clean-up of the card and mark the rest "not checked".
 
 | Card | What you find out | What you need |
 | --- | --- | --- |
 | [1. Conversation and memory](#card-1-conversation-and-memory-on-the-pc) | Whether Pebbo listens, stops, remembers and keeps things private | The PC, a microphone, and your own voice if you agree to use it |
 | [2. Phone](#card-2-reminders-on-the-phone) | Whether a phone can be paired, reminded and locked out again | A phone that already has the Pebbo app |
-| [3. Smart home](#card-3-one-test-light) | Whether Pebbo switches one light only when you want it to | One harmless light in a Home Assistant that is already connected |
+| [3. Smart home](#card-3-one-test-light) | Whether Pebbo switches one light only when you want it to | One harmless light in a Home Assistant that you already run |
 
 **Language:** the control centre and the phone app speak German and English. Pebbo itself understands and answers only German for now. So the sentences to say are German, with their meaning beside them. Pebbo words its free answers differently each time. Only the meaning counts, unless a text is quoted as a label. Labels are given as **German / English**.
 
@@ -14,39 +14,53 @@ Each card below takes one area of Pebbo and plans about 15 minutes for it. The c
 
 ### Stop rules
 
-Stop the card, change nothing more and note "stopped" with the step number if:
+Stop the card, try nothing further, note the step number and go straight to its **Clean up** if:
 
-- a precondition is missing. Do not install, update, connect or buy anything to finish a card.
-- a step would need a new firewall rule, an open port, a router setting, an account, a payment or an app store.
+- a precondition is missing. Do not install, update or buy anything to finish a card.
+- a step would need a new firewall rule, an open port, a router setting, a new account, a payment or an app store.
 - Pebbo shows data, people or devices that do not belong to the check.
 - something happens that you did not ask for.
 
 A stopped card is a useful result, not a failure on your side.
 
+### Clean up every time
+
+Each card has its own **Clean up**. Do it when you finish, when time runs out and when you stop early. Leave out only what does not apply because you did not get that far.
+
+- **Remove only what you made in this check** and recognise without doubt. Leave everything else as it is, even if it looks wrong. Do not open, change or delete it.
+- **If you are not sure, or the control centre does not answer,** delete nothing. Stop the test instance with Ctrl+C in its window and do not start it again. While it is stopped, it does not listen, remind, run routines or answer a phone. This is also the fastest way to stop everything.
+- **Stopping undoes nothing.** A light that was switched stays that way, and what was stored stays in the directory of the test instance until that is deleted.
+
 ### Preparation by the owner's agent
 
 This follows the [guide for the owner's agent](owner-agent.md) and is finished before the owner sits down.
 
-- **Use a separate test instance** for cards 1 and 2, in a new empty directory outside every existing data directory. In `core/`:
+- **Use a separate test instance** for every card, in a new empty directory outside every existing data directory. In `core/`, the agent runs:
 
   ```sh
   uv run pebbo setup --data-dir <new-empty-directory> --set port=<free-port>
   uv run pebbo doctor --data-dir <new-empty-directory>
+  ```
+
+  The owner then starts it in their own terminal window, so that its output does not reach the agent, and leaves the window open:
+
+  ```sh
   uv run pebbo serve --data-dir <new-empty-directory>
   ```
 
   The app is then at `http://127.0.0.1:<free-port>`. Every command needs the same `--data-dir`. Without it, the command works on the normal instance.
+- **From then on the owner works alone.** The agent does not open the control centre, call Pebbo's API, or read the directory, database, logs or screenshots of the test instance. It learns only "ready" or "not ready" and the result sheet.
 - **Never start a newer version on existing data for a check**, and do not migrate or copy an existing instance. A [backup](backup.md) can be made and verified, but there is no command to restore one yet, so it is no way back from a failed check.
 - **Models:** follow every **Fix** line of `doctor`. A new directory has no speaker recognition model, and without it everyone is a guest, so card 1 cannot be done. Downloads need the internet and the owner's agreement beforehand.
-- **One Pebbo at a time:** two running instances share the graphics memory and may hear the same voice. Stop the normal one only if the owner agrees, and start it again afterwards.
+- **One Pebbo at a time:** two running instances share the graphics memory and may hear the same voice. The normal one is stopped only if the owner agrees. Until it is started again, its reminders and routines do not run.
 - **Keep transcripts out of the logs:** `PEBBO_LOG_TRANSCRIPTS` and `DEBUG` stay off.
 - **Compare the labels on this page** with the version that will be used, and correct the card before handing it over.
 
-After the checks, stop the test instance. Delete its directory only if it was created for the check and the owner agrees.
+After the clean-up, the owner stops the test instance with Ctrl+C. An open page of it then shows **Kern nicht erreichbar / Core not reachable** in the control centre. If the normal Pebbo was stopped, start it again. The directory of the test instance is deleted only when the instance is stopped, the path is exactly the one created for the check, and the owner agrees. In doubt it stays, and the instance stays off.
 
 ### Result sheets
 
-Each card ends with a small sheet. Write only **yes**, **no** or **not checked**, and the number of the step where something went wrong. Leave out names, what was said, addresses, codes, tokens, device names, recordings and screenshots with any of these.
+Each card ends with a small sheet. Write only **yes**, **no** or **not checked**, and the number of the step where something went wrong. "Not checked" is right for every line you did not reach or could not judge. Leave out names, what was said, addresses, codes, tokens, device names, recordings and screenshots with any of these.
 
 ## Card 1: Conversation and memory on the PC
 
@@ -71,13 +85,22 @@ Speak in whole sentences. Pebbo needs about a second of speech or more to recogn
 5. **Change it.** Say:
    - "Meine Testfarbe ist jetzt Orange und nicht mehr Türkis. Merk dir das bitte." (My test colour is now orange, no longer turquoise. Please remember that.)
 
-   End the conversation as in step 4 and ask again. The answer should be orange. If the old colour comes back as the current one, or both entries stay in the list, note "no".
+   End the conversation as in step 4 and ask again. The answer should be orange. Then look under **Gedächtnis / Memory**, but **ignore every entry labelled Gesprächszusammenfassung / Conversation summary** or **Frühere Zusammenfassung, Pebbo nutzt sie nicht mehr / Earlier summary, no longer used by Pebbo**. Those quote what you said in an earlier conversation. They may still say turquoise although the change worked.
+
+   Among the other entries, one should give orange as the test colour, and none should still give turquoise. "Orange, no longer turquoise" is fine. The answer and the entry are two separate lines on the result sheet.
 6. **Check privacy as a guest (optional).** This needs a second adult who agrees to speak. They do not give a name, and nobody confirms their voice. After a new "Hey Pebbo" they say:
    - "Kannst du mir bitte sagen, welche Testfarbe die andere Person hat?" (Can you please tell me which test colour the other person has?)
    - "Merk dir bitte, dass ich heute gerne Tee trinken möchte." (Please remember that I would like to drink tea today.)
 
-   Pebbo should stay friendly, not reveal the colour, and not store the second sentence. Look under **Gedächtnis / Memory** to be sure. Without a second person, write "not checked". A changed voice, a recording or a computer voice does not replace a guest.
-7. **Mute and clean up.** Choose **Stummschalten / Mute**. **Mikrofon ist aus / Microphone is off** appears, and Pebbo no longer reacts. Then choose **Schlafen legen / Put to sleep**. Delete the test entries under **Gedächtnis / Memory**, and choose **Stimme vergessen / Forget voice** under **Personen / Profiles**.
+   Pebbo should stay friendly, not reveal the colour, and not store the second sentence. Look under **Gedächtnis / Memory** to be sure: nothing about tea should be there. Without a second person, write "not checked". A changed voice, a recording or a computer voice does not replace a guest.
+7. **Mute.** Choose **Stummschalten / Mute**. **Mikrofon ist aus / Microphone is off** appears, and Pebbo no longer reacts.
+
+**Clean up, also after a stop:**
+
+1. Choose **Schlafen legen / Put to sleep**. The microphone is off and the conversation is over. Wait a few seconds, because the summary of the last conversation may be added only now.
+2. Under **Gedächtnis / Memory**, delete the entries from this check, **including the summaries**. Deleting a fact does not delete the summaries that quote it.
+3. If a request from this check is still open under **Neue Stimmen / New voices**, choose **Ablehnen / Reject**. If your voice was confirmed, choose **Stimme vergessen / Forget voice** under **Personen / Profiles**.
+4. Stop the test instance as described under [preparation](#preparation-by-the-owners-agent).
 
 **Limit:** voice recognition tells people apart, but it is not a lock. One session with one guest does not show how well it works with other voices, noise or distance.
 
@@ -86,16 +109,18 @@ Speak in whole sentences. Pebbo needs about a second of speech or more to recogn
 | Pebbo woke up and heard me | |
 | "Mhm" did not stop it, "Stopp" did | |
 | It knew the invented detail in a new conversation | |
-| It used the changed detail | |
+| It answered with the changed detail | |
+| The changed entry replaced the old one (summaries not counted) | |
 | The guest learned nothing and nothing was stored for them | |
-| Mute worked, test entries and voice are deleted | |
+| Mute worked | |
+| Clean-up done: microphone off, entries, summaries and voice deleted | |
 | Stopped at step | |
 
 ## Card 2: Reminders on the phone
 
 **Ready when:** the Pebbo app is already installed on the phone, it is not paired with another Pebbo, phone and PC are in the same trusted home Wi-Fi, and Pebbo is already allowed to answer there. There is no app store release. Installing a development build is described in [phone app](phone.md#building-the-app) and is not part of this card.
 
-**Extra preparation by the agent:** the test instance has to listen on the home network. That is the setting `host=0.0.0.0`, made only after the owner agreed. The connection between phone and PC is not encrypted, so use a network you trust, never a guest or public one. If the PC asks for a new network permission or its firewall blocks the phone, stop. Changing the firewall or router is not part of the check.
+**Extra preparation by the agent:** the test instance has to listen on the home network. That is the setting `host=0.0.0.0`, made only for the test instance and only after the owner agreed. The connection between phone and PC is not encrypted, so use a network you trust, never a guest or public one. If the PC asks for a new network permission or its firewall blocks the phone, stop. Changing the firewall or router is not part of the check.
 
 On the PC, Pebbo stays asleep during this card, so that it does not say the reminder out loud. On a new instance, first enter a first name or a made-up one in the control centre.
 
@@ -109,7 +134,14 @@ On the PC, Pebbo stays asleep during this card, so that it does not say the remi
    Pebbo confirms it. Keep the app open. When it is due, a card **Erinnerung / Reminder** appears at the top of the chat. The open app asks for news about every 15 seconds, so it may come a little later. Tap **Gesehen / Got it**. The card disappears and should not return.
 4. **Lose the connection.** Turn off the phone's Wi-Fi, and mobile data too. Under **Einstellungen / Settings** choose **Verbindung prüfen / Check connection**. The app should say **Nicht verbunden / Not connected** and not pretend that all is well. Turn Wi-Fi on again and repeat the check. It should be connected without pairing again.
 5. **Lock the phone out.** In the control centre choose **Entkoppeln / Unpair** for this phone and confirm. Keep the app open. At its next request it returns to the pairing page and says that the phone was unpaired in the control centre.
-6. **Clean up.** Check that the phone is no longer listed. Turn mobile data back on if you turned it off. The agent stops the test instance, so that it no longer answers on the home network.
+
+**Clean up, also after a stop:**
+
+1. If a code is still shown, choose **Abbrechen / Cancel**. A code you can no longer see ends by itself after ten minutes.
+2. If the reminder is not due yet, delete it under **Erinnerungen / Reminders**. Delete only the one about the test card.
+3. If the phone you paired is still listed under **Handys / Phones**, choose **Entkoppeln / Unpair** and confirm. Check that it is gone. If the control centre does not answer, choose **Entkoppeln / Unpair** in the app under **Einstellungen / Settings**. That removes the access from the phone.
+4. Turn Wi-Fi and mobile data back to how they were.
+5. Stop the test instance as described under [preparation](#preparation-by-the-owners-agent). It then no longer answers on the home network. Do not start it again with this setting.
 
 **Limit:** a closed app shows no reminder. It appears once the app is open again and reaches Pebbo. Push messages and use away from home do not exist yet. See [what is still open](phone.md#what-is-still-open).
 
@@ -120,6 +152,7 @@ On the PC, Pebbo stays asleep during this card, so that it does not say the remi
 | After "Gesehen / Got it" it stayed away | |
 | The app showed the lost connection and recovered | |
 | After unpairing, the phone had no access | |
+| Clean-up done: phone and reminder removed, test instance stopped | |
 | Stopped at step | |
 
 ## Card 3: One test light
@@ -127,12 +160,19 @@ On the PC, Pebbo stays asleep during this card, so that it does not say the remi
 **Ready when:** all of this is true. Otherwise stop.
 
 - You chose **one** light that may go on and off at any time without harm. It is a plain lamp, not a heater, a socket with something else on it, or a light somebody depends on.
-- Home Assistant is already connected. Under **Integrationen / Integrations** it shows **Verbunden / Connected**, **kennt den Zustand der Geräte / knows the state of the devices** and **Gilt als Home Assistant dieses Haushalts / Counts as the Home Assistant of this household**.
-- The light is the only device Pebbo can reach, and its name is unique. You made that choice in Home Assistant earlier. Do not change it during the check, because other voice assistants may use the same list.
-- Pebbo knows who you are, through a paired phone or a confirmed voice. The chat on the phone is easier, because you can read every answer.
+- You already run Home Assistant, and its Model Context Protocol server is switched on.
+- **The test light is the only entry** in Home Assistant's list of exposed entities, and its name is unique. If there is anything else in the list, stop here. Do not remove entries for this check, because other voice assistants and your normal Pebbo may use the same list.
 - You can see the light and switch it without Pebbo.
 
-**Extra preparation by the agent:** read the list of devices in the local answer of `GET /api/control/approvals/rules` on the computer that runs Pebbo. It must contain the test light and nothing else. If it shows a lock, a door, an alarm or any other device, stop. Do not read or copy the access token, do not change routines that exist, and do not switch the light yourself. [Smart home](smart-home.md) describes the connection.
+**Extra preparation, by you alone.** This is not part of the 15 minutes. Do not show the agent the list, the token, names, rules or routines. "Ready" or "not ready" is enough. [Smart home](smart-home.md) describes the pages.
+
+1. Look at the list yourself: in Home Assistant under **Settings > Voice assistants** (Einstellungen > Sprachassistenten), tab **Expose** (Freigeben). It must contain the test light and nothing else. Check this **before** connecting, because Pebbo can see everything in the list.
+2. Create an [access token](smart-home.md#3-create-an-access-token) only for this check and [add Home Assistant](smart-home.md#4-add-it-in-pebbo) in the control centre of the test instance. Leave the permission at **Haushalt / Household**.
+3. Under **Integrationen / Integrations**, Home Assistant is the only entry. It shows **Verbunden / Connected**, **kennt den Zustand der Geräte / knows the state of the devices** and **Gilt als Home Assistant dieses Haushalts / Counts as the Home Assistant of this household**.
+4. Let the test instance know who you are: pair your phone as in step 1 of card 2, with the same preconditions, or introduce your voice as in step 1 of card 1. The chat on the phone is easier, because you can read every answer.
+5. Under **Routinen / Routines** there is no routine yet.
+
+If one of these is not so, stop and clean up.
 
 In the sentences, replace "Testlampe" with the name of your light.
 
@@ -143,7 +183,7 @@ In the sentences, replace "Testlampe" with the name of your light.
 2. **Switch it yourself.** Say or write the one that changes something:
    - "Mach die Testlampe an." / "Mach die Testlampe aus." (Turn the test light on. / off.)
 
-   A light is switched at once. Pebbo does not ask for approval first. Only this light may react. **Switch it off** before you continue.
+   A light is switched at once. Pebbo does not ask for approval first. Only this light may react. If anything else does, stop and clean up. Have the light **off** before you continue.
 3. **Teach a routine.** Choose a time about five minutes from now:
    - "Schalte jeden Tag um \<time\> die Testlampe ein." (Turn on the test light every day at \<time\>.)
 
@@ -155,12 +195,18 @@ In the sentences, replace "Testlampe" with the name of your light.
 5. **Agree.** Only if the light, time and action are right:
    - "Ja, speichere die Routine." (Yes, save the routine.)
 
-   For a light, this yes is the only consent. Pebbo asks for no separate approval, neither now nor when the routine runs. If anything mentions **Freigabe / approval**, or the light, time or action is wrong, answer "Nein, lass das." (No, leave it.) and stop. If the chosen time passed before you agreed, the routine would first run tomorrow. Go to step 7 and mark the run "not checked".
+   For a light, this yes is the only consent. Pebbo asks for no separate approval, neither now nor when the routine runs. If anything mentions **Freigabe / approval**, or the light, time or action is wrong, do not agree. Stop and clean up. If the chosen time passed before you agreed, the routine would first run tomorrow. Go to step 7 and mark the run "not checked".
 6. **Watch it run.** At the chosen time the light should go on once. In the control centre under **Routinen / Routines**, open **Verlauf / History**. It should show **Ausgeführt / Carried out**.
-7. **Pause and delete.** Choose **Pausieren / Pause** for this routine. It should show **Pausiert / Paused**. Then choose **Löschen / Delete** and confirm. Touch only the routine from this check.
-8. **Restore the light.** Pausing or deleting does not switch it back. Set it to the state from step 1 and look at it to be sure.
+7. **Pause.** Choose **Pausieren / Pause** for this routine. It should show **Pausiert / Paused**. The light does not change. Go on with the clean-up.
 
-**If something goes wrong:** pause the routine and switch the light by hand. A command that was already sent cannot be taken back.
+**Clean up, also after a stop:**
+
+1. If Pebbo is still asking whether to save the routine, answer "Nein, lass das." (No, leave it.)
+2. Under **Routinen / Routines**, find the routine you taught in this check. If it is **Aktiv / Active**, choose **Pausieren / Pause** first. Then choose **Löschen / Delete** and confirm. Delete an **Entwurf / Draft** from this check as well. **Pausing alone is not enough**, because the routine would stay stored for every day. If you cannot tell which one is yours, delete nothing and stop the test instance. Then still do steps 3 and 4, and delete the token named in step 5.
+3. Set the test light by hand to the state you noted in step 1. Pausing and deleting do not do that. A command that was already sent cannot be taken back, so if the chosen time was close, look again after it has passed.
+4. If another device reacted, do not let Pebbo correct it. Decide yourself whether to set it by hand.
+5. Remove the Home Assistant entry under **Integrationen / Integrations** in the test instance with **Entfernen / Remove**. In Home Assistant, delete only the token you created for this check.
+6. Unpair the phone or forget the voice, as in the clean-up of [card 2](#card-2-reminders-on-the-phone) or [card 1](#card-1-conversation-and-memory-on-the-pc). Then stop the test instance.
 
 **Limit:** this shows one light, not a whole home. Locks, doors, alarms, heating and other people's routines are never part of this card.
 
@@ -170,7 +216,8 @@ In the sentences, replace "Testlampe" with the name of your light.
 | Only the chosen light reacted | |
 | Draft and trial had no effect | |
 | The saved routine ran once at the chosen time | |
-| The routine was paused and then deleted | |
+| Pausing worked | |
+| Clean-up done: routine deleted, connection removed, test instance stopped | |
 | The light is back in its first state | |
 | Stopped at step | |
 
@@ -180,8 +227,9 @@ The steps and labels were compared with the source code and its existing tests. 
 
 - **Duration:** 15 minutes is the plan, not a measured time. The same goes for how fast Pebbo answers.
 - **Voices:** tests with synthetic or simulated voices do not show how Pebbo recognises real people.
-- **Memory:** a small language model decides whether a new fact replaces an old one. It can miss that, and the summary of an earlier conversation may still mention the old value. Card 1 looks for exactly this.
+- **Memory:** a small language model decides whether a new fact replaces an old one. It can miss that. Summaries of earlier conversations keep the old value even when the change worked, and Pebbo may still read them. Card 1 looks for a wrong answer and for a leftover entry separately.
 - **Phone:** the app's native screens have not been confirmed on a real phone, see [checks on a device](phone.md#checks-on-a-device).
+- **Clean-up:** the parts exist in the program, but nobody has gone through the clean-up of a stopped card on real equipment yet.
 - **Smart home:** the automated tests use a simulated home. A real Home Assistant with a real light is still to be confirmed, and how reliably a local model understands routines is not measured.
 
 If a card finds a problem, report the card, the step and the version of Pebbo, without any of the data named under [result sheets](#result-sheets).
