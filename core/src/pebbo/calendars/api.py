@@ -11,6 +11,7 @@ from pebbo import clock
 from pebbo.calendars.storage import CalendarSource, Occurrence, calendar_book
 from pebbo.calendars.sync import CalendarAddressError, CalendarSync, check_address
 from pebbo.store import Store
+from pebbo.vault import NOT_STORED, VaultError
 
 
 class OccurrenceOut(BaseModel):
@@ -151,7 +152,10 @@ def calendar_router(store: Store, sync: CalendarSync) -> APIRouter:
             url, host, external = check_address(body.url)
         except CalendarAddressError as error:
             raise HTTPException(400, str(error)) from error
-        return _source(book.add_source(body.person_id, body.name, url, host, external=external))
+        try:
+            return _source(book.add_source(body.person_id, body.name, url, host, external=external))
+        except VaultError as error:
+            raise HTTPException(409, NOT_STORED) from error
 
     @router.patch("/sources/{source_id}")
     def update_source(source_id: int, body: SourcePatch) -> SourceOut:

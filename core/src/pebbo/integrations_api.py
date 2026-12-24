@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from pebbo.store import IntegrationPermission, McpServer, Store
 from pebbo.tools.mcp import McpTools, ServerStatus, is_home, public_host, set_home, slug
+from pebbo.vault import NOT_STORED, VaultError
 
 _URL = r"^https?://\S+$"
 
@@ -85,7 +86,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             enabled=server.enabled,
             allow_public=server.allow_public,
             home_assistant=is_home(store, server),
-            has_token=bool(server.token),
+            has_token=bool(server.token) or server.locked,
             public_host=public_host(server),
             status=_status(integrations.status(server.id)),
         )
@@ -119,6 +120,8 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             )
         except sqlite3.IntegrityError as error:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.") from error
+        except VaultError as error:
+            raise HTTPException(409, NOT_STORED) from error
         set_home(store, server, body.home_assistant)
         await integrations.refresh_server(server.id)
         return out(require(server.id))
@@ -140,6 +143,8 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
             )
         except sqlite3.IntegrityError as error:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.") from error
+        except VaultError as error:
+            raise HTTPException(409, NOT_STORED) from error
         if body.home_assistant is not None:
             # Said for the entry as it is after this change. A new address without this word is
             # a server the owner has not named, so the old word does not carry over.

@@ -18,9 +18,10 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from pebbo import vault
 from pebbo.settings import local_url
 from pebbo.setup.report import Item
-from pebbo.store import McpServer, Store
+from pebbo.store import McpServer, Store, mcp_server
 
 NAME = "Home Assistant"
 MCP_PATH = "/api/mcp/assist"
@@ -104,14 +105,21 @@ def has_table(connection: sqlite3.Connection, name: str) -> bool:
 
 
 def saved_servers(database: Path) -> list[McpServer]:
-    """The MCP servers the owner added so far. Does not create the database."""
+    """The MCP servers the owner added so far. Creates neither the database nor a key.
+
+    A server whose token cannot be read with the instance's key is ``locked`` and has no token.
+    """
     if not database.exists():
         return []
     with closing(read_only(database)) as connection:
         if not has_table(connection, "mcp_servers"):
             return []
         rows = connection.execute("SELECT * FROM mcp_servers ORDER BY id").fetchall()
-    return [Store._mcp_server(row) for row in rows]
+    try:
+        keyring = vault.load_keyring(vault.default_key_dir(database))
+    except vault.VaultError:
+        keyring = None
+    return [mcp_server(row, *vault.read_value(row["token"], keyring)) for row in rows]
 
 
 def saved_homes(database: Path) -> dict[int, str]:
