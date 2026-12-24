@@ -199,27 +199,35 @@ class PushGateway:
                 self._slots.release()
             grant.usage.in_flight -= 1
 
+    def _first_deadline(
+        self, grant: Grant, deadline: float, timeout: float, outcome: Outcome
+    ) -> tuple[float, Outcome]:
+        """Choose the result before waiting. Cleanup may run past several deadlines."""
+        return min(
+            (grant.expires_at, Outcome.UNAUTHORIZED),
+            (deadline, Outcome.EXPIRED),
+            (self._clock() + timeout, outcome),
+            key=lambda pair: pair[0],
+        )
+
     async def _read_body(self, grant: Grant, read: BodyReader, deadline: float) -> PushRequest | Outcome:
         """Only the service can issue a send result. Readers supply a request or a read error."""
         stopped = self._stopped(grant, deadline)
         if stopped is not None:
             return stopped
-        read_by = self._clock() + self.limits.body_timeout
-        end = min(grant.expires_at, deadline, read_by)
+        end, on_timeout = self._first_deadline(grant, deadline, self.limits.body_timeout, Outcome.TIMEOUT)
         timer = asyncio.timeout(end - self._clock())
         try:
             async with timer:
                 body = await read()
         except TimeoutError:
             body = Outcome.TIMEOUT
+        # The event loop's timer can fire before the injected clock advances.
+        if timer.expired() or self._clock() >= end:
+            return on_timeout
         stopped = self._stopped(grant, deadline)
         if stopped is not None:
             return stopped
-        # The event loop's timer can fire before the injected clock advances.
-        if timer.expired() or self._clock() >= end:
-            if end == grant.expires_at:
-                return Outcome.UNAUTHORIZED
-            return Outcome.EXPIRED if end == deadline else Outcome.TIMEOUT
         if isinstance(body, PushRequest) or body is Outcome.TOO_LARGE or body is Outcome.TIMEOUT:
             return body
         return Outcome.INVALID
@@ -279,24 +287,26 @@ class PushGateway:
 
     async def _acquire(self, grant: Grant, deadline: float) -> SendResult | None:
         """Wait for one of the places in work, for a bounded time and in a bounded queue."""
-        if self._slots.locked():
-            if self._waiting >= self.limits.max_waiting:
-                return SendResult(Outcome.BUSY, 1)
-            wait = min(self.limits.max_wait, min(deadline, grant.expires_at) - self._clock())
-            self._waiting += 1
-            try:
-                async with asyncio.timeout(wait):
-                    await self._slots.acquire()
-            except TimeoutError:
-                stopped = self._stopped(grant, deadline)
-                if stopped is not None:
-                    return self._refuse(stopped)
-                return SendResult(Outcome.BUSY, 1)
-            finally:
-                self._waiting -= 1
-        else:
+        if not self._slots.locked():
             await self._slots.acquire()
-        return None
+            return None
+        if self._waiting >= self.limits.max_waiting:
+            return SendResult(Outcome.BUSY, 1)
+        end, on_timeout = self._first_deadline(grant, deadline, self.limits.max_wait, Outcome.BUSY)
+        self._waiting += 1
+        try:
+            async with asyncio.timeout(end - self._clock()):
+                await self._slots.acquire()
+        except TimeoutError:
+            pass
+        else:
+            # A waiter can resume before the event loop runs its overdue timeout callback.
+            if self._clock() < end:
+                return None
+            self._slots.release()
+        finally:
+            self._waiting -= 1
+        return self._refuse(on_timeout, 1 if on_timeout is Outcome.BUSY else None)
 
     def _stopped(self, grant: Grant, deadline: float) -> Outcome | None:
         """Why a request must not be sent now, asked again after every wait."""

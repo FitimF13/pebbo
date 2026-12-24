@@ -11,6 +11,7 @@ import base64
 import dataclasses
 import json
 import logging
+import os
 import subprocess
 import sys
 from collections.abc import Awaitable, Callable, Iterator
@@ -271,10 +272,19 @@ def test_the_package_imports_only_itself_and_a_few_libraries() -> None:
                 assert inside or name.split(".")[0] in allowed, f"{file.name} imports {name}"
 
 
-def test_importing_the_gateway_loads_nothing_of_the_core() -> None:
+def test_importing_the_gateway_loads_nothing_of_the_core(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PEBBO_TEST_SENTINEL", "synthetic")
+    data_dir = tmp_path / "instance"
+    data_dir.mkdir()
+    env = {"PEBBO_DATA_DIR": str(data_dir)}
+    if sys.platform == "win32":
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     # Start without site startup hooks. Deny socket creation itself, including for
     # Windows proactor operations, before loading any project or third-party module.
     code = """
+import os
 import sys
 
 blocked = set()
@@ -292,6 +302,12 @@ for event in ("socket.__new__", "socket.getaddrinfo", "socket.connect", "socket.
     raise AssertionError("No network guard before import")
 blocked.clear()
 
+expected = os.path.join(os.getcwd(), "instance")
+if os.environ.get("PEBBO_DATA_DIR") != expected or "PEBBO_TEST_SENTINEL" in os.environ:
+    raise AssertionError("Import must have its own data directory and settings")
+if os.listdir(expected):
+    raise AssertionError("Import data directory must start empty")
+
 sys.path.extend(sys.argv[1:])
 import pebbo.pushgateway, pebbo.pushgateway.fakes
 if blocked:
@@ -302,12 +318,15 @@ print(core + sorted(n for n in others if n in sys.modules))
 """
     done = subprocess.run(  # noqa: S603
         [sys.executable, "-I", "-S", "-c", code, PACKAGE.parents[1], Path(starlette.__file__).parents[1]],
+        env=env,
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         timeout=120,
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
+    assert not list(data_dir.iterdir())
 
 
 def test_nothing_in_the_core_knows_the_gateway() -> None:
@@ -569,6 +588,47 @@ def test_a_reader_finishing_after_its_budget_cannot_send() -> None:
     assert run(bench.gateway.submit(bench.a.credential, ready)) == SendResult(Outcome.ACCEPTED, attempts=1)
 
 
+@pytest.mark.parametrize(
+    ("body_timeout", "max_ttl", "grant_ttl", "status", "outcome"),
+    [
+        (0.5, 1, 3, 408, "timeout"),
+        (0.5, 1, 2, 408, "timeout"),
+        (2, 1, 1.5, 410, "expired"),
+        (1.5, 2, 1, 401, "unauthorized"),
+        (1, 1, 2, 410, "expired"),
+        (1, 1, 1, 401, "unauthorized"),
+    ],
+)
+def test_a_late_reader_reports_the_first_deadline(
+    body_timeout: float, max_ttl: int, grant_ttl: float, status: int, outcome: str
+) -> None:
+    bench = Bench(body_timeout=body_timeout, max_ttl=max_ttl)
+    grant = bench.grant(HOME_A, "apns", PHONE_A, ttl=grant_ttl)
+
+    async def finish_late() -> None:
+        bench.clock.now += 2.1
+
+    reply = run(call(bench.app, wire(ttl=1), credential=grant.credential, on_read=finish_late))
+    assert (reply.status, reply.json) == (status, {"outcome": outcome})
+    assert bench.calls == 0
+
+
+def test_reader_cancellation_cleanup_cannot_change_the_timeout_to_grant_expiry() -> None:
+    bench = Bench(body_timeout=0.05, max_in_flight=1)
+    grant = bench.grant(HOME_A, "apns", PHONE_A, ttl=2)
+
+    async def delayed_cleanup() -> PushRequest:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            bench.clock.now += 3
+        return push()
+
+    assert run(bench.gateway.submit(grant.credential, delayed_cleanup)) == SendResult(Outcome.TIMEOUT)
+    assert bench.calls == 0
+    assert run(bench.gateway.submit(bench.a.credential, push())).outcome is Outcome.ACCEPTED
+
+
 @pytest.mark.parametrize("short_grant", [False, True])
 def test_the_service_bounds_a_reader_and_releases_its_place(short_grant: bool) -> None:
     bench = Bench(body_timeout=5 if short_grant else 0.05, max_in_flight=1, max_in_flight_per_grant=1)
@@ -797,15 +857,16 @@ def test_only_active_requests_read_bodies_and_cancelled_places_are_reusable() ->
 @pytest.mark.parametrize("change", ["revoke", "expire", "ttl"])
 def test_slow_body_is_checked_again_before_disclosing_a_duplicate(change: str) -> None:
     bench = Bench(max_in_flight=1)
+    grant = bench.grant(HOME_A, "apns", PHONE_A, ttl=0.5) if change == "expire" else bench.a
 
     async def during_read() -> None:
         if change == "revoke":
-            bench.gateway.grants.revoke(bench.a.grant_id)
+            bench.gateway.grants.revoke(grant.grant_id)
         else:
-            bench.clock.now += 600 if change == "expire" else 2
+            bench.clock.now += 0.5 if change == "expire" else 2
 
-    assert run(call(bench.app, wire(ttl=3600), credential=bench.a.credential)).status == 200
-    reply = run(call(bench.app, wire(ttl=1), credential=bench.a.credential, on_read=during_read))
+    assert run(call(bench.app, wire(ttl=3600), credential=grant.credential)).status == 200
+    reply = run(call(bench.app, wire(ttl=1), credential=grant.credential, on_read=during_read))
     assert (reply.status, reply.json["outcome"]) == (
         (410, "expired") if change == "ttl" else (401, "unauthorized")
     )
@@ -815,18 +876,19 @@ def test_slow_body_is_checked_again_before_disclosing_a_duplicate(change: str) -
 @pytest.mark.parametrize("change", ["revoke", "expire", "pause", "disable"])
 def test_a_request_stopped_in_the_queue_never_reads_its_body(change: str) -> None:
     bench = Bench(max_in_flight=1)
+    grant = bench.grant(HOME_B, "android", PHONE_B, ttl=1)
 
     async def scene() -> Reply:
         held = bench.fakes["apns"].hold = asyncio.Event()
         first = asyncio.create_task(bench.gateway.submit(bench.a.credential, push()))
         await asyncio.sleep(0)
         other = wire(instance=HOME_B, provider="android", target=PHONE_B)
-        waiting = asyncio.create_task(call(bench.app, other, credential=bench.b.credential))
+        waiting = asyncio.create_task(call(bench.app, other, credential=grant.credential))
         await asyncio.sleep(0)
         if change == "revoke":
-            bench.gateway.grants.revoke(bench.b.grant_id)
+            bench.gateway.grants.revoke(grant.grant_id)
         elif change == "expire":
-            bench.clock.now += 600
+            bench.clock.now += 1
         elif change == "pause":
             bench.gateway.pause()
         else:
@@ -838,6 +900,32 @@ def test_a_request_stopped_in_the_queue_never_reads_its_body(change: str) -> Non
     reply = run(scene())
     assert (reply.status, reply.consumed) == (401 if change in {"expire", "revoke"} else 503, 0)
     assert bench.calls == 1
+
+
+@pytest.mark.parametrize("elapsed", [2, 2.1])
+def test_a_late_place_is_released_without_reading_the_body(elapsed: float) -> None:
+    bench = Bench(max_in_flight=1, max_waiting=1, max_in_flight_per_grant=1, max_wait=2)
+    other = wire(instance=HOME_B, provider="android", target=PHONE_B)
+
+    async def scene() -> None:
+        held = bench.fakes["apns"].hold = asyncio.Event()
+        first = asyncio.create_task(bench.gateway.submit(bench.a.credential, push()))
+        await asyncio.sleep(0)
+        waiting = asyncio.create_task(call(bench.app, other, credential=bench.b.credential))
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        # Advance only the gateway clock so acquisition wins the event loop timer race.
+        bench.clock.now += elapsed
+        held.set()
+        await first
+        reply = await waiting
+        assert (reply.status, reply.json, reply.consumed) == (503, {"outcome": "busy", "retry_after": 1}, 0)
+        assert bench.calls == 1
+        async with asyncio.timeout(1):
+            assert (await call(bench.app, other, credential=bench.b.credential)).status == 200
+        assert bench.calls == 2
+
+    run(scene())
 
 
 def test_grant_rotation_forgets_old_rate_counters_without_resetting_active_ones() -> None:
@@ -899,25 +987,37 @@ def test_a_revoked_grant_is_not_sent_after_waiting_for_a_place() -> None:
     assert len(bench.fakes["android"].received) == 0
 
 
-def test_an_expired_grant_or_notification_is_not_sent_after_waiting_for_a_place() -> None:
-    for passed, expected in ((61, Outcome.EXPIRED), (601, Outcome.UNAUTHORIZED)):
-        bench = Bench(max_in_flight=1, max_wait=5)
-        to_b = push(HOME_B, "android", PHONE_B, ttl=60)
+@pytest.mark.parametrize(
+    ("max_wait", "grant_ttl", "ttl", "expected"),
+    [
+        (1, 2, 3, SendResult(Outcome.BUSY, retry_after=1)),
+        (2, 3, 1, SendResult(Outcome.EXPIRED)),
+        (3, 1, 2, SendResult(Outcome.UNAUTHORIZED)),
+        (1, 2, 1, SendResult(Outcome.EXPIRED)),
+        (1, 1, 1, SendResult(Outcome.UNAUTHORIZED)),
+    ],
+)
+def test_a_queued_request_stops_at_the_first_deadline(
+    max_wait: int, grant_ttl: int, ttl: int, expected: SendResult
+) -> None:
+    bench = Bench(max_in_flight=1, max_wait=max_wait)
+    grant = bench.grant(HOME_B, "android", PHONE_B, ttl=grant_ttl)
+    to_b = push(HOME_B, "android", PHONE_B, ttl=ttl)
 
-        async def scene(bench: Bench = bench, to_b: PushRequest = to_b, passed: int = passed) -> Outcome:
-            held = asyncio.Event()
-            bench.fakes["apns"].hold = held
-            first = asyncio.create_task(bench.gateway.submit(bench.a.credential, push(ttl=3600)))
-            await asyncio.sleep(0)
-            second = asyncio.create_task(bench.gateway.submit(bench.b.credential, to_b))
-            await asyncio.sleep(0.01)
-            bench.clock.now += passed
-            held.set()
-            await first
-            return (await second).outcome
+    async def scene() -> SendResult:
+        held = bench.fakes["apns"].hold = asyncio.Event()
+        first = asyncio.create_task(bench.gateway.submit(bench.a.credential, push()))
+        await asyncio.sleep(0)
+        second = asyncio.create_task(bench.gateway.submit(grant.credential, to_b))
+        await asyncio.sleep(0)
+        assert not second.done()
+        bench.clock.now += 4
+        held.set()
+        await first
+        return await second
 
-        assert run(scene()) is expected
-        assert len(bench.fakes["android"].received) == 0
+    assert run(scene()) == expected
+    assert not bench.fakes["android"].received
 
 
 def test_the_places_and_the_queue_are_bounded() -> None:

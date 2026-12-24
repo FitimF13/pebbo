@@ -24,7 +24,7 @@ The gateway is a service of its own that happens to live in the core's source tr
 - It opens no database, file or socket. Everything it knows is in the memory of its process and is gone after a restart.
 - It adds no dependency. Hashing and random values come from the standard library (`hmac`, `hashlib`, `secrets`); the package contains no cryptography of its own and never decrypts anything.
 
-The import test in `core/tests/test_pushgateway.py` starts a separate Python interpreter without site startup hooks. Before importing the gateway it installs and checks its own audit hook to block Python socket creation and name resolution, including loopback. The child does not rely on inheriting the test runner's network guard.
+The import test in `core/tests/test_pushgateway.py` starts a separate Python interpreter without site startup hooks. The child runs in a temporary directory with an empty `PEBBO_DATA_DIR` of its own. Only Windows also needs `SYSTEMROOT` from the parent environment. Before importing the gateway the child installs and checks its own audit hook to block Python socket creation and name resolution, including loopback.
 
 ## What the gateway sees
 
@@ -79,9 +79,11 @@ These grants are for a local test instance. How a real instance proves that it m
 | Calls to a provider per request | 3, with pauses of 0.5 and 1 second. Each call has at most 10 seconds or the remaining notification lifetime, whichever is shorter |
 | Remembered notification ids | 4096 open and accepted ids combined |
 
-The HTTP and in-process paths share the same capacity. A full queue gets `busy` before a body is read. Cancellation, timeout and failure release the place. A future host must bound connections, headers, buffering and unauthenticated traffic per address before the application.
+The HTTP and in-process paths share the same capacity. A full queue gets `busy` before a body is read. The gateway checks the clock again when a waiting request gets a place. If a deadline has passed, it returns the place immediately without reading or sending. Cancellation, timeout and failure also release the place. A future host must bound connections, headers, buffering and unauthenticated traffic per address before the application.
 
-`submit` enforces the read deadline for both paths. The body timeout starts when a place becomes available. The maximum notification lifetime already includes time in the queue. The first deadline reached determines the result, with `timeout` for the body, `unauthorized` for the grant and `expired` for the notification. The gateway checks the actual TTL once the body arrives. Readers must cooperate with asyncio cancellation. A reader can supply a request or report `invalid_request`, `too_large` or `timeout`. Only the gateway can report a provider outcome.
+Before queueing and again before reading, `submit` chooses the earliest deadline. A later deadline cannot change the result, even if the event loop resumes late or a reader takes time to clean up after cancellation. Ties go to the grant (`unauthorized`), then the notification (`expired`), then the queue (`busy`) or read limit (`timeout`). The body timeout starts when a place becomes available. The notification lifetime includes queueing. For a streamed request the gateway uses the maximum lifetime until it can check the actual TTL in the body.
+
+Readers must cooperate with asyncio cancellation. A reader can supply a request or report `invalid_request`, `too_large` or `timeout`. Only the gateway can report a provider outcome.
 
 ## Answers
 
