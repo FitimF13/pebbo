@@ -58,14 +58,14 @@ The stock firmware contacts its manufacturer's server at every start, takes any 
 | --- | --- |
 | Default server of the manufacturer | The core's address is built in; the build stops without one |
 | Another server saved in the settings | Used only if it is a numeric address on the home network. Otherwise deleted at start |
-| MQTT and UDP connection, with a name lookup of the broker | Not compiled in. Saved MQTT settings are deleted at start |
+| MQTT and UDP connection, with a name lookup of the broker | The firmware's MQTT protocol is not compiled in, and every MQTT, UDP or TLS connection is refused. Saved MQTT settings are deleted at start |
 | Firmware updates over the air | Every download is refused, also one that the core asks for. New firmware comes by USB |
 | Download of faces and announcements, upload of screenshots | Refused |
 | Sending sound to a debugging computer, Bluetooth setup, crash dumps | Not compiled in |
 | Internet time (NTP), also from the router | Off. The core sends the time |
 | Weather, location, usage statistics | The firmware has none |
 
-The check sits where connections are opened ([core_only_network.cc](../hardware/firmware/pebbo-box-3/core_only_network.cc)): a TCP connection goes to the core's address and port or fails, HTTP requests go only to the two addresses under `/xiaozhi/ota/`, and TLS, UDP and MQTT always fail. The body still takes part in the home network as every device does: it joins the Wi-Fi and asks the router for an address (DHCP).
+The check sits where connections are opened ([core_only_network.cc](../hardware/firmware/pebbo-box-3/core_only_network.cc)): a TCP connection goes to the core's address and port or fails, HTTP requests go only to the two addresses under `/xiaozhi/ota/`, and TLS, UDP and MQTT always fail. A network library that the firmware links still contains code for TLS, UDP and MQTT, but Pebbo's board never hands it out. The body still takes part in the home network as every device does: it joins the Wi-Fi and asks the router for an address (DHCP).
 
 During Wi-Fi setup the body runs an open hotspot with a web page. Someone within range could join it in that time.
 
@@ -79,4 +79,12 @@ During Wi-Fi setup the body runs an open hotspot with a web page. Someone within
 - **Checked afterwards:** every web address inside the program must be the core's, the body's own setup page or the name of the SVG format. The record next to the image (`pebbo-box-3.json`) lists the revisions and SHA-256 sums.
 - **For checking only:** with `--core http://127.0.0.1:8100` the image is called `pebbo-box-3-check.bin`. A body with it can reach nothing.
 
-@@EVIDENCE@@
+**Last checked build** (2026-12-24, on Windows, for 127.0.0.1, nothing flashed): about nine minutes, the program fills 65 percent of its partition.
+
+| Part | Bytes | SHA-256 |
+| --- | --- | --- |
+| Program | 2,691,584 | `a69b7de6d6552d5bb2a921be3964d3f23ff2a29268f808143bc3e8da2c7c8e3a` |
+| Faces and font | 1,430,237 | `cfc66f53b19e5a11d5f4028b19aeb4d8d4d12bef2bcbe2aad14e6ac162575853` |
+| Image | 9,818,845 | `50741668215b30989f4f13cfa02b5d2c1ee9edbd67d164b39d0f7ff0c9e34afb` |
+
+@@REPEAT@@The program contains no Bluetooth, NTP or crash dump code. This image has not been started on a real BOX-3 yet.
