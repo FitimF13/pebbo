@@ -11,6 +11,8 @@ const responses: Record<string, unknown> = {
   '/api/control/memories': [
     { id: 5, person_id: 1, kind: 'fact', text: 'Mag Kaffee ohne Zucker', source: 'said', created_at: 0 },
     { id: 6, person_id: 1, kind: 'fact', text: 'Bruder heisst Leon', source: 'learned', created_at: 0 },
+    { id: 7, person_id: 1, kind: 'summary', text: 'Alex mag Zucker.', source: 'summary', created_at: 0 },
+    { id: 8, person_id: 1, kind: 'summary', text: 'Alex sagte: «Ich gehe ins Kino.»', source: 'quoted', created_at: 0 },
   ],
   '/api/control/reminders': [{ id: 9, person_id: 1, text: 'Paket mitnehmen', due_at: 0, due_text: 'morgen um 07:30' }],
   '/api/control/phones': { phones: [], pairings: [] },
@@ -55,6 +57,8 @@ test('lists memories and reminders in their tabs', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Gedächtnis' }));
   expect(screen.getByText('Mag Kaffee ohne Zucker')).toBeDefined();
   expect(screen.getByText('Nebenbei gelernt')).toBeDefined();
+  expect(screen.getByText('Frühere Zusammenfassung, Pebbo nutzt sie nicht mehr')).toBeDefined();
+  expect(screen.getByText('Gesprächszusammenfassung')).toBeDefined();
   fireEvent.click(screen.getByRole('button', { name: 'Erinnerungen' }));
   expect(screen.getByText('Alex · morgen um 07:30')).toBeDefined();
 });

@@ -1,36 +1,38 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  FlatList,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput, View, type TextInputInstance } from 'react-native';
+import { SafeAreaView } from 'react-native-screens/experimental';
 import * as Haptics from 'expo-haptics';
-import type { AppNotification, Expression } from '@pebbo/contracts';
-import { appendMessages, emotionOf, markFailed, myMessage, pebboMessage, type ChatMessage } from '../chat';
+import type { Expression } from '@pebbo/contracts';
+import { useReducedMotion } from '../accessibility';
+import { appendMessages, markFailed, myMessage, pebboMessage, withoutMessage, type ChatMessage } from '../chat';
+import { DueReminders } from '../components/DueReminders';
 import { Face } from '../components/Face';
-import { Icon } from '../components/Icons';
-import { Button } from '../components/ui';
-import { useSession } from '../session';
-import { radius, useTheme } from '../theme';
+import { NativeButton } from '../components/NativeButton';
+import { Ring } from '../components/Ring';
+import { AppText, Done, Muted, Title } from '../components/ui';
+import { useStrings } from '../i18n';
+import { useKeyboardOpen } from '../keyboard';
+import { useNotifications } from '../notifications';
+import { useReport, useSession } from '../session';
+import { column, radius, TOUCH, useTheme } from '../theme';
 
 // How long Pebbo keeps the face of its last answer.
 const EMOTION_MS = 6000;
 
-export function ChatScreen({ pending, onAcknowledge }: { pending: AppNotification[]; onAcknowledge(): void }) {
+export function ChatScreen() {
   const theme = useTheme();
-  const { client, credentials, explain } = useSession();
+  const strings = useStrings();
+  const { client, credentials, announce } = useSession();
+  const report = useReport();
+  const { reachable } = useNotifications();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState('');
   const [thinking, setThinking] = useState(false);
   const [expression, setExpression] = useState<Expression>('neutral');
-  const [error, setError] = useState<string>();
   const list = useRef<FlatList<ChatMessage>>(null);
+  const input = useRef<TextInputInstance>(null);
+  const reduced = useReducedMotion();
+  const keyboardOpen = useKeyboardOpen();
 
   useEffect(() => {
     if (expression === 'neutral' || expression === 'thinking') return;
@@ -38,126 +40,153 @@ export function ChatScreen({ pending, onAcknowledge }: { pending: AppNotificatio
     return () => clearTimeout(timer);
   }, [expression]);
 
-  async function send() {
-    const message = myMessage(text);
+  async function send(message: ChatMessage) {
     if (!message.text || thinking) return;
-    setText('');
-    setError(undefined);
     setMessages((current) => appendMessages(current, message));
     setThinking(true);
     setExpression('thinking');
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     try {
-      const reply = await client.chat(message.text);
-      setMessages((current) => appendMessages(current, pebboMessage(reply)));
-      setExpression(emotionOf(reply));
-    } catch (cause) {
-      setMessages((current) => markFailed(current, message.id));
-      setError(explain(cause));
+      const reply = pebboMessage(await client.chat(message.text));
+      setMessages((current) => appendMessages(current, reply.message));
+      setExpression(reply.emotion);
+      announce(spoken('Pebbo', reply.message, strings.chat.done));
+    } catch (error) {
+      const code = report(error);
+      setMessages((current) => markFailed(current, message.id, code));
       setExpression('sad');
     } finally {
       setThinking(false);
     }
   }
 
+  function submit() {
+    if (!text.trim() || thinking) return;
+    setText('');
+    void send(myMessage(text));
+  }
+
+  function resend(message: ChatMessage) {
+    setMessages((current) => withoutMessage(current, message.id));
+    void send(myMessage(message.text));
+  }
+
+  const status = thinking
+    ? strings.chat.thinking
+    : reachable
+      ? strings.chat.greeting(credentials.person.name)
+      : strings.chat.unreachable;
+
   return (
-    <SafeAreaView edges={['top']} style={[styles.fill, { backgroundColor: theme.background }]}>
-      <View style={styles.header}>
-        <Face expression={expression} size={64} />
-        <View style={styles.headerText}>
-          <Text style={[styles.name, { color: theme.text }]}>Pebbo</Text>
-          <Text style={[styles.status, { color: theme.muted }]}>
-            {thinking ? 'denkt nach …' : `Hoi ${credentials.person.name}!`}
-          </Text>
+    <KeyboardAvoidingView behavior="padding" style={[styles.fill, { backgroundColor: theme.background }]}>
+      {/* The native tab bar floats over the screen. While the keyboard covers it, its inset would be a gap. */}
+      <SafeAreaView edges={{ top: true, bottom: !keyboardOpen }} style={column}>
+        <View style={styles.header}>
+          {messages.length > 0 && <Face expression={expression} size={64} />}
+          <View style={styles.headerText}>
+            <Title>Pebbo</Title>
+            <Muted>{status}</Muted>
+          </View>
         </View>
-      </View>
+        <Ring active={thinking} />
 
-      {pending.length > 0 && (
-        <View
-          accessibilityRole="alert"
-          style={[styles.banner, { backgroundColor: theme.card, borderColor: theme.glowStrong, shadowColor: theme.glowStrong }]}
-        >
-          {pending.map((notification) => (
-            <Text key={notification.id} style={[styles.bannerText, { color: theme.text }]}>
-              Erinnerung: {notification.text} <Text style={{ color: theme.muted }}>({notification.due_text})</Text>
-            </Text>
-          ))}
-          <Button label="Gesehen" kind="quiet" onPress={onAcknowledge} />
-        </View>
-      )}
-
-      <KeyboardAvoidingView
-        style={styles.fill}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 80 : 0}
-      >
         <FlatList
           ref={list}
+          style={styles.fill}
           data={messages}
           keyExtractor={(message) => message.id}
           contentContainerStyle={styles.messages}
-          onContentSizeChange={() => list.current?.scrollToEnd({ animated: true })}
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+          keyboardShouldPersistTaps="handled"
+          onContentSizeChange={() => messages.length > 0 && list.current?.scrollToEnd({ animated: !reduced })}
+          ListHeaderComponent={<DueReminders />}
           ListEmptyComponent={
-            <Text style={[styles.empty, { color: theme.muted }]}>
-              Schreib mir etwas. Ich kann mir Sachen merken, dich an etwas erinnern oder einfach plaudern.
-            </Text>
+            <View style={styles.empty}>
+              <Face expression={expression} size={150} />
+              <Muted centred>{strings.chat.empty}</Muted>
+              <View style={styles.suggestions}>
+                {strings.chat.suggestions.map((suggestion) => (
+                  <NativeButton
+                    key={suggestion}
+                    kind="quiet"
+                    wide
+                    label={suggestion}
+                    onPress={() => {
+                      setText(suggestion);
+                      input.current?.focus();
+                    }}
+                  />
+                ))}
+              </View>
+            </View>
           }
-          renderItem={({ item }) => <Bubble message={item} />}
+          renderItem={({ item }) => <Bubble message={item} onResend={thinking ? undefined : () => resend(item)} />}
         />
-        {error && <Text style={[styles.error, { color: theme.dangerText }]}>{error}</Text>}
+
         <View style={[styles.composer, { backgroundColor: theme.card, borderColor: theme.cardBorder }]}>
           <TextInput
-            accessibilityLabel="Nachricht an Pebbo"
+            ref={input}
+            accessibilityLabel={strings.chat.placeholder}
             value={text}
             onChangeText={setText}
-            placeholder="Nachricht an Pebbo"
+            placeholder={strings.chat.placeholder}
             placeholderTextColor={theme.muted}
+            selectionColor={theme.accent}
+            keyboardAppearance={theme.dark ? 'dark' : 'light'}
             multiline
             maxLength={1000}
             style={[styles.input, { color: theme.text }]}
-            onSubmitEditing={() => void send()}
+            onSubmitEditing={submit}
             submitBehavior="submit"
             returnKeyType="send"
           />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Senden"
-            disabled={!text.trim() || thinking}
-            onPress={() => void send()}
-            style={[styles.send, { backgroundColor: theme.accent, opacity: !text.trim() || thinking ? 0.4 : 1 }]}
-          >
-            <Icon name="send" color={theme.accentText} size={20} />
-          </Pressable>
+          <NativeButton icon="send" label={strings.chat.send} disabled={!text.trim() || thinking} onPress={submit} />
         </View>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+      </SafeAreaView>
+    </KeyboardAvoidingView>
   );
 }
 
-function Bubble({ message }: { message: ChatMessage }) {
+/** A message as the screen reader says it, with a pause between its parts. */
+function spoken(who: string, message: ChatMessage, done: string): string {
+  return [`${who}: ${message.text}`, ...message.actions.map((action) => `${done}: ${action}`)].join('\n');
+}
+
+function Bubble({ message, onResend }: { message: ChatMessage; onResend: (() => void) | undefined }) {
   const theme = useTheme();
+  const strings = useStrings();
   const mine = message.from === 'me';
   return (
-    <View style={[styles.row, mine ? styles.mine : styles.theirs]}>
-      {(message.text || mine) && (
-        <View
-          style={[
-            styles.bubble,
-            mine
-              ? { backgroundColor: theme.myBubble, borderBottomRightRadius: 6 }
-              : { backgroundColor: theme.card, borderColor: theme.cardBorder, borderWidth: StyleSheet.hairlineWidth, borderBottomLeftRadius: 6 },
-          ]}
-        >
-          <Text style={[styles.bubbleText, { color: mine ? theme.myBubbleText : theme.text }]}>{message.text}</Text>
-        </View>
+    <View style={[styles.message, mine ? styles.mine : styles.theirs]}>
+      <View
+        accessible
+        accessibilityLabel={spoken(mine ? strings.chat.me : 'Pebbo', message, strings.chat.done)}
+        style={[styles.parts, mine ? styles.mine : styles.theirs]}
+      >
+        {(message.text !== '' || mine) && (
+          <View
+            style={[
+              styles.bubble,
+              mine
+                ? { backgroundColor: theme.myBubble, borderBottomRightRadius: 6 }
+                : { backgroundColor: theme.card, borderColor: theme.cardBorder, borderWidth: StyleSheet.hairlineWidth, borderBottomLeftRadius: 6 },
+            ]}
+          >
+            <Text selectable style={[styles.bubbleText, { color: mine ? theme.myBubbleText : theme.text }]}>
+              {message.text}
+            </Text>
+          </View>
+        )}
+        {message.actions.map((action, index) => (
+          <Done key={index}>{action}</Done>
+        ))}
+      </View>
+      {message.failed && (
+        <>
+          <AppText style={[styles.failed, { color: theme.dangerText }]}>{strings.errors[message.failed]}</AppText>
+          <NativeButton kind="quiet" label={strings.chat.resend} disabled={!onResend} onPress={() => onResend?.()} />
+        </>
       )}
-      {message.failed && <Text style={[styles.failed, { color: theme.dangerText }]}>Nicht angekommen</Text>}
-      {message.actions.map((action) => (
-        <View key={action} style={[styles.action, { backgroundColor: theme.dark ? '#2a2333' : '#f0e6f7' }]}>
-          <Icon name="check" color={theme.success} size={14} />
-          <Text style={[styles.actionText, { color: theme.text }]}>{action}</Text>
-        </View>
-      ))}
     </View>
   );
 }
@@ -165,41 +194,29 @@ function Bubble({ message }: { message: ChatMessage }) {
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 20, paddingVertical: 10 },
-  headerText: { gap: 2 },
-  name: { fontSize: 22, fontWeight: '700' },
-  status: { fontSize: 14 },
-  banner: {
-    marginHorizontal: 16,
-    padding: 14,
-    gap: 8,
-    borderRadius: radius.card,
-    borderWidth: 1.5,
-    shadowOpacity: 0.35,
-    shadowRadius: 12,
-    elevation: 4,
-  },
-  bannerText: { fontSize: 15, fontWeight: '600' },
-  messages: { padding: 16, gap: 10, flexGrow: 1 },
-  empty: { textAlign: 'center', marginTop: 40, paddingHorizontal: 24, fontSize: 15, lineHeight: 22 },
-  row: { gap: 6, maxWidth: '85%' },
+  headerText: { flexShrink: 1 },
+  messages: { padding: 16, gap: 12, flexGrow: 1 },
+  empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 20, paddingVertical: 24 },
+  suggestions: { alignSelf: 'stretch', gap: 10 },
+  message: { gap: 6, maxWidth: '88%' },
+  parts: { gap: 6 },
   mine: { alignSelf: 'flex-end', alignItems: 'flex-end' },
   theirs: { alignSelf: 'flex-start', alignItems: 'flex-start' },
-  bubble: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: radius.bubble },
-  bubbleText: { fontSize: 16, lineHeight: 22 },
-  failed: { fontSize: 12 },
-  action: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.pill },
-  actionText: { fontSize: 13 },
-  error: { paddingHorizontal: 20, paddingBottom: 6, fontSize: 14 },
+  bubble: { paddingHorizontal: 15, paddingVertical: 10, borderRadius: radius.bubble, borderCurve: 'continuous' },
+  bubbleText: { fontSize: 17, lineHeight: 23 },
+  failed: { fontSize: 14, lineHeight: 19, textAlign: 'right' },
   composer: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    gap: 8,
-    margin: 12,
-    padding: 6,
-    paddingLeft: 16,
-    borderRadius: 26,
+    gap: 6,
+    marginHorizontal: 12,
+    marginBottom: 10,
+    marginTop: 4,
+    padding: 5,
+    paddingLeft: 18,
+    borderRadius: 30,
+    borderCurve: 'continuous',
     borderWidth: StyleSheet.hairlineWidth,
   },
-  input: { flex: 1, fontSize: 16, maxHeight: 120, paddingVertical: 10 },
-  send: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  input: { flex: 1, fontSize: 17, minHeight: TOUCH, maxHeight: 160, paddingVertical: 13 },
 });

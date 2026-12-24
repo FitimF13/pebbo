@@ -43,6 +43,8 @@ The MCP server's option **Require an administrator account** is on by default. I
    - **Alle, auch Gäste**: also unknown voices, for example for music. Device states are still never told to guests.
 4. Choose **Hinzufügen**. Pebbo connects, lists the tools and shows **Verbunden** with the number of tools. A server that cannot be reached or refuses the token shows the reason instead, and the conversation goes on without its tools.
 
+From the command line, `pebbo setup --home-assistant-url <address> --home-assistant-token-file <file>` does the same for the household. The token comes from a file, so it never appears in the shell history. An existing entry keeps its name, permission and on/off switch, and a different address needs its own token.
+
 The token is stored only in Pebbo's local database. The control centre can replace it with **Token ändern** but never shows it again. **Neu verbinden** lists the tools again, for example after exposing more devices in Home Assistant. Pebbo also reconnects to all servers when it starts.
 
 ## How Pebbo uses it

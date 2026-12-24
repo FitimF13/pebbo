@@ -8,8 +8,9 @@ carry out an action, the answer may confirm it. Sentences the system speaks itse
 due reminders, are registered here and always pass.
 
 The first clause of an answer is spoken before the rest of its sentence is written (see
-``pebbo.voice.first_words``). The rest is therefore judged together with that clause, so a
-claim cannot pass in two halves, and when the clause is dropped the rest goes with it.
+``pebbo.voice.first_words``). For speech, the rest is therefore judged together with that
+clause (:meth:`HonestSpeech.speak`), so a claim cannot pass in two halves, and when the
+clause is dropped the rest goes with it.
 """
 
 from __future__ import annotations
@@ -119,19 +120,29 @@ class HonestSpeech:
         return bool(normal) and any(normal in allowed for allowed in self._allowed)
 
     def filter(self, sentence: str) -> str:
-        """What may be spoken of ``sentence``: all of it or nothing.
-
-        ``sentence`` is a sentence, the first clause of one, or the rest after that clause.
-        """
+        """What may be said of a whole ``sentence``: all of it or nothing."""
         if self.is_allowed(sentence):
             return sentence
+        return "" if self._claims(sentence) else sentence
+
+    def speak(self, text: str) -> str:
+        """What may be spoken of ``text``, as it is handed to speech synthesis piece by piece.
+
+        ``text`` is a sentence, the first clause of one, or the rest after that clause. The
+        rest is judged together with its clause.
+        """
+        if self.is_allowed(text):
+            return text
         (clause, dropped), self._clause = self._clause, ("", False)
-        whole = f"{clause} {sentence}" if clause else sentence
-        drop = dropped or claims_to_eat(whole) or (claims_action(whole) and not self._claims_allowed)
-        if _CLAUSE_END.search(sentence):
+        whole = f"{clause} {text}" if clause else text
+        drop = dropped or self._claims(whole)
+        if _CLAUSE_END.search(text):
             self._clause = (whole, drop)
-        return "" if drop else sentence
+        return "" if drop else text
+
+    def _claims(self, text: str) -> bool:
+        return claims_to_eat(text) or (claims_action(text) and not self._claims_allowed)
 
     async def transform(self, text: str, _text_type: object) -> str:
-        """Pipecat text transform, applied to each sentence right before it is spoken."""
-        return self.filter(text)
+        """Pipecat text transform, applied to each piece right before it is spoken."""
+        return self.speak(text)

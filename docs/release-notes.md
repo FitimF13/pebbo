@@ -8,12 +8,14 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - "Hey Pebbo" or "Pebbo" wakes it. After that the conversation flows without the wake word until Pebbo says goodbye or it goes quiet.
 - Speech recognition with Whisper large-v3-turbo on an NVIDIA GPU (Whisper `small` on the CPU without one), answers from Ministral 3 8B through Ollama, a German voice from Pocket TTS.
-- Pebbo decides on actions while it answers, so a plain sentence is spoken about one second after you stop talking.
+- Pebbo answers while it decides on actions and starts speaking at the first clause of its answer, about two seconds after you stop talking on the reference PC. What it did is said right after the answer.
+- Pebbo aims for one or two short sentences, longer when you ask for more, and leaves out closing phrases.
 - Interruptions work, "mhm" and "ja" do not stop Pebbo, "stopp" does.
 
 ### Remember
 
 - Memories per person, told apart by voice (CAM++), with guest mode for unknown voices.
+- Conversation summaries quote what the person clearly said, so a mistake in an answer does not come back later. After "Vergiss das" earlier quotes are no longer used. Older summaries stay visible but unused.
 - Reminders in natural language ("in zwei Minuten", "morgen um acht"), spoken at the desk.
 - Pebbo never claims to have done something it has not done: spoken confirmations come from the tools that ran.
 
@@ -29,20 +31,25 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 ### Phone
 
-- A native iOS and Android app (Expo): pair it with a code or the QR code from the control centre, chat with Pebbo by text with the same personality and tools, and see your reminders and memories. Due reminders show up while the app is open. See [phone app](phone.md).
+- A native iOS and Android app (Expo): pair it with a code or the QR code from the control centre, chat with Pebbo by text with the same personality and tools, and see your reminders and memories. Due reminders show up while the app is open. The app speaks German and English, uses the platforms' own tab bar, headers and buttons, and works with screen readers, large text and reduced motion. It connects only to a Pebbo on the local network. See [phone app](phone.md).
 
 ### More than one computer
 
 - A second instance for the office with its own data. Handoffs between the two instances need an approval. See [office](office.md).
 - Compute devices: Pebbo thinks on the best reachable computer and falls back to the always-on box. See [compute](compute.md).
 
+### Setup
+
+- `pebbo setup` prepares an instance and can be repeated safely, `pebbo doctor` explains what is missing. Both have JSON output for agents. Nothing is downloaded without `--download-models`. See the [guide for the owner's agent](owner-agent.md).
+- `pebbo serve` reads the stored settings and serves the built PC app without environment variables.
+
 ### Security and privacy
 
 - A network guard blocks every outbound connection in tests. Third-party software is audited for telemetry, see [third-party software](third-party.md).
-- The control centre answers only on this computer and refuses requests from foreign web pages. Bodies, phones and instances pair with single-use codes; guessing a code withdraws it. On Windows the network guard also covers asyncio connections.
+- The control centre answers only on this computer and refuses requests from foreign web pages and requests with forwarding headers. A reverse proxy in front of the core is not supported: one that adds no such headers is not recognised. Validation errors do not repeat what was submitted, and an error attached to a log line shows only its type and code location. Bodies, phones and instances pair with single-use codes; guessing a code withdraws it. On Windows the network guard also covers asyncio connections.
 
 ### Known limits
 
 - The body firmware and case are not yet verified on a printed and assembled unit.
-- The iOS app store submission follows later. The phone app works only on the home network and has no push notifications yet.
+- The iOS app store submission follows later. The phone app works only on the home network and has no push notifications yet. Its native tab bar, headers and buttons are not yet checked on a device, and Pebbo's own answers are German in both languages of the app.
 - Home Assistant, the routines and ICS subscriptions are tested against local fakes only, not yet against a real Home Assistant or a real calendar feed. Device-state triggers for routines are not yet connected to Home Assistant.

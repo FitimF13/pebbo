@@ -60,6 +60,7 @@ During development everything runs on the gaming PC. The services that later mov
 | **Calendar** | Pebbo's own appointments per person or household and read-only ICS subscriptions from hosts the owner allowed (`pebbo.calendars`), feeding the context and the morning briefing (`pebbo.briefing`). |
 | **Integrations** | Home Assistant, Music Assistant, calendars and optional providers, each as a connector that declares its actions, inputs, permissions and outbound hosts. MCP servers (`pebbo.tools.mcp`) are configured in the control centre; their tools are registered in the tool registry with the server's permission, and Home Assistant's device states feed the per-turn context. See [smart home and music](smart-home.md). |
 | **Pairing service** | Short-lived codes for phones, bodies, compute workers and the second instance. Revocation takes effect immediately. |
+| **Setup and diagnostics** | `pebbo setup` prepares an instance and `pebbo doctor` checks it (`pebbo.setup`). Settings live in `settings.json` in the data directory (`pebbo.settings`), credentials only in the database. A managed Home Assistant plugs in through the `HomeStack` protocol in `pebbo.setup.home`. |
 | **Settings and app API** | Serves the phone app (`/api/app/`, see [phone app](phone.md)) and the settings pages. |
 
 ## Voice pipeline
@@ -87,7 +88,7 @@ flowchart LR
 
 - **One SQLite database per instance** on the always-on box. Backups are encrypted. Feature modules such as routines and calendars keep their own tables in the same file (`Store.extension`).
 - **Every record belongs to a person or to the household.** Queries are always scoped to the identified person, so personal data cannot leak into a guest or another person's answer.
-- **The conversation context belongs to one person.** When another voice speaks during a conversation, the turns so far are summarised for the person who spoke them and removed from the language model's context (decision 98).
+- **The conversation context belongs to one person.** When another voice speaks during a conversation, the turns so far are summarised for the person who spoke them and removed from the language model's context (decision 98). A summary only quotes turns in which the person's own voice was recognised. The voices heard are tied to each turn, separately from the quick guess Pebbo answers with (decision 101).
 - **Voice fingerprints** are numeric embeddings. Recordings are never stored.
 - **Credentials** for integrations are encrypted at rest on the always-on box and never sent to the relay.
 - **The relay** stores only encrypted push messages in transit and connection metadata.
@@ -98,7 +99,8 @@ flowchart LR
 - **Approvals:** device actions marked as risky, messages to other people, routines affecting others and every handoff between instances need an explicit approval in the app.
 - **Voice is not authentication:** voice identifies who is speaking for personalisation. Sensitive actions always need confirmation in the app.
 - **Least privilege for integrations:** each connector declares the actions it can perform and the hosts it may contact. The core enforces both.
-- **Who may connect:** the control centre and the PC app answer only on this computer, and only to pages whose Host and Origin name this computer, so a web page on another site cannot drive them through the owner's browser (cross-site requests, DNS rebinding). Bodies may connect from the home network and other instances from the home network or a private VPN; neither accepts requests from browser pages.
+- **Who may connect:** the control centre and the PC app answer only on this computer, and only to pages whose Host names this computer and whose Origin is that same host, so a web page on another site cannot drive them through the owner's browser (cross-site requests, DNS rebinding) or frame them. Bodies may connect from the home network and other instances from the home network or a private VPN; neither accepts requests from browser pages. The core judges a request by the address of its network connection only: it ignores forwarding headers and refuses requests that carry them. A proxy that adds none is not recognised and makes every request look local, so the core must not be put behind a reverse proxy (decision 106).
+- **Errors:** validation errors do not repeat submitted values. An error attached to a log line is reduced to its type and code location, without its message or any variable (see `PEBBO_LOG_LEVEL` in [running Pebbo](running.md#settings)). The text of log lines is not changed, so an error that a library or a module writes into its message still appears in full, for example when the application fails to start.
 - **Audit log:** approvals, actions, routine runs and outbound requests are logged per instance.
 
 ## Network and outbound policy

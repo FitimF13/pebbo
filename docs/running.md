@@ -10,6 +10,8 @@ Phase 1 runs the whole conversation on one PC: the core with speech recognition,
 
 ## One-time setup (needs internet)
 
+The [guide for the owner's agent](owner-agent.md) covers the same steps in more detail, with hardware selection.
+
 ```sh
 corepack enable
 pnpm install
@@ -17,11 +19,15 @@ pnpm --filter @pebbo/web build
 
 cd core
 uv sync --extra gpu
+uv run pebbo setup                     # local only, safe to repeat
 ollama pull ministral-3:8b
-uv run pebbo download-models
+uv run pebbo setup --download-models   # the only setup step that downloads
+uv run pebbo doctor
 ```
 
-`pebbo download-models` downloads Whisper and the German Pocket TTS model from Hugging Face, the CAM++ speaker recognition model from the sherpa-onnx releases on GitHub, and creates the Ollama model `pebbo-ministral` with a small context window. During this step the network guard allows only these hosts.
+`pebbo setup` creates the data directory, `settings.json` and the database. With `--dry-run` it only shows what would change, without looking up any host name. It never downloads or deletes anything on its own, and a second run keeps your settings and data. `pebbo doctor` checks the instance without changing it and says how to fix each problem. It contacts only Pebbo and Ollama at their configured addresses and the MCP servers you added, and skips servers with an allowed public address.
+
+`pebbo setup --download-models` (or `pebbo download-models`) downloads Whisper and the German Pocket TTS model from Hugging Face, the CAM++ speaker recognition model from the sherpa-onnx releases on GitHub, and then creates the Ollama model `pebbo-ministral` with a small context window. During this step the network guard allows only `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `github.com` and `*.githubusercontent.com`. A model that exists in Ollama is kept, so choose a new `PEBBO_LLM_MODEL` name after changing `PEBBO_LLM_BASE_MODEL`. If the language model runs on another computer, nothing is created here. If Ollama or the base model is missing, the command says so and ends with exit code 1, and the speech models stay downloaded. `ollama pull` is Ollama's own download and not covered by Pebbo's guard.
 
 Let Ollama answer two requests at once, so Pebbo can decide what to do while it answers: set the user environment variable `OLLAMA_NUM_PARALLEL=2` and restart Ollama (on Windows: quit the Ollama tray app and start it again).
 
@@ -29,10 +35,10 @@ Let Ollama answer two requests at once, so Pebbo can decide what to do while it 
 
 ```sh
 cd core
-PEBBO_WEB_DIST=../apps/web/dist uv run pebbo serve
+uv run pebbo serve
 ```
 
-On Windows PowerShell: `$env:PEBBO_WEB_DIST = "..\apps\web\dist"; uv run pebbo serve`.
+Pebbo serves the PC app built in `apps/web/dist` by itself. If something is missing, `serve` stops and points to `pebbo doctor`.
 
 Open <http://127.0.0.1:8100>, click **Pebbo aufwecken** and allow the microphone. Then say "Hey Pebbo" and talk.
 
@@ -50,7 +56,8 @@ Pebbo has no command words. After every sentence it decides from the conversatio
 - Lasting things mentioned in passing ("Mein Bruder Leon spielt Fussball") are stored quietly. The control centre marks them as learned in passing.
 - "Erinnere mich in zehn Minuten an den Tee" or "Erinnere mich morgen früh ans Training" plans a reminder. "Morgen früh" means 07:30, "heute Abend" 19:00. Pebbo says the reminder out loud when it is due. If no PC app is connected at that moment, it says it as soon as one connects.
 - Saying the same thing twice does not store it twice. A fact that is almost the same as a stored one, or a reminder for the same task within ten minutes of an open one, is recognised and not stored again.
-- When a conversation ends, Pebbo keeps a one- or two-sentence summary for the person, so it knows what you talked about. Pure greetings and goodbyes are not summarised, and what a guest said never ends up in your summary.
+- When a conversation ends, Pebbo keeps one or two things you said ("Sara sagte: «Mein Bruder Leon spielt Fussball.»"), so it knows what you talked about. It quotes only sentences in which it clearly recognised your voice, so very short ones are left out. Greetings, Pebbo's answers and what a guest said are not part of it. After "Vergiss das", "Behalte das für dich" or when you delete a fact, Pebbo stops using everything it quoted from you until then. Such entries, and summaries from older versions, are marked "Frühere Zusammenfassung, Pebbo nutzt sie nicht mehr" and stay until you delete them.
+- Pebbo is asked to answer in one or two short sentences, and longer when you want to know more ("Erklär mir das genauer"), ask for an overview or something is dangerous. The language model decides, so an answer can still turn out longer. Pebbo cuts nothing but closing phrases such as "Wie kann ich dir helfen?".
 - The control centre shows everything per person and lets you delete or add entries and cancel reminders.
 - All of this is stored in one local database (`%LOCALAPPDATA%\Pebbo\pebbo.sqlite3` on Windows, `~/.local/share/pebbo/` on Linux, or `PEBBO_DATA_DIR`). Voices are stored as numeric fingerprints, never as recordings.
 
@@ -92,24 +99,34 @@ Start the core with `PEBBO_HOST=0.0.0.0`, open the control centre, go to **Gerä
 
 ## Settings
 
-Environment variables, all optional:
+All settings are optional. Store them with `pebbo setup`, using the name without `PEBBO_` in lower case, and remove them with `--unset`:
+
+```sh
+uv run pebbo setup --set port=8200 --set timezone=Europe/Berlin
+uv run pebbo setup --unset port
+```
+
+They are kept in `settings.json` in the data directory, with the previous version in `settings.json.bak`. An environment variable wins over the file, and `serve` refuses to start with a value it cannot use. `PEBBO_DATA_DIR` and `PEBBO_LOG_TRANSCRIPTS` exist only as variables. Use `--data-dir` to choose the data directory for one command.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PEBBO_PORT` | `8100` | HTTP port |
-| `PEBBO_HOST` | `127.0.0.1` | Interface to listen on. `0.0.0.0` lets Pebbo bodies and paired phones on the home network connect; the control centre still answers only on this computer. See [Pebbo bodies](devices.md) and [phone app](phone.md). |
+| `PEBBO_HOST` | `127.0.0.1` | Interface to listen on. `0.0.0.0` lets Pebbo bodies and paired phones on the home network connect; the control centre still answers only on this computer. Do not put a reverse proxy in front of the core. The core refuses requests with forwarding headers, but a proxy that adds none is not recognised: every request through it looks as if it came from this computer, which opens the control centre to whoever reaches the proxy. See [Pebbo bodies](devices.md) and [phone app](phone.md). |
 | `PEBBO_APP_ADDRESS` | detected | Address of this core that the pairing QR code gives to phones, for example `http://pebbo.local:8100` |
-| `PEBBO_WEB_DIST` | none | Built PC app to serve at `/` |
+| `PEBBO_WEB_DIST` | `apps/web/dist` of this checkout, if built | Built PC app to serve at `/`. `pebbo setup` stores only an absolute path. An empty variable switches it off. |
 | `PEBBO_LLM_MODEL` | `pebbo-ministral` | Ollama model for answers |
 | `PEBBO_LLM_BASE_MODEL` | `ministral-3:8b` | Model that `download-models` derives `pebbo-ministral` from |
-| `PEBBO_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | Local Ollama endpoint |
+| `PEBBO_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | Local Ollama endpoint, without a user name or password |
 | `PEBBO_WHISPER_MODEL` | `large-v3-turbo` | Whisper model |
 | `PEBBO_WHISPER_CPU_MODEL` | `small` | Whisper model used on computers without an NVIDIA GPU, see [compute devices](compute.md) |
+| `PEBBO_WHISPER_DEVICE` | `auto` | `cuda` or `cpu` to choose where speech recognition runs |
 | `PEBBO_WHISPER_COMPUTE_TYPE` | `int8_float16` | Whisper precision on the GPU |
 | `PEBBO_TTS_VOICE` | `vera` | Pocket TTS voice, see [third-party models](third-party.md) |
 | `PEBBO_TTS_PITCH` | `1.0` | Raises pitch and tempo of the voice, for example `1.1` for a cuter sound |
 | `PEBBO_CONVERSATION_TIMEOUT` | `20` | Seconds a conversation stays open after the last activity |
 | `PEBBO_REQUIRE_WAKE_PHRASE` | `1` | Set to `0` to talk without "Hey Pebbo" |
+| `PEBBO_SPEAK_FIRST_CLAUSE` | `1` | Pebbo starts speaking at the first clause of its answer. Set to `0` to wait for the whole first sentence. |
+| `PEBBO_KEEP_GPU_AWAKE` | `1` | In a conversation, the GPU is kept at speed while someone speaks, so the transcript is ready sooner. Set to `0` to save that energy. Without an NVIDIA GPU it does nothing. |
 | `PEBBO_DATA_DIR` | see above | Where the database and downloaded speaker model live |
 | `PEBBO_INSTANCE_NAME` | `Zuhause` | Name of this instance, see [two Pebbos](office.md) |
 | `PEBBO_PUBLIC_URL` | `http://<host>:<port>`, with `PEBBO_HOST=0.0.0.0` the detected home network address | Address another instance uses to reach this one |
@@ -119,7 +136,7 @@ Environment variables, all optional:
 | `PEBBO_PRESENCE_AWAY_MINUTES` | `60` | Minutes without hearing a person after which they count as away, for "when I leave" routines |
 | `PEBBO_LATITUDE`, `PEBBO_LONGITUDE` | none | Location for sunrise and sunset routines, computed locally |
 | `PEBBO_LOG_TRANSCRIPTS` | off | Set to `1` to log what was said at `INFO`, for troubleshooting only |
-| `PEBBO_LOG_LEVEL` | `INFO` | `INFO` logs who was recognised (as a person number and similarity), new voice requests and chosen actions, never what was said. `DEBUG` also logs transcripts and timings for troubleshooting. Do not share such logs, they contain what was said. |
+| `PEBBO_LOG_LEVEL` | `INFO` | `INFO` logs who was recognised (as a person number and similarity), new voice requests and chosen actions, never what was said. An error attached to a log line shows its type and code location only; lines that a library or a module writes itself can still contain the text of an error. `DEBUG` also logs transcripts, timings and the messages of attached errors for troubleshooting. Do not share such logs, they contain what was said. |
 
 ## Testing without a microphone
 
@@ -130,6 +147,34 @@ uv run python tools/e2e_voice.py script.json --out reply.wav
 ```
 
 A script is a JSON list of steps such as `{"at": 7, "clip": "hey-pebbo.wav"}` and a final `{"at": 45, "end": true}`.
+
+Both WebRTC tools only talk to a core on this computer (`http://127.0.0.1:…` or `localhost`), give WebRTC no STUN or TURN server, follow no redirect and run with Pebbo's network guard. Use clips of synthetic voices only, never recordings of people.
+
+### Measuring the time to the first word
+
+`core/tools/voice_latency.py` measures how long Pebbo takes from the end of a spoken sentence to its first audible word. It speaks fixed German sentences with two synthetic Pocket TTS voices (never Pebbo's own), plays them into a running core over WebRTC like a microphone, and takes both moments on its own clock: when the last sample of the sentence was sent, and when the first of three audible 20 ms frames of the answer arrived. It also plays an interruption, an "mhm" into an answer, a question from a second voice and "Stopp".
+
+The tool creates a synthetic owner called Sara and refuses a core that already knows other people. Start a core with a fresh data directory for it, and stop that core afterwards:
+
+```sh
+PEBBO_DATA_DIR=/tmp/pebbo-latency PEBBO_PORT=8135 uv run pebbo serve
+uv run python tools/voice_latency.py --url http://127.0.0.1:8135 --work /tmp/pebbo-latency-clips --rounds 3 --json report.json
+```
+
+The core needs the speaker model in its data directory (`pebbo download-models --data-dir …`, or a copy of `models/` from an existing one). Three rounds are 24 measured turns and take about seven minutes. The report gives:
+
+- **Series:** median, the value 90 % of the turns stay under, the slowest and the fastest turn, and how many turns got no answer. A turn without an answer is counted, not left out. Per kind: plain sentences, requests that make Pebbo act, questions about what it knows, and sentences with the wake phrase.
+- **Warm-up (apart):** the first four turns after the connection, in which the synthetic owner introduces herself. They are not part of the series.
+- **Phases:** the median of each of Pebbo's own messages (transcript, end of the turn, start of the language model, its first text, start of speech synthesis), in seconds after the end of the sentence.
+- **Checks:** whether Pebbo stopped for the interruption and answered the new sentence, kept speaking through "mhm", kept the owner's fact from the second voice, recognised the owner again, and stayed silent after "Stopp".
+
+What the numbers do not show:
+
+- The voices are synthetic and clean. A real microphone, room echo, a far-away speaker or a dialect change what speech recognition and the end-of-turn detection do.
+- The tool runs on the same computer as the core. A browser's audio buffers, the loudspeaker, a Pebbo body and the home network add time that is not measured (typically 0.1 to 0.3 s).
+- The first audible word is the start of the answer, which can be its first clause. A confirmation of an action follows the answer and is not part of the time.
+- The tool and the core share the CPU, and anything else that uses the GPU or the memory at the same time slows the turns. Run it on an otherwise idle computer, and repeat a series that was disturbed instead of keeping it.
+- The same sentences in the same order are reproducible, but the language model's answers are not, so two series differ by a few tenths of a second.
 
 `core/tools/persona_probe.py` checks the answers without speech. It sends typical sentences of a synthetic owner and a guest with Pebbo's real persona and context to the local Ollama model many times and counts the right answers, before and after Pebbo's speech filters, with their length and the time to the first token. Use it after changing the persona or the context, and to compare models before switching:
 
@@ -144,6 +189,15 @@ uv run python tools/persona_probe.py --rounds 10 --model pebbo-ministral
 | Speech recognition of a 4-second sentence (Whisper large-v3-turbo, GPU, greedy decoding) | about 0.4 s |
 | First token of the language model (Ministral 3 8B, GPU) | about 0.1 s |
 | First audio of speech synthesis (Pocket TTS, CPU) | about 0.2 to 0.3 s |
-| End of the user's sentence to Pebbo's first word, end to end | about 2 to 2.7 s |
+| End of the user's sentence to Pebbo's first word, end to end | about 2 s, see below |
 
-The phase 1 target is under 1.5 seconds. The largest remaining delays are waiting for silence before transcribing, waiting for the action agent's decision before the answer is spoken, and synthesising a complete first sentence. In the end-to-end test of 2026-11-21, with a second core and other programs sharing the GPU, the median was 2.2 seconds over 18 turns (3.2 seconds before removing a fixed 0.8-second wait after every transcript and the slow synthesis of typographic apostrophes).
+The phase 1 target is a median under 1.5 seconds. It is not reached yet. Measured with `tools/voice_latency.py` on 2026-12-23 and 24 (a laptop NVIDIA GPU with 8 GB, with other programs running on the computer):
+
+| Series | Turns | Median | 90 % under | Slowest | No answer |
+| --- | --- | --- | --- | --- | --- |
+| Before decision 100 | 24 | 3.32 s | 4.07 s | 5.20 s | 1 |
+| With decision 100, without keeping the GPU awake | 7 | 2.21 s | 2.42 s | 2.42 s | 0 |
+
+The second series is one round only, and one of its eight turns is left out because the tool took the end of the previous confirmation for its answer (the tool has since been corrected). A full series with the GPU kept awake was stopped because the computer ran out of memory, and is not counted. In that run Pebbo's own log showed the transcript 0.52 s after the end of the speech instead of 0.78 s. A complete series of the final state is still to be measured.
+
+Where the time of a turn goes, as medians of the second series, in seconds after the end of the sentence: transcript 0.99 (0.2 s of silence until the end of the speech is certain, then Whisper), first text of the language model 1.35, start of speech synthesis 1.86, first audible word 2.21. The language model writes about 20 tokens a second on this computer and begins every answer with its emotion tag, so the first clause takes about half a second.

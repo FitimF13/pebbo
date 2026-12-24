@@ -25,6 +25,7 @@ from pipecat.services.whisper.stt import WhisperSTTService
 from pipecat.utils.time import time_now_iso8601
 from pocket_tts import TTSModel
 
+from pebbo.hardware import speech_model as speech_model  # Re-exported for the pipeline.
 from pebbo.voice.wake import addresses_pebbo
 
 
@@ -39,23 +40,6 @@ class FastWhisperModel(WhisperModel):  # type: ignore[misc]
         kwargs.setdefault("beam_size", 1)
         kwargs.setdefault("condition_on_previous_text", False)
         return super().transcribe(audio, **kwargs)
-
-
-def has_cuda() -> bool:
-    import ctranslate2
-
-    try:
-        return int(ctranslate2.get_cuda_device_count()) > 0
-    except Exception:  # No CUDA runtime at all.
-        return False
-
-
-def speech_model(name: str, device: str, compute_type: str, cpu_name: str) -> tuple[str, str, str]:
-    """Whisper model, device and precision for this computer: the large model on an NVIDIA GPU,
-    a small one on the CPU of a computer without one."""
-    if device == "cpu" or (device == "auto" and not has_cuda()):
-        return cpu_name, "cpu", "int8"
-    return name, device, compute_type
 
 
 @lru_cache(maxsize=4)

@@ -20,6 +20,8 @@ _lock = threading.Lock()
 _allowed_hosts: set[str] = set()
 _allowed_ips: set[str] = set()
 _installed = False
+# What the guard calls after its own check. install() takes whatever is in place at that moment,
+# so a stricter guard, such as the one around the tests, stays in force underneath.
 _original_connect: Callable[..., Any] = socket.socket.connect
 _original_connect_ex: Callable[..., Any] = socket.socket.connect_ex
 _original_sendto: Callable[..., Any] = socket.socket.sendto
@@ -117,16 +119,23 @@ if sys.platform == "win32":
 
 def install(allowed_hosts: Iterable[str] = ()) -> None:
     """Install the guard for the whole process. Further hosts can be allowed later."""
-    global _installed
+    global _installed, _original_connect, _original_connect_ex, _original_sendto, _original_getaddrinfo
     allow(allowed_hosts)
     with _lock:
         if _installed:
             return
+        _original_getaddrinfo = socket.getaddrinfo
+        _original_connect = socket.socket.connect
+        _original_connect_ex = socket.socket.connect_ex
+        _original_sendto = socket.socket.sendto
         socket.getaddrinfo = _guarded_getaddrinfo
         socket.socket.connect = _guarded_connect  # type: ignore[method-assign,assignment]
         socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign,assignment]
         socket.socket.sendto = _guarded_sendto  # type: ignore[method-assign,assignment]
         if sys.platform == "win32":
+            global _original_proactor_connect, _original_proactor_sendto
+            _original_proactor_connect = IocpProactor.connect
+            _original_proactor_sendto = IocpProactor.sendto
             IocpProactor.connect = _guarded_proactor_connect  # type: ignore[method-assign]
             IocpProactor.sendto = _guarded_proactor_sendto  # type: ignore[method-assign]
         _installed = True
@@ -150,16 +159,28 @@ def revoke(hosts: Iterable[str]) -> None:
 
 
 def uninstall() -> None:
-    """Remove the guard. Only meant for tests."""
+    """Put back what was there before the guard. Only meant for tests.
+
+    A function that someone else replaced in the meantime is left alone.
+    """
     global _installed
     with _lock:
-        socket.getaddrinfo = _original_getaddrinfo
-        socket.socket.connect = _original_connect  # type: ignore[method-assign]
-        socket.socket.connect_ex = _original_connect_ex  # type: ignore[method-assign]
-        socket.socket.sendto = _original_sendto  # type: ignore[method-assign]
-        if sys.platform == "win32":
-            IocpProactor.connect = _original_proactor_connect  # type: ignore[method-assign]
-            IocpProactor.sendto = _original_proactor_sendto  # type: ignore[method-assign]
         _allowed_hosts.clear()
         _allowed_ips.clear()
+        if not _installed:
+            return
+        restore: list[tuple[Any, str, Any, Any]] = [
+            (socket, "getaddrinfo", _guarded_getaddrinfo, _original_getaddrinfo),
+            (socket.socket, "connect", _guarded_connect, _original_connect),
+            (socket.socket, "connect_ex", _guarded_connect_ex, _original_connect_ex),
+            (socket.socket, "sendto", _guarded_sendto, _original_sendto),
+        ]
+        if sys.platform == "win32":
+            restore += [
+                (IocpProactor, "connect", _guarded_proactor_connect, _original_proactor_connect),
+                (IocpProactor, "sendto", _guarded_proactor_sendto, _original_proactor_sendto),
+            ]
+        for owner, name, guarded, original in restore:
+            if getattr(owner, name) is guarded:
+                setattr(owner, name, original)
         _installed = False

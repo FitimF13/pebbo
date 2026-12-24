@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -41,9 +40,9 @@ from pebbo.voice.assistant import (
     ActionGate,
     PersonalContext,
     SpokenAnswer,
-    conversation_messages,
 )
 from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, SpokenTextMemory
+from pebbo.voice.brevity import ShortAnswerFilter
 from pebbo.voice.emotion import EmotionTagProcessor
 from pebbo.voice.first_words import FirstClauseAggregator
 from pebbo.voice.honesty import HonestSpeech
@@ -52,7 +51,7 @@ from pebbo.voice.pitch import PitchShifter
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
 from pebbo.voice.speech_text import StageNoteFilter, speech_transform
-from pebbo.voice.summary import summarize, user_turns
+from pebbo.voice.summary import keep_summary
 from pebbo.voice.turn_end import TranscriptTurnStopStrategy
 from pebbo.voice.wake import RECOGNITION_HOTWORDS, PebboWakeStrategy
 
@@ -182,7 +181,6 @@ async def run_conversation(
     gate = ActionGate()
     state = ConversationState(services.store, services.recognizer)
     worker: PipelineWorker | None = None
-    background: set[asyncio.Task[None]] = set()
 
     async def send(data: dict[str, str]) -> None:
         if events is not None:
@@ -200,37 +198,13 @@ async def run_conversation(
             honest.allow(text)
             await worker.queue_frames([TTSSpeakFrame(text)])
 
-    def summarise_later(person: Person, messages: list[dict[str, Any]]) -> None:
+    def summarise(person: Person, messages: list[dict[str, Any]]) -> None:
         """Keep a short summary of a conversation for the person it belongs to."""
-        if user_turns(messages) == 0:
-            return
-
-        async def store_summary() -> None:
-            try:
-                text = await asyncio.to_thread(
-                    summarize, device.base_url, device.model, messages, person.name
-                )
-            except Exception:
-                logger.exception("Could not summarise the conversation")
-                return
-            if text:
-                services.store.add_memory(person.id, "summary", text, source="summary")
-                services.store.prune_summaries(person.id)
-                logger.info("Stored a conversation summary for person {}", person.id)
-
-        task = asyncio.create_task(store_summary())
-        background.add(task)
-        task.add_done_callback(background.discard)
+        keep_summary(services.store, person, messages)
 
     async def end_conversation() -> None:
         """Summarise the finished conversation and start the next one fresh."""
-        messages = conversation_messages(context)
-        # Only a recognised person's conversation is kept. Guests' small talk is not.
-        person = state.history_person()
-        context.set_messages([])
-        state.reset()
-        if person is not None:
-            summarise_later(person, messages)
+        personal.end_conversation(context)
 
     stt = services.stt()
     start_strategies: list[object] = [BackchannelAwareTurnStartStrategy(spoken=spoken)]
@@ -271,27 +245,29 @@ async def run_conversation(
         ),
     )
 
+    personal = PersonalContext(
+        state,
+        device.base_url,
+        device.model,
+        config.decision_model if device.id == 0 else "",
+        registry=services.registry,
+        speech=honest,
+        gate=gate,
+        on_history_dropped=summarise,
+        answer=answer,
+    )
     pipeline = Pipeline(
         [
             transport.input(),
             SpeakerTap(state),
             stt,
             user_aggregator,
-            PersonalContext(
-                state,
-                device.base_url,
-                device.model,
-                config.decision_model if device.id == 0 else "",
-                registry=services.registry,
-                speech=honest,
-                gate=gate,
-                on_history_dropped=summarise_later,
-                answer=answer,
-            ),
+            personal,
             services.llm(device),
             gate,
             EmotionTagProcessor(on_emotion),
             StageNoteFilter(),
+            ShortAnswerFilter(honest.filter),
             services.tts(honest),
             PitchShifter(config.tts_pitch),
             SpokenTextRecorder(spoken, answer),

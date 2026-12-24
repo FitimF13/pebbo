@@ -25,7 +25,7 @@ Pebbo keeps listening while it speaks and distinguishes:
 ## Memory
 
 - **Facts and preferences:** "Der Ersatzschlüssel liegt in der Schublade" (the spare key is in the drawer). Pebbo may suggest saving something it heard, and saves it for the person it belongs to.
-- **Conversation summaries:** short summaries of past conversations so Pebbo knows what was discussed yesterday. Raw audio is never stored.
+- **Conversation summaries:** one or two things the person said in a past conversation, in their own words, so Pebbo knows what was discussed yesterday. Pebbo's answers are never part of them, so its mistakes do not come back, and only turns in which the person's voice was clearly recognised count. After "Vergiss das" or a deleted fact, earlier summaries stay visible but are no longer used, like the older ones written by the language model (decision 101). Raw audio is never stored.
 - **Plans and lists:** training and meal plans, shopping lists, tasks and appointments.
 - **Control:** every memory shows its origin and can be viewed, edited and deleted in the app. "Vergiss das" (forget that) removes the last memory.
 
@@ -102,7 +102,7 @@ Pebbo learns voices gradually in everyday use. Only the owner adds people.
 
 **Guest mode** applies to unknown or uncertain voices: general questions, timers, music and jokes work. Personal memories, reminders, calendars and devices that need approval do not.
 
-**Several voices in one conversation:** a short, unclear sentence keeps the person Pebbo recognised before, but a voice that clearly sounds different is treated as a guest at once. When someone else starts speaking, what the person before said is summarised for them and removed from the conversation, so the guest never hears it, not even from the language model's memory of the last minutes (decision 98). Only a self-introduction ("Ich bin Sara", "Sara hier") claims a voice; a guest who talks about Sara does not.
+**Several voices in one conversation:** a short, unclear sentence keeps the person Pebbo recognised before, but a voice that clearly sounds different is treated as a guest at once. When someone else starts speaking, what the person before said is kept as a short summary for them and removed from the conversation, so the guest never hears it, not even from the language model's memory of the last minutes (decision 98). Only a self-introduction ("Ich bin Sara", "Sara hier") claims a voice; a guest who talks about Sara does not.
 
 **Privacy:** Pebbo stores a voice fingerprint (a numeric embedding) per person, never recordings. Each person can pause recognition or delete their profile. Voice recognition identifies, it does not authenticate: sensitive actions always need a confirmation in the app.
 
@@ -145,7 +145,7 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 - **Look:** Pebbo's character (its face, the cream, lavender and warm glow palette from the concept, playful details) combined with the clean, modern feel of current apps such as the ChatGPT and T3 Code mobile apps. Light and dark mode.
 - **Content:** chat with Pebbo (text and voice), reminders, memories, routines, approvals, people and settings, and switching between home and office.
 - **Pairing:** the app connects to any self-hosted Pebbo by scanning a QR code shown in the settings. There is no central Pebbo account or server.
-- **Status:** the first version pairs on the home network and has the text chat, reminders, memories and settings. Push, the relay and the App Store release are still open. See [phone app](phone.md).
+- **Status:** the app pairs on the home network and has the text chat, reminders, memories and settings, in German and English, with the platforms' own tabs, headers and buttons (decision 102). It is not checked on a device yet. Push, the relay and the App Store release are still open. See [phone app](phone.md).
 - **Away from home:** works through the relay. Lock-screen notifications use neutral text and the content is end-to-end encrypted.
 - **Distribution:**
   - **Self-build for everyone:** anyone can build, sign and install the iOS and Android apps from the repository, with documented steps.

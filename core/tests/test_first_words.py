@@ -105,27 +105,42 @@ def test_a_claim_cannot_pass_in_two_halves() -> None:
     speech = HonestSpeech()
 
     # The first clause is harmless on its own and already spoken. The rest makes it a claim.
-    assert speech.filter("Das habe ich mir,") != ""
-    assert speech.filter("wie du wolltest, gemerkt.") == ""
+    assert speech.speak("Das habe ich mir,") != ""
+    assert speech.speak("wie du wolltest, gemerkt.") == ""
     # A clause that claims an action is dropped, and the rest of its sentence with it.
     speech.allow_claims(False)
-    assert speech.filter("Ich hab's mir gemerkt,") == ""
-    assert speech.filter("dass du Tee magst.") == ""
+    assert speech.speak("Ich hab's mir gemerkt,") == ""
+    assert speech.speak("dass du Tee magst.") == ""
     # The sentence after it is judged on its own again.
-    assert speech.filter("Magst du ihn mit Honig?") != ""
+    assert speech.speak("Magst du ihn mit Honig?") != ""
 
 
 def test_a_clause_of_an_interrupted_answer_does_not_count_for_the_next() -> None:
     speech = HonestSpeech()
 
-    assert speech.filter("Ich hab's mir gemerkt,") == ""
+    assert speech.speak("Ich hab's mir gemerkt,") == ""
     speech.allow_claims(False)  # A new turn begins.
-    assert speech.filter("Es ist kurz nach eins.") == "Es ist kurz nach eins."
+    assert speech.speak("Es ist kurz nach eins.") == "Es ist kurz nach eins."
     # What the system speaks itself passes at any time and does not end a sentence in between.
     speech.allow("Hab ich mir gemerkt: Mag Tee.")
-    assert speech.filter("Das ist ja schön,") != ""
-    assert speech.filter("Hab ich mir gemerkt: Mag Tee.") != ""
-    assert speech.filter("das habe ich mir gemerkt.") == ""
+    assert speech.speak("Das ist ja schön,") != ""
+    assert speech.speak("Hab ich mir gemerkt: Mag Tee.") != ""
+    assert speech.speak("das habe ich mir gemerkt.") == ""
+
+
+def test_judging_a_whole_sentence_does_not_disturb_the_speech_in_pieces() -> None:
+    speech = HonestSpeech()
+
+    # The filter for closing pleasantries judges whole sentences of the same answer while
+    # speech synthesis gets them clause by clause. The two must not mix.
+    assert speech.speak("Das habe ich mir,") != ""
+    assert speech.filter("Das habe ich mir, wie du wolltest, gemerkt.") == ""
+    assert speech.filter("Magst du ihn mit Honig?") != ""
+    assert speech.speak("wie du wolltest, gemerkt.") == ""
+    # A whole sentence that ends in a colon starts no clause either.
+    assert speech.filter("Ich sag dir was:") != ""
+    assert speech.filter("Ich hab es mir gemerkt.") == ""
+    assert speech.speak("Es ist kurz nach eins.") != ""
 
 
 class _SpeechModel:
@@ -210,7 +225,6 @@ def test_the_gpu_is_kept_awake_while_someone_speaks_in_a_conversation(
         return during
 
     monkeypatch.delenv("PEBBO_KEEP_GPU_AWAKE", raising=False)
-    monkeypatch.setattr(models, "has_cuda", lambda: True)
     on_gpu = services("cuda").stt()
     assert on_gpu.keep_gpu_awake
     # While Pebbo sleeps, talk in the room costs nothing extra.
