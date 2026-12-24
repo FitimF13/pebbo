@@ -20,6 +20,7 @@ import weakref
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from pebbo.routines.storage import Routine, activate_in
 from pebbo.store import Store
 
 # allow: runs without asking. confirm: the person who asked confirms it on their own phone.
@@ -245,16 +246,27 @@ class ApprovalBook:
 
     # Routines ---------------------------------------------------------------
 
-    def grant(self, routine_id: int, digests: set[str], approved_by: int | None, now: float) -> None:
-        """Replace what the owner approved with a routine. No digests: nothing is approved."""
+    def approve_routine(
+        self, shown: Routine, digests: set[str], approved_by: int, now: float
+    ) -> Routine | None:
+        """Activate a routine the owner approved and replace what they approved with it.
+
+        All of it is stored or nothing, also in the log. ``None`` means that the routine is no
+        longer the version the owner approved. Then nothing changes.
+        """
         with self._lock, self._db:
-            self._db.execute("DELETE FROM approval_grants WHERE routine_id = ?", (routine_id,))
-            if approved_by is not None:
-                self._db.executemany(
-                    "INSERT INTO approval_grants (routine_id, digest, approved_by, created_at) "
-                    "VALUES (?, ?, ?, ?)",
-                    [(routine_id, digest, approved_by, now) for digest in sorted(digests)],
-                )
+            routine = activate_in(self._db, shown, approved_by)
+            if routine is None:
+                return None
+            self._db.execute("DELETE FROM approval_grants WHERE routine_id = ?", (shown.id,))
+            self._db.executemany(
+                "INSERT INTO approval_grants (routine_id, digest, approved_by, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                [(shown.id, digest, approved_by, now) for digest in sorted(digests)],
+            )
+            if digests:
+                self._add_log("routine", person_id=approved_by, via=f"routine:{shown.id}", now=now)
+        return routine
 
     def granted(self, routine_id: int, approved_by: int) -> set[str]:
         with self._lock:
@@ -441,25 +453,49 @@ class ApprovalBook:
         now: float | None = None,
     ) -> None:
         with self._lock, self._db:
-            self._db.execute(
-                "INSERT INTO approval_audit (at, event, approval_id, tool, targets, person_id, via, detail) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    time.time() if now is None else now,
-                    event,
-                    approval_id,
-                    tool,
-                    targets,
-                    person_id,
-                    via,
-                    detail,
-                ),
+            self._add_log(
+                event,
+                approval_id=approval_id,
+                tool=tool,
+                targets=targets,
+                person_id=person_id,
+                via=via,
+                detail=detail,
+                now=now,
             )
-            self._db.execute(
-                "DELETE FROM approval_audit WHERE id NOT IN "
-                "(SELECT id FROM approval_audit ORDER BY id DESC LIMIT ?)",
-                (KEEP_AUDIT,),
-            )
+
+    def _add_log(
+        self,
+        event: str,
+        *,
+        approval_id: int | None = None,
+        tool: str = "",
+        targets: str = "",
+        person_id: int | None = None,
+        via: str = "",
+        detail: str = "",
+        now: float | None = None,
+    ) -> None:
+        """Add an entry within the caller's transaction."""
+        self._db.execute(
+            "INSERT INTO approval_audit (at, event, approval_id, tool, targets, person_id, via, detail) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                time.time() if now is None else now,
+                event,
+                approval_id,
+                tool,
+                targets,
+                person_id,
+                via,
+                detail,
+            ),
+        )
+        self._db.execute(
+            "DELETE FROM approval_audit WHERE id NOT IN "
+            "(SELECT id FROM approval_audit ORDER BY id DESC LIMIT ?)",
+            (KEEP_AUDIT,),
+        )
 
     def audit(self, limit: int = 100) -> list[AuditEntry]:
         """The newest entries first."""

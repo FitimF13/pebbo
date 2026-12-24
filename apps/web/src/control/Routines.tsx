@@ -40,7 +40,8 @@ export function Routines({ people }: { people: Person[] }) {
             <ul className="entries" aria-label={t.routines.list}>
               {routines.map((routine) => (
                 <RoutineEntry
-                  key={routine.id}
+                  // Another routine can have the number of a deleted one.
+                  key={`${routine.id}-${routine.created_at}`}
                   routine={routine}
                   owner={ownerName(people, routine.person_id, t)}
                   runs={runs.filter((run) => run.routine_id === routine.id).slice(0, SHOWN_RUNS)}
@@ -79,7 +80,7 @@ function RoutineEntry({ routine, owner, runs, run }: { routine: Routine; owner: 
               kind="primary"
               label={t.routines.approve}
               item={routine.name}
-              onClick={() => void run(() => routinesApi.setStatus(routine.id, 'active'), t.routines.approved(routine.name))}
+              onClick={() => void run(() => routinesApi.setStatus(routine, 'active'), t.routines.approved(routine.name))}
             />
           )}
           {/* One button for both, so the keyboard focus survives the change. */}
@@ -89,7 +90,7 @@ function RoutineEntry({ routine, owner, runs, run }: { routine: Routine; owner: 
               item={routine.name}
               onClick={() =>
                 void run(
-                  () => routinesApi.setStatus(routine.id, active ? 'paused' : 'active'),
+                  () => routinesApi.setStatus(routine, active ? 'paused' : 'active'),
                   active ? t.routines.paused(routine.name) : t.routines.resumed(routine.name),
                 )
               }
@@ -105,7 +106,7 @@ function RoutineEntry({ routine, owner, runs, run }: { routine: Routine; owner: 
             label={t.common.delete}
             item={routine.name}
             question={t.routines.deleteQuestion(routine.name)}
-            onRemove={() => run(() => routinesApi.remove(routine.id), t.common.deleted)}
+            onRemove={() => run(() => routinesApi.remove(routine), t.common.deleted)}
           />
         </>
       }

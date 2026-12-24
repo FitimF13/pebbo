@@ -51,7 +51,7 @@ const TEXT = `Synthetischer Eintrag mit ${LONG}${LONG} und noch ein paar Wörter
 const URL_LONG = `http://${LONG.toLowerCase()}.local:8123/api/mcp/${LONG}`;
 const soon = Date.now() / 1000 + 3600;
 
-const routine = { text: '', cooldown_minutes: 15, daily_limit: 6, created_at: 0, last_run_at: soon, description: TEXT };
+const routine = { version: 'synthetic', text: '', cooldown_minutes: 15, daily_limit: 6, created_at: 0, last_run_at: soon, description: TEXT };
 const DATA = {
   '/people': [
     { id: 1, name: LONG, role: 'owner', voice_enabled: true, voice_samples: 3 },

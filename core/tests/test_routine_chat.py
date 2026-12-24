@@ -124,6 +124,12 @@ class Home:
         [routine] = self.book.routines()
         return routine
 
+    def approve(self) -> Any:
+        """The owner approves the only routine in the control centre, as it is listed there."""
+        [shown] = self.client.get("/api/control/routines").json()
+        decision = {"status": "active", "version": shown["version"]}
+        return self.client.post(f"/api/control/routines/{shown['id']}/status", json=decision)
+
     def phone(self, person: Person) -> Phone:
         pairing = self.client.post("/api/control/phones/pairings", json={"person_id": person.id}).json()
         paired = self.client.post("/api/app/pair", json={"code": pairing["code"], "name": "Testhandy"}).json()
@@ -563,7 +569,7 @@ def test_only_the_owner_resumes_what_needed_an_approval(home: Home, sara: Person
     phone, mias = home.phone(sara), home.phone(mia)
     mias.says("Schliess um vier die Haustür auf", TEACH, routine=unlocking())
     mias.says("Ja", YES)
-    approve = home.client.post(f"/api/control/routines/{home.only().id}/status", json={"status": "active"})
+    approve = home.approve()
     assert approve.status_code == 200 and home.only().approved_by == sara.id
     said = phone.says("Pausier die Haustür", ("pause_routine", {"name": "Haustür auf"}), consent="bitte")
     assert said == "«Haustür auf» von Mia ist pausiert."
@@ -638,7 +644,7 @@ def test_a_routine_for_a_lock_needs_the_owner_also_when_it_runs(
     assert home.statuses() == ["draft"]
 
     routine = home.only()
-    approved = home.client.post(f"/api/control/routines/{routine.id}/status", json={"status": "active"})
+    approved = home.approve()
     assert approved.status_code == 200, approved.text
     home.at("16:00", day=2)
     assert home.switched == [("Haustür", "unlocked")]
@@ -666,8 +672,8 @@ def test_talking_never_renews_an_approval_that_lapsed(
         phones_of[name].says("Schliess um vier die Haustür auf", TEACH, routine=unlock)
         phones_of[name].says("Ja", YES)
     for routine in home.book.routines():
-        home.book.activate(routine.id, approved_by=sara.id)
-        home.book.set_status(routine.id, "paused")
+        active = home.book.activate(routine, approved_by=sara.id)
+        assert active is not None and home.book.set_status(active, "paused")
     resume: Call = ("pause_routine", {"name": "Haustür auf", "resume": True})
     demote(store, sara)
     said = phones_of["Sara"].says("Lass sie wieder laufen", resume, consent="bitte")
@@ -681,7 +687,7 @@ def test_talking_never_renews_an_approval_that_lapsed(
         said = phones_of[name].says("Lass sie wieder laufen", resume, consent="bitte")
         assert said == f"«Haustür auf»{whose} muss zuerst der Besitzer im Kontrollzentrum freigeben."
     assert home.statuses() == ["paused"]
-    home.book.set_status(home.only().id, "active")
+    home.book.set_status(home.only(), "active")
     said = phones_of["Mia"].says("Probier sie aus", ("test_routine", {"name": "Haustür auf"}))
     assert said.startswith(
         f"Gerade würde «Haustür auf» nichts tun, weil nicht erfüllt ist, dass {NOT_APPROVED}."
@@ -689,8 +695,7 @@ def test_talking_never_renews_an_approval_that_lapsed(
     home.at("16:00")
     assert not home.switched and home.book.runs(limit=1)[0].result == "skipped"
 
-    approve = f"/api/control/routines/{home.only().id}/status"
-    assert home.client.post(approve, json={"status": "active"}).status_code == 200
+    assert home.approve().status_code == 200
     assert home.only().approved_by == alex.id
     home.at("16:00", day=2)
     assert home.switched == [("Haustür", "unlocked")]
@@ -703,7 +708,7 @@ def test_without_an_owner_nobody_can_approve(home: Home, store: Store, sara: Per
     phone.says("Schliess um vier die Haustür auf", TEACH, routine=unlock)
     phone.says("Ja", YES)
     demote(store, sara)
-    reply = home.client.post(f"/api/control/routines/{home.only().id}/status", json={"status": "active"})
+    reply = home.approve()
     assert reply.status_code == 409 and home.statuses() == ["draft"]
 
 
@@ -752,7 +757,7 @@ def test_a_target_that_became_risky_is_not_harmless(home: Home, sara: Person, la
         home.devices.devices.clear()
     # Also not when the owner had approved the routine for another reason.
     for approver in (None, sara.id):
-        home.book.activate(home.only().id, approved_by=approver)
+        home.book.activate(home.only(), approved_by=approver)
         home.at("16:00", day=2 if approver is None else 3)
         run = home.book.runs(home.only().id)[0]
         assert run.result == "skipped" and run.conditions == [{"text": CHANGED, "ok": False}]
@@ -865,9 +870,9 @@ def test_a_routine_paused_or_deleted_at_the_last_moment_does_not_run(home: Home,
     phone.says("Mach morgens Licht", TEACH, routine=light())
     phone.says("Ja", YES)
     routine = home.only()
-    home.book.set_status(routine.id, "paused")
+    paused = home.book.set_status(routine, "paused")
     assert asyncio.run(home.scheduler.engine.fire(routine, Firing("Test"))) is None
-    home.book.delete(routine.id)
+    assert paused is not None and home.book.delete(paused)
     assert asyncio.run(home.scheduler.engine.fire(routine, Firing("Test"))) is None
     assert not home.switched
 
