@@ -70,9 +70,14 @@ def run_doctor(
         ("home_assistant", lambda: _servers(database, report)),
     ]
     if held := restored.held(database):
-        asks = ("language_model", "port", "home_assistant")
-        checks = [check for check in checks if check[0] not in asks]
-        message = "This instance was restored from a backup and is held back until you release it."
+        # They contact something, advise a download that is refused until then, or look at a path
+        # that was written for the earlier computer.
+        later = ("language_model", "port", "home_assistant", "speech_models", "speaker_model", "web_app")
+        checks = [check for check in checks if check[0] not in later]
+        message = (
+            "This instance was restored from a backup and is held back until you release it. Models, "
+            "services and the web app are checked after that."
+        )
         fix = command("backup review", data_dir)
         report.items.append(Item("restore", "error", message, fix))
     if stack is not None and not held:

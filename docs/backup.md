@@ -51,15 +51,22 @@ What does not come back:
 | Paired phones and Pebbo bodies, the connection to another instance | Ended, and their tokens are not in the restored files. Pair them again. The other instance still lists the connection: disconnect it there. |
 | Codes for pairing that were open | Gone |
 | Waiting approvals, calls that were running | Closed and logged. Nothing that was interrupted runs again. |
-| Handoffs that waited for a yes, open questions about an unknown voice | Handoffs are kept as failed, the questions are removed |
+| Handoffs that waited for a yes | Kept as failed |
+| Voice fingerprints, the setting that allows voice recognition, open questions about an unknown voice | Removed, and recognition is off for everyone, see [voices need a new yes](#voices-need-a-new-yes) |
 | Routines | Kept, but every one is paused, and what the owner approved with it is gone. Resuming a routine in the control centre decides about it as it is then. A draft without its person's yes is removed. |
 | Reminders that are due before the release | Not said aloud, because the earlier Pebbo has probably said them. They wait in the phone app of their person once a phone is paired. |
 
-People, voice fingerprints, memories, later reminders, calendars, integrations with their credentials, compute devices, approval rules with new numbers, the log and the settings come back as they were.
+People with their roles, memories, later reminders, calendars, integrations with their credentials, compute devices, approval rules with new numbers, the log and the settings come back as they were.
+
+#### Voices need a new yes
+
+A backup does not know who has switched voice recognition off or had their voice deleted since it was made. And the owner's yes to a restore is not the yes of everyone in the household. So the restored copy holds no voice at all, and Pebbo treats everyone who speaks as a guest. The instance the backup was made of and the backup itself keep what they have.
+
+Whoever wants to be recognised agrees again: turn recognition on for this person in the control centre under **Personen**, let them say "Ich bin …" to Pebbo and confirm the new voice in the control centre. Turning recognition on alone brings no earlier voice back, neither does a page that was open before the restore. Memories and other data of a person stay and can be seen in the control centre meanwhile.
 
 ### 2. Review
 
-`review` changes nothing. It lists the people and their roles, every rule of the owner, which server counts as the home's Home Assistant, every integration, calendar and compute device with its address, and the settings. A `warning` marks what makes Pebbo act without asking, reach outside the home network or send what people say to another computer, and settings that belong to the earlier computer: `host`, `app_address`, `public_url`, `web_dist` and `llm_base_url`. Addresses are shown without parts that can be secret.
+`review` changes nothing. It lists the people and their roles, says that nobody is recognised by voice until they agree again, and lists every rule of the owner, which server counts as the home's Home Assistant, every integration, calendar and compute device with its address, and the settings. A `warning` marks what makes Pebbo act without asking, reach outside the home network or send what people say to another computer, and settings that belong to the earlier computer: `host`, `app_address`, `public_url`, `web_dist` and `llm_base_url`. The same goes for `whisper_model`, `whisper_cpu_model` and `tts_voice` if the value is more than a plain name, because it can be a file or directory of the earlier computer. The review judges this by the text alone. It does not look for the file and downloads nothing. Addresses are shown without parts that can be secret.
 
 Look for what you would not set up like this today:
 
@@ -75,15 +82,16 @@ The last line is the release command with a **code**. It is made of this one res
 
 `release --reviewed <code>` lets the instance be used. `--without <entry>` leaves out an entry of the review, such as `--without rule-1 --without integration-2`. Everything happens in one step or not at all.
 
-Until then nothing opens this database: `serve`, `download-models` and adding a service with `setup` are refused, and `doctor` contacts nothing and says why. The mark is in the database, so a copy of the directory and a backup of it are held back as well.
+Until then nothing opens this database: `serve`, `download-models` and adding a service with `setup` are refused, and `doctor` names the review first, contacts nothing and leaves out the checks of models, services and the web app. The mark is in the database, so a copy of the directory and a backup of it are held back as well.
 
 Afterwards:
 
 1. Start it with `--data-dir <directory>`, or move the directory to the [place of an ordinary instance](running.md#memory-and-reminders) while no Pebbo runs, if nothing is there. Moving on the same drive keeps the access rights. `pebbo doctor` warns if others can read the key.
 2. Reload every page of the control centre that was open. Pebbo refuses changes from a page of before the restore, see below.
-3. Download the models, pair the phones, bodies and the other instance, and resume the routines you still want.
-4. Replace credentials at their services if someone may have had them since the backup. A restore brings back the key and the credentials of that time.
-5. Keep the earlier data directory until the restored instance works, then delete it.
+3. Download the models, pair the phones, bodies and the other instance, and resume the routines you still want. If the review named a file or directory for a model or voice that is not on this computer, first go back to the default with `pebbo setup --unset <name>`.
+4. Turn voice recognition on for each person who [agrees to it now](#voices-need-a-new-yes), and let them introduce themselves again.
+5. Replace credentials at their services if someone may have had them since the backup. A restore brings back the key and the credentials of that time.
+6. Keep the earlier data directory until the restored instance works, then delete it.
 
 ### Old answers at the same address
 

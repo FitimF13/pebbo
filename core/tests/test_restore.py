@@ -7,6 +7,7 @@ replayed against an application with the restored store, at the same address.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -54,11 +55,15 @@ from pebbo.calendars.storage import calendar_book
 from pebbo.delivery import delivery_for
 from pebbo.instances.peers import Peers
 from pebbo.models_router import ComputeDevice, ModelRouter
+from pebbo.people.speaker import SAMPLE_RATE, SpeakerRecognizer, normalise
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
 from pebbo.setup import credentials, restore
 from pebbo.setup.home import SetupError
 from pebbo.store import Store
 from pebbo.tools import mcp
+from pebbo.tools.memory import introduce
+from pebbo.tools.registry import ToolContext
+from pebbo.voice.session import ConversationState
 
 # The fixtures of the backup tests.
 __all__ = ["clean_process", "data_dir", "database", "password_file", "services", "target"]
@@ -267,7 +272,8 @@ def test_a_backup_becomes_an_instance_only_after_its_review(
     code, report = cli("restore", target, "--into", into)
     assert code == 0 and items(report) == items(preview) | {"instance": "created"}
     assert "1 phone(s), 1 body or bodies, 2 other instance(s) and 3 pairing(s)" in message(report, "pairings")
-    assert "2 request(s) or call(s), 1 handoff(s) and 1 question(s)" in message(report, "decisions")
+    assert "2 request(s) or call(s) and 1 handoff(s)" in message(report, "decisions")
+    assert "1 voice fingerprint(s) and 1 question(s)" in message(report, "voices")
     assert "2 routine(s)" in message(report, "routines")
     assert len(report["next"]) == 1 and "pebbo backup review --data-dir" in report["next"][0]
 
@@ -281,6 +287,7 @@ def test_a_backup_becomes_an_instance_only_after_its_review(
     assert items(review) == {
         "person-1": "ok",
         "person-2": "ok",
+        "voices": "warning",
         "rule-1": "warning",
         "rule-2": "ok",
         "home-1": "warning",
@@ -290,7 +297,8 @@ def test_a_backup_becomes_an_instance_only_after_its_review(
         "computer-1": "warning",
         "settings": "ok",
     }
-    assert services.url in message(review, "home-1") and "recognised by voice" in message(review, "person-2")
+    assert services.url in message(review, "home-1")
+    assert message(review, "person-2") == "Mia, role adult. Voice recognition is off for this person."
     assert release(cli, into)[0] == 0
 
     assert not services.calls  # Nothing was contacted so far.
@@ -299,7 +307,8 @@ def test_a_backup_becomes_an_instance_only_after_its_review(
     assert json.loads((into / "settings.json").read_text("utf-8")) == SETTINGS
     store = Store(into / "pebbo.sqlite3")
     alex, mia = store.people()
-    assert (alex.name, mia.name, mia.voice_samples) == ("Alex", "Mia", 3)
+    assert (alex.name, mia.name) == ("Alex", "Mia")
+    assert {(person.voice_enabled, person.voice_samples) for person in (alex, mia)} == {(False, 0)}
     assert [memory.text for memory in store.memories(alex.id)] == ["Trinkt Kaffee ohne Zucker."]
     assert [reminder.text for reminder in store.reminders(mia.id)] == ["Synthetisch später"]
     assert [server.token for server in store.mcp_servers()] == [LINKED["/light/mcp"], LINKED["/music/mcp"]]
@@ -403,6 +412,7 @@ def test_nothing_a_client_kept_from_before_works_at_the_same_address(
         ("POST", f"voice-claims/{old.claim}/confirm", {"person_id": old.mia.id}),
         ("DELETE", f"people/{old.mia.id}", None),
         ("PATCH", f"people/{old.mia.id}", {"name": "Falsch"}),
+        ("PATCH", f"people/{old.mia.id}", {"voice_enabled": True}),
     ]
     for method, path, body in writes:
         for headers in ({}, {HEADER: "0" * 32}):
@@ -410,7 +420,7 @@ def test_nothing_a_client_kept_from_before_works_at_the_same_address(
             assert (answer.status_code, answer.json()) == (409, {"detail": restored.OLD_PAGE}), path
             assert answer.headers[HEADER] == current
     # Even one that somehow has today's mark finds none of the old questions.
-    for (method, path, body), expected in zip(writes[:7], (409, 409, 404, 409, 400, 404, 404), strict=True):
+    for (method, path, body), expected in zip(writes[:7], (409, 409, 404, 409, 400, 404, 400), strict=True):
         answer = client.request(method, f"/api/control/{path}", json=body, headers={HEADER: current})
         assert answer.status_code == expected, (path, answer.text)
 
@@ -459,6 +469,151 @@ def test_open_decisions_end_and_nothing_interrupted_runs_again(
 
     handoffs = client.get("/api/control/instances").json()["handoffs"]
     assert [handoff["status"] for handoff in handoffs] == ["failed"]
+    store.close()
+
+
+# Voices --------------------------------------------------------------------------------
+
+
+class Ears(SpeakerRecognizer):
+    """The real recognition with a stand-in for the model: the first samples are the voice."""
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
+
+    def embed(self, samples: np.ndarray) -> np.ndarray:
+        return normalise(samples[:4].astype(np.float32))
+
+
+def voice(*numbers: float) -> np.ndarray:
+    return np.array(numbers, dtype=np.float32)
+
+
+ALEX, MIA, KIM = voice(1, 0, 0, 0), voice(0, 1, 0, 0), voice(0, 0, 1, 0)
+
+
+def heard(store: Store, spoken: np.ndarray) -> ConversationState:
+    """A new conversation in which someone with this voice has said a long sentence."""
+    state = ConversationState(store, Ears(store))
+    result = Ears(store).identify(np.resize(spoken, SAMPLE_RATE * 4))
+    assert result is not None
+    state.apply(result, 4.0)
+    return state
+
+
+def introduced(store: Store, name: str, spoken: np.ndarray) -> int:
+    """Someone Pebbo does not know says their name. Returns the question that waits for a yes."""
+    state = heard(store, spoken)
+    state.last_utterance = f"Ich bin {name}"
+    said = asyncio.run(introduce(ToolContext(store, state.person, state), {"name": name}))
+    assert said.outcome == "claimed"
+    return store.voice_claims()[-1].id
+
+
+def voices_in(content: bytes) -> list[str]:
+    known = {"Alex": ALEX, "Mia": MIA, "Kim": KIM}
+    return [name for name, vector in known.items() if vector.tobytes() in content]
+
+
+def test_a_restore_brings_back_no_voice_and_no_consent_to_one(
+    database: Path, data_dir: Path, target: Path, into: Path, cli: Cli
+) -> None:
+    store = Store(database)
+    alex, mia = store.add_person("Alex", "owner"), store.add_person("Mia", "adult")
+    kim = store.add_person("Kim", "adult")
+    for person, vector in ((alex, ALEX), (mia, MIA)):
+        store.save_voiceprint(person.id, vector, 9)
+    store.add_memory(mia.id, "fact", "Synthetisch: mag Quitten.")
+    store.update_person(kim.id, voice_enabled=False)
+    # A voice that was left over although recognition is off, which nothing in Pebbo does today.
+    store.save_voiceprint(kim.id, KIM, 9)
+    claim = store.add_voice_claim("Mia", MIA).id
+    assert heard(store, MIA).person is not None
+    before = [(person.id, person.name, person.role) for person in store.people()]
+    store.close()
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+    source, document = files(data_dir), target.read_bytes()
+
+    code, report = cli("restore", target, "--into", into)
+    assert code == 0 and "3 voice fingerprint(s) and 1 question(s)" in message(report, "voices")
+    copy = into / "pebbo.sqlite3"
+    assert voices_in(database.read_bytes()) == ["Alex", "Mia", "Kim"] and not voices_in(copy.read_bytes())
+    code, review = cli("review", "--data-dir", into)
+    assert all("Voice recognition is off" in message(review, f"person-{n}") for n in (1, 2, 3))
+    assert items(review)["voices"] == "warning" and "no consent for others" in message(review, "voices")
+    code, report = release(cli, into)
+    assert code == 0 and "only for people who agree" in " ".join(report["notes"])
+    assert files(data_dir) == source and target.read_bytes() == document
+
+    # The release lets the instance start, and nobody is recognised. A second start changes nothing.
+    for _start in range(2):
+        store = Store(copy)
+        assert [(person.id, person.name, person.role) for person in store.people()] == before
+        assert [memory.text for memory in store.memories(mia.id)] == ["Synthetisch: mag Quitten."]
+        assert not store.voiceprints() and not store.voice_claims()
+        assert not [person for person in store.people() if person.voice_enabled or person.voice_samples]
+        assert [heard(store, spoken).person for spoken in (ALEX, MIA, KIM)] == [None] * 3
+        store.close()
+
+    # A page of before the restore can neither switch it on nor answer the old question.
+    store = Store(copy)
+    client = local_client(create_app(store=store))
+    mark = {HEADER: client.get("/api/control/people").headers[HEADER]}
+
+    def switch_on(person: int, headers: dict[str, str]) -> int:
+        path, body = f"/api/control/people/{person}", {"voice_enabled": True}
+        return client.patch(path, json=body, headers=headers).status_code
+
+    def confirm(claim: int, headers: dict[str, str]) -> int:
+        path = f"/api/control/voice-claims/{claim}/confirm"
+        return client.post(path, json={"person_id": mia.id}, headers=headers).status_code
+
+    for headers in ({}, {HEADER: "0" * 32}):
+        assert switch_on(mia.id, headers) == confirm(claim, headers) == 409
+    assert store.people()[1].voice_enabled is False
+
+    # Switching it on brings no voice back, for nobody, and the old question is gone.
+    assert [switch_on(person, mark) for person, _name, _role in before] == [200] * 3
+    assert confirm(claim, mark) == 404 and not store.voiceprints()
+    assert [heard(store, spoken).person for spoken in (ALEX, MIA, KIM)] == [None] * 3
+
+    # Mia introduces herself again. Only her confirmation makes Pebbo know her, and only her.
+    new = introduced(store, "Mia", MIA)
+    assert heard(store, MIA).person is None
+    assert confirm(new, mark) == 204
+    known = heard(store, MIA).person
+    assert known is not None and (known.id, known.voice_enabled, known.voice_samples) == (mia.id, True, 1)
+    assert heard(store, ALEX).person is None and heard(store, KIM).person is None
+    assert set(store.voiceprints()) == {mia.id}
+    store.close()
+
+    # The next restore asks everyone once more.
+    again = into.with_name("again")
+    store = Store(restored_from(cli, into, target.with_name("again.backup"), again))
+    assert not store.voiceprints() and heard(store, MIA).person is None
+    store.close()
+
+
+def test_a_release_removes_a_voice_that_got_into_the_copy_since_the_restore(
+    held: tuple[Path, SimpleNamespace], cli: Cli
+) -> None:
+    into, old = held
+    copy = into / "pebbo.sqlite3"
+    sql(copy, "UPDATE people SET voice_enabled = 1")
+    insert = "INSERT INTO voiceprints (person_id, embedding, samples, updated_at) VALUES (?, ?, 9, 0)"
+    sql(copy, insert, old.mia.id, MIA.tobytes())
+    sql(
+        copy,
+        "INSERT INTO voice_claims (claimed_name, person_id, embedding, created_at) VALUES ('Mia', ?, ?, 0)",
+        *(old.mia.id, MIA.tobytes()),
+    )
+
+    assert release(cli, into)[0] == 0
+
+    store = Store(copy)
+    assert not store.voice_claims() and not [person for person in store.people() if person.voice_enabled]
+    store.update_person(old.mia.id, voice_enabled=True)
+    assert not store.voiceprints()
     store.close()
 
 
@@ -751,13 +906,13 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
         db.row_factory = sqlite3.Row
         restore._bring_up_to_date(db)
         known = set(restore._tables(db))
-    ended = {"phones", "phone_pairings", "devices", "peers", "peer_invites", "voice_claims"}
+    ended = {"phones", "phone_pairings", "devices", "peers", "peer_invites", "voiceprints", "voice_claims"}
     ended |= {"approval_grants", "served_deliveries"}
     changed = {"approvals", "approval_audit", "handoffs", "routines", "open_deliveries", "urgent_reminders"}
     shown = {"people", "approval_rules", "approval_homes", "mcp_servers", "calendar_sources"}
     shown |= {"compute_devices"}
     # What people told Pebbo, and what follows from it.
-    kept = {"voiceprints", "memories", "reminders", "routine_runs", "calendar_events", "delivery_settings"}
+    kept = {"memories", "reminders", "routine_runs", "calendar_events", "delivery_settings"}
     kept |= {"delivery_steps", "briefing_offers", restored.TABLE}
     assert known == ended | changed | shown | kept
     assert named <= known
@@ -908,7 +1063,9 @@ def test_a_held_instance_cannot_start_and_contacts_nothing(
     assert main(["doctor", "--json", *where]) == 1
     report = json.loads(capsys.readouterr().out)
     assert items(report)["restore"] == "error" and not services.calls
-    assert not {"language_model", "port", "home_assistant", "managed_home"} & set(items(report))
+    assert report["items"][0]["id"] == "restore" and "backup review" in report["items"][0]["fix"]
+    later = {"language_model", "port", "home_assistant", "managed_home", "speech_models", "speaker_model"}
+    assert not (later | {"web_app"}) & set(items(report)) and "--download-models" not in text(report)
     assert files(into) == before
 
 
@@ -1083,6 +1240,51 @@ def test_the_review_shows_what_matters_and_nothing_can_hide_in_it(
     (into / "settings.json").write_text("{", encoding="utf-8")
     code, report = cli("review", "--data-dir", into)
     assert code == 1 and items(report) == {"settings": "failed"}
+
+
+@pytest.mark.parametrize(
+    ("value", "is_path"),
+    [
+        ("vera", False),
+        ("large-v3-turbo", False),
+        ("distil-large-v3.5", False),
+        ("/home/synthetic/voice.wav", True),
+        (r"C:\Users\Synthetic\voice.wav", True),
+        ("~/voice", True),
+        ("../voice", True),
+        ("synthetic/model", True),
+        ("voice.WAV", True),
+    ],
+)
+def test_a_model_from_the_earlier_computer_is_named_and_not_looked_for(
+    held: tuple[Path, SimpleNamespace], cli: Cli, monkeypatch: pytest.MonkeyPatch, value: str, is_path: bool
+) -> None:
+    into, _old = held
+    names = ("tts_voice", "whisper_model", "whisper_cpu_model")
+    content = json.dumps({"version": 1, "settings": dict.fromkeys(names, value)})
+    (into / "settings.json").write_text(content, encoding="utf-8")
+    looked: list[str] = []
+    for look in ("exists", "is_file", "is_dir", "open", "stat"):
+        real = getattr(Path, look)
+
+        def noted(path: Path, *arguments: Any, _real: Any = real, **options: Any) -> Any:
+            looked.append(str(path))
+            return _real(path, *arguments, **options)
+
+        monkeypatch.setattr(Path, look, noted)
+
+    code, review = cli("review", "--data-dir", into)
+
+    assert code == 0
+    for name in names:
+        assert (items(review).get(f"setting-{name}") == "warning") == is_path
+        shown = message(review, f"setting-{name}" if is_path else "settings")
+        assert f"{name}={value}" in shown and ("has not looked for it" in shown) == is_path
+    code, report = release(cli, into)
+    notes = " ".join(report["notes"])
+    assert code == 0 and ("before you download models" in notes) == is_path
+    assert not [path for path in looked if value in path or Path(value).name == Path(path).name]
+    assert (into / "settings.json").read_text("utf-8") == content  # The choice of a voice comes back.
 
 
 # The command line --------------------------------------------------------------------

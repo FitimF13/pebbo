@@ -159,6 +159,17 @@ def _vector(blob: bytes) -> np.ndarray:
     return np.frombuffer(blob, dtype=np.float32)
 
 
+def forget_voices_in(db: sqlite3.Connection) -> tuple[int, int]:
+    """Switch voice recognition off for everyone and remove every voice, within the caller's transaction.
+
+    For the copy a restore makes (decision 120). Returns how many fingerprints and open questions
+    about a voice there were.
+    """
+    db.execute("UPDATE people SET voice_enabled = 0")
+    voices = db.execute("DELETE FROM voiceprints").rowcount
+    return voices, db.execute("DELETE FROM voice_claims").rowcount
+
+
 class Store:
     """Thread-safe access to the instance database."""
 

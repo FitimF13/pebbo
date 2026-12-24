@@ -2,10 +2,11 @@
 
 ``restore`` opens and checks the whole backup in memory first (:func:`pebbo.archive.read`). Still in
 memory it takes everything out of the database that must not come back: pairings, open codes,
-waiting requests, approvals and open questions. Only then does it create the directory, which must
-not exist, for this user only, and writes the instance into it. Nothing unencrypted is written
-anywhere else, and no file is written that was there before. If it fails or is stopped, it removes
-what it wrote. If its process is killed, what is left says itself that it is not complete.
+waiting requests, approvals, open questions and everyone's voice, because a backup cannot know who
+has withdrawn their consent since. Only then does it create the directory, which must not exist, for
+this user only, and writes the instance into it. Nothing unencrypted is written anywhere else, and no
+file is written that was there before. If it fails or is stopped, it removes what it wrote. If
+its process is killed, what is left says itself that it is not complete.
 
 The result is held back: :class:`pebbo.store.Store` refuses to open it, so it cannot start (see
 :mod:`pebbo.restored`). ``review`` shows what the owner has to look at and a code that is made of
@@ -51,6 +52,8 @@ _OF_THE_COMPUTER = {
     "web_dist": "is a directory of that computer",
     "llm_base_url": "is where everything people say is sent to be understood",
 }
+# Settings that name a model or a voice to download, or a file or directory of the computer.
+_MODELS = ("whisper_model", "whisper_cpu_model", "tts_voice")
 _LOOPBACK = "It is on this computer: on another computer than before that can be another program."
 
 
@@ -223,6 +226,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     from pebbo.approvals.storage import void_in
     from pebbo.delivery.book import adopt_earlier_in
     from pebbo.routines.storage import stop_all_in
+    from pebbo.store import forget_voices_in
 
     def ended(statement: str) -> int:
         return db.execute(statement).rowcount
@@ -241,7 +245,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     handoffs = db.execute(
         "UPDATE handoffs SET status = 'failed', decided_at = ? WHERE status = 'pending'", (now,)
     ).rowcount
-    voices = ended("DELETE FROM voice_claims")
+    voices, questions = forget_voices_in(db)
     requests = void_in(db, now)
     routines = stop_all_in(db, now)
     restored.mark_in(db, backup_at, now)
@@ -255,8 +259,14 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
         Item(
             "decisions",
             "ok",
-            f"Closed without an effect: {requests} request(s) or call(s), {handoffs} handoff(s) and "
-            f"{voices} question(s) about a voice.",
+            f"Closed without an effect: {requests} request(s) or call(s) and {handoffs} handoff(s).",
+        ),
+        Item(
+            "voices",
+            "ok",
+            f"Removed: {voices} voice fingerprint(s) and {questions} question(s) about a voice. Voice "
+            "recognition is off for everyone. A backup does not know who has withdrawn their consent "
+            "since, so each person decides again.",
         ),
         Item(
             "routines",
@@ -348,6 +358,8 @@ class _Entry:
 
     item: Item
     without: tuple[tuple[str, tuple[object, ...]], ...] = ()
+    # Whether it can be a file or directory of the earlier computer.
+    is_path: bool = False
 
 
 @dataclass(frozen=True)
@@ -395,6 +407,7 @@ def release(data_dir: Path, reviewed: str, without: Sequence[str] = ()) -> Repor
 
     def let_go() -> None:
         from pebbo.delivery.book import keep_silent_in
+        from pebbo.store import forget_voices_in
 
         now = time.time()
         with credentials.session(data_dir / DATABASE, False) as db:
@@ -416,6 +429,7 @@ def release(data_dir: Path, reviewed: str, without: Sequence[str] = ()) -> Repor
             for name in dict.fromkeys(without):
                 for statement, values in left_out[name]:
                     db.execute(statement, values)
+            forget_voices_in(db)  # As the review says, whatever happened to the copy since the restore.
             silent = keep_silent_in(db, now)
             restored.set_state(db, "released", now)
         report.items += [Item(name, "changed", "Left out.") for name in dict.fromkeys(without)]
@@ -430,7 +444,14 @@ def release(data_dir: Path, reviewed: str, without: Sequence[str] = ()) -> Repor
             "Never run it and the instance the backup was made of at the same time.",
             "Reload pages of the control centre that are still open. Pebbo refuses their changes.",
             "Pair phones, bodies and other instances again, and resume the routines you still want.",
+            "Voice recognition is off for everyone. Turn it on in the control centre only for people who "
+            "agree to it now. Each of them then introduces themselves to Pebbo and confirms the new voice.",
         ]
+        if paths := [entry.item.id.removeprefix("setting-") for entry in seen.entries if entry.is_path]:
+            report.notes.append(
+                f"Look at {', '.join(paths)} before you download models. If that file or directory is not on "
+                f"this computer, go back to the default: {command(f'setup --unset {paths[0]}', data_dir)}"
+            )
         report.next += [command("doctor", data_dir), command("serve", data_dir)]
 
     _guarded(let_go, data_dir, report)
@@ -539,22 +560,25 @@ def _address(url: str) -> tuple[str, bool]:
 
 
 def _people(db: sqlite3.Connection) -> list[_Entry]:
-    rows = db.execute(
-        "SELECT name, role, voice_enabled AND id IN (SELECT person_id FROM voiceprints) AS voice "
-        "FROM people ORDER BY id"
-    ).fetchall()
+    rows = db.execute("SELECT name, role FROM people ORDER BY id").fetchall()
     if not rows:
         return [_Entry(Item("people", "ok", "Nobody is stored."))]
+    message = (
+        "Pebbo recognises nobody by voice after the release, so everyone is a guest when they speak. Your "
+        "release is no consent for others: each person has to agree again and teach Pebbo their voice anew."
+    )
     return [
-        _Entry(
-            Item(
-                f"person-{number}",
-                "ok",
-                f"{_shown(row['name'])}, role {row['role']}"
-                + (", recognised by voice." if row["voice"] else ", not recognised by voice."),
+        *(
+            _Entry(
+                Item(
+                    f"person-{number}",
+                    "ok",
+                    f"{_shown(row['name'])}, role {row['role']}. Voice recognition is off for this person.",
+                )
             )
-        )
-        for number, row in enumerate(rows, 1)
+            for number, row in enumerate(rows, 1)
+        ),
+        _Entry(Item("voices", "warning", message)),
     ]
 
 
@@ -643,6 +667,17 @@ def _computers(db: sqlite3.Connection) -> list[_Entry]:
     return entries or [_Entry(Item("computers", "ok", "No other computer thinks for Pebbo."))]
 
 
+def _can_be_a_path(value: str) -> bool:
+    """Whether a model or voice is more than a plain name such as ``large-v3-turbo`` or ``vera``.
+
+    Decided by the text alone. Whether such a path exists here is not looked up: it was written for
+    another computer, and one that is missing is no reason to download anything.
+    """
+    return re.fullmatch(r"\w[\w.-]*", value) is None or value.lower().endswith(
+        (".wav", ".mp3", ".flac", ".ogg", ".m4a", ".safetensors", ".bin")
+    )
+
+
 def _settings(path: Path, content: bytes | None, data_dir: Path) -> list[_Entry]:
     if content is None:
         return [_Entry(Item("settings", "ok", "There is no settings file, so the defaults apply."))]
@@ -653,6 +688,14 @@ def _settings(path: Path, content: bytes | None, data_dir: Path) -> list[_Entry]
             message = f"{name}={_shown(value)} comes from the earlier computer. It {_OF_THE_COMPUTER[name]}."
             fix = f"If it is not right here: {command(f'setup --unset {name}', data_dir)}, then review again."
             entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix)))
+        elif name in _MODELS and _can_be_a_path(str(value)):
+            message = (
+                f"{name}={_shown(value)} is not a plain name. It can be a file or directory of the earlier "
+                "computer. Pebbo has not looked for it."
+            )
+            unset = command(f"setup --unset {name}", data_dir)
+            fix = f"To use the default instead: {unset}, then review again."
+            entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix), is_path=True))
         else:
             private = settings.SETTINGS[name].private
             others.append(f"{name}=<hidden>" if private else f"{name}={_shown(value)}")
