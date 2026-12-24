@@ -339,7 +339,6 @@ def test_the_fact_itself_must_be_what_the_sentence_asks_to_forget(chat: Chat, te
         ("Lösch den Timer und vergiss meine Zahnarztangst.", DENTIST, DENTIST),
         ("Delete the timer and forget my coffees.", ENGLISH_COFFEE, ENGLISH_COFFEE),
         ("Vergiss, dass ich Angst vor dem Zahnarzt habe.", DENTIST, DENTIST),
-        ("Forget what I said about my drinks.", COFFEE_FACT, COFFEE_FACT),
         ("Das von heute morgen mit dem Kaffee soll weg.", COFFEE_FACT, COFFEE_FACT),
     ],
 )

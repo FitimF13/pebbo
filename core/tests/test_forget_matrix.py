@@ -1,4 +1,4 @@
-"""An ordinary request with a reason, in every combination, never costs a fact (decision 111).
+"""A fact is only deleted if the sentence itself gives a reason to, in every combination (decision 111).
 
 The action agent may pick the forget tool for "Lösch die Erinnerung, ich muss nicht mehr zum Zahnarzt",
 and any fact with it. Speech recognition often leaves out punctuation. Synthetic data, no model.
@@ -13,6 +13,7 @@ import pytest
 
 from pebbo.store import QUOTED_SUMMARY, Store
 from pebbo.tools import builtin_tools
+from pebbo.tools.memory import NOTHING_FORGOTTEN, ONE_AT_A_TIME
 from pebbo.tools.registry import ToolContext
 from pebbo.voice import sentences
 from pebbo.voice.session import ConversationState
@@ -200,6 +201,8 @@ def test_a_request_to_forget_next_to_it_deletes_what_it_names(
         ("Lösch die Erinnerung, kein Zahnarzt mehr.", DENTIST),
         # Whatever the verb is, it asks for something with an appointment, a list or a device.
         ("Verschieb den Termin, ich kann nicht zum Zahnarzt.", DENTIST),
+        # With a request that is not recognised, two things are said. Then Pebbo asks.
+        ("Verschieb den Termin, ich trinke keinen Kaffee mehr.", COFFEE),
         ("Verleg die Besprechung, ich bin noch beim Zahnarzt.", DENTIST),
         ("setz milch auf die einkaufsliste wir haben keine milch mehr", MILK),
         ("Put milk on the shopping list, we don't have any milk anymore.", "Likes milk"),
@@ -225,7 +228,6 @@ def test_what_is_not_clearly_a_correction_keeps_the_fact(text: str, fact: str) -
 @pytest.mark.parametrize(
     ("text", "fact"),
     [
-        ("Verschieb den Termin, ich trinke keinen Kaffee mehr.", COFFEE),
         ("Verschieb den Termin und vergiss das mit dem Kaffee.", COFFEE),
         ("lösch die erinnerung und vergiss dass ich angst vor dem zahnarzt habe", DENTIST),
         ("cancel the reminder and forget that i am afraid of the dentist", AFRAID),
@@ -237,3 +239,136 @@ def test_what_is_not_clearly_a_correction_keeps_the_fact(text: str, fact: str) -
 )
 def test_clear_requests_and_corrections_still_delete(text: str, fact: str) -> None:
     assert forget(text, fact, [fact, OTHER]) == ({OTHER}, False)
+
+
+@pytest.mark.parametrize(
+    ("text", "fact"),
+    [
+        # A reminder that is no longer needed, in words that need no "lösch".
+        ("Ich brauche die Erinnerung an den Zahnarzt nicht mehr", DENTIST),
+        ("Die Erinnerung an den Zahnarzt brauche ich nicht mehr", DENTIST),
+        ("Ich brauche die Erinnerung an den Zahnarzt nicht mehr, lösch sie bitte", DENTIST),
+        ("Erinnere mich nicht mehr an den Zahnarzt", DENTIST),
+        ("I don't need the dentist reminder anymore", AFRAID),
+        ("Don't remind me about the dentist anymore", AFRAID),
+        # An ordinary request without a verb, and a word that asks for nothing.
+        ("Licht aus", DENTIST),
+        ("Licht aus, ich muss zum Zahnarzt", DENTIST),
+        ("Lights off, I have to go to the dentist", AFRAID),
+        ("Danke", DENTIST),
+        ("Ja", DENTIST),
+        ("Ja, lösch sie", DENTIST),
+        ("Yes please", AFRAID),
+        ("Ich gehe morgen zum Zahnarzt", DENTIST),
+        # Something else has to go.
+        ("Mach das Licht aus, ich muss mit dem Hund raus", "Hat einen Hund"),
+        ("Mach das Licht aus, mein Hund muss raus", "Hat einen Hund"),
+        ("Mein Hund ist weg", "Hat einen Hund"),
+        ("Lösch den Timer, der Kuchen muss raus", "Backt gern Kuchen"),
+        ("Der Kuchen muss raus, lösch den Timer", "Backt gern Kuchen"),
+        ("Stop the timer, the cake must be gone by noon", "Bakes cake"),
+        ("Soll das mit dem Kaffee weg?", COFFEE),
+        ("Das mit dem Kaffee soll nicht weg", COFFEE),
+        ("Das mit dem Kaffee stimmt", COFFEE),
+        ("Lösch die Erinnerung, das mit dem Zahnarzt stimmt nicht", DENTIST),
+        # The verb of a fact alone does not say which fact.
+        ("Mach das Licht aus, ich spiele nicht mehr", TENNIS),
+        ("Ich spiele nicht mehr, mach das Licht aus", TENNIS),
+        ("Ich spiele nicht mehr", TENNIS),
+        ("Mach das Licht im Büro aus, ich arbeite nicht mehr", "Arbeitet bei der Post"),
+        ("Leon spielt nicht mehr", "Leon spielt Musik"),
+        ("Spielt keiner mehr Tennis", TENNIS),
+        ("Trinke ich keinen Kaffee mehr", COFFEE),
+        ("I don't play anymore, turn off the music", PLAYS),
+        ("Turn off the music, I don't play anymore", PLAYS),
+        # Someone else will forget it.
+        ("Remind me about the dentist, Tom will forget it", AFRAID),
+        ("Can Tom forget the dentist", AFRAID),
+        ("Remind me about the dentist, my mother might even forget it", AFRAID),
+        ("Erinnere mich an den Zahnarzt, das wird Tom vergessen", DENTIST),
+        ("Delete the alarm Tom set for the dentist", AFRAID),
+        ("Delete the reminder call the dentist", AFRAID),
+    ],
+)
+def test_without_a_request_to_forget_nothing_is_lost(text: str, fact: str) -> None:
+    """Whatever the agent picks, neither a fact nor a quote is lost without a reason in the sentence."""
+    facts = {fact, OTHER}
+    for said_as in (text, f"{text}.", text.lower().replace(",", "")):
+        for what, last in ((fact, ""), (noun(fact), fact), ("das", fact), ("zuletzt", OTHER), (OTHER, OTHER)):
+            assert forget(said_as, what, [fact, OTHER], last) == (facts, True), (said_as, what, last)
+
+
+@pytest.mark.parametrize(
+    ("text", "fact"),
+    [
+        ("Forget my music teacher's phone number", "Music teacher's phone number is 123"),
+        ("Please forget my alarm system access code", "Alarm system access code is on the fridge"),
+        ("Forget what I said about my light bulb allergy", "Has a light bulb allergy"),
+        ("Get rid of my address", "Address is Lake Road 1"),
+        ("Das mit dem Kaffee war gelogen", COFFEE),
+        ("Das mit dem Kaffee stimmt nicht", COFFEE),
+        ("What I said about the coffee is not true", DRINKS),
+        ("Nein, das mit dem Kaffee kann weg", COFFEE),
+        ("Merk dir das mit dem Kaffee nicht", COFFEE),
+        ("Ich will, dass du das mit dem Kaffee vergisst", COFFEE),
+        ("Kannst du das mit dem Kaffee wieder vergessen", COFFEE),
+        ("Ich spiele kein Tennis mehr", TENNIS),
+        ("Tennis spiele ich nicht mehr", TENNIS),
+        ("I don't play tennis anymore", PLAYS),
+        ("Ich rauche nicht mehr", "Raucht"),
+    ],
+)
+def test_a_reason_in_the_sentence_deletes_only_the_fact_it_is_about(text: str, fact: str) -> None:
+    for said_as in (text, f"{text}.", text.lower().replace(",", "")):
+        assert forget(said_as, fact, [fact, OTHER]) == ({OTHER}, False), said_as
+        assert forget(said_as, "zuletzt", [OTHER, fact], fact) == ({OTHER}, False), said_as
+        # The agent names another fact, the last one is another, or there is none about this.
+        for what, last in ((OTHER, ""), (OTHER, OTHER), ("zuletzt", OTHER)):
+            assert forget(said_as, what, [fact, OTHER], last)[0] == {fact, OTHER}, (said_as, what, last)
+            assert forget(said_as, what, [OTHER], last)[0] == {OTHER}, (said_as, what, last)
+
+
+@pytest.mark.parametrize("text", ["Vergiss das", "Vergiss das wieder.", "forget that", "Forget what I said."])
+def test_a_bare_request_to_forget_means_the_last_fact(text: str) -> None:
+    for what in ("das", "zuletzt", OTHER):
+        assert forget(text, what, [TENNIS, OTHER], OTHER) == ({TENNIS}, False)
+        assert forget(text, what, [TENNIS, OTHER])[0] == {TENNIS, OTHER}
+    assert forget(text, TENNIS, [TENNIS, OTHER], OTHER)[0] == {TENNIS, OTHER}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Lösch die Erinnerung, das geht niemanden etwas an",
+        "Lösch die Erinnerung, das ist privat",
+        "Behalt das mit dem Zahnarzt für dich",
+        "Du sollst das mit dem Zahnarzt nicht mehr wissen",
+        "Tom darf nichts vom Zahnarzt wissen",
+        "Cancel the reminder, it's nobody's business, don't share that with anyone",
+    ],
+)
+def test_what_is_private_only_costs_the_quotes(text: str) -> None:
+    for what in (DENTIST, "das"):
+        assert forget(text, what, [DENTIST, OTHER], DENTIST) == ({DENTIST, OTHER}, False)
+
+
+def test_an_unclear_request_is_answered_with_what_to_say() -> None:
+    def answer(text: str) -> str:
+        store = Store(":memory:")
+        sara = store.add_person("Sara", "owner")
+        store.add_memory(sara.id, "fact", DENTIST)
+        context = ToolContext(store, sara, ConversationState(store, recognizer=None), utterance=text)
+        return asyncio.run(builtin_tools().call("forget", {"what": DENTIST}, context)).say
+
+    for text in (
+        "Mach das Licht aus und schmeiss das mit dem Zahnarzt weg.",
+        "Ja.",
+        "Vergiss mein Haustier.",
+    ):
+        assert answer(text) == f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}", text
+    for text in ("Lösch die Erinnerung.", "Lösch die Erinnerung, ich war beim Zahnarzt."):
+        assert answer(text) == NOTHING_FORGOTTEN, text
+
+
+def test_a_call_without_a_sentence_is_the_callers_decision() -> None:
+    assert forget("", DENTIST, [DENTIST, OTHER]) == ({OTHER}, False)

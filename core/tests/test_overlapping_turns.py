@@ -345,9 +345,9 @@ def test_a_named_fact_is_forgotten_while_something_else_is_remembered(slow: Slow
         ("Ich mag Kaffee. Vergiss das bitte.", OLD, OLD),
         ("Ich mag keinen Kaffee mehr.", OLD, OLD),
         ("Forget what I said about the Kaffee.", OLD, OLD),
-        # In another language or in other words the sentence still says what it is about.
-        ("Forget that I like coffee.", OLD, OLD),
-        ("Vergiss mein Lieblingsgetränk.", OLD, OLD),
+        # In another language or in other words only the agent says that this fact is meant.
+        ("Forget that I like coffee.", OLD, None),
+        ("Vergiss mein Lieblingsgetränk.", OLD, None),
         ("Vergiss alles über mich.", OLD, OLD),
         ("Vergiss alles, was ich gesagt habe.", OLD, None),
     ],

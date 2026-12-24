@@ -144,9 +144,8 @@ def _to_delete(request: Request, what: str, facts: list[Memory], last: Memory | 
     """
     facts = [m for m in facts if request.permits(m.text)]
     about = [m for m in facts if request.covers(m.text)]
-    # Without a stored fact in the words of the sentence, the agent may have understood it better than
-    # words can tell. Not next to another request: then the fact may belong to that one.
-    candidates = about if request.topic and (about or request.mixed) else facts
+    named_in_sentence = request.names_topic and not request.everything
+    candidates = about if about or named_in_sentence else facts
     if last is not None:
         best = last if last in candidates else None
     else:
@@ -179,13 +178,13 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     what = text_argument(arguments, "what")
     store = context.store
     request = read_request(context.utterance or "")
-    if not request.is_about_something_else(what):
+    if request.gives_up_quotes:
         _withdraw_quotes(context, person.id)
     if not request.allows_deleting(what):
-        # The agent took "Sag die Erinnerung ab" or "Vergiss das nicht" for this tool. A deleted fact
-        # is gone, so the sentence itself has the last word.
+        # The agent took "Sag die Erinnerung ab" or "Danke" for this tool. A deleted fact is gone, so
+        # the sentence itself has the last word.
         return ToolResult(
-            f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}" if request.forgets else NOTHING_FORGOTTEN,
+            f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}" if request.asks or request.unclear else NOTHING_FORGOTTEN,
             ok=False,
             outcome="missing",
         )
@@ -197,7 +196,7 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         target = _to_delete(request, what, facts, last) if last is not None else None
     else:
         target = _to_delete(request, what, facts)
-        if target is not None and context.utterance and not request.means(target.text):
+        if target is not None and not request.means(target.text):
             # The sentence only says "das". The agent may have picked any fact for it.
             certain = certain and target == last
         else:

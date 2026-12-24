@@ -1,0 +1,62 @@
+# Forgetting and quotes
+
+Pebbo keeps two kinds of memory about a person. A **fact** ("Mag Kaffee") is stored because they said so. A **quote** is a sentence of theirs from an earlier conversation, which the language model gets as context. Forgetting treats them differently, because the risks differ: a deleted fact is gone, while a quote that is no longer used stays visible in the control centre and only costs context. This page describes both rules (decision 111).
+
+Pebbo has no command words. The action agent reads the conversation and may pick the `forget` tool with a fact, but it can be wrong about both. So the sentence itself is checked as well, in `pebbo.voice.forgetting`. The check never starts an action. It can only stop one.
+
+## When a fact is deleted
+
+A fact is deleted only if the sentence gives a reason to, and that reason fits this fact. The choice of the action agent is never a reason. There are two:
+
+1. **The sentence asks to forget.** It then has to lead to the fact in one of these ways:
+
+   | The sentence | What can be deleted |
+   | --- | --- |
+   | names the subject: "Vergiss das mit dem Kaffee", "Forget my alarm code", "Das mit dem Kaffee soll weg", "What I said about the coffee is not true" | a fact that shares a word with it, and only the one that fits best |
+   | says the fact itself: "Ich mag Kaffee. Vergiss das." | that fact |
+   | only says "das": "Vergiss das", "Forget what I said" | the last fact the person gave before it, if that is certain |
+   | "Vergiss alles über mich" | the fact the agent names, one at a time |
+
+2. **The sentence says that the fact has stopped being true for good.** "Ich trinke keinen Kaffee mehr" corrects "Trinkt Kaffee mit Zucker". It needs "mehr", "anymore" or "no longer" with a negation, the verb of the fact and, if the fact has one, another word of it that carries meaning. It must not contain a word that the fact does not have, and it must be the only thing said besides a recognised request.
+
+Everything else keeps the fact:
+
+| The sentence | Why |
+| --- | --- |
+| "Sag die Erinnerung an den Zahnarzt ab", "Ich brauche die Erinnerung nicht mehr", "Licht aus" | Asks for something else |
+| "Lösch die Erinnerung, ich muss nicht mehr zum Zahnarzt", "Mach das Licht aus, ich muss mit dem Hund raus" | Only a reason for that |
+| "Ich spiele heute kein Tennis", "Ich spiele nicht mehr" | "heute" is not in "Spielt Tennis", and the verb alone does not say what |
+| "Ja", "Danke", "Ja, lösch sie" | Says nothing about a fact |
+| "Tom will forget it", "Vergiss nicht, dass ..." | Nobody asks Pebbo to forget |
+| "Vergiss mein Lieblingsgetränk" with "Mag Kaffee" stored | No word in common, only the agent says that this fact is meant |
+
+A fact also stays if it shares a word only with another request in the sentence, with the reason for it or with what is to be kept ("..., aber nicht meine Adresse").
+
+In doubt Pebbo deletes nothing, says so and asks to hear in a sentence of its own what to forget. Every fact can also be deleted in the control centre.
+
+## When quotes are no longer used
+
+All quotes of a person up to then are withdrawn when
+
+- the sentence asks to forget something, also if no fact is deleted because it is not clear which one is meant,
+- it asks to keep something secret or is about who may know it: "Behalt das für dich", "Das geht niemanden etwas an". That deletes no fact,
+- a fact is deleted, by voice or in the control centre.
+
+An ordinary request keeps them, also if the action agent picks the `forget` tool for it. When a fact is corrected, only the quotes that repeat the old version are withdrawn. Withdrawn quotes stay visible and marked. Requests to forget count for the person Pebbo assumes is speaking, also when the voice is short or unclear, because they only reduce what Pebbo uses. A guest withdraws nothing, and an unclear or mixed turn is never quoted.
+
+## What "das" means
+
+Deciding takes a moment, and a later decision may be in before an earlier one. So every tool goes by the sentence and the turn it was chosen for, kept in `ToolContext`. `pebbo.voice.sentences` keeps the last 50 sentences of a conversation in the order they were said, each with the facts stored because of it. "Vergiss das" means the last fact before that sentence. It is not certain, and Pebbo asks, if
+
+- an earlier sentence of the person is still being decided, or failed and nothing was stored since,
+- someone else spoke in between,
+- or the open sentence belongs to the conversation before.
+
+Pebbo never waits for another decision.
+
+## Limits
+
+- The check knows common German and English wordings, not every one. An unknown wording keeps the fact, and also the quotes, so Pebbo's answer matters: it names a fact it deleted.
+- Speech recognition often leaves out punctuation, so requests and reasons are told apart without it as far as possible. Where that fails, the fact stays.
+- Words are compared, not meanings. A request in English does not find a fact stored in German, unless it is the last one and the sentence only says "that".
+- A tool call without a sentence, such as one that runs after an approval, is not checked here.

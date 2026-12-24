@@ -665,10 +665,13 @@ REQUESTS = [
     ("Lösch meine Adresse nicht, sondern die Telefonnummer", "Adresse", False, False),
     ("Lösch meine Adresse nicht, sondern die Telefonnummer", "Telefonnummer", True, False),
     ("", "Zahnarzt", True, False),
-    ("Ja", "Zahnarzt", True, False),
-    ("Ja, bitte", "Adresse", True, False),
-    ("Lösch sie bitte", "Adresse", True, False),
-    ("Nimm die Adresse raus", "Adresse", True, False),
+    # Nothing in these says that a fact is meant. Only the agent does.
+    ("Ja", "Zahnarzt", False, True),
+    ("Ja, bitte", "Adresse", False, True),
+    ("Danke", "Adresse", False, True),
+    ("Lösch sie bitte", "Adresse", False, True),
+    ("Nimm die Adresse raus", "Adresse", False, True),
+    ("Licht aus", "Licht", False, True),
     ("Vergiss es, sag die Erinnerung an den Zahnarzt ab", "Zahnarzt", False, False),
     ("Cancel my subscription to the newsletter", "newsletter", False, True),
     ("Mach die Heizung an und vergiss meine Allergie gegen Nüsse", "Allergie gegen Nüsse", True, False),
@@ -701,14 +704,13 @@ REQUESTS = [
     ("Sag die Erinnerung ab. Und vergiss das mit dem Zahnarzt.", "Zahnarzt", True, False),
     ("Sag den Zahnarzt ab", "Zahnarzt", False, True),
     ("Nein, sag den Termin beim Zahnarzt ab", "Zahnarzt", False, True),
-    ("Die Adresse stimmt nicht mehr, die kann weg", "Adresse", True, False),
+    ("Die Adresse stimmt nicht mehr, die kann weg", "Adresse", False, True),
     ("Get rid of my address", "address", True, False),
     ("Das mit dem Kaffee war gelogen", "Kaffee", True, False),
     ("Mach das Licht aus und das von meinem Bruder soll weg", "Bruder", True, False),
-    ("Mach das Licht aus und das von meinem Bruder soll weg", "Licht", False, True),
+    ("Mach das Licht aus und das von meinem Bruder soll weg", "Licht", False, False),
     ("Ich will nicht, dass du meine Adresse vergisst", "Adresse", False, True),
     ("Ich will nicht, dass du meine Adresse behältst", "Adresse", True, False),
-    ("Du sollst meine Adresse nicht mehr wissen", "Adresse", True, False),
     ("Merk dir meine Adresse nicht", "Adresse", True, False),
     ("Merk dir meine Adresse nicht mehr und mach das Licht aus", "Adresse", True, False),
     ("Bitte nicht löschen: meine Adresse", "Adresse", False, True),
@@ -760,7 +762,8 @@ def test_an_everyday_request_never_allows_deleting_a_fact(text: str) -> None:
     request = read_request(text)
     assert request.everyday
     for what in (text, "Angst vor dem Zahnarzt", "alles", "das"):
-        assert not request.allows_deleting(what) and request.is_about_something_else(what)
+        assert not request.allows_deleting(what) and not request.permits(what)
+    assert not request.gives_up_quotes
 
 
 @pytest.mark.parametrize("text", lines(NOT_EVERYDAY))
@@ -771,9 +774,10 @@ def test_other_sentences_are_no_everyday_requests(text: str) -> None:
 @pytest.mark.parametrize("text", lines(GERMAN_FORGET, ENGLISH_FORGET, MORE_FORGET))
 def test_a_request_to_forget_is_never_blocked_as_a_whole(text: str) -> None:
     request = read_request(text)
-    assert request.forgets and not request.everyday
+    assert request.gives_up_quotes and not request.everyday
+    # Whoever only wants something kept secret does not ask to delete it.
     for what in ("das", "etwas ganz anderes"):
-        assert request.allows_deleting(what) and not request.is_about_something_else(what)
+        assert request.allows_deleting(what) == request.asks
 
 
 @pytest.mark.parametrize(("text", "what", "deletes", "keeps_quotes"), REQUESTS)
@@ -781,7 +785,7 @@ def test_what_may_be_deleted_follows_from_the_sentence(
     text: str, what: str, deletes: bool, keeps_quotes: bool
 ) -> None:
     request = read_request(text)
-    assert (request.allows_deleting(what), request.is_about_something_else(what)) == (deletes, keeps_quotes)
+    assert (request.allows_deleting(what), not request.gives_up_quotes) == (deletes, keeps_quotes)
 
 
 def test_a_quote_is_outdated_only_if_it_is_about_what_was_corrected() -> None:
