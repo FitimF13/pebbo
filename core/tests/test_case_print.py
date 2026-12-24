@@ -460,6 +460,21 @@ def test_driver_without_a_seat_cannot_pass(changed: Changed) -> None:
     assert status(case, "tool:back left head screw") == "open"
 
 
+def test_an_open_torso_fails_but_cannot_prove_a_bad_screw(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = shutil.copytree(CASE / "print", tmp_path / "print")
+    torso = SUPPLIED["torso"]
+    # Remove a triangle at the bottom, far from the head screw seats.
+    floor = torso[:, :, 2].max(axis=1).argmin()
+    write_stl(folder / "torso.stl", np.delete(torso, floor, axis=0))
+    assert check_print.main(["--print", str(folder)]) == 1
+    output = capsys.readouterr().out
+    assert re.search(r"^FAIL +mesh:torso ", output, re.M)
+    for key in ("hole:head screws", "tool:back left head screw", "screw:base", "screw:head"):
+        assert re.search(rf"^open +{key} +not checked: the mesh of torso is not closed", output, re.M), key
+
+
 @pytest.mark.parametrize("reinforced", [False, True], ids=["wrong thickness", "narrow reinforcement"])
 def test_the_shank_starts_where_the_driver_stops(changed: Changed, reinforced: bool) -> None:
     case = changed(more="" if reinforced else "TORSO_PLATE = 2")

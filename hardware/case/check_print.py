@@ -118,6 +118,10 @@ class NotCheckable(Exception):
     """Something this check builds on is damaged or not given."""
 
 
+class MissingSeat(NotCheckable):
+    """A closed plate lacks the required seat. The screw fails and tool access remains unknown."""
+
+
 def distinct(places: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
     """The places without those that repeat an earlier one, exactly or nearly."""
     found: list[tuple[float, float]] = []
@@ -748,7 +752,7 @@ def check_holes(case: Case, name: str) -> Iterator[Result]:
         for x, y in case.head_screws.values():
             try:
                 seat, top = head_seat(case, x, y)
-            except NotCheckable as error:
+            except MissingSeat as error:
                 yield result(False, "hole:head screws", str(error))
                 return
             require_shank(torso, x, y, seat, top)
@@ -810,7 +814,7 @@ def head_seat(case: Case, x: float, y: float) -> tuple[float, float]:
     beside = x - math.copysign(s["CLEAR_M3"] / 2 + 0.6, x)
     plate = hits(case.solid("torso"), (beside, y, 0), Z)
     if len(plate) < 2 or len(plate) % 2 or abs(plate[-1] - s["Z_HEAD"]) > GAP_TOLERANCE:
-        raise NotCheckable(f"no measurable screw seat at x {x:.1f}, y {y:.1f}")
+        raise MissingSeat(f"no measurable screw seat at x {x:.1f}, y {y:.1f}")
     return plate[-2], plate[-1]
 
 
@@ -830,7 +834,7 @@ def check_head_screws(case: Case) -> Iterator[Result]:
     for x, y in case.head_screws.values():
         try:
             seat, top = head_seat(case, x, y)
-        except NotCheckable as error:
+        except MissingSeat as error:
             yield result(False, "screw:head", str(error))
             return
         grips.append(length - (top - seat))
