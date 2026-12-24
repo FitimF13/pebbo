@@ -1,10 +1,10 @@
-"""Run two items in a fresh serial pytest. Only test_network_guard starts this file."""
+"""Probe a fresh serial pytest with stand-ins installed before either guard loads."""
 
 import asyncio
 import atexit
 import socket
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Never
 
@@ -71,9 +71,9 @@ class Probe:
         self.check("collection")
 
     @pytest.fixture
-    def check_guard(self) -> Iterator[Callable[[str], None]]:
+    def check_guard(self) -> Iterator[None]:
         self.check("setup")
-        yield self.check
+        yield
         self.check("teardown")
 
     def pytest_runtest_logfinish(self) -> None:
@@ -86,13 +86,12 @@ class Probe:
         self.check("unconfigure")
 
 
-@pytest.mark.parametrize("item", [1, 2])
-def test_item(item: int, check_guard: Callable[[str], None]) -> None:
-    check_guard(f"call {item}")
+probe: Probe  # Shared by the launcher and the test module pytest imports during collection.
 
 
-if __name__ == "__main__":
-    probe = Probe(Path(sys.argv[1]))
+def run(module: str, report: Path) -> int:
+    global probe
+    probe = Probe(report)
     # Install below both guards before pytest loads pytest-socket or the real conftest.
     patch = pytest.MonkeyPatch()
     for method in ("connect", "connect_ex"):
@@ -109,4 +108,4 @@ if __name__ == "__main__":
     atexit.register(probe.loop.close)
     atexit.register(probe.check, "exit")
     cache = probe.report.parent / "cache"
-    sys.exit(pytest.main(["-q", "-o", f"cache_dir={cache}", __file__], plugins=[probe]))
+    return pytest.main(["-q", "-o", f"cache_dir={cache}", module], plugins=[probe])

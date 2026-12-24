@@ -1,6 +1,7 @@
 """The test suite must never reach the network beyond loopback."""
 
 import asyncio
+import errno
 import os
 import socket
 import subprocess
@@ -8,7 +9,9 @@ import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import conftest
 import pytest
+import pytest_socket
 from conftest import LOCAL_MODEL_PORT, refused_model_connections
 from guard_phases import resolve, unexpected
 from loguru import logger
@@ -25,7 +28,7 @@ def test_guard_covers_the_whole_pytest_process(tmp_path: Path) -> None:
     environment = {**os.environ, "PEBBO_DATA_DIR": str(tmp_path / "instance")}
     environment.pop("PYTEST_ADDOPTS", None)
     result = subprocess.run(  # noqa: S603 - fixed script and interpreter
-        [sys.executable, str(Path(__file__).with_name("guard_phases.py")), str(report)],
+        [sys.executable, str(Path(__file__).with_name("guard_items.py")), str(report)],
         cwd=Path(__file__).parents[1],
         env=environment,
         capture_output=True,
@@ -35,6 +38,7 @@ def test_guard_covers_the_whole_pytest_process(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert report.read_text(encoding="utf-8").splitlines() == [
         "start",
+        "module import",
         "collection",
         "setup",
         "call 1",
@@ -54,8 +58,12 @@ def test_guard_covers_the_whole_pytest_process(tmp_path: Path) -> None:
 def test_guard_allows_our_own_listener(family: socket.AddressFamily, host: str) -> None:
     try:
         listener = socket.create_server((host, 0), family=family)
-    except OSError:
-        if family == socket.AF_INET6:
+    except OSError as error:
+        if family == socket.AF_INET6 and error.errno in {
+            errno.EAFNOSUPPORT,
+            errno.EPROTONOSUPPORT,
+            errno.EADDRNOTAVAIL,
+        }:
             pytest.skip("IPv6 loopback unavailable")
         raise
     with listener:
@@ -82,6 +90,17 @@ def test_guard_allows_our_own_listener(family: socket.AddressFamily, host: str) 
 @pytest.fixture
 def offline(monkeypatch: pytest.MonkeyPatch) -> Iterator[asyncio.Runner]:
     """Keep even a failing negative test away from DNS and real services."""
+
+    # Fail before opening a client if a registration is missing. Replacing only the
+    # delegates below would leave an unwrapped socket method free to contact a service.
+    assert socket.socket.connect.__module__ == pytest_socket.__name__
+    assert pytest_socket._true_connect is conftest._guarded_connect
+    assert socket.socket.connect_ex is conftest._guarded_connect_ex
+    if sys.platform == "win32":
+        from asyncio.windows_events import IocpProactor
+
+        assert IocpProactor.connect is conftest._guarded_proactor_connect
+        assert IocpProactor.sendto is conftest._guarded_sendto
 
     with asyncio.Runner() as runner:
         # The runner has made its own socket pair before we replace the underlying methods.
@@ -111,8 +130,10 @@ def test_asyncio_connections_are_blocked_too(offline: asyncio.Runner) -> None:
         offline.run(connect())
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows IOCP only")
 def test_proactor_blocks_datagrams(offline: asyncio.Runner) -> None:
+    if sys.platform != "win32":
+        pytest.skip("Windows IOCP only")
+    assert isinstance(offline.get_loop(), asyncio.ProactorEventLoop)
     with socket.socket(type=socket.SOCK_DGRAM) as client, pytest.raises(SocketConnectBlockedError):
         client.setblocking(False)
         offline.run(offline.get_loop().sock_sendto(client, b"test", ("192.0.2.1", 443)))
@@ -124,7 +145,7 @@ def test_no_test_reaches_a_model_server_on_this_computer(offline: asyncio.Runner
         await asyncio.open_connection("127.0.0.1", LOCAL_MODEL_PORT)
 
     refused_model_connections.clear()
-    for host in ("127.0.0.1", "::1", "localhost"):
+    for host in ("127.0.0.1", "localhost"):
         with (
             pytest.raises(ConnectionRefusedError, match="Tests never reach"),
             socket.create_connection((host, LOCAL_MODEL_PORT), timeout=1),
@@ -134,11 +155,27 @@ def test_no_test_reaches_a_model_server_on_this_computer(offline: asyncio.Runner
         offline.run(connect())
     with pytest.raises(OSError, match="Tests never reach"):
         fetch(f"http://127.0.0.1:{LOCAL_MODEL_PORT}/v1/chat/completions", {}, timeout=1)
-    assert len(refused_model_connections) >= 5
+    assert len(refused_model_connections) >= 4
     refused_model_connections.clear()
     with socket.socket() as client, pytest.raises(ConnectionRefusedError, match="Tests never reach"):
         client.connect_ex(("127.0.0.1", LOCAL_MODEL_PORT))
     assert refused_model_connections == ["127.0.0.1"]
+    refused_model_connections.clear()
+
+
+def test_ipv6_model_port_is_refused(offline: asyncio.Runner) -> None:
+    refused_model_connections.clear()
+    try:
+        with (
+            pytest.raises(ConnectionRefusedError, match="Tests never reach"),
+            socket.create_connection(("::1", LOCAL_MODEL_PORT), timeout=1),
+        ):
+            pass
+    except OSError as error:
+        if error.errno in {errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT}:
+            pytest.skip("IPv6 sockets unavailable")
+        raise
+    assert refused_model_connections == ["::1"]
     refused_model_connections.clear()
 
 
