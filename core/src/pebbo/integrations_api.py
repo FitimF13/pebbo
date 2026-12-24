@@ -8,20 +8,19 @@ it but never returns it, only whether one is stored.
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import replace
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from pebbo.approvals.storage import approval_book
 from pebbo.store import IntegrationPermission, McpServer, Store
 from pebbo.tools.mcp import (
     EVERY_ENTITY,
     McpTools,
     ServerStatus,
+    assist_on_the_same_server,
     beyond_assist,
     every_entity,
-    home_anchor,
+    forget_home,
     is_home,
     public_host,
     set_home,
@@ -30,6 +29,10 @@ from pebbo.tools.mcp import (
 from pebbo.vault import NOT_STORED, VaultError
 
 _URL = r"^https?://\S+$"
+TOKEN_STAYS = (
+    "Der gespeicherte Zugangstoken gilt nur für die bisherige Adresse. "  # noqa: S105 (a message)
+    "Gib den Zugangstoken für die neue Adresse neu ein."
+)
 
 
 class IntegrationStatusOut(BaseModel):
@@ -115,29 +118,42 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
         if taken:
             raise HTTPException(400, "Eine Integration mit diesem Namen gibt es schon.")
 
-    def named_after(server: McpServer, body: IntegrationPatch) -> McpServer | None:
-        """The entry as a change would leave it, if it would then be the home's Home Assistant."""
-        after = replace(server, url=body.url.strip()) if body.url is not None else server
-        if body.home_assistant is None:
-            # The owner's word stays with an entry only at the address it was given for.
-            named = approval_book(store).home(server.id) == home_anchor(after)
-        else:
-            named = body.home_assistant
-        return after if named else None
-
     def check_address(body: IntegrationPatch, server: McpServer) -> None:
         """Refuse the address that reaches every entity for the home's Home Assistant.
 
         Checked before anything is stored and before the server is contacted, so no token is
         saved for such an address. An entry stored like this by an earlier version stays, and
-        the owner can still correct its address, withdraw the word, switch it off, change who
-        may use it and remove it. Whatever would use it is refused: an address, the word, a new
-        token and switching it on.
+        the owner can still correct its address, take the word back, switch it off, rename it,
+        change who may use it and remove it. Whatever would use it is refused: such an address,
+        the word, a new token and switching it on. Taking the word back does not make it a
+        server of its own. Only an entry that is not refused can be moved to such an address,
+        and one that is named only together with taking the word back.
         """
-        after = named_after(server, body)
+        url = body.url.strip() if body.url is not None else server.url
         uses = body.url is not None or body.home_assistant or body.enabled or (body.token or "").strip()
-        if after is not None and uses and every_entity(after.url):
+        if not (uses and every_entity(url)):
+            return
+        keeps_word = body.home_assistant is None and is_home(store, server)
+        if beyond_assist(store, server) or body.home_assistant or keeps_word:
             raise HTTPException(400, EVERY_ENTITY)
+
+    def check_token(body: IntegrationPatch, server: McpServer) -> None:
+        """Refuse to send a stored token to another address than the one it was stored for.
+
+        A request that changes the address says what happens to the token: a new one, or an
+        empty one to remove it. Without that the stored token, also one that cannot be read
+        right now, stays with exactly the address it has. The one exception is the correction
+        Pebbo asks for itself: an entry it refuses because of the address for every entity
+        moves to the address for Assist on the same server.
+        """
+        if body.url is None or body.token is not None or not (server.token or server.locked):
+            return
+        url = body.url.strip()
+        if url == server.url:
+            return
+        if beyond_assist(store, server) and assist_on_the_same_server(server.url, url):
+            return
+        raise HTTPException(400, TOKEN_STAYS)
 
     @router.get("")
     def list_integrations() -> list[IntegrationOut]:
@@ -167,7 +183,9 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
 
     @router.patch("/{server_id}")
     async def update_integration(server_id: int, body: IntegrationPatch) -> IntegrationOut:
-        check_address(body, require(server_id))
+        server = require(server_id)
+        check_address(body, server)
+        check_token(body, server)
         if body.name is not None:
             check_name(body.name, server_id)
         try:
@@ -202,7 +220,7 @@ def integrations_router(store: Store, integrations: McpTools) -> APIRouter:
         server = store.mcp_server(server_id)
         if server is None or not store.remove_mcp_server(server_id):
             raise HTTPException(404, "Diese Integration gibt es nicht.")
-        set_home(store, server, False)
+        forget_home(store, server_id)
         integrations.forget(server_id)
 
     return router

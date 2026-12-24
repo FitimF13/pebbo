@@ -63,14 +63,25 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
   const { t } = useI18n();
   const [token, setToken] = useState<string>();
   const [address, setAddress] = useState<string>();
+  const [addressToken, setAddressToken] = useState('');
   const { id, name, status } = integration;
 
-  /** A new address is a server the owner has not named yet, so the core drops that word with it. */
+  function closeAddress() {
+    setAddress(undefined);
+    setAddressToken('');
+  }
+
+  /**
+   * A new address is a server the owner has not named yet, so the core drops that word with it.
+   * The stored token is never sent along: the core keeps it with its address and asks for the
+   * token of the new one, unless only the path for Assist on the same server is corrected.
+   */
   async function saveAddress(event: FormEvent) {
     event.preventDefault();
     const next = address?.trim();
     if (!next || !isAddress(next)) return;
-    if (await run(() => integrationsApi.update(id, { url: next }), t.common.saved)) setAddress(undefined);
+    const given = addressToken.trim();
+    if (await run(() => integrationsApi.update(id, given ? { url: next, token: given } : { url: next }), t.common.saved)) closeAddress();
   }
 
   async function saveToken(event: FormEvent) {
@@ -115,7 +126,7 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
             label={address === undefined ? t.integrations.changeAddress : t.common.cancel}
             item={name}
             expanded={address !== undefined}
-            onClick={() => setAddress(address === undefined ? integration.url : undefined)}
+            onClick={() => (address === undefined ? setAddress(integration.url) : closeAddress())}
           />
           <ActionButton
             label={token === undefined ? t.integrations.changeToken : t.common.cancel}
@@ -149,6 +160,16 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
             autoComplete="off"
             autoFocus
           />
+          {integration.has_token && (
+            <input
+              type="password"
+              aria-label={t.integrations.addressToken(name)}
+              placeholder={t.integrations.addressTokenExample}
+              value={addressToken}
+              onChange={(event) => setAddressToken(event.target.value)}
+              autoComplete="off"
+            />
+          )}
           <button
             type="submit"
             className="button button-primary"

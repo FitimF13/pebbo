@@ -178,6 +178,38 @@ test('corrects the address of an entry that an earlier version stored', async ()
   await waitFor(() => expect(screen.queryByLabelText('New address for Home Assistant')).toBeNull());
 });
 
+test('never sends an address elsewhere with the stored token unnoticed', async () => {
+  const TOKEN_STAYS =
+    'Der gespeicherte Zugangstoken gilt nur für die bisherige Adresse. Gib den Zugangstoken für die neue Adresse neu ein.';
+  const core = mockCore({ '/integrations': [homeAssistant, broken], 'PATCH /integrations/1': refuse(400, TOKEN_STAYS) });
+  renderPanel(<Integrations />, 'en');
+
+  // The page sends the address alone, and the core says that the stored token does not go along.
+  fireEvent.click(await screen.findByRole('button', { name: 'Change address: Home Assistant' }));
+  const address = screen.getByLabelText('New address for Home Assistant') as HTMLInputElement;
+  const token = screen.getByLabelText('Access token for the new address of Home Assistant') as HTMLInputElement;
+  expect(token.type).toBe('password');
+  expect(token.value).toBe('');
+  fireEvent.change(address, { target: { value: 'http://192.168.1.99:8123/api/mcp/assist' } });
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/1', { url: 'http://192.168.1.99:8123/api/mcp/assist' });
+  expect((await screen.findByRole('alert')).textContent).toContain('Enter the access token for the new address again.');
+  expect(address.value).toBe('http://192.168.1.99:8123/api/mcp/assist');
+
+  // Only a token typed for the new address is sent with it, and then it is gone from the page.
+  delete core.answers['PATCH /integrations/1'];
+  fireEvent.change(token, { target: { value: ' new-token ' } });
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/1', { url: 'http://192.168.1.99:8123/api/mcp/assist', token: 'new-token' });
+  await waitFor(() => expect(screen.queryByLabelText('New address for Home Assistant')).toBeNull());
+  fireEvent.click(button('Change address: Home Assistant'));
+  expect((screen.getByLabelText('Access token for the new address of Home Assistant') as HTMLInputElement).value).toBe('');
+
+  // An entry without a stored token has nothing to pass on and asks for none.
+  fireEvent.click(button('Change address: Werkstatt'));
+  expect(screen.queryByLabelText('Access token for the new address of Werkstatt')).toBeNull();
+});
+
 test('changes permission, reconnects, switches off and removes', async () => {
   const core = mockCore({ '/integrations': [homeAssistant], 'POST /integrations/1/refresh': homeAssistant });
   renderPanel(<Integrations />);

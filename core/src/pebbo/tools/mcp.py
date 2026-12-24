@@ -180,23 +180,78 @@ def home_anchor(server: McpServer) -> str:
     return json.dumps([server.id, server.url.rstrip("/"), server.created_at])
 
 
+def held_anchor(server: McpServer) -> str:
+    """What stays of the owner's word when it is taken back at the address for every entity.
+
+    Nobody set such an entry up as a server of its own, so taking the word back does not turn it
+    into one. It stays tied to this entry at this address like the word itself, and is never
+    read as the word.
+    """
+    return f"withdrawn:{home_anchor(server)}"
+
+
 def is_home(store: Store, server: McpServer) -> bool:
     """Whether the owner named this server as the home's Home Assistant, at the address it has now."""
     return approval_book(store).home(server.id) == home_anchor(server)
 
 
+def refused_word(word: str, server: McpServer) -> bool:
+    """Whether a server with this entry in the approvals book is one Pebbo does not connect to.
+
+    It is the home's Home Assistant, or was until the owner took the word back, and has the
+    address that reaches every entity.
+    """
+    return every_entity(server.url) and word in (home_anchor(server), held_anchor(server))
+
+
 def set_home(store: Store, server: McpServer, home: bool) -> None:
-    approval_book(store).set_home(server.id, home_anchor(server) if home else "")
+    """Remember the owner's word for a server, or that it was taken back."""
+    if home:
+        anchor = home_anchor(server)
+    elif beyond_assist(store, server):
+        anchor = held_anchor(server)
+    else:
+        anchor = ""
+    approval_book(store).set_home(server.id, anchor)
+
+
+def forget_home(store: Store, server_id: int) -> None:
+    """Leave nothing of the owner's word behind, for an entry that was removed."""
+    approval_book(store).set_home(server_id, "")
+
+
+def _server_of(url: str) -> tuple[str, str | None, str | None, str | None, int | None] | None:
+    """Where a request to an address goes and as whom: everything but the path."""
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    except ValueError:
+        return None
+    return parts.scheme, parts.username, parts.password, parts.hostname, port
+
+
+def assist_on_the_same_server(before: str, after: str) -> bool:
+    """Whether ``after`` is the address for Assist on exactly the server of ``before``.
+
+    The same scheme, host, port and user, the path ``ASSIST_PATH`` as it is written there, and
+    neither query nor fragment.
+    """
+    server = _server_of(before)
+    if server is None or server != _server_of(after):
+        return False
+    parts = urlsplit(after.strip())
+    return parts.path == ASSIST_PATH and not parts.query and not parts.fragment
 
 
 def beyond_assist(store: Store, server: McpServer) -> bool:
     """Whether the home's Home Assistant is entered with the address that reaches every entity.
 
     Pebbo judges the calls of the home's Home Assistant by the devices exposed to Assist, so it
-    does not connect to such an entry. A server the owner did not name is left alone, whatever
-    its path: each of its calls waits for an approval.
+    does not connect to such an entry, also not after the owner took the word back
+    (:func:`held_anchor`). A server the owner never named is left alone, whatever its path:
+    each of its calls waits for an approval.
     """
-    return every_entity(server.url) and is_home(store, server)
+    return refused_word(approval_book(store).home(server.id), server)
 
 
 def parameters(schema: dict[str, Any] | None) -> dict[str, Any]:

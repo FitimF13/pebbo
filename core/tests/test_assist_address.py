@@ -1,7 +1,8 @@
 """The address of the home's Home Assistant means the same wherever it is entered.
 
-A stand-in for Home Assistant on 127.0.0.1 answers as an MCP server under every path and counts
-each request it gets, so a refusal is shown to have contacted nothing.
+Two stand-ins on 127.0.0.1 answer as MCP servers under every path and note each request they
+get with the token it carried: the home's Home Assistant and a server somewhere else. So a
+refusal is shown to have contacted nothing, and a stored token to have gone nowhere else.
 """
 
 from __future__ import annotations
@@ -20,17 +21,27 @@ import uvicorn
 from clients import local_client
 from fastapi.testclient import TestClient
 from starlette.types import ASGIApp, Receive, Scope, Send
-from test_mcp import TOKEN, RequireToken, fake_home_assistant, free_port
+from test_mcp import TOKEN, fake_home_assistant, free_port
 
 from pebbo import netguard
 from pebbo.app import create_app
 from pebbo.approvals.service import ASK_OWNER, Approvals
 from pebbo.approvals.storage import approval_book
+from pebbo.integrations_api import TOKEN_STAYS
 from pebbo.setup import doctor
 from pebbo.setup.home import MCP_PATH, SetupError, assist_url
 from pebbo.setup.report import Report
 from pebbo.store import McpServer, Store
-from pebbo.tools.mcp import ASSIST_PATH, EVERY_ENTITY, McpTools, every_entity, is_home, set_home
+from pebbo.tools.mcp import (
+    ASSIST_PATH,
+    EVERY_ENTITY,
+    TOKEN_REFUSED,
+    McpTools,
+    every_entity,
+    held_anchor,
+    is_home,
+    set_home,
+)
 from pebbo.tools.registry import ToolContext, ToolRegistry
 from pebbo.voice.session import ConversationState
 
@@ -47,10 +58,11 @@ SPELLINGS = ["/api/mcp/", "//api//mcp", "/api/./mcp", "/api/mcp/assist/..", "/ap
 
 @dataclass
 class StandIn:
-    """The stand-in's address and the path of every request it has received."""
+    """The stand-in's address, and the path and the token of every request it has received."""
 
     base: str
     paths: list[str] = field(default_factory=list)
+    bearers: list[str | None] = field(default_factory=list)
     # How many requests connecting once and listing the tools takes.
     listing: int = 0
 
@@ -66,27 +78,41 @@ class StandIn:
         taken, self.paths[:] = list(self.paths), []
         return taken
 
+    def take_bearers(self) -> list[str | None]:
+        """The token of each request since the last look. Looks at the paths as well."""
+        self.take()
+        taken, self.bearers[:] = list(self.bearers), []
+        return taken
+
 
 class Counted:
-    """Notes the path of every request, then answers as the MCP server whatever the path is."""
+    """Notes the path and the token of every request, then answers as the MCP server for its token."""
 
-    def __init__(self, app: ASGIApp, paths: list[str]) -> None:
+    def __init__(self, app: ASGIApp, stand_in: StandIn, token: str) -> None:
         self._app = app
-        self._paths = paths
+        self._stand_in = stand_in
+        self._token = token
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
-            self._paths.append(scope["path"])
+            sent = dict(scope.get("headers") or []).get(b"authorization")
+            bearer = sent.decode().removeprefix("Bearer ") if sent is not None else None
+            self._stand_in.paths.append(scope["path"])
+            self._stand_in.bearers.append(bearer)
+            if bearer != self._token:
+                await send({"type": "http.response.start", "status": 401, "headers": []})
+                await send({"type": "http.response.body", "body": b""})
+                return
             scope = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
         await self._app(scope, receive, send)
 
 
-@pytest.fixture(scope="module")
-def stand_in() -> Iterator[StandIn]:
+def serve(token: str) -> tuple[StandIn, uvicorn.Server, threading.Thread]:
+    """Start a stand-in that wants this token and measure what one listing takes."""
     port = free_port()
-    home = StandIn(f"http://127.0.0.1:{port}")
+    stand_in = StandIn(f"http://127.0.0.1:{port}")
     inner = fake_home_assistant().streamable_http_app(stateless_http=True, json_response=True)
-    app = Counted(RequireToken(inner), home.paths)
+    app = Counted(inner, stand_in, token)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -96,21 +122,37 @@ def stand_in() -> Iterator[StandIn]:
     assert server.started
     # Measured instead of written down, so the count stays exact when the MCP client changes.
     store = Store(":memory:")
-    measured = store.add_mcp_server("Measure", home.url("/measure"), TOKEN)
+    measured = store.add_mcp_server("Measure", stand_in.url("/measure"), token)
     status = asyncio.run(McpTools(store, ToolRegistry()).refresh_server(measured.id))
     assert status.state == "connected", status.message
-    home.listing = len(home.take())
-    assert home.listing > 0
-    yield home
-    server.should_exit = True
-    thread.join(5)
+    stand_in.listing = len(stand_in.take_bearers())
+    assert stand_in.listing > 0
+    return stand_in, server, thread
+
+
+@pytest.fixture(scope="module")
+def stand_ins() -> Iterator[tuple[StandIn, StandIn]]:
+    started = [serve(TOKEN), serve(OTHER_TOKEN)]
+    yield started[0][0], started[1][0]
+    for _stand_in, server, thread in started:
+        server.should_exit = True
+        thread.join(5)
 
 
 @pytest.fixture
-def home(stand_in: StandIn) -> Iterator[StandIn]:
-    stand_in.take()
-    yield stand_in
-    stand_in.take()
+def home(stand_ins: tuple[StandIn, StandIn]) -> Iterator[StandIn]:
+    """The home's Home Assistant. It wants ``TOKEN``."""
+    stand_ins[0].take_bearers()
+    yield stand_ins[0]
+    stand_ins[0].take_bearers()
+
+
+@pytest.fixture
+def elsewhere(stand_ins: tuple[StandIn, StandIn]) -> Iterator[StandIn]:
+    """Another server on another port. It wants ``OTHER_TOKEN`` and must never see ``TOKEN``."""
+    stand_ins[1].take_bearers()
+    yield stand_ins[1]
+    assert TOKEN not in stand_ins[1].take_bearers()
 
 
 @pytest.fixture
@@ -123,10 +165,10 @@ def stored(store: Store, server_id: int) -> tuple[McpServer | None, str]:
     return store.mcp_server(server_id), approval_book(store).home(server_id)
 
 
-def refused(response: Any) -> bool:
+def refused(response: Any, reason: str = EVERY_ENTITY) -> bool:
     """The answer names the correction and repeats no token."""
     assert TOKEN not in response.text and OTHER_TOKEN not in response.text
-    return bool(response.status_code == 400 and response.json()["detail"] == EVERY_ENTITY)
+    return bool(response.status_code == 400 and response.json()["detail"] == reason)
 
 
 def wait_for_status(client: TestClient) -> list[dict[str, Any]]:
@@ -224,8 +266,12 @@ def test_custom_paths_and_generic_servers_work_as_before(store: Store, home: Sta
     assert listed["status"] == generic["status"] and not listed["home_assistant"]
     assert home.take() == []
 
-    # With the address for Assist the same word is accepted.
-    named = client.patch(path, json={"url": home.url(ASSIST), "home_assistant": True}).json()
+    # With the address for Assist the same word is accepted. Nobody said that this entry is
+    # Home Assistant, so its token goes on to another path only when it is given again.
+    change = {"url": home.url(ASSIST), "home_assistant": True}
+    assert refused(client.patch(path, json=change), TOKEN_STAYS)
+    assert stored(store, generic["id"]) == before and home.take() == []
+    named = client.patch(path, json={**change, "token": TOKEN}).json()
     assert named["home_assistant"] and named["status"]["state"] == "connected"
     assert home.take() == home.listed(ASSIST)
 
@@ -246,8 +292,17 @@ def test_a_named_home_assistant_cannot_move_to_every_entity(store: Store, home: 
     assert listed["home_assistant"] and listed["status"] == created["status"]
     assert home.take() == []
 
-    # Without the owner's word a new address is a server nobody named: each call waits.
-    moved = client.patch(path, json={"url": home.url(ALL)}).json()
+    # A new address alone does not turn the home's Home Assistant into a server for every entity.
+    assert refused(client.patch(path, json={"url": home.url(ALL)}))
+    assert refused(client.patch(path, json={"url": home.url(ALL), "token": TOKEN}))
+    assert stored(store, created["id"]) == before and home.take() == []
+
+    # The owner can set it up as a server of its own: without the word and with its token given
+    # again. Each of its calls then waits, and the word does not come back for this address.
+    plain = {"url": home.url(ALL), "home_assistant": False}
+    assert refused(client.patch(path, json=plain), TOKEN_STAYS)
+    assert stored(store, created["id"]) == before and home.take() == []
+    moved = client.patch(path, json={**plain, "token": TOKEN}).json()
     assert not moved["home_assistant"] and moved["status"]["state"] == "connected"
     assert home.take() == home.listed(ALL)
     assert refused(client.patch(path, json={"home_assistant": True}))
@@ -272,7 +327,7 @@ def saved_earlier(
 
 
 def test_an_entry_saved_earlier_stays_for_correction_without_any_contact(
-    tmp_path: Path, home: StandIn
+    tmp_path: Path, home: StandIn, elsewhere: StandIn
 ) -> None:
     database = tmp_path / "pebbo.sqlite3"
     server_id = saved_earlier(database, home)
@@ -296,8 +351,19 @@ def test_an_entry_saved_earlier_stays_for_correction_without_any_contact(
             {"enabled": True},
             {"url": home.url(ALL)},
             {"url": home.url("/api/mcp/"), "home_assistant": True},
+            {"url": home.url("//api/mcp"), "token": OTHER_TOKEN},
+            {"url": elsewhere.url(ALL), "token": OTHER_TOKEN},
         ):
             assert refused(client.patch(path, json=change)), change
+        # Its token stays with its address: only the path for Assist on the same server keeps it.
+        for target in (
+            elsewhere.url(ASSIST),
+            home.url(CUSTOM),
+            home.url(f"{ASSIST}?set=all"),
+            home.url(ASSIST).replace("127.0.0.1", "localhost"),
+            home.url(ASSIST).replace("http://", "https://"),
+        ):
+            assert refused(client.patch(path, json={"url": target}), TOKEN_STAYS), target
         assert stored(store, server_id) == before
 
         # Switching it off and other choices of the owner stay possible, and it stays off.
@@ -316,7 +382,7 @@ def test_an_entry_saved_earlier_stays_for_correction_without_any_contact(
         assert home.take() == home.listed(ASSIST)
         named = client.patch(path, json={"home_assistant": True}).json()
         assert named["home_assistant"] and named["status"]["live_context"]
-        assert home.take() == home.listed(ASSIST)
+        assert home.take_bearers() == [TOKEN] * (2 * home.listing)
     server, _word = stored(store, server_id)
     assert server is not None and (server.token, server.url) == (TOKEN, home.url(ASSIST))
     store.close()
@@ -349,36 +415,147 @@ def test_an_entry_saved_earlier_and_switched_off_is_not_switched_on(tmp_path: Pa
     store.close()
 
 
-def test_withdrawing_the_word_or_removing_the_entry_stays_possible(tmp_path: Path, home: StandIn) -> None:
+def test_withdrawing_the_word_does_not_turn_it_into_a_server_for_every_entity(
+    tmp_path: Path, home: StandIn
+) -> None:
     database = tmp_path / "pebbo.sqlite3"
     server_id = saved_earlier(database, home)
     path = f"{ROUTE}/{server_id}"
     store = Store(database)
+    server, _word = stored(store, server_id)
+    assert server is not None
 
     with local_client(create_app(store=store)) as client:
         wait_for_status(client)
+        # The owner takes the word back. Nobody set this entry up as a server of its own, so
+        # Pebbo does not start to ask it for every entity.
+        plain = client.patch(path, json={"home_assistant": False})
+        assert plain.status_code == 200 and TOKEN not in plain.text
+        assert not plain.json()["home_assistant"] and plain.json()["enabled"]
+        assert plain.json()["status"]["state"] == "error"
+        assert plain.json()["status"]["message"] == EVERY_ENTITY
+        assert stored(store, server_id) == (server, held_anchor(server))
+        again = client.post(f"{path}/refresh").json()
+        assert again["status"]["message"] == EVERY_ENTITY and again["status"]["tools"] == []
+        # Saying it twice changes nothing, and nothing that would use the entry is accepted.
+        assert client.patch(path, json={"home_assistant": False}).status_code == 200
+        for change in (
+            {"home_assistant": True},
+            {"enabled": True},
+            {"token": OTHER_TOKEN},
+            {"url": home.url(ALL)},
+            {"url": home.url("//api/mcp"), "token": TOKEN},
+            {"home_assistant": False, "enabled": True},
+        ):
+            assert refused(client.patch(path, json=change)), change
+        assert stored(store, server_id) == (server, held_anchor(server))
         assert home.take() == []
-        # Without the word it is a server like any other: connected, and each call waits.
-        plain = client.patch(path, json={"home_assistant": False}).json()
-        assert not plain["home_assistant"] and plain["status"]["state"] == "connected"
-        assert home.take() == home.listed(ALL)
-        # The word does not come back for this address.
-        assert refused(client.patch(path, json={"home_assistant": True}))
-        assert not client.get(ROUTE).json()[0]["home_assistant"]
-        assert home.take() == []
-        assert client.delete(path).status_code == 204
-        assert client.get(ROUTE).json() == [] and home.take() == []
     store.close()
 
-    # An entry that is still refused can be removed as well, and leaves no word behind.
-    other = tmp_path / "other.sqlite3"
-    server_id = saved_earlier(other, home)
-    store = Store(other)
+    # Also after a restart, and with the owner's other choices for it.
+    store = Store(database)
     with local_client(create_app(store=store)) as client:
-        wait_for_status(client)
-        assert client.delete(f"{ROUTE}/{server_id}").status_code == 204
-    assert stored(store, server_id) == (None, "")
+        [entry] = wait_for_status(client)
+        assert entry["status"]["message"] == EVERY_ENTITY and not entry["home_assistant"]
+        renamed = client.patch(path, json={"name": "Haus", "permission": "owner"}).json()
+        assert (renamed["name"], renamed["permission"]) == ("Haus", "owner")
+        assert renamed["status"]["message"] == EVERY_ENTITY
+        off = client.patch(path, json={"enabled": False}).json()
+        assert off["status"]["state"] == "disabled"
+        assert refused(client.patch(path, json={"enabled": True}))
+        assert home.take() == []
+
+        # The address for Assist on the same server keeps the token. The owner names it again.
+        corrected = client.patch(path, json={"url": home.url(ASSIST), "enabled": True}).json()
+        assert corrected["status"]["state"] == "connected" and not corrected["home_assistant"]
+        assert home.take() == home.listed(ASSIST)
+        named = client.patch(path, json={"home_assistant": True}).json()
+        assert named["home_assistant"] and home.take() == home.listed(ASSIST)
+    store.close()
+
+
+def test_a_refused_entry_can_be_removed_and_leaves_no_word(tmp_path: Path, home: StandIn) -> None:
+    for withdrawn in (False, True):
+        database = tmp_path / f"pebbo-{withdrawn}.sqlite3"
+        server_id = saved_earlier(database, home)
+        store = Store(database)
+        with local_client(create_app(store=store)) as client:
+            wait_for_status(client)
+            if withdrawn:
+                assert client.patch(f"{ROUTE}/{server_id}", json={"home_assistant": False}).status_code == 200
+            assert client.delete(f"{ROUTE}/{server_id}").status_code == 204
+            assert client.get(ROUTE).json() == []
+        assert stored(store, server_id) == (None, "")
+        store.close()
     assert home.take() == []
+
+
+# A stored token and its address -----------------------------------------------
+
+
+def test_a_stored_token_does_not_follow_an_entry_to_another_address(
+    store: Store, home: StandIn, elsewhere: StandIn
+) -> None:
+    client = local_client(create_app(store=store))
+    created = client.post(ROUTE, json={"name": "Werkstatt", "url": home.url("/mcp"), "token": TOKEN}).json()
+    assert created["status"]["state"] == "connected"
+    path = f"{ROUTE}/{created['id']}"
+    before = stored(store, created["id"])
+    home.take_bearers()
+    port = home.base.rsplit(":", 1)[1]
+
+    # An old page, and the address field of a new one, send nothing but the address.
+    for target in (
+        elsewhere.url("/mcp"),  # another port
+        f"http://localhost:{port}/mcp",  # another host name
+        f"http://127.0.0.2:{port}/mcp",  # another host
+        f"https://127.0.0.1:{port}/mcp",  # another scheme
+        f"http://someone@127.0.0.1:{port}/mcp",  # a user name
+        home.url("/other"),  # another path on the same server
+        home.url("/mcp/"),
+        home.url("/mcp?set=all"),
+    ):
+        assert refused(client.patch(path, json={"url": target}), TOKEN_STAYS), target
+        assert refused(client.patch(path, json={"url": target, "enabled": True, "name": "Neu"}), TOKEN_STAYS)
+    assert stored(store, created["id"]) == before
+    assert client.get(ROUTE).json()[0]["status"] == created["status"]
+    assert home.take_bearers() == [] and elsewhere.take_bearers() == []
+    # The address it has is no other address.
+    assert client.patch(path, json={"url": home.url("/mcp")}).status_code == 200
+    assert home.take_bearers() == [TOKEN] * home.listing
+
+    # With a token of its own the other server is asked, and only with that one.
+    moved = client.patch(path, json={"url": elsewhere.url("/mcp"), "token": OTHER_TOKEN}).json()
+    assert moved["status"]["state"] == "connected" and moved["has_token"]
+    assert elsewhere.take_bearers() == [OTHER_TOKEN] * elsewhere.listing
+    assert home.take_bearers() == []
+
+    # Removing the token is the other way to say that it must not go along.
+    bare = client.patch(path, json={"url": home.url("/mcp"), "token": ""}).json()
+    assert not bare["has_token"] and bare["status"]["message"] == TOKEN_REFUSED
+    sent = home.take_bearers()
+    assert sent and set(sent) == {None}
+    # Without a stored token there is nothing to pass on.
+    assert client.patch(path, json={"url": home.url("/other")}).status_code == 200
+    assert set(home.take_bearers()) == {None} and elsewhere.take_bearers() == []
+
+
+def test_a_token_that_cannot_be_read_stays_with_its_address_too(
+    tmp_path: Path, home: StandIn, elsewhere: StandIn
+) -> None:
+    database = tmp_path / "pebbo.sqlite3"
+    store = Store(database)
+    server = store.add_mcp_server("Werkstatt", home.url("/mcp"), TOKEN)
+    store.close()
+    (tmp_path / "keys").rename(tmp_path / "keys set aside")
+    store = Store(database)
+    locked = store.mcp_server(server.id)
+    assert locked is not None and (locked.token, locked.locked) == ("", True)
+
+    client = local_client(create_app(store=store))
+    assert refused(client.patch(f"{ROUTE}/{server.id}", json={"url": elsewhere.url("/mcp")}), TOKEN_STAYS)
+    assert stored(store, server.id) == (locked, "")
+    assert home.take_bearers() == [] and elsewhere.take_bearers() == []
     store.close()
 
 
@@ -424,6 +601,15 @@ def test_nothing_is_listed_previewed_or_done_while_the_address_is_refused(
     asyncio.run(integrations.refresh())
     assert home.take() == []
 
+    # Taking the word back does not make it a server for every entity again.
+    set_home(store, server, False)
+    assert not is_home(store, server)
+    status = asyncio.run(McpTools(store, ToolRegistry()).refresh_server(server.id))
+    assert (status.state, status.message) == ("error", EVERY_ENTITY)
+    with pytest.raises(Exception, match="Assist"):
+        asyncio.run(integrations.call(server.id, "HassTurnOn", lamp))
+    assert home.take() == []
+
 
 def test_a_refused_entry_opens_no_public_host(store: Store) -> None:
     opened: list[str] = []
@@ -453,12 +639,16 @@ def test_doctor_names_the_correction_without_contacting_the_server(tmp_path: Pat
     saved_earlier(database, home)
     store = Store(database)
     store.add_mcp_server("Werkstatt", home.url(ALL), TOKEN)  # Not named: checked as before.
+    withdrawn = store.add_mcp_server("Früher", home.url(ALL), TOKEN)
+    set_home(store, withdrawn, True)
+    set_home(store, withdrawn, False)
     store.close()
 
     report = Report("doctor", tmp_path)
-    named, generic = doctor._servers(database, report)
+    named, generic, held = doctor._servers(database, report)
 
-    assert named.status == "error" and "every entity" in named.message
-    assert ASSIST in named.fix and TOKEN not in named.message + named.fix
+    for item in (named, held):
+        assert item.status == "error" and "every entity" in item.message
+        assert ASSIST in item.fix and TOKEN not in item.message + item.fix
     assert generic.status == "ok"
     assert home.take() == home.listed(ALL)  # Only the server nobody named was asked.

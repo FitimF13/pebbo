@@ -377,6 +377,8 @@ export const en: Messages = {
     turnOn: 'Turn on',
     changeAddress: 'Change address',
     newAddress: (name) => `New address for ${name}`,
+    addressToken: (name) => `Access token for the new address of ${name}`,
+    addressTokenExample: 'Token for the new address',
     changeToken: 'Change token',
     newToken: (name) => `New token for ${name}`,
     removeQuestion: (name) => `Really remove this integration: ${name}? Its tools and the stored token are lost.`,

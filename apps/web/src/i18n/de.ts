@@ -386,6 +386,8 @@ export const de = {
     turnOn: 'Einschalten',
     changeAddress: 'Adresse ändern',
     newAddress: (name: string) => `Neue Adresse für ${name}`,
+    addressToken: (name: string) => `Zugangstoken für die neue Adresse von ${name}`,
+    addressTokenExample: 'Token für die neue Adresse',
     changeToken: 'Token ändern',
     newToken: (name: string) => `Neuer Token für ${name}`,
     removeQuestion: (name: string) =>

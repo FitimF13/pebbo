@@ -384,21 +384,21 @@ def _servers(database: Path, report: Report) -> list[Item]:
     return [asyncio.run(_server(server, homes.get(server.id, ""))) for server in servers]
 
 
-async def _server(server: McpServer, named: str = "") -> Item:
-    """Check one integration. ``named`` is what the owner's word for it is tied to, if any."""
+async def _server(server: McpServer, word: str = "") -> Item:
+    """Check one integration. ``word`` is what the approvals book holds for it, if anything."""
     from pebbo.tools import mcp
 
     # The owner chose the name, so the report uses the number the core logs as well.
     name = f"integration_{server.id}"
     if not server.enabled:
         return Item(name, "skipped", "This integration is switched off.")
-    if named == mcp.home_anchor(server) and mcp.every_entity(server.url):
+    if mcp.refused_word(word, server):
         # The core does not connect to it either, so doctor does not.
         return Item(
             name,
             "error",
-            f"This integration is the home's Home Assistant but uses {mcp.EVERY_ENTITY_PATH}, which "
-            "reaches every entity. Pebbo does not connect to it.",
+            f"This integration is or was named as the home's Home Assistant but uses "
+            f"{mcp.EVERY_ENTITY_PATH}, which reaches every entity. Pebbo does not connect to it.",
             f"In the control centre, change its address to end in {mcp.ASSIST_PATH}, the devices "
             "exposed to Assist, and name it as the home's Home Assistant again.",
         )
