@@ -24,7 +24,14 @@ Pebbo downloads these models once and then runs them locally. Each keeps its own
 | pywin32 | Dependency of the MCP SDK on Windows | PSF | PyPI |
 | cryptography | Encrypting stored credentials with Fernet (decision 109). Already installed as a dependency of the WebRTC library and PyJWT, now also used directly. Version 50.0.2, published 2026-09-30. It computes locally and Pebbo uses no part of it that opens a connection; no telemetry was found in the installed sources. | Apache-2.0 or BSD-3-Clause | [pyca/cryptography](https://github.com/pyca/cryptography) |
 
-Home Assistant and Music Assistant run as separate programs and are not bundled.
+Home Assistant and Music Assistant run as separate programs and are not bundled. The [home stack](home-stack.md) lets Docker download their images from the projects' own registry onto the owner's computer, pinned by digest:
+
+| Image | Used for | Licence | Source |
+| --- | --- | --- | --- |
+| `ghcr.io/home-assistant/home-assistant` 2026.12.2 | Smart home hub of the home stack, and the Python that runs Pebbo's three helper scripts | Apache-2.0 | [home-assistant/core](https://github.com/home-assistant/core) |
+| `ghcr.io/music-assistant/server` 2.10.16 | Music server of the home stack | Apache-2.0. Its image contains an FFmpeg built with GPL and non-free options, see the [licence note](home-stack.md#audit-of-2026-12-23) | [music-assistant/server](https://github.com/music-assistant/server) |
+
+Both were audited for outbound calls on 2026-12-23 and run without a route to the internet.
 
 ## Software for the phone app and the control centre
 

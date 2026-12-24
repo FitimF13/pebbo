@@ -50,6 +50,10 @@ _Avoid_: Client, terminal, satellite
 Optional extra hardware or an external provider that an instance uses for heavier thinking or speech.
 _Avoid_: Node, GPU server
 
+**Home stack**:
+The Home Assistant and Music Assistant that Pebbo installs and runs itself for an instance, in containers that only the instance's computer reaches and that have no way to the internet. An owner who already runs Home Assistant connects that one instead.
+_Avoid_: Smart home server, bundle, add-on
+
 **Relay**:
 The optional outside helper that lets phones reach a home instance away from home, without seeing household data.
 _Avoid_: Cloud, proxy, tunnel
