@@ -766,7 +766,7 @@ def test_an_error_frame_of_speech_synthesis_keeps_its_reduced_text() -> None:
 PATIENCE_SECONDS = 2.0
 
 
-def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPatch) -> None:
     """A simulated measurement: how often a request has to be said, and when its answer starts.
 
     The clock starts when speech recognition delivers the last transcript of a request. A person
@@ -830,11 +830,10 @@ def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPat
     def median(name: str, column: int) -> float:
         return statistics.median(run[column] for run in results[name])
 
-    with capsys.disabled():
-        print("\nrequest                                  said  caption ms  first sound ms  in all s")
-        for name in results:
-            said, shown, spoke = median(name, 0), median(name, 1) * 1000, median(name, 2) * 1000
-            print(f"{name:40} {said:4.0f}  {shown:10.0f}  {spoke:14.0f}  {median(name, 3):8.2f}")
+    print("\nrequest                                  said  caption ms  first sound ms  in all s")
+    for name in results:
+        said, shown, spoke = median(name, 0), median(name, 1) * 1000, median(name, 2) * 1000
+        print(f"{name:40} {said:4.0f}  {shown:10.0f}  {spoke:14.0f}  {median(name, 3):8.2f}")
     assert [run[0] for run in results["no announcement"]] == [1] * rounds
     assert [run[0] for run in results["over an announcement, other words"]] == [1] * rounds
     assert [run[0] for run in results["over an announcement, one of its words"]] == [2] * rounds
