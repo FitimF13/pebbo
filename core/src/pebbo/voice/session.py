@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 from loguru import logger
 
+from pebbo.delivery import delivery_for
 from pebbo.people.speaker import (
     LEARN_THRESHOLD,
     MATCH_THRESHOLD,
@@ -198,6 +199,9 @@ class ConversationState:
     turns: list[SpokenTurn] = field(default_factory=list)
     # Grows with every turn and conversation, so audio can be told apart by the turn it is from.
     turn_count: int = 0
+    # What this conversation's voices are reported with, so Pebbo says a private reminder only
+    # in the conversation in which it recognised the person (pebbo.delivery).
+    voice_source: object = field(default_factory=object, repr=False, compare=False)
     _voices: list[Voice] = field(default_factory=list)
     _heard: int = 0
     _applied: int = 0
@@ -224,9 +228,14 @@ class ConversationState:
         # Once the turn was handled, a voice identified later no longer makes it the person's.
         return turn.surely_from == person_id if turn.settled else turn.spoken_by(person_id)
 
-    def speech_began(self) -> None:
-        """Someone started to speak. Until their audio is in, nobody knows who it is."""
+    def speech_began(self) -> int:
+        """Someone started to speak. Until their audio is in, nobody knows who it is.
+
+        Until then Pebbo also says nothing private anywhere (``pebbo.delivery``). Returns a
+        ticket for :meth:`identify_in_background` or :meth:`speech_dropped`.
+        """
         self._speaking = True
+        return delivery_for(self.store).whereabouts.voice_started(self.voice_source)
 
     def begin_turn(self, message: dict[str, Any]) -> SpokenTurn:
         """Tie the voices heard since the last turn to this one."""
@@ -254,6 +263,10 @@ class ConversationState:
             marked.append(copy)
         return marked
 
+    def speech_dropped(self, ticket: int) -> None:
+        """Nobody will learn whose speech it was: the conversation ended in the middle of it."""
+        delivery_for(self.store).whereabouts.voice_unclear(ticket)
+
     def identify_in_background(
         self,
         samples: np.ndarray,
@@ -261,6 +274,7 @@ class ConversationState:
         fresh: bool = True,
         alone: np.ndarray | None = None,
         whole: bool = True,
+        ticket: int | None = None,
     ) -> None:
         """Identify the speaker of an utterance without blocking the audio pipeline.
 
@@ -268,10 +282,16 @@ class ConversationState:
         not all of the speech since. When they also hold the stretches of speech heard just
         before, ``alone`` is the newest stretch without them. It is identified on its own as
         well, so that a second voice does not pass as the first. ``whole`` is false when the
-        newest stretch was not heard completely or lies in more than one turn.
+        newest stretch was not heard completely or lies in more than one turn. ``ticket`` is
+        what :meth:`speech_began` returned for the newest stretch.
         """
         self._speaking = False
+        heard = delivery_for(self.store).whereabouts
+        if ticket is not None:
+            heard.voice_ended(ticket)
         if self.recognizer is None:
+            if ticket is not None:
+                heard.voice_unclear(ticket)
             return
         self._heard += 1
         voice = Voice(self._heard, fresh and whole, joined=alone is not None, whole=whole)
@@ -280,7 +300,7 @@ class ConversationState:
             # Which voices were left out is no longer known, so this turn is nobody's for sure.
             del self._voices[0]
             self._voices[0].fresh = self._voices[0].whole = False
-        task = self._pending = asyncio.create_task(self._identify(samples, voice, alone))
+        task = self._pending = asyncio.create_task(self._identify(samples, voice, alone, ticket))
         self._identifying.add(task)
         task.add_done_callback(self._identifying.discard)
 
@@ -297,7 +317,27 @@ class ConversationState:
         if late:
             logger.debug("Speaker identification is still running")
 
-    async def _identify(self, samples: np.ndarray, voice: Voice, alone: np.ndarray | None = None) -> None:
+    def _report(self, ticket: int | None, own: Identification | None, whole: bool) -> None:
+        """Tell the delivery service whose voice a stretch of speech was, judged on its own.
+
+        Only a match counts for a person. A guest, a voice too short or too uncertain to
+        tell and a failed identification all mean that someone else may be listening.
+        """
+        if ticket is None:
+            return
+        heard = delivery_for(self.store).whereabouts
+        if own is not None and own.person_id is not None:
+            heard.voice_recognised(ticket, own.person_id, clean=whole)
+        else:
+            heard.voice_unclear(ticket)
+
+    async def _identify(
+        self,
+        samples: np.ndarray,
+        voice: Voice,
+        alone: np.ndarray | None = None,
+        ticket: int | None = None,
+    ) -> None:
         recognizer = self.recognizer
         if recognizer is None:
             return
@@ -308,13 +348,19 @@ class ConversationState:
             result = recognizer.identify(samples) if len(samples) else None
             if alone is None:
                 return result, result
+            # The only check besides the joint one: the newest stretch on its own.
             return result, recognizer.identify(alone) if len(alone) else None
 
         try:
             result, own = await asyncio.to_thread(identify)
+        except BaseException:
+            self._report(ticket, None, voice.whole)
+            raise
         finally:
             # Also after a failure: an open identification would otherwise look like a running one.
             voice.done = True
+        # Whether Pebbo may say something private depends on the newest stretch alone.
+        self._report(ticket, own, voice.whole)
         voice.too_short = result is None
         voice.person_id = result.person_id if result is not None else None
         voice.unclear = result is not None and _unclear(result, seconds)

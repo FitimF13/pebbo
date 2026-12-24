@@ -31,7 +31,7 @@ How it works:
 - **Erinnerungen:** your open reminders. Swipe down to refresh, tap the bin to cancel one.
 - **Gedächtnis:** what Pebbo knows about you and where it comes from. Summaries Pebbo no longer uses are marked. Deleting a fact also stops the use of earlier summaries. Tap the bin to delete an entry.
 - **Einstellungen:** who this phone belongs to, the Pebbo it talks to and whether it answers, the language, and **Entkoppeln**. If Pebbo cannot be reached while unpairing, the phone still forgets its access, and the app says to remove the phone in the control centre too.
-- **Due reminders:** while the app is open, it asks Pebbo every 15 seconds for reminders that became due. They appear at the top of the chat, the phone vibrates, and **Gesehen** acknowledges them. An acknowledged reminder counts as delivered, so Pebbo does not say it out loud later. When the app is closed, reminders are only spoken by Pebbo, because push notifications are not built yet.
+- **Due reminders:** while the app is open, it asks Pebbo every 15 seconds for its person's outbox: the due reminders Pebbo could not say out loud, and those it said a few minutes ago (see [delivering reminders](delivery.md)). They appear at the top of the chat, the phone vibrates, and **Gesehen** acknowledges the reminders that are shown, for all phones of the person. They wait in the outbox until then, also while the app is closed, because push notifications are not built yet.
 - Light and dark mode follow the phone's setting.
 
 ### Languages
@@ -86,8 +86,9 @@ All routes are under `/api/app/` and, except pairing, need `Authorization: Beare
 | `GET /reminders`, `DELETE /reminders/{id}` | The person's open reminders, cancel one |
 | `GET /memories`, `DELETE /memories/{id}` | The person's memories, delete one |
 | `POST /chat` `{text}` | Pebbo's answer `{answer, emotion, actions}`. `actions` are the confirmations of what Pebbo did. `text` has 1 to 1000 characters after trimming. |
-| `GET /notifications` | Reminders that became due since the phone last acknowledged |
-| `POST /notifications/ack` `{until}` | Acknowledge everything due up to `until` (Unix time) |
+| `GET /notifications` | The person's outbox of due reminders |
+| `POST /notifications/ack` `{ids}` | Acknowledge the entries with these numbers, as far as this phone was given them |
+| `GET /delivery`, `PUT /delivery/settings`, `PUT /delivery/away`, `PUT /reminders/{id}/urgent` | The person's delivery settings, place, away switch and urgent reminders, see [delivering reminders](delivery.md#app-api) |
 | `GET /approvals` | The [approvals](approvals.md) the person asked for or is to decide |
 | `POST /approvals/{id}` `{approve}` | Approve, turn down or withdraw one. The core checks this pairing, the person and their role again, also right before the call starts, and runs only the call it stored. |
 
@@ -179,14 +180,14 @@ These parts of phase 4 need external accounts or services and are not built yet:
 - **Push notifications while the app is closed:** the push gateway for the App Store app, Apple Push Notification service, UnifiedPush or Firebase Cloud Messaging, and the end-to-end encryption of notifications (see [architecture](architecture.md#network-and-outbound-policy)). Until then, due reminders reach the phone only while the app is open.
 - **Away from home:** the relay on the VPS (decision 38). The app works only on the home network.
 - **App Store release** and signed builds through Codemagic (decision 29), with a demo mode for the review (phase 8).
-- **Presence-based delivery:** deciding between speaking and pushing by where the person is.
+- **Delivery settings in the app:** the core decides between speaking and the phone outbox by where the person is (decision 108), but the app has no screens for the delivery settings, the away switch and urgency yet.
 
 Also not in this first version: talking to Pebbo by voice in the app, a screen for approvals (the core's routes exist, see [approvals](approvals.md), but the app does not use them and their types are not in the contracts package yet), routines, switching between home and office, widgets and quick actions, and summaries of text chats. The chat can teach and manage routines, but the app has no list of them yet.
 
 ## Tests
 
-- Core (`core/tests/test_phones.py`, offline with the network guard): pairing, single-use and expiring codes, wrong-code limit, hashed storage, token checks, immediate revocation, the access policy (app API from the home network yes, from public addresses no, control centre from the home network no), chat with a fake model including tools, history and model errors, scoping of one person's data, and due reminders.
-- Core (`core/tests/test_chat_pairing.py`, offline with a fake model): a chat ends with its pairing however it ends, reused phone and person numbers start an empty chat, a pairing that ends while Pebbo decides or answers stops the action and the answer, routine drafts, the chat's own check of the pairing, and invalid tokens, messages, ids and times.
+- Core (`core/tests/test_phones.py`, offline with the network guard): pairing, single-use and expiring codes, wrong-code limit, hashed storage, token checks, immediate revocation, the access policy (app API from the home network yes, from public addresses no, control centre from the home network no), chat with a fake model including tools, history and model errors, and scoping of one person's data. The outbox, acknowledgements and delivery settings are covered in `core/tests/test_delivery.py`.
+- Core (`core/tests/test_chat_pairing.py`, offline with a fake model): a chat ends with its pairing however it ends, reused phone and person numbers start an empty chat, a pairing that ends while Pebbo decides or answers stops the action and the answer, routine drafts, the chat's own check of the pairing, and invalid tokens, messages, and ids.
 - Routines in the chat (`core/tests/test_routine_chat.py`, against a scripted model on 127.0.0.1 and a simulated home): teaching to deletion, questions and unclear answers, several phones and people, stale questions, approvals, and failures of every model request.
 - Approvals (`core/tests/test_approvals.py`): which phone may see, approve, turn down or withdraw a request, also after a role changed or the phone was removed.
 - Control centre (`apps/web/src/control/Phones.test.tsx`): creating a pairing with code and local QR code, the warning when the core only listens locally, closing the code once used, and removing a phone.

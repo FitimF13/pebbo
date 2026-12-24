@@ -45,7 +45,7 @@ describe('createClient', () => {
     const reply = await client.chat('Merk dir, ich mag Tee');
     await client.reminders();
     await client.deleteMemory(5);
-    await client.acknowledge(1700000000);
+    await client.acknowledge([4, 9]);
 
     expect(reply.actions).toEqual(['Hab ich mir gemerkt: Mag Tee.']);
     expect(core.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
@@ -56,7 +56,28 @@ describe('createClient', () => {
     ]);
     expect(core.calls.every((call) => call.headers.Authorization === 'Bearer geheim')).toBe(true);
     expect(core.calls[0]?.body).toEqual({ text: 'Merk dir, ich mag Tee' });
-    expect(core.calls[3]?.body).toEqual({ until: 1700000000 });
+    expect(core.calls[3]?.body).toEqual({ ids: [4, 9] });
+  });
+
+  test('acknowledges a long outbox in parts the core accepts', async () => {
+    const core = fakeCore(() => new Response(null, { status: 204 }));
+    const ids = Array.from({ length: 1201 }, (_, index) => index + 1);
+
+    await clientFor(core.fetch).acknowledge(ids);
+
+    const sent = core.calls.map((call) => (call.body as { ids: number[] }).ids);
+    expect(sent.map((part) => part.length)).toEqual([500, 500, 201]);
+    expect(sent.flat()).toEqual(ids);
+  });
+
+  test('stops acknowledging when a part fails, so nothing counts as seen by mistake', async () => {
+    let calls = 0;
+    const core = fakeCore(() => new Response(null, { status: (calls += 1) === 2 ? 503 : 204 }));
+    const ids = Array.from({ length: 1201 }, (_, index) => index + 1);
+
+    await expect(clientFor(core.fetch).acknowledge(ids)).rejects.toMatchObject({ code: 'unavailable' });
+
+    expect(core.calls).toHaveLength(2);
   });
 
   test('reports every failure as a code the app can translate', async () => {

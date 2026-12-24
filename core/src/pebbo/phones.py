@@ -14,24 +14,25 @@ only on this computer. Details: docs/phone.md.
 # No "from __future__ import annotations": FastAPI must see the local Session dependency type.
 import hashlib
 import ipaddress
-import math
 import os
 import secrets
 import socket
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Path
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request
 from loguru import logger
 from pydantic import BaseModel, Field, StringConstraints
 
-from pebbo import __version__, clock
-from pebbo.chat import ChatUnavailable, NotPaired, TextChat
+from pebbo import __version__
+from pebbo.chat import ChatUnavailable, TextChat
+from pebbo.chat import NotPaired as ChatNotPaired
 from pebbo.config import ServerConfig
 from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
-from pebbo.store import Person, Phone, Reminder, Role, Store
+from pebbo.delivery import NotPaired, delivery_for
+from pebbo.delivery.api import OutboxItemOut, ReminderNumber, delivery_routes, outbox_item
+from pebbo.store import Person, Phone, Role, Store
 
 if TYPE_CHECKING:
     from pebbo.approvals.service import Approvals
@@ -245,32 +246,13 @@ class ChatOut(BaseModel):
     actions: list[str]
 
 
-class NotificationOut(BaseModel):
-    id: int
-    kind: Literal["reminder"]
-    text: str
-    due_at: float
-    due_text: str
-
-
 class AcknowledgeIn(BaseModel):
-    # Everything due up to this time was shown.
-    until: float
+    # The entries the person saw. A phone can only acknowledge what it was given.
+    ids: list[ReminderNumber] = Field(max_length=500)
 
 
 def _person_info(person: Person) -> PersonInfo:
     return PersonInfo(id=person.id, name=person.name, role=person.role)
-
-
-def _notification(reminder: Reminder) -> NotificationOut:
-    due = datetime.fromtimestamp(reminder.due_at, clock.timezone())
-    return NotificationOut(
-        id=reminder.id,
-        kind="reminder",
-        text=reminder.text,
-        due_at=reminder.due_at,
-        due_text=clock.spoken_datetime(due),
-    )
 
 
 def _bearer(value: str) -> str:
@@ -281,11 +263,12 @@ def _bearer(value: str) -> str:
 def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals | None" = None) -> APIRouter:
     """The API of the phone app. Everything except pairing acts for the phone's person only."""
     router = APIRouter(prefix="/api/app")
+    reach = delivery_for(store)
 
     def not_paired() -> HTTPException:
         return HTTPException(401, NOT_PAIRED, headers={"WWW-Authenticate": "Bearer"})
 
-    def session(authorization: Annotated[str, Header()] = "") -> AppSession:
+    def session(request: Request, authorization: Annotated[str, Header()] = "") -> AppSession:
         token = _bearer(authorization)
         hashed = token_hash(token) if token else ""
         phone = store.phone_by_token_hash(hashed)
@@ -295,6 +278,8 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
         now = time.time()
         if phone.last_seen_at is None or now - phone.last_seen_at > _TOUCH_SECONDS:
             store.touch_phone(phone.id, now)
+        # A request with a valid token is a sign of where the phone is (pebbo.delivery).
+        reach.app_seen(phone, request)
         return AppSession(phone, person, hashed)
 
     Session = Annotated[AppSession, Depends(session)]
@@ -361,22 +346,29 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
             raise HTTPException(503, "Der Chat ist auf diesem Pebbo nicht eingerichtet.")
         try:
             reply = await chat.reply(current.phone.id, current.person, body.text, current.token_hash)
-        except NotPaired as error:
+        except ChatNotPaired as error:
             raise not_paired() from error
         except ChatUnavailable as error:
             raise HTTPException(503, "Pebbo kann gerade nicht nachdenken. Läuft Ollama?") from error
         return ChatOut(answer=reply.answer, emotion=reply.emotion, actions=reply.actions)
 
     @router.get("/notifications")
-    def notifications(current: Session) -> list[NotificationOut]:
-        return [_notification(reminder) for reminder in store.phone_notifications(current.phone)]
+    def notifications(current: Session) -> list[OutboxItemOut]:
+        """The person's phone outbox: due reminders that nobody acknowledged yet."""
+        try:
+            return [outbox_item(item) for item in reach.serve(current.token_hash)]
+        except NotPaired as error:
+            raise not_paired() from error
 
     @router.post("/notifications/ack", status_code=204)
     def acknowledge(body: AcknowledgeIn, current: Session) -> None:
-        if not math.isfinite(body.until):
-            raise HTTPException(422, "Das ist keine gültige Zeit.")
-        store.acknowledge_phone_notifications(current.phone.id, min(body.until, time.time()))
+        """Close the entries the person saw. Entries this phone was not given stay open."""
+        try:
+            reach.acknowledge(current.token_hash, body.ids)
+        except NotPaired as error:
+            raise not_paired() from error
 
+    router.include_router(delivery_routes(reach, session, not_paired))
     if approvals is not None:
         from pebbo.approvals.api import add_app_routes
 

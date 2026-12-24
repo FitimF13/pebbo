@@ -17,7 +17,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 - Memories per person, told apart by voice (CAM++), with guest mode for unknown voices.
 - Personal answers and actions need your voice in that very sentence. When Pebbo is not sure who spoke, it answers that sentence on its own, without the conversation before it, and asks you to say a request again.
 - Conversation summaries quote what the person clearly said, so a mistake in an answer does not come back later. After "Vergiss das" or "Forget that" earlier quotes are no longer used, while cancelling a reminder or switching off a light keeps them. A fact is deleted only if the sentence asks to forget it or says that it is no longer true; in doubt Pebbo asks. A corrected fact replaces the quotes that repeat the old one. "Vergiss das" said quickly after "Merk dir, ..." no longer deletes an older fact. Older summaries stay visible but unused.
-- Reminders in natural language ("in zwei Minuten", "morgen um acht"), spoken at the desk.
+- Reminders in natural language ("in zwei Minuten", "morgen um acht"). Pebbo says a due reminder only to the person it just recognised and when no other or unclear voice was heard, one reminder at a time, without a caption, and it stops when someone starts to speak. Otherwise and during quiet hours it waits in that person's phone app, and a reminder Pebbo said follows there after a few minutes, until it is acknowledged on the phone. See [delivering reminders](delivery.md).
 - Pebbo never claims to have done something it has not done: spoken confirmations come from the tools that ran.
 
 ### Act
@@ -35,7 +35,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 ### Phone
 
-- A native iOS and Android app (Expo): pair it with a code or the QR code from the control centre, chat with Pebbo by text with the same personality and tools, and see your reminders and memories. Due reminders show up while the app is open. The app speaks German and English, uses the platforms' own tab bar, headers and buttons, and works with screen readers, large text and reduced motion. It connects only to a Pebbo on the local network. See [phone app](phone.md).
+- A native iOS and Android app (Expo): pair it with a code or the QR code from the control centre, chat with Pebbo by text with the same personality and tools, and see your reminders and memories. Due reminders wait in the app until you acknowledge them, also those from before the update that were not acknowledged yet. Update the phone app together with the core: an older app can no longer acknowledge reminders. The app speaks German and English, uses the platforms' own tab bar, headers and buttons, and works with screen readers, large text and reduced motion. It connects only to a Pebbo on the local network. See [phone app](phone.md).
 
 ### Face and control centre
 
