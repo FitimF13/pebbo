@@ -656,7 +656,14 @@ def test_days_in_a_field_of_another_kind_are_never_dropped(
 
 @pytest.mark.parametrize(
     "extra",
-    [{"date": "2027-02-01"}, {"every": "2 weeks"}, {"interval": 2}, {"except": "Feiertage"}, {"once": False}],
+    [
+        {"date": "2027-02-01"},
+        {"every": "2 weeks"},
+        {"interval": 2},
+        {"except": "Feiertage"},
+        {"once": False},
+        {"repeat": "täglich"},
+    ],
     ids=str,
 )
 def test_a_trigger_or_condition_with_an_unknown_field_is_refused(
@@ -676,9 +683,7 @@ def test_a_range_on_a_clock_trigger_is_refused(store: Store, sara: Person, trigg
     assert said == "Eine Angabe zum Start habe ich nicht verstanden. Wann soll die Routine laufen?"
 
 
-@pytest.mark.parametrize(
-    "extra", [{"date": ""}, {"once": None}, {"rule": {}}, {"repeat": "täglich"}, {"who": "ich"}], ids=str
-)
+@pytest.mark.parametrize("extra", [{"date": ""}, {"once": None}, {"rule": {}}, {"who": "ich"}], ids=str)
 def test_a_field_that_limits_nothing_needs_no_question(
     store: Store, sara: Person, extra: dict[str, Any]
 ) -> None:
@@ -763,30 +768,47 @@ def test_a_part_of_the_wrong_kind_is_never_taken_for_an_empty_one(
     assert not routine_book(store).routines()
 
 
-SAME: list[dict[str, Any]] = [
-    {"description": "Jeden Montag um zwei"},
-    {"description": "Schaltet am Montag das Küchenlicht ein"},
-    {"repeat": "montags"},
-    {"weekday": [1]},
+# The same days in the fields a model mixes up. Nothing is lost there, wherever they stand.
+SAME_FIELDS: list[dict[str, Any]] = [
+    {"day": "Mo"},
     {"days": ["Mo"]},
+    {"weekday": [1]},
+    {"weekdays": "montags"},
 ]
+SAME_WORDS = [
+    "Jeden Montag um zwei",
+    "Am Montag um 14:00 Uhr.",
+    "montags",
+    "Jeden Mo. um 14 Uhr",
+    "Montag, 14:00",
+]
+MONDAY: dict[str, Any] = {"type": "time", "at": "14:00", "weekdays": ["Mo"]}
 
 
-@pytest.mark.parametrize("extra", SAME, ids=str)
+@pytest.mark.parametrize("extra", [*SAME_FIELDS, *({"description": words} for words in SAME_WORDS)], ids=str)
 def test_days_that_were_understood_already_need_no_question(
     home: Home, sara: Person, extra: dict[str, Any]
 ) -> None:
     phone = home.phone(sara)
-    monday_only = {"type": "time", "at": "14:00", "weekdays": ["Mo"]}
-    for routine in (
-        light(trigger=monday_only, **extra),
-        light(trigger=monday_only | extra),
-        lamp(extra) | {"trigger": monday_only},
-    ):
+    routines = [light(trigger=MONDAY, **extra), lamp(extra) | {"trigger": MONDAY}]
+    if "description" not in extra:
+        window = {"type": "time_window", "from": "13:00", "to": "15:00"}
+        routines += [light(trigger=extra | MONDAY), light(trigger=MONDAY, conditions=[window | extra])]
+    for routine in routines:
         said = phone.says("Jeden Montag um zwei das Licht an", TEACH, routine=routine)
         assert "Am Montag um 14:00" in said and said.endswith(SAVE_QUESTION)
     phone.says("Ja", YES)
     assert switched_days(home) == [0]
+
+
+@pytest.mark.parametrize("words", [*SAME_WORDS, "Mo"])
+@pytest.mark.parametrize("field", ["description", "repeat", "wochentage", "Weekdays", "days_of_week"])
+def test_a_trigger_or_condition_repeats_days_only_in_a_day_field(
+    store: Store, sara: Person, field: str, words: str
+) -> None:
+    assert taught(store, sara, trigger=MONDAY | {field: words}) == WORDS
+    for condition in (WEEKDAY, *OTHER_CONDITIONS[:4]):
+        assert taught(store, sara, trigger=MONDAY, conditions=[condition | {field: words}]) == WORDS
 
 
 def test_days_understood_in_a_condition_need_no_question_either(store: Store, sara: Person) -> None:
@@ -795,7 +817,7 @@ def test_days_understood_in_a_condition_need_no_question_either(store: Store, sa
         sara,
         trigger=EVENTS[0],
         conditions=[{"type": "weekday", "days": ["Mo"]}],
-        description="Wenn ich am Montag heimkomme",
+        description="Am Montag",
     )
     assert said == SAVE_QUESTION
 
@@ -810,14 +832,26 @@ def test_days_understood_in_a_condition_need_no_question_either(store: Store, sa
         "Jeden zweiten Montag",
         "Jeden 1. Montag im Monat",
         "werktags um zwei",
+        "alle zwei Wochen am Montag",
+        "every 2 weeks on Monday",
+        "einmalig am Montag",
+        "nächsten Montag",
+        "Montag um Ostern",
+        "Am 1 Montag",
+        "Montag 2",
+        "so und mo",
+        "Schaltet am Montag das Küchenlicht ein",
     ],
 )
 def test_days_that_differ_from_the_understood_ones_still_need_a_question(
     store: Store, sara: Person, words: str
 ) -> None:
-    trigger = CLOCKS[0] | {"weekdays": ["Mo"]}
-    assert taught(store, sara, trigger=trigger, description=words) == WORDS
-    assert taught(store, sara, trigger=trigger | {"description": words}) == WORDS
+    say = {"type": "say", "text": "Hallo", "description": words}
+    events = {"type": "tool", "tool": "list_events", "arguments": {"day": "heute", "description": words}}
+    assert taught(store, sara, trigger=MONDAY, description=words) == WORDS
+    assert taught(store, sara, trigger=MONDAY | {"description": words}) == WORDS
+    assert taught(store, sara, trigger=MONDAY, actions=[say]) == WORDS
+    assert taught(store, sara, trigger=MONDAY, actions=[events]) == WORDS
 
 
 @pytest.mark.parametrize("extra", [{"every": 2}, {"every": "2"}, {"interval": [2]}], ids=str)
@@ -837,18 +871,31 @@ def test_a_field_named_after_another_day_does_not_repeat_the_days(
     assert taught(store, sara, trigger=trigger, **extra) == WORDS
 
 
-@pytest.mark.parametrize("words", ["Mo bis Fr um zwei", "Mo - Fr um zwei"])
+@pytest.mark.parametrize(
+    "extra",
+    [{"day_of_month": 1}, {"interval_days": 1}, {"days_between": 1}, {"weekday_of_month": "Mo"}],
+    ids=str,
+)
+def test_a_longer_field_name_does_not_repeat_the_days(
+    store: Store, sara: Person, extra: dict[str, Any]
+) -> None:
+    assert taught(store, sara, trigger=MONDAY | extra) == WORDS
+    assert taught(store, sara, trigger=MONDAY, conditions=[OTHER_CONDITIONS[0] | extra]) == WORDS
+    assert taught(store, sara, trigger=MONDAY, **extra) == WORDS
+
+
+@pytest.mark.parametrize("words", ["Mo bis Fr um zwei", "Mo - Fr um zwei", "Montag bis Freitag", "Mo-Fr"])
 def test_a_range_is_not_its_two_ends(store: Store, sara: Person, words: str) -> None:
     trigger = CLOCKS[0] | {"weekdays": ["Mo", "Fr"]}
     assert taught(store, sara, trigger=trigger, description=words) == WORDS
 
 
-@pytest.mark.parametrize("words", ["So wie immer", "Licht für die Montage"])
+@pytest.mark.parametrize("words", ["So wie immer", "Licht für die Montage", "Montage", "Alle Montagelampen"])
 def test_ordinary_words_are_no_days(store: Store, sara: Person, words: str) -> None:
     assert taught(store, sara, trigger=CLOCKS[0], note=words) == SAVE_QUESTION
 
 
-@pytest.mark.parametrize("words", ["So um zwei", "So", "Mo wie immer"])
+@pytest.mark.parametrize("words", ["So um zwei", "So", "Mo wie immer", "Alle Montage", "an allen Montagen"])
 def test_a_short_day_is_still_one(store: Store, sara: Person, words: str) -> None:
     assert taught(store, sara, trigger=CLOCKS[0], note=words) == WORDS
 

@@ -131,20 +131,23 @@ _NAMED_DAYS = {
     **{name: set(range(5)) for name in _WORKDAYS},
     **{name: {5, 6} for name in _WEEKEND},
 }
-# "Montage" is work far more often than several Mondays.
+# "Montage" alone is work. Only "alle Montage" means the days.
+_MONDAYS = r"\balle\s+montage\b|\ballen\s+montagen\b"
 _LONG_DAYS = re.compile(
     "|".join(
         f"{name}(?!e)" if name == "montag" else name for name in _NAMED_DAYS if re.fullmatch(r"\w{6,}", name)
-    ),
+    )
+    + f"|{_MONDAYS}",
     re.IGNORECASE,
 )
 _SHORT_NAMES = frozenset(name for name in _DAY_NAMES if len(name) <= 5)
-# A sentence with one of these can mean other days than those it names, or not all of their dates.
-_NOT_JUST_THESE = re.compile(
-    r"[-–]|\d\.|\b(?:bis|to|through|until|ausser|außer|ohne|nicht|kein\w*|not|no|except|without|but|"
-    r"erste\w*|zweite\w*|dritte\w*|vierte\w*|letzte\w*|first|second|third|fourth|last|other)\b",
-    re.IGNORECASE,
-)
+# The fields a model mixes up with those that hold the days.
+_DAYS_FIELDS = frozenset({"day", "days", "weekday", "weekdays"})
+# A text of nothing but days and a time, such as "Jeden Montag um zwei".
+_HOUR = r"(?:\d{1,2}|eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)"
+_TIME = rf"(?:um\s+{_HOUR}(?:[:.]\d{{2}})?|\d{{1,2}}:\d{{2}})(?:\s+uhr)?"
+_DAY_OR_FILLER = rf"(?:{'|'.join(name for name in _NAMED_DAYS if name.isalpha())})\.?|jeden|am|und"
+_JUST_DAYS = re.compile(rf"(?:(?:{_TIME}|{_DAY_OR_FILLER})(?:[\s,]+|\.?$))+", re.IGNORECASE)
 _DAY_WORD = re.compile(r"(?<![^\W\d_])(?:days?(?:of\w*)?|tage?n?)(?![^\W\d_])", re.IGNORECASE)
 _CONDITION_FIELD = re.compile(r"condition|bedingung", re.IGNORECASE)
 _SELF = {"", "ich", "mich", "mir", "me", "self", "selbst", "du", "dich"}
@@ -265,7 +268,7 @@ def _days_in(text: str) -> set[int]:
     """The days of the week a text names, also within a sentence."""
     days: set[int] = set()
     for long_name in _LONG_DAYS.findall(text):
-        days |= _NAMED_DAYS[long_name.lower()]
+        days |= _NAMED_DAYS.get(long_name.lower(), {0})  # Only "alle Montage" is no name.
     words = re.findall(r"[^\W\d_]+", text)
     for word, following in zip(words, [*words[1:], ""], strict=False):
         # In a sentence a small "so" or "do" is an ordinary word, and so is "So wie".
@@ -284,12 +287,8 @@ def _names_a_day(value: Any) -> bool:
     return isinstance(value, str) and bool(_days_in(value))
 
 
-def _field_words(field: str) -> str:
-    return re.sub(r"(?<=[a-zäöü])(?=[A-Z])", " ", field)
-
-
 def _is_day_field(field: str) -> bool:
-    words = _field_words(field)
+    words = re.sub(r"(?<=[a-zäöü])(?=[A-Z])", " ", field)
     return bool(_DAY_WORD.search(words)) or _names_a_day(words)
 
 
@@ -315,23 +314,21 @@ def _understood_days(routine: dict[str, Any]) -> set[int]:
     return days
 
 
-def _only_repeats(field: str, value: Any, understood: set[int]) -> bool:
-    """Whether a field names just the days that limit the routine anyway, so leaving it out loses none."""
-    if len(understood) == 7:
-        return False
-    if _is_day_field(field):
-        # "weekday" may repeat them, "friday" is a day of its own.
-        if _days_in(_field_words(field)) not in (set(), set(range(5))):
+def _only_repeats(field: str, value: Any, understood: set[int], *, words: bool) -> bool:
+    """Whether a field names just the days that limit the routine anyway, so leaving it out loses none.
+
+    With ``words`` also a text of nothing but days and a time, where models add descriptions.
+    """
+    if field in _DAYS_FIELDS:
+        try:
+            days = set(parse_weekdays(value))
+        except RoutineError:
             return False
-    elif not _names_a_day(value):
-        return False  # The 2 in "every": 2 is no Tuesday.
-    try:
-        return set(parse_weekdays(value)) == understood
-    except RoutineError:
-        pass
-    if not isinstance(value, str) or _NOT_JUST_THESE.search(value):
+        return bool(days) and days == understood
+    if not words or not isinstance(value, str) or _is_day_field(field) or not _JUST_DAYS.fullmatch(value):
         return False
-    return bool(understood) and _days_in(value) == understood
+    named = [_NAMED_DAYS.get(word.lower(), set()) for word in re.findall(r"\w+", value)]
+    return any(named) and set().union(*named) == understood
 
 
 def _parts_of(routine: dict[str, Any], place: str) -> list[dict[str, Any]]:
@@ -348,7 +345,8 @@ def refuse_lost_limits(routine: dict[str, Any], tool_fields: ToolFields) -> None
 
     Needs the routine as the model sent it, before anything is cut from it. A trigger and a condition
     say when a routine may run, so there a field the format does not have is refused whatever it says.
-    Elsewhere models add harmless fields, so only those that name a day count.
+    Elsewhere models add harmless fields, so only those that name a day count. A field that only repeats
+    the days is no loss.
     """
     understood = _understood_days(routine)
     _refuse_lost_in("routine", routine, ROUTINE_FIELDS, ROUTINE_FIELDS, understood)
@@ -368,7 +366,7 @@ def refuse_lost_limits(routine: dict[str, Any], tool_fields: ToolFields) -> None
             # A day that the tool asks for is the tool's.
             taken = tool_fields(_text(part.get("tool")))
             for name, given in arguments.items():
-                if name in taken or _blank(given) or _only_repeats(name, given, understood):
+                if name in taken or _blank(given) or _only_repeats(name, given, understood, words=True):
                     continue
                 if _names_a_day({name: given}):
                     raise RoutineError(_ASK_DAYS)
@@ -379,6 +377,7 @@ def _refuse_lost_in(
 ) -> None:
     """Check one part: ``read`` is what this kind of part uses, ``known`` what any kind there uses."""
     holds_days = place == "routine" or "weekdays" in read
+    strict = place in ("trigger", "conditions")
     for field, value in part.items():
         if field in read:
             # Parts and days are checked on their own. Any other field holds a single value.
@@ -386,16 +385,13 @@ def _refuse_lost_in(
             if isinstance(value, (dict, list)) and _names_a_day(value) and not own:
                 raise RoutineError(_ASK_DAYS)
             continue
-        if place != "conditions" and _only_repeats(field, value, understood):
+        if _only_repeats(field, value, understood, words=not strict):
             continue
-        if _is_day_field(field):
-            # Where days are never read, a blank one or "every day" loses nothing.
-            if holds_days or not _allows_every_day(value):
-                raise RoutineError(_ASK_DAYS)
-            continue
-        if _names_a_day(value):
+        if field in _DAYS_FIELDS and not holds_days and _allows_every_day(value):
+            continue  # Models fill these in for "every day", which loses nothing where no days are read.
+        if _is_day_field(field) or _names_a_day(value):
             raise RoutineError(_ASK_DAYS)
-        if field in known or _blank(value) or _allows_every_day(value):
+        if field in known or _blank(value):
             continue
         if place == "conditions" or _CONDITION_FIELD.search(field):
             raise RoutineError(_UNCLEAR_CONDITION)
