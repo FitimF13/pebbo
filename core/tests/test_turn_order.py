@@ -38,6 +38,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.settings import STTSettings
 from pipecat.turns.user_turn_strategies import StrategyMode, UserTurnStrategies, UserTurnStrategiesParams
 from pipecat.workers.runner import WorkerRunner
+from ports import silent_port
 from test_turn_speakers import DENTIST, GUEST, OTHER_GUEST, SEASIDE, TENNIS, Decisions, Room, decisions
 from voice_stage import _Marker
 
@@ -153,7 +154,7 @@ class LiveRoom(Room):
         self.floor = Floor()
         self.personal = PersonalContext(
             self.state,
-            "http://127.0.0.1:1",
+            f"http://127.0.0.1:{silent_port()}",
             "test",
             registry=self._tools(),
             on_history_dropped=self._keep,

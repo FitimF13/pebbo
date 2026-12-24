@@ -11,6 +11,7 @@ import ssl
 import threading
 from collections.abc import Callable, Coroutine, Iterator
 from datetime import datetime
+from itertools import permutations
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -1226,6 +1227,37 @@ def test_only_a_forgotten_fact_keeps_a_similar_one_from_being_replaced(removed: 
     else:
         assert result.say == f"Alles klar, geändert: {MILK}."
         assert sorted(room.facts(room.alex)) == ([MILK, SWEET] if named else [MILK, NO_HONEY])
+
+
+CINNAMON, NO_CINNAMON = "Trinkt Kaffee mit Zimt", "Trinkt Kaffee ohne Zimt"
+# Three things one decision does: correct the cinnamon, forget the honey, and store the milk.
+THREE_CALLS = {
+    "correct": fact(NO_CINNAMON, CINNAMON),
+    "forget": ("forget", {"what": "Honig"}),
+    "milk": fact(MILK),
+}
+
+
+@pytest.mark.parametrize("order", list(permutations(THREE_CALLS)), ids=" ".join)
+def test_a_replaced_fact_does_not_lift_the_protection_by_a_forgotten_one(order: tuple[str, ...]) -> None:
+    """The milk is closest to the cinnamon, then to the honey, then to the sugar that stands.
+
+    Once the cinnamon is replaced it does not count at all. The honey that was forgotten is then
+    closest, so the milk is about the honey and the sugar stays. If the milk comes before the
+    correction, it is a variant of the cinnamon that still stands and replaces it (decision 51),
+    and the correction that names the cinnamon follows it to the milk."""
+    assert similarity(MILK, CINNAMON) > similarity(MILK, HONEY) > similarity(MILK, SWEET) >= SAME_TOPIC
+    assert similarity(MILK, NO_CINNAMON) < SAME_TOPIC
+    room = Room()
+    store, registry = room.store, builtin_tools()
+    for text in (CINNAMON, HONEY, SWEET):
+        store.add_memory(room.alex.id, "fact", text)
+    context = ToolContext(store, room.alex, room.state, origin="voice")
+    context.facts_at_decision = store.facts(room.alex.id)
+    for call in order:
+        asyncio.run(registry.call(*THREE_CALLS[call], context))
+    kept = [MILK] if order.index("correct") < order.index("milk") else []
+    assert sorted(room.facts(room.alex)) == sorted([NO_CINNAMON, SWEET, *kept])
 
 
 def test_a_fact_the_conversation_forgot_has_no_successor() -> None:
