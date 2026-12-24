@@ -3,11 +3,14 @@
 import asyncio
 import os
 import socket
-from collections.abc import Callable
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 from conftest import LOCAL_MODEL_PORT, refused_model_connections
+from guard_phases import resolve, unexpected
 from loguru import logger
 from pytest_socket import SocketConnectBlockedError
 
@@ -16,7 +19,83 @@ from pebbo.__main__ import main
 from pebbo.local_http import fetch
 
 
-def test_outbound_connections_are_blocked() -> None:
+def test_guard_covers_the_whole_pytest_process(tmp_path: Path) -> None:
+    report = tmp_path / "phases"
+    # The stand-ins live in this child only. Never inherit a request to start workers.
+    environment = {**os.environ, "PEBBO_DATA_DIR": str(tmp_path / "instance")}
+    environment.pop("PYTEST_ADDOPTS", None)
+    result = subprocess.run(  # noqa: S603 - fixed script and interpreter
+        [sys.executable, str(Path(__file__).with_name("guard_phases.py")), str(report)],
+        cwd=Path(__file__).parents[1],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert report.read_text(encoding="utf-8").splitlines() == [
+        "start",
+        "collection",
+        "setup",
+        "call 1",
+        "teardown",
+        "after teardown",
+        "setup",
+        "call 2",
+        "teardown",
+        "after teardown",
+        "finish",
+        "unconfigure",
+        "exit",
+    ]
+
+
+@pytest.mark.parametrize(("family", "host"), [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")])
+def test_guard_allows_our_own_listener(family: socket.AddressFamily, host: str) -> None:
+    try:
+        listener = socket.create_server((host, 0), family=family)
+    except OSError:
+        if family == socket.AF_INET6:
+            pytest.skip("IPv6 loopback unavailable")
+        raise
+    with listener:
+        listener.settimeout(2)
+        address = listener.getsockname()
+        assert address[1] != LOCAL_MODEL_PORT
+        for method in ("connect", "connect_ex", "asyncio"):
+            with socket.socket(family) as client:
+                client.settimeout(2)
+                if method == "connect":
+                    client.connect(address)
+                elif method == "connect_ex":
+                    assert client.connect_ex(address) == 0
+                else:
+                    client.setblocking(False)
+                    with asyncio.Runner() as runner:
+                        loop = runner.get_loop()
+                        runner.run(asyncio.wait_for(loop.sock_connect(client, address), 2))
+                peer, _ = listener.accept()
+                with peer:
+                    assert peer.getpeername() == client.getsockname()
+
+
+@pytest.fixture
+def offline(monkeypatch: pytest.MonkeyPatch) -> Iterator[asyncio.Runner]:
+    """Keep even a failing negative test away from DNS and real services."""
+
+    with asyncio.Runner() as runner:
+        # The runner has made its own socket pair before we replace the underlying methods.
+        monkeypatch.setattr(socket, "getaddrinfo", resolve)
+        monkeypatch.setattr(socket, "gethostbyname", unexpected)
+        monkeypatch.setattr("conftest._connect", unexpected)
+        monkeypatch.setattr("conftest._connect_ex", unexpected)
+        if sys.platform == "win32":
+            monkeypatch.setattr("conftest._proactor_connect", unexpected)
+            monkeypatch.setattr("conftest._sendto", unexpected)
+        yield runner
+
+
+def test_outbound_connections_are_blocked(offline: asyncio.Runner) -> None:
     with (
         pytest.raises(SocketConnectBlockedError),
         socket.create_connection(("192.0.2.1", 443), timeout=1),
@@ -24,15 +103,22 @@ def test_outbound_connections_are_blocked() -> None:
         pass
 
 
-def test_asyncio_connections_are_blocked_too() -> None:
+def test_asyncio_connections_are_blocked_too(offline: asyncio.Runner) -> None:
     async def connect() -> None:
         await asyncio.open_connection("192.0.2.1", 443)
 
     with pytest.raises(SocketConnectBlockedError):
-        asyncio.run(connect())
+        offline.run(connect())
 
 
-def test_no_test_reaches_a_model_server_on_this_computer() -> None:
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows IOCP only")
+def test_proactor_blocks_datagrams(offline: asyncio.Runner) -> None:
+    with socket.socket(type=socket.SOCK_DGRAM) as client, pytest.raises(SocketConnectBlockedError):
+        client.setblocking(False)
+        offline.run(offline.get_loop().sock_sendto(client, b"test", ("192.0.2.1", 443)))
+
+
+def test_no_test_reaches_a_model_server_on_this_computer(offline: asyncio.Runner) -> None:
     # A developer's computer may run Ollama. Whether it does must not change a test.
     async def connect() -> None:
         await asyncio.open_connection("127.0.0.1", LOCAL_MODEL_PORT)
@@ -45,16 +131,24 @@ def test_no_test_reaches_a_model_server_on_this_computer() -> None:
         ):
             pass
     with pytest.raises(ConnectionRefusedError, match="Tests never reach"):
-        asyncio.run(connect())
+        offline.run(connect())
     with pytest.raises(OSError, match="Tests never reach"):
         fetch(f"http://127.0.0.1:{LOCAL_MODEL_PORT}/v1/chat/completions", {}, timeout=1)
     assert len(refused_model_connections) >= 5
+    refused_model_connections.clear()
+    with socket.socket() as client, pytest.raises(ConnectionRefusedError, match="Tests never reach"):
+        client.connect_ex(("127.0.0.1", LOCAL_MODEL_PORT))
+    assert refused_model_connections == ["127.0.0.1"]
     refused_model_connections.clear()
 
 
 # TEST-NET-1 is reserved for documentation. It is no public address to the runtime guard, just
 # like the home network, so only the test guard can stop these connections.
-def _attempts() -> list[str]:
+def _attempts(offline: asyncio.Runner) -> list[str]:
+    def connect_ex() -> int:
+        with socket.socket() as client:
+            return client.connect_ex(("192.0.2.1", 443))
+
     async def connect() -> None:
         await asyncio.open_connection("192.0.2.1", 443)
 
@@ -67,20 +161,21 @@ def _attempts() -> list[str]:
 
     return [
         attempt(lambda: socket.create_connection(("192.0.2.1", 443), timeout=1)),
-        attempt(lambda: asyncio.run(connect())),
+        attempt(connect_ex),
+        attempt(lambda: offline.run(connect())),
     ]
 
 
 @pytest.mark.parametrize("command", ["setup", "doctor", "serve", "download-models"])
 def test_the_test_guard_stays_in_force_while_a_command_runs(
-    command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offline: asyncio.Runner
 ) -> None:
     during: list[str] = []
     guard_installed: list[bool] = []
 
     def probe(*_args: object, **_options: object) -> None:
         guard_installed.append(netguard._installed)
-        during.extend(_attempts())
+        during.extend(_attempts(offline))
         raise RuntimeError("stop here")
 
     for name in [name for name in os.environ if name.startswith("PEBBO_")]:
@@ -96,11 +191,11 @@ def test_the_test_guard_stays_in_force_while_a_command_runs(
     try:
         assert main([command]) == 1
         assert guard_installed == [True]
-        assert during == ["SocketConnectBlockedError"] * 2
-        assert _attempts() == ["SocketConnectBlockedError"] * 2
+        assert during == ["SocketConnectBlockedError"] * 3
+        assert _attempts(offline) == ["SocketConnectBlockedError"] * 3
     finally:
         netguard.uninstall()
         logger.remove()  # A command may have added this test's own standard error.
 
     assert socket.socket.connect is before
-    assert _attempts() == ["SocketConnectBlockedError"] * 2
+    assert _attempts(offline) == ["SocketConnectBlockedError"] * 3
