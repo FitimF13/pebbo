@@ -57,27 +57,33 @@ function Agenda({ events, people, run }: { events: CalendarOccurrence[]; people:
       </FaceNote>
     );
   }
-  const days: { title: string; items: CalendarOccurrence[] }[] = [];
+  // A browser can be in a different zone from the household that entered the appointment.
+  const timeZone = events.find((event) => event.time_zone)?.time_zone ?? undefined;
+  const dayFormat = new Intl.DateTimeFormat(format.locale, { timeZone, weekday: 'long', day: 'numeric', month: 'long' });
+  const timeFormat = new Intl.DateTimeFormat(format.locale, { timeZone, hour: '2-digit', minute: '2-digit' });
+  const days = new Map<string, CalendarOccurrence[]>();
   for (const event of events) {
-    const title = format.day(event.start);
-    const last = days.at(-1);
-    if (last?.title === title) last.items.push(event);
-    else days.push({ title, items: [event] });
+    const title = event.time_zone ? dayFormat.format(event.start * 1000) : format.day(event.start);
+    const items = days.get(title) ?? [];
+    items.push(event);
+    days.set(title, items);
   }
-  return days.map((day) => (
-    <section key={day.title} className="group" aria-label={t.calendar.day(day.title)}>
-      <h2>{day.title}</h2>
+  return Array.from(days, ([title, items]) => (
+    <section key={title} className="group" aria-label={t.calendar.day(title)}>
+      <h2>{title}</h2>
       <ul className="entries">
-        {day.items.map((event) => {
+        {items.map((event) => {
+          const time = event.time_zone ? timeFormat.format(event.start * 1000) : format.time(event.start);
           const details = [
             ownerName(people, event.person_id, t),
+            ...(event.start_offset ? [`UTC${event.start_offset}`] : []),
             ...(event.recurring ? [t.calendar.recurring] : []),
             ...(event.source_id === null ? [] : [t.calendar.subscribed]),
           ];
           return (
             <Entry
               key={`${event.event_id}-${event.start}`}
-              mark={<span className="when">{event.all_day ? t.calendar.allDay : format.time(event.start)}</span>}
+              mark={<span className="when">{event.all_day ? t.calendar.allDay : time}</span>}
               title={event.title}
               actions={
                 event.source_id === null && (

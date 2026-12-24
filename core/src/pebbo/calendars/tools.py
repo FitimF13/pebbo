@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from pebbo import clock
 from pebbo.calendars.ics import day_window
 from pebbo.calendars.storage import Occurrence, calendar_book, spoken_occurrence
+from pebbo.calendars.times import appointment_times, spoken_time
 from pebbo.store import Person, Store
 from pebbo.tools.memory import overlap, similarity
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, speaker, text_argument
@@ -57,21 +58,6 @@ def appointments_sentence(items: list[Occurrence], day_text: str) -> str:
     return f"{day_text[:1].upper() + day_text[1:]} hast du {count}: {spoken_list(items)}."
 
 
-def parse_start(value: str, reference: datetime | None = None) -> tuple[datetime, bool]:
-    """A start as ``JJJJ-MM-TTTHH:MM`` (with time) or ``JJJJ-MM-TT`` (whole day)."""
-    reference = reference or clock.now()
-    text = value.strip()
-    try:
-        if len(text) <= 10:
-            return datetime.combine(date.fromisoformat(text), time(), reference.tzinfo), True
-        moment = datetime.fromisoformat(text)
-    except ValueError as error:
-        raise ValueError("Die Zeit muss im Format JJJJ-MM-TTTHH:MM angegeben werden.") from error
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=reference.tzinfo)
-    return moment, False
-
-
 async def add_event(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     person = speaker(context)
     title = text_argument(arguments, "title")
@@ -79,28 +65,30 @@ async def add_event(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         return ToolResult(ok=False, outcome="empty")
     reference = clock.now()
     try:
-        start, all_day = parse_start(text_argument(arguments, "start"), reference)
-        end = parse_start(text_argument(arguments, "end"), reference)[0] if arguments.get("end") else None
+        start_text, end_text = arguments.get("start"), arguments.get("end")
+        if not isinstance(start_text, str) or (end_text is not None and not isinstance(end_text, str)):
+            raise ValueError("Bitte gib Datum und Uhrzeit als Text an.")
+        start, end, all_day = appointment_times(start_text, end_text, reference.tzinfo or clock.timezone())
     except ValueError as error:
         return ToolResult(f"Den Termin konnte ich nicht eintragen. {error}", ok=False, outcome="invalid")
     if start.date() < reference.date():
         return ToolResult("Dieser Tag liegt in der Vergangenheit.", ok=False, outcome="invalid")
-    if all_day:
-        end = start + timedelta(days=1)
-    elif end is None or end <= start:
-        end = start + timedelta(hours=1)
     household = arguments.get("household") is True
     book = calendar_book(context.store)
     owner = None if household else person.id
-    same = [
-        o
-        for o in book.occurrences(start - timedelta(minutes=30), start + timedelta(minutes=30), (owner,))
-        if similarity(o.title, title) >= 0.75
-    ]
-    if same:
-        return ToolResult("Den Termin habe ich schon.", outcome="known")
+    instant = start.astimezone(UTC)
+    margin = timedelta(minutes=30)
+    for item in book.occurrences(instant - margin, instant + margin, (owner,)):
+        existing = item.start.astimezone(start.tzinfo)
+        if item.all_day != all_day or (all_day and existing.date() != start.date()):
+            continue
+        if existing.fold != start.fold and clock.is_repeated_time(existing) and clock.is_repeated_time(start):
+            continue
+        if similarity(item.title, title) >= 0.75:
+            when = f" um {spoken_time(existing)}" if not all_day and clock.is_repeated_time(existing) else ""
+            return ToolResult(f"Den Termin{when} habe ich schon.", outcome="known")
     book.add_event(owner, title, start, end, all_day=all_day)
-    when = spoken_day(start.date(), reference) + ("" if all_day else f" um {start.strftime('%H:%M')}")
+    when = spoken_day(start.date(), reference) + ("" if all_day else f" um {spoken_time(start)}")
     whose = " für alle" if household else ""
     return ToolResult(
         f"Eingetragen{whose}: {title}, {when}.",
@@ -164,7 +152,7 @@ def register_calendar_tools(registry: ToolRegistry) -> None:
                         "type": "string",
                         "description": "Beginn lokal als JJJJ-MM-TTTHH:MM, für ganztägig nur JJJJ-MM-TT",
                     },
-                    "end": {"type": "string", "description": "Ende als JJJJ-MM-TTTHH:MM, sonst leer"},
+                    "end": {"type": "string", "description": "Ende als JJJJ-MM-TTTHH:MM, sonst weglassen"},
                     "household": {
                         "type": "boolean",
                         "description": "true, wenn der Termin für den ganzen Haushalt gilt",

@@ -1,0 +1,264 @@
+"""Local appointments through the control centre, tools and a reopened calendar."""
+
+import asyncio
+from contextlib import closing
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from clients import local_client
+
+from pebbo import clock
+from pebbo.app import create_app
+from pebbo.calendars.storage import calendar_book
+from pebbo.store import Person, Store
+from pebbo.tools import builtin_tools
+from pebbo.tools.registry import ToolContext, ToolResult
+
+pytestmark = pytest.mark.usefixtures("only_stand_in_models")
+EVENTS = "/api/control/calendar/events"
+ZURICH = "Europe/Zurich"
+HOWE = "Australia/Lord_Howe"
+
+
+def freeze(monkeypatch: pytest.MonkeyPatch, zone: str, day: str) -> None:
+    monkeypatch.setenv("PEBBO_TIMEZONE", zone)
+    now = datetime.fromisoformat(day).replace(tzinfo=clock.timezone())
+    monkeypatch.setattr(clock, "now", lambda: now)
+
+
+def call(store: Store, person: Person | None, tool: str, **arguments: Any) -> ToolResult:
+    return asyncio.run(builtin_tools().call(tool, arguments, ToolContext(store, person, None)))
+
+
+@pytest.mark.parametrize("channel", ["control", "tool"])
+@pytest.mark.parametrize(
+    ("zone", "start", "end", "reason"),
+    [
+        (ZURICH, "2027-03-28T02:30", None, "nicht"),
+        (ZURICH, "2027-10-31T02:30", None, "zweimal"),
+        (ZURICH, "2027-03-28T01:45", "2027-03-28T02:15", "nicht"),
+        (ZURICH, "2027-10-31T01:45", "2027-10-31T02:15", "zweimal"),
+        (HOWE, "2027-10-03T02:15", None, "nicht"),
+        (HOWE, "2027-04-04T01:45", None, "zweimal"),
+        (HOWE, "2027-04-04T01:15", "2027-04-04T01:35", "zweimal"),
+        (HOWE, "2027-10-03T01:55", "2027-10-03T02:10", "nicht"),
+        (ZURICH, "2027-11-03T14:10", "2027-11-03T14:05", "Ende"),
+        (ZURICH, "2027-11-03T14:10", "2027-11-03T13:10Z", "Ende"),
+        (ZURICH, "2027-10-31T02:15+01:00", "2027-10-31T02:45+02:00", "Ende"),
+        (ZURICH, "2027-11-03T14:10", "2027-11-04", "Uhrzeit"),
+        (ZURICH, "2027-11-03T14:10", "", "Uhrzeit"),
+        (ZURICH, "2027-11-03", "2027-11-05", "Ende"),
+        (ZURICH, "2027-11-03T14:10+00:60", None, "Uhrzeit"),
+    ],
+)
+def test_invalid_times_leave_no_appointment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    channel: str,
+    zone: str,
+    start: str,
+    end: str | None,
+    reason: str,
+) -> None:
+    freeze(monkeypatch, zone, start[:10])
+    path = tmp_path / "calendar.sqlite"
+    with closing(Store(path)) as store:
+        person = store.add_person("Alex", "owner")
+        args = {"title": "Testkurs", "start": start}
+        if end is not None:
+            args["end"] = end
+        if channel == "control":
+            response = local_client(create_app(store=store)).post(
+                EVENTS, json={"person_id": person.id, **args}
+            )
+            assert response.status_code == 400
+            message = response.json()["detail"]
+        else:
+            result = call(store, person, "add_event", **args)
+            assert not result.ok and result.outcome == "invalid"
+            message = result.say
+        assert reason in message and "Testkurs" not in message and "2027" not in message
+    with closing(Store(path)) as reopened:
+        assert calendar_book(reopened).events() == []
+
+
+@pytest.mark.parametrize("channel", ["control", "tool"])
+@pytest.mark.parametrize(
+    ("zone", "day", "start", "end", "local_start", "local_end"),
+    [
+        (ZURICH, "2027-11-03", "14:10", None, "14:10+01:00", "15:10+01:00"),
+        (ZURICH, "2027-03-28", "01:45", None, "01:45+01:00", "03:45+02:00"),
+        (ZURICH, "2027-03-28", "02:15+01", None, "03:15+02:00", "04:15+02:00"),
+        (ZURICH, "2027-10-31", "02:30+02:00", None, "02:30+02:00", "02:30+01:00"),
+        (ZURICH, "2027-10-31", "02:30+01:00", None, "02:30+01:00", "03:30+01:00"),
+        (ZURICH, "2027-10-31", "02:45+02:00", "02:15+01:00", "02:45+02:00", "02:15+01:00"),
+        (HOWE, "2027-04-04", "01:50+11:00", "01:40+10:30", "01:50+11:00", "01:40+10:30"),
+        (HOWE, "2027-04-04", "01:45+11:00", None, "01:45+11:00", "02:15+10:30"),
+        (HOWE, "2027-10-03", "01:55", None, "01:55+10:30", "03:25+11:00"),
+        (ZURICH, "2027-03-28", "", None, "00:00+01:00", "00:00+02:00"),
+        (ZURICH, "2027-10-31", "", None, "00:00+02:00", "00:00+01:00"),
+    ],
+)
+def test_control_and_tool_preserve_both_instants_after_reopening(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    channel: str,
+    zone: str,
+    day: str,
+    start: str,
+    end: str | None,
+    local_start: str,
+    local_end: str,
+) -> None:
+    freeze(monkeypatch, zone, day)
+    path = tmp_path / "calendar.sqlite"
+    args = {"title": "Testkurs", "start": f"{day}T{start}" if start else day}
+    if end:
+        args["end"] = f"{day}T{end}"
+    expected_start = datetime.fromisoformat(f"{day}T{local_start}").timestamp()
+    end_day = day if start else clock.now().date() + timedelta(days=1)
+    expected_end = datetime.fromisoformat(f"{end_day}T{local_end}").timestamp()
+    with closing(Store(path)) as store:
+        person = store.add_person("Alex", "owner")
+        if channel == "control":
+            response = local_client(create_app(store=store)).post(
+                EVENTS, json={"person_id": person.id, **args}
+            )
+            assert response.status_code == 201
+            assert (response.json()["start"], response.json()["end"]) == (expected_start, expected_end)
+        else:
+            added = call(store, person, "add_event", **args)
+            assert added.outcome == "added"
+            assert datetime.fromisoformat(added.data["start"]).timestamp() == expected_start
+    with closing(Store(path)) as reopened:
+        (event,) = calendar_book(reopened).events()
+        assert (event.starts_at, event.ends_at) == (expected_start, expected_end)
+        client = local_client(create_app(store=reopened))
+        (item,) = client.get(EVENTS, params={"days": 1}).json()
+        assert (item["start"], item["end"]) == (expected_start, expected_end)
+        assert item["all_day"] == (not start)
+        assert item["event_id"] == event.id
+        assert item["time_zone"] == zone
+        if channel == "tool":
+            assert ("ganztägig" if not start else local_start[:5]) in call(
+                reopened, person, "list_events", day="heute"
+            ).say
+            if start:
+                assert f"heute um {local_start[:5]}" in added.say
+        book = calendar_book(reopened)
+        before = datetime.fromtimestamp(expected_end - 60, clock.timezone())
+        boundary = datetime.fromtimestamp(expected_end, clock.timezone())
+        after = datetime.fromtimestamp(expected_end + 60, clock.timezone())
+        assert book.occurrences(before, boundary)
+        assert not book.occurrences(boundary, after)
+
+
+def test_same_whole_day_is_known_but_the_next_date_is_separate(monkeypatch: pytest.MonkeyPatch) -> None:
+    freeze(monkeypatch, ZURICH, "2027-03-28")
+    with closing(Store(":memory:")) as store:
+        person = store.add_person("Alex", "owner")
+        for day in ("2027-03-28", "2027-03-29"):
+            assert call(store, person, "add_event", title="Ausflug", start=day).outcome == "added"
+            assert call(store, person, "add_event", title="Ausflug", start=day).outcome == "known"
+
+
+@pytest.mark.parametrize(
+    ("zone", "day", "first", "second"),
+    [
+        (ZURICH, "2027-10-31", "02:45+02:00", "02:15+01:00"),
+        (HOWE, "2027-04-04", "01:45+11:00", "01:45+10:30"),
+    ],
+)
+def test_repeated_hour_is_distinct_in_duplicates_lists_and_briefing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    zone: str,
+    day: str,
+    first: str,
+    second: str,
+) -> None:
+    freeze(monkeypatch, zone, day)
+    path = tmp_path / "calendar.sqlite"
+    with closing(Store(path)) as store:
+        person = store.add_person("Alex", "owner")
+        other = store.add_person("Robin", "adult")
+        for value, side in ((first, "vor"), (second, "nach")):
+            args = {"title": "Testkurs", "start": f"{day}T{value}"}
+            added = call(store, person, "add_event", **args)
+            assert added.outcome == "added"
+            assert f"heute um {value[:5]} {side} der Zeitumstellung" in added.say
+            known = call(store, person, "add_event", **args)
+            assert known.outcome == "known" and f"{side} der Zeitumstellung" in known.say
+        assert call(store, None, "add_event", **args).outcome == "denied"
+        assert call(store, person, "add_event", title="Ausflug", start=day, household=True).ok
+    with closing(Store(path)) as reopened:
+        assert len(calendar_book(reopened).events()) == 3
+        client = local_client(create_app(store=reopened))
+        events = client.get(EVENTS).json()
+        assert [item["start_offset"] for item in events] == [None, first[5:], second[5:]]
+        assert all(item["time_zone"] == zone for item in events)
+        for tool in ("list_events", "daily_briefing"):
+            spoken = call(reopened, person, tool).say
+            assert "ganztägig Ausflug" in spoken
+            assert spoken.index(f"{first[:5]} vor der Zeitumstellung Testkurs") < spoken.index(
+                f"{second[:5]} nach der Zeitumstellung Testkurs"
+            )
+            shared = call(reopened, other, tool).say
+            assert "Ausflug" in shared and "Testkurs" not in shared
+            assert call(reopened, None, tool).outcome == "denied"
+
+
+def test_offset_is_confirmed_on_the_household_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    freeze(monkeypatch, ZURICH, "2027-11-03")
+    with closing(Store(":memory:")) as store:
+        person = store.add_person("Alex", "owner")
+        result = call(store, person, "add_event", title="Testkurs", start="2027-11-02T23:15Z")
+        assert result.say == "Eingetragen: Testkurs, heute um 00:15."
+        assert result.data["start"] == "2027-11-03T00:15:00+01:00"
+        assert call(store, person, "add_event", title="Testkurs", start="2027-11-03T00:15").outcome == "known"
+        assert "00:15 Testkurs" in call(store, person, "list_events", day="heute").say
+
+
+def test_local_series_keep_civil_starts_exceptions_and_whole_days(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    freeze(monkeypatch, ZURICH, "2027-10-31")
+    day = clock.now()
+    week = timedelta(weeks=1)
+    path = tmp_path / "calendar.sqlite"
+    with closing(Store(path)) as store:
+        book = calendar_book(store)
+        book.add_event(
+            None, "Ausflug", day, day + timedelta(days=1), all_day=True, rrule="FREQ=WEEKLY;COUNT=2"
+        )
+        meeting = day.replace(hour=1, minute=45)
+        book.add_event(
+            None,
+            "Testkurs",
+            meeting - week,
+            meeting.replace(hour=2) - week,
+            rrule="FREQ=WEEKLY;COUNT=4",
+            exdates=(meeting + week,),
+        )
+    with closing(Store(path)) as reopened:
+        book = calendar_book(reopened)
+        items = book.occurrences(day, day + 3 * week)
+        assert [item.start.isoformat() for item in items] == [
+            "2027-10-31T00:00:00+02:00",
+            "2027-11-07T00:00:00+01:00",
+            "2027-10-31T01:45:00+02:00",
+            "2027-11-14T01:45:00+01:00",
+        ]
+        assert [item.end.isoformat() for item in items if item.end] == [
+            "2027-11-01T00:00:00+01:00",
+            "2027-11-08T00:00:00+01:00",
+            "2027-10-31T02:45:00+02:00",
+            "2027-11-14T02:45:00+01:00",
+        ]
+        repeated = book.occurrences(day.replace(hour=2, minute=30, fold=1), day.replace(hour=3))
+        assert [item.title for item in repeated] == ["Ausflug"]
+        following = day + timedelta(days=1)
+        assert not book.occurrences(following, following + timedelta(hours=1))

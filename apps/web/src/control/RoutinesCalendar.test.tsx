@@ -256,6 +256,21 @@ test('explains empty routines and calendars', async () => {
   expect(screen.getByText('Noch keine Kalender abonniert.')).toBeDefined();
 });
 
+test('distinguishes both occurrences of the same household time after the clocks go back', async () => {
+  const course = { person_id: 1, source_id: null, title: 'Kurs', all_day: false, recurring: false, time_zone: 'Australia/Lord_Howe' };
+  mockCore({
+    '/calendar/events?days=14': [
+      { ...course, event_id: 1, start: Date.parse('2027-04-04T01:45:00+11:00') / 1000, start_offset: '+11:00' },
+      { ...course, event_id: 2, start: Date.parse('2027-04-04T01:45:00+10:30') / 1000, start_offset: '+10:30' },
+    ],
+  });
+  renderPanel(<Calendar people={people} />);
+  expect(await screen.findByText(/Sonntag, 4\. April/)).toBeDefined();
+  expect(screen.getAllByText('01:45')).toHaveLength(2);
+  expect(screen.getByText('Alex · UTC+11:00')).toBeDefined();
+  expect(screen.getByText('Alex · UTC+10:30')).toBeDefined();
+});
+
 test('shows appointments and keeps external calendars off until allowed', async () => {
   const core = mockCore(responses);
   renderPanel(<Calendar people={people} />);

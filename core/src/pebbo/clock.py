@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
 WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
@@ -21,6 +21,37 @@ def timezone() -> ZoneInfo:
 
 def now() -> datetime:
     return datetime.now(timezone())
+
+
+def parse_instant(value: str, zone: tzinfo) -> datetime:
+    """An ISO date and time in the supplied zone, independent of any scheduling policy."""
+    text = value.strip()
+    # Require a clock and check offset minutes before fromisoformat can carry them into hours.
+    if not re.fullmatch(
+        r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d{1,6})?)?"
+        r"(?:Z|[+-]\d\d(?::?[0-5]\d)?)?",
+        text,
+    ):
+        raise ValueError("Bitte gib Datum und Uhrzeit als JJJJ-MM-TTTHH:MM an.")
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError as error:
+        raise ValueError("Datum oder Uhrzeit stimmen nicht.") from error
+    if moment.tzinfo is not None:
+        return moment.astimezone(zone)
+    local = moment.replace(tzinfo=zone)
+    if local.astimezone(UTC).astimezone(zone) != local:
+        raise ValueError("Diese Uhrzeit gibt es an diesem Tag nicht. Bitte wähle eine andere.")
+    if is_repeated_time(local):
+        raise ValueError(
+            "Diese Uhrzeit gibt es zweimal. Bitte gib den UTC-Versatz an oder wähle eine andere."
+        )
+    return local
+
+
+def is_repeated_time(local: datetime) -> bool:
+    """The second occurrence of a repeated wall time is later on the UTC timeline."""
+    return local.replace(fold=1).timestamp() > local.replace(fold=0).timestamp()
 
 
 def spoken_datetime(moment: datetime, reference: datetime | None = None) -> str:

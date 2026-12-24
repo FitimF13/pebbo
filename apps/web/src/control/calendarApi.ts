@@ -10,6 +10,9 @@ export interface CalendarOccurrence {
   end: number | null;
   all_day: boolean;
   recurring: boolean;
+  time_zone: string | null;
+  /** Only when the start occurs twice in the household's time zone. */
+  start_offset: string | null;
 }
 
 export interface CalendarSource {

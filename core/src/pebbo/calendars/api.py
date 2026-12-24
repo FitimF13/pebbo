@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, time, timedelta
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from pebbo import clock
 from pebbo.calendars.storage import CalendarSource, Occurrence, calendar_book
 from pebbo.calendars.sync import CalendarAddressError, CalendarSync, check_address
+from pebbo.calendars.times import appointment_times
 from pebbo.store import Store
 from pebbo.vault import NOT_STORED, VaultError
 
@@ -23,14 +24,16 @@ class OccurrenceOut(BaseModel):
     end: float | None
     all_day: bool
     recurring: bool
+    time_zone: str | None
+    start_offset: str | None
 
 
 class EventIn(BaseModel):
     person_id: int | None
     title: str = Field(min_length=1, max_length=200)
     # Local date (JJJJ-MM-TT) for a whole day, or local date and time (JJJJ-MM-TTTHH:MM).
-    start: str = Field(min_length=10, max_length=25)
-    end: str | None = Field(default=None, max_length=25)
+    start: str = Field(min_length=10, max_length=32)
+    end: str | None = Field(default=None, max_length=32)
 
 
 class SourceOut(BaseModel):
@@ -60,6 +63,11 @@ class SyncOut(BaseModel):
 
 
 def _occurrence(occurrence: Occurrence) -> OccurrenceOut:
+    local = occurrence.event.source_id is None
+    offset = None
+    if local and not occurrence.all_day and clock.is_repeated_time(occurrence.start):
+        compact = occurrence.start.strftime("%z")
+        offset = f"{compact[:3]}:{compact[3:]}"
     return OccurrenceOut(
         event_id=occurrence.event.id,
         person_id=occurrence.event.person_id,
@@ -69,6 +77,8 @@ def _occurrence(occurrence: Occurrence) -> OccurrenceOut:
         end=occurrence.end.timestamp() if occurrence.end else None,
         all_day=occurrence.all_day,
         recurring=bool(occurrence.event.rrule),
+        time_zone=clock.timezone().key if local else None,
+        start_offset=offset,
     )
 
 
@@ -83,17 +93,6 @@ def _source(source: CalendarSource) -> SourceOut:
         last_synced_at=source.last_synced_at,
         last_error=source.last_error,
     )
-
-
-def _moment(value: str) -> tuple[datetime, bool]:
-    zone = clock.timezone()
-    try:
-        if len(value.strip()) == 10:
-            return datetime.combine(date.fromisoformat(value.strip()), time(), zone), True
-        moment = datetime.fromisoformat(value.strip())
-    except ValueError as error:
-        raise HTTPException(400, "Datum oder Uhrzeit stimmen nicht.") from error
-    return (moment if moment.tzinfo else moment.replace(tzinfo=zone)), False
 
 
 def calendar_router(store: Store, sync: CalendarSync) -> APIRouter:
@@ -119,18 +118,12 @@ def calendar_router(store: Store, sync: CalendarSync) -> APIRouter:
     @router.post("/events", status_code=201)
     def add_event(body: EventIn) -> OccurrenceOut:
         require_person(body.person_id)
-        start, all_day = _moment(body.start)
-        end = _moment(body.end)[0] if body.end else None
-        if all_day:
-            end = start + timedelta(days=1)
-        elif end is None or end <= start:
-            end = start + timedelta(hours=1)
+        try:
+            start, end, all_day = appointment_times(body.start, body.end, clock.timezone())
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
         event = book.add_event(body.person_id, body.title, start, end, all_day=all_day)
-        found = book.occurrences(start, end + timedelta(seconds=1))
-        match = next((o for o in found if o.event.id == event.id), None)
-        if match is None:
-            raise HTTPException(500, "Der Termin konnte nicht gelesen werden.")
-        return _occurrence(match)
+        return _occurrence(Occurrence(event, start, end))
 
     @router.delete("/events/{event_id}", status_code=204)
     def delete_event(event_id: int) -> None:
