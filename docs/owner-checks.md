@@ -28,7 +28,7 @@ A stopped card is a useful result, not a failure on your side.
 Each card has its own **Clean up**. Do it when you finish, when time runs out and when you stop early. Leave out only what does not apply because you did not get that far.
 
 - **Remove only what you made in this check** and recognise without doubt. Leave everything else as it is, even if it looks wrong. Do not open, change or delete it.
-- **If you are not sure, or the control centre does not answer,** delete nothing. Stop the test instance with Ctrl+C in its window and do not start it again. While it is stopped, it does not listen, remind, run routines or answer a phone. This is also the fastest way to stop everything.
+- **If you are not sure, or the control centre does not answer,** delete nothing in Pebbo. Stop the test instance with Ctrl+C in its window and do not start it again. While it is stopped, it does not listen, remind, run routines or answer a phone. This is also the fastest way to stop everything. What each card asks you to undo outside the control centre still applies: the access in the phone app, the light, and the test token in Home Assistant.
 - **Stopping undoes nothing.** A light that was switched stays that way, and what was stored stays in the directory of the test instance until that is deleted.
 
 ### Preparation by the owner's agent
@@ -167,10 +167,11 @@ On the PC, Pebbo stays asleep during this card, so that it does not say the remi
 **Extra preparation, by you alone.** This is not part of the 15 minutes. Do not show the agent the list, the token, names, rules or routines. "Ready" or "not ready" is enough. [Smart home](smart-home.md) describes the pages.
 
 1. Look at the list yourself: in Home Assistant under **Settings > Voice assistants** (Einstellungen > Sprachassistenten), tab **Expose** (Freigeben). It must contain the test light and nothing else. Check this **before** connecting, because Pebbo can see everything in the list.
-2. Create an [access token](smart-home.md#3-create-an-access-token) only for this check and [add Home Assistant](smart-home.md#4-add-it-in-pebbo) in the control centre of the test instance. Leave the permission at **Haushalt / Household**.
-3. Under **Integrationen / Integrations**, Home Assistant is the only entry. It shows **Verbunden / Connected**, **kennt den Zustand der Geräte / knows the state of the devices** and **Gilt als Home Assistant dieses Haushalts / Counts as the Home Assistant of this household**.
-4. Let the test instance know who you are: pair your phone as in step 1 of card 2, with the same preconditions, or introduce your voice as in step 1 of card 1. The chat on the phone is easier, because you can read every answer.
-5. Under **Routinen / Routines** there is no routine yet.
+2. Create a new [access token](smart-home.md#3-create-an-access-token) only for this check, with a Home Assistant user you already have. Do not call it "Pebbo" as in that guide, because your normal Pebbo may use that name. Take a name that is not in the list yet, for example "Pebbo Testkarte", and remember it. If Home Assistant refuses the name, take another one. Never replace or delete an existing token.
+3. [Add Home Assistant](smart-home.md#4-add-it-in-pebbo) in the control centre of the test instance. **The address must end in `/api/mcp/assist`.** Check it before you choose **Hinzufügen / Add**. Never enter the address that ends in `/api/mcp`, not even to try it: it can reach every device, whatever the list says. Turn on **Das ist das Home Assistant dieses Haushalts / This is the Home Assistant of this household** and leave the permission at **Haushalt / Household**.
+4. Under **Integrationen / Integrations**, Home Assistant is the only entry, and the address shown there ends in `/api/mcp/assist`. It shows **Verbunden / Connected**, **kennt den Zustand der Geräte / knows the state of the devices** and **Gilt als Home Assistant dieses Haushalts / Counts as the Home Assistant of this household**.
+5. Let the test instance know who you are: pair your phone as in step 1 of card 2, with the same preconditions, or introduce your voice as in step 1 of card 1. The chat on the phone is easier, because you can read every answer.
+6. Under **Routinen / Routines** there is no routine yet.
 
 If one of these is not so, stop and clean up.
 
@@ -202,11 +203,12 @@ In the sentences, replace "Testlampe" with the name of your light.
 **Clean up, also after a stop:**
 
 1. If Pebbo is still asking whether to save the routine, answer "Nein, lass das." (No, leave it.)
-2. Under **Routinen / Routines**, find the routine you taught in this check. If it is **Aktiv / Active**, choose **Pausieren / Pause** first. Then choose **Löschen / Delete** and confirm. Delete an **Entwurf / Draft** from this check as well. **Pausing alone is not enough**, because the routine would stay stored for every day. If you cannot tell which one is yours, delete nothing and stop the test instance. Then still do steps 3 and 4, and delete the token named in step 5.
+2. Under **Routinen / Routines**, find the routine you taught in this check. If it is **Aktiv / Active**, choose **Pausieren / Pause** first. Then choose **Löschen / Delete** and confirm. Delete an **Entwurf / Draft** from this check as well. **Pausing alone is not enough**, because the routine would stay stored for every day. If you cannot tell which one is yours, or the control centre does not answer, delete nothing there and stop the test instance. Then do steps 3 to 5, and unpair the phone in its app.
 3. Set the test light by hand to the state you noted in step 1. Pausing and deleting do not do that. A command that was already sent cannot be taken back, so if the chosen time was close, look again after it has passed.
 4. If another device reacted, do not let Pebbo correct it. Decide yourself whether to set it by hand.
-5. Remove the Home Assistant entry under **Integrationen / Integrations** in the test instance with **Entfernen / Remove**. In Home Assistant, delete only the token you created for this check.
-6. Unpair the phone or forget the voice, as in the clean-up of [card 2](#card-2-reminders-on-the-phone) or [card 1](#card-1-conversation-and-memory-on-the-pc). Then stop the test instance.
+5. **Always, even if Pebbo does not answer:** in Home Assistant, where you created it, delete the token with the name you chose for this check, and no other. If you cannot tell which one it is, delete none and keep the test instance off.
+6. If the control centre answers, remove the Home Assistant entry under **Integrationen / Integrations** with **Entfernen / Remove**.
+7. Unpair the phone or forget the voice, as in the clean-up of [card 2](#card-2-reminders-on-the-phone) or [card 1](#card-1-conversation-and-memory-on-the-pc). Then stop the test instance.
 
 **Limit:** this shows one light, not a whole home. Locks, doors, alarms, heating and other people's routines are never part of this card.
 
@@ -217,7 +219,7 @@ In the sentences, replace "Testlampe" with the name of your light.
 | Draft and trial had no effect | |
 | The saved routine ran once at the chosen time | |
 | Pausing worked | |
-| Clean-up done: routine deleted, connection removed, test instance stopped | |
+| Clean-up done: routine, connection and test token deleted, test instance stopped | |
 | The light is back in its first state | |
 | Stopped at step | |
 
