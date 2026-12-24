@@ -36,6 +36,7 @@ Both accept `--json`. Exit codes are those of the [other commands](owner-agent.m
 | --- | --- |
 | Speech, voice and language models | Download them again with `pebbo setup --download-models` and `ollama pull`. A model you made yourself in Ollama needs its own backup. |
 | Home Assistant, Music Assistant, Ollama and other services Pebbo talks to | They have their own backups. The backup holds only their address and the token Pebbo uses. |
+| The managed [home stack](home-stack.md) in `home-stack/`, with its data, sign-ins and snapshots | Make a snapshot with `python -m pebbo.homestack snapshot`. A snapshot is not encrypted and leaves out `secrets/`, see [what its files hold](home-stack.md#files). |
 | `PEBBO_*` environment variables | The command names the variables that are set and stand for a [setting](running.md#settings) `pebbo setup` can store, never their values. Store them with `pebbo setup --set` if they belong to the instance. It does not name `PEBBO_DATA_DIR` and `PEBBO_LOG_TRANSCRIPTS`, which exist only as variables. |
 | Copies in `backups/`, `settings.json.bak` and any other file in the data directory | Left out on purpose, see [the copies in `backups`](#not-the-same-as-the-copies-in-backups). |
 | Pebbo itself and changes to its code | Comes from the repository. Note the version that `verify` shows. |
