@@ -670,8 +670,7 @@ def _read_settings(path: Path) -> bytes | None:
     except FileNotFoundError:
         return None
     except OSError as error:
-        problem = f"{settings.FILE_NAME} cannot be read ({type(error).__name__})."
-        raise settings.SettingsError([problem]) from None
+        raise settings.unreadable(path, error) from None
 
 
 def _review(db: sqlite3.Connection, data_dir: Path, mark: str) -> _Review:

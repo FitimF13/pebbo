@@ -463,7 +463,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         problems, code = list(getattr(error, "problems", [str(error)])), 2
         if isinstance(error, settings.SettingsError):
             call = getattr(arguments, "set", ()), getattr(arguments, "unset", ())
-            if advice := after_refusal(error, data_dir, *call):
+            preview = bool(getattr(arguments, "dry_run", False))
+            advice = after_refusal(error, data_dir, *call, preview=preview)
+            if advice not in str(error):  # Some problems already say it, and there may be none.
                 problems.append(advice)
     except Exception as error:
         if arguments.command not in ("setup", "doctor", "secrets", "backup"):

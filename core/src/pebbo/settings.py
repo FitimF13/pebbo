@@ -37,11 +37,13 @@ class SettingsError(ValueError):
     ``unusable`` names the stored settings whose value is not accepted, by an earlier version's
     rules perhaps, or lacks its other half. ``pebbo setup`` can replace or remove exactly those.
     It is empty if something else is wrong with the file as well: setup then refuses every change.
+    ``instead`` is what to do if the file is not wrong at all, so that nobody corrects it.
     """
 
-    def __init__(self, problems: Iterable[str], unusable: Iterable[str] = ()) -> None:
+    def __init__(self, problems: Iterable[str], unusable: Iterable[str] = (), instead: str = "") -> None:
         self.problems = list(problems)
         self.unusable = list(unusable)
+        self.instead = instead
         super().__init__(" ".join(self.problems))
 
 
@@ -323,8 +325,13 @@ def load(data_dir: Path, replacing: Iterable[str] = ()) -> SettingsFile:
     except FileNotFoundError:
         return SettingsFile(path)
     except OSError as error:
-        raise SettingsError([f"{FILE_NAME} cannot be read ({type(error).__name__})."]) from None
+        raise unreadable(path, error) from None
     return parse(path, content, replacing)
+
+
+def unreadable(path: Path, error: OSError) -> SettingsError:
+    problem = f"{FILE_NAME} cannot be read ({type(error).__name__})."
+    return SettingsError([problem], instead=f"Let your user read {path}.")
 
 
 def parse(path: Path, content: bytes, replacing: Iterable[str] = ()) -> SettingsFile:
@@ -347,7 +354,8 @@ def _parsed(path: Path, document: Any, exists: bool, replacing: Collection[str] 
         raise SettingsError([f"{FILE_NAME} must be a JSON object with an object named settings."])
     version = document.get("version", VERSION)
     if not isinstance(version, int) or version > VERSION:
-        raise SettingsError([f"{FILE_NAME} was written by a newer Pebbo. Update Pebbo first."])
+        update = "Update Pebbo first."
+        raise SettingsError([f"{FILE_NAME} was written by a newer Pebbo. {update}"], instead=update)
     values: dict[str, str] = {}
     problems: list[str] = []
     unusable: list[str] = []

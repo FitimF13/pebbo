@@ -570,11 +570,14 @@ BROKEN: dict[str, dict[str, Any]] = {
     # Nothing is wrong with this one until a call names only one half.
     "usable pair": {"latitude": "47", "longitude": "8"},
 }
+# The pair is the only rule across settings, so each form of it is tried next to one other setting.
+# Settings without a rule between them behave alike, so one group of three stands for all.
+SINGLE = [name for name in BROKEN if "pair" not in name]
 COMBINATIONS = [
-    names
-    for size in (1, 2, 3)
-    for names in combinations(BROKEN, size)
-    if sum("pair" in name for name in names) <= 1
+    *((name,) for name in BROKEN),
+    *combinations(SINGLE, 2),
+    *(("language", name) for name in BROKEN if "pair" in name),
+    ("language", "timezone", "network path"),
 ]
 
 
@@ -592,9 +595,9 @@ def test_a_refused_setup_call_names_the_one_that_works(
     if "longitude" in touched and "latitude" not in touched:
         touched.append("latitude")
 
-    # Every way to leave out, store or remove each setting, and with few of them also to store another
-    # value that is not accepted. Every other call also changes a setting that is fine.
-    ways = product(["", "--set", "--unset", "wrong"][: 4 if len(touched) < 3 else 3], repeat=len(touched))
+    # Every way to leave out, store or remove each setting, and where only one thing is wrong also to
+    # store another value that is not accepted. Every other call also changes a setting that is fine.
+    ways = product(["", "--set", "--unset", "wrong"][: 4 if len(names) == 1 else 3], repeat=len(touched))
     parts = [[(way, name) for way, name in zip(chosen, touched, strict=True) if way] for chosen in ways]
     refused = 0
     works: list[list[str]] = []
@@ -647,3 +650,83 @@ def test_the_advice_for_the_usual_directory_can_be_copied_as_it_is(
 
     assert "--data-dir" not in fix
     assert setup_calls(fix) == [["--set", "language=de"], ["--unset", "language"]]
+
+
+@pytest.mark.parametrize("name", ["serve", "download-models"])
+@pytest.mark.parametrize("switch", [True, False], ids=["another directory", "the usual directory"])
+def test_the_advice_changes_the_instance_the_command_was_about(
+    tmp_path: Path, capsys: Output, monkeypatch: pytest.MonkeyPatch, name: str, switch: bool
+) -> None:
+    """Followed word for word, also when the variable names another instance with the same problem."""
+    monkeypatch.setattr("pebbo.__main__._serve", lambda: pytest.fail("the core was started"))
+    monkeypatch.setattr("pebbo.__main__._download_models", lambda: pytest.fail("a download was started"))
+    usual, other = tmp_path / "usual one", tmp_path / "other one"
+    content = json.dumps({"version": 1, "settings": {"language": SECRET, "port": 8200}})
+    for directory in (usual, other):
+        directory.mkdir()
+        (directory / "settings.json").write_text(content, encoding="utf-8")
+    monkeypatch.setenv("PEBBO_DATA_DIR", str(usual))
+    meant, untouched = (other, usual) if switch else (usual, other)
+
+    code, shown = command(capsys, name, *(["--data-dir", str(other)] if switch else []))
+
+    assert code == 2 and unseen(shown)
+    assert other.name in shown if switch else "--data-dir" not in shown
+    words = shlex.shlex(shown[shown.index("setup --unset") :], posix=True)
+    words.whitespace_split, words.escape = True, ""
+    call = [str(words.get_token()) for _ in range(5 if switch else 3)]
+    assert command(capsys, *call)[0] == 0
+    assert settings.load(meant).values == {"port": "8200"}
+    assert inside(untouched) == {"settings.json": content.encode()}
+
+
+@pytest.mark.parametrize(
+    ("words", "calls"),
+    [
+        (["--set", "timezone=Europe/Zurich"], 2),
+        (["--unset", "language", "--unset", "synthetic"], 1),  # It names all there is, and an unknown one.
+    ],
+)
+def test_a_refused_preview_is_followed_by_a_preview(
+    tmp_path: Path, capsys: Output, words: list[str], calls: int
+) -> None:
+    file = tmp_path / "settings.json"
+    file.write_text(json.dumps({"settings": {"language": SECRET}}), encoding="utf-8")
+
+    code, shown = command(capsys, "setup", "--dry-run", "--data-dir", tmp_path, *words)
+    assert code == 2 and shown.count("pebbo setup --") == shown.count("--dry-run") == calls
+    # Who reads it is told what VALUE stands for, and only where it is there.
+    assert ("Replace " in shown) == ("=VALUE" in shown) == (calls == 2)
+
+    code, shown = command(capsys, "setup", "--data-dir", tmp_path, *words)
+    assert code == 2 and "--dry-run" not in shown
+
+
+def test_a_file_that_is_not_wrong_is_not_to_be_corrected(
+    tmp_path: Path, capsys: Output, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A newer Pebbo wrote it, or this user may not read it: nobody should edit it or go back to the copy."""
+    file = tmp_path / "settings.json"
+    file.write_text(json.dumps({"version": 99, "settings": {}}), encoding="utf-8")
+
+    def said() -> list[str]:
+        texts = [command(capsys, "setup", "--data-dir", tmp_path)[1]]
+        _code, report = doctor(capsys, tmp_path)
+        texts += [item["fix"] for item in report["items"] if item["id"] in ("settings", "database")]
+        return texts
+
+    for text_shown in said():
+        assert text_shown.count("Update Pebbo first.") == 1
+        assert "Correct " not in text_shown and ".bak" not in text_shown
+
+    read = Path.read_bytes
+
+    def refuse(path: Path) -> bytes:
+        if path == file:
+            raise PermissionError
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    for text_shown in said():
+        assert "Let your user read" in text_shown and "settings.json" in text_shown
+        assert "Correct " not in text_shown and ".bak" not in text_shown

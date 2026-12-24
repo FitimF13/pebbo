@@ -42,41 +42,49 @@ def replace_unusable(
     standing: restored.Standing = "free",
     otherwise: str = "",
     asked: Mapping[str, settings.Action] | None = None,
+    preview: bool = False,
 ) -> str:
     """How the owner corrects settings Pebbo cannot use: with setup, if it can do that, or ``otherwise``.
 
     The values themselves are not repeated. The commands name every setting that has to be in the same
     call and what a refused call ``asked`` for, so each of them works as it is. Without ``data_dir`` the
-    settings are those of a backup.
+    settings are those of a backup. After a refused ``preview`` they only show a preview as well.
     """
     if not error.unusable:
-        return otherwise
+        return error.instead or otherwise
     asked = asked or {}
     put = settings.correction(error.unusable, asked, "set")
     remove = settings.correction(error.unusable, asked, "unset")
 
     def line(call: Mapping[str, settings.Action]) -> str:
         options = (f"--set {name}=VALUE" if call[name] == "set" else f"--unset {name}" for name in call)
-        words = " ".join(["setup", *options])
+        words = " ".join(["setup", *options, *(["--dry-run"] if preview else [])])
         return f"pebbo {words} --data-dir DIRECTORY" if data_dir is None else command(words, data_dir)
 
+    stored = list(put.values()).count("set")
     if put == remove:  # The call named everything, and something else was wrong with it.
-        advice = f"Use {line(put)} with a value Pebbo accepts for each VALUE."
+        advice = f"Use {line(put)} instead."
     else:
-        values = "a value" if list(put.values()).count("set") == 1 else "values"
         removed = ", ".join(name for name in remove if remove[name] != put[name])
         # The last word keeps the full stop away from the command, so it can be copied as it is.
         way_out = f"or remove {removed} with {line(remove)} instead."
-        advice = f"Store {values} Pebbo accepts with {line(put)} {way_out}"
+        advice = f"Store {'a value' if stored == 1 else 'values'} Pebbo accepts with {line(put)} {way_out}"
+    if stored:
+        each = "VALUE with your value" if stored == 1 else "each VALUE with your value for that setting"
+        advice += f" Replace {each}."
     if data_dir is None:
         advice += " DIRECTORY is the restored directory."
     return once_changeable(f"{advice} Or: {otherwise}" if otherwise else advice, standing)
 
 
 def after_refusal(
-    error: settings.SettingsError, data_dir: Path, changes: Iterable[str] = (), unset: Iterable[str] = ()
+    error: settings.SettingsError,
+    data_dir: Path,
+    changes: Iterable[str] = (),
+    unset: Iterable[str] = (),
+    preview: bool = False,
 ) -> str:
-    """What to do after a command stopped at ``error``. ``changes`` and ``unset`` are those of the call.
+    """What to do after a command stopped at ``error``. The rest is what the call asked for.
 
     ``error`` leaves out what the refused call would have corrected, and nothing of that was stored. So
     the advice comes from the file as it still is: following it never leads to another refusal.
@@ -86,11 +94,12 @@ def after_refusal(
         settings.load(data_dir)
     except settings.SettingsError as found:
         if not found.unusable:
-            return by_hand(data_dir)
+            return found.instead or by_hand(data_dir)
         unusable += found.unusable
     whole = settings.SettingsError(error.problems, unusable)
     standing = restored.standing(data_dir / DATABASE)
-    return replace_unusable(whole, data_dir, standing, asked=settings.asked_for(changes, unset))
+    asked = settings.asked_for(changes, unset)
+    return replace_unusable(whole, data_dir, standing, asked=asked, preview=preview)
 
 
 def by_hand(data_dir: Path) -> str:
