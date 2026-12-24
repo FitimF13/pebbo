@@ -258,6 +258,217 @@ def test_holders_named_only_in_headers_stay_open_until_their_notice_is_here(
         assert (holder in gap["missing"]) != (holder in texts), holder
 
 
+HEADER_NOTICES = (
+    (
+        "lwIP",
+        "lwip-headers.txt",
+        ("Dominik Spies", "Jasper Verschueren", "Joel Cunningham", "Dirk Ziegelmeier"),
+    ),
+    ("lwIP", "lwip-headers.txt", ("Marc Boucher", "Global Election Systems")),
+    ("ESP-IDF", "esp-idf-headers.txt", ("Francesco Giancane", "BSD-2-Clause-FreeBSD AND Apache-2.0")),
+    (
+        "wpa_supplicant",
+        "wpa-supplicant-headers.txt",
+        ("2011-2012, Qualcomm Atheros", "2017, Qualcomm Atheros"),
+    ),
+    ("LVGL", "lvgl-headers.txt", ("2024 EDGEMTech Ltd.",)),
+)
+NEW_HOLDER_HEADERS = (
+    "esp-idf/components/lwip/lwip/src/include/lwip/acd.h",
+    "esp-idf/components/lwip/lwip/src/include/lwip/prot/acd.h",
+    "esp-idf/components/lwip/lwip/src/include/lwip/autoip.h",
+    "esp-idf/components/lwip/lwip/src/include/lwip/if_api.h",
+    "esp-idf/components/lwip/lwip/src/include/lwip/priv/sockets_priv.h",
+    "esp-idf/components/lwip/lwip/src/include/lwip/prot/ieee.h",
+    "esp-idf/components/lwip/lwip/src/include/lwip/prot/iana.h",
+    "esp-idf/components/lwip/lwip/src/include/netif/ppp/ppp_impl.h",
+    "esp-idf/components/lwip/port/include/netinet/tcp.h",
+    "esp-idf/components/esp_libc/platform_include/endian.h",
+    "esp-idf/components/wpa_supplicant/src/common/wnm_sta.h",
+    "esp-idf/components/wpa_supplicant/src/common/dpp.h",
+    "xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_indev_gesture.h",
+)
+
+
+@pytest.mark.parametrize(("name", "text", "words"), HEADER_NOTICES)
+def test_the_notices_of_the_headers_belong_to_the_entry_of_their_package(
+    notices: ModuleType, inventory: dict[str, Any], name: str, text: str, words: tuple[str, ...]
+) -> None:
+    entry = next(entry for entry in inventory["image"] if entry["name"] == name)
+    content = notices.text_path(text).read_text(encoding="utf-8")
+    assert text in entry["texts"]
+    assert (
+        "git blob" in inventory["texts"][text]["source"]
+        or "lvgl/lvgl 9.5.0" in inventory["texts"][text]["source"]
+    )
+    for word in words:
+        assert word in content
+    assert notices.check_inventory(inventory, LOCK) == []
+    entry["texts"].remove(text)
+    assert notices.check_inventory(inventory, LOCK) == [f"Text without an entry: {text}"]
+
+
+def test_the_header_whose_notice_names_no_licence_is_checked_in_a_build(
+    notices: ModuleType, inventory: dict[str, Any], build: Path
+) -> None:
+    header = "managed_components/lvgl__lvgl/src/indev/lv_indev_gesture.h"
+    assert notices.check_build(inventory, build) == []
+    (build / header).write_text("another holder", encoding="utf-8")
+    assert notices.check_build(inventory, build) == [f"Missing or not the checked file: {header}"]
+
+
+def test_the_headers_with_instructions_in_the_image_are_listed_and_counted(inventory: dict[str, Any]) -> None:
+    lines = (FIRMWARE / "notices" / "header-code.txt").read_text(encoding="utf-8").splitlines()
+    rows = [line.split("\t") for line in lines if not line.startswith("#")]
+    paths = [path for path, _, _ in rows]
+    assert paths == sorted(set(paths))
+    assert all(int(size) > 0 and int(objects) > 0 for _, size, objects in rows)
+    assert {path.split("/")[0] for path in paths} == {"compiler", "esp-idf", "xiaozhi-esp32"}
+    gap = next(gap for gap in inventory["gaps"] if gap["about"] == "Header files")
+    size = sum(int(size) for _, size, _ in rows)
+    assert (
+        f"{len(rows)} of the 1830 headers as the origin of instructions in the image, {size} bytes"
+        in gap["known"]
+    )
+    own = sum("/include/c++/" in path for path in paths)
+    assert f"{own} are the compiler's own, all with the notice of the GCC runtime exception" in gap["known"]
+    # Not one of the headers whose holders were new is among them, and the point says what that does not show.
+    assert not set(paths) & set(NEW_HOLDER_HEADERS)
+    assert len(NEW_HOLDER_HEADERS) == 13
+    assert "None of the 13 headers is among them." in gap["known"]
+    assert "Line tables show instructions only." in gap["missing"]
+
+
+def test_the_text_of_picolibc_is_the_one_of_the_compiler_package(
+    notices: ModuleType, inventory: dict[str, Any]
+) -> None:
+    compiler = notices.build_firmware.COMPILER
+    entry = next(entry for entry in inventory["image"] if entry["name"] == "Picolibc")
+    text = inventory["texts"]["picolibc.txt"]
+    assert entry["texts"] == ["picolibc.txt"]
+    assert f"/releases/download/{compiler}/" in entry["source"]
+    assert f"share/licenses/picolibc/COPYING.picolibc in the compiler package {compiler}" in text["source"]
+    assert "tools/tools.json of the pinned ESP-IDF" in text["source"]
+    assert text["sha256"] == "1e427387b690483dad761268beb0f09a824ecba6132c4dfee78d1fb21a6e75b5"
+    content = notices.text_path("picolibc.txt").read_text(encoding="utf-8")
+    assert len(re.findall(r"^Files:", content, re.MULTILINE)) == 400
+    # The only file under the general entry stays an open point, and it is not listed by name.
+    gap = next(gap for gap in inventory["gaps"] if gap["about"] == "Picolibc")
+    assert "newlib/libm/machine/xtensa/sf_sqrt.c" in gap["missing"]
+    assert "newlib/libm/machine/xtensa/sf_sqrt.c" not in content
+    assert gap["who"] == ["a download after an audit"]
+
+
+def test_every_runtime_object_names_its_files_and_how_far_their_notice_was_read(
+    notices: ModuleType, inventory: dict[str, Any]
+) -> None:
+    entry = runtime_entry(inventory)
+    assert set(entry["files"]) == notices.RUNTIME_OBJECTS
+    states = [state for files in entry["files"].values() for state in files.values()]
+    assert len({file for files in entry["files"].values() for file in files}) == 48
+    assert entry["files"]["libstdc++.a(tree.o)"] == {"libstdc++-v3/src/c++98/tree.cc": "read in GCC 15.2.0"}
+    assert entry["files"]["libgcc.a(_sqrtf.o)"] == {"libgcc/config/xtensa/ieee754-sf.S": "not read"}
+    assert entry["files"]["libstdc++.a(eh_term_handler.o)"] == {}
+    assert set(states) == set(notices.RUNTIME_NOTICE)
+    # Sources that the compiler package does not contain were not read, and nothing says otherwise.
+    for files in entry["files"].values():
+        for file, state in files.items():
+            if file.endswith((".cc", ".S")) and "tree.cc" not in file:
+                assert state == "not read", file
+    gap = next(gap for gap in inventory["gaps"] if gap["about"] == notices.RUNTIME_GAP)
+    assert set(gap["who"]) == set(notices.WHO)
+    assert "30 runtime sources" in gap["missing"]
+    assert "eligible compilation processes" in gap["missing"]
+    assert "The project rule against bundled GPL code is unchanged." in gap["missing"]
+
+
+@pytest.mark.parametrize("change", ["no record", "one object less", "another object", "a state of its own"])
+def test_the_record_of_the_runtime_files_cannot_be_thinned_out(
+    notices: ModuleType, inventory: dict[str, Any], change: str
+) -> None:
+    entry = runtime_entry(inventory)
+    expected = f"{entry['name']}: the source files are not recorded for exactly the runtime objects"
+    if change == "no record":
+        del entry["files"]
+    elif change == "one object less":
+        del entry["files"]["libstdc++.a(tree.o)"]
+    elif change == "another object":
+        entry["files"]["libstdc++.a(regex.o)"] = {}
+    else:
+        entry["files"]["libgcc.a(_sqrtf.o)"]["libgcc/config/xtensa/ieee754-sf.S"] = "surely fine"
+        expected = f"{entry['name']}: a source file without a known state of its notice"
+    assert notices.check_inventory(inventory, LOCK) == [expected]
+
+
+def test_the_runtime_exception_stays_an_open_point_even_if_every_notice_were_read(
+    notices: ModuleType, inventory: dict[str, Any]
+) -> None:
+    entry = runtime_entry(inventory)
+    for files in entry["files"].values():
+        for file in files:
+            files[file] = "read in GCC 15.2.0"
+    assert notices.check_inventory(inventory, LOCK) == []
+    inventory["gaps"] = [gap for gap in inventory["gaps"] if gap["about"] != notices.RUNTIME_GAP]
+    assert notices.check_inventory(inventory, LOCK) == [
+        "The open point about the runtime exception is missing: GCC runtime objects"
+    ]
+
+
+@pytest.mark.parametrize("who", [None, [], "the maker", ["somebody"], ["the maker", "a guess"]])
+def test_an_open_point_names_who_can_settle_it(
+    notices: ModuleType, inventory: dict[str, Any], who: Any
+) -> None:
+    assert all(gap["who"] and set(gap["who"]) <= set(notices.WHO) for gap in inventory["gaps"])
+    gap = inventory["gaps"][0]
+    if who is None:
+        del gap["who"]
+    else:
+        gap["who"] = who
+    assert notices.check_inventory(inventory, LOCK) == [
+        f"Open point without somebody who can settle it: {gap['about']}"
+    ]
+
+
+def test_what_compiled_libraries_say_about_themselves_is_kept_apart_from_what_is_open(
+    inventory: dict[str, Any],
+) -> None:
+    gaps = {gap["about"]: gap for gap in inventory["gaps"]}
+    for about in (
+        "Compiled libraries of esp-sr",
+        "Opus in esp_audio_codec",
+        "FreeBSD code in the Wi-Fi library",
+    ):
+        assert gaps[about]["who"] == ["the maker"]
+        assert "mark of GCC" in gaps[about]["known"]
+    assert "Names are no proof of origin" in gaps["Compiled libraries of esp-sr"]["missing"]
+    assert "speex_resampler_" in gaps["Compiled libraries of esp-sr"]["known"]
+    assert "libopus unknown-fixed" in gaps["Opus in esp_audio_codec"]["missing"]
+    assert "Which files and versions of FreeBSD" in gaps["FreeBSD code in the Wi-Fi library"]["missing"]
+    # No entry claims the names that only look like another project's.
+    claimed = json.dumps(inventory["image"])
+    assert "athena" not in claimed
+    assert "Speex" not in claimed and "speex" not in claimed
+
+
+def test_passing_an_image_on_stays_blocked_while_points_are_open(
+    notices: ModuleType,
+    inventory: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    target = tmp_path / "NOTICES.txt"
+    monkeypatch.setattr(sys, "argv", ["notices.py", "--write", str(target)])
+    monkeypatch.setattr(sys.stdout, "reconfigure", lambda **_: None, raising=False)
+    notices.main()
+    blocked = f"{len(inventory['gaps'])} points are open. No image may be passed on while one of them is."
+    assert len(inventory["gaps"]) == 12
+    for said in (target.read_text(encoding="utf-8"), capsys.readouterr().out):
+        assert blocked in said
+        for gap in inventory["gaps"]:
+            assert f"- {gap['about']}: {gap['missing']} Can be settled by: {', '.join(gap['who'])}." in said
+
+
 def test_only_objects_with_bytes_in_the_image_count(notices: ModuleType) -> None:
     text = """Archive member included
  .text 0x42000000 0x10 before/libmap.a(header.c.obj)

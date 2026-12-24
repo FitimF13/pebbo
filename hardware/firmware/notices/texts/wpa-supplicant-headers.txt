@@ -1,0 +1,6 @@
+Copyright (c) 2011-2012, Qualcomm Atheros, Inc. (wnm_sta.h)
+Copyright (c) 2017, Qualcomm Atheros, Inc. (dpp.h)
+Copyright (c) 2018-2019, The Linux Foundation (dpp.h)
+
+This software may be distributed under the terms of the BSD license.
+See README for more details.

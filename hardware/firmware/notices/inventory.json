@@ -210,15 +210,16 @@
       "package": "lvgl/lvgl",
       "version": "9.5.0",
       "licence": "MIT",
-      "copyright": "2025 LVGL Kft",
+      "copyright": "2025 LVGL Kft, 2024 EDGEMTech Ltd.",
       "source": "https://components.espressif.com/components/lvgl/lvgl/versions/9.5.0",
       "objects": [
         "liblvgl__lvgl.a"
       ],
       "texts": [
-        "lvgl.txt"
+        "lvgl.txt",
+        "lvgl-headers.txt"
       ],
-      "evidence": "LICENCE.txt of the package."
+      "evidence": "LICENCE.txt of the package. One header that was read for linked objects, src/indev/lv_indev_gesture.h, names EDGEMTech Ltd. and no licence of its own; it is not the origin of instructions in the checked image."
     },
     {
       "name": "Montserrat Medium",
@@ -664,9 +665,10 @@
         "libvfs.a"
       ],
       "texts": [
-        "apache-2.0.txt"
+        "apache-2.0.txt",
+        "esp-idf-headers.txt"
       ],
-      "evidence": "LICENSE and docs/en/COPYRIGHT.rst of the pinned commit, and the headers of the linked source files. Includes the bootloader. Among them components/spi_flash/spi_flash_hpm_enable.c, git blob 6b303b0d01473b8627f77abee2c830fd7e152df2: 2020-2026 Espressif Systems (Shanghai) CO LTD, Apache-2.0."
+      "evidence": "LICENSE and docs/en/COPYRIGHT.rst of the pinned commit, and the headers of the linked source files. Includes the bootloader. Among them components/spi_flash/spi_flash_hpm_enable.c, git blob 6b303b0d01473b8627f77abee2c830fd7e152df2: 2020-2026 Espressif Systems (Shanghai) CO LTD, Apache-2.0. esp-idf-headers.txt has the notices of two headers that were read for linked objects and name Francesco Giancane besides Espressif; one of them, endian.h, is under BSD-2-Clause-FreeBSD AND Apache-2.0. None of them is the origin of instructions in the checked image."
     },
     {
       "name": "Wi-Fi, radio and coexistence libraries of ESP-IDF",
@@ -703,15 +705,16 @@
     {
       "name": "wpa_supplicant",
       "licence": "BSD-3-Clause",
-      "copyright": "2002-2022 Jouni Malinen and contributors, 2013 Cozybit, Inc., 2019-2020 The Linux Foundation",
+      "copyright": "2002-2022 Jouni Malinen and contributors, 2011-2017 Qualcomm Atheros, Inc., 2013 Cozybit, Inc., 2018-2020 The Linux Foundation",
       "source": "https://github.com/espressif/esp-idf/tree/fff9895c82d744c7237be8847347bdd1b07c6643/components/wpa_supplicant",
       "objects": [
         "libwpa_supplicant.a"
       ],
       "texts": [
-        "wpa-supplicant.txt"
+        "wpa-supplicant.txt",
+        "wpa-supplicant-headers.txt"
       ],
-      "evidence": "README and headers of the linked files. COPYING there says that the earlier choice of GPL-2.0 no longer applies."
+      "evidence": "README and headers of the linked files. COPYING there says that the earlier choice of GPL-2.0 no longer applies. wpa-supplicant-headers.txt has the copyright lines of two headers that were read for linked objects. None of them is the origin of instructions in the checked image."
     },
     {
       "name": "FreeRTOS kernel",
@@ -744,16 +747,17 @@
     {
       "name": "lwIP",
       "licence": "BSD-3-Clause",
-      "copyright": "2001-2004 Swedish Institute of Computer Science and the holders named in the text",
+      "copyright": "2001-2004 Swedish Institute of Computer Science and the holders named in the texts",
       "source": "https://github.com/espressif/esp-lwip/tree/c6f2f878e7b0f86033214b85547d579be43351e3",
       "objects": [
         "liblwip.a",
         "libesp_netif.a(wlanif.c.obj)"
       ],
       "texts": [
-        "lwip.txt"
+        "lwip.txt",
+        "lwip-headers.txt"
       ],
-      "evidence": "COPYING and every different notice in the linked files."
+      "evidence": "COPYING and every different notice in the linked files. lwip-headers.txt has the notices of eight headers that were read for linked objects and name other holders. None of them is the origin of instructions in the checked image."
     },
     {
       "name": "Mbed TLS and TF-PSA-Crypto",
@@ -826,14 +830,15 @@
       "name": "Picolibc",
       "licence": "LicenseRef-Picolibc",
       "copyright": "Keith Packard, The Newlib Project and the holders named in the text",
-      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/esp_libc/COPYING.picolibc",
+      "source": "https://github.com/espressif/crosstool-NG/releases/download/esp-15.2.0_20251204/xtensa-esp-elf-15.2.0_20251204-x86_64-w64-mingw32.zip",
       "objects": [
         "libc.a"
       ],
       "texts": [
         "picolibc.txt"
       ],
-      "evidence": "The C library of the compiler. The text covers the whole project and also names a build script under AGPL and tests under GPL; none of the 125 linked files is among those (121 are listed by name, four fall under its general entry)."
+      "evidence": "The C library of the compiler package: the linked libc.a is part of it. The package's build settings name the branch esp-1.8.10_20251204 of Espressif's picolibc, and the line tables of the checked build name picolibc-git-1738c754 as its source folder. The text is the one in that package. ESP-IDF's copy in components/esp_libc is from another state of picolibc, with 395 instead of 400 file entries, and is no longer used here. The text covers the whole project and also names a build script under AGPL and two tests under GPL; no linked file is among those. For 120 of the 125 objects the line tables name 119 source files and 9 headers: 127 are listed by name and one, newlib/libm/machine/xtensa/sf_sqrt.c, falls under the general entry. The other five objects hold data only; the text lists the files their names stand for.",
+      "version": "1.8.10, Espressif's branch esp-1.8.10_20251204"
     },
     {
       "name": "GCC runtime objects (libstdc++, libgcc)",
@@ -879,7 +884,132 @@
       "texts": [
         "gcc-runtime-exception-3.1.txt"
       ],
-      "evidence": "A finding, not an accepted licence: these 32 objects of the compiler's runtime libraries were in the checked image. The exception applies file by file, to files that carry its notice. That notice was read only for tree.o, in src/c++98/tree.cc of GCC 15.2.0, not in the sources of the compiler package used. Section 1 permits passing on a combination only if all target code came from eligible compilation processes, and section 2 rules out a general presumption. Neither was established, see the open points."
+      "evidence": "A finding, not an accepted licence: these 32 objects of the compiler's runtime libraries were in the checked image. The exception applies file by file, to files that carry its notice. The line tables of the checked build name 48 files as the origin of their instructions, listed per object under files; eh_term_handler.o holds data only and has none. The notice was read for 18 of them: for tree.cc in GCC 15.2.0, and for 17 headers in the copies that the compiler package installs. The other 30 are sources that the package does not contain. Section 1 permits passing on a combination only if all target code came from eligible compilation processes, and section 2 rules out a general presumption. Neither was established, see the open points.",
+      "files": {
+        "libgcc.a(_sqrtf.o)": {
+          "libgcc/config/xtensa/ieee754-sf.S": "not read"
+        },
+        "libstdc++.a(bad_alloc.o)": {
+          "libstdc++-v3/libsupc++/bad_alloc.cc": "not read"
+        },
+        "libstdc++.a(bad_array_new.o)": {
+          "libstdc++-v3/libsupc++/bad_array_new.cc": "not read"
+        },
+        "libstdc++.a(chrono.o)": {
+          "libstdc++-v3/include/bits/chrono.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++11/chrono.cc": "not read"
+        },
+        "libstdc++.a(class_type_info.o)": {
+          "libstdc++-v3/libsupc++/class_type_info.cc": "not read",
+          "libstdc++-v3/libsupc++/tinfo.h": "not read",
+          "libstdc++-v3/libsupc++/typeinfo": "read in the installed copy of the compiler package"
+        },
+        "libstdc++.a(condition_variable.o)": {
+          "libstdc++-v3/include/xtensa-esp-elf/bits/gthr-default.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++11/condition_variable.cc": "not read"
+        },
+        "libstdc++.a(cow-stdexcept.o)": {
+          "libstdc++-v3/src/c++11/cow-stdexcept.cc": "not read"
+        },
+        "libstdc++.a(cow-string-inst.o)": {
+          "libstdc++-v3/include/bits/char_traits.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/cow_string.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/new_allocator.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/stl_iterator_base_funcs.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/ext/atomicity.h": "read in the installed copy of the compiler package"
+        },
+        "libstdc++.a(cxx11-stdexcept.o)": {
+          "libstdc++-v3/src/c++11/cxx11-stdexcept.cc": "not read"
+        },
+        "libstdc++.a(del_op.o)": {
+          "libstdc++-v3/libsupc++/del_op.cc": "not read"
+        },
+        "libstdc++.a(del_ops.o)": {
+          "libstdc++-v3/libsupc++/del_ops.cc": "not read"
+        },
+        "libstdc++.a(del_opv.o)": {
+          "libstdc++-v3/libsupc++/del_opv.cc": "not read"
+        },
+        "libstdc++.a(eh_alloc.o)": {
+          "libstdc++-v3/include/bits/char_traits.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/stl_algobase.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/stl_pair.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/ext/concurrence.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/string_view": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/xtensa-esp-elf/bits/gthr-default.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/libsupc++/eh_alloc.cc": "not read"
+        },
+        "libstdc++.a(eh_catch.o)": {
+          "libstdc++-v3/libsupc++/eh_catch.cc": "not read",
+          "libstdc++-v3/libsupc++/unwind-cxx.h": "not read"
+        },
+        "libstdc++.a(eh_exception.o)": {
+          "libstdc++-v3/libsupc++/eh_exception.cc": "not read"
+        },
+        "libstdc++.a(eh_globals.o)": {
+          "libstdc++-v3/include/xtensa-esp-elf/bits/gthr-default.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/libsupc++/eh_globals.cc": "not read"
+        },
+        "libstdc++.a(eh_term_handler.o)": {},
+        "libstdc++.a(eh_terminate.o)": {
+          "libstdc++-v3/libsupc++/eh_terminate.cc": "not read"
+        },
+        "libstdc++.a(functexcept.o)": {
+          "libstdc++-v3/libsupc++/new": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++11/functexcept.cc": "not read"
+        },
+        "libstdc++.a(functional.o)": {
+          "libstdc++-v3/include/bits/std_function.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++11/functional.cc": "not read"
+        },
+        "libstdc++.a(new_handler.o)": {
+          "libstdc++-v3/libsupc++/new_handler.cc": "not read"
+        },
+        "libstdc++.a(new_op.o)": {
+          "libstdc++-v3/libsupc++/new": "read in the installed copy of the compiler package",
+          "libstdc++-v3/libsupc++/new_op.cc": "not read"
+        },
+        "libstdc++.a(new_opnt.o)": {
+          "libstdc++-v3/libsupc++/new_opnt.cc": "not read"
+        },
+        "libstdc++.a(new_opv.o)": {
+          "libstdc++-v3/libsupc++/new_opv.cc": "not read"
+        },
+        "libstdc++.a(new_opvnt.o)": {
+          "libstdc++-v3/libsupc++/new_opvnt.cc": "not read"
+        },
+        "libstdc++.a(shared_ptr.o)": {
+          "libstdc++-v3/include/ext/concurrence.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/xtensa-esp-elf/bits/gthr-default.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++11/shared_ptr.cc": "not read"
+        },
+        "libstdc++.a(si_class_type_info.o)": {
+          "libstdc++-v3/libsupc++/si_class_type_info.cc": "not read",
+          "libstdc++-v3/libsupc++/tinfo.h": "not read",
+          "libstdc++-v3/libsupc++/typeinfo": "read in the installed copy of the compiler package"
+        },
+        "libstdc++.a(stdexcept.o)": {
+          "libstdc++-v3/include/bits/cow_string.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++98/stdexcept.cc": "not read"
+        },
+        "libstdc++.a(string-inst.o)": {
+          "libstdc++-v3/include/bits/basic_string.tcc": "read in the installed copy of the compiler package"
+        },
+        "libstdc++.a(system_error.o)": {
+          "libstdc++-v3/include/bits/basic_string.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/basic_string.tcc": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/char_traits.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/bits/new_allocator.h": "read in the installed copy of the compiler package",
+          "libstdc++-v3/include/system_error": "read in the installed copy of the compiler package",
+          "libstdc++-v3/src/c++11/system_error.cc": "not read"
+        },
+        "libstdc++.a(tinfo.o)": {
+          "libstdc++-v3/libsupc++/tinfo.cc": "not read"
+        },
+        "libstdc++.a(tree.o)": {
+          "libstdc++-v3/src/c++98/tree.cc": "read in GCC 15.2.0"
+        }
+      }
     },
     {
       "name": "Standard template library in libstdc++",
@@ -939,62 +1069,102 @@
     {
       "about": "Noto fonts",
       "known": "File names and layout match the download of Google Fonts.",
-      "missing": "The versions of the font files. xiaozhi-fonts leaves its source folder out and its repository 78/noto-fonts could not be opened on the day of the check. The copyright lines are those of Google Fonts at commit ba5b6e57f9ba, not read from the files used."
+      "missing": "The versions of the font files. xiaozhi-fonts leaves its source folder out and its repository 78/noto-fonts could not be opened on the day of the check. The copyright lines are those of Google Fonts at commit ba5b6e57f9ba, not read from the files used.",
+      "who": [
+        "a download after an audit",
+        "the maker"
+      ]
     },
     {
       "about": "Material Symbols",
       "known": "File name and licence.",
-      "missing": "The version of the font file, and a copyright line from Google."
+      "missing": "The version of the font file, and a copyright line from Google.",
+      "who": [
+        "a download after an audit"
+      ]
     },
     {
       "about": "Sounds of xiaozhi-esp32",
       "known": "They lie in a repository under MIT.",
-      "missing": "Who recorded or generated the spoken prompts and signals, and under which terms."
+      "missing": "Who recorded or generated the spoken prompts and signals, and under which terms.",
+      "who": [
+        "the maker"
+      ]
     },
     {
       "about": "GIF decoder in xiaozhi-esp32 (gifdec.c)",
       "known": "lvgl_gif.h calls it the gifdec library; github.com/lecram/gifdec is public domain.",
-      "missing": "A notice in the file or a named origin of this changed copy."
+      "missing": "A notice in the file or a named origin of this changed copy.",
+      "who": [
+        "a download after an audit",
+        "the maker"
+      ]
     },
     {
       "about": "Compiled libraries of esp-sr",
-      "known": "Object names show WebRTC, and names as in athena-signal (dios_ssp_*) and c_speech_features.",
-      "missing": "A list of third-party code from Espressif for esp-sr. No origin was assigned from names alone, except WebRTC, which the settings name. Its version is unknown."
+      "known": "The line tables of the checked build name the source files of the linked objects by their paths in Espressif's build. The objects carry the mark of GCC 14.2.0 (esp-14.2.0_20241119) or, for assembly, none. In libesp_audio_processor.a, objects define functions named WebRtcSpl_ (14 objects), WebRtcAgc_ (2), WebRtcVad_ (5) and WebRtcNs_ (1). Nine objects are named dios_ssp_* and lie under voip_signal/kernels, names as in athena-signal. One, resample.c.obj, defines functions named elevoc_resampler_* and two named speex_resampler_*, names as in the Speex resampler. The three objects of libc_speech_features.a are named esp_speech_features.c, esp_mfcc_fbank.c and esp_mfcc_models.c. The data of the linked objects holds no copyright or licence line.",
+      "missing": "A list of third-party code from Espressif for esp-sr. Names are no proof of origin: none was assigned from them, except WebRTC, which the settings name. The versions of WebRTC and of anything else that was taken over are unknown, and so are the notices it would need.",
+      "who": [
+        "the maker"
+      ]
     },
     {
       "about": "Opus in esp_audio_codec",
-      "known": "Holders and licence from Espressif.",
-      "missing": "The version; the library only says \"libopus unknown-fixed\"."
+      "known": "Holders and licence from Espressif. Of the 123 linked objects of libesp_audio_codec.a, 96 define functions named silk_ and others functions named celt_, opus_ and ec_, as Opus does. 122 carry the mark of GCC 15.2.0 of the pinned compiler package, one carries none.",
+      "missing": "The version: the library only says \"libopus unknown-fixed\", and its objects have no line tables and no copyright line. Whether Espressif changed the code.",
+      "who": [
+        "the maker"
+      ]
     },
     {
       "about": "FreeBSD code in the Wi-Fi library",
-      "known": "Named in ESP-IDF's list of copyrights.",
-      "missing": "Which files and versions were used."
+      "known": "Named in ESP-IDF's list of copyrights. 25 of the 33 linked objects of libnet80211.a define functions named ieee80211_, as FreeBSD's net80211 does. All 33 carry the mark of GCC 11.2.0 (esp-2022r1).",
+      "missing": "Which files and versions of FreeBSD were used, and which objects come from them. The objects have no line tables and no copyright line, and the package holds compiled libraries only.",
+      "who": [
+        "the maker"
+      ]
     },
     {
       "about": "Packages without a copyright line",
       "known": "xiaozhi-fonts and esp-ml307 declare Apache-2.0.",
-      "missing": "The name of the copyright holder."
+      "missing": "The name of the copyright holder.",
+      "who": [
+        "the maker"
+      ]
     },
     {
       "about": "Header files",
-      "known": "740 of the 1371 objects were compiled in the checked build, from 746 source files: 545 name a holder that the texts here name too, 178 name none and lie in packages or projects with a notice of their own (gifdec.c is a separate open point), 23 are generated. The build's dependency records name 1830 headers for these objects: 1193 name a holder that the texts here name too, 389 name none, 233 are the compiler's own (229 with the notice of the GCC runtime exception, 4 under Apache-2.0 WITH LLVM-exception) and 2 are generated.",
-      "missing": "Which headers put code or data into the image; the records only show that the compiler read them. 13 headers, read for 89 objects, name holders missing from the texts here: Dominik Spies, Jasper Verschueren, Joel Cunningham (Garmin International), Dirk Ziegelmeier, Marc Boucher and Global Election Systems in lwIP, Francesco Giancane in ESP-IDF, Qualcomm Atheros in wpa_supplicant, EDGEMTech in LVGL. For the other 631 objects, from compiled libraries, the headers are unknown. Names were compared, not the wording of each licence."
+      "known": "740 of the 1371 objects were compiled in the checked build, from 746 source files: 545 name a holder that the texts here name too, 178 name none and lie in packages or projects with a notice of their own (gifdec.c is a separate open point), 23 are generated. The build's dependency records name 1830 headers for these objects: 1206 name a holder that the texts here name too, 389 name none, 233 are the compiler's own (229 with the notice of the GCC runtime exception, 4 under Apache-2.0 WITH LLVM-exception) and 2 are generated. Among the 1206 are 13 headers whose holders the texts did not name before; their notices are in the texts now. The line tables of the build name 221 of the 1830 headers as the origin of instructions in the image, 161222 bytes in 361 objects, listed in header-code.txt: 109 name a holder that the texts name, 58 name none and 54 are the compiler's own, all with the notice of the GCC runtime exception. None of the 13 headers is among them.",
+      "missing": "Line tables show instructions only. Constants, macros and data layouts taken from a header leave no trace there, so a header outside the list may still have shaped the image. For the other 631 objects, from compiled libraries, the headers are unknown; their line tables name 28 headers on the makers' build machines, which were not read. Names of holders were compared, not the wording of each licence, and 865 of the 1830 headers carry no SPDX identifier; that reading needs only the pinned sources.",
+      "who": [
+        "the maker"
+      ]
     },
     {
       "about": "GCC runtime objects",
-      "known": "32 objects of libstdc++ and libgcc are in the checked image. Text of the exception from GCC 15.2.0.",
-      "missing": "Whether each of these files carries the notice of the exception (read only for tree.cc), whether the compiler package esp-15.2.0_20251204 has the same sources, and whether all code in the image, Espressif's compiled libraries included, came from eligible compilation processes. The project rule against bundled GPL code is unchanged."
+      "known": "32 objects of libstdc++ and libgcc are in the checked image. Text of the exception from GCC 15.2.0; the compiler package holds the same text as share/licenses/gcc/COPYING.RUNTIME. The entry lists the 48 files that the line tables name for these objects; the notice was read for 18 of them. Instructions from 54 of the compiler's headers, all with that notice, are also in 52 objects compiled in the checked build (header-code.txt). Compiler marks of the 1356 objects of the program: 982 name GCC 15.2.0 of the pinned compiler package, 145 GCC 14.2.0 (esp-14.2.0_20241119, the libraries of esp-sr), 59 GCC 11.2.0 (esp-2022r1, Wi-Fi libraries), 18 GCC 5.2.0 (crosstool-ng-1.22.0, libphy.a), one GCC 8.4.0 (esp-2021r1, libxt_hal.a), and 151 carry none, 147 of them assembly files. The 33 objects of the bootloader all name GCC 15.2.0 of the pinned package.",
+      "missing": "The notice in the 30 runtime sources that the compiler package does not contain; they belong to Espressif's GCC branch esp-15.2.0_20251204. Whether all code in the image came from eligible compilation processes: a mark is what an object says about itself, it shows neither plugins nor other steps of a build, and how Espressif built its compiled libraries is not known. Whether the project accepts code under this exception at all. The project rule against bundled GPL code is unchanged.",
+      "who": [
+        "a download after an audit",
+        "the maker",
+        "the owner"
+      ]
     },
     {
       "about": "Picolibc",
-      "known": "Text of the copy in ESP-IDF.",
-      "missing": "A comparison with the sources in the compiler package."
+      "known": "The text of the compiler package that the linked libc.a is part of, and from the line tables the source files of 120 of its 125 objects.",
+      "missing": "The sources of that state of picolibc were not read: whether each linked file carries the notice that the text assigns to it, and which notice newlib/libm/machine/xtensa/sf_sqrt.c carries, which the text covers only by its general entry.",
+      "who": [
+        "a download after an audit"
+      ]
     },
     {
       "about": "Mozilla's certificate authorities",
       "known": "The source file and its licence.",
-      "missing": "Whether the extracted names and keys count as an executable form of certdata.txt, and how recipients would be told where the source is."
+      "missing": "Whether the extracted names and keys count as an executable form of certdata.txt, and how recipients would be told where the source is.",
+      "who": [
+        "the owner"
+      ]
     }
   ],
   "content_files": {
@@ -1025,7 +1195,8 @@
     "managed_components/78__xiaozhi-fonts/src/font_material_symbols_30_4.c": "b39b4bd7851334da8d7232c76102f9b3c4d02db3aa880f119478fcb138e83c88",
     "managed_components/78__xiaozhi-fonts/src/font_noto_emoji_30_4.c": "ff317cb340bae41877177ef99d4516f1fcfefa553d71ca8b38fa8b249f5b44a0",
     "managed_components/78__xiaozhi-fonts/src/font_noto_sans_basic_20_4.c": "90c5c1f13b20a55469ec208f4ca5d0dbfbfbc411a33d8ff0b2aef3a63aafb110",
-    "managed_components/lvgl__lvgl/src/font/lv_font_montserrat_14.c": "a050906a9d05b51d4678b8beecf41bdb353d161729c34fe9c930856a3036d353"
+    "managed_components/lvgl__lvgl/src/font/lv_font_montserrat_14.c": "a050906a9d05b51d4678b8beecf41bdb353d161729c34fe9c930856a3036d353",
+    "managed_components/lvgl__lvgl/src/indev/lv_indev_gesture.h": "49fb7df618c84affb253f480b8a076efcf1fa03850d3357adfae27c54197cea6"
   },
   "texts": {
     "apache-2.0.txt": {
@@ -1178,8 +1349,8 @@
       "source": "https://github.com/xiph/opus/blob/v1.4/COPYING"
     },
     "picolibc.txt": {
-      "sha256": "fa72ebf6e3c9b3d674f89da06648b0c17d3bcb1ce05ed5956cc102fba1e6964d",
-      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/esp_libc/COPYING.picolibc"
+      "sha256": "1e427387b690483dad761268beb0f09a824ecba6132c4dfee78d1fb21a6e75b5",
+      "source": "xtensa-esp-elf/share/licenses/picolibc/COPYING.picolibc in the compiler package esp-15.2.0_20251204 for 64-bit Windows, https://github.com/espressif/crosstool-NG/releases/download/esp-15.2.0_20251204/xtensa-esp-elf-15.2.0_20251204-x86_64-w64-mingw32.zip with the SHA-256 efa1e337b5f64239674bf755b767969cbba7f4e66fe7c6ab8d19b650f56012a9 that tools/tools.json of the pinned ESP-IDF names"
     },
     "ubsan.txt": {
       "sha256": "55ac1c1fc2255097dc0d9b90c7be36a74b4d2aae02658b6b0c7d086b100deed6",
@@ -1202,6 +1373,22 @@
     "xtensa.txt": {
       "sha256": "2149c98b1ccd74aa56ea48d0eb79e63bc380cdd74c9fcd34cfd8706e777549f4",
       "source": "Header of https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/xtensa/xtensa_context.S, and the libhal section of https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/docs/en/COPYRIGHT.rst"
+    },
+    "lwip-headers.txt": {
+      "sha256": "b7d5392da9774563b0f0a47777e00e0cbad7baa12295c6f4920c50293860786b",
+      "source": "The notices of eight headers of espressif/esp-lwip at c6f2f878e7b0, under src/include: lwip/acd.h (git blob e2e6cddfdc84149b7a6b4328219cca5f152ddbe3), lwip/prot/acd.h (git blob 66413e82371733033edea1adda8226dd46b40513), lwip/autoip.h (git blob b3f9feb1947e8ec41a4f6b8699caf4cffca38bff), lwip/if_api.h (git blob b7269e2a62817fb27c2b4a617e718fab79a26213), lwip/priv/sockets_priv.h (git blob c604734c2593cb9bce7aa6cef7675fb482de918e), lwip/prot/ieee.h (git blob cd4d2dea3093951cebef68416a2893c0bcc6e719), lwip/prot/iana.h (git blob 32890cccd3f1d687316af647ce5683dbcdc377f1), netif/ppp/ppp_impl.h (git blob 22828311a7090158077fdd6db61019caa2e5bc2e)"
+    },
+    "esp-idf-headers.txt": {
+      "sha256": "f6b53bcdd3332deb2db6b3d58c83a5c7d58ffd9b82516481ced31d0872ca18c0",
+      "source": "The notices of https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/lwip/port/include/netinet/tcp.h (git blob 4f73a7d3fb4c2fcff6c8173ec221f55c9f5fc0b9) and https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/esp_libc/platform_include/endian.h (git blob 3bb2dc7114c3e41e13223071c756ae0800e1eadd)"
+    },
+    "wpa-supplicant-headers.txt": {
+      "sha256": "9a5bce633754b6b6c0d33371a274bf88f8537cd43be289aa8ed1e34bd5a784d4",
+      "source": "The copyright lines of https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/wpa_supplicant/src/common/wnm_sta.h (git blob c0c1535dba6efe792ce508b3dbfb5ada8cf97444) and dpp.h there (git blob 4587cea45e5cc94f9ce8661d07efefcbe4ba2320)"
+    },
+    "lvgl-headers.txt": {
+      "sha256": "dde2ad7b7e9c02c79ee4b8a439c42a7b5260db6c6874160d96db48d20512130c",
+      "source": "The notice of src/indev/lv_indev_gesture.h in the package lvgl/lvgl 9.5.0"
     }
   }
 }

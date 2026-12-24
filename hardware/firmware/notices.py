@@ -68,6 +68,14 @@ RUNTIME_OBJECTS = frozenset(
         """.split()
     ]
 )
+# How far the notice of the exception was read in a file that the build's line tables name for a
+# runtime object. The last one keeps the point open.
+RUNTIME_NOTICE = (
+    "read in GCC 15.2.0",
+    "read in the installed copy of the compiler package",
+    "not read",
+)
+RUNTIME_GAP = "GCC runtime objects"
 # Content rather than code: each of these needs an entry of its own, not just one for its library.
 CONTENT = re.compile(r"^(lv_)?font_\w+_\d+\.|\.(ogg|html|png|gif|bin|pem)\.|crt_bundle\.S")
 REQUIRED = ("name", "licence", "source", "evidence", "texts")
@@ -82,6 +90,9 @@ LIMITS = (
     "The attributions were made by reading. The check cannot tell whether they are right.",
 )
 NO_CLEARANCE = "This is neither a proof of completeness nor a clearance to pass an image on."
+BLOCKED = "{count} points are open. No image may be passed on while one of them is."
+# Who can settle an open point. Each point names at least one.
+WHO = ("a download after an audit", "the maker", "the owner")
 
 
 def load() -> dict[str, Any]:
@@ -166,6 +177,11 @@ def check_entries(inventory: dict[str, Any], contents: dict[str, str]) -> list[s
                 problems.append(f"{title}: other objects than the runtime objects of the checked image")
             if RUNTIME_WORDING not in texts:
                 problems.append(f"{title}: no text of the runtime exception")
+            files = entry.get("files")
+            if not isinstance(files, dict) or set(files) != RUNTIME_OBJECTS:
+                problems.append(f"{title}: the source files are not recorded for exactly the runtime objects")
+            elif any(notice not in RUNTIME_NOTICE for named in files.values() for notice in named.values()):
+                problems.append(f"{title}: a source file without a known state of its notice")
             continue
         for licence in entry["licence"].split(" AND "):
             if licence not in WORDING:
@@ -230,7 +246,24 @@ def check_inventory(inventory: dict[str, Any], lock: str) -> list[str]:
     # The runtime libraries alone leave open points, so an empty list is a mistake.
     if not inventory["gaps"] or not all(gap.get("about") and gap.get("missing") for gap in inventory["gaps"]):
         problems.append("The open points are missing or empty")
+    else:
+        for gap in inventory["gaps"]:
+            who = gap.get("who")
+            if not isinstance(who, list) or not who or any(name not in WHO for name in who):
+                problems.append(f"Open point without somebody who can settle it: {gap['about']}")
+        found = any(entry.get("licence") == RUNTIME_LICENCE for entry in inventory["image"])
+        if found and not any(gap["about"] == RUNTIME_GAP for gap in inventory["gaps"]):
+            problems.append(f"The open point about the runtime exception is missing: {RUNTIME_GAP}")
     return problems
+
+
+def open_points(inventory: dict[str, Any]) -> str:
+    """The open points, who can settle each, and what they mean for passing an image on."""
+    lines = [
+        f"- {gap['about']}: {gap['missing']} Can be settled by: {', '.join(gap['who'])}."
+        for gap in inventory["gaps"]
+    ]
+    return "\n".join(["Open points:", *lines, BLOCKED.format(count=len(lines))])
 
 
 def check_build(inventory: dict[str, Any], source: Path) -> list[str]:
@@ -278,7 +311,7 @@ def bundle(inventory: dict[str, Any]) -> str:
         lines += ["Status: found in the image, not accepted by the project"] if entry.get("status") == "finding" else []
         lines += [f"Source: {entry['source']}", f"Texts: {', '.join(entry['texts'])}"]
         parts.append("\n".join(lines))
-    parts.append("Open points:\n" + "\n".join(f"- {gap['about']}: {gap['missing']}" for gap in inventory["gaps"]))
+    parts.append(open_points(inventory))
     parts.append("What the check cannot see:\n" + "\n".join(f"- {limit}" for limit in LIMITS))
     for name in sorted({name for entry in inventory["image"] for name in entry["texts"]}):
         parts.append(f"{rule}\n{name}\n{rule}\n\n{text_path(name).read_text(encoding='utf-8').strip()}")
@@ -307,9 +340,7 @@ def main() -> None:
     print(NO_CLEARANCE)
     print(f"\nFound, but not accepted by the project: {len(RUNTIME_OBJECTS)} runtime objects of the compiler")
     print(f"under {RUNTIME_LICENCE}. Whether the conditions of the exception are met is open.")
-    print("\nOpen points:")
-    for gap in inventory["gaps"]:
-        print(f"- {gap['about']}: {gap['missing']}")
+    print("\n" + open_points(inventory))
     print("\nWhat this check cannot see:")
     for limit in LIMITS:
         print(f"- {limit}")
