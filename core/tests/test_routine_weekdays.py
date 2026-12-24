@@ -13,7 +13,13 @@ from test_routines import call
 
 from pebbo import clock
 from pebbo.routines.engine import StateChange
-from pebbo.routines.model import RoutineError, parse_weekdays
+from pebbo.routines.model import (
+    CLOCK_TRIGGERS,
+    CONDITION_TYPES,
+    TRIGGER_TYPES,
+    RoutineError,
+    parse_weekdays,
+)
 from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import RoutineRequest
 from pebbo.routines.sun import sun_times
@@ -156,6 +162,8 @@ def test_a_weekday_condition_needs_unambiguous_days(home: Home, sara: Person, fi
     "routine",
     [
         light(trigger={"type": "time", "at": "14:00", "days": ["Mo"]}),
+        light(trigger={"type": "sunrise", "days": ["Mo"]}),
+        light(trigger={"type": "sunset", "days": ["Mo"]}),
         light(trigger={"type": "sunset", "weekdays": [], "days": [8]}),
         light(
             trigger={"type": "time", "at": "14:00", "weekdays": ["Mo"]},
@@ -296,6 +304,12 @@ MISPLACED: list[dict[str, Any]] = [
     {"weekdays": [], "days": ["Mo"]},
     {"weekdays": ["Mo"], "days": []},
 ]
+
+
+def test_every_kind_of_trigger_and_condition_is_covered_here() -> None:
+    """A new kind has to use days or ask about them, too."""
+    assert {part["type"] for part in EVENTS} == set(TRIGGER_TYPES) - CLOCK_TRIGGERS
+    assert {part["type"] for part in OTHER_CONDITIONS} == set(CONDITION_TYPES) - {"weekday"}
 
 
 def by_type(part: dict[str, Any]) -> str:
