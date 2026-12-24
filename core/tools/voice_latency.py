@@ -316,16 +316,32 @@ def scripted_microphone() -> Any:
     return Microphone()
 
 
-# The RTVI messages that mark the phases of an answer, in the order they happen.
+# The messages that mark the phases of an answer, in the order they happen.
 PHASES = {
     "vad-user-stopped-speaking": "silence_detected",
-    "user-transcription": "transcript",
+    "phase:transcript": "transcript",
     "user-stopped-speaking": "turn_ended",
     "bot-llm-started": "llm_started",
-    "bot-llm-text": "llm_first_text",
+    "phase:llm-text": "llm_first_text",
     "bot-tts-started": "tts_started",
     "bot-started-speaking": "pebbo_speaking",
 }
+
+
+def event_of(message: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The name of a message from the core, and what it holds.
+
+    The core sends words only in messages of its own, for a turn it took up (``heard``) and a
+    sentence it said (``says``). Of a transcript and of the language model's text it reports
+    the moment (``phase:...``) and nothing else, so a transcript Pebbo dropped leaves no text.
+    """
+    kind, data = str(message.get("type")), message.get("data")
+    data = data if isinstance(data, dict) else {}
+    if kind == "server-message" and data.get("type") == "phase":
+        return f"phase:{data.get('phase')}", {}
+    if kind == "server-message" and data.get("type") in ("heard", "says"):
+        return str(data["type"]), data
+    return kind, data
 
 
 class Conversation:
@@ -363,9 +379,10 @@ class Conversation:
                 data = json.loads(message)
             except (TypeError, ValueError):
                 return
-            kind = str(data.get("type"))
-            payload = data.get("data")
-            self.events.append((time.monotonic(), kind, payload if isinstance(payload, dict) else {}))
+            if not isinstance(data, dict):
+                return
+            kind, payload = event_of(data)
+            self.events.append((time.monotonic(), kind, payload))
             if kind == "bot-ready":
                 self._ready.set()
 
@@ -428,20 +445,13 @@ class Conversation:
         return " ".join(part for part in parts if part)
 
     def heard(self, start: float, end: float | None = None) -> str:
-        parts = [
-            str(data.get("text", "")).strip()
-            for at, kind, data in self.events
-            if kind == "user-transcription"
-            and data.get("final")
-            and at >= start
-            and (end is None or at < end)
-        ]
-        return " ".join(parts)
+        """The turns Pebbo took up. What it heard and dropped is not sent to a client."""
+        return self.texts(("heard",), start, end)
 
-    def first_event(self, kind: str, after: float, final: bool = False) -> float | None:
+    def first_event(self, kind: str, after: float) -> float | None:
         """When the first message of this kind arrived after ``after``."""
-        for at, name, data in self.events:
-            if name == kind and at >= after and (not final or data.get("final")):
+        for at, name, _ in self.events:
+            if name == kind and at >= after:
                 return at
         return None
 
@@ -455,11 +465,9 @@ class Conversation:
         the speech belong to such a part and are not this answer's phases.
         """
         found: dict[str, float] = {}
-        for at, kind, data in self.events:
+        for at, kind, _ in self.events:
             name = PHASES.get(kind)
             if name is None or name in found or not speech_end <= at <= until:
-                continue
-            if kind == "user-transcription" and not data.get("final"):
                 continue
             found[name] = round(at - speech_end, 3)
         return found
@@ -507,7 +515,7 @@ class Conversation:
         end = time.monotonic()
         turn.phases = self.phases(speech_end, first if first is not None else end)
         turn.heard = self.heard(started, end)
-        turn.reply = self.texts(("bot-tts-text",), speech_end, end) if first is not None else ""
+        turn.reply = self.texts(("says",), speech_end, end) if first is not None else ""
         return turn
 
 
@@ -704,7 +712,7 @@ async def interruption(talk: Conversation, prompt: Clip, sentence: Clip, turns: 
     answering: float | None = None
     while answering is None and time.monotonic() < deadline:
         await asyncio.sleep(0.05)
-        heard = talk.first_event("user-transcription", started, final=True)
+        heard = talk.first_event("phase:transcript", started)
         answering = None if heard is None else talk.first_event("bot-llm-started", heard)
     turn = Turn(kind="interrupting", voice=sentence.voice, said=sentence.text)
     first = None if answering is None else await talk.first_audible(answering, REPLY_TIMEOUT_SECONDS)
@@ -715,7 +723,7 @@ async def interruption(talk: Conversation, prompt: Clip, sentence: Clip, turns: 
     end = time.monotonic()
     turn.phases = talk.phases(speech_end, first if first is not None else end)
     turn.heard = talk.heard(started, end)
-    turn.reply = "" if answering is None else talk.texts(("bot-tts-text",), answering, end)
+    turn.reply = "" if answering is None else talk.texts(("says",), answering, end)
     turns.append(turn)
     stopped_after = None if last_old is None else round(last_old - speech_end, 3)
     print(f"  interrupting {turn.first_audio} s, old answer last heard {stopped_after} s after the sentence")

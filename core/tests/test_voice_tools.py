@@ -448,18 +448,23 @@ def test_no_reminder_of_the_script_becomes_due_during_a_series() -> None:
 
 def test_phases_are_taken_from_the_first_message_of_each_kind() -> None:
     talk = voice_latency.Conversation("http://127.0.0.1:8135")
+
+    def own(at: float, **data: str) -> tuple[float, str, dict[str, Any]]:
+        """One of Pebbo's own messages, as it arrives."""
+        return (at, *voice_latency.event_of({"label": "rtvi-ai", "type": "server-message", "data": data}))
+
     talk.events = [
         (9.0, "bot-llm-started", {}),  # the answer before
-        (10.2, "user-transcription", {"text": "Wie", "final": False}),
-        (10.6, "user-transcription", {"text": "Wie geht", "final": True}),  # a pause in the sentence
+        own(10.6, type="phase", phase="transcript"),  # a pause in the sentence
         (10.7, "user-stopped-speaking", {}),
-        (11.4, "user-transcription", {"text": "Wie geht es dir?", "final": True}),
+        own(11.4, type="phase", phase="transcript"),
         (11.5, "user-stopped-speaking", {}),
+        own(11.55, type="heard", text="Wie geht es dir?"),
         (11.6, "bot-llm-started", {}),
-        (12.0, "bot-llm-text", {"text": "Gut"}),
-        (12.1, "bot-llm-text", {"text": ", danke"}),
+        own(12.0, type="phase", phase="llm-text"),
         (12.6, "bot-started-speaking", {}),
-        (14.0, "bot-tts-text", {"text": "Gut, danke!"}),
+        own(14.0, type="says", text="Gut, danke!"),
+        own(15.0, type="emotion", emotion="happy"),
         (20.0, "bot-llm-started", {}),  # the answer after
     ]
 
@@ -475,7 +480,13 @@ def test_phases_are_taken_from_the_first_message_of_each_kind() -> None:
     }
     assert talk.heard(11.0, 13.0) == "Wie geht es dir?"
     assert talk.first_event("bot-llm-started", 11.4) == 11.6 and talk.speaking()
-    assert talk.texts(("bot-tts-text",), 11.0) == "Gut, danke!"
+    assert talk.texts(("says",), 11.0) == "Gut, danke!"
+    assert talk.first_event("phase:transcript", 10.0) == 10.6
+    # A text the speech library reports on its own is not a caption, whoever sends it.
+    raw = {"label": "rtvi-ai", "type": "user-transcription", "data": {"text": "Zimtstern", "final": True}}
+    talk.events.append((12.7, *voice_latency.event_of(raw)))
+    assert talk.heard(11.0, 13.0) == "Wie geht es dir?" and "transcript" in talk.phases(11.0, 12.8)
+    assert voice_latency.event_of({"type": "server-message", "data": None}) == ("server-message", {})
 
 
 def test_the_speakers_never_use_pebbos_own_voice(tmp_path: Path) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass, fields
 from functools import lru_cache
 from typing import Any
 
@@ -74,6 +75,30 @@ _ENCODER_FRAMES = 3000
 _AWAKE_PAUSE_SECONDS = 0.8
 _AWAKE_AT_MOST_SECONDS = 30.0
 
+# The library's Whisper service writes every transcript into its log before anyone has sorted
+# it. Its other lines only say that the model is being loaded.
+logger.disable("pipecat.services.whisper.stt")
+
+
+@dataclass(repr=False)
+class HeardFrame(TranscriptionFrame):
+    """What speech recognition made of a stretch of speech, before the conversation has sorted it.
+
+    The microphone also hears Pebbo's own voice and people Pebbo does not answer. Wherever the
+    frame is written out, for example in the pipeline's trace of the frames it passes on, it
+    shows no text (decision 123).
+    """
+
+    def __str__(self) -> str:
+        return f"{self.name}(user: {self.user_id}, language: {self.language}, timestamp: {self.timestamp})"
+
+    __repr__ = __str__
+
+    @classmethod
+    def of(cls, frame: TranscriptionFrame) -> HeardFrame:
+        """The same transcript, as a frame that does not show its text."""
+        return cls(**{field.name: getattr(frame, field.name) for field in fields(frame) if field.init})
+
 
 def wake_gpu(model: WhisperModel) -> None:
     """Run Whisper's encoder once over silence, so the GPU is at speed for the next sentence.
@@ -131,8 +156,10 @@ class SharedWhisperSTTService(WhisperSTTService):
         logger.debug("Transcribed {:.1f} s of speech", len(audio) / 32_000)
         if self._needs_second_look(audio, text):
             plain = await asyncio.to_thread(self._transcribe_plain, audio)
-            logger.debug("Second look for the wake phrase: {}", plain)
-            if addresses_pebbo(plain):
+            addressed = addresses_pebbo(plain)
+            # Never the text: Pebbo sleeps, so whatever was said was not said to it.
+            logger.debug("Second look for the wake phrase: {}", "found" if addressed else "not found")
+            if addressed:
                 if transcripts:
                     transcripts[0].text = plain
                 else:
@@ -142,6 +169,7 @@ class SharedWhisperSTTService(WhisperSTTService):
                 # Whisper transcribes a whole segment at once, so each transcript is final. Saying
                 # so lets the turn end right away instead of after the STT safety timeout (1 s).
                 frame.finalized = True
+                frame = HeardFrame.of(frame)
             yield frame
 
     def _needs_second_look(self, audio: bytes, text: str) -> bool:

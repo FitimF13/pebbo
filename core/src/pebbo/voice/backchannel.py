@@ -91,9 +91,12 @@ _HOLD_MAX_WORDS = 4
 
 # How many of the words must be Pebbo's own for a transcript to count as its echo.
 _ECHO_SHARE = 0.7
-# How long after a private announcement speech can still be its echo: the room and the voice
-# detection lag behind the output.
-_PRIVATE_FADES_SECONDS = 0.5
+# How long after a private announcement speech can still be its echo. The core knows when it
+# handed the audio over, not when it was heard: the PC app or the body buffers it, a wireless
+# loudspeaker plays it later still, and the voice detection reports speech only after it has
+# heard some of it. Speech recognition also holds up the audio behind it while it works, so the
+# time counts anew from each transcript of speech over the announcement (decision 123).
+_PRIVATE_FADES_SECONDS = 1.5
 # Every word that can be a stop when it is heard together with a private announcement.
 _ANY_STOP = STOP_WORDS | SLEEP_WORDS | HOLD_WORDS
 
@@ -193,14 +196,22 @@ class SpokenTextMemory:
     def add_private(self, text: str) -> None:
         """Pebbo begins to say something for one person, until :meth:`private_over`."""
         self.add(text)
-        self._private, self._private_until = words(text), math.inf
+        if not self.private:
+            self._private, self._telling = [], set()
+        # Another announcement can still be playing at another body, or have just ended.
+        self._private, self._private_until = self._private + words(text), math.inf
         # What comes before the colon ("Sara, ich soll dich erinnern:") is the same every time.
         opening, _, told = text.partition(": ")
-        self._telling = set(words(told or opening)) - _COMMON
+        self._telling |= set(words(told or opening)) - _COMMON
 
     def private_over(self) -> None:
         """The private announcement was played or stopped."""
         self._private_until = min(self._private_until, time.monotonic() + _PRIVATE_FADES_SECONDS)
+
+    def private_heard(self) -> None:
+        """Speech over the private announcement was understood only now. More of it can follow."""
+        if self._private and self._private_until != math.inf:
+            self._private_until = max(self._private_until, time.monotonic() + _PRIVATE_FADES_SECONDS)
 
     @property
     def private(self) -> bool:
@@ -339,6 +350,9 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             finally:
                 # Only now: whoever waits for these words goes on as soon as they are understood.
                 self._floor.transcribed(last=frame.finalized)
+                if self._over_private:
+                    # The audio after these words waited while they were understood.
+                    self._spoken.private_heard()
                 if frame.finalized:
                     self._over_private = False
 

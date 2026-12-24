@@ -53,9 +53,9 @@ def play(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Ite
 
 
 def known(stage: Stage) -> bool:
-    """Whether the reminder reached a model, the conversation or a caption."""
-    requests = str(stage.requests())
-    return any(word in requests + str(stage.seen + stage.played) for word in ("Quittenmus", "einkochen"))
+    """Whether the reminder reached a model, the conversation, a caption or the PC app."""
+    told = str(stage.requests()) + str(stage.seen + stage.played) + str(stage.sent)
+    return any(word in told for word in ("Quittenmus", "einkochen"))
 
 
 async def reminded(stage: Stage, seconds: float = 0.6, text: str = REMINDER) -> asyncio.Future[str]:
@@ -316,9 +316,9 @@ def test_a_cough_over_a_reminder_does_not_make_later_words_its_echo(
     async def scene(stage: Stage) -> None:
         before = len(stage.turns())
         await spoken_over(stage, REMINDER, late=False)
-        # No transcript ever comes. Later speech is a new utterance.
+        # No transcript ever comes. Later speech is a new utterance, once the reminder has faded.
         monkeypatch.setattr(backchannel, "JOIN_SECONDS", 0.6)
-        await asyncio.sleep(0.8)
+        await asyncio.sleep(1.7)
         await stage.say(stage.sara.id, "Soll ich dich erinnern?")
         await stage.silence()
         assert stage.turns()[before:] == ["Soll ich dich erinnern?"]
@@ -387,7 +387,8 @@ def test_the_echo_of_a_reminder_never_becomes_a_turn(
         await stage.transcript(echo)
         await stage.silence()
         assert len(stage.turns()) == before
-        # The same words count again once the reminder is over.
+        # The same words count again once the reminder is over and its echo has faded.
+        await asyncio.sleep(1.4)
         stage.does(LIGHT)
         await stage.say(stage.sara.id, "Soll ich dich erinnern?")
         await stage.until(lambda: stage.lit() == 1)

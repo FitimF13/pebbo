@@ -126,14 +126,13 @@ async def run(script: list[dict[str, object]], url: str, out: str) -> None:
             "bot-ready",
         }:
             print(stamp(), kind)
-        elif kind == "user-transcription" and data.get("data", {}).get("final"):
-            print(stamp(), "heard:", data["data"].get("text"))
-        elif kind == "bot-output" or kind == "bot-tts-text":
-            text = data.get("data", {}).get("text")
-            if text:
-                print(stamp(), "says:", text)
         elif kind == "server-message":
-            print(stamp(), "server:", data.get("data"))
+            # Words come in Pebbo's own messages only: a turn it took up and a sentence it said.
+            own = data.get("data") or {}
+            if own.get("type") in ("heard", "says"):
+                print(stamp(), f"{own['type']}:", own.get("text"))
+            else:
+                print(stamp(), "server:", own)
 
     @pc.on("track")
     def on_track(track: MediaStreamTrack) -> None:

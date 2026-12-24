@@ -1,0 +1,845 @@
+"""What a client is told about a conversation: accepted turns, Pebbo's sentences and states.
+
+The scenes run through the pipeline as the core puts it together (see ``voice_stage``) and read
+the data messages the pipeline hands to the PC app's connection. Two synthetic markers tell a
+private announcement from an ordinary turn: the first must never leave the core as text, the
+second must arrive where a turn belongs. ``test_caption_client.py`` repeats the main cases over a
+real connection on this computer.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import statistics
+import time
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+from fake_ollama import fake_ollama
+from loguru import logger
+from pipecat.frames.frames import (
+    ErrorFrame,
+    Frame,
+    InterimTranscriptionFrame,
+    LLMContextFrame,
+    LLMMessagesAppendFrame,
+    OutputTransportMessageUrgentFrame,
+    TranscriptionFrame,
+    TTSTextFrame,
+)
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.frame_processor import FrameDirection
+from pipecat.processors.frameworks.rtvi import models as rtvi
+from pydantic import BaseModel
+from test_floor import Play, Scene, ask_for_light
+from test_turn_speakers import GUEST
+from voice_stage import Stage
+
+from pebbo.devices.gateway import XiaozhiSerializer
+from pebbo.tools.mcp import DONE
+from pebbo.voice import captions, models
+from pebbo.voice.backchannel import Overheard, SpokenTextMemory
+from pebbo.voice.captions import (
+    CONVERSATION_FAILED,
+    NOT_TAKEN,
+    PHASES,
+    STATE_MESSAGES,
+    ClientMessages,
+    HeardCaptions,
+    SaidCaptions,
+)
+from pebbo.voice.elsewhere import PrivateSpeech, private_speech_for
+from pebbo.voice.models import HeardFrame, SharedWhisperSTTService
+
+pytestmark = pytest.mark.usefixtures("only_stand_in_models")
+
+# Said to one person. None of its telling words may ever leave the core as text.
+PRIVATE = "Sara, ich soll dich erinnern: Zimtstern Vorrat auffüllen."
+PRIVATE_MARKS = ("Zimtstern", "Vorrat", "auffüllen")
+# An ordinary request and its answer. Both belong on the screen.
+ASKED = "Wie viele Saturnringe gibt es eigentlich?"
+ANSWER = "Sieben Hauptringe, soweit ich weiss!"
+# The same request with a telling word of the announcement in it.
+WITH_ITS_WORD = "Wie viel Vorrat an Saturnringen gibt es?"
+# What Pebbo's own messages may be about.
+OWN_MESSAGES = {"wake", "emotion", "heard", "says", "phase"}
+# The log of the scene that is being played, from the lowest level of every module.
+LOG: list[str] = []
+
+
+def captions_of(stage: Stage, since: int = 0) -> list[tuple[str, str]]:
+    """The captions the PC app was sent, in order."""
+    own = [m["data"] for m in stage.sent[since:] if m.get("type") == "server-message"]
+    return [(data["type"], data["text"]) for data in own if data.get("type") in ("heard", "says")]
+
+
+def kinds(stage: Stage) -> set[str]:
+    return {str(message.get("type")) for message in stage.sent}
+
+
+def without_captions(stage: Stage) -> str:
+    """Everything the PC app was sent besides the text of the captions."""
+    rest = [m for m in stage.sent if m.get("data", {}).get("type") not in ("heard", "says")]
+    return json.dumps(rest, ensure_ascii=False)
+
+
+def only_what_a_client_may_know(stage: Stage) -> None:
+    """Every message is a state of the library's or one of Pebbo's own, and words are in captions only."""
+    for message in stage.sent:
+        kind, data = message.get("type"), message.get("data") or {}
+        assert kind in STATE_MESSAGES | {"server-message", "error", "error-response"}, message
+        if kind == "server-message":
+            assert data.get("type") in OWN_MESSAGES, message
+            assert set(data) <= {"type", "state", "emotion", "phase", "text"}, message
+            assert ("text" in data) == (data["type"] in ("heard", "says")), message
+        elif kind in ("error", "error-response"):
+            assert set(data) <= {"error", "fatal"}, message
+        elif kind != "bot-ready":
+            assert not data, message
+
+
+def private_anywhere(stage: Stage) -> list[str]:
+    """Where a telling word of the private announcement turned up."""
+    places = {
+        "PC app": json.dumps(stage.sent, ensure_ascii=False),
+        "body": str(stage.events),
+        "models": str(stage.requests()),
+        "conversation": str(stage.seen),
+        "captions": str(stage.played),
+        "database": "\n".join(stage.store._db.iterdump()),
+    }
+    return [place for place, held in places.items() if any(mark in held for mark in PRIVATE_MARKS)]
+
+
+@pytest.fixture(params=[True, False], ids=["wake phrase", "no wake phrase"])
+def play(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[Play]:
+    """A conversation at the PC app. Its log is read at the lowest level, from every module."""
+    with fake_ollama(lambda _kind, _body: {}) as ollama:
+        lines = LOG
+        lines.clear()
+        sink = logger.add(lambda line: lines.append(str(line)), level="TRACE", format="{name} {message}")
+
+        async def run(scene: Scene) -> None:
+            async with Stage(ollama, wake=request.param).running(monkeypatch) as stage:
+                await scene(stage)
+                only_what_a_client_may_know(stage)
+            # After the conversation ended, with its summary written.
+            assert private_anywhere(stage) == []
+            assert lines and not [line for line in lines if any(mark in line for mark in PRIVATE_MARKS)]
+
+        yield lambda scene: asyncio.run(run(scene))
+        logger.remove(sink)
+
+
+async def reminded(stage: Stage, seconds: float = 0.6) -> asyncio.Future[str]:
+    """The private announcement is being played."""
+    before, usual = stage.announced, stage.sentence_seconds
+    stage.sentence_seconds = seconds
+    said = stage.remind(PRIVATE)
+    await stage.until(lambda: stage.announced > before and stage.speaking)
+    stage.sentence_seconds = usual
+    await asyncio.sleep(0.1)
+    return said  # type: ignore[return-value]
+
+
+async def asks(stage: Stage, who: int | None = None, text: str = ASKED) -> None:
+    """Someone asks the ordinary question and Pebbo answers it."""
+    stage.quiet()
+    stage.answer = ANSWER
+    stage.played.clear()
+    await stage.say(stage.sara.id if who is None else who, text)
+    await stage.until(lambda: ANSWER in stage.played)
+    await stage.silence()
+
+
+# Ordinary turns ----------------------------------------------------------------
+
+
+def test_an_ordinary_request_is_shown_once_pebbo_takes_it_up_and_answers(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        assert captions_of(stage)[0] == ("heard", "Hey Pebbo, wie geht es dir heute?")
+        since = len(stage.sent)
+        await asks(stage)
+        assert captions_of(stage, since) == [("heard", ASKED), ("says", ANSWER)]
+        # The model answered exactly what the screen shows.
+        assert ASKED in stage.seen[-1] and "Saturnringe" in str(stage.requests())
+        # The states the face and the screen reader's status follow are still reported.
+        states = [m["type"] for m in stage.sent[since:] if m["type"] != "server-message"]
+        for state in ("user-started-speaking", "user-stopped-speaking", "bot-llm-started"):
+            assert state in states
+        assert states.index("bot-llm-started") < states.index("bot-started-speaking")
+        assert states[-1] == "bot-stopped-speaking"
+        # The moment of the transcript and of the model's first text, without their words.
+        phases = [m["data"] for m in stage.sent[since:] if m.get("data", {}).get("type") == "phase"]
+        assert phases == [{"type": "phase", "phase": "transcript"}, {"type": "phase", "phase": "llm-text"}]
+
+    play(scene)
+
+
+def test_a_turn_in_two_parts_is_shown_as_the_turn_pebbo_answers(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+        stage.answer = ANSWER
+        # A pause in the middle of the sentence: two stretches of speech, the first transcript late.
+        stage.finished = False
+        await stage.start_speaking()
+        await stage.stop_speaking(stage.sara.id)
+        await stage.start_speaking()
+        await stage.transcript("Wie viele Saturnringe", last=False)
+        assert captions_of(stage, since) == [], "nothing is shown while the turn is open"
+        stage.finished = True
+        await stage.stop_speaking(stage.sara.id)
+        await stage.transcript("gibt es eigentlich?")
+        await stage.until(lambda: ANSWER in stage.played)
+        await stage.silence()
+        assert captions_of(stage, since) == [("heard", ASKED), ("says", ANSWER)]
+
+    play(scene)
+
+
+def test_a_new_sentence_into_an_answer_replaces_it_on_the_screen(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+        stage.answer, stage.sentence_seconds = "Das dauert jetzt eine ganze Weile.", 1.5
+        await stage.say(stage.sara.id, "Erzähl mir etwas über Kometen")
+        await stage.until(lambda: stage.speaking)
+        await asyncio.sleep(0.2)
+        stage.sentence_seconds = 0.12
+        await asks(stage, stage.alex.id)
+        shown = captions_of(stage, since)
+        # The answer that was cut off was never played to its end, so it has no caption.
+        assert shown == [("heard", "Erzähl mir etwas über Kometen"), ("heard", ASKED), ("says", ANSWER)]
+        assert "bot-interrupted" in kinds(stage)
+
+    play(scene)
+
+
+# What the microphone hears and Pebbo does not take up ---------------------------
+
+
+def test_results_that_are_not_final_and_sounds_into_an_answer_are_never_shown(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+        await stage._hears(InterimTranscriptionFrame("Wie viele Saturn", "", "now"))
+        await stage._hears(InterimTranscriptionFrame("Wie viele Saturnringe gibt", "", "now"))
+        await stage.settle()
+        assert "Saturn" not in json.dumps(stage.sent[since:])
+        stage.answer, stage.sentence_seconds = ANSWER, 0.8
+        await stage.say(stage.sara.id, ASKED)
+        await stage.until(lambda: stage.speaking)
+        await asyncio.sleep(0.1)
+        # A sound of agreement, and Pebbo's own voice from the loudspeaker.
+        await stage.say(stage.sara.id, "Mhm, genau")
+        await stage.say(GUEST, "Sieben Hauptringe soweit ich weiss")
+        await stage.silence()
+        assert captions_of(stage, since) == [("heard", ASKED), ("says", ANSWER)]
+        assert "Mhm" not in json.dumps(stage.sent) and stage.seen[-1].count("Hauptringe") == 0
+
+    play(scene)
+
+
+def test_talk_in_the_room_while_pebbo_sleeps_is_never_shown(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        if not stage.wake:
+            return  # Without the wake phrase Pebbo answers everyone.
+        await stage.say(stage.sara.id, "Stopp")
+        await stage.until(lambda: {"type": "wake", "state": "asleep"} in [m.get("data") for m in stage.sent])
+        since = len(stage.sent)
+        await stage.say(GUEST, "Die Mondkrater sieht man heute besonders gut.")
+        await stage.say(stage.alex.id, "Stimmt, die Mondkrater sind toll.")
+        await asyncio.sleep(0.3)
+        assert captions_of(stage, since) == [] and "Mondkrater" not in json.dumps(stage.sent)
+        # What nobody said to Pebbo reaches no model and no log line, at any level.
+        assert "Mondkrater" not in str(stage.requests()) + str(stage.seen) + "".join(LOG)
+
+    play(scene)
+
+
+# A private announcement -----------------------------------------------------------
+
+
+def test_a_private_announcement_and_its_echo_in_late_pieces_never_become_text(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+        said = await reminded(stage)
+        # The microphone hears the loudspeaker. Speech stops the announcement.
+        await stage.start_speaking()
+        assert await said == "lost"
+        await stage.stop_speaking(GUEST, 0.6)
+        # A second piece before the first one is understood, then a cough that is never understood.
+        await stage.start_speaking()
+        await stage.stop_speaking(GUEST, 0.5)
+        await stage.transcript("Sara, ich soll dich erinnern Zimtstern", last=False)
+        await stage.start_speaking()
+        await stage.stop_speaking(stage.alex.id, 0.3)
+        await stage.transcript("Vorrat auffüllen", last=False)
+        await stage.settle()
+        assert captions_of(stage, since) == [] and len(stage.seen) == 1
+        # Someone else speaks next, with the cough still not understood.
+        await asks(stage, GUEST)
+        assert captions_of(stage, since) == [("heard", ASKED), ("says", ANSWER)]
+        assert ASKED in stage.seen[-1]
+
+    play(scene)
+
+
+def test_a_piece_of_the_announcement_mixed_with_other_words_is_dropped_whoever_speaks(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+        said = await reminded(stage)
+        await stage.start_speaking()
+        assert await said == "lost"
+        await stage.stop_speaking(GUEST)
+        # A guest talks into it. Speech recognition got a part of the announcement and their words.
+        await stage.transcript("Zimtstern Vor was sagt er da gerade")
+        await stage.settle()
+        assert captions_of(stage, since) == [] and len(stage.seen) == 1
+        # The guest's own words are dropped with it, and are in no log line either.
+        assert "sagt er da" not in json.dumps(stage.sent, ensure_ascii=False) + "".join(LOG)
+        # A request right after it may lack its beginning: Pebbo answers, but does nothing.
+        await asks(stage, GUEST)
+        assert captions_of(stage, since)[0] == ("heard", ASKED)
+
+    play(scene)
+
+
+def test_the_end_of_an_announcement_that_is_heard_late_is_not_shown(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+        said = await reminded(stage, 0.3)
+        assert await said == "played"
+        # The loudspeaker plays later than the core handed the audio over, after a pause in the text.
+        await asyncio.sleep(1.0)
+        await stage.say(GUEST, "Vorrat auffüllen")
+        await stage.settle()
+        assert captions_of(stage, since) == [] and len(stage.seen) == 1
+        # Words of the announcement count again once nobody has spoken for a while.
+        await asyncio.sleep(1.0)
+        await asks(stage, stage.sara.id, "Wie viele Saturnringe gibt es eigentlich im Vergleich?")
+        assert captions_of(stage, since)[0][0] == "heard"
+
+    play(scene)
+
+
+def test_a_piece_that_is_understood_late_keeps_the_rest_of_the_echo_out(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+        said = await reminded(stage)
+        await stage.start_speaking()
+        assert await said == "lost"
+        await stage.stop_speaking(GUEST, 0.5)
+        # Speech recognition is slow, and holds up the audio behind it while it works.
+        await asyncio.sleep(1.2)
+        await stage.transcript("Zimtstern Vorrat")
+        # So the rest of the echo seems to begin long after the announcement ended.
+        await asyncio.sleep(0.6)
+        await stage.say(GUEST, "auffüllen")
+        await stage.settle()
+        assert captions_of(stage, since) == [] and len(stage.seen) == 1
+        # Nothing is left of it a moment later.
+        await asyncio.sleep(1.6)
+        await asks(stage, GUEST)
+        assert captions_of(stage, since) == [("heard", ASKED), ("says", ANSWER)]
+
+    play(scene)
+
+
+def test_what_someone_says_over_an_announcement_without_its_words_is_an_ordinary_turn(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+        said = await reminded(stage)
+        stage.answer = ANSWER
+        await stage.start_speaking()
+        assert await said == "lost"
+        await stage.stop_speaking(stage.alex.id)
+        await stage.transcript(ASKED)
+        await stage.until(lambda: ANSWER in stage.played)
+        await stage.silence()
+        assert captions_of(stage, since) == [("heard", ASKED), ("says", ANSWER)]
+
+    play(scene)
+
+
+def test_a_stop_over_an_announcement_gives_up_the_action_and_confirms_nothing(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+        release = await ask_for_light(stage)
+        said = await reminded(stage)
+        await stage.start_speaking()
+        assert await said == "lost"
+        await stage.stop_speaking(stage.sara.id)
+        release()
+        # The stop word arrives together with a piece of the announcement.
+        await stage.transcript("Zimtstern stopp")
+        await stage.silence()
+        assert stage.lit() == 0 and DONE not in stage.played
+        # The stop is no turn, so nothing but the request and its answer was shown.
+        assert captions_of(stage, since) == [("heard", "Mach das Küchenlicht an"), ("says", "Mach ich!")]
+
+    play(scene)
+
+
+def test_unclear_words_over_an_announcement_never_start_the_action_they_overlap(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        said = await reminded(stage)
+        await stage.start_speaking()
+        assert await said == "lost"
+        await stage.stop_speaking(stage.sara.id)
+        # Nobody knows who said what: the action that was not sent yet is given up.
+        await stage.transcript("Zimtstern lieber doch")
+        release()
+        await stage.silence()
+        assert stage.lit() == 0 and DONE not in stage.played
+
+    play(scene)
+
+
+# A second conversation in the same room ---------------------------------------------
+
+
+@pytest.fixture(params=[True, False], ids=["wake phrase", "no wake phrase"])
+def rooms(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """Two conversations of one Pebbo: the desk, and a second PC app that hears the desk."""
+
+    def play(scene: Any) -> None:
+        async def run() -> None:
+            with fake_ollama(lambda _kind, _body: {}) as ollama:
+                desk = Stage(ollama, wake=request.param)
+                async with desk.running(monkeypatch):
+                    kitchen = Stage(ollama, wake=request.param, beside=desk)
+                    async with kitchen.running(monkeypatch):
+                        await scene(desk, kitchen)
+                        only_what_a_client_may_know(kitchen)
+                assert private_anywhere(desk) == [] and private_anywhere(kitchen) == []
+
+        asyncio.run(run())
+
+    yield play
+
+
+def test_a_second_device_that_hears_the_announcement_shows_and_answers_none_of_it(rooms: Any) -> None:
+    async def scene(desk: Stage, kitchen: Stage) -> None:
+        since, answered = len(kitchen.sent), len(kitchen.seen)
+        said = await reminded(desk)
+        # The kitchen's microphone hears the desk's loudspeaker, which stops the announcement.
+        await kitchen.start_speaking()
+        assert await said == "lost"
+        await kitchen.stop_speaking(GUEST, 0.6)
+        await kitchen.start_speaking()
+        await kitchen.stop_speaking(GUEST, 0.4)
+        await kitchen.transcript("Sara ich soll dich erinnern", last=False)
+        await kitchen.transcript("Zimtstern Vor")
+        await kitchen.settle()
+        assert captions_of(kitchen, since) == [] and len(kitchen.seen) == answered
+        # An ordinary request there is answered as before.
+        await asyncio.sleep(1.6)
+        await asks(kitchen, kitchen.alex.id)
+        assert captions_of(kitchen, since) == [("heard", ASKED), ("says", ANSWER)]
+
+    rooms(scene)
+
+
+def test_a_stop_at_a_second_device_over_the_announcement_still_gives_up_its_action(rooms: Any) -> None:
+    async def scene(desk: Stage, kitchen: Stage) -> None:
+        release = await ask_for_light(kitchen)
+        said = await reminded(desk)
+        await kitchen.start_speaking()
+        assert await said == "lost"
+        await kitchen.stop_speaking(kitchen.sara.id)
+        release()
+        await kitchen.transcript("Zimtstern Vorrat halt stopp")
+        await kitchen.silence()
+        assert kitchen.lit() == 0 and DONE not in kitchen.played
+
+    rooms(scene)
+
+
+def test_two_announcements_at_two_devices_are_both_known_at_each_until_the_last_one_ends() -> None:
+    desk, kitchen, shared = SpokenTextMemory(), SpokenTextMemory(), PrivateSpeech()
+    leave_desk, leave_kitchen = shared.join(desk), shared.join(kitchen)
+    other = "Alex, ich soll dich erinnern: Kardamom Kapseln mahlen."
+    shared.began(desk, PRIVATE)
+    shared.began(kitchen, other)
+    for memory in (desk, kitchen):
+        assert memory.overheard("Zimtstern Vorrat") is Overheard.ECHO
+        assert memory.overheard("Kardamom Kapseln mahlen") is Overheard.ECHO
+        assert memory.overheard("Zimtstern und morgen das Radio") is Overheard.UNCLEAR
+    # The first one ended. Speech can still be the echo of the other, at either device.
+    shared.over(desk)
+    assert desk.private and kitchen.private and desk._private_until == math.inf
+    # A conversation that ends in the middle of its announcement no longer plays it.
+    leave_kitchen()
+    assert desk.private and desk._private_until < math.inf
+    assert kitchen._private_until < math.inf
+    leave_desk()
+    # The next announcement is compared on its own again once the others have faded.
+    desk._private_until = 0.0
+    desk.add_private(other)
+    assert desk.overheard("Zimtstern Vorrat") is None
+
+
+def test_conversations_of_another_pebbo_do_not_share_what_is_said(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def run() -> None:
+        with fake_ollama(lambda _kind, _body: {}) as ollama:
+            first, second = Stage(ollama, wake=False), Stage(ollama, wake=False)
+            assert private_speech_for(first.store) is not private_speech_for(second.store)
+            private_speech_for(first.store).join(first.spoken)
+            private_speech_for(second.store).join(second.spoken)
+            private_speech_for(first.store).began(first.spoken, PRIVATE)
+            assert first.spoken.private and not second.spoken.private
+
+    asyncio.run(run())
+
+
+# A body ----------------------------------------------------------------------------
+
+
+def test_a_body_gets_its_face_and_no_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def run() -> None:
+        with fake_ollama(lambda _kind, _body: {}) as ollama:
+            async with Stage(ollama, wake=True, body=True).running(monkeypatch) as stage:
+                await asks(stage)
+                assert await (await reminded(stage)) == "played"
+                assert stage.events and {key for event in stage.events for key in event} <= {
+                    "type",
+                    "state",
+                    "emotion",
+                }
+                assert {event["type"] for event in stage.events} <= {"wake", "emotion"}
+                assert captions_of(stage) == []
+                # What the library still reports goes nowhere: the body's connection sends no such message.
+                serializer = XiaozhiSerializer(lambda _message: asyncio.sleep(0))
+                for message in stage.sent:
+                    assert (
+                        await serializer.serialize(OutputTransportMessageUrgentFrame(message=message)) is None
+                    )
+                only_what_a_client_may_know(stage)
+            assert private_anywhere(stage) == []
+
+    asyncio.run(run())
+
+
+# Failures --------------------------------------------------------------------------
+
+
+def test_a_failure_tells_the_client_its_type_and_never_what_was_said(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+
+        def errors() -> list[str]:
+            return [m["data"]["error"] for m in stage.sent[since:] if m["type"] == "error"]
+
+        # Speech synthesis fails with an error that quotes the sentence.
+        stage.broken.add("Saturnfehler")
+        stage.answer = "Der Saturnfehler ist da."
+        await stage.say(stage.sara.id, ASKED)
+        await stage.until(lambda: len(errors()) == 1)
+        # Other parts of the pipeline fail with errors that quote what they worked on.
+        await stage._microphone.push_error("no Kometenfehler here", exception=ValueError("Kometenfehler"))
+        await stage.until(lambda: len(errors()) == 2)
+        await stage._microphone.push_error("Kometenfehler again")
+        await stage.until(lambda: len(errors()) == 3)
+        assert errors() == [
+            "Speech synthesis failed (RuntimeError)",
+            f"{CONVERSATION_FAILED} (ValueError)",
+            CONVERSATION_FAILED,
+        ]
+        told = json.dumps(stage.sent, ensure_ascii=False)
+        assert "Saturnfehler" not in told and "Kometenfehler" not in told
+        stage.broken.clear()
+        # The conversation goes on.
+        await asks(stage)
+        assert captions_of(stage, since)[-2:] == [("heard", ASKED), ("says", ANSWER)]
+
+    play(scene)
+
+
+class _Messages(ClientMessages):
+    """The real processor, without a pipeline around it: what it would send is kept."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pushed: list[Frame] = []
+
+    async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
+        self.pushed.append(frame)
+
+    def sent(self) -> list[dict[str, Any]]:
+        return [f.message for f in self.pushed if isinstance(f, OutputTransportMessageUrgentFrame)]
+
+
+def _library_messages() -> list[type[BaseModel]]:
+    """Every message the speech library can send to a client."""
+    found = [
+        model
+        for model in vars(rtvi).values()
+        if isinstance(model, type) and issubclass(model, BaseModel) and "type" in model.model_fields
+    ]
+    return [model for model in found if isinstance(model.model_fields["type"].default, str)]
+
+
+def test_of_the_librarys_messages_only_states_pass_and_none_with_words() -> None:
+    messages = _library_messages()
+    kinds = {str(model.model_fields["type"].default) for model in messages}
+    # The library knows the states Pebbo passes on, and many messages with words in them.
+    assert kinds >= STATE_MESSAGES and len(kinds) > 40
+    assert {"user-transcription", "user-input", "stt-raw-text", "user-llm-text", "bot-output"} <= kinds
+    assert {"bot-llm-text", "bot-transcription", "bot-tts-text", "llm-raw-text", "metrics"} <= kinds
+
+    async def run() -> None:
+        for model in messages:
+            kind = str(model.model_fields["type"].default)
+            processor = _Messages()
+            data = SimpleNamespace(text="Zimtstern", final=True, error="Zimtstern", content="Zimtstern")
+            await processor.push_transport_message(model.model_construct(data=data))
+            sent = processor.sent()
+            if kind in STATE_MESSAGES or kind == "server-message":
+                assert len(sent) == 1
+                # A state has no place for words. Pebbo's own messages are made by Pebbo.
+                data_fields = model.model_fields.get("data")
+                assert kind in ("bot-ready", "server-message") or data_fields is None, kind
+            elif kind in PHASES:
+                assert [m["data"] for m in sent] == [{"type": "phase", "phase": PHASES[kind]}]
+            else:
+                assert sent == [], kind
+            assert "Zimtstern" not in str(sent) or kind == "server-message"
+
+    asyncio.run(run())
+
+
+def test_only_the_first_text_of_an_answer_and_final_transcripts_are_reported_as_moments() -> None:
+    async def run() -> None:
+        processor = _Messages()
+        text = rtvi.BotLLMTextMessage(data=rtvi.TextMessageData(text="Zimtstern"))
+        heard = rtvi.UserTranscriptionMessageData(text="Zimtstern", user_id="", timestamp="now", final=False)
+        await processor.push_transport_message(rtvi.UserTranscriptionMessage(data=heard))
+        assert processor.sent() == []
+        for _ in range(3):
+            await processor.push_transport_message(text)
+        await processor.push_transport_message(rtvi.BotLLMStartedMessage())
+        await processor.push_transport_message(text)
+        kinds = [m.get("data", {}).get("phase", m["type"]) for m in processor.sent()]
+        assert kinds == ["llm-text", "bot-llm-started", "llm-text"]
+        assert "Zimtstern" not in str(processor.sent())
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("kind", "data"),
+    [
+        ("send-text", {"content": "Zimtstern Vorrat", "options": {"run_immediately": True}}),
+        ("send-text", {"content": 7}),
+        (
+            "llm-function-call-result",
+            {"function_name": "x", "tool_call_id": "1", "arguments": {}, "result": 1},
+        ),
+        ("raw-audio", {"base64Audio": "AAAA", "sampleRate": 16000, "numChannels": 1}),
+        ("disconnect-bot", None),
+        ("client-message", {"t": "Zimtstern", "d": {}}),
+        ("made-up", {"text": "Zimtstern"}),
+    ],
+)
+def test_a_client_cannot_put_anything_into_the_conversation(kind: str, data: Any) -> None:
+    async def run() -> None:
+        processor = _Messages()
+        await processor._handle_message(rtvi.Message(type=kind, id="7", data=data))
+        # Nothing reached the pipeline, and the answer repeats nothing of the message.
+        assert not [f for f in processor.pushed if not isinstance(f, OutputTransportMessageUrgentFrame)]
+        assert not any(isinstance(f, LLMMessagesAppendFrame) for f in processor.pushed)
+        assert processor.sent() == [
+            {"label": "rtvi-ai", "type": "error-response", "id": "7", "data": {"error": NOT_TAKEN}}
+        ]
+
+    asyncio.run(run())
+
+
+def test_captions_are_made_of_turns_and_played_sentences_only() -> None:
+    async def run() -> None:
+        sent: list[dict[str, str]] = []
+
+        async def send(data: dict[str, str]) -> None:
+            sent.append(data)
+
+        heard, said = HeardCaptions(send), SaidCaptions(send)
+        for processor in (heard, said):
+            processor.push_frame = lambda _frame, _direction=None: asyncio.sleep(0)  # type: ignore[method-assign,assignment]
+        down = FrameDirection.DOWNSTREAM
+        turn = {"role": "user", "content": " Wie viele Saturnringe? "}
+        context = LLMContext([{"role": "system", "content": "Zimtstern"}, turn])  # type: ignore[list-item]
+        # A guess at a turn that is not over, the turn itself, and the same turn passing again.
+        await heard.process_frame(LLMContextFrame(context, speculation=True), down)
+        assert sent == []
+        await heard.process_frame(LLMContextFrame(context), down)
+        await heard.process_frame(LLMContextFrame(LLMContext([turn])), down)  # type: ignore[list-item]
+        assert sent == [captions.heard("Wie viele Saturnringe?")]
+        # Without a turn, or with Pebbo's own sentence last, there is nothing a person said.
+        own = {"role": "assistant", "content": "Zimtstern"}
+        await heard.process_frame(LLMContextFrame(LLMContext([turn, own])), down)  # type: ignore[list-item]
+        await heard.process_frame(LLMContextFrame(LLMContext([])), down)
+        await heard.process_frame(LLMContextFrame(LLMContext([turn])), FrameDirection.UPSTREAM)  # type: ignore[list-item]
+        assert len(sent) == 1
+        await said.process_frame(TTSTextFrame("Sieben!", text_type="sentence"), down)
+        await said.process_frame(TTSTextFrame("  ", text_type="sentence"), down)
+        assert sent[1:] == [captions.says("Sieben!")]
+
+    asyncio.run(run())
+
+
+# Speech recognition and its log --------------------------------------------------------
+
+
+class _Whisper:
+    """Stands in for the Whisper model: it hears the private announcement from the loudspeaker."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def transcribe(self, _audio: Any, **_options: Any) -> tuple[list[Any], None]:
+        self.calls += 1
+        return [SimpleNamespace(text=" Zimtstern Vorrat auffüllen", no_speech_prob=0.0)], None
+
+
+@pytest.mark.parametrize("asleep", [False, True], ids=["awake", "asleep"])
+def test_speech_recognition_writes_no_transcript_into_any_log(
+    monkeypatch: pytest.MonkeyPatch, asleep: bool
+) -> None:
+    model = _Whisper()
+    monkeypatch.setattr(models, "whisper_model", lambda *_options: model)
+    lines: list[str] = []
+    sink = logger.add(lambda line: lines.append(str(line)), level="TRACE", format="{name} {message}")
+
+    async def run() -> list[Frame]:
+        stt = SharedWhisperSTTService(
+            device="cpu",
+            compute_type="int8",
+            settings=SharedWhisperSTTService.Settings(model="stand-in", language="de", hotwords="Pebbo"),
+        )
+        stt.asleep = lambda: asleep
+        monkeypatch.setattr(stt, "start_processing_metrics", lambda: asyncio.sleep(0))
+        monkeypatch.setattr(stt, "stop_processing_metrics", lambda: asyncio.sleep(0))
+        audio = np.zeros(16_000, dtype=np.int16).tobytes()
+        frames = [frame async for frame in stt.run_stt(audio)]
+        for frame in frames:
+            # As the pipeline writes a frame it passes on, at its lowest log level.
+            logger.trace(f"Pushing {frame} downstream, {frame!r}")
+        return frames
+
+    try:
+        frames = asyncio.run(run())
+    finally:
+        logger.remove(sink)
+    assert model.calls == (2 if asleep else 1)
+    assert [type(frame) for frame in frames] == [HeardFrame]
+    heard = frames[0]
+    assert isinstance(heard, TranscriptionFrame) and "Zimtstern Vorrat auffüllen" in heard.text
+    written = "\n".join(lines)
+    assert "Pushing HeardFrame" in written and ("Second look" in written) == asleep
+    assert not any(mark in written for mark in PRIVATE_MARKS)
+
+
+def test_an_error_frame_of_speech_synthesis_keeps_its_reduced_text() -> None:
+    async def run() -> None:
+        processor = _Messages()
+        await processor._send_error_frame(ErrorFrame("Speech synthesis failed"))
+        await processor._send_error_frame(ErrorFrame("Speech synthesis failed (Zimtstern Vorrat)"))
+        await processor._send_error_frame(ErrorFrame("Speech synthesis failed: Zimtstern"))
+        assert [m["data"]["error"] for m in processor.sent()] == [
+            "Speech synthesis failed",
+            CONVERSATION_FAILED,
+            CONVERSATION_FAILED,
+        ]
+
+    asyncio.run(run())
+
+
+# What caution costs ------------------------------------------------------------------
+
+
+# How long a person waits for an answer before saying the sentence again, in the measurement.
+PATIENCE_SECONDS = 2.0
+
+
+def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPatch, capsys: Any) -> None:
+    """A simulated measurement: how often a request has to be said, and when its answer starts.
+
+    The clock starts when speech recognition delivers the last transcript of a request. A person
+    who gets no answer says the sentence again after ``PATIENCE_SECONDS``. Saying it takes as
+    long as the sentence, which the stand-ins do not play and the numbers leave out.
+    Run with ``-s`` to see the numbers.
+    """
+    rounds = 5
+
+    async def attempt(stage: Stage, text: str, *, over: bool) -> tuple[int, float, float, float]:
+        """How often the request was said, the seconds from its last transcript to its caption and
+        to Pebbo's first sound, and the seconds from its first transcript to that sound."""
+        stage.quiet()
+        stage.answer = ANSWER
+        said, first = 0, 0.0
+        while True:
+            said += 1
+            if over and said == 1:
+                playing = await reminded(stage)
+                await stage.start_speaking()
+                assert await playing == "lost"
+            else:
+                await stage.start_speaking()
+            await stage.stop_speaking(stage.sara.id)
+            await stage.until(lambda: not stage.speaking)
+            since, started = len(stage.sent), time.perf_counter()
+            first = first or started
+            await stage._hears(HeardFrame(text, "", "now", finalized=True))
+            shown = spoke = None
+            while time.perf_counter() - started < PATIENCE_SECONDS and spoke is None:
+                for message in stage.sent[since:]:
+                    if shown is None and message.get("data", {}).get("type") == "heard":
+                        shown = time.perf_counter() - started
+                    if message.get("type") == "bot-started-speaking":
+                        spoke = time.perf_counter() - started
+                await asyncio.sleep(0.001)
+            if shown is not None and spoke is not None:
+                await stage.silence()
+                return said, shown, spoke, time.perf_counter() - first
+            assert shown is None and spoke is None and said < 3, "the request was never taken up"
+
+    async def run() -> dict[str, list[tuple[int, float, float, float]]]:
+        results: dict[str, list[tuple[int, float, float, float]]] = {}
+        with fake_ollama(lambda _kind, _body: {}) as ollama:
+            async with Stage(ollama, wake=False).running(monkeypatch) as stage:
+                cases = {
+                    "no announcement": (ASKED, False),
+                    "over an announcement, other words": (ASKED, True),
+                    "over an announcement, one of its words": (WITH_ITS_WORD, True),
+                }
+                for name, (text, over) in cases.items():
+                    results[name] = []
+                    for _ in range(rounds):
+                        results[name].append(await attempt(stage, text, over=over))
+                        # The next round is a new moment: nothing of this one is still open.
+                        await asyncio.sleep(1.6)
+        return results
+
+    results = asyncio.run(run())
+
+    def median(name: str, column: int) -> float:
+        return statistics.median(run[column] for run in results[name])
+
+    with capsys.disabled():
+        print("\nrequest                                  said  caption ms  first sound ms  in all s")
+        for name in results:
+            said, shown, spoke = median(name, 0), median(name, 1) * 1000, median(name, 2) * 1000
+            print(f"{name:40} {said:4.0f}  {shown:10.0f}  {spoke:14.0f}  {median(name, 3):8.2f}")
+    assert [run[0] for run in results["no announcement"]] == [1] * rounds
+    assert [run[0] for run in results["over an announcement, other words"]] == [1] * rounds
+    assert [run[0] for run in results["over an announcement, one of its words"]] == [2] * rounds
+    for name in results:
+        # The caption is made when the turn goes to the model, and holds nothing up.
+        assert median(name, 1) <= median(name, 2) < median("no announcement", 2) + 0.5
+    # A request that had to be said again is answered one wait and one sentence later.
+    assert PATIENCE_SECONDS < median("over an announcement, one of its words", 3) < PATIENCE_SECONDS + 1.5

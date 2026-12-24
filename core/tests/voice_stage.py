@@ -30,9 +30,10 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     LLMTextFrame,
     OutputAudioRawFrame,
+    OutputTransportMessageFrame,
+    OutputTransportMessageUrgentFrame,
     StartFrame,
     STTMetadataFrame,
-    TranscriptionFrame,
     TTSAudioRawFrame,
     TTSTextFrame,
     VADUserStartedSpeakingFrame,
@@ -54,13 +55,14 @@ from pebbo.models_router import ComputeDevice
 from pebbo.people.speaker import SAMPLE_RATE
 from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
-from pebbo.store import Store
+from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.voice import assistant, pipeline
 from pebbo.voice.announce import Announcements, AnnouncementStartFrame, DiscreetTTSService
 from pebbo.voice.backchannel import SpokenTextMemory
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech
+from pebbo.voice.models import HeardFrame
 
 Announcer = Callable[[str, Callable[[], bool]], Awaitable[Said]]
 LIGHT: Call = (TURN_ON, {"name": "Küchenlicht"})
@@ -160,6 +162,16 @@ class _Voice(DiscreetTTSService, TTSService):
 class _Loudspeaker(BaseOutputTransport):
     """Plays in real time, like the WebRTC output, and lets the test see what was played."""
 
+    def __init__(self, params: TransportParams) -> None:
+        super().__init__(params)
+        # Every data message the pipeline hands to the connection, as the PC app would get it.
+        self.sent: list[dict[str, Any]] = []
+
+    async def send_message(
+        self, frame: OutputTransportMessageFrame | OutputTransportMessageUrgentFrame
+    ) -> None:
+        self.sent.append(frame.message)
+
     async def start(self, frame: StartFrame) -> None:
         await super().start(frame)
         await self.set_transport_ready(frame)
@@ -212,11 +224,18 @@ class SlowHome(SimulatedHome):
 class Stage:
     """One conversation in the real pipeline."""
 
-    def __init__(self, ollama: FakeOllama, *, wake: bool) -> None:
-        self.store = Store(":memory:")
-        self.sara = self.store.add_person("Sara", "owner")
-        self.alex = self.store.add_person("Alex", "adult")
+    def __init__(
+        self, ollama: FakeOllama, *, wake: bool, body: bool = False, beside: Stage | None = None
+    ) -> None:
+        """``body`` is a conversation at a body, which gets face events instead of the PC app's
+        data messages. ``beside`` is another conversation of the same Pebbo, in the same room."""
+        self.store: Store = beside.store if beside else Store(":memory:")
+        self.sara: Person = beside.sara if beside else self.store.add_person("Sara", "owner")
+        self.alex: Person = beside.alex if beside else self.store.add_person("Alex", "adult")
         self.wake = wake
+        self.body = body
+        # The face events a body was sent.
+        self.events: list[dict[str, str]] = []
         self.answer = "Mach ich!"
         # Whether Smart Turn finds the next sentence finished.
         self.finished = True
@@ -244,8 +263,12 @@ class Stage:
         self.thinking: dict[Kind, asyncio.Event] = {}
         self._loop = asyncio.get_running_loop()
         self._ollama, self._url = ollama, ollama.url
-        ollama.brain = self._think
-        self.quiet()
+        if beside is not None:
+            # One model serves both, with one script.
+            self.script, self.held, self.thinking = beside.script, beside.held, beside.thinking
+        else:
+            ollama.brain = self._think
+            self.quiet()
         self._microphone = _Passes()
         self._output = _Loudspeaker(TransportParams(audio_out_enabled=True, audio_out_sample_rate=_RATE))
         self._transport = _Transport(self._microphone, self._output)
@@ -300,7 +323,7 @@ class Stage:
 
     async def transcript(self, text: str, *, last: bool = True) -> None:
         """What speech recognition made of the speech. Not ``last`` if there is more speech by now."""
-        await self._hears(TranscriptionFrame(text, "", "now", finalized=last))
+        await self._hears(HeardFrame(text, "", "now", finalized=last))
         await self.settle()
 
     async def say(self, who: int, text: str, seconds: float = 2.0) -> None:
@@ -353,6 +376,11 @@ class Stage:
         """The person's turns as the action agent got them, oldest first."""
         asked = [body["messages"][-1]["content"] for body in self._ollama.asked("decide")]
         return [str(text).rsplit("\n", 1)[-1] for text in asked]
+
+    @property
+    def sent(self) -> list[dict[str, Any]]:
+        """The data messages the connected client was sent, in order."""
+        return self._output.sent
 
     def requests(self) -> list[dict[str, Any]]:
         """Everything a model was asked."""
@@ -421,12 +449,14 @@ class Stage:
         )
         ready = asyncio.Event()
 
-        async def on_event(_data: dict[str, str]) -> None:
-            return None
+        async def on_event(data: dict[str, str]) -> None:
+            self.events.append(data)
 
         async def converse() -> None:
             ready.set()
-            await pipeline.run_conversation(cast(Any, self._transport), cast(Any, services), on_event)
+            await pipeline.run_conversation(
+                cast(Any, self._transport), cast(Any, services), on_event if self.body else None
+            )
 
         task = asyncio.create_task(converse())
         await ready.wait()

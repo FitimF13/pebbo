@@ -15,6 +15,7 @@ left, so it must not be added to the wait.
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 from pipecat.frames.frames import TranscriptionFrame, VADUserStoppedSpeakingFrame
@@ -57,3 +58,19 @@ class TranscriptTurnStopStrategy(TurnAnalyzerUserTurnStopStrategy):
             self._timeout_task = self.task_manager.create_task(
                 self._timeout_handler(max(0.0, until - time.monotonic())), f"{self}::_timeout_handler"
             )
+
+    async def _timeout_handler(self, timeout: float) -> None:
+        """Pipecat's safety window, which ends as cancelled when it is cancelled.
+
+        Pipecat's own handler returns instead. A transcript that stops Pebbo is still being
+        worked on here when the stop arrives, waiting for this window to end. Python hands the
+        stop on to the window, and if the window swallows it, the conversation never learns of
+        it: it stood still for a second, and what was said meanwhile was sorted late
+        (decision 123).
+        """
+        try:
+            await asyncio.sleep(timeout)
+        finally:
+            self._timeout_task = None
+        self._timeout_expired = True
+        await self._maybe_report_user_turn_stopped()
