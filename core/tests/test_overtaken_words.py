@@ -135,6 +135,13 @@ def busy(decisions: Decisions, talk: Callable[[BusyRoom], Coroutine[Any, Any, No
     return asyncio.run(asyncio.wait_for(run(), 30))
 
 
+def everything_was_handled(room: BusyRoom, *texts: str) -> None:
+    """All of these words reached a decision, so that nothing happened is not just being early."""
+    assert room.decisions is not None
+    seen = [text for conversation in room.decisions.seen for text in conversation]
+    assert all(any(text in turn for turn in seen) for text in texts)
+
+
 def is_voice(voice: Voice, who: int) -> bool:
     """Whether this stretch of speech was the voice of ``who``, a known person or a guest."""
     if voice.unknown_print is None:
@@ -226,6 +233,7 @@ def test_each_voice_keeps_its_own_words(
         await room.recognised(HERS)
         await asyncio.sleep(WINDOW)
         await room.calm()
+        everything_was_handled(room, OPEN_IT, HERS)
         room.end()
 
     room = busy(decisions, talk)
@@ -243,6 +251,7 @@ def test_a_name_that_was_overtaken_is_not_stored_with_the_next_voice(decisions: 
         await room.recognised(HERS)
         await asyncio.sleep(WINDOW)
         await room.calm()
+        everything_was_handled(room, "Ich bin Tom aus Bern", HERS)
 
     assert busy(decisions, talk).store.voice_claims() == []
 
