@@ -50,7 +50,7 @@ cd core
 uv run python tools/device_sim.py script.json --pair --out reply.wav
 ```
 
-After a [restore](backup.md#old-answers-at-the-same-address), leave out `--pair`. Enter the new code in a freshly loaded control centre, then start the simulator again. Its automatic pairing request does not carry the mark required after a restore.
+After a [restore](backup.md#old-answers-at-the-same-address), leave out `--pair`. Enter the new code in a freshly loaded control centre, then start `device_sim.py` again. Its automatic pairing request does not carry the mark required after a restore.
 
 ## What the body shows
 
@@ -67,6 +67,7 @@ After a [restore](backup.md#old-answers-at-the-same-address), leave out `--pair`
 - **Pause:** a click on the boot button ends the conversation at once, also in the middle of a sentence. Nothing more is sent, and the microphones are switched off within 15 seconds. The pause lasts until the next click, also over a power cut. It is a function of the software. The mute button under the cap is separate and belongs to the BOX-3's own hardware; the firmware does not know its state and shows nothing for it.
 - **Night:** from 22:00 to 07:00 the light has a quarter of its brightness and the screen 10 percent. The hours are fixed. The body takes the time from the core at every start and then counts on, so it notices a change to summer time only after a restart.
 - **Touch:** a tap on the screen makes Pebbo laugh for two seconds. It never starts or ends anything.
+- **Language:** the texts on the screen and the announcements of the body itself are German, also if the core's [speech language](running.md#speech-language) is English.
 - **Without the core:** the body tries again by itself, at first after two seconds, later every 30 seconds, and beeps only once. At start it asks at least once a minute until the core answers.
 - **Without the Wi-Fi at start:** if the body does not find its Wi-Fi within a minute after it was switched on, for example because the router starts more slowly after a power cut, it opens the setup hotspot. It then does not look for the saved Wi-Fi again. Switch it off and on once the Wi-Fi is back.
 
@@ -122,7 +123,7 @@ The tests in [test_firmware_simulator.py](../core/tests/test_firmware_simulator.
 
 | Area | What is tested |
 | --- | --- |
-| Pairing | Code on the screen, read out once, own token after pairing. A body that is removed while it talks or while it is off goes quiet, gets a new code and a new token. An answer that was still on its way is not played |
+| Pairing | Code on the screen, read out once, own token after pairing. A body that is removed while it talks or while it is off goes quiet, gets a new code and a new token, also after a backup was restored. An answer that was still on its way is not played |
 | Several bodies | Two bodies with their own tokens: sound, faces and texts reach only the one they are meant for, and removing one does not disturb the other |
 | Connection | Core off and on again, core started after the body, Wi-Fi lost, restart with a saved pairing, no Wi-Fi at start |
 | Change of the core | An image for another core on the same flash: neither core sees the token of the other. Servers saved by another firmware or through the setup page are not used, also not for the first question right after the setup |

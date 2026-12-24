@@ -12,6 +12,8 @@ import contextlib
 import json
 import re
 import socket
+import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
@@ -33,6 +35,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.workers.runner import WorkerRunner
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from pebbo import restored
 from pebbo.access import SERVER_OPTIONS
 from pebbo.app import create_app
 from pebbo.devices import gateway
@@ -103,17 +106,28 @@ class Conversation:
         self._run(self.worker.queue_frames([frame]))
 
 
+def bound_socket(port: int = 0) -> socket.socket:
+    """Holds a port of 127.0.0.1. Nothing answers there until a server listens on it."""
+    holder = socket.socket()
+    if sys.platform != "win32":  # On Windows this would let others take the port as well.
+        holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    holder.bind(("127.0.0.1", port))
+    return holder
+
+
 class Core:
-    """The real core on a free loopback port. It can be stopped and started again."""
+    """The real core on a loopback port of its own. It can be stopped and started again.
+
+    It keeps the port while it is off, so no server of another test process can appear there.
+    """
 
     def __init__(self, store: Store) -> None:
         self.store = store
         self.conversations: list[Conversation] = []
         self.requests: list[tuple[str, dict[str, str]]] = []  # Path and headers, as they arrived.
         self.answer_delay = 0.0  # Seconds until a body that opens a conversation is answered.
-        with socket.socket() as free:
-            free.bind(("127.0.0.1", 0))
-            self.port = free.getsockname()[1]
+        self._socket = bound_socket()
+        self.port = int(self._socket.getsockname()[1])
         self.url = f"http://127.0.0.1:{self.port}"
         self._server: uvicorn.Server | None = None
 
@@ -130,7 +144,8 @@ class Core:
         options: dict[str, Any] = {**SERVER_OPTIONS, "log_level": "warning", "timeout_graceful_shutdown": 1}
         config = uvicorn.Config(self._recorded(app), host="127.0.0.1", port=self.port, **options)
         self._server = uvicorn.Server(config)
-        self._thread = threading.Thread(target=self._server.run, daemon=True)
+        listener = {"sockets": [self._socket]}
+        self._thread = threading.Thread(target=self._server.run, kwargs=listener, daemon=True)
         self._thread.start()
         wait_for(lambda: self._server is not None and self._server.started, "the core started")
 
@@ -147,7 +162,15 @@ class Core:
         if self._server is not None:
             self._server.should_exit = True
             self._thread.join(15)
+            assert not self._thread.is_alive(), "The core did not stop."
             self._server = None
+            # The server closed its socket. If somebody took the port just now, this fails.
+            self._socket = bound_socket(self.port)
+
+    def close(self) -> None:
+        self.stop()
+        self._socket.close()
+        self.store.close()
 
     async def converse(self, transport: Any, *, events: Any, **_handlers: Any) -> None:
         """Takes the place of ``run_conversation``, which needs the models."""
@@ -171,8 +194,14 @@ class Core:
 
     # -- the control centre
 
+    def page(self) -> dict[str, str]:
+        """What a freshly loaded control centre sends along: the mark of a restored core, if any."""
+        answer = httpx.get(f"{self.url}/api/control/devices", trust_env=False)
+        return {name: answer.headers[name] for name in (restored.HEADER,) if name in answer.headers}
+
     def pair(self, code: str) -> int:
-        reply = httpx.post(f"{self.url}/api/control/devices/pair", json={"code": code}, trust_env=False)
+        address = f"{self.url}/api/control/devices/pair"
+        reply = httpx.post(address, json={"code": code}, headers=self.page(), trust_env=False)
         assert reply.status_code == 200
         return int(reply.json()["id"])
 
@@ -227,8 +256,7 @@ def make_core(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Calla
 
     yield make
     for core in cores:
-        core.stop()
-        core.store.close()
+        core.close()
 
 
 @pytest.fixture
@@ -524,6 +552,34 @@ def test_a_removed_body_goes_quiet_and_asks_to_be_paired(core: Core, paired: Cal
     assert body.logged("The core refuses this body") == 1
     assert len(core.conversations) == 1
 
+    core.pair(code)
+    body.until_state("listening")
+    core.conversation(2)
+    assert body.setting("websocket", "token") not in ("", device.token)
+
+
+def test_a_body_is_paired_again_after_a_restore(
+    core: Core, paired: Callable[..., Body], tmp_path: Path
+) -> None:
+    body = paired(speed=20)
+    device = core.store.devices()[0]
+    core.stop()
+    # What a released restore leaves behind for bodies: no pairing, and a mark for the control centre.
+    core.store.remove_device(device.id)
+    core.store.close()
+    file = tmp_path / "synthetic-0.db"
+    with contextlib.closing(sqlite3.connect(file)) as db, db:
+        db.executescript(restored.SCHEMA)
+        restored.mark_in(db, 0, 1)
+        restored.set_state(db, "released", 2)
+    core.store = Store(file)
+    core.start()
+
+    code = shown_code(body)
+    assert body.starts == 2
+    old_page = httpx.post(f"{core.url}/api/control/devices/pair", json={"code": code}, trust_env=False)
+    assert old_page.status_code == 409
+    assert body.look()["status"] == f"Code {code}"
     core.pair(code)
     body.until_state("listening")
     core.conversation(2)

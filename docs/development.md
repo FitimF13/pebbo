@@ -89,6 +89,8 @@ PEBBO_BODY_SIMULATOR=../hardware/firmware/simulator/build/simulator uv run pytes
 
 On Windows the program is called `simulator.exe`. Add `--source` if the firmware was built with `--work`: the sources are in its folder `xiaozhi`. After a change of `pebbo.patch`, run the firmware build again first. Without `PEBBO_BODY_SIMULATOR` these tests are skipped, also in CI, so run them after every change in `hardware/firmware/` or in the core's gateway for bodies.
 
+Each test starts bodies and a core of its own, with files in its own temporary folder. The core keeps its port while a test has switched it off, so the tests can also share [several processes](#python-tests-in-several-processes).
+
 ## Run locally
 
 See [running Pebbo](running.md) for the voice setup. Without the voice pipeline:
