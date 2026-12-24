@@ -251,7 +251,8 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     routines = stop_all_in(db, now)
     if restored.found_in(db) is not None:
         # A copy of a copy. The mark below keeps only the time of this backup, and the first copy
-        # could not tell what the instance before it had started (decision 141).
+        # could not tell what the instance before it had started (decision 141). What it did
+        # start stays taken.
         forget_starts_in(db, now)
     restored.mark_in(db, backup_at, now)
     return [

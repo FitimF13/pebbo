@@ -435,3 +435,51 @@ def test_a_copy_of_a_copy_does_not_take_the_first_copys_silence_for_no_start(
     tick(scheduler, monday + timedelta(seconds=2))
     assert len(lights.calls) == 1
     store.close()
+
+
+def test_a_copy_of_a_copy_keeps_the_start_it_knows(
+    database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    zurich(monkeypatch)
+    due = datetime(2027, 7, 5, 7, 0, tzinfo=clock.timezone())
+    storage_clock(monkeypatch, due - timedelta(days=3))
+    store = Store(database)
+    person = store.add_person("Alex", "owner")
+    active_routine(store, person, trigger={"type": "time", "at": "07:00"}, actions=[LIGHT])
+    store.close()
+    first = brought_back(cli, data_dir, target, into, monkeypatch, made=due - timedelta(days=2))
+    assert release(cli, into)[0] == 0
+    zurich(monkeypatch)
+    store = Store(first)
+    resume(store, monkeypatch, due - timedelta(hours=1))
+    lights = Lights()
+    scheduler = RoutineScheduler(store, registry_with_lights(lights))
+    tick(scheduler, due - timedelta(seconds=3))
+    tick(scheduler, due + timedelta(seconds=2))
+    assert len(lights.calls) == 1
+    store.close()
+
+    # The first copy started the routine at 07:00. It is backed up and restored within minutes,
+    # and the routine is resumed at 07:05.
+    again, made = into.with_name("Pebbo nochmals"), due + timedelta(minutes=2)
+    copy = brought_back(cli, into, target.with_name("zweite.backup"), again, monkeypatch, made=made)
+    assert release(cli, again)[0] == 0
+    zurich(monkeypatch)
+    store = Store(copy)
+    resume(store, monkeypatch, due + timedelta(minutes=5))
+    scheduler = RoutineScheduler(store, registry_with_lights(lights))
+    # Then the clock of the computer is set back to 06:58, and 07:00 comes once more.
+    again_before = due - timedelta(minutes=2)
+    storage_clock(monkeypatch, again_before)
+    tick(scheduler, again_before)
+    assert today_routines(store, person, again_before) == []
+    tick(scheduler, due + timedelta(seconds=2))
+    assert len(lights.calls) == 1, "the copy forgot a start its backup held"
+    [kept] = scheduler.book.routines()
+    assert (kept.last_start, kept.starts_unknown_until) == ("2027-07-05 07:00", made.timestamp() + 60)
+    tick(scheduler, due + timedelta(days=1, seconds=-3))
+    tick(scheduler, due + timedelta(days=1, seconds=2))
+    assert len(lights.calls) == 2
+    [started] = scheduler.book.routines()
+    assert started.reserved_start == "2027-07-06 07:00"
+    store.close()

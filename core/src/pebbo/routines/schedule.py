@@ -150,7 +150,7 @@ def occurrence(
     while day <= through:
         for item in _on_day(routine, day, zone):
             due = item.moment.timestamp()
-            if due <= routine.changed_at or item.start == routine.reserved_start:
+            if due <= routine.changed_at or item.start == routine.last_start:
                 continue
             if _undecided(routine, item, backup_at):
                 continue

@@ -14,7 +14,7 @@ from test_routines import Lights, active_routine, registry_with_lights
 from pebbo import clock
 from pebbo.briefing import briefing_text, today_routines
 from pebbo.routines.engine import RoutineScheduler
-from pebbo.routines.storage import routine_book
+from pebbo.routines.storage import forget_starts_in, routine_book
 from pebbo.routines.sun import sun_times
 from pebbo.routines.tools import dry_run
 from pebbo.store import Person, Store
@@ -545,6 +545,66 @@ def test_an_update_between_two_equal_times_does_not_repeat_what_the_earlier_vers
     tick(scheduler, monday + timedelta(seconds=2))
     assert len(lights.calls) == 1
     database.close()
+
+
+@pytest.mark.parametrize(
+    "stop", [Killed(), sqlite3.OperationalError("database is locked")], ids=["killed", "locked"]
+)
+def test_an_update_cut_off_before_the_note_is_written_leaves_no_column_without_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: BaseException
+) -> None:
+    monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
+    file = tmp_path / "home.sqlite3"
+    database = Store(file)
+    person = database.add_person("Alex", "owner")
+    active_routine(database, person, trigger={"type": "time", "at": "02:30"}, actions=[LIGHT])
+    database.close()
+    first, second = (datetime.fromisoformat(text) for text in FOLDS[0][2:])
+    with sqlite3.connect(file) as old:
+        old.execute("ALTER TABLE routines DROP COLUMN reserved_start")
+    old.close()
+    updated = first.timestamp() + 900
+    monkeypatch.setattr("pebbo.routines.storage.time", SimpleNamespace(time=lambda: updated))
+
+    def cut_off(*_: Any) -> None:
+        raise stop
+
+    # The core stops between adding the column and writing the note, and is started again.
+    with monkeypatch.context() as broken:
+        broken.setattr("pebbo.routines.storage.forget_starts_in", cut_off)
+        database = Store(file)
+        with pytest.raises(type(stop)):
+            routine_book(database)
+        database.close()
+    database = Store(file)
+    lights = Lights()
+    scheduler = RoutineScheduler(database, registry_with_lights(lights))
+    before = (second - timedelta(seconds=3)).astimezone(clock.timezone())
+    assert today_routines(database, person, before) == []
+    tick(scheduler, second - timedelta(seconds=3))
+    tick(scheduler, second + timedelta(seconds=2))
+    assert not lights.calls and scheduler.book.runs() == []
+    [kept] = scheduler.book.routines()
+    assert kept.starts_unknown_until == updated
+    database.close()
+
+
+def test_a_note_keeps_the_start_that_is_known(store: Store) -> None:
+    person = store.add_person("Alex", "owner")
+    routine = active_routine(store, person, trigger={"type": "time", "at": "07:00"}, actions=[LIGHT])
+    book = routine_book(store)
+    assert book.reserve(routine, "2027-07-05 07:00")
+    db, lock = store.extension("")
+    # Noted twice, as in a copy of a copy of a copy.
+    for moment in (100.5, 200.5):
+        with lock, db:
+            forget_starts_in(db, moment)
+    [noted] = book.routines()
+    assert (noted.starts_unknown_until, noted.last_start) == (200.5, "2027-07-05 07:00")
+    assert not book.reserve(noted, "2027-07-05 07:00"), "the known start stays taken"
+    assert book.reserve(noted, "2027-07-06 07:00")
+    [started] = book.routines()
+    assert (started.starts_unknown_until, started.last_start) == (None, "2027-07-06 07:00")
 
 
 # Where the calendar day runs ahead of the sun's day in UTC -------------------------------
