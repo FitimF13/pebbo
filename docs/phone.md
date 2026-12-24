@@ -66,6 +66,8 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 
 ### How the chat answers
 
+When cancelling a reminder, the core puts the confirmed cancellation in `actions` once. The `answer` can be empty. If Pebbo needs details or cannot cancel the reminder, the tool's explanation goes in `answer` instead. For a question where the tool stays silent, the ordinary answer still goes through the same speech filter. See [cancelling a pending reminder](delivery.md#cancelling-a-pending-reminder).
+
 Pebbo writes its answer while the action agent decides, as in a voice conversation. In the app, the answer is cleaned like speech (no stage directions such as "*Das System hat …*", emojis or markdown), does not repeat a confirmation that is shown under it, and is replaced by the tool's result when a tool read what was asked, such as "Was habe ich morgen?", "Was steht heute an?" or "Welche Routinen habe ich?".
 
 The chat thinks on the same compute device as a new voice conversation (see [compute](compute.md)). It keeps the last ten messages per pairing in the core's memory, so "das" in "vergiss das" refers to the right thing. They are not stored in the database and are gone when the core restarts. Text chats are not summarised yet.

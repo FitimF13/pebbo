@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Literal
@@ -445,7 +445,7 @@ class Store:
             return self._cancel_reminder(reminder_id)
 
     def cancel_selected_reminder(
-        self, selected: Reminder, matches: Callable[[Reminder], bool], *, pairing: str | None, by_voice: bool
+        self, selected: Reminder, matches: Callable[[Reminder], bool], *, origin: str, pairing: str
     ) -> bool:
         """Cancel only if the same reminder still matches alone and the channel still has access.
 
@@ -454,26 +454,31 @@ class Store:
         """
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            if (
-                by_voice
-                and not self._db.execute(
+            if origin == "voice":
+                if not self._db.execute(
                     "SELECT 1 FROM people WHERE id = ? AND voice_enabled = 1", (selected.person_id,)
-                ).fetchone()
-            ):
-                return False
-            if (
-                pairing is not None
-                and not self._db.execute(
-                    "SELECT 1 FROM phones WHERE person_id = ? AND token_hash = ?",
+                ).fetchone():
+                    return False
+            elif origin.startswith("phone:"):
+                phone = self._db.execute(
+                    "SELECT id FROM phones WHERE person_id = ? AND token_hash = ?",
                     (selected.person_id, pairing),
                 ).fetchone()
-            ):
+                if not pairing or phone is None or origin != f"phone:{phone['id']}":
+                    return False
+            elif origin and not origin.startswith("routine:"):
                 return False
             rows = self._db.execute(
                 "SELECT * FROM reminders WHERE person_id = ? AND status = 'pending'", (selected.person_id,)
             )
             current = (self._reminder(row) for row in rows)
-            return [r for r in current if matches(r)] == [selected] and self._cancel_reminder(selected.id)
+            if [r for r in current if matches(r)] != [selected] or not self._cancel_reminder(selected.id):
+                return False
+            row = self._db.execute("SELECT * FROM reminders WHERE id = ?", (selected.id,)).fetchone()
+            if row is None or self._reminder(row) != replace(selected, status="cancelled"):
+                self._db.rollback()
+                return False
+            return True
 
     def _cancel_reminder(self, reminder_id: int) -> bool:
         return (

@@ -233,6 +233,8 @@ class Tool:
     # What the tool says to a voice that is nobody's for sure, in place of the general sentence.
     # It gets no person and must neither read nor change anything of one.
     unsure: Callable[[ToolContext], ToolResult] | None = None
+    # Bind a selection before consent or the guard can wait. Retries keep that same choice.
+    prepare: Callable[[ToolContext], None] | None = None
 
     def schema(self) -> dict[str, Any]:
         """The tool in the OpenAI function format that Ollama understands."""
@@ -420,6 +422,8 @@ class ToolRegistry:
             # Something the agent chose on its own is not worth a refusal.
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
         try:
+            if tool.prepare is not None:
+                tool.prepare(context)
             unwanted = await self._without_consent(tool, arguments, context)
             if unwanted is not None:
                 return unwanted

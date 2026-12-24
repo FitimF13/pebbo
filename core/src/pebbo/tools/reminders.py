@@ -87,22 +87,41 @@ async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     )
 
 
+def _prepare_cancellation(context: ToolContext) -> None:
+    # The action agent kept what it saw before deciding. Direct registry calls start here.
+    if context.pending_reminders is None and not context.unsure:
+        context.pending_reminders = context.store.reminders(speaker(context).id)
+
+
+# A fragment made up only of these words does not name a task. Never remove them from
+# a longer phrase: "milk and bread" must still match as a whole.
+_UNSPECIFIC = {
+    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einer", "mein", "meine", "diese",
+    "dieser", "es", "sie", "an", "am", "in", "im", "um", "auf", "mit", "von", "für", "und", "oder",
+    "bitte", "erinnerung", "erinnerungen", "a", "the", "my", "this", "that", "one", "it", "them",
+    "to", "at", "on", "of", "for", "with", "and", "or", "please", "reminder", "reminders",
+}  # fmt: skip
+
+
 async def cancel_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     if context.unsure:
         return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
+    if getattr(context.state, "by_phone", False) and not context.origin.startswith("phone:"):
+        return ToolResult(ok=False, outcome="revoked")
     person = speaker(context)
     what = arguments.get("what")
     clarify = "Welche Erinnerung meinst du? Nenne bitte die Aufgabe, den Tag und die Uhrzeit."
-    if not isinstance(what, str) or not any(c.isalnum() for c in what):
+    if not isinstance(what, str) or not set(re.findall(r"[^\W_]+", what.casefold())) - _UNSPECIFIC:
         return ToolResult(clarify, ok=False, outcome="empty")
     if arguments.keys() - {"what", "day", "time"}:
         return ToolResult(clarify, ok=False, outcome="invalid")
-    phrase = " ".join(what.casefold().split())
+    phrase = re.escape(" ".join(what.casefold().split()))
+    pattern = re.compile(rf"(?<!\w){phrase}(?!\w)")
     zone = clock.timezone()
 
     def matches(reminder: Reminder) -> bool:
         # Require the entire phrase, never just a shared word or part of a word.
-        if reminder.person_id != person.id or f" {phrase} " not in f" {reminder.text.casefold()} ":
+        if reminder.person_id != person.id or not pattern.search(reminder.text.casefold()):
             return False
         due = datetime.fromtimestamp(reminder.due_at, zone)
         return ("day" not in arguments or arguments["day"] == due.date().isoformat()) and (
@@ -111,7 +130,7 @@ async def cancel_reminder(context: ToolContext, arguments: dict[str, Any]) -> To
 
     pending = context.pending_reminders
     if pending is None:
-        pending = context.store.reminders(person.id)
+        return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
     found = [r for r in pending if matches(r)]
     if not found:
         return ToolResult("Diese Erinnerung habe ich nicht gefunden.", ok=False, outcome="missing")
@@ -120,9 +139,8 @@ async def cancel_reminder(context: ToolContext, arguments: dict[str, Any]) -> To
     if context.still_stands is not None and (stopped := context.still_stands()) is not None:
         return stopped
     selected = found[0]
-    pairing = context.pairing if context.origin.startswith("phone:") else None
     if not context.store.cancel_selected_reminder(
-        selected, matches, pairing=pairing, by_voice=context.origin == "voice"
+        selected, matches, origin=context.origin, pairing=context.pairing
     ):
         return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
     return ToolResult(
@@ -178,6 +196,7 @@ def register_reminder_tools(registry: ToolRegistry) -> None:
                 "additionalProperties": False,
             },
             consent=True,
+            prepare=_prepare_cancellation,
             run=cancel_reminder,
         )
     )

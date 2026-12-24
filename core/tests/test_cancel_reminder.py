@@ -9,22 +9,28 @@ from typing import Any
 
 import pytest
 from fake_ollama import Kind, fake_ollama, tool_calls, verdict, words
+from voice_stage import Stage
 
 from pebbo import clock
 from pebbo.chat import ChatModel, NotPaired, TextChat
-from pebbo.store import Store
+from pebbo.store import Phone, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import GUEST_UNKNOWN, VOICE_UNSURE, Consent, ToolContext, ToolResult
 from pebbo.voice.assistant import ActionAgent
+from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.session import ConversationState
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
 
-@pytest.fixture
-def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
+@pytest.fixture(autouse=True)
+def local_clock(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
     monkeypatch.setattr(clock, "now", lambda: datetime(2027, 1, 12, 9, tzinfo=clock.timezone()))
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[Store]:
     with closing(Store(tmp_path / "home.db")) as home:
         yield home
 
@@ -35,6 +41,13 @@ def due(day: int, hour: int = 8) -> float:
 
 def cancel(context: ToolContext, **arguments: Any) -> ToolResult:
     return asyncio.run(builtin_tools().call("cancel_reminder", arguments, context))
+
+
+def pair(store: Store, person_id: int) -> Phone:
+    store.create_phone_pairing(person_id, "code", expires_at=100, now=1)
+    phone = store.redeem_phone_pairing("code", "Test", "pairing", 3, now=2)
+    assert phone is not None
+    return phone
 
 
 def test_no_fallback_to_the_only_task_or_another_person(store: Store, tmp_path: Path) -> None:
@@ -95,6 +108,34 @@ def test_the_day_alone_cannot_choose_between_two_hours(store: Store) -> None:
     assert store.reminders() == [morning]
 
 
+@pytest.mark.parametrize(
+    ("what", "list_task", "other"),
+    [("Milch", "Milch, Eier und Brot kaufen", "Milch abholen"), ("milk", "Buy (milk)", "Milk run")],
+)
+def test_punctuation_does_not_hide_a_second_match(
+    store: Store, what: str, list_task: str, other: str
+) -> None:
+    alex = store.add_person("Alex", "adult")
+    first = store.add_reminder(alex.id, list_task, due(13))
+    second = store.add_reminder(alex.id, other, due(14))
+    context = ToolContext(store, alex)
+    assert cancel(context, what=what).outcome == "ambiguous"
+    assert store.reminders() == [first, second]
+    assert cancel(context, what=what, day="2027-01-13").ok
+    assert store.reminders() == [second]
+
+
+def test_no_task_from_fillers_alone(store: Store) -> None:
+    alex = store.add_person("Alex", "adult")
+    first = store.add_reminder(alex.id, "Brot und Milch kaufen", due(13))
+    second = store.add_reminder(alex.id, "Pick up the parcel", due(14))
+    for what in ("und", "the", "!!!", "___"):
+        assert not cancel(ToolContext(store, alex), what=what).ok
+    assert store.reminders() == [first, second]
+    assert cancel(ToolContext(store, alex), what="Brot und Milch").ok
+    assert cancel(ToolContext(store, alex), what="the parcel").ok
+
+
 def test_both_occurrences_of_the_same_local_minute_stay_open(store: Store) -> None:
     alex = store.add_person("Alex", "adult")
     both = [
@@ -105,12 +146,18 @@ def test_both_occurrences_of_the_same_local_minute_stay_open(store: Store) -> No
     assert result.outcome == "ambiguous" and store.reminders() == both
 
 
-def test_no_success_if_the_update_did_not_change_a_row(store: Store) -> None:
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        "BEFORE UPDATE OF status ON reminders BEGIN SELECT RAISE(IGNORE); END",
+        "AFTER UPDATE OF status ON reminders WHEN NEW.status = 'cancelled' "
+        "BEGIN UPDATE reminders SET status = 'pending' WHERE id = NEW.id; END",
+    ],
+)
+def test_no_success_if_the_update_did_not_change_a_row(store: Store, trigger: str) -> None:
     alex = store.add_person("Alex", "adult")
     task = store.add_reminder(alex.id, "Parcel", due(13))
-    store.extension(
-        "CREATE TRIGGER no_change BEFORE UPDATE OF status ON reminders BEGIN SELECT RAISE(IGNORE); END;"
-    )
+    store.extension("CREATE TRIGGER no_change " + trigger)
     result = cancel(ToolContext(store, alex), what="Parcel")
     assert not result.ok and result.outcome == "changed" and not result.data
     assert store.reminders() == [task]
@@ -120,13 +167,13 @@ def test_no_success_if_the_update_did_not_change_a_row(store: Store) -> None:
 def test_the_original_choice_must_still_stand(store: Store, change: str) -> None:
     alex = store.add_person("Alex", "adult")
     task = store.add_reminder(alex.id, "Parcel", due(13))
-    pending = store.reminders(alex.id)
     allowed = True
 
     async def consent(_plan: str) -> Consent:
         nonlocal allowed
         if change == "delivered":
             store.mark_delivered(task.id)
+            store.add_reminder(alex.id, task.text, task.due_at)
         elif change == "duplicate":
             store.add_reminder(alex.id, task.text, due(14))
         elif change == "replaced":
@@ -140,12 +187,24 @@ def test_the_original_choice_must_still_stand(store: Store, change: str) -> None
             store.update_person(alex.id, voice_enabled=False)
         return "given"
 
-    context = ToolContext(
-        store, alex, origin="voice", consent=consent, pending_reminders=pending, allowed=lambda: allowed
-    )
+    context = ToolContext(store, alex, origin="voice", consent=consent, allowed=lambda: allowed)
     result = cancel(context, what="Parcel")
     assert not result.ok and result.outcome == ("revoked" if change == "revoked" else "changed")
     assert all(r.status != "cancelled" for r in store.reminders(pending_only=False))
+
+
+def test_phone_requires_its_own_live_pairing_even_without_a_chat_callback(store: Store) -> None:
+    alex = store.add_person("Alex", "adult")
+    task = store.add_reminder(alex.id, "Parcel", due(13))
+    phone = pair(store, alex.id)
+    state = ConversationState(store, recognizer=None, by_phone=True)
+    for origin, pairing in [("", ""), ("phone", ""), (f"phone:{phone.id}", ""), ("phone:99", "pairing")]:
+        context = ToolContext(store, alex, state, origin=origin, pairing=pairing)
+        assert not cancel(context, what="Parcel").ok
+        assert store.reminders() == [task]
+    store.update_person(alex.id, voice_enabled=False)
+    context = ToolContext(store, alex, state, origin=f"phone:{phone.id}", pairing="pairing")
+    assert cancel(context, what="Parcel").ok
 
 
 def test_a_replacement_while_the_agent_decides_is_not_its_target(store: Store) -> None:
@@ -171,9 +230,7 @@ def test_a_replacement_while_the_agent_decides_is_not_its_target(store: Store) -
 def test_unpairing_during_consent_stops_the_chat_and_the_cancellation(store: Store) -> None:
     alex = store.add_person("Alex", "adult")
     task = store.add_reminder(alex.id, "Parcel", due(13))
-    store.create_phone_pairing(alex.id, "code", expires_at=100, now=1)
-    phone = store.redeem_phone_pairing("code", "Test", "pairing", 3, now=2)
-    assert phone is not None
+    phone = pair(store, alex.id)
 
     def brain(kind: Kind, _body: dict[str, Any]) -> dict[str, Any]:
         if kind == "consent":
@@ -208,9 +265,7 @@ def test_chat_asks_then_cancels_the_named_day_only(
     earlier = store.add_reminder(mia.id, task, due(13))
     chosen = store.add_reminder(mia.id, task, due(14))
     other = store.add_reminder(alex.id, task, due(14))
-    store.create_phone_pairing(mia.id, "code", expires_at=100, now=1)
-    phone = store.redeem_phone_pairing("code", "Test", "pairing", 3, now=2)
-    assert phone is not None
+    phone = pair(store, mia.id)
 
     def brain(kind: Kind, body: dict[str, Any]) -> dict[str, Any]:
         if kind == "decide":
@@ -228,7 +283,7 @@ def test_chat_asks_then_cancels_the_named_day_only(
         assert "Welche Erinnerung" in ask.answer and "Cancelled" not in ask.answer and not ask.actions
         assert store.reminders(mia.id) == [earlier, chosen]
         done = asyncio.run(chat.reply(phone.id, mia, second, "pairing"))
-        assert done.answer == f"Erinnerung gelöscht: {task}."
+        assert done.actions == [f"Erinnerung gelöscht: {task}."] and not done.answer
         assert "2027-01-14" in model.asked("consent")[-1]["messages"][-1]["content"]
     with closing(Store(tmp_path / "home.db")) as reopened:
         assert reopened.reminders() == [earlier, other]
@@ -252,3 +307,99 @@ def test_voice_decision_alone_cannot_cancel(store: Store, question: str) -> None
         [(_, result)] = asyncio.run(agent.act(alex, [{"role": "user", "content": question}]))
         assert not result.ok and result.outcome == "unwanted"
         assert store.reminders() == [task]
+
+
+@pytest.mark.parametrize(
+    ("claim", "answer"),
+    [("Die Erinnerung ist abgesagt.", "Sie ist morgen fällig."), ("Cancelled.", "It is due tomorrow.")],
+)
+def test_a_silent_tool_leaves_the_answer_but_no_false_success(store: Store, claim: str, answer: str) -> None:
+    alex = store.add_person("Alex", "adult")
+    task = store.add_reminder(alex.id, "Parcel", due(13))
+    phone = pair(store, alex.id)
+
+    def brain(kind: Kind, _body: dict[str, Any]) -> dict[str, Any]:
+        if kind == "decide":
+            return tool_calls(("cancel_reminder", {"what": "Parcel"}))
+        if kind == "consent":
+            return verdict("frage")
+        return words(f"{claim} {answer}")
+
+    with fake_ollama(brain) as model:
+        chat = TextChat(store, lambda: ChatModel(f"{model.url}/v1", "test", "test"))
+        reply = asyncio.run(chat.reply(phone.id, alex, "When is my parcel reminder?", "pairing"))
+        assert reply.answer == answer and not reply.actions
+    assert store.reminders() == [task]
+
+
+@pytest.mark.parametrize(
+    ("claim", "request_text"),
+    [
+        ("Die Erinnerung ist abgesagt.", "Sag die Erinnerung an Tee ab."),
+        ("Cancelled.", "Cancel my tea reminder."),
+    ],
+)
+def test_voice_only_speaks_the_actual_result(
+    monkeypatch: pytest.MonkeyPatch, claim: str, request_text: str
+) -> None:
+    async def scene() -> None:
+        async with Stage(model, wake=False).running(monkeypatch) as stage:
+            first = stage.store.add_reminder(stage.sara.id, "Tee", due(13))
+            second = stage.store.add_reminder(stage.sara.id, "Tee", due(14))
+            stage.answer = claim
+            stage.does(("cancel_reminder", {"what": "Tee"}), consent="bitte")
+            await stage.say(stage.sara.id, request_text)
+            await stage.silence()
+            assert stage.store.reminders() == [first, second]
+            assert "Welche Erinnerung" in " ".join(stage.played) and claim not in stage.played
+            stage.played.clear()
+            selector = {"what": "Tee", "day": "2027-01-14"}
+            stage.does(("cancel_reminder", selector), consent="bitte")
+            await stage.say(stage.sara.id, "Sag die Erinnerung für Tee am vierzehnten Januar ab.")
+            await stage.silence()
+            assert stage.store.reminders() == [first]
+            assert stage.played == ["Erinnerung gelöscht: Tee."]
+
+    with fake_ollama(lambda _kind, _body: {}) as model:
+        asyncio.run(scene())
+
+
+def test_cancellation_claims_and_ordinary_conversation() -> None:
+    speech = HonestSpeech()
+    for claim in (
+        "Die Erinnerung ist abgesagt.",
+        "Kein Problem, die Erinnerung an Tee ist abgesagt.",
+        "Ich habe die Erinnerung an Tee abgesagt.",
+        "Abgesagt!",
+        "Erinnerung gelöscht: Tee.",
+        "Canceled.",
+        "Cancelled!",
+        "I've cancelled your reminder.",
+        "Your tea reminder has been deleted.",
+        "The reminder is now cancelled.",
+        "The reminder for tomorrow has been cancelled.",
+    ):
+        assert not speech.speak(claim) and not speech.filter(claim), claim
+    assert speech.speak("Die Erinnerung ist,")
+    assert not speech.speak("wie gewünscht, abgesagt.")
+    for answer in (
+        "Das Konzert ist abgesagt.",
+        "Ich habe das Konzert abgesagt.",
+        "Ist deine Erinnerung abgesagt?",
+        "Die Erinnerung ist nicht abgesagt.",
+        "The train was cancelled.",
+        "Is your reminder cancelled?",
+        "I haven't cancelled your reminder.",
+        "The reminder has not been cancelled.",
+        "Cancelled flights are frustrating.",
+    ):
+        assert speech.speak(answer) == speech.filter(answer) == answer
+
+
+def test_a_real_confirmation_cannot_authorise_a_later_guess() -> None:
+    speech = HonestSpeech()
+    done = "Erinnerung gelöscht: Tee."
+    speech.allow(done)
+    assert speech.speak(done) == done
+    speech.allow_claims(False)
+    assert not speech.speak(done)

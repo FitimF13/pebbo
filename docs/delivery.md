@@ -25,7 +25,11 @@ In speech or chat, name the task. If two reminders match, repeat the request wit
 
 The `cancel_reminder` tool takes `what` (a whole phrase from the task, ignoring case and extra spaces) and, when given, `day` (`YYYY-MM-DD`) and `time` (`HH:MM`) in the household's time zone. All of them must match the same record. An empty task, an unknown field or a wrong day or time leaves everything open. If the task and local minute still match twice, for example when the clocks go back, select the entry in the phone's reminder list by ID.
 
-Pebbo checks the request a second time for consent. The selected reminder must still be the only match when the core writes the change (decision 135). If it was delivered in the meantime, Pebbo cannot cancel it or substitute another one. In chat the tool's answer replaces any guess the model made before the check.
+Punctuation counts as a word boundary. “Milk” matches both “Milk, eggs and bread” and “Buy milk”, but not “Buttermilk”. A few common words such as “the” and “und” cannot identify a task on their own. They still count inside a longer phrase. This is literal matching, so repeat the wording of the task if a paraphrase fails.
+
+Pebbo checks the request a second time for consent. The core keeps the pending list from before that wait. It checks access and the unique match again under the write lock, then reads back the change before confirming it (decision 135). A replacement with the same name cannot stand in for a reminder delivered in the meantime. A chat cancellation also needs the same phone and pairing at the write.
+
+The [chat](phone.md#how-the-chat-answers) and speech filters recognise common German and English claims such as “Die Erinnerung ist abgesagt” and “Cancelled.” They use wording patterns, so they can miss other phrasings or suppress a similar statement. They do not verify how the model interpreted the person's words.
 
 ## Where a person is
 

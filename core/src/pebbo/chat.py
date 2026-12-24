@@ -10,8 +10,8 @@ A conversation belongs to one pairing, named by the hash of the phone's token (d
 The database is asked whether that pairing still stands before a message is thought about,
 before each tool runs and before the answer goes out.
 
-What the routine tools and reminder cancellation say is the whole answer, because the model
-wrote its own before they ran.
+Routine tools and requests to clarify a cancellation replace the model's guess. A successful
+cancellation goes into actions with the other confirmations.
 When the action agent fails or leaves something out, the reply says that nothing was done, and
 as long as a routine waits for a yes, the reply says that it is not saved.
 """
@@ -137,7 +137,7 @@ def _answers(name: str, result: ToolResult) -> bool:
         return False
     return (
         name in ROUTINE_TOOLS
-        or name == "cancel_reminder"
+        or (name == "cancel_reminder" and not result.ok)
         or (result.ok and result.outcome in ANSWERING_OUTCOMES)
     )
 

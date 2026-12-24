@@ -67,6 +67,25 @@ _CLAIMS = [
     r"^\W*erledigt\b",
 ]
 _CLAIM = re.compile("|".join(_CLAIMS), re.IGNORECASE)
+# A bare confirmation can arrive before the action has even been chosen. In longer
+# sentences look for the reminder or Pebbo's own action, not news of a cancelled train.
+_CANCELLATION = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|alles klar|sure|done|yes|ja|of course)[,\s]+)?"
+    r"(?:abgesagt|storniert|cancelled|canceled|deleted|removed)\s*[.!,…]*\s*$"
+    r"|\berinnerung(?:en)?\s+(?:(?:(?:an|für) [^.!?]{1,40} )?(?:ist|sind|wurde|wurden)"
+    r"(?:, [^,.!?]{1,35},)?\s+"
+    r"(?:(?:jetzt|nun|erfolgreich)\s+)?)?"
+    r"(?:abgesagt|storniert|gelöscht|entfernt)\b"
+    r"|\b(?:ich hab(?:e)?|hab(?:e)? ich)\s+(?:(?:die|deine)\s+erinnerung(?:en)?\b[^.!?]{0,60}"
+    r"|(?:sie|das)\s+(?:jetzt )?)\b(?:abgesagt|storniert|gelöscht|entfernt)\b"
+    r"|\breminders?\s+(?:(?:(?:for|to) [^.!?]{1,40} )?(?:is|are|was|were|has been|have been)\s+)?"
+    r"(?:now\s+|successfully\s+)?"
+    r"(?:cancelled|canceled|deleted|removed)\b"
+    r"|\bi(?:['’]ve| have)?\s+(?:cancelled|canceled|deleted|removed)\s+"
+    r"(?:it|them|[^.!?]{0,40}\breminders?)\b",
+    re.IGNORECASE,
+)
+_NEGATED = re.compile(r"\b(?:nicht|nie|kein\w*|not|never)\b|n['’]t\b", re.IGNORECASE)
 # Pebbo is a robot that neither eats nor drinks. "Ich trink ihn auch so" in an answer about the
 # person's coffee is the model mixing itself up with the person (decision 99).
 _EATS = re.compile(
@@ -88,7 +107,11 @@ _CLAUSE_END = re.compile(r"(?:[,:]|\s[–—-])\s*$")
 
 def claims_action(sentence: str) -> bool:
     """Whether a sentence claims that Pebbo remembered, forgot or planned something."""
-    return bool(_CLAIM.search(sentence))
+    if _CLAIM.search(sentence):
+        return True
+    text = _SPACES.sub(" ", sentence).strip()
+    claim = _CANCELLATION.search(text)
+    return bool(claim and "?" not in text and not _NEGATED.search(claim.group()))
 
 
 def promises(answer: str) -> bool:
@@ -126,6 +149,11 @@ class HonestSpeech:
         """
         self._claims_allowed = allowed
         self._clause = ("", False)
+        # A real confirmation from the previous turn must not let the model repeat
+        # that same success for a different request.
+        self._allowed = deque(
+            (text for text in self._allowed if not _CANCELLATION.search(text)), maxlen=self._allowed.maxlen
+        )
 
     def allow(self, text: str) -> None:
         self._allowed.append(_normal(text))
