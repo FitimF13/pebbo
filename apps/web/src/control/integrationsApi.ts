@@ -20,6 +20,8 @@ export interface Integration {
   permission: IntegrationPermission;
   enabled: boolean;
   allow_public: boolean;
+  /** The owner named this server as the home's Home Assistant, so its devices are judged one by one. */
+  home_assistant: boolean;
   has_token: boolean;
   public_host: string | null;
   status: IntegrationStatus;
@@ -31,6 +33,7 @@ export interface IntegrationInput {
   token: string;
   permission: IntegrationPermission;
   allow_public: boolean;
+  home_assistant: boolean;
 }
 
 export type IntegrationPatch = Partial<IntegrationInput> & { enabled?: boolean };

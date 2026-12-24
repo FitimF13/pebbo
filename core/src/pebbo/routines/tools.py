@@ -318,11 +318,13 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         It says what else the routine needs, or that the yes is also the owner's approval. That is
         only possible if Pebbo worked out itself what each tool does, not from the model's words.
         """
-        spelled_out = all(
-            registry.preview(action["tool"], action.get("arguments", {})).text
+        plans = [
+            registry.preview(action["tool"], action.get("arguments", {}))
             for action in routine.actions
             if action["type"] == "tool"
-        )
+        ]
+        # A plan with a problem, such as a missing device list, says what Pebbo could not check.
+        spelled_out = all(plan.text and not plan.problem for plan in plans)
         approves = routine.needs_owner and spelled_out and _may_approve(context, person)
         text = routine_text(routine, context.store, person)
         _talk(context).ask(OpenQuestion("save", routine.id, person.id, routine.name, text, approves=approves))
@@ -529,6 +531,9 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             book.confirm(routine.id)
         else:
             book.activate(routine.id, approved_by=person.id if approving else None)
+            if approving and registry.guard is not None:
+                # What the owner approved is what was just read out, with the devices as they are.
+                await registry.guard.approve_routine(routine.id)
         saved = book.routine(routine.id)
         if saved is None or not (saved.status == "active" or saved.waiting_for_owner):
             return ToolResult(NOT_SAVED, ok=False, outcome="failed")

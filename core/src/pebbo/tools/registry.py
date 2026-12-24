@@ -12,8 +12,12 @@ Tools that act on the home set ``consent``: before one runs in a conversation, t
 sentence is read a second time to check that they want exactly this now. A question about a
 lamp is no wish to switch it, whatever the action agent picked. If in doubt, nothing happens.
 Such a tool is also not started once the person has spoken again or the conversation has ended
-since their sentence, and if someone is speaking right then, Pebbo first waits for what they say
-(:meth:`ToolContext.halted`). What was already sent to a device stays done.
+since their sentence. If someone is speaking when it is about to start, Pebbo first waits for what
+they say and then checks everything again. What was already sent to a device stays done.
+
+The registry is where a call is carried out, so the checks sit here: it reads the person again,
+checks the tool's permission and asks its :class:`Guard` whether the call needs an approval
+first (see ``pebbo.approvals``). Voice, text chat and routines all run their tools through it.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from loguru import logger
 
@@ -38,6 +42,7 @@ GUEST_UNCONFIRMED = (
     "Danach sag es mir einfach nochmal."
 )
 OWNER_ONLY = "Das darf bei mir nur der Besitzer."
+TOOL_CHANGED = "Das hat sich gerade geändert. Sag es bitte noch einmal."
 VOICE_UNSURE = (
     "Ich war mir gerade nicht sicher, wer das gesagt hat. Sag es mir bitte noch einmal in einem ganzen Satz."
 )
@@ -49,6 +54,8 @@ NOT_CHECKED = (
 NOT_HEARD = "Getan habe ich nichts, weil ich dich gerade nicht verstanden habe. Sag es mir bitte noch einmal."
 # The outcome of a tool that was not started because the person spoke again or left.
 CUT_OFF = "cut off"
+# How often a call may start over because someone began to speak while it was being checked.
+_ATTEMPTS = 3
 
 # What a person's sentence means for something Pebbo is about to do. Only "given" lets it happen.
 # question: they want to know something. change: they want it differently. refused: they do not
@@ -57,6 +64,16 @@ CUT_OFF = "cut off"
 Consent = Literal["given", "question", "change", "refused", "unclear", "failed"]
 # Reads the person's last sentence again for an action, described in German. Never raises.
 ConsentCheck = Callable[[str], Awaitable[Consent]]
+
+
+class Listening(Protocol):
+    """Whether someone said something Pebbo has not understood yet (``pebbo.voice.floor.Floor``)."""
+
+    @property
+    def open(self) -> bool: ...
+
+    async def understood(self) -> bool:
+        """Wait for it. False if that took too long. Returns at once when there is nothing."""
 
 
 @dataclass
@@ -75,9 +92,22 @@ class ToolContext:
     # Asked right before a tool runs. ``False`` once whoever asked lost the right to, for
     # example a phone that was unpaired while the model decided. Then nothing runs.
     allowed: Callable[[], bool] | None = None
-    # In a voice conversation: waits until everything someone began to say is understood, and is
-    # false if that took too long. Returns at once when nobody is speaking.
-    listen: Callable[[], Awaitable[bool]] | None = None
+    # Whether someone is speaking right now, in a voice conversation.
+    floor: Listening | None = None
+    # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
+    # carries the call out sets it, never a model or a client. It names the channel in approvals
+    # and their log. For a routine it also says which routine's approval the call may rest on,
+    # which the approvals service then checks step by step against what the owner approved.
+    origin: str = ""
+    # Who asked for the call when that is not the person whose permissions it uses, for example
+    # the person who taught a routine that runs with the owner's approval.
+    requester: Person | None = None
+    # Whether a routine was started by the clock alone. Only the scheduler sets it. Without it, for
+    # example after somebody was heard arriving, no approval of a routine covers its calls.
+    by_clock: bool = False
+    # The hash of the token of the phone the call comes from, if it comes from one. An approval
+    # asked for through a phone is void once that pairing ends.
+    pairing: str = ""
     # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
     # turn: it may end while a tool still runs, and its question must not reach the next conversation.
     talk: Any = field(init=False)
@@ -97,24 +127,35 @@ class ToolContext:
         """Whether someone spoke again, or the conversation ended, since this turn began."""
         return self._cuts_now() != self.cuts
 
-    async def halted(self) -> ToolResult | None:
-        """The last look before something the person agreed to is sent or saved: why it must not
-        be, or ``None``.
+    def interrupted(self) -> ToolResult | None:
+        """Why something the person agreed to must not be sent or saved at this very moment, or
+        ``None``. Waits for nothing, so what was checked before still holds afterwards.
 
-        Someone who is speaking right now may be saying stop. Nobody knows before their words
-        are understood, so Pebbo waits for that, and does nothing if they never are.
+        :data:`LISTEN_FIRST` means that someone is speaking, who may be saying stop. Whoever gets
+        it does nothing and hands it back, and the registry starts over once the words are understood.
         """
-        if self.cut_off():
-            return ToolResult(ok=False, outcome=CUT_OFF)
-        if self.listen is not None and not await self.listen() and not self.cut_off():
-            if self.talk is not None:
-                self.talk.cut_off()  # Nothing else this turn wanted is started either.
-            return ToolResult(NOT_HEARD, ok=False, outcome="not heard")
         if self.cut_off():
             return ToolResult(ok=False, outcome=CUT_OFF)
         if self.allowed is not None and not self.allowed():
             return ToolResult(ok=False, outcome="revoked")
-        return None
+        return LISTEN_FIRST if self.floor is not None and self.floor.open else None
+
+    async def halted(self) -> ToolResult | None:
+        """Like :meth:`interrupted`, but hears out whoever is speaking first.
+
+        Nobody knows whether they said stop before their words are understood. If they never are,
+        nothing is done. Returns without waiting when nobody is speaking.
+        """
+        if self.floor is not None and not self.cut_off() and not await self.floor.understood():
+            return self.interrupted() if self.cut_off() else self.not_heard()
+        stopped = self.interrupted()
+        return self.not_heard() if stopped is LISTEN_FIRST else stopped
+
+    def not_heard(self) -> ToolResult:
+        """Give the turn up: nothing else it wanted is started either."""
+        if self.talk is not None:
+            self.talk.cut_off()
+        return ToolResult(NOT_HEARD, ok=False, outcome="not heard")
 
 
 @dataclass
@@ -126,6 +167,10 @@ class ToolResult:
     # A short machine-readable outcome, for example "stored", "deleted" or "denied".
     outcome: str = ""
     data: dict[str, Any] = field(default_factory=dict)
+
+
+# Not done yet: someone began to speak in the last moment. Never leaves the registry.
+LISTEN_FIRST = ToolResult(ok=False, outcome="listen first")
 
 
 @dataclass(frozen=True)
@@ -183,12 +228,23 @@ class ContextSource:
     permission: Permission = "household"
 
 
+class Guard(Protocol):
+    """Decides right before a call runs whether it may run now (see ``pebbo.approvals``)."""
+
+    async def check(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult | None:
+        """``None`` lets the call run. A result is returned instead of running it."""
+
+    async def approve_routine(self, routine_id: int) -> None:
+        """Remember what the owner approved with a routine, right after they approved it."""
+
+
 class ToolRegistry:
     """The tools available to the action agent."""
 
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
         self._contexts: dict[str, ContextSource] = {}
+        self.guard: Guard | None = None
 
     def register(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
@@ -259,10 +315,8 @@ class ToolRegistry:
     ) -> ToolResult | None:
         """The result of not running a tool because the person did not ask for it, else ``None``.
 
-        The person also does not want it any more if they spoke again, said stop or left before
-        the tool started: then it is not started. A call that is already on its way cannot be
-        taken back, so this is checked last, right before the tool runs. A tool that takes time
-        before it sends anything asks :meth:`ToolContext.halted` once more itself.
+        The person also does not want it any more if they spoke again, said stop or left since.
+        :meth:`_carry_out` checks that once more right before the tool runs.
         """
         if not tool.consent or context.consent is None:
             return None
@@ -276,27 +330,67 @@ class ToolRegistry:
         if context.cut_off():
             return ToolResult(ok=False, outcome=CUT_OFF)
         if consent == "given":
-            return await context.halted()
+            return None
         if consent == "failed":
             return ToolResult(NOT_CHECKED, ok=False, outcome="unchecked")
         # A question gets its answer from the conversation model, so there is nothing to add.
         return ToolResult("" if consent == "question" else NOT_WANTED, ok=False, outcome="unwanted")
 
+    async def _carry_out(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+        """Ask the guard and run the tool, or :data:`LISTEN_FIRST` if someone began to speak before
+        anything was sent. The guard judges the devices as they are now, so after waiting for
+        what was said it is asked again.
+        """
+        # Last of all, so a request for approval is only made for what the person asked for.
+        held = await self.guard.check(tool, arguments, context) if self.guard is not None else None
+        if held is not None:
+            return held
+        # The checks took a moment. What runs must be what was checked, for who the person
+        # is now: a source may have registered the tool again, with another meaning.
+        if self._tools.get(tool.name) is not tool:
+            return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+        if context.allowed is not None and not context.allowed():
+            return ToolResult(ok=False, outcome="revoked")
+        if context.person is not None:
+            context.person = context.store.person(context.person.id)
+        denied = self.denial(tool, context)
+        if denied is not None:
+            return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
+        if tool.consent and (interrupted := context.interrupted()) is not None:
+            return interrupted
+        return await tool.run(context, arguments)
+
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
-        """Run a tool after checking that the context still stands, the permission and, in a
-        conversation, the consent. Never raises."""
+        """Run a tool after checking that the context still stands, the permission, in a
+        conversation the consent, and the guard. Never raises.
+
+        A tool that needs consent is not started once the person spoke again, said stop or left.
+        A call that is already on its way cannot be taken back.
+        """
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(ok=False, outcome="unknown")
         if context.allowed is not None and not context.allowed():
             return ToolResult(ok=False, outcome="revoked")
+        if context.person is not None:
+            # The model took its time to decide. The person may have been removed or have another
+            # role by now, so the permission is checked for who they are at this moment.
+            context.person = context.store.person(context.person.id)
         denied = self.denial(tool, context)
         if denied is not None:
             # Something the agent chose on its own is not worth a refusal.
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
         try:
             unwanted = await self._without_consent(tool, arguments, context)
-            return unwanted if unwanted is not None else await tool.run(context, arguments)
+            if unwanted is not None:
+                return unwanted
+            for _attempt in range(_ATTEMPTS):
+                if tool.consent and (halted := await context.halted()) is not None:
+                    return halted
+                result = await self._carry_out(tool, arguments, context)
+                if result is not LISTEN_FIRST:
+                    return result
+            return context.not_heard()
         except Exception as error:
             logger.exception("Tool {} failed", name)
             return ToolResult(

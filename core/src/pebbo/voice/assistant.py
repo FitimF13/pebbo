@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, cast
@@ -442,14 +442,19 @@ class ActionAgent:
         decision_model: str = "",
         registry: ToolRegistry | None = None,
         allowed: Callable[[], bool] | None = None,
-        listen: Callable[[], Awaitable[bool]] | None = None,
+        floor: Floor | None = None,
+        origin: str = "voice",
+        pairing: str = "",
     ) -> None:
-        """``allowed`` and ``listen`` are asked right before a tool runs, see :class:`ToolContext`."""
+        """``allowed`` and ``floor`` are asked right before a tool runs, see :class:`ToolContext`."""
         self._state = state
         self._decider = (llm_base_url, decision_model)
         self._registry = registry or builtin_tools()
         self._allowed = allowed
-        self._listen = listen
+        self._floor = floor
+        # Where the person's words come from: a voice, or "phone:<id>" for the text chat, then
+        # with the hash of that phone's token.
+        self._origin, self._pairing = origin, pairing
 
     async def source_context(self, person: Person | None) -> list[str]:
         """What the tool sources add to a person's context, for example device states. Never for guests."""
@@ -493,8 +498,10 @@ class ActionAgent:
             self._state,
             unsure=unsure,
             allowed=self._allowed,
-            listen=self._listen,
+            floor=self._floor,
             cuts=cuts,
+            origin=self._origin,
+            pairing=self._pairing,
         )
         last = messages[-1] if messages else {}
         if last.get("role") == "user" and isinstance(last.get("content"), str):
@@ -668,10 +675,9 @@ class PersonalContext(FrameProcessor):
         super().__init__()
         self._state = state
         self.on_history_dropped = on_history_dropped
-        listen = None
         if floor is not None:
-            floor.owes, floor.on_cut, listen = self._owes, self._cut_off, floor.understood
-        self._agent = ActionAgent(state, llm_base_url, decision_model or llm_model, registry, listen=listen)
+            floor.owes, floor.on_cut = self._owes, self._cut_off
+        self._agent = ActionAgent(state, llm_base_url, decision_model or llm_model, registry, floor=floor)
         self._speech = speech
         self._gate = gate
         if gate is not None:

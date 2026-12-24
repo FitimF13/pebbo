@@ -17,6 +17,9 @@ Rules:
 - Tokens and tool arguments are never logged at ``INFO``.
 - In a conversation a tool runs only after the person's sentence was read a second time and
   asks for it (``Tool.consent``), unless the server marks the tool as read-only.
+- What a call may do without an approval is decided by ``pebbo.approvals``, from the device
+  overview of the server (:meth:`McpTools.overview`) and never from what the server says about
+  its own tools.
 
 Pebbo opens a fresh MCP session for each call. On the home network this costs a few
 milliseconds and avoids stale sessions after the server restarts.
@@ -43,6 +46,8 @@ from mcp.types import CallToolResult, Implementation, TextContent
 from mcp.types import Tool as McpTool
 
 from pebbo import __version__, netguard
+from pebbo.approvals.policy import OPENING, ToolInfo, secured
+from pebbo.approvals.storage import approval_book
 from pebbo.store import McpServer, Store
 from pebbo.tools.registry import ContextSource, Preview, Tool, ToolContext, ToolRegistry, ToolResult
 
@@ -111,6 +116,9 @@ class _Live:
     tool: str
     text: str = ""
     devices: list[dict[str, str]] = field(default_factory=list)
+    # The devices of the last reading that worked, or ``None`` if the last one failed. Unlike
+    # ``devices`` an old list is never kept here: what may run without an approval is decided from it.
+    overview: list[dict[str, str]] | None = None
     fetched_at: float = -LIVE_SECONDS
     task: asyncio.Task[None] | None = None
 
@@ -131,6 +139,23 @@ def tool_name(server_name: str, name: str) -> str:
 
 def source_of(server: McpServer) -> str:
     return f"mcp:{server.name}"
+
+
+def home_anchor(server: McpServer) -> str:
+    """What the owner's word "this is my Home Assistant" is tied to: this entry at this address.
+
+    Another address, or a new entry that got the same number, is a server the owner did not name.
+    """
+    return json.dumps([server.id, server.url.rstrip("/"), server.created_at])
+
+
+def is_home(store: Store, server: McpServer) -> bool:
+    """Whether the owner named this server as the home's Home Assistant, at the address it has now."""
+    return approval_book(store).home(server.id) == home_anchor(server)
+
+
+def set_home(store: Store, server: McpServer, home: bool) -> None:
+    approval_book(store).set_home(server.id, home_anchor(server) if home else "")
 
 
 def parameters(schema: dict[str, Any] | None) -> dict[str, Any]:
@@ -277,11 +302,9 @@ _GROUPS = {
     "cover": "alle Storen und Tore",
     "lock": "alle Schlösser",
 }
-_OPENING = frozenset({"cover", "valve"})
+_OPENING = OPENING
 # Intents that leave every other kind of device in a room alone.
 _ONLY = {"hasssetposition": _OPENING, "hasslightset": frozenset({"light"})}
-# Covers that only shade a room. Garage doors, gates and covers of an unknown kind are not among them.
-_HARMLESS_COVERS = frozenset({"awning", "blind", "curtain", "damper", "shade", "shutter"})
 
 
 def _parts(value: Any) -> list[str]:
@@ -298,10 +321,8 @@ def _verb(verbs: tuple[str, str, str], domains: set[str]) -> str:
 
 
 def _guards_the_home(device: dict[str, str]) -> bool:
-    domain = device.get("domain", "")
-    if domain in ("lock", "alarm_control_panel"):
-        return True
-    return domain in _OPENING and device.get("device_class", "") not in _HARMLESS_COVERS
+    """The same devices that never act without an approval (``pebbo.approvals.policy.secured``)."""
+    return secured({"domain": device.get("domain", ""), "kind": device.get("device_class", "")})
 
 
 def device_preview(intent: str, arguments: dict[str, Any], devices: list[dict[str, str]]) -> Preview:
@@ -485,6 +506,8 @@ class McpTools:
         self._status: dict[int, ServerStatus] = {}
         self._sources: dict[int, str] = {}
         self._live: dict[int, _Live] = {}
+        # Each registered tool with its server and its own name there, in lower case.
+        self._names: dict[str, tuple[int, str]] = {}
         self._public_hosts: set[str] = set()
 
     def status(self, server_id: int) -> ServerStatus:
@@ -570,6 +593,7 @@ class McpTools:
                 )
             )
             names.append(name)
+            self._names[name] = (server.id, key)
         if live is not None:
             self._live[server.id] = _Live(live)
             self._registry.add_context(
@@ -582,6 +606,7 @@ class McpTools:
         if source is not None:
             self._registry.unregister_source(source)
         self._live.pop(server_id, None)
+        self._names = {name: known for name, known in self._names.items() if known[0] != server_id}
 
     def _sync_public_hosts(self) -> None:
         """Let exactly the public hosts the owner allowed through the network guard."""
@@ -602,18 +627,18 @@ class McpTools:
         server_id: int,
         name: str,
         arguments: dict[str, Any],
-        halted: Callable[[], Awaitable[ToolResult | None]] | None = None,
+        interrupted: Callable[[], ToolResult | None] | None = None,
     ) -> CallToolResult | ToolResult:
         """Call a tool on a server. Raises if the server is gone or does not answer.
 
-        Connecting takes a moment. ``halted`` is asked after that, right before the call is
+        Connecting takes a moment. ``interrupted`` is asked after that, right before the call is
         sent. If it returns a result, nothing is sent and that is the result.
         """
         server = self._store.mcp_server(server_id)
         if server is None or not server.enabled:
             raise LookupError("The integration is no longer enabled.")
         async with asyncio.timeout(CALL_TIMEOUT), self._session(server) as client:
-            if halted is not None and (stopped := await halted()) is not None:
+            if interrupted is not None and (stopped := interrupted()) is not None:
                 return stopped
             result: CallToolResult = await client.call_tool(name, arguments)
             return result
@@ -624,9 +649,8 @@ class McpTools:
         async def run(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             logger.debug("MCP server {} tool {} with {}", server_id, name, arguments)
             try:
-                # A routine runs without a second look, and nobody's words stop it.
-                asks = acts and context.consent is not None
-                result = await self.call(server_id, name, arguments, context.halted if asks else None)
+                interrupted = context.interrupted if acts else None
+                result = await self.call(server_id, name, arguments, interrupted)
             except Exception as error:
                 # No traceback: it could carry the arguments or the request headers.
                 logger.warning("MCP tool {} on server {} failed: {}", name, server_id, type(error).__name__)
@@ -668,13 +692,50 @@ class McpTools:
 
     async def _fetch_live(self, server_id: int, live: _Live) -> None:
         server = self._store.mcp_server(server_id)
-        text, devices = "", live.devices
+        text, devices, overview = "", live.devices, None
         try:
             if server is not None:
                 result = await self.call(server_id, live.tool, {})
                 raw = "" if isinstance(result, ToolResult) or result.is_error else _text(result)
                 text = live_summary(server.name, raw) if raw else ""
                 devices = live_devices(raw) or devices
+                # Only a reading that worked counts as an overview, also when it lists no device.
+                failed = isinstance(result, ToolResult) or result.is_error
+                overview = None if failed else live_devices(raw)
         except Exception as error:
             logger.warning("Device states of MCP server {} unavailable: {}", server_id, type(error).__name__)
-        live.text, live.devices, live.fetched_at = text, devices, time.monotonic()
+        live.text, live.devices, live.overview, live.fetched_at = text, devices, overview, time.monotonic()
+
+    def describe(self, tool: str) -> ToolInfo | None:
+        """What Pebbo knows about one of the registered tools, for ``pebbo.approvals``."""
+        known = self._names.get(tool)
+        server = self._store.mcp_server(known[0]) if known is not None else None
+        if known is None or server is None or not server.enabled:
+            return None
+        # The settings a call runs with. The token is left out: it must not end up in a fingerprint.
+        config = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
+        # Offering Home Assistant's tool names and a device list does not make a server one. Its
+        # tools are judged by them only if the owner said that this is the home's Home Assistant.
+        judged = server.id in self._live and is_home(self._store, server)
+        return ToolInfo(intent=known[1], config=config, judged=judged)
+
+    async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
+        """The devices of a tool source, or ``None`` without a current overview. Never raises.
+
+        A reading is good for ``LIVE_SECONDS`` and is dropped after every device action. With
+        ``fresh`` the devices are read again now, for the moment an approved call is about to run.
+        """
+        server_id = next((key for key, value in self._sources.items() if value == source), None)
+        live = self._live.get(server_id) if server_id is not None else None
+        server = self._store.mcp_server(server_id) if server_id is not None else None
+        if server_id is None or live is None or server is None or not is_home(self._store, server):
+            return None
+        if fresh and live.task is not None and not live.task.done():
+            await asyncio.wait({live.task}, timeout=CALL_TIMEOUT + 1)
+        if fresh or time.monotonic() - live.fetched_at >= LIVE_SECONDS:
+            if live.task is None or live.task.done():
+                live.task = asyncio.create_task(self._fetch_live(server_id, live))
+            await asyncio.wait({live.task}, timeout=CALL_TIMEOUT + 1)
+            if not live.task.done():
+                return None
+        return live.overview if time.monotonic() - live.fetched_at < LIVE_SECONDS else None
