@@ -308,25 +308,77 @@ describe('answers to a session that has ended', () => {
     expect(announced).toEqual([notice]);
   });
 
-  test('a reminder that is due during an unpairing that fails is still said, once', async () => {
-    const cleared = later();
-    const credentials = {
-      ...memoryStore(JSON.stringify(CREDENTIALS)),
-      clear: () => cleared.promise.then(() => Promise.reject(new Error('locked'))),
-    };
-    const { pebbo } = await startApp({ credentials });
-    await unpairNow();
-    pebbo.notifications = [due(4, 'Tee trinken')];
-    setInBackground(true);
-    setInBackground(false);
-    await settle();
-    await cleared.arrive();
-    expect((await screen.findByRole('alert')).textContent).toBe('Das hat nicht geklappt.');
-    setInBackground(true);
-    setInBackground(false);
-    expect((await screen.findAllByText('Tee trinken')).length).toBeGreaterThan(0);
-    expect(announced).toEqual(['Das hat nicht geklappt.', 'Erinnerung: Tee trinken']);
-    expect(vibrations).toEqual(['warning']);
+  describe('while an unpairing fails because the phone cannot delete its access', () => {
+    const FAILED = 'Das hat nicht geklappt.';
+
+    /** Confirm the unpairing. It waits for the phone's storage, which then refuses. */
+    async function startUnpairing(offline: boolean) {
+      const cleared = later();
+      const credentials = {
+        ...memoryStore(JSON.stringify(CREDENTIALS)),
+        clear: () => cleared.promise.then(() => Promise.reject(new Error('locked'))),
+      };
+      const pebbo = new FakePebbo();
+      const reply = later<object>();
+      pebbo.chat = () => reply.promise;
+      await startApp({ credentials, pebbo });
+      type('Nachricht an Pebbo', 'Hallo');
+      fireEvent.click(button('Senden'));
+      await waitFor(() => expect(pebbo.calls).toContain('POST /chat'));
+      openTab('Einstellungen');
+      await screen.findByLabelText('Status: Verbunden');
+      pebbo.offline = offline;
+      fireEvent.click(button('Entkoppeln'));
+      await answerDialog('Entkoppeln');
+      await settle();
+      pebbo.offline = false;
+      return { pebbo, reply, cleared };
+    }
+
+    /** Ask for due reminders again. */
+    async function comeBack() {
+      setInBackground(true);
+      setInBackground(false);
+      await settle();
+    }
+
+    test('a due reminder is said by the next question, once, if Pebbo did not hear of the unpairing', async () => {
+      const { pebbo, cleared } = await startUnpairing(true);
+      pebbo.notifications = [due(4, 'Tee trinken')];
+      await comeBack();
+      await cleared.arrive();
+      expect((await screen.findByRole('alert')).textContent).toBe(FAILED);
+      expect(announced).toEqual([FAILED]);
+      await comeBack();
+      expect(screen.getAllByText('Tee trinken').length).toBeGreaterThan(0);
+      await comeBack();
+      expect(announced).toEqual([FAILED, 'Erinnerung: Tee trinken']);
+      expect(vibrations).toEqual(['warning']);
+    });
+
+    test('an answer in the chat is shown, but not said later either', async () => {
+      const { reply, cleared } = await startUnpairing(true);
+      await reply.arrive({ answer: 'Hoi zurück!', emotion: 'happy', actions: [] });
+      await settle();
+      await cleared.arrive();
+      await screen.findByRole('alert');
+      await comeBack();
+      expect(screen.getByText('Hoi zurück!')).toBeDefined();
+      expect(announced).toEqual([FAILED]);
+    });
+
+    test('the phone counts as removed if Pebbo did hear of the unpairing', async () => {
+      const { pebbo, cleared } = await startUnpairing(false);
+      pebbo.notifications = [due(4, 'Tee trinken')];
+      await comeBack();
+      await cleared.arrive();
+      expect((await screen.findByRole('alert')).textContent).toBe(FAILED);
+      await comeBack();
+      expect(screen.getByRole('alert').textContent).toBe(REMOVED);
+      expect(screen.queryByText('Tee trinken')).toBeNull();
+      expect(announced).toEqual([FAILED, REMOVED]);
+      expect(vibrations).toEqual([]);
+    });
   });
 });
 
@@ -352,7 +404,53 @@ describe('answers that a newer one has overtaken', () => {
     expect(announced).toEqual(['Erinnerung: Tee trinken']);
   });
 
-  test('a code scanned during an attempt is not blamed for that attempt', async () => {
+  const OTHER_ADDRESS = 'http://192.168.1.21:8100';
+  const WRONG_CODE = 'Dieser Code stimmt nicht oder ist abgelaufen. Erstelle im Kontrollzentrum einen neuen.';
+
+  test.each([
+    ['scanned', () => openUrl(WRONG_QR), [READ, READ]],
+    [
+      'typed',
+      () => {
+        type('Adresse von Pebbo', '192.168.1.20');
+        type('Code', '111111');
+      },
+      [READ],
+    ],
+  ])('a code that was %s and is scanned again during the attempt still gets its error', async (_, enter, read) => {
+    const { pebbo } = await startApp({ paired: false });
+    enter();
+    const late = hold(pebbo);
+    fireEvent.click(button('Koppeln'));
+    openUrl(WRONG_QR);
+    await late.arrive();
+    expect((await screen.findByRole('alert')).textContent).toBe(WRONG_CODE);
+    expect(announced).toEqual([...read, WRONG_CODE]);
+    expect(vibrations).toEqual(['error']);
+    expect(button('Koppeln').getAttribute('aria-disabled')).not.toBe('true');
+  });
+
+  test.each([
+    ['code', QR, '192.168.1.20', '042817'],
+    ['address', `pebbo://pair?address=${OTHER_ADDRESS}&code=111111`, '192.168.1.21', '111111'],
+  ])('another %s scanned during an attempt is not blamed for it', async (_, qr, host, code) => {
+    const { pebbo } = await startApp({ paired: false });
+    openUrl(WRONG_QR);
+    const late = hold(pebbo);
+    fireEvent.click(button('Koppeln'));
+    openUrl(qr);
+    answerAtOnce(pebbo);
+    await late.arrive();
+    await waitFor(() => expect(button('Koppeln').getAttribute('aria-disabled')).not.toBe('true'));
+    await settle();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(announced).toEqual([READ, READ]);
+    expect(vibrations).toEqual([]);
+    expect(screen.getByLabelText<HTMLInputElement>('Adresse von Pebbo').value).toBe(`http://${host}:8100`);
+    expect(screen.getByLabelText<HTMLInputElement>('Code').value).toBe(code);
+  });
+
+  test('the code scanned during a failed attempt pairs with the next tap', async () => {
     const { pebbo } = await startApp({ paired: false });
     openUrl(WRONG_QR);
     const late = hold(pebbo);
@@ -361,10 +459,9 @@ describe('answers that a newer one has overtaken', () => {
     answerAtOnce(pebbo);
     await late.arrive();
     await waitFor(() => expect(button('Koppeln').getAttribute('aria-disabled')).not.toBe('true'));
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(announced).toEqual([READ, READ]);
     fireEvent.click(button('Koppeln'));
     expect(await screen.findByText('Hoi Sara!')).toBeDefined();
+    expect(announced).toEqual([READ, READ, PAIRED]);
   });
 });
 

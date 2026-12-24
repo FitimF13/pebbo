@@ -11,7 +11,7 @@ import { AppText, Card, Muted, Notice, Title } from '../components/ui';
 import { errorCode, type ErrorCode } from '../errors';
 import { useLatestStrings, useStrings } from '../i18n';
 import type { Strings } from '../i18n/de';
-import { pairPhone, type Credentials } from '../pairing';
+import { isAttemptWith, pairPhone, type Credentials } from '../pairing';
 import type { ValueStore } from '../storage';
 import { column, radius, TOUCH, useTheme } from '../theme';
 
@@ -72,8 +72,10 @@ export function PairingScreen({ target, notice, fetch, store, onPaired }: Props)
       onPaired(credentials);
     } catch (cause) {
       setBusy(false);
-      // A code scanned meanwhile is in the form now. It is not the one that failed.
-      if (latestTarget.current !== target) return;
+      // Another code scanned meanwhile is in the form now, and it is not the one that failed. The
+      // same one scanned again is, and every scan is a new object.
+      const scanned = latestTarget.current;
+      if (scanned && scanned !== target && !isAttemptWith(scanned, { address, code })) return;
       const problem = errorCode(cause);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       announce(latest.current.errors[problem]);

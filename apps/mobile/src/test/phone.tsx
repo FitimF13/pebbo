@@ -125,15 +125,20 @@ export class FakePebbo {
   /** Answer every request with this status. */
   status: number | undefined;
   calls: string[] = [];
+  /** The tokens of phones that were unpaired. Like the core, it refuses them from then on. */
+  private readonly revoked = new Set<string>();
   chat: (text: string) => object | Promise<object> = (text) => ({ answer: `Echo: ${text}`, emotion: 'happy', actions: [] });
 
   fetch: Services['fetch'] = async (url, init) => {
     const method = init?.method ?? 'GET';
     const path = url.replace(`${ADDRESS}/api/app`, '');
     this.calls.push(`${method} ${path}`);
+    const token = new Headers(init?.headers).get('Authorization') ?? '';
+    const refused = this.revoked.has(token);
     await (this.gate && Promise.race([this.gate, givenUp(init?.signal)]));
     if (this.offline) throw new TypeError('Network request failed');
     if (this.status) return Response.json({ detail: 'Eine Meldung vom Core.' }, { status: this.status });
+    if (refused) return Response.json({ detail: 'Dieses Handy ist nicht gekoppelt.' }, { status: 401 });
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, string>) : {};
     const done = new Response(null, { status: 204 });
     const id = Number(path.split('/')[2]);
@@ -142,6 +147,9 @@ export class FakePebbo {
         return body.code === '042817'
           ? Response.json({ token: this.token, phone: { id: 7, name: body.name }, person: PERSON })
           : Response.json({ detail: 'Falscher Code.' }, { status: 404 });
+      case 'DELETE /me':
+        this.revoked.add(token);
+        return done;
       case 'GET /me':
         return Response.json({ person: PERSON, phone: { id: 7, name: 'Testhandy' }, version: '9.8.7' });
       case 'GET /reminders':
