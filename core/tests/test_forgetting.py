@@ -324,6 +324,23 @@ Did you delete the reminder?
 """
 # Lists, negations, words of both languages and more than one request in a sentence.
 MORE_FORGET = """
+Streich das Gespräch.
+Streich dieses Gespräch bitte.
+Streich die Unterhaltung.
+Streich unsere Unterhaltung von vorhin.
+Streich das Gespräch über meine Arbeit.
+Streich, was ich gesagt habe.
+Kannst du das Gespräch streichen?
+Das Gespräch kannst du streichen.
+Mach das Licht aus und streich das Gespräch.
+Remove this conversation.
+Strike this conversation.
+Scrap this conversation, please.
+Can you scrap our whole conversation?
+Strike the conversation from earlier.
+Strike what I said.
+Scrap everything I said about Tom.
+Turn off the light and scrap this conversation.
 Entferne meine Adresse.
 Entferne die Erinnerung und alles über mich.
 Kannst du das mit dem Kaffee entfernen?
@@ -819,6 +836,14 @@ Vergiss es, mach ich selbst.
 Vergiss es. Ich mach das selbst.
 Vergiss es, das kann ich selber.
 Ist das geheim?
+Streich die Milch.
+Streich die Adresse.
+Streich das Gespräch mit Tom am Montag.
+Streich das Gespräch um drei.
+Leon streicht die Wand.
+The workers strike on Monday.
+Don't strike the match.
+Scrap paper goes in the blue bin.
 Tom und Anna treffen sich heute privat.
 Forget it, that I can do myself.
 Unter uns wohnt eine Familie.
@@ -900,7 +925,18 @@ WHO = {
     "Ihr": ("dürft", "sollt", "solltet", "müsst", "braucht"),
     "Die Nachbarn": ("dürfen", "sollen", "sollten", "müssen", "brauchen"),
 }
-TOLD = ("das", "es", "alles", "dies", "das alles", "meine Adresse", "das mit dem Kaffee", "die Sache mit Tom")
+TOLD = (
+    "das",
+    "es",
+    "alles",
+    "dies",
+    "das alles",
+    "meine Adresse",
+    "das mit dem Kaffee",
+    "die Sache mit Tom",
+    "das Gespräch",
+    "die ganze Unterhaltung",
+)
 # Every wording that withdrew quotes before decision 111 and is meant as a wish, part by part.
 WISHES = {
     "vergiss": (

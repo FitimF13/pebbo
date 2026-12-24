@@ -90,6 +90,17 @@ _NOBODY = re.compile(r"nobody|none|no|not|\w+n't")
 _REFERRING = _words("sie ihn die den them")
 _PRONOUNS = _words("das es dies dieses that this it those")
 _AFTER_PRONOUN = _PREPOSITIONS | _words("was wo what i ich we wir thing alles ganz")
+# The conversation itself is what was told. "Das Gespräch mit Tom am Montag" is an appointment.
+_CONVERSATION = re.compile(
+    r"(?P<which>\w+) (?:(?:ganze|ganzen|gesamte|whole|entire) )?(?:gespräch|unterhaltung|chat|conversation)"
+    r"(?: (?:über|about)\b.*| ganz"
+    r"| (?:von |from )?(?:vorhin|eben|gerade|heute|gestern|earlier|before|today|yesterday))?"
+)
+# "Strike that" and "scrap my plans" stay out: only what was said here is surely meant.
+_STRIKE = re.compile(
+    r"\b(?:strike|scrap)(?= (?:(?:this|that|the|our|my) (?:(?:whole|entire) )?(?:conversation|chat)"
+    r"|(?:what|everything|all) (?:that )?i (?:\w+ )?(?:said|told))\b)"
+)
 _OWN = _words("mein meine meinen meinem my alles everything was what")
 
 _YOU_CAN = re.compile(
@@ -381,7 +392,7 @@ def _tokens(text: str) -> list[str]:
     text = text.lower().replace("’", "'").replace("ß", "ss").replace("…", " ").replace("loesch", "lösch")
     text = re.sub(r"\bdo not\b|\bunder no circumstances\b", "don't", re.sub(r"\.{2,}", " ", text))
     text = _BY_NO_MEANS.sub("nicht", _NOTHING_BUT.sub(" ", text))
-    text = re.sub(r"\bget rid of\b", "remove", text)
+    text = _STRIKE.sub("remove", re.sub(r"\bget rid of\b", "remove", text))
     text = re.sub(r"\bmind (forget|delet|remov)(?:t?ing)\b", lambda m: _MIND[m[1]], text)
     tokens: list[str] = []
     first, polite = "", False  # How this clause starts, and whether it says "bitte".
@@ -509,6 +520,9 @@ def _is_told(words: Sequence[str]) -> bool:
     """Whether these words clearly mean something the person told Pebbo: "das", "was ich ...", "meine ..."."""
     if not words or _is_thing(words, "delete"):
         return False
+    talk = _CONVERSATION.fullmatch(" ".join(words))
+    if talk is not None and talk["which"] in _ARTICLES:
+        return True
     if words[0] in _PRONOUNS:
         return len(words) == 1 or words[1] in _AFTER_PRONOUN
     if _TOLD_THING.match(" ".join(words[:3])):  # "die Sache mit Tom"
