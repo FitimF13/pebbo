@@ -710,11 +710,21 @@ def allowed_host(server: McpServer) -> str | None:
 _MAY_SEND: ContextVar[Callable[[], bool] | None] = ContextVar("may_send", default=None)
 
 
-def _calls_a_tool(request: httpx2.Request) -> bool:
-    try:
-        return request.method == "POST" and json.loads(request.content).get("method") == "tools/call"
-    except (ValueError, AttributeError):
+# The moments of a request right before its head and its content go out.
+_BEFORE_SENDING = ("send_request_headers.started", "send_request_body.started")
+
+
+def _may_call_a_tool(request: httpx2.Request) -> bool:
+    """Whether a request carries a tool call, or may carry one because its content cannot be read.
+
+    A request that follows a redirect has the content of the first one, but not loaded.
+    """
+    if request.method != "POST":
         return False
+    try:
+        return bool(json.loads(request.content).get("method") == "tools/call")
+    except (httpx2.RequestNotRead, ValueError, AttributeError):
+        return True
 
 
 @asynccontextmanager
@@ -722,8 +732,9 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     """An MCP session with the server, after checking its address.
 
     The client hands a tool call over only once the server has answered its last message, and may
-    have to connect again for it. So the last check sits below it: when the connection stands and
-    right before the first byte of the call. If it fails, nothing of the call is sent.
+    have to connect again for it. So the last check sits below it: when the connection stands,
+    right before the first byte of the call and once more before its content, also after a
+    redirect. If it fails, the server never gets a whole call and has nothing to carry out.
     """
     if server.locked:
         raise TokenLocked  # Never connect without the token the owner stored.
@@ -739,11 +750,11 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     may_send = _MAY_SEND.get()
 
     async def last_check(event: str, _info: dict[str, Any]) -> None:
-        if event.endswith("send_request_headers.started") and may_send is not None and not may_send():
+        if event.endswith(_BEFORE_SENDING) and may_send is not None and not may_send():
             raise PermissionError("The call is no longer authorised.")
 
     async def watch(request: httpx2.Request) -> None:
-        if may_send is not None and _calls_a_tool(request):
+        if may_send is not None and _may_call_a_tool(request):
             request.extensions["trace"] = last_check
 
     # trust_env=False: no proxy from the environment ever sees the token.
@@ -947,8 +958,8 @@ class McpTools:
         """Call a tool on a server. Raises if the server is gone or does not answer.
 
         Connecting takes a moment. ``withdrawn`` is asked after that and once more right before the
-        call is sent (see :func:`open_session`). If it returns a result, nothing is sent and that
-        is the result.
+        call is sent (see :func:`open_session`). If it returns a result, the server gets no call and
+        that is the result.
         """
         stopped: ToolResult | None = None
 

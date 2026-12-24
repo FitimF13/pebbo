@@ -64,7 +64,10 @@ NOTHING_DONE = "Ob ich dafür etwas tun soll, konnte ich gerade nicht prüfen. G
 NOT_POSSIBLE = "Das kann ich noch nicht, getan habe ich dafür nichts."
 ONLY_THE_ROUTINE = "Sonst habe ich jetzt nichts getan."
 TRY_AGAIN = "Das konnte ich gerade nicht verarbeiten. Schreib es mir bitte noch einmal."
-ROLE_CHANGED = "Deine Rolle hat sich geändert. Ich kann die Antwort nicht zeigen."
+ROLE_CHANGED = (
+    "Deine Rolle hat sich geändert. Ich kann die Antwort nicht zeigen. Was ich schon getan habe, bleibt "
+    "bestehen."
+)
 _NOTES = {"undecided": NOTHING_DONE, "unknown": NOT_POSSIBLE, "left_out": ONLY_THE_ROUTINE}
 
 

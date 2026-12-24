@@ -275,8 +275,20 @@ class RoutineEngine:
         # The person who approved it may no longer be the owner.
         return "" if approved(self.store, routine) else NOT_APPROVED
 
+    def _still_here(self, *people: Person | None) -> bool:
+        """Whether these are still the same people, not someone who got a number that became free.
+
+        Deleting a voice counts like removing its person: both change the same counter.
+        """
+        for person in people:
+            now = self.store.person(person.id) if person is not None else None
+            if now is None or person is None or now.voice_epoch != person.voice_epoch:
+                return False
+        return True
+
     async def _act(self, routine: Routine, firing: Firing, moment: datetime, outcome: _Outcome) -> None:
         person = self.runner(routine)
+        teacher = self.store.person(routine.person_id)
         reports: list[str] = []
         for action in routine.actions:
             entry: dict[str, Any] = {"text": describe_action(action, True)}
@@ -296,18 +308,21 @@ class RoutineEngine:
                         entry.update(ok=False, outcome="no person")
             else:
                 # The call uses the runner's permissions, but it stays the request of the person who
-                # taught the routine. A call that needs an approval is held like any other.
+                # taught the routine. A call that needs an approval is held like any other. It ends
+                # with either of them, also while the tool still connects.
                 context = ToolContext(
                     self.store,
                     person,
                     None,
                     origin=f"routine:{routine.id}",
-                    requester=self.store.person(routine.person_id),
+                    requester=teacher,
+                    allowed=lambda: self._still_here(person, teacher),
                     by_clock=firing.by_clock,
                     routine_version=routine.version,
                 )
                 result = await self.registry.call(action["tool"], dict(action.get("arguments", {})), context)
-                entry.update(ok=result.ok, outcome=result.outcome or ("done" if result.ok else "failed"))
+                ended = "no person" if result.outcome == "revoked" else result.outcome
+                entry.update(ok=result.ok, outcome=ended or ("done" if result.ok else "failed"))
                 if result.say:
                     entry["say"] = result.say
                     if result.ok:

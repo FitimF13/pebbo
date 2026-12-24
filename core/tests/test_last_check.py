@@ -12,8 +12,10 @@ import json
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import pytest
+from httpcore2._async.http11 import AsyncHTTP11Connection
 from mcp_server import mcp_url
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from test_approvals import give_phone, pairing_of, set_role
@@ -21,6 +23,7 @@ from test_mcp import fake_home_assistant
 
 from pebbo.approvals.service import ApprovalError, Approvals
 from pebbo.approvals.storage import Approval, Policy
+from pebbo.routines.engine import Firing, RoutineEngine
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import McpServer, Person, Store
 from pebbo.tools.mcp import McpTools, set_home
@@ -42,6 +45,12 @@ class Watched:
         self.sent: list[str] = []
         self.moment = ""
         self.happens: Callable[[], object] | None = None
+        # Every message that arrives here, also one that is only sent on to another address.
+        self.messages: list[str] = []
+        # Send messages to ``location`` instead of answering them, all of them or only one kind.
+        self.redirect = 0
+        self.location = "/mcp/"
+        self.redirected = ""
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["method"] != "POST":
@@ -50,13 +59,23 @@ class Watched:
         body, more = b"", True
         while more:
             part = await receive()
+            if part["type"] == "http.disconnect":
+                return  # The message never came to its end.
             body, more = body + part.get("body", b""), part.get("more_body", False)
         request = json.loads(body)
-        if request["method"] == "tools/call" and request["params"]["name"] != "GetLiveContext":
+        self.messages.append(request["method"])
+        away = self.redirect and scope["path"] == "/mcp" and self.redirected in ("", request["method"])
+        if not away and request["method"] == "tools/call" and request["params"]["name"] != "GetLiveContext":
             self.sent.append(request["params"]["name"])
         if request["method"] == self.moment and self.happens is not None:
             happens, self.happens = self.happens, None
             happens()
+        if away:
+            headers = [(b"location", self.location.encode()), (b"content-length", b"0")]
+            await send({"type": "http.response.start", "status": self.redirect, "headers": headers})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        scope = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
         read = False
 
         async def again() -> Message:
@@ -73,6 +92,7 @@ class Watched:
 class House:
     store: Store
     registry: ToolRegistry
+    integrations: McpTools
     approvals: Approvals
     server: McpServer
     watched: Watched
@@ -141,7 +161,7 @@ def house(tmp_path: Path) -> Iterator[House]:
         assert asyncio.run(integrations.overview("mcp:Home Assistant"))
         sara, jonas = store.add_person("Sara", "owner"), store.add_person("Jonas", "adult")
         numbers = {person.name: give_phone(store, person) for person in (sara, jonas)}
-        yield House(store, registry, approvals, server, watched, sara, jonas, numbers)
+        yield House(store, registry, integrations, approvals, server, watched, sara, jonas, numbers)
 
 
 def nothing(_house: House) -> None:
@@ -328,3 +348,164 @@ def test_a_step_that_rests_on_a_routines_approval_ends_with_it(
     assert result.outcome == ("changed" if paused else "done")
     assert house.watched.sent == ([] if paused else ["HassTurnOn"])
     assert [event for event, _detail in house.log()].count("covered") == 1
+
+
+# A server that sends the client on to another address ------------------------------------
+
+
+@pytest.mark.parametrize("status", [307, 308])
+@pytest.mark.parametrize("moment", ["initialize", "notifications/initialized", "tools/call"])
+@pytest.mark.parametrize("change", [nothing, lose_the_asking_phone])
+def test_a_redirect_on_the_same_host_is_followed_and_checked(
+    house: House, status: int, moment: str, change: Callable[[House], None]
+) -> None:
+    approval = house.held()
+    house.watched.redirect = status
+    house.while_it_runs(approval, moment, change)
+
+    after = house.approve(approval)
+
+    assert house.watched.happens is None
+    if change is nothing:
+        assert after.status == "done" and house.watched.sent == ["HassTurnOn"]
+    else:
+        assert (after.status, after.outcome) == ("invalid", "pairing") and house.watched.sent == []
+        assert house.log()[-1] == ("invalid", "pairing")
+
+
+@pytest.mark.parametrize("status", [307, 308])
+@pytest.mark.parametrize("change", [nothing, lose_the_asking_phone])
+def test_a_call_without_an_approval_follows_a_redirect_as_well(
+    house: House, status: int, change: Callable[[House], None]
+) -> None:
+    house.watched.redirect = status
+    house.meanwhile("tools/call", change)
+
+    outcome = house.ask().outcome
+
+    assert (outcome, house.watched.sent) == (
+        ("done", ["HassTurnOn"]) if change is nothing else ("revoked", [])
+    )
+
+
+@pytest.mark.parametrize("status", [307, 308])
+@pytest.mark.parametrize("redirected", ["", "tools/call"], ids=["everything", "the call"])
+def test_a_redirect_to_another_host_is_refused(house: House, status: int, redirected: str) -> None:
+    other = Watched(fake_home_assistant().streamable_http_app(stateless_http=True, json_response=True))
+    with mcp_url(other) as url:
+        house.watched.redirect, house.watched.redirected = status, redirected
+        house.watched.location = url.replace("127.0.0.1", "localhost")
+
+        result = house.ask()
+
+    assert (result.ok, result.outcome) == (False, "failed")
+    assert other.messages == [] and house.watched.sent == []
+
+
+# Between the head and the content of the request -------------------------------------------
+
+
+@pytest.mark.parametrize("change", [nothing, lose_the_asking_phone])
+def test_an_approved_call_can_still_be_stopped_before_its_content_is_sent(
+    house: House, monkeypatch: pytest.MonkeyPatch, change: Callable[[House], None]
+) -> None:
+    approval = house.held()
+    send_head = AsyncHTTP11Connection._send_request_headers
+    heads: list[bytes] = []
+
+    async def then_change(connection: AsyncHTTP11Connection, request: Any) -> None:
+        await send_head(connection, request)
+        found = house.approvals.book.approval(approval)
+        # Only the requests of a call are watched.
+        if "trace" in request.extensions and found is not None and found.status == "executing":
+            heads.append(request.method)
+            change(house)
+
+    monkeypatch.setattr(AsyncHTTP11Connection, "_send_request_headers", then_change)
+    after = house.approve(approval)
+
+    assert heads == [b"POST"], "the head of the call was on its way"
+    if change is nothing:
+        assert after.status == "done" and house.watched.sent == ["HassTurnOn"]
+    else:
+        assert (after.status, after.outcome) == ("invalid", "pairing") and house.watched.sent == []
+        assert house.log()[-1] == ("invalid", "pairing")
+
+
+# The people of a routine -------------------------------------------------------------------
+
+
+def nobody_leaves(_house: House) -> None:
+    pass
+
+
+def the_teacher_leaves(house: House) -> None:
+    house.store.remove_person(house.jonas.id)
+
+
+def the_teacher_is_replaced(house: House) -> None:
+    house.store.remove_person(house.jonas.id)
+    assert house.store.add_person("Mia", "adult").id == house.jonas.id
+
+
+def the_approving_owner_leaves(house: House) -> None:
+    house.store.remove_person(house.sara.id)
+
+
+@MOMENTS
+@pytest.mark.parametrize("everyone", [False, True], ids=["household", "everyone"])
+@pytest.mark.parametrize(
+    ("change", "approved"),
+    [
+        (nobody_leaves, False),
+        (nobody_leaves, True),
+        (the_teacher_leaves, False),
+        (the_teacher_is_replaced, False),
+        (the_teacher_leaves, True),
+        (the_approving_owner_leaves, True),
+    ],
+)
+def test_a_step_that_needs_no_approval_ends_with_the_people_of_its_routine(
+    house: House, moment: str, everyone: bool, change: Callable[[House], None], approved: bool
+) -> None:
+    if everyone:
+        house.store.update_mcp_server(house.server.id, permission="everyone")
+        asyncio.run(house.integrations.refresh_server(house.server.id))
+        assert asyncio.run(house.integrations.overview("mcp:Home Assistant"))
+    book = routine_book(house.store)
+    step = {
+        "type": "tool",
+        "tool": TURN_ON,
+        "arguments": LAMP,
+        "spoken": house.registry.preview(TURN_ON, LAMP).text,
+    }
+    draft = book.add(
+        house.jonas.id,
+        "Abendlicht",
+        "Mach abends die Stehlampe an",
+        {"type": "time", "at": "18:00"},
+        [],
+        [step],
+        needs_owner=approved,
+        cooldown_minutes=1,
+        daily_limit=5,
+    )
+    routine: Routine | None = draft
+    if approved:
+        approving = house.approvals.approve_routine(draft, lambda: house.store.person(house.sara.id))
+        routine = asyncio.run(approving)
+    else:
+        routine = book.activate(draft)
+    assert routine is not None
+    house.meanwhile(moment, change)
+
+    run = asyncio.run(RoutineEngine(house.store, house.registry).run(routine, Firing("18:00", by_clock=True)))
+
+    assert house.watched.happens is None
+    if change is nobody_leaves:
+        assert run is not None and run.result == "done" and house.watched.sent == ["HassTurnOn"]
+    else:
+        assert house.watched.sent == []
+    if change is the_approving_owner_leaves:
+        # The routine is still there, so its log says why nothing happened.
+        assert run is not None and run.actions[0]["outcome"] == "no person"
