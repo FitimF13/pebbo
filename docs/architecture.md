@@ -47,7 +47,7 @@ During development everything runs on the gaming PC. The services that later mov
 
 | Component | Responsibility |
 | --- | --- |
-| **Session gateway** | Connects bodies, the PC app and phones. Streams audio in both directions and carries face, LED and control events. The PC app uses WebRTC, bodies the xiaozhi WebSocket protocol with Opus (see [Pebbo bodies](devices.md)). |
+| **Session gateway** | Connects bodies, the PC app and phones. Streams audio in both directions and carries face, LED and control events. The PC app uses WebRTC, bodies the xiaozhi WebSocket protocol with Opus (see [Pebbo bodies](devices.md)). A body's connection belongs to one pairing and ends with it (`pebbo.devices.sessions`, decision 150). |
 | **Voice pipeline** | Wake word, voice activity, turn detection, speech recognition, speaker identification, speech synthesis, interruption and backchannel handling. |
 | **Dialogue agent** | Builds the prompt from personality, person, memory and context, calls the model router, executes tools and returns text with an emotion tag. |
 | **Model router** | Chooses a model provider per request according to routing rules, availability and privacy class. Falls back when a worker is offline. |
@@ -96,7 +96,7 @@ flowchart LR
 
 ## Security model
 
-- **Pairing:** every phone, body, worker and second instance pairs with a short-lived, single-use code and gets its own revocable credential. A phone is bound to one person, and the core stores only a hash of its token (see [phone app](phone.md#pairing-a-phone)). A phone's chat belongs to that pairing and ends with it, also while an answer is in the making (decision 151).
+- **Pairing:** every phone, body, worker and second instance pairs with a short-lived, single-use code and gets its own revocable credential. A phone is bound to one person, and the core stores only a hash of its token (see [phone app](phone.md#pairing-a-phone)). A phone's chat belongs to that pairing and ends with it, also while an answer is in the making (decision 151). A body's connection ends with its pairing in the same way, and a newer connection replaces an earlier one ([connections](devices.md#connections), decision 150).
 - **Approvals:** device actions marked as risky, messages to other people, routines affecting others and every handoff between instances need an explicit approval in the app. For tool calls this is enforced where the call runs: the registry holds a sensitive call, and it runs once, when the intended approver says yes on a phone whose pairing is still valid or in the control centre and nothing it was bound to has changed ([approvals](approvals.md)). Device tools are judged by device only for the server the owner named as the home's Home Assistant. Messages and handoffs between instances do not use this service yet.
 - **A model's choice is not consent:** before a tool of an integration runs in a conversation, or a routine is saved, paused or deleted, a second, separate request to the model checks that the person wants exactly that now. If in doubt nothing happens. The registry enforces it for every tool with `consent` (`pebbo.tools.registry`).
 - **Voice is not authentication:** voice identifies who is speaking for personalisation. Sensitive actions always need confirmation in the app. For routines this means: the owner's voice never approves one, and a spoken yes counts only if that sentence was recognised as the person's.

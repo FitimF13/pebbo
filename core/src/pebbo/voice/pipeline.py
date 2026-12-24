@@ -356,4 +356,6 @@ async def run_conversation(
     try:
         await runner.run()
     finally:
+        # Also when the conversation ended before its client was seen to disconnect.
+        services.scheduler.disconnect(speak)
         unsubscribe()

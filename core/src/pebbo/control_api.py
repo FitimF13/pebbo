@@ -133,7 +133,7 @@ def _claim(claim: VoiceClaim) -> VoiceClaimOut:
     )
 
 
-def _device(device: Device) -> DeviceOut:
+def _device(store: Store, device: Device) -> DeviceOut:
     from pebbo.devices.gateway import is_online
 
     return DeviceOut(
@@ -141,7 +141,7 @@ def _device(device: Device) -> DeviceOut:
         name=device.name,
         board=device.board,
         status="paired" if device.status == "paired" else "pending",
-        online=is_online(device.id),
+        online=is_online(store, device),
         last_seen_at=device.last_seen_at,
     )
 
@@ -262,7 +262,7 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
 
     @router.get("/devices")
     def devices() -> list[DeviceOut]:
-        return [_device(device) for device in store.devices()]
+        return [_device(store, device) for device in store.devices()]
 
     @router.post("/devices/pair")
     def pair_device(body: PairDevice) -> DeviceOut:
@@ -271,7 +271,7 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
         device = pair(store, body.code)
         if device is None:
             raise HTTPException(404, "Kein Gerät zeigt diesen Code. Prüfe ihn oder starte das Gerät neu.")
-        return _device(device)
+        return _device(store, device)
 
     @router.patch("/devices/{device_id}")
     def rename_device(device_id: int, body: DevicePatch) -> DeviceOut:
@@ -281,14 +281,15 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
         device = store.device_by_id(device_id)
         if device is None:
             raise HTTPException(404, "Dieses Gerät gibt es nicht.")
-        return _device(device)
+        return _device(store, device)
 
     @router.delete("/devices/{device_id}", status_code=204)
     async def remove_device(device_id: int) -> None:
-        from pebbo.devices.gateway import disconnect
+        from pebbo.devices.gateway import end_unpaired
 
+        # Runs in the event loop of the conversations, so nothing of theirs comes in between.
         if not store.remove_device(device_id):
             raise HTTPException(404, "Dieses Gerät gibt es nicht.")
-        await disconnect(device_id)
+        end_unpaired(store)
 
     return router

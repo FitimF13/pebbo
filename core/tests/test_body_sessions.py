@@ -1,0 +1,1000 @@
+"""The connections of paired bodies: whom they belong to, what ends them and what they may use.
+
+Most tests play the network side of the WebSocket themselves, so that they decide when a body
+takes a message, answers or stays silent. The core's gateway, its sessions, the pipeline's
+transport and Opus are real. Bodies, tokens and sound are synthetic.
+"""
+
+import asyncio
+import contextlib
+import json
+import socket
+import sqlite3
+from collections.abc import AsyncIterator, Awaitable, Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import numpy as np
+import pytest
+import uvicorn
+import websockets
+from clients import LOCAL_ADDRESS, LOCAL_URL, local_client
+from fastapi import FastAPI, WebSocket
+from pipecat.audio.vad.vad_analyzer import VADAnalyzer
+from pipecat.frames.frames import Frame, InputAudioRawFrame, OutputAudioRawFrame, TTSAudioRawFrame
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.services.settings import TTSSettings
+from pipecat.services.tts_service import TTSService
+from pipecat.workers.runner import WorkerRunner
+
+from pebbo.access import SERVER_OPTIONS
+from pebbo.app import create_app
+from pebbo.config import VoiceConfig
+from pebbo.delivery import delivery_for
+from pebbo.devices import gateway, sessions
+from pebbo.devices.opus import OpusDecoder, OpusEncoder
+from pebbo.reminders import ReminderScheduler
+from pebbo.store import Device, Store
+from pebbo.tools.registry import ToolRegistry
+from pebbo.voice import pipeline
+
+pytestmark = pytest.mark.usefixtures("only_stand_in_models")
+
+HELLO = json.dumps({"type": "hello", "version": 1, "transport": "websocket"})
+QUIET, LOUD = 0, 9000
+
+
+def packets(seconds: float, level: int = LOUD) -> list[bytes]:
+    """Sound as a body sends it: a tone in packets of 60 ms."""
+    moments = np.arange(round(seconds * gateway.INPUT_RATE)) / gateway.INPUT_RATE
+    tone = (np.sin(moments * 2 * np.pi * 440) * level).astype(np.int16)
+    return OpusEncoder(gateway.INPUT_RATE).encode(tone.tobytes())
+
+
+async def until(done: Callable[[], bool], seconds: float = 10.0) -> None:
+    async with asyncio.timeout(seconds):
+        while not done():
+            await asyncio.sleep(0.005)
+
+
+class Ears(FrameProcessor):
+    """Stands where speech recognition would be, and only measures what arrives."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.samples = 0
+        self.loudest = 0
+        # Cleared while speech recognition is busy with something.
+        self.free = asyncio.Event()
+        self.free.set()
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if isinstance(frame, InputAudioRawFrame):
+            await self.free.wait()
+            sound = np.frombuffer(frame.audio, dtype=np.int16)
+            self.samples += len(sound)
+            self.loudest = max(self.loudest, int(np.abs(sound.astype(np.int32)).max()))
+            return
+        await self.push_frame(frame, direction)
+
+
+class Conversation:
+    """Takes the place of the voice pipeline between the real input and output of a body."""
+
+    def __init__(self, transport: gateway.BodyTransport, options: dict[str, Any]) -> None:
+        self.transport = transport
+        self.events: Callable[[dict[str, str]], Awaitable[None]] = options["events"]
+        self.ears = Ears()
+        self.woken = 0
+        self.stopped = 0
+        self.over = False
+        self.worker = PipelineWorker(
+            Pipeline([transport.input(), self.ears, transport.output()]), params=PipelineParams()
+        )
+
+        async def wake() -> None:
+            self.woken += 1
+
+        def stop() -> None:
+            self.stopped += 1
+
+        options["on_wake_handler"](wake)
+        options["on_abort_handler"](stop)
+
+    async def say(self, seconds: float = 0.3) -> None:
+        samples = np.full(round(seconds * gateway.OUTPUT_RATE), LOUD, dtype=np.int16)
+        await self.worker.queue_frames(
+            [OutputAudioRawFrame(audio=samples.tobytes(), sample_rate=gateway.OUTPUT_RATE, num_channels=1)]
+        )
+
+
+class Core:
+    """One instance: its database and the conversations with its bodies."""
+
+    def __init__(self, path: Path | str = ":memory:") -> None:
+        self.store = Store(path)
+        self.sessions = sessions.sessions_for(self.store)
+        self.conversations: list[Conversation] = []
+        self.lines: list[Line] = []
+        # Set to keep every conversation from stopping when its connection ends.
+        self.stuck: asyncio.Event | None = None
+
+    async def converse(self, transport: Any, **options: Any) -> None:
+        conversation = Conversation(transport, options)
+        runner = WorkerRunner(handle_sigint=False)
+        await runner.add_workers(conversation.worker)
+
+        @transport.event_handler("on_client_connected")  # type: ignore[untyped-decorator]
+        async def connected(_transport: object, _client: object) -> None:
+            self.conversations.append(conversation)
+
+        @transport.event_handler("on_client_disconnected")  # type: ignore[untyped-decorator]
+        async def disconnected(_transport: object, _client: object) -> None:
+            await runner.cancel()
+
+        try:
+            await runner.run()
+            if self.stuck is not None:
+                await self.stuck.wait()
+        finally:
+            conversation.over = True
+
+    def pair(self, number: int = 1) -> Device:
+        """Body ``number`` shows a code and the owner enters it."""
+        code = f"{number:06d}"
+        self.store.request_pairing(f"02:00:00:00:00:{number:02x}", f"client-{number}", "box", code, 1e12)
+        device = gateway.pair(self.store, code)
+        assert device is not None
+        return device
+
+    def line(self, device: Device, **headers: str) -> "Line":
+        line = Line(self, device, headers)
+        self.lines.append(line)
+        return line
+
+    async def talk(self, device: Device) -> tuple["Line", Conversation]:
+        """A body connects, says hello and is in a conversation."""
+        before = len(self.conversations)
+        line = self.line(device)
+        line.say(HELLO)
+        await until(lambda: len(self.conversations) > before)
+        return line, self.conversations[-1]
+
+    @contextlib.asynccontextmanager
+    async def control_centre(self) -> AsyncIterator[httpx.AsyncClient]:
+        """The owner's browser, in the event loop of the conversations as in the real core."""
+        network = httpx.ASGITransport(create_app(store=self.store), client=LOCAL_ADDRESS)
+        async with httpx.AsyncClient(transport=network, base_url=LOCAL_URL) as client:
+            yield client
+
+    async def remove(self, device: Device) -> None:
+        async with self.control_centre() as client:
+            assert (await client.delete(f"/api/control/devices/{device.id}")).status_code == 204
+
+
+class Line:
+    """The body's end of one WebSocket, as the server hands it to the application."""
+
+    def __init__(self, core: Core, device: Device, headers: dict[str, str]) -> None:
+        headers = {
+            "authorization": f"Bearer {device.token}",
+            "device-id": device.device_id,
+            "client-id": device.client_id,
+        } | {name.replace("_", "-"): value for name, value in headers.items()}
+        self.accepted = False
+        self.code: int | None = None
+        self.sent: list[str | bytes] = []
+        self._inbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._inbox.put_nowait({"type": "websocket.connect"})
+        # Cleared while the body takes nothing. Then a message waits as in a full network buffer.
+        self.taking = asyncio.Event()
+        self.taking.set()
+        scope = {
+            "type": "websocket",
+            "path": "/xiaozhi/v1/",
+            "headers": [(name.encode(), value.encode()) for name, value in headers.items()],
+        }
+        websocket = WebSocket(scope, self._inbox.get, self._send)
+        self.served = asyncio.create_task(gateway.serve_body(websocket, _voice(core)))
+
+    async def _send(self, message: Any) -> None:
+        await self.taking.wait()
+        if message["type"] == "websocket.accept":
+            self.accepted = True
+        elif message["type"] == "websocket.close":
+            self.code = message["code"]
+            self.hang_up()
+        else:
+            data = message.get("bytes")
+            self.sent.append(message["text"] if data is None else data)
+
+    def say(self, *messages: str | bytes) -> None:
+        for message in messages:
+            kind = "bytes" if isinstance(message, bytes) else "text"
+            self._inbox.put_nowait({"type": "websocket.receive", kind: message})
+
+    def hang_up(self) -> None:
+        self._inbox.put_nowait({"type": "websocket.disconnect", "code": 1005})
+
+    @property
+    def waiting(self) -> int:
+        return self._inbox.qsize()
+
+    @property
+    def sound(self) -> list[bytes]:
+        return [message for message in self.sent if isinstance(message, bytes)]
+
+    @property
+    def messages(self) -> list[dict[str, Any]]:
+        return [json.loads(message) for message in self.sent if isinstance(message, str)]
+
+    async def end(self) -> int | None:
+        """Wait until the core is done with this connection. Returns its close code."""
+        await asyncio.wait_for(asyncio.shield(self.served), 10)
+        return self.code
+
+
+def _voice(core: Any) -> Any:
+    return SimpleNamespace(store=core.store, converse=core.converse)
+
+
+async def _converse(transport: Any, voice: Any, **options: Any) -> None:
+    await voice.converse(transport, **options)
+
+
+@pytest.fixture(autouse=True)
+def _own_data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("PEBBO_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(gateway, "_STOP_SECONDS", 5.0)
+
+
+@pytest.fixture
+def scene(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Runs a scene with cores of its own, and checks that it leaves no session behind."""
+    monkeypatch.setattr(pipeline, "run_conversation", _converse)
+
+    def run(play: Callable[..., Awaitable[None]], cores: int = 1) -> None:
+        async def main() -> None:
+            made = [Core() for _ in range(cores)]
+            try:
+                await play(*made)
+            finally:  # Also after a failure, because a cancelled pipeline would never stop.
+                for core in made:
+                    if core.stuck is not None:
+                        core.stuck.set()
+                    for talk in core.conversations:
+                        talk.ears.free.set()
+                    for line in core.lines:
+                        line.taking.set()
+                        line.hang_up()
+                        await line.end()
+            for core in made:
+                await until(lambda core=core: not core.sessions._busy)  # type: ignore[misc]
+                assert not core.sessions._greeting and not core.sessions._talking
+                core.store.close()
+
+        asyncio.run(main())
+
+    return run
+
+
+# Whom a connection belongs to -------------------------------------------------
+
+
+def test_two_bodies_of_one_instance_share_nothing(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        one, two = core.pair(1), core.pair(2)
+        first, first_talk = await core.talk(one)
+        second, second_talk = await core.talk(two)
+        assert first.messages[0]["session_id"] != second.messages[0]["session_id"]
+
+        first.say(*packets(0.6), json.dumps({"type": "listen", "state": "detect"}), '{"type": "abort"}')
+        await until(lambda: first_talk.ears.loudest > LOUD / 2 and first_talk.stopped == 1)
+        await first_talk.say()
+        await first_talk.events({"emotion": "surprised"})
+        await until(lambda: len(first.sound) >= 4)
+        assert first_talk.woken == 1
+        assert (second_talk.ears.samples, second_talk.woken, second_talk.stopped) == (0, 0, 0)
+        assert not second.sound and len(second.messages) == 1
+
+        await core.remove(one)
+        assert await first.end() == sessions.NOT_PAIRED
+        second.say(*packets(0.3))
+        await second_talk.say()
+        await until(lambda: second_talk.ears.samples > 0 and len(second.sound) >= 4)
+        assert gateway.is_online(core.store, two)
+
+    scene(play)
+
+
+def test_the_same_number_in_two_instances_is_two_bodies(scene: Callable[..., None]) -> None:
+    async def play(home: Core, office: Core) -> None:
+        at_home, at_work = home.pair(), office.pair()
+        assert at_home.id == at_work.id and at_home.device_id == at_work.device_id
+        line, _ = await home.talk(at_home)
+        assert gateway.is_online(home.store, at_home) and not gateway.is_online(office.store, at_work)
+        other, talk = await office.talk(at_work)
+        assert not line.served.done()
+
+        await home.remove(at_home)
+        assert await line.end() == sessions.NOT_PAIRED
+        assert gateway.is_online(office.store, at_work)
+        await talk.say()
+        await until(lambda: len(other.sound) >= 4)
+
+        # The token of one instance opens nothing in the other one.
+        stranger = office.line(at_home)
+        assert await stranger.end() == sessions.NOT_PAIRED
+        assert not stranger.accepted and not stranger.sent
+
+    scene(play, cores=2)
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{"authorization": "Bearer x"}, {"authorization": ""}, {"device_id": "02:00"}, {"client_id": "other"}],
+)
+def test_a_connection_must_show_the_whole_pairing(
+    scene: Callable[..., None], headers: dict[str, str]
+) -> None:
+    async def play(core: Core) -> None:
+        device = core.pair()
+        line, _ = await core.talk(device)
+        stranger = core.line(device, **headers)
+        stranger.say(HELLO)
+        assert await stranger.end() == sessions.NOT_PAIRED
+        assert not stranger.accepted
+        assert not line.served.done()  # It does not disturb the real body either.
+
+    scene(play)
+
+
+# Revocation -------------------------------------------------------------------
+
+
+def test_nothing_leaves_after_a_body_was_removed(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        device = core.pair()
+        line, talk = await core.talk(device)
+        await talk.say(5)
+        await until(lambda: len(line.sound) >= 2)
+        # The body takes nothing at the moment, so the next packet waits at the last step.
+        line.taking.clear()
+        await until(lambda: talk.transport._client._session._sending.locked())
+        waiting = asyncio.create_task(talk.transport.send_json({"type": "llm", "emotion": "happy"}))
+        await asyncio.sleep(0)
+
+        sent = list(line.sent)
+        async with asyncio.timeout(1):  # Nobody waits for a body that does not answer.
+            await core.remove(device)
+        line.taking.set()
+        assert await waiting is False
+        assert await talk.transport.send_json({"type": "tts", "state": "start"}) is False
+        frame = OutputAudioRawFrame(audio=b"\0\0" * 960, sample_rate=gateway.OUTPUT_RATE, num_channels=1)
+        assert await talk.transport.output().write_audio_frame(frame) is False
+        assert await line.end() == sessions.NOT_PAIRED
+        assert line.sent == sent
+        assert talk.over
+
+    scene(play)
+
+
+def test_sound_that_a_removed_body_did_not_take_was_not_played(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        device = core.pair()
+        line, talk = await core.talk(device)
+        output = talk.transport.output()
+        frame = OutputAudioRawFrame(audio=b"\0\0" * 1440, sample_rate=gateway.OUTPUT_RATE, num_channels=1)
+        assert await output.write_audio_frame(frame) is True
+        line.taking.clear()
+        writing = asyncio.create_task(output.write_audio_frame(frame))
+        await until(lambda: talk.transport._client._session._sending.locked())
+        await core.remove(device)
+        assert await writing is False
+        line.taking.set()
+        assert await line.end() == sessions.NOT_PAIRED
+        assert len(line.sound) == 1
+
+    scene(play)
+
+
+def test_every_message_asks_whether_the_pairing_still_stands(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        device = core.pair()
+        line, talk = await core.talk(device)
+        # Only the database knows, as if nobody had told the session.
+        assert core.store.remove_device(device.id)
+        assert await talk.transport.send_json({"type": "tts", "state": "start"}) is False
+        assert await line.end() == sessions.NOT_PAIRED
+        assert len(line.sent) == 1
+
+    scene(play)
+
+
+def test_nothing_is_heard_after_a_body_was_removed(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        device = core.pair()
+        line, talk = await core.talk(device)
+        line.say(*packets(0.6))
+        await until(lambda: talk.ears.samples > 0 and not line.waiting)
+        await asyncio.sleep(0.05)  # The core waits for the next message again.
+        assert core.store.remove_device(device.id)
+        heard = talk.ears.samples
+        line.say('{"type": "abort"}', '{"type": "listen", "state": "detect"}', *packets(0.6))
+        assert await line.end() == sessions.NOT_PAIRED
+        assert (talk.stopped, talk.woken) == (0, 0)
+        # What the pipeline had taken before may still pass through it.
+        assert talk.ears.samples - heard < gateway.INPUT_RATE * 0.2
+
+    scene(play)
+
+
+def test_a_body_that_is_removed_while_it_connects_never_gets_in(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        device = core.pair()
+        line = core.line(device)
+        await until(lambda: line.accepted)
+        await core.remove(device)
+        line.say(HELLO)
+        assert await line.end() == sessions.NOT_PAIRED
+        assert not line.sent and not core.conversations
+
+        # Also while the core's hello is on its way.
+        device = core.pair()
+        line = core.line(device)
+        await until(lambda: line.accepted)
+        line.taking.clear()
+        line.say(HELLO)
+        await until(lambda: bool(core.sessions._busy))
+        await core.remove(device)
+        line.taking.set()
+        assert await line.end() == sessions.NOT_PAIRED
+        assert not line.sent and not core.conversations
+
+    scene(play)
+
+
+def test_a_new_pairing_with_the_same_number_inherits_nothing(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        core.stuck = asyncio.Event()
+        old = core.pair(1)
+        line, _ = await core.talk(old)
+        await core.remove(old)
+        new = core.pair(2)
+        assert new.id == old.id
+        assert not gateway.is_online(core.store, new)
+        await until(lambda: line.code == sessions.NOT_PAIRED)
+
+        # The new body connects while the old conversation still stops, and outlives its end.
+        core.sessions.end_unpaired()
+        connected = asyncio.create_task(core.talk(new))
+        await until(lambda: new.id in core.sessions._talking)
+        core.stuck.set()
+        fresh, talk = await connected
+        await line.end()
+        assert gateway.is_online(core.store, new) and not gateway.is_online(core.store, old)
+        await talk.say()
+        await until(lambda: len(fresh.sound) >= 4)
+
+    scene(play)
+
+
+def test_the_end_of_an_old_connection_does_not_touch_the_next_body(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        old = core.pair(1)
+        line, _ = await core.talk(old)
+        assert core.store.remove_device(old.id)
+        new = core.pair(2)
+        assert new.id == old.id
+        core.sessions.end_unpaired()
+        await line.end()
+        stored = core.store.device_by_id(new.id)
+        assert stored is not None and stored.last_seen_at is None
+
+    scene(play)
+
+
+def test_the_same_body_paired_again_starts_afresh(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        old = core.pair()
+        line, _ = await core.talk(old)
+        await core.remove(old)
+        new = core.pair()
+        assert (new.id, new.device_id) == (old.id, old.device_id) and new.token != old.token
+        stale = core.line(old)
+        assert await stale.end() == sessions.NOT_PAIRED and not stale.accepted
+        _, talk = await core.talk(new)
+        await line.end()
+        assert not talk.over and gateway.is_online(core.store, new)
+
+    scene(play)
+
+
+def test_a_pairing_that_cannot_be_checked_ends_the_session(
+    scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def play(core: Core) -> None:
+        line, talk = await core.talk(core.pair())
+
+        def broken(_device: Device) -> bool:
+            raise sqlite3.OperationalError("synthetic")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(core.store, "is_paired", broken)
+            assert await talk.transport.send_json({"type": "llm"}) is False
+            assert await line.end() == sessions.FAILED
+        assert len(line.sent) == 1
+
+    scene(play)
+
+
+# Reconnecting -----------------------------------------------------------------
+
+
+def test_the_newest_connection_of_a_body_wins(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        device = core.pair()
+        old, old_talk = await core.talk(device)
+        # The Wi-Fi was gone: the core still holds the old connection, and nobody reads there.
+        old.taking.clear()
+        async with asyncio.timeout(sessions.CLOSE_SECONDS / 2):  # It does not wait for the old end.
+            new, new_talk = await core.talk(device)
+        assert old_talk.over  # One conversation at a time.
+        assert await old_talk.transport.send_json({"type": "llm"}) is False
+        old.taking.set()
+        assert await old.end() == sessions.REPLACED
+        assert len(old.sent) == 1
+
+        # The late end of the old one leaves the new one alone.
+        assert gateway.is_online(core.store, device)
+        new.say(*packets(0.3))
+        await new_talk.say()
+        await until(lambda: new_talk.ears.samples > 0 and len(new.sound) >= 4)
+
+    scene(play)
+
+
+def test_an_older_attempt_that_speaks_up_late_does_not_replace_a_newer_one(
+    scene: Callable[..., None],
+) -> None:
+    async def play(core: Core) -> None:
+        device = core.pair()
+        late = core.line(device)
+        await until(lambda: late.accepted)
+        line, _ = await core.talk(device)
+        late.say(HELLO)
+        assert await late.end() == sessions.REPLACED
+        assert not late.sent
+        assert not line.served.done() and gateway.is_online(core.store, device)
+
+    scene(play)
+
+
+def test_many_connections_at_once_leave_one(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        device = core.pair()
+        lines = [core.line(device) for _ in range(10)]
+        for line in lines:
+            line.say(HELLO)
+        await until(lambda: sum(line.served.done() for line in lines) == 9 and len(core.conversations) == 1)
+        assert not lines[-1].served.done()
+        assert {line.code for line in lines[:-1]} == {sessions.REPLACED}
+        assert len(core.sessions._busy) == 1
+
+    scene(play)
+
+
+def test_a_conversation_that_does_not_stop_holds_the_body_up_only_briefly(
+    scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sessions, "HANDOVER_SECONDS", 0.2)
+
+    async def play(core: Core) -> None:
+        core.stuck = asyncio.Event()
+        device = core.pair()
+        old, _ = await core.talk(device)
+        old.hang_up()
+        new, _ = await core.talk(device)
+        assert not old.served.done() and not new.served.done()
+        assert len(core.sessions._busy) == 2  # The old one still counts.
+
+    scene(play)
+
+
+def test_a_restart_keeps_pairings_and_no_sessions(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(pipeline, "run_conversation", _converse)
+
+    async def play() -> None:
+        path = tmp_path / "synthetic.db"
+        core = Core(path)
+        kept, removed = core.pair(1), core.pair(2)
+        line, _ = await core.talk(kept)
+        line.hang_up()
+        await line.end()
+        assert core.store.remove_device(removed.id)
+        core.store.close()
+
+        again = Core(path)
+        assert not gateway.is_online(again.store, kept)
+        refused = again.line(removed)
+        assert await refused.end() == sessions.NOT_PAIRED
+        line, _ = await again.talk(kept)
+        assert gateway.is_online(again.store, kept)
+        # The core stops: the database is closed while the connection still ends.
+        again.store.close()
+        line.hang_up()
+        await line.end()
+
+    asyncio.run(play())
+
+
+# Limits -----------------------------------------------------------------------
+
+
+def test_only_so_many_conversations_run_at_once(
+    scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sessions, "MAX_CONVERSATIONS", 1)
+
+    async def play(core: Core, other: Core) -> None:
+        one, two = core.pair(1), core.pair(2)
+        line, _ = await core.talk(one)
+        refused = core.line(two)
+        refused.say(HELLO)
+        assert await refused.end() == sessions.BUSY
+        assert not refused.sent
+        await other.talk(other.pair())  # Another instance has its own limit.
+
+        line.hang_up()
+        await line.end()
+        await core.talk(two)
+
+    scene(play, cores=2)
+
+
+def test_a_body_must_say_hello_in_time(scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gateway, "_HELLO_TIMEOUT_SECONDS", 0.05)
+
+    async def play(core: Core) -> None:
+        line = core.line(core.pair())
+        assert await line.end() == sessions.NOT_ALLOWED
+        assert not line.sent and not core.conversations
+
+    scene(play)
+
+
+@pytest.mark.parametrize(
+    ("message", "code"),
+    [
+        (b"\0" * 20, sessions.NOT_ALLOWED),
+        ("", sessions.NOT_ALLOWED),
+        ("[]", sessions.NOT_ALLOWED),
+        ('{"type": "listen"}', sessions.NOT_ALLOWED),
+        ("[" * 10_000, sessions.NOT_ALLOWED),
+        (" " * (sessions.MAX_TEXT_CHARACTERS + 1), sessions.TOO_BIG),
+    ],
+)
+def test_anything_else_than_a_hello_ends_the_connection(
+    scene: Callable[..., None], message: str | bytes, code: int
+) -> None:
+    async def play(core: Core) -> None:
+        line = core.line(core.pair())
+        line.say(message)
+        assert await line.end() == code
+        assert not line.sent and not core.conversations
+
+    scene(play)
+
+
+@pytest.mark.parametrize(
+    "message", [b"\0" * (sessions.MAX_AUDIO_BYTES + 1), "x" * (sessions.MAX_TEXT_CHARACTERS + 1)]
+)
+def test_a_message_that_is_too_big_ends_the_session(scene: Callable[..., None], message: str | bytes) -> None:
+    async def play(core: Core) -> None:
+        line, talk = await core.talk(core.pair())
+        line.say(message)
+        assert await line.end() == sessions.TOO_BIG
+        assert talk.over
+
+    scene(play)
+
+
+def test_broken_messages_are_skipped(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        line, talk = await core.talk(core.pair())
+        line.say(b"", b"\0", b"\xff" * 400, "", "{", "[]", "null", '{"type": 1}', "[" * 10_000)
+        line.say(*packets(0.6))
+        await until(lambda: talk.ears.loudest > LOUD / 2)
+        assert not line.served.done()
+
+    scene(play)
+
+
+def test_sound_that_nobody_works_through_does_not_pile_up(
+    scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gateway, "MAX_BACKLOG_SECONDS", 3.0)
+
+    async def play(core: Core) -> None:
+        line, talk = await core.talk(core.pair())
+        # Much more than the limit is fine as long as the conversation keeps up.
+        second = packets(1, QUIET)
+        for number in range(1, 9):
+            line.say(*second)
+            await until(lambda number=number: talk.ears.samples > (number * 0.96 - 0.1) * 16_000)  # type: ignore[misc]
+        assert not line.served.done()
+
+        talk.ears.free.clear()
+        for _ in range(6):
+            line.say(*second)
+        await until(lambda: line.code == sessions.NOT_ALLOWED)
+        talk.ears.free.set()
+        await line.end()
+
+    scene(play)
+
+
+def test_a_body_that_takes_nothing_is_given_up(
+    scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sessions, "SEND_SECONDS", 0.1)
+    monkeypatch.setattr(sessions, "CLOSE_SECONDS", 0.1)
+
+    async def play(core: Core) -> None:
+        device = core.pair()
+        line, talk = await core.talk(device)
+        line.taking.clear()
+        await talk.say()
+        # It never takes the closing message either, and still everything is released.
+        await line.end()
+        assert talk.over and line.code is None
+        assert len(line.sent) == 1
+        assert not gateway.is_online(core.store, device)
+
+    scene(play)
+
+
+def test_a_conversation_that_fails_frees_its_place(
+    scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def play(core: Core) -> None:
+        device = core.pair()
+
+        async def fails(_transport: Any, _voice: Any, **_options: Any) -> None:
+            raise RuntimeError("synthetic")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(pipeline, "run_conversation", fails)
+            line = core.line(device)
+            line.say(HELLO)
+            assert await line.end() == sessions.FAILED
+        assert not core.sessions._busy
+        await core.talk(device)
+
+    scene(play)
+
+
+def test_a_connection_the_server_cancels_is_released(scene: Callable[..., None]) -> None:
+    async def play(core: Core) -> None:
+        line, talk = await core.talk(core.pair())
+        line.served.cancel()
+        await asyncio.wait({line.served}, timeout=10)
+        assert line.served.cancelled() and talk.over
+        assert not core.sessions._busy and not core.sessions._talking
+        core.lines.clear()
+
+    scene(play)
+
+
+def test_what_a_body_says_at_its_start_is_limited() -> None:
+    store = Store(":memory:")
+    client = local_client(create_app(store=store))
+    body = {"Device-Id": "02:00:00:00:00:01", "Client-Id": "client-1"}
+    assert client.post("/xiaozhi/ota/", content=b" " * 40_000, headers=body).status_code == 413
+    for name in body:
+        assert client.post("/xiaozhi/ota/", headers={**body, name: "a" * 65}).status_code == 400
+    assert not store.devices()
+    for content in (b"", b"[]", b"\xff", b"[" * 10_000, b'{"application": 1, "board": []}'):
+        assert "activation" in client.post("/xiaozhi/ota/", content=content, headers=body).json()
+    client.post("/xiaozhi/ota/", json={"board": {"name": "b" * 5000}}, headers={**body, "Client-Id": "c"})
+    assert max(len(device.board) for device in store.devices()) == 64
+
+
+def test_a_start_that_is_never_finished_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gateway, "_BOOT_SECONDS", 0.05)
+
+    async def play() -> None:
+        core = Core()
+
+        async def endless() -> AsyncIterator[bytes]:
+            yield b"{"
+            await asyncio.sleep(5)
+
+        network = httpx.ASGITransport(create_app(store=core.store), client=LOCAL_ADDRESS)
+        async with httpx.AsyncClient(transport=network, base_url=LOCAL_URL) as client:
+            headers = {"Device-Id": "02:00:00:00:00:01", "Client-Id": "client-1"}
+            async with asyncio.timeout(3):
+                reply = await client.post("/xiaozhi/ota/", content=endless(), headers=headers)
+        assert reply.status_code == 408
+        assert not core.store.devices()
+
+    asyncio.run(play())
+
+
+# The real conversation ----------------------------------------------------------
+
+
+class Voice(TTSService):
+    """Stands in for the voice model: two seconds of a tone for every text."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            push_start_frame=True,
+            push_stop_frames=True,
+            sample_rate=gateway.OUTPUT_RATE,
+            settings=TTSSettings(model=None, voice="synthetic", language=None),
+        )
+
+    async def run_tts(self, text: str, context_id: str) -> Any:
+        for _ in range(20):
+            yield TTSAudioRawFrame(
+                np.full(2400, LOUD, dtype=np.int16).tobytes(), gateway.OUTPUT_RATE, 1, context_id=context_id
+            )
+
+
+class NoVoiceActivity(VADAnalyzer):
+    def num_frames_required(self) -> int:
+        return 512
+
+    def voice_confidence(self, buffer: bytes) -> float:
+        return 0.0
+
+
+class Passing(FrameProcessor):
+    """Stands in for a model that has nothing to say."""
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        await self.push_frame(frame, direction)
+
+
+def test_a_private_reminder_stops_with_the_pairing_and_does_not_count_as_played(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The whole ``run_conversation``, with stand-ins only for the models."""
+    monkeypatch.setenv("PEBBO_QUIET_HOURS", "")
+    monkeypatch.setattr(pipeline, "SileroVADAnalyzer", lambda **_options: NoVoiceActivity())
+    monkeypatch.setattr(pipeline, "LocalSmartTurnAnalyzerV3", lambda: None)
+    monkeypatch.setattr(pipeline, "TranscriptTurnStopStrategy", lambda **_options: _silent_strategy())
+
+    transports: list[gateway.BodyTransport] = []
+    real = pipeline.run_conversation
+
+    async def observed(transport: Any, voice: Any, **options: Any) -> None:
+        transports.append(transport)
+        await real(transport, voice, **options)
+
+    monkeypatch.setattr(pipeline, "run_conversation", observed)
+
+    async def play() -> None:
+        core = Core()
+        store = core.store
+        scheduler = ReminderScheduler(store)
+        config = VoiceConfig(require_wake_phrase=False)
+        voice = SimpleNamespace(
+            config=config,
+            store=store,
+            scheduler=scheduler,
+            recognizer=None,
+            registry=ToolRegistry(),
+            device=lambda: SimpleNamespace(id=1, name="synthetic", base_url="", model=""),
+            stt=Passing,
+            llm=lambda _device: Passing(),
+            tts=lambda _honest, _announcements: Voice(),
+        )
+        monkeypatch.setitem(globals(), "_voice", lambda _core: voice)
+        device = core.pair()
+        line = core.line(device)
+        line.say(HELLO)
+        router = delivery_for(store).router
+        await until(lambda: len(router._speakers) == 1)
+        # Sound passes through every part of the conversation, and the core notices.
+        line.say(*packets(3, QUIET))
+        await until(lambda: transports[0]._input.heard >= 2)
+
+        ((source, announce),) = router._speakers.items()
+        assert source is not None
+        sound = len(line.sound)
+        said = asyncio.ensure_future(announce("Sara, synthetic reminder.", lambda: True))
+        await until(lambda: len(line.sound) > sound + 5)
+        await core.remove(device)
+        sent = list(line.sent)
+        assert await asyncio.wait_for(said, 10) == "lost"
+        assert await line.end() == sessions.NOT_PAIRED
+        assert line.sent == sent
+        assert not router._speakers and not scheduler._speakers
+        store.close()
+
+    asyncio.run(play())
+
+
+def _silent_strategy() -> Any:
+    from pipecat.turns.user_stop import SpeechTimeoutUserTurnStopStrategy
+
+    return SpeechTimeoutUserTurnStopStrategy()
+
+
+# Over a real connection ---------------------------------------------------------
+
+
+def test_removing_a_body_over_a_real_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pipeline, "run_conversation", _converse)
+
+    async def play() -> None:
+        core = Core()
+        app: FastAPI = create_app(store=core.store)
+
+        @app.websocket("/xiaozhi/v1/")
+        async def body(websocket: WebSocket) -> None:
+            await gateway.serve_body(websocket, _voice(core))
+
+        with socket.socket() as listening:
+            listening.bind(("127.0.0.1", 0))
+            port = listening.getsockname()[1]
+            server = uvicorn.Server(uvicorn.Config(app, **SERVER_OPTIONS))
+            serving = asyncio.create_task(server.serve([listening]))
+            await until(lambda: server.started)
+            url, web = f"ws://127.0.0.1:{port}/xiaozhi/v1/", f"http://127.0.0.1:{port}"
+
+            def connect(device: Device) -> Any:
+                headers = {"Authorization": f"Bearer {device.token}", "Device-Id": device.device_id}
+                return websockets.connect(url, additional_headers=headers, proxy=None)
+
+            device, other = core.pair(1), core.pair(2)
+            async with (
+                connect(device) as wire,
+                connect(other) as big,
+                httpx.AsyncClient(base_url=web, trust_env=False) as owner,
+            ):
+                for one in (wire, big):
+                    await one.send(HELLO)
+                    assert json.loads(await one.recv())["type"] == "hello"
+                await until(lambda: len(core.conversations) == 2)
+                states = {
+                    item["id"]: item["online"] for item in (await owner.get("/api/control/devices")).json()
+                }
+                assert states == {device.id: True, other.id: True}
+                for packet in packets(0.6):
+                    await wire.send(packet)
+                await until(lambda: any(talk.ears.loudest > LOUD / 2 for talk in core.conversations))
+
+                assert (await owner.delete(f"/api/control/devices/{device.id}")).status_code == 204
+                with pytest.raises(websockets.ConnectionClosed) as closed:
+                    while True:
+                        await asyncio.wait_for(wire.recv(), 5)
+                assert closed.value.rcvd is not None and closed.value.rcvd.code == sessions.NOT_PAIRED
+                with pytest.raises(websockets.InvalidStatus):
+                    await connect(device)
+
+                await big.send(b"\0" * (SERVER_OPTIONS["ws_max_size"] + 1))
+                with pytest.raises(websockets.ConnectionClosed) as closed:
+                    await asyncio.wait_for(big.recv(), 5)
+                assert closed.value.rcvd is not None and closed.value.rcvd.code == sessions.TOO_BIG
+            await until(lambda: not core.sessions._busy)
+            server.should_exit = True
+            await serving
+        core.store.close()
+
+    asyncio.run(play())
+
+
+def test_an_empty_packet_does_not_end_the_decoder() -> None:
+    decoder = OpusDecoder(gateway.INPUT_RATE)
+    good = packets(0.12)
+    assert decoder.decode(good[0]) and decoder.decode(b"") == b""
+    assert decoder.decode(good[1])

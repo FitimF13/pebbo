@@ -42,13 +42,37 @@ The body runs the open-source [xiaozhi-esp32](https://github.com/78/xiaozhi-esp3
 | Conversation | `WS /xiaozhi/v1/` | 16 kHz Opus from the microphones, 24 kHz Opus to the speaker, 60 ms packets. Face changes are sent as emotion messages. |
 
 - **Listening:** the BOX-3 cancels Pebbo's own voice on the device (acoustic echo cancellation), so its microphone stream stays clean while Pebbo speaks and Pebbo can be interrupted. Pebbo's board code keeps the conversation channel open all the time. The core decides when it hears "Hey Pebbo", as for the PC app, so the body has no wake word of its own.
-- **Security:** each body has its own token. The core accepts body connections only from private network addresses, and the control centre only from the computer itself (decision 55).
+- **Security:** each body has its own token. The core accepts body connections only from private network addresses, and the control centre only from the computer itself (decision 55). A connection belongs to one pairing, see [connections](#connections).
 - **Testing without hardware:** `core/tools/device_sim.py` behaves like a body: it pairs, connects, streams WAV clips as Opus and records Pebbo's answers.
 
 ```sh
 cd core
 uv run python tools/device_sim.py script.json --pair --out reply.wav
 ```
+
+## Connections
+
+A body has at most one connection that counts, and it belongs to one pairing in one instance (decision 150, `pebbo.devices.sessions`). The core asks its database whether that pairing still stands before each message it sends and after each one it receives.
+
+- **Removing a body** in the control centre ends its connection at once, also while Pebbo speaks or while the body is still connecting. The core sends no more sound, faces or answers and ignores what the body still sends. A private reminder that was being said counts as not played and goes to the person's phone. The control centre does not wait for the body.
+- **Connecting again:** the newest connection of a body replaces the earlier one, for example after a Wi-Fi failure. The new conversation starts when the earlier one has stopped, after five seconds at the latest. The late end of an earlier connection changes nothing for a later one, also not for another body that got the same number in the database.
+- **Restart of the core:** pairings stay, connections do not. Each body connects again with its token. A body that was removed while it or the core was off is refused and has to pair again.
+- **Body without power or Wi-Fi:** the core notices within about 40 seconds and shows it as online until then. If the body connects again earlier, that takes effect at once.
+
+| Limit | Value | What happens beyond it |
+| --- | --- | --- |
+| Conversations at the same time, with those still stopping | 8 per instance | The body is turned away and tries again by itself |
+| Time to say hello after connecting | 10 seconds | Disconnected |
+| One message with sound, one text message | 8 KiB, 16,384 characters | Disconnected |
+| Sound the core has not worked through yet | 60 seconds | Disconnected, so that it does not pile up |
+| Time for the body to take a message | 5 seconds | Disconnected |
+| What a body says about itself at its start | 32 KiB within 10 seconds | The request is refused |
+
+Broken messages below these limits are skipped. A body that was disconnected connects again by itself.
+
+What the core cannot do: take back sound that already left it. If the network was slow, the body may still get and play what was on its way when it was removed.
+
+`core/tests/test_body_sessions.py` covers this offline, with synthetic bodies in two instances and stand-ins for the models. It was not checked with a real body yet.
 
 ## What the firmware can reach
 

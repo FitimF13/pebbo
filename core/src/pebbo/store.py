@@ -525,9 +525,23 @@ class Store:
         with self._lock, self._db:
             self._db.execute("UPDATE devices SET name = ? WHERE id = ?", (name.strip(), row_id))
 
-    def touch_device(self, row_id: int) -> None:
+    def is_paired(self, device: Device) -> bool:
+        """Whether exactly this pairing still stands, not just a device with the same number."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT 1 FROM devices WHERE id = ? AND device_id = ? AND client_id = ? AND token = ? "
+                "AND status = 'paired'",
+                (device.id, device.device_id, device.client_id, device.token),
+            ).fetchone()
+        return row is not None
+
+    def touch_device(self, device: Device) -> None:
+        """Note that a paired device was here. A later device with its number is not touched."""
         with self._lock, self._db:
-            self._db.execute("UPDATE devices SET last_seen_at = ? WHERE id = ?", (time.time(), row_id))
+            self._db.execute(
+                "UPDATE devices SET last_seen_at = ? WHERE id = ? AND token = ?",
+                (time.time(), device.id, device.token),
+            )
 
     def remove_device(self, row_id: int) -> bool:
         with self._lock, self._db:

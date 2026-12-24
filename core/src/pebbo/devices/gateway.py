@@ -9,7 +9,8 @@ itself, so a body talks only to the local core:
 2. ``POST /xiaozhi/ota/activate``: the body asks whether the code was entered yet.
 3. ``WS /xiaozhi/v1/``: the conversation. The body streams 16 kHz Opus from its
    microphone (with echo cancellation on the device) and plays 24 kHz Opus from Pebbo.
-   The same voice pipeline as for the PC app runs on it.
+   The same voice pipeline as for the PC app runs on it. Whatever passes over it goes
+   through the body's session (``pebbo.devices.sessions``), which ends with the pairing.
 
 Protocol details: docs/devices.md.
 """
@@ -20,19 +21,29 @@ import asyncio
 import contextlib
 import json
 import secrets
+import sqlite3
 import time
-import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, Response
 from loguru import logger
-from pipecat.frames.frames import Frame, InputAudioRawFrame, InterruptionFrame, OutputAudioRawFrame
+from pipecat.frames.frames import (
+    Frame,
+    InputAudioRawFrame,
+    InterruptionFrame,
+    OutputAudioRawFrame,
+    SystemFrame,
+)
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.serializers.base_serializer import FrameSerializer
 from pipecat.transports.websocket.fastapi import (
+    FastAPIWebsocketCallbacks,
+    FastAPIWebsocketClient,
+    FastAPIWebsocketInputTransport,
     FastAPIWebsocketOutputTransport,
     FastAPIWebsocketParams,
     FastAPIWebsocketTransport,
@@ -40,6 +51,7 @@ from pipecat.transports.websocket.fastapi import (
 
 from pebbo import clock
 from pebbo.devices.opus import OpusDecoder, OpusEncoder
+from pebbo.devices.sessions import FAILED, NORMAL, NOT_ALLOWED, NOT_PAIRED, BodySession, sessions_for
 from pebbo.store import Device, Store
 
 if TYPE_CHECKING:
@@ -48,8 +60,18 @@ if TYPE_CHECKING:
 PAIRING_CODE_SECONDS = 10 * 60
 INPUT_RATE = 16_000
 OUTPUT_RATE = 24_000
-# The firmware waits this long for the server's hello.
+# A body that connected has this long to say hello.
 _HELLO_TIMEOUT_SECONDS = 10.0
+# What a body says about itself when it starts: at most this much, within this time.
+_MAX_BOOT_BYTES = 32 * 1024
+_BOOT_SECONDS = 10.0
+_MAX_IDENTITY_CHARACTERS = 64
+# Sound the core has taken but not worked through yet. A body that is further ahead than this
+# is disconnected, so that its sound does not pile up in memory.
+MAX_BACKLOG_SECONDS = 60.0
+_MARK_SECONDS = 1.0
+# How long a conversation has to stop by itself after its connection ended.
+_STOP_SECONDS = 30.0
 # After this much silence from the speech synthesis, Pebbo's turn on the body is over.
 _SPEECH_END_SECONDS = 0.8
 # Pebbo's emotions as the firmware's emotion names, which select the face on the screen.
@@ -84,6 +106,33 @@ def _bearer(value: str) -> str:
     return value.split(" ", 1)[1].strip() if value.lower().startswith("bearer ") else value.strip()
 
 
+async def _boot_info(request: Request) -> dict[str, Any]:
+    """What a body says about itself. Anything that is not an object counts as nothing."""
+    data = bytearray()
+    try:
+        async with asyncio.timeout(_BOOT_SECONDS):
+            async for part in request.stream():
+                data += part
+                if len(data) > _MAX_BOOT_BYTES:
+                    raise HTTPException(413)
+    except TimeoutError:
+        raise HTTPException(408) from None
+    return _json_object(bytes(data))
+
+
+def _json_object(data: str | bytes) -> dict[str, Any]:
+    try:
+        found = json.loads(data)
+    except (ValueError, RecursionError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _part(info: dict[str, Any], name: str) -> dict[str, Any]:
+    part = info.get(name)
+    return part if isinstance(part, dict) else {}
+
+
 def _new_code() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
@@ -100,17 +149,14 @@ def device_router(store: Store) -> APIRouter:
         device_id, client_id = identity(request)
         if not device_id or not client_id:
             return JSONResponse({"error": "Device-Id and Client-Id are required"}, status_code=400)
-        info: dict[str, Any] = {}
-        if request.method == "POST":
-            try:
-                info = json.loads(await request.body() or b"{}")
-            except json.JSONDecodeError:
-                info = {}
-        version = str(info.get("application", {}).get("version", "0.0.0"))
+        if max(len(device_id), len(client_id)) > _MAX_IDENTITY_CHARACTERS:
+            return JSONResponse({"error": "Device-Id or Client-Id is too long"}, status_code=400)
+        info = await _boot_info(request) if request.method == "POST" else {}
+        version = str(_part(info, "application").get("version", "0.0.0"))
         reply: dict[str, Any] = {"server_time": _server_time(), "firmware": {"version": version, "url": ""}}
         device = store.device(device_id, client_id)
         if device is not None and device.status == "paired" and device.token:
-            store.touch_device(device.id)
+            store.touch_device(device)
             host = request.url.hostname or "localhost"
             port = request.url.port or (443 if request.url.scheme == "https" else 80)
             scheme = "wss" if request.url.scheme == "https" else "ws"
@@ -120,7 +166,8 @@ def device_router(store: Store) -> APIRouter:
                 "version": 1,
             }
             return JSONResponse(reply)
-        board = str(info.get("board", {}).get("name") or request.headers.get("user-agent", "")).split("/")[0]
+        board = str(_part(info, "board").get("name") or request.headers.get("user-agent", "")).split("/")[0]
+        board = board[:_MAX_IDENTITY_CHARACTERS]
         now = time.time()
         if device is not None and device.pairing_code and (device.code_expires_at or 0) > now + 60:
             code = device.pairing_code
@@ -145,20 +192,16 @@ def device_router(store: Store) -> APIRouter:
     return router
 
 
-# Bodies connected right now, by device row id.
-_CONNECTED: dict[int, WebSocket] = {}
+def is_online(store: Store, device: Device) -> bool:
+    return sessions_for(store).online(device)
 
 
-def is_online(device_id: int) -> bool:
-    return device_id in _CONNECTED
+def end_unpaired(store: Store) -> None:
+    """Call this right after a pairing was removed. Its connection exchanges nothing more.
 
-
-async def disconnect(device_id: int) -> None:
-    """Close a removed body's connection at once. It must pair again to come back."""
-    websocket = _CONNECTED.pop(device_id, None)
-    if websocket is not None:
-        with contextlib.suppress(RuntimeError):
-            await websocket.close(code=4401)
+    The body must pair again to come back. Nothing here waits for the body.
+    """
+    sessions_for(store).end_unpaired()
 
 
 def pair(store: Store, code: str) -> Device | None:
@@ -185,13 +228,79 @@ class XiaozhiSerializer(FrameSerializer):
         if isinstance(data, bytes):
             pcm = self._decoder.decode(data)
             return InputAudioRawFrame(audio=pcm, sample_rate=INPUT_RATE, num_channels=1) if pcm else None
-        try:
-            message = json.loads(data)
-        except json.JSONDecodeError:
-            return None
-        if isinstance(message, dict):
+        if message := _json_object(data):
             await self._on_message(message)
         return None
+
+
+@dataclass
+class HeardFrame(SystemFrame):
+    """Follows the body's sound through the pipeline. Whatever is ahead of it was worked through."""
+
+    seconds: float
+
+
+class BodyClient(FastAPIWebsocketClient):
+    """Pipecat's view of the connection. Everything passes through the body's session."""
+
+    def __init__(self, session: BodySession, callbacks: FastAPIWebsocketCallbacks) -> None:
+        super().__init__(session.websocket, callbacks)
+        self._session = session
+
+    @property
+    def is_connected(self) -> bool:
+        return not self._session.ended and super().is_connected
+
+    async def receive(self) -> AsyncIterator[str | bytes]:
+        # When the session ends, the conversation sees the same as when a body hangs up.
+        while (message := await self._session.receive()) is not None:
+            yield message
+
+    async def send(self, data: str | bytes) -> bool:
+        return await self._session.send(data)
+
+    async def trigger_client_connected(self) -> None:
+        if self._session.alive():
+            await super().trigger_client_connected()
+
+    async def disconnect(self) -> None:
+        """The input and the output are both done with the connection."""
+        self._leave_counter -= 1
+        if self._leave_counter > 0:
+            return
+        self._closing = True
+        # Whoever serves the session says goodbye to the body. The pipeline does not wait for it.
+        self._session.end()
+
+
+class BodyInputTransport(FastAPIWebsocketInputTransport):
+    """Takes the body's sound, but only as much as the conversation keeps up with."""
+
+    def __init__(self, *args: Any, session: BodySession, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._session = session
+        # Seconds of sound: taken from the body, passed on, passed on at the last mark, and
+        # worked through.
+        self._taken = 0.0
+        self._passed = 0.0
+        self._marked = 0.0
+        self.heard = 0.0
+
+    async def push_audio_frame(self, frame: InputAudioRawFrame) -> None:
+        self._taken += len(frame.audio) / (2 * INPUT_RATE)
+        if self._taken - self.heard > MAX_BACKLOG_SECONDS:
+            logger.warning("Pebbo body {} sends more than the core can handle", self._session.device.id)
+            self._session.end(NOT_ALLOWED)
+            return
+        await super().push_audio_frame(frame)
+
+    async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
+        await super().push_frame(frame, direction)
+        if isinstance(frame, InputAudioRawFrame):
+            self._passed += len(frame.audio) / (2 * INPUT_RATE)
+            if self._passed - self._marked >= _MARK_SECONDS:
+                self._marked = self._passed
+                await super().push_frame(HeardFrame(self._marked))
 
 
 class BodyOutputTransport(FastAPIWebsocketOutputTransport):
@@ -202,31 +311,45 @@ class BodyOutputTransport(FastAPIWebsocketOutputTransport):
     """
 
     def __init__(
-        self, *args: Any, send_json: Callable[[dict[str, Any]], Awaitable[None]], **kwargs: Any
+        self,
+        *args: Any,
+        send_json: Callable[[dict[str, Any]], Awaitable[bool]],
+        on_heard: Callable[[float], None],
+        **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._encoder = OpusEncoder(OUTPUT_RATE)
         self._send_json = send_json
+        self._on_heard = on_heard
         self._speaking = False
         self._last_audio = 0.0
         self._watch: asyncio.Task[None] | None = None
 
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
+        """Whether the body took all of it. What it did not take does not count as played."""
         if self._client.is_closing or not self._client.is_connected:
             return False
         if not self._speaking:
             self._speaking = True
-            await self._send_json({"type": "tts", "state": "start"})
+            if not await self._send_json({"type": "tts", "state": "start"}):
+                self._speaking = False
+                return False
             # The firmware switches state on its main task; give it a moment before audio.
             await asyncio.sleep(0.05)
             self._watch = self.create_task(self._watch_for_end())
         self._last_audio = time.monotonic()
         for packet in self._encoder.encode(frame.audio):
-            await self._client.send(packet)
+            if not await self._client.send(packet):
+                return False
+        if not self._client.is_connected:  # It may take several frames to fill a packet.
+            return False
         await self._write_audio_sleep()
         return True
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        if isinstance(frame, HeardFrame):
+            self._on_heard(frame.seconds)
+            return
         await super().process_frame(frame, direction)
         if isinstance(frame, InterruptionFrame):
             self._encoder.clear()
@@ -252,7 +375,7 @@ class BodyOutputTransport(FastAPIWebsocketOutputTransport):
 class BodyTransport(FastAPIWebsocketTransport):
     """A Pipecat transport for one connected body."""
 
-    def __init__(self, websocket: WebSocket, on_message: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
+    def __init__(self, session: BodySession, on_message: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
         params = FastAPIWebsocketParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
@@ -260,56 +383,78 @@ class BodyTransport(FastAPIWebsocketTransport):
             audio_out_sample_rate=OUTPUT_RATE,
             serializer=XiaozhiSerializer(on_message),
         )
-        super().__init__(websocket, params)
-        self._output = BodyOutputTransport(self, self._client, self._params, send_json=self.send_json)
-        self._websocket = websocket
-        self._lock = asyncio.Lock()
+        super().__init__(session.websocket, params)
+        self._websocket = session.websocket
+        self._client: BodyClient = BodyClient(session, self._callbacks)
+        self._input: BodyInputTransport = BodyInputTransport(
+            self, self._client, self._params, session=session
+        )
+        self._output = BodyOutputTransport(
+            self, self._client, self._params, send_json=self.send_json, on_heard=self._heard
+        )
 
-    async def send_json(self, message: dict[str, Any]) -> None:
-        async with self._lock:
-            try:
-                await self._client.send(json.dumps(message, ensure_ascii=False))
-            except Exception as error:  # The body went away; the pipeline notices on its own.
-                logger.debug("Could not send to the body: {}", error)
+    def _heard(self, seconds: float) -> None:
+        self._input.heard = seconds
+
+    async def send_json(self, message: dict[str, Any]) -> bool:
+        return await self._client.send(json.dumps(message, ensure_ascii=False))
+
+
+def _paired_body(websocket: WebSocket, store: Store) -> Device | None:
+    """The body that connects, if it shows the token of its own pairing."""
+    device = store.device_by_token(_bearer(websocket.headers.get("authorization", "")))
+    if device is None or device.device_id != websocket.headers.get("device-id", "").lower():
+        return None
+    # The firmware also names itself. After its flash was erased it is another one.
+    return device if websocket.headers.get("client-id", device.client_id) == device.client_id else None
 
 
 async def serve_body(websocket: WebSocket, voice: VoiceServices) -> None:
     """Accept a paired body and run Pebbo's conversation pipeline on it."""
+    store = voice.store
+    device = _paired_body(websocket, store)
+    if device is None:
+        logger.info("A body without a valid pairing tried to connect")
+        await websocket.close(code=NOT_PAIRED)
+        return
+    sessions = sessions_for(store)
+    session = sessions.open(websocket, store, device)
+    try:
+        await websocket.accept()
+        hello = await session.receive(_HELLO_TIMEOUT_SECONDS)
+        if hello is None:
+            return
+        if not isinstance(hello, str) or _json_object(hello).get("type") != "hello":
+            session.end(NOT_ALLOWED)
+            return
+        if not await sessions.admit(session) or not await session.send(_hello(session)):
+            return
+        store.touch_device(device)
+        logger.info("Pebbo body {} connected", device.id)
+        await _talk(session, voice)
+        logger.info("Pebbo body {} disconnected", device.id)
+    finally:
+        session.end()
+        sessions.release(session)
+        try:
+            await session.close()
+        finally:
+            session.leave()
+        with contextlib.suppress(sqlite3.Error):  # The core may be stopping.
+            store.touch_device(device)
+
+
+def _hello(session: BodySession) -> str:
+    audio = {"format": "opus", "sample_rate": OUTPUT_RATE, "channels": 1, "frame_duration": 60}
+    return json.dumps(
+        {"type": "hello", "transport": "websocket", "session_id": session.id, "audio_params": audio}
+    )
+
+
+async def _talk(session: BodySession, voice: VoiceServices) -> None:
+    """Run the conversation of a session, and stop it when the session ends."""
     from pebbo.voice.pipeline import run_conversation
 
-    store = voice.store
-    device = store.device_by_token(_bearer(websocket.headers.get("authorization", "")))
-    if device is None or device.device_id != websocket.headers.get("device-id", "").lower():
-        logger.info("A body without a valid pairing tried to connect")
-        await websocket.close(code=4401)
-        return
-    await websocket.accept()
-    try:
-        hello = json.loads(await asyncio.wait_for(websocket.receive_text(), _HELLO_TIMEOUT_SECONDS))
-    except (TimeoutError, WebSocketDisconnect, json.JSONDecodeError):
-        await websocket.close()
-        return
-    if not isinstance(hello, dict) or hello.get("type") != "hello":
-        await websocket.close()
-        return
-    session = str(uuid.uuid4())
-    await websocket.send_text(
-        json.dumps(
-            {
-                "type": "hello",
-                "transport": "websocket",
-                "session_id": session,
-                "audio_params": {
-                    "format": "opus",
-                    "sample_rate": OUTPUT_RATE,
-                    "channels": 1,
-                    "frame_duration": 60,
-                },
-            }
-        )
-    )
-    store.touch_device(device.id)
-    logger.info("Pebbo body {} connected", device.id)
     wake: list[Callable[[], Awaitable[None]]] = []
     aborted: list[Callable[[], None]] = []
 
@@ -325,20 +470,36 @@ async def serve_body(websocket: WebSocket, voice: VoiceServices) -> None:
                 stopped()
             await transport.send_json({"type": "tts", "state": "stop"})
 
-    transport = BodyTransport(websocket, on_message)
+    transport = BodyTransport(session, on_message)
 
     async def events(data: dict[str, str]) -> None:
         face = FACES.get(data.get("emotion") or data.get("state") or "")
         if face:
             await transport.send_json({"type": "llm", "emotion": face})
 
-    _CONNECTED[device.id] = websocket
-    try:
-        await run_conversation(
-            transport, voice, events=events, on_wake_handler=wake.append, on_abort_handler=aborted.append
+    if session.alive():
+        await _until_over(
+            session,
+            run_conversation(
+                transport, voice, events=events, on_wake_handler=wake.append, on_abort_handler=aborted.append
+            ),
         )
+
+
+async def _until_over(session: BodySession, conversation: Coroutine[Any, Any, None]) -> None:
+    task = session.conversation = asyncio.create_task(conversation)
+    try:
+        await asyncio.wait({task, session.over}, return_when=asyncio.FIRST_COMPLETED)
+        failed = task.done() and not task.cancelled() and task.exception() is not None
+        session.end(FAILED if failed else NORMAL)
+        await session.close()
+        # The pipeline saw the end of the connection and stops by itself.
+        await asyncio.wait({task}, timeout=_STOP_SECONDS)
     finally:
-        if _CONNECTED.get(device.id) is websocket:
-            del _CONNECTED[device.id]
-        store.touch_device(device.id)
-    logger.info("Pebbo body {} disconnected", device.id)
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task}, timeout=_STOP_SECONDS)
+    if not task.done():
+        logger.error("The conversation with Pebbo body {} does not stop", session.device.id)
+    elif not task.cancelled() and (error := task.exception()) is not None:
+        logger.opt(exception=error).error("The conversation with Pebbo body {} failed", session.device.id)
