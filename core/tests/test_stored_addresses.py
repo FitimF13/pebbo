@@ -337,6 +337,35 @@ def instance(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Path:
     return data_dir
 
 
+@pytest.fixture
+def probes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Everything the doctor would ask, look for or start, recorded instead of done.
+
+    In place before the doctor runs, so a test with it reaches no service, port, cache, graphics
+    card or helper program of this computer, whatever the configuration says.
+    """
+    made: list[tuple[Any, ...]] = []
+
+    def record(kind: str, answer: Any, take: int = 1) -> Callable[..., Any]:
+        def probe(*arguments: Any, **_options: Any) -> Any:
+            made.append((kind, *arguments[:take]))
+            return answer
+
+        return probe
+
+    monkeypatch.setattr(doctor, "listed_models", record("models", {MODEL}))
+    monkeypatch.setattr(doctor, "_bind_problem", record("bind", None, take=2))
+    monkeypatch.setattr(doctor, "request", record("request", (200, b"{}")))
+    monkeypatch.setattr(doctor, "_nvidia_card", record("graphics_card", ("", 0), take=0))
+    monkeypatch.setattr("pebbo.hardware.has_cuda", record("graphics_card", False, take=0))
+    monkeypatch.setattr(doctor, "whisper_downloaded", record("speech_model", True))
+    monkeypatch.setattr(doctor, "voice_downloaded", record("voice", True))
+    monkeypatch.setattr(doctor, "_servers", record("servers", [], take=0))
+    monkeypatch.setattr(doctor, "_web_app", lambda server: record("web_app", [])(server.web_dist))
+    monkeypatch.setattr("pebbo.setup.home.managed_home_stack", lambda: None)
+    return made
+
+
 def run_doctor(
     data_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> tuple[int, dict[str, dict[str, str]], str]:
@@ -433,20 +462,16 @@ def test_a_stored_setting_that_is_no_longer_accepted_stops_every_command_without
 
 
 def test_the_owner_replaces_a_stored_setting_that_is_no_longer_accepted(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], probes: list[tuple[Any, ...]]
 ) -> None:
     path = write_settings(tmp_path, llm_base_url=BEFORE, port="8123", future="kept")
     content = path.read_bytes()
 
-    # The doctor names the setting and the command, and changes nothing. Its other checks fall
-    # back to the defaults, so keep them away from what may run on this computer.
-    os.environ.update(
-        PEBBO_PORT=str(closed_port()), PEBBO_LLM_BASE_URL=f"http://127.0.0.1:{closed_port()}/v1"
-    )
+    # The doctor names the setting and the command, changes nothing and asks nothing in its place.
     code, items, printed = run_doctor(tmp_path, capsys)
-    del os.environ["PEBBO_PORT"], os.environ["PEBBO_LLM_BASE_URL"]
     assert code == 1 and items["settings"]["status"] == "error" and EVERYWHERE not in printed
     assert "setup --set NAME=VALUE" in items["settings"]["fix"] and path.read_bytes() == content
+    assert probes == [] and items["not_checked"]["status"] == "error"
 
     # A new value that is not accepted either changes nothing.
     code, printed = setup(tmp_path, capsys, "--set", f"llm_base_url=http://user:{SECRET}@127.0.0.1:11434/v1")

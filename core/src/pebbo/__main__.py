@@ -195,10 +195,12 @@ def _doctor(arguments: argparse.Namespace, data_dir: Path) -> int:
     from pebbo.setup.home import managed_home_stack
 
     invalid = settings.invalid_variables(os.environ)
-    for variable in invalid:  # Reported, and set aside so the other checks can still run.
+    for variable in invalid:  # Reported, and set aside so the configuration can be read at all.
         del os.environ[variable]
     if not restored.is_work_directory(data_dir):
-        with contextlib.suppress(settings.SettingsError):  # The doctor reports it and uses the defaults.
+        # The doctor reports unusable settings. It then checks nothing that depends on a setting,
+        # so the defaults that are left here stand in for nothing the owner configured.
+        with contextlib.suppress(settings.SettingsError):
             settings.apply(settings.load(data_dir).values, os.environ)
     report = run_doctor(data_dir, os.environ, list(invalid.values()), managed_home_stack())
     print(report.as_json() if arguments.json else report.as_text())

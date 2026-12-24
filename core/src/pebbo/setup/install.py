@@ -190,7 +190,16 @@ def _settings_step(
     details = ", ".join(_describe(name, target.values) for name in names) or "defaults only"
     if stored.exists:
         message = f"Change {details}. The previous file stays as {settings.FILE_NAME}.bak."
-        return _Step("settings", "changed", message, save)
+        # Pebbo never read these values, and the copy is the only place that still has them.
+        before = stored.document.get("settings", {})
+        dropped = [name for name in names if name in before and name not in stored.values]
+        dropped = [name for name in dropped if name in settings.SETTINGS]
+        notes = (
+            f"{settings.FILE_NAME}.bak still holds the earlier value of {', '.join(dropped)}, which Pebbo "
+            "no longer accepts and does not read. Pebbo does not delete it. Delete that file yourself once "
+            "you no longer need the value, for example if it contains a password.",
+        )
+        return _Step("settings", "changed", message, save, notes if dropped else ())
     return _Step("settings", "created", f"Create {settings.FILE_NAME}: {details}.", save)
 
 

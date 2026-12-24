@@ -16,7 +16,7 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Callable, Iterable, Mapping, MutableMapping
+from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -261,7 +261,9 @@ def load(data_dir: Path, replacing: Iterable[str] = ()) -> SettingsFile:
 
     ``replacing`` names settings the caller is about to replace or remove. A stored text or
     number of theirs that is not accepted does not stop the file from being read: it is left out
-    of ``values``, so nothing uses it, and stays in ``document`` until the change is made.
+    of ``values``, so nothing uses it, and stays in ``document`` until the change is made. The
+    same goes for a latitude or longitude that is stored without the other one. Whatever the
+    change results in is checked completely, in :meth:`SettingsFile.changed`.
     """
     path = data_dir / FILE_NAME
     try:
@@ -287,7 +289,7 @@ def parse(path: Path, content: bytes, replacing: Iterable[str] = ()) -> Settings
     )
 
 
-def _parsed(path: Path, document: Any, exists: bool, replacing: Iterable[str] = ()) -> SettingsFile:
+def _parsed(path: Path, document: Any, exists: bool, replacing: Collection[str] = ()) -> SettingsFile:
     stored = document.get("settings", {}) if isinstance(document, dict) else None
     if not isinstance(stored, dict):
         raise SettingsError([f"{FILE_NAME} must be a JSON object with an object named settings."])
@@ -311,7 +313,10 @@ def _parsed(path: Path, document: Any, exists: bool, replacing: Iterable[str] = 
             if name not in replacing:
                 problems.append(f"{name} {error}.")
                 unusable.append(name)
-    if ("latitude" in values) != ("longitude" in values):
+    # Whether both are stored, not whether both are accepted: an unusable half has its own problem
+    # above. While the owner replaces or removes one of them, only the result has to be a pair.
+    pair = ("latitude", "longitude")
+    if ("latitude" in stored) != ("longitude" in stored) and not any(name in replacing for name in pair):
         problems.append("latitude and longitude must be set together.")
     if problems:
         raise SettingsError(problems, unusable)

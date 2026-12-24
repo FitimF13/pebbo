@@ -6,6 +6,11 @@ allowed public address is reported but not contacted, and neither is a compute d
 stored address Pebbo no longer accepts. In a restored instance that the owner has not released yet
 it contacts nothing, because its addresses are not reviewed. The same goes for a database that
 cannot be read, because it can be the one of such an instance.
+
+It never checks a default in place of what was configured. While the settings file or a ``PEBBO_*``
+variable is not usable, nobody knows which addresses, models and files this instance uses, and
+``pebbo serve`` would not start with them. The doctor then reports that, contacts and probes
+nothing and calls nothing fine that it did not look at.
 """
 
 from __future__ import annotations
@@ -39,6 +44,18 @@ from pebbo.store import McpServer
 # Ministral 3 8B and Whisper large-v3-turbo together need a card sold as 8 GB (decision 33).
 GPU_MEMORY_MIB = 7500
 _TIMEOUT = 3.0
+# Checks that contact something, start a helper program, advise a download or a control centre, or
+# look at a path. They run only for a released instance whose whole configuration can be read.
+_LATER = (
+    "graphics_card",
+    "language_model",
+    "compute_devices",
+    "port",
+    "home_assistant",
+    "speech_models",
+    "speaker_model",
+    "web_app",
+)
 
 
 def run_doctor(
@@ -87,22 +104,17 @@ def run_doctor(
         ("home_assistant", lambda: _servers(database, report)),
     ]
     standing = restored.standing(database)
+    settled = not invalid and _readable(data_dir)
     if standing != "free":
-        # They contact something, advise a download or a control centre that is refused until then,
-        # or look at a path that was written for the earlier computer.
-        later = (
-            "graphics_card",
-            "language_model",
-            "compute_devices",
-            "port",
-            "home_assistant",
-            "speech_models",
-            "speaker_model",
-            "web_app",
-        )
-        checks = [check for check in checks if check[0] not in later]
+        # Until then a download and the control centre are refused, and paths and addresses were
+        # written for the earlier computer.
+        checks = [check for check in checks if check[0] not in _LATER]
         report.items.append(_not_free(standing, database, data_dir))
-    if stack is not None and standing == "free":
+    elif not settled:
+        # The defaults are not what this instance was set up with. Checking them instead would ask
+        # addresses nobody configured and report on a port and a model Pebbo would not use.
+        checks = [check for check in checks if check[0] not in _LATER]
+    if stack is not None and standing == "free" and settled:
         checks.append(("managed_home", lambda: stack.check(data_dir)))
     for name, check in checks:
         try:
@@ -110,6 +122,13 @@ def run_doctor(
         except Exception as error:
             # The message could quote data, so only name the kind of error.
             report.items.append(Item(name, "error", f"This check failed: {type(error).__name__}."))
+    if standing == "free" and not settled:
+        message = (
+            "Models, services, the port and the web app were not checked and nothing was contacted: "
+            "the settings or variables above decide which addresses and files this instance uses."
+        )
+        fix = f"Correct what is reported above, then repeat {command('doctor', data_dir)}"
+        report.items.append(Item("not_checked", "error", message, fix))
     if report.ok:
         report.next.append(command("serve", data_dir))
     return report
@@ -133,6 +152,15 @@ def _not_free(standing: restored.Standing, database: Path, data_dir: Path) -> It
     message = f"The database cannot be read, {unknown} {later}"
     fix = f"Follow the fix for the database in this report, then repeat {command('doctor', data_dir)}"
     return Item("restore", "error", message, fix)
+
+
+def _readable(data_dir: Path) -> bool:
+    """Whether every stored setting can be used, so that the configuration is the instance's own."""
+    try:
+        settings.load(data_dir)
+    except settings.SettingsError:
+        return False
+    return True
 
 
 def _settings(data_dir: Path, environ: Mapping[str, str], invalid: Sequence[str]) -> list[Item]:

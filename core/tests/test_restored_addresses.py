@@ -8,6 +8,7 @@ only service is a stand-in on 127.0.0.1 with a port of its own that must stay un
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -18,9 +19,11 @@ from test_credentials import cut_off
 from test_restore import Cli, cli, home_network, inside, into, message, release, sql
 from test_stored_addresses import (
     EVERYWHERE,
+    MODEL,
     SECRET,
     Worker,
     lookups,
+    probes,
     store_as_before,
     this_computer,
     worker,
@@ -29,28 +32,45 @@ from test_stored_addresses import (
 from pebbo import restored
 from pebbo.__main__ import main
 from pebbo.models_router import ModelRouter
+from pebbo.setup import doctor as checks
 from pebbo.setup import models
 from pebbo.store import Store
 
 # The fixtures of the backup, restore and stored address tests.
 __all__ = ["clean_process", "cli", "data_dir", "database", "home_network", "into", "lookups"]
-__all__ += ["password_file", "target", "worker"]
+__all__ += ["password_file", "probes", "target", "worker"]
 
 Output = pytest.CaptureFixture[str]
+Held = Callable[[dict[str, Any]], Path]
 
 
 @pytest.fixture
-def held(
+def hold(
     lookups: list[str], database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, worker: Worker
-) -> Path:
-    """A restore nobody released, of a backup an earlier version could have written.
+) -> Held:
+    """Restore a backup an earlier version could have written, with these settings. Nobody released it.
 
     The name service is watched from before the first command, which installs the network guard.
     """
-    with closing(Store(database)) as store:
-        store.add_person("Sam", "owner")
-        ModelRouter(store, this_computer())
-        store_as_before(store, f"http://worker.test:{worker.port}/v1?key={SECRET}", "Gaming-PC")
+
+    def restore(stored: dict[str, Any]) -> Path:
+        with closing(Store(database)) as store:
+            store.add_person("Sam", "owner")
+            ModelRouter(store, this_computer())
+            store_as_before(store, f"http://worker.test:{worker.port}/v1?key={SECRET}", "Gaming-PC")
+        content = json.dumps({"version": 1, "settings": stored})
+        (data_dir / "settings.json").write_text(content, encoding="utf-8")
+        code, report = cli("create", target, "--data-dir", data_dir)
+        assert code == 0 and items(report)["settings"] == "warning" and unseen(text(report))
+        code, report = cli("restore", target, "--into", into)
+        assert code == 0 and items(report)["settings"] == "warning" and unseen(text(report))
+        return into
+
+    return restore
+
+
+@pytest.fixture
+def held(hold: Held, worker: Worker) -> Path:
     stored = {
         # Both were accepted once. The second has nothing to do with addresses.
         "llm_base_url": f"http://{EVERYWHERE}:{worker.port}/v1?key={SECRET}",
@@ -58,12 +78,7 @@ def held(
         "port": 8200,
         "my_own_note": "kept",
     }
-    (data_dir / "settings.json").write_text(json.dumps({"version": 1, "settings": stored}), encoding="utf-8")
-    code, report = cli("create", target, "--data-dir", data_dir)
-    assert code == 0 and items(report)["settings"] == "warning" and unseen(text(report))
-    code, report = cli("restore", target, "--into", into)
-    assert code == 0 and items(report)["settings"] == "warning" and unseen(text(report))
-    return into
+    return hold(stored)
 
 
 def unseen(shown: str) -> bool:
@@ -200,3 +215,48 @@ def test_a_database_nobody_can_read_gets_no_repair_and_no_contact(
     if state == "unreadable":
         assert after == before and restored.standing(database) == state
     assert worker.requests == [] and lookups == []
+
+
+def test_a_broken_pair_of_coordinates_is_corrected_in_a_held_instance(
+    hold: Held,
+    cli: Cli,
+    worker: Worker,
+    lookups: list[str],
+    probes: list[tuple[Any, ...]],
+    capsys: Output,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configured = {"llm_base_url": worker.url, "llm_model": MODEL, "port": 8200, "whisper_device": "cpu"}
+    held = hold(configured | {"latitude": SECRET, "longitude": "8.5"})
+    before = inside(held)
+
+    # Held back and with a setting nobody can use: nothing is asked, not even what was configured.
+    code, report = doctor(capsys, held)
+    assert code == 1 and items(report)["restore"] == "error" and items(report)["settings"] == "error"
+    code, report = cli("review", "--data-dir", held)
+    assert code == 1 and "latitude" in message(report, "settings") and unseen(text(report))
+    assert "set together" not in message(report, "settings")
+    # Naming the other half or another setting repairs nothing.
+    for words in (["--set", "longitude=9"], ["--unset", "longitude"], ["--set", "port=8300"]):
+        code, shown = command(capsys, "setup", "--json", "--data-dir", held, *words)
+        assert code == 2 and unseen(shown) and inside(held) == before
+
+    code, shown = command(capsys, "setup", "--json", "--data-dir", held, "--set", "latitude=47")
+    assert code == 0 and unseen(shown)
+    saved = json.loads((held / "settings.json").read_text(encoding="utf-8"))["settings"]
+    assert saved == configured | {"latitude": "47", "longitude": "8.5"}
+    # The earlier file is kept and named, and the instance is as held back as before.
+    assert (held / "settings.json.bak").read_bytes() == before["settings.json"]
+    assert [note for note in json.loads(shown)["notes"] if "settings.json.bak" in note and "latitude" in note]
+    assert restored.standing(held / "pebbo.sqlite3") == "held"
+    code, report = doctor(capsys, held)
+    assert code == 1 and items(report)["restore"] == "error" and items(report)["settings"] == "ok"
+    assert probes == [] and worker.requests == [] and lookups == []
+
+    # Released, the doctor asks what the settings say, and here only the recorders hear it.
+    assert release(cli, held)[0] == 0
+    monkeypatch.setattr(checks, "_graphics_card", lambda *_: [])
+    code, report = doctor(capsys, held)
+    assert ("models", worker.url) in probes and ("bind", "127.0.0.1", 8200) in probes
+    assert items(report)["language_model"] == "ok" and items(report)["compute_device_1"] == "warning"
+    assert "not_checked" not in items(report) and worker.requests == [] and lookups == []
