@@ -13,7 +13,7 @@ import asyncio
 import os
 import time
 from collections.abc import Callable, Coroutine, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal, cast
 
@@ -118,6 +118,12 @@ LEFT_UNDONE = (
 PARTLY_UNDONE = (
     "Was du davor wolltest, habe ich nur zum Teil gemacht, weil du weitergesprochen hast. Sag mir, was "
     "noch fehlt."
+)
+# Said instead of a question about a routine when the person has said goodbye: the conversation ends,
+# and a yes in the next one would answer nothing.
+NO_YES_ANY_MORE = (
+    "Für die Routine bräuchte ich noch dein Ja, aber du hast dich schon verabschiedet. An ihr habe ich "
+    "nichts geändert. Sag es mir beim nächsten Mal noch einmal."
 )
 # Tools that do something without a second look. What one of them did is not undone with the rest.
 _DONE_AT_ONCE = frozenset(
@@ -533,6 +539,8 @@ class ActionAgent:
         self._registry = registry or builtin_tools()
         self._allowed = allowed
         self._floor = floor
+        # Whether the conversation ends with this answer, because the person said goodbye.
+        self.leaving: Callable[[], bool] = lambda: False
         # Where the person's words come from: a voice, or "phone:<id>" for the text chat, then
         # with the hash of that phone's token.
         self._origin, self._pairing = origin, pairing
@@ -673,9 +681,12 @@ class ActionAgent:
 
         context.consent = consent
         for name, arguments in chosen:
-            result = CUT_OFF
+            result, before = CUT_OFF, talk.question
             if not (talk.ended and name in ROUTINE_TOOLS):
                 result = await self._registry.call(name, arguments, context)
+            if talk.question is not None and talk.question is not before and self.leaving():
+                talk.unheard()
+                result = replace(result, say=NO_YES_ANY_MORE)
             # Whoever speaks next must not hear what a conversation that ended meanwhile was about.
             results.append((name, CUT_OFF if talk.ended and name in ROUTINE_TOOLS else result))
         return results
@@ -793,6 +804,7 @@ class PersonalContext(FrameProcessor):
         on_history_dropped: Callable[[Person, list[dict[str, Any]]], None] | None = None,
         answer: SpokenAnswer | None = None,
         floor: Floor | None = None,
+        leaving: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__()
         self._state = state
@@ -801,6 +813,8 @@ class PersonalContext(FrameProcessor):
         if floor is not None:
             floor.owes, floor.on_cut = self._owes, self._cut_off
         self._agent = ActionAgent(state, llm_base_url, decision_model or llm_model, registry, floor=floor)
+        if leaving is not None:
+            self._agent.leaving = leaving
         self._speech = speech
         self._gate = gate
         if gate is not None:

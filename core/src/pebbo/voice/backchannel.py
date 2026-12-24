@@ -361,6 +361,16 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         """What a transcript is that holds words of the private announcement someone spoke over."""
         return self._spoken.overheard(text) if self._over_private else None
 
+    def changes_nothing(self, text: str) -> bool:
+        """Whether a transcript that comes while Pebbo is busy is neither a stop nor a sentence, but
+        a "mhm", a "danke", another single word or an echo (decision 100)."""
+        overheard = self.overheard(text)
+        if overheard is not None:
+            return overheard is Overheard.ECHO
+        if is_sleep_command(text) or is_hold_command(text):
+            return False
+        return classify(text, self._spoken.recent_words()) in (Utterance.BACKCHANNEL, Utterance.ECHO)
+
     async def _drop(self) -> None:
         await self.trigger_reset_aggregation()
         if self._on_dropped is not None:

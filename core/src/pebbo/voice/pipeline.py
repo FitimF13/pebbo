@@ -260,7 +260,7 @@ async def run_conversation(
         """Keep a short summary of a conversation for the person it belongs to."""
         keep_summary(services.store, person, messages)
 
-    async def end_conversation() -> None:
+    def end_conversation() -> None:
         """Summarise the finished conversation and start the next one fresh."""
         personal.end_conversation(context)
 
@@ -290,6 +290,9 @@ async def run_conversation(
             on_stop_again=timer_stop.again,
             on_dropped=state.words_dropped,
             owes=lambda: floor.owes(),
+            changes_nothing=interruptions.changes_nothing,
+            on_goodbye=state.goodbye_said,
+            on_new_call=end_conversation,
         )
         stt.asleep = lambda: wake.asleep
 
@@ -302,7 +305,7 @@ async def run_conversation(
         async def on_sleep(_strategy: object) -> None:
             logger.info("Conversation ended")
             await send({"type": "wake", "state": "asleep"})
-            await end_conversation()
+            end_conversation()
 
         start_strategies.insert(0, wake)
 
@@ -338,6 +341,7 @@ async def run_conversation(
         on_history_dropped=summarise,
         answer=answer,
         floor=floor,
+        leaving=(lambda: wake.leaving) if config.require_wake_phrase else None,
     )
     pipeline = Pipeline(
         [
@@ -381,7 +385,7 @@ async def run_conversation(
     async def on_disconnected(_transport: object, _client: object) -> None:
         logger.info("Client disconnected")
         services.scheduler.disconnect(speak)
-        await end_conversation()
+        end_conversation()
         await runner.cancel()
 
     try:
