@@ -222,12 +222,11 @@ test('allows a public address only for the host it was allowed for', async () =>
   // Another path on the same host keeps what the owner allowed for that host.
   fireEvent.change(address, { target: { value: 'https://203.0.113.9/other' } });
   expect(allowed().checked).toBe(true);
-  // Another host does not: the switch is off. The page says nothing about it as long as the
-  // owner has not used the switch, so the core decides by the address as it reads it.
+  // Another host does not: the switch is off, and the page says what it shows.
   fireEvent.change(address, { target: { value: 'https://198.51.100.7/mcp' } });
   expect(allowed().checked).toBe(false);
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: 'https://198.51.100.7/mcp' });
+  await core.received('PATCH', '/integrations/2', { url: 'https://198.51.100.7/mcp', allow_public: false });
 
   // Switched on for one host, it is off again as soon as the address names another one.
   fireEvent.click(button('Change address: Werkstatt'));
@@ -247,8 +246,15 @@ test('allows a public address only for the host it was allowed for', async () =>
   fireEvent.change(third, { target: { value: 'https://198.51.100.7/mcp' } });
   fireEvent.click(allowed());
   fireEvent.change(third, { target: { value: 'https://198.51.100.9/mcp' } });
+  expect(allowed().checked).toBe(false);
   fireEvent.click(button('Save'));
-  await core.received('PATCH', '/integrations/2', { url: 'https://198.51.100.9/mcp' });
+  await core.received('PATCH', '/integrations/2', { url: 'https://198.51.100.9/mcp', allow_public: false });
+  // On the host the core lets through, the page leaves it to the core.
+  fireEvent.click(button('Change address: Werkstatt'));
+  fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: 'https://203.0.113.9/other' } });
+  expect(allowed().checked).toBe(true);
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/2', { url: 'https://203.0.113.9/other' });
 
   // The address as it is can be allowed, or no longer allowed, on its own.
   fireEvent.click(button('Change address: Werkstatt'));
@@ -261,6 +267,32 @@ test('allows a public address only for the host it was allowed for', async () =>
   // A server at home starts with the switch off.
   fireEvent.click(button('Change address: Home Assistant'));
   expect((screen.getByRole('switch', { name: 'Allow a public address: Home Assistant' }) as HTMLInputElement).checked).toBe(false);
+});
+
+test.each([
+  ['https://mcp.example.com./x', 'https://mcp.example.com/x'],
+  ['https://a.example\\@b.example/mcp', 'https://b.example/mcp'],
+])('shows what holds after a change away from an earlier address that is read in two ways: %s', async (earlier, corrected) => {
+  // Allowed earlier. The core lets no host through for such an address, and says so.
+  const old: Integration = { ...broken, url: earlier, public_host: null };
+  const core = mockCore({ '/integrations': [old] });
+  renderPanel(<Integrations />, 'en');
+  fireEvent.click(await screen.findByRole('button', { name: 'Change address: Werkstatt' }));
+  const allowed = () => screen.getByRole('switch', { name: 'Allow a public address: Werkstatt' }) as HTMLInputElement;
+  expect(allowed().checked).toBe(false);
+
+  // Whatever host the page or the core reads in the two addresses: the switch is off, and off is sent.
+  fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: corrected } });
+  expect(allowed().checked).toBe(false);
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/2', { url: corrected, allow_public: false });
+
+  // Switched on for the corrected address, on is sent.
+  fireEvent.click(button('Change address: Werkstatt'));
+  fireEvent.change(screen.getByLabelText('New address for this integration'), { target: { value: corrected } });
+  fireEvent.click(allowed());
+  fireEvent.click(button('Save'));
+  await core.received('PATCH', '/integrations/2', { url: corrected, allow_public: true });
 });
 
 test('changes permission, reconnects, switches off and removes', async () => {

@@ -39,6 +39,7 @@ from pebbo.setup.report import Report
 from pebbo.store import McpServer, Store
 from pebbo.tools.mcp import (
     EVERY_ENTITY,
+    UNCLEAR,
     every_entity,
     held_anchor,
     home_anchor,
@@ -335,3 +336,30 @@ def test_a_refused_entry_is_never_shown_as_the_home(
     states = started(into / "pebbo.sqlite3")
     assert states == {"Benannt": ("error", EVERY_ENTITY, True), "Altes Haus": REFUSED}
     assert home.take() == []
+
+
+def test_the_review_says_that_an_unclear_address_is_not_connected(
+    database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, home: StandIn
+) -> None:
+    # Addresses a browser, Python and the system read differently, stored by an earlier version.
+    hidden = "https://192.88.99.1\\@192.0.0.8/api/mcp/assist"
+    with closing(Store(database)) as store:
+        store.add_person("Sam", "owner")
+        store.add_mcp_server("Alt", hidden, TOKEN, allow_public=True)
+        store.add_mcp_server("Zahl", "http://0x7f.1/mcp", TOKEN)
+        store.add_mcp_server("Licht", home.url(LIGHT), TOKEN)
+    assert cli("create", target, "--data-dir", data_dir)[0] == 0
+    assert cli("restore", target, "--into", into)[0] == 0
+
+    status, review = cli("review", "--data-dir", into)
+    assert status == 0 and TOKEN not in json.dumps(review)
+    for name in ("integration-1", "integration-2"):
+        assert NO_CONTACT in message(review, name) and "more than one server" in message(review, name)
+    assert NO_CONTACT not in message(review, "integration-3")
+    # The address with a part that can be a secret is shown no more than before.
+    assert "192.88.99.1" not in json.dumps(review) and "192.0.0.8" not in json.dumps(review)
+
+    assert release(cli, into)[0] == 0
+    states = started(into / "pebbo.sqlite3")
+    assert states == {"Alt": ("error", UNCLEAR, False), "Zahl": ("error", UNCLEAR, False), "Licht": CONNECTED}
+    assert home.take() == home.listed(LIGHT)

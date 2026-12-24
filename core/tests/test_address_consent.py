@@ -399,3 +399,46 @@ def test_a_dot_after_the_host_is_no_other_host() -> None:
     assert same_host("https://ha.example/mcp", "https://HA.example./other")
     assert not same_host("https://ha.example/mcp", "https://ha.example.org/mcp")
     assert not same_host("http://[::1/mcp", "http://[::1/mcp")
+
+
+# An address from earlier in which a browser and the core read two hosts ----------
+
+# Stored earlier, and corrected: the core reads the same host in both. A browser reads another
+# one in the first, so the page shows the switch off. The names are never looked up: those
+# entries are switched off.
+EARLIER = [
+    (f"https://{HOST}./x", f"https://{HOST}/x", True),
+    (f"https://{OTHER}\\@{HOST}/mcp", f"https://{HOST}/mcp", True),
+    ("https://mcp.example.com./x", "https://mcp.example.com/x", False),
+    ("https://a.example\\@b.example/mcp", "https://b.example/mcp", False),
+]
+
+
+@pytest.mark.parametrize(("earlier", "corrected", "enabled"), EARLIER)
+@pytest.mark.parametrize("more", [{}, {"token": OTHER_TOKEN}, {"token": ""}, {"name": "Neu"}])
+def test_what_was_allowed_for_an_unclear_address_ends_with_it(
+    seen: Seen, earlier: str, corrected: str, enabled: bool, more: dict[str, Any]
+) -> None:
+    assert same_host(earlier, corrected) and not clear_address(earlier) and clear_address(corrected)
+    store = Store(":memory:")
+    old = store.add_mcp_server("Alt", earlier, "", enabled=enabled, allow_public=True)
+    home = started(store, seen)
+    entry = {"id": old.id}
+    assert allowed(home, entry) == (True, None, set())
+
+    # An old page sends no word about it, and neither does a new one that shows the switch off.
+    moved = home.change(entry, url=corrected, **more)
+    assert moved.status_code == 200 and moved.json()["url"] == corrected
+    assert moved.json()["status"]["message"] == (NOT_LOCAL if enabled else "Ausgeschaltet.")
+    assert allowed(home, entry) == (False, None, set())
+    assert seen.take() == ([], [])
+
+    # Only the owner's word for the corrected address allows it.
+    store.update_mcp_server(old.id, url=earlier, allow_public=True)
+    again = home.change(entry, url=corrected, allow_public=True, **more)
+    assert again.status_code == 200
+    if enabled:
+        assert allowed(home, entry) == (True, HOST, {HOST})
+        assert seen.take() == ([corrected], [("allow", [HOST])])
+    else:
+        assert allowed(home, entry) == (True, None, set()) and seen.take() == ([], [])

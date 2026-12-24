@@ -76,8 +76,9 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
   /** What the owner chose in the address form for the host that is typed there, if anything. */
   const [addressPublic, setAddressPublic] = useState<boolean>();
   const { id, name, status } = integration;
-  // A public address is allowed for one host. Another host starts without it.
-  const allowPublic = addressPublic ?? (integration.allow_public && address !== undefined && hostOf(address) === hostOf(integration.url));
+  // A public address is allowed for one host: the one the core says it lets through. Another
+  // host starts without it, and so does an entry for which the core lets none through.
+  const allowPublic = addressPublic ?? (integration.public_host !== null && address !== undefined && hostOf(address) === integration.public_host);
 
   function closeAddress() {
     setAddress(undefined);
@@ -94,9 +95,10 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
    * A new address is a server the owner has not named yet, so the core drops that word with it.
    * The stored token is never sent along: the core keeps it with its address and asks for the
    * token of the new one, unless only the path for Assist on the same server is corrected.
-   * Whether a public address is allowed is said only when the owner used the switch for the
-   * host that is typed here. Otherwise the core decides with its own reading of the address:
-   * it keeps what was allowed on the same host and takes it back on another one.
+   * Whether a public address is allowed is said when the owner used the switch for the host
+   * that is typed here, and when the switch shows something else than what is stored: then
+   * it is off, and off is what holds after saving. Only on the host the core lets through
+   * the page says nothing, and the core keeps what was allowed by its own reading.
    */
   async function saveAddress(event: FormEvent) {
     event.preventDefault();
@@ -105,7 +107,7 @@ function IntegrationEntry({ integration, run }: { integration: Integration; run:
     const given = addressToken.trim();
     const change = {
       url: next,
-      ...(addressPublic === undefined ? {} : { allow_public: addressPublic }),
+      ...(addressPublic === undefined && allowPublic === integration.allow_public ? {} : { allow_public: allowPublic }),
       ...(given ? { token: given } : {}),
     };
     if (await run(() => integrationsApi.update(id, change), t.common.saved)) closeAddress();

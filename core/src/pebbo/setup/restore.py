@@ -733,9 +733,15 @@ _NOT_ASKED = (
 )
 
 
+_UNCLEAR = (
+    "Pebbo does not connect to it: its address can be read as more than one server. Correct its "
+    "address in the control centre after the release."
+)
+
+
 def _integrations(db: sqlite3.Connection) -> list[_Entry]:
     from pebbo.store import mcp_server
-    from pebbo.tools.mcp import every_entity, home_anchor, refused_word
+    from pebbo.tools.mcp import clear_address, every_entity, home_anchor, refused_word
 
     homes = {row["server_id"]: str(row["anchor"]) for row in db.execute("SELECT * FROM approval_homes")}
     servers = [mcp_server(row, "", False) for row in db.execute("SELECT * FROM mcp_servers ORDER BY id")]
@@ -752,6 +758,8 @@ def _integrations(db: sqlite3.Connection) -> list[_Entry]:
             message += f" {_LOOPBACK}"
         if refused_word(homes.get(server.id, ""), server):
             message += f" {_NOT_ASKED}"
+        elif not clear_address(server.url):
+            message += f" {_UNCLEAR}"
         forget = ("DELETE FROM approval_homes WHERE server_id = ?", (server.id,))
         remove = ("DELETE FROM mcp_servers WHERE id = ?", (server.id,))
         status = "warning" if server.enabled and (here or server.allow_public) else "ok"
