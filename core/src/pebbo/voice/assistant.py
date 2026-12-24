@@ -646,7 +646,7 @@ class ActionAgent:
         results: list[tuple[str, ToolResult]] = [("decision", LEFT_OUT)] if left_out else []
 
         async def consent(action: str) -> Consent:
-            return await self._consent(person, messages, action)
+            return await self._consent(person, messages, action, context.stands)
 
         context.consent = consent
         for name, arguments in chosen:
@@ -657,12 +657,19 @@ class ActionAgent:
             results.append((name, CUT_OFF if talk.ended and name in ROUTINE_TOOLS else result))
         return results
 
-    async def _consent(self, person: Person | None, messages: list[dict[str, Any]], action: str) -> Consent:
+    async def _consent(
+        self, person: Person | None, messages: list[dict[str, Any]], action: str, allowed: Callable[[], bool]
+    ) -> Consent:
         """Read the sentence a second time for one action. Whatever goes wrong, it is no consent."""
         try:
             consent = await asyncio.wait_for(
                 asyncio.to_thread(
-                    check_consent, *self._decider, messages, person.name if person else GUEST, action
+                    check_consent,
+                    *self._decider,
+                    messages,
+                    person.name if person else GUEST,
+                    action,
+                    allowed=allowed,
                 ),
                 _CONSENT_TIMEOUT_SECONDS,
             )
@@ -708,6 +715,7 @@ class ActionAgent:
                 question,
                 # The request ends with the wait, so an abandoned decision frees the model.
                 timeout=_DECISION_TIMEOUT_SECONDS,
+                allowed=context.stands,
             )
 
         started = time.monotonic()

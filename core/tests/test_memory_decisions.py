@@ -79,6 +79,7 @@ class Conversation:
             devices: Any = (),
             *_more: Any,
             timeout: float = 30.0,
+            **_options: Any,
         ) -> Decision:
             self.seen.append(
                 {

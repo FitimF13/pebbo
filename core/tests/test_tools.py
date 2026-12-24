@@ -122,9 +122,9 @@ def test_reminders_are_validated_deduplicated_and_cancelled(store: Store) -> Non
 def hear_unknown_voice(state: ConversationState) -> None:
     """A turn in which one unknown voice spoke long enough."""
     print_vector = np.ones(8, dtype=np.float32)
-    state.turns = [
-        SpokenTurn({"role": "user"}, [Voice(1, fresh=True, done=True, unknown_print=print_vector)])
-    ]
+    revision, _ = state.store.voice_snapshot()
+    voice = Voice(1, fresh=True, done=True, unknown_print=print_vector, people_revision=revision)
+    state.turns = [SpokenTurn({"role": "user"}, [voice])]
 
 
 def test_introductions_claim_the_voice_after_enough_speech(store: Store) -> None:

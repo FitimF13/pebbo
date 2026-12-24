@@ -136,7 +136,7 @@ class ToolContext:
     # The fingerprint of the unknown voice that spoke this turn, if it was surely a single one. Kept
     # from the start of the turn, because someone else may speak while a tool is decided on.
     voice: Any = field(init=False)
-    candidates: list[Person] | None = field(init=False)
+    people_revision: int | None = field(init=False)
     voice_epoch: int | None = field(init=False)
     _conversation: int = field(init=False)
     _turn: int = field(init=False)
@@ -145,8 +145,9 @@ class ToolContext:
         if self.lost is None and self.floor is not None:
             self.lost = self.floor.lost
         self.talk = getattr(self.state, "routines", None)
-        self.voice = self.state.unknown_voice() if self.state is not None else None
-        self.candidates = self.store.people() if self.voice is not None else None
+        self.voice, self.people_revision = (
+            self.state.introduction() if self.state is not None else (None, None)
+        )
         # Refreshing the role must never refresh the voice that authorised a request.
         self.voice_epoch = self.person.voice_epoch if self.origin == "voice" and self.person else None
         self._conversation = getattr(self.state, "conversation", 0)

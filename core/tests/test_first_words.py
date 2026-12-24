@@ -277,7 +277,7 @@ def test_the_language_model_reads_its_fixed_prompts_before_the_first_sentence(
 ) -> None:
     requests: list[tuple[str, dict[str, Any], float]] = []
 
-    def request(base_url: str, _path: str, body: dict[str, Any], timeout: float) -> bytes:
+    def request(base_url: str, _path: str, body: dict[str, Any], timeout: float, **_options: Any) -> bytes:
         requests.append((base_url, body, timeout))
         return json.dumps({"choices": [{"message": {"content": ""}}]}).encode()
 

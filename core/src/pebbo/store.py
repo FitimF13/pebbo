@@ -174,6 +174,8 @@ class Store:
         self._lock = threading.Lock()
         # In memory only, like the conversations that compare them.
         self._voice_epochs: dict[int, int] = {}
+        # Before an introduction is transcribed we cannot know which name it will mention.
+        self._people_revision = 0
         with self._lock:
             self._db.execute("PRAGMA foreign_keys = ON")
             # What a changed or removed row held is overwritten in its place instead of only released.
@@ -202,6 +204,7 @@ class Store:
             cursor = self._db.execute(
                 "INSERT INTO people (name, role, created_at) VALUES (?, ?, ?)", (name, role, time.time())
             )
+            self._people_revision += 1
         person = self.person(int(cursor.lastrowid or 0))
         if person is None:
             raise RuntimeError("The new person could not be read back.")
@@ -210,6 +213,11 @@ class Store:
     def people(self) -> list[Person]:
         with self._lock:
             return self._people()
+
+    def voice_snapshot(self) -> tuple[int, dict[int, int]]:
+        """At speech start, remember the possible names as a group and each voice separately."""
+        with self._lock:
+            return self._people_revision, {person.id: person.voice_epoch for person in self._people()}
 
     def _people(self) -> list[Person]:
         rows = self._db.execute(
@@ -248,12 +256,15 @@ class Store:
         with self._lock, self._db:
             if name is not None and name.strip():
                 self._db.execute("UPDATE people SET name = ? WHERE id = ?", (name.strip(), person_id))
+                self._people_revision += 1
             if voice_enabled is not None:
                 self._db.execute(
                     "UPDATE people SET voice_enabled = ? WHERE id = ?", (int(voice_enabled), person_id)
                 )
                 if not voice_enabled:
                     self._delete_voice(person_id)
+                else:
+                    self._people_revision += 1
 
     def remove_person(self, person_id: int) -> None:
         with self._lock, self._db:
@@ -295,6 +306,7 @@ class Store:
                 "samples = excluded.samples, updated_at = excluded.updated_at",
                 (person_id, embedding.astype(np.float32).tobytes(), samples, time.time()),
             )
+            self._people_revision += 1
         return True
 
     def voice_epoch(self, person_id: int) -> int:
@@ -308,21 +320,20 @@ class Store:
 
     def _delete_voice(self, person_id: int) -> None:
         """Call it with the lock held. What was recognised by this voice no longer counts."""
+        self._people_revision += 1
         self._voice_epochs[person_id] = self._voice_epochs.get(person_id, 0) + 1
         self._db.execute("DELETE FROM voiceprints WHERE person_id = ?", (person_id,))
 
     def add_voice_claim(
-        self, claimed_name: str, embedding: np.ndarray, *, candidates: list[Person] | None = None
+        self, claimed_name: str, embedding: np.ndarray, *, revision: int | None = None
     ) -> VoiceClaim:
-        """A suggestion must still match the same person as before the decision, or nobody both times."""
+        """Only propose an introduction if the people have not changed since speech began."""
         with self._lock, self._db:
+            if revision is not None and revision != self._people_revision:
+                raise LookupError("The people this voice was proposed for have changed.")
             person = self.find_similar_person(claimed_name, among=self._people())
-            if candidates is not None:
-                before = self.find_similar_person(claimed_name, among=candidates)
-                if before != person:
-                    raise LookupError("The person this voice was proposed for has changed.")
-                if person is not None:
-                    claimed_name = person.name
+            if revision is not None and person is not None:
+                claimed_name = person.name
             cursor = self._db.execute(
                 "INSERT INTO voice_claims (claimed_name, person_id, embedding, created_at) "
                 "VALUES (?, ?, ?, ?)",

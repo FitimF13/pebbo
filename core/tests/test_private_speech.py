@@ -343,19 +343,37 @@ def test_a_cough_over_a_reminder_does_not_make_later_words_its_echo(
     play(scene)
 
 
-def test_a_question_behind_a_stopped_reminder_is_asked_and_can_be_answered(play: Play) -> None:
+def test_a_question_behind_a_stopped_reminder_is_asked_and_can_be_answered(
+    play: Play, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async def scene(stage: Stage) -> None:
         release = await teach(stage)
-        reminder = await reminded(stage, 1.5)
-        ready = asyncio.Event()
-        ready.set()
-        stage.slow[SAVE_QUESTION] = ready
-        release()
-        await stage.until(lambda: SAVE_QUESTION in stage.queued)
-        pending_save(stage, direct=False, unspoken=True)
-        assert not question(stage), "it waits behind the reminder"
-        # Someone speaks at another Pebbo.
-        stage.hush()
+        # Hold the loudspeaker mid-reminder however long it takes to prepare the question.
+        paused, resume = asyncio.Event(), asyncio.Event()
+        write = stage._output.write_audio_frame
+        began = False
+
+        async def play_part(frame: OutputAudioRawFrame) -> bool:
+            nonlocal began
+            if any(frame.audio):
+                if began:
+                    paused.set()
+                    await resume.wait()
+                began = True
+            return await write(frame)
+
+        monkeypatch.setattr(stage._output, "write_audio_frame", play_part)
+        stage.slow[SAVE_QUESTION] = resume
+        reminder = stage.remind(REMINDER)
+        try:
+            await stage.until(lambda: paused.is_set() and stage.announced == 1 and stage.speaking)
+            release()
+            await stage.until(lambda: SAVE_QUESTION in stage.queued)
+            pending_save(stage, direct=False, unspoken=True)
+            assert not question(stage) and not reminder.done()
+            stage.hush()  # Someone speaks at another Pebbo.
+        finally:
+            resume.set()
         assert await reminder == "lost"
         await stage.until(lambda: question(stage) and not stage.speaking)
         await stage.silence()

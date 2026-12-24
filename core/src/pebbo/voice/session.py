@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import Any
 
 import numpy as np
@@ -66,6 +67,8 @@ class Voice:
     own_guest: bool = False
     # The fingerprint of this stretch on its own, if it matched nobody Pebbo knows.
     unknown_print: np.ndarray | None = None
+    # A name is unknown until transcription. Keep no names with the audio.
+    people_revision: int | None = None
     # How long this stretch of speech was, without the silence before it.
     seconds: float = 0.0
     # Whether this stretch became words: ``None`` until its transcript is in, ``True`` also if
@@ -183,10 +186,11 @@ class SpokenTurn:
         prints = [voice.unknown_print for voice in speech if voice.known and voice.unknown_print is not None]
         if not prints or len(prints) < len(speech):
             return None
-        last = normalise(prints[-1])
-        if any(float(normalise(each) @ last) < MATCH_THRESHOLD for each in prints[:-1]):
+        # A mix can sound like both speakers even when they sound nothing like one another.
+        vectors = [normalise(each) for each in prints]
+        if not all(float(a @ b) >= MATCH_THRESHOLD for a, b in combinations(vectors, 2)):
             return None
-        return normalise(np.sum([normalise(each) for each in prints], axis=0))
+        return normalise(np.sum(vectors, axis=0))
 
     def settle(self, person_id: int | None) -> None:
         """Decide once whom the turn is from, with what is known about its voices right now.
@@ -261,7 +265,7 @@ class ConversationState:
     # Whether someone is speaking right now, as far as the speaker tap knows.
     _speaking: bool = False
     # A number may change hands even before the audio reaches the recognizer.
-    _at_start: dict[int, int] | None = None
+    _at_start: tuple[int, dict[int, int]] | None = None
     # Whether someone has spoken since the newest words that were transcribed, and whose words
     # may therefore still have been on their way when the last turn began.
     _behind: bool = False
@@ -357,11 +361,8 @@ class ConversationState:
         """
         self._speaking = self._behind = True
         if self.recognizer is not None:
-            self._at_start = self._voice_epochs()
+            self._at_start = self.store.voice_snapshot()
         return delivery_for(self.store).whereabouts.voice_started(self.voice_source)
-
-    def _voice_epochs(self) -> dict[int, int]:
-        return {person.id: person.voice_epoch for person in self.store.people()}
 
     def words_arrived(self, text: str, latest: bool) -> None:
         """Speech was transcribed. ``latest`` is false if someone has spoken again since then.
@@ -404,9 +405,14 @@ class ConversationState:
         if latest:
             self._voices, self._late = [], []
 
-    def unknown_voice(self) -> np.ndarray | None:
-        """The unknown voice that spoke the last turn, see :meth:`SpokenTurn.unknown_voice`."""
-        return self.turns[-1].unknown_voice() if self.turns else None
+    def introduction(self) -> tuple[np.ndarray | None, int | None]:
+        """One unknown voice and the same people throughout every stretch of its introduction."""
+        if self.turns:
+            turn = self.turns[-1]
+            revisions = {voice.people_revision for voice in (*turn.late, *turn.voices)}
+            if len(revisions) == 1 and None not in revisions:
+                return turn.unknown_voice(), revisions.pop()
+        return None, None
 
     def begin_turn(self, message: dict[str, Any]) -> SpokenTurn:
         """Tie the voices heard since the last turn to this one."""
@@ -502,9 +508,9 @@ class ConversationState:
             either = {oldest.worded, following.worded}
             following.worded = True if True in either else None if None in either else False
             self._mixed_up = self._mixed_up or None in either
-        before, self._at_start = self._at_start, None
-        if before is None:  # Audio supplied all at once, without a speech start.
-            before = self._voice_epochs()
+        # Audio supplied all at once, without a speech start, takes its snapshot here.
+        voice.people_revision, before = self._at_start or self.store.voice_snapshot()
+        self._at_start = None
         task = self._pending = asyncio.create_task(self._identify(samples, voice, before, alone, ticket))
         self._identifying.add(task)
         task.add_done_callback(self._identifying.discard)
@@ -584,7 +590,7 @@ class ConversationState:
             voice.own_guest = own.person_id is None and not _unclear(
                 own, seconds if alone is None else len(alone) / SAMPLE_RATE
             )
-            voice.unknown_print = own.embedding if own.person_id is None else None
+            voice.unknown_print = own.embedding if voice.own_guest else None
         if voice.order <= self._applied:
             logger.debug("A late speaker identification is ignored, someone spoke since")
             return

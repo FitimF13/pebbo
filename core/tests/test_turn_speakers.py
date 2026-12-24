@@ -130,6 +130,8 @@ class Decisions:
         devices: Any = (),
         question: str = "",
         timeout: float = 30.0,
+        *,
+        allowed: Callable[[], bool] | None = None,
     ) -> Actions:
         self.told.append((name, [*facts, *reminders, *devices]))
         self.seen.append([str(message["content"]) for message in messages])
@@ -140,7 +142,9 @@ class Decisions:
             assert self.waiting.wait(10)
         return actions
 
-    def _look_again(self, _url: str, _model: str, messages: Any, _name: str, _action: str) -> str:
+    def _look_again(
+        self, _url: str, _model: str, messages: Any, _name: str, _action: str, **_options: Any
+    ) -> str:
         self.second_looks.append([str(message["content"]) for message in messages])
         return "given"
 
@@ -1168,7 +1172,7 @@ def test_a_device_is_not_switched_once_the_person_spoke_again_before_it_started(
 ) -> None:
     looking, look = threading.Event(), threading.Event()
 
-    def look_again(*_request: Any) -> str:
+    def look_again(*_request: Any, **_options: Any) -> str:
         looking.set()
         assert look.wait(10)
         return "given"
@@ -1215,7 +1219,7 @@ def test_an_earlier_turn_that_ends_late_does_not_stop_the_next_ones_action(
 ) -> None:
     looking, look = threading.Event(), threading.Event()
 
-    def look_again(*_request: Any) -> str:
+    def look_again(*_request: Any, **_options: Any) -> str:
         looking.set()
         assert look.wait(10)
         return "given"

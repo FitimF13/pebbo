@@ -90,8 +90,10 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     if known is not None:
         # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
         return ToolResult(outcome="known")
-    replaced = _replaced(store, person.id, text_argument(arguments, "replaces"), fact)
-    if replaced is not None and context.state is not None and not context.same_conversation():
+    old = text_argument(arguments, "replaces")
+    replaced = _replaced(store, person.id, old, fact)
+    # An explicit correction is still a correction if its target was deleted during the wait.
+    if (old or replaced is not None) and context.state is not None and not context.same_conversation():
         return ToolResult(ok=False, outcome="changed")
     try:
         # The control centre may remove the person at any moment, and their number may be given away.
@@ -175,9 +177,9 @@ def claim_voice(context: ToolContext, name: str) -> ToolResult:
     state = context.state
     store = context.store
     try:
-        claim = store.add_voice_claim(name, context.voice, candidates=context.candidates)
+        claim = store.add_voice_claim(name, context.voice, revision=context.people_revision)
     except LookupError:
-        return ToolResult(outcome="ignored")
+        return _repeat_introduction(name)
     name = claim.claimed_name
     state.claimed_names.add(name)
     logger.info("Voice claim {} created", claim.id)
@@ -190,6 +192,14 @@ def claim_voice(context: ToolContext, name: str) -> ToolResult:
     return ToolResult(
         f"Bestätige deine Stimme bitte einmal im Kontrollzentrum, {name}, dann erkenne ich dich.",
         outcome="claimed",
+    )
+
+
+def _repeat_introduction(name: str) -> ToolResult:
+    return ToolResult(
+        f"Sag mir bitte noch einmal in einem ganzen Satz, dass du {name} bist, damit ich mir "
+        "deine Stimme merken kann.",
+        outcome="waiting",
     )
 
 
@@ -207,18 +217,14 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         logger.info("A name was mentioned, but nobody introduced themselves")
         return ToolResult(outcome="ignored")
     heard = name
-    known = context.store.find_similar_person(heard, among=context.candidates)
+    known = context.store.find_similar_person(heard)
     name = known.name if known else heard
     if name in state.claimed_names:
         return ToolResult(outcome="pending")
-    if context.voice is None:
+    if context.voice is None or context.people_revision is None:
         # The name does not wait for the next sentence, which may be someone else's.
         logger.info("Introduction heard, but the voice was too short, mixed or not sure")
-        return ToolResult(
-            f"Sag mir bitte noch einmal in einem ganzen Satz, dass du {name} bist, damit ich mir "
-            "deine Stimme merken kann.",
-            outcome="waiting",
-        )
+        return _repeat_introduction(name)
     return claim_voice(context, heard)
 
 

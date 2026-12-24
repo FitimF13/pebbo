@@ -6,9 +6,12 @@ voices are synthetic, and the models are stand-ins.
 """
 
 import asyncio
+import socket
+import ssl
 import threading
 from collections.abc import Callable, Coroutine, Iterator
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -23,6 +26,7 @@ from pipecat.frames.frames import (
     VADUserStoppedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
+from test_approvals import give_phone, pairing_of
 from test_routine_chat import TEACH, YES, light
 from test_routine_voice import VoiceRoom, play
 from test_turn_speakers import (
@@ -38,6 +42,7 @@ from test_turn_speakers import (
     scene,
 )
 
+from pebbo import local_http
 from pebbo.app import create_app
 from pebbo.people.speaker import SpeakerRecognizer
 from pebbo.routines.tools import NOTHING_OPEN
@@ -298,7 +303,7 @@ def test_removing_the_person_during_the_second_look_stops_the_action(
     async def talk(room: Room) -> None:
         looks: list[str] = []
 
-        def look_again(*asked: Any) -> str:
+        def look_again(*asked: Any, **_options: Any) -> str:
             looks.append(asked[-1])
             end(room.store, room.alex, how)
             return "given"
@@ -354,6 +359,65 @@ def test_the_decision_model_gets_nothing_if_preparation_outlasts_the_voice(
         assert decisions.told == []
 
     scene(talk, decisions)
+
+
+@pytest.mark.parametrize("step", ["decision", "consent"])
+@pytest.mark.parametrize("when", ["lookup", "connect", "tls", "unpair", "never"])
+def test_no_model_request_starts_after_revocation(
+    monkeypatch: pytest.MonkeyPatch, step: str, when: str
+) -> None:
+    room = Room()
+    room.store.add_memory(room.sara.id, "fact", "Mag Nelkenfalter")
+    events: list[str] = []
+    connection = Mock(spec=socket.socket)
+    phone = give_phone(room.store, room.sara) if when == "unpair" else None
+
+    def reached(point: str) -> None:
+        events.append(point)
+        if point == when:
+            room.store.reset_voice(room.sara.id)
+
+    def lookup(*_args: Any, **_options: Any) -> Any:
+        reached("lookup")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+
+    def connect(addresses: list[local_http.Address], _timeout: float) -> Any:
+        assert addresses == [(socket.AF_INET, ("127.0.0.1", 443))]
+        reached("connect")
+        if phone is not None:
+            assert room.store.remove_phone(phone)
+        return connection
+
+    def wrap(sock: socket.socket, *, server_hostname: str) -> socket.socket:
+        assert server_hostname == "worker.test"
+        reached("tls")
+        return sock
+
+    tls = Mock()
+    tls.wrap_socket.side_effect = wrap
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(local_http, "_connect", connect)
+    monkeypatch.setattr(ssl, "create_default_context", lambda: tls)
+    connection.sendall.side_effect = OSError("stop at the first byte")
+    if step == "consent":
+        monkeypatch.setattr(assistant, "choose_actions", lambda *args, **kwargs: [("switch_light", {})])
+    if phone is not None:
+        room.state.by_phone = True
+        agent = assistant.ActionAgent(
+            room.state,
+            "http://worker.test:443",
+            "test",
+            room._tools(),
+            origin=f"phone:{phone}",
+            pairing=pairing_of(room.sara),
+            allowed=lambda: room.store.phone_by_token_hash(pairing_of(room.sara)) is not None,
+        )
+    else:
+        agent = assistant.ActionAgent(room.state, "https://worker.test", "test", room._tools())
+    asyncio.run(agent.act(room.sara, [{"role": "user", "content": "Mach das Licht an"}]))
+    assert events == (["lookup", "connect"] if phone is not None else ["lookup", "connect", "tls"])
+    assert connection.sendall.called is (when == "never")
+    assert connection.close.called and not room.switched
 
 
 def test_a_tool_runs_only_if_the_right_to_it_outlasts_the_second_look() -> None:
@@ -617,6 +681,67 @@ def test_a_name_is_stored_with_the_voice_that_said_it(decisions: Decisions) -> N
     scene(talk, decisions)
 
 
+@pytest.mark.parametrize("when", ["during speech", "during identification", "before transcript", "new voice"])
+def test_an_introduction_needs_the_same_person_from_speech_start(decisions: Decisions, when: str) -> None:
+    async def talk(room: Room) -> None:
+        def replace() -> None:
+            room.store.remove_person(room.alex.id)
+            assert room.store.add_person("Alex", "adult").id == room.alex.id
+
+        held = room.hold(9)
+        await room.start_speaking()
+        if when == "during speech":
+            replace()
+        await room.audio(9, 4.0)
+        await room.stop_speaking()
+        if when == "during identification":
+            replace()
+        await room.finish(held)
+        if when == "before transcript":
+            replace()
+        elif when == "new voice":
+            room.store.save_voiceprint(room.alex.id, VOICE, 1)
+        decisions.next = [("introduce", {"name": "Alex"})]
+        room.write("Ich bin Alex und wohne auch hier")
+        await room.handle()
+        said = await room.acted()
+        assert decisions.seen and not room.store.voice_claims() and not room.state.claimed_names
+        assert len(said) == 1 and "noch einmal in einem ganzen Satz" in said[0]
+
+    scene(talk, decisions)
+
+
+def test_an_unclear_stretch_needs_a_clear_introduction(decisions: Decisions) -> None:
+    async def talk(room: Room) -> None:
+        room.voices.unclear.add(9)
+        said = await room.ask(9, INTRODUCED, TOM, seconds=2.0)
+        assert not room.store.voice_claims() and not room.state.claimed_names
+        assert len(said) == 1 and "noch einmal in einem ganzen Satz" in said[0]
+        room.voices.unclear.clear()
+        await room.ask(9, INTRODUCED, TOM, seconds=4.0)
+        assert claims(room) == {"Tom": 9}
+
+    scene(talk, decisions)
+
+
+def test_two_unknown_voices_that_both_match_the_last_do_not_share_a_name(decisions: Decisions) -> None:
+    async def talk(room: Room) -> None:
+        await room.speak(8, 2.0)
+        await room.speak(9, 2.0)
+        await room.start_speaking()
+        await room.audio(8, 1.0)
+        await room.audio(9, 1.0)
+        await room.stop_speaking()
+        decisions.next = list(TOM)
+        room.write(INTRODUCED)
+        await room.handle()
+        said = await room.acted()
+        assert decisions.seen and not room.store.voice_claims() and not room.state.claimed_names
+        assert len(said) == 1 and "noch einmal in einem ganzen Satz" in said[0]
+
+    scene(talk, decisions)
+
+
 @pytest.mark.parametrize("others", [[(8, 2.0)], [(8, 0.5)], [(1, 2.0)]])
 def test_a_name_said_while_two_voices_speak_is_stored_for_nobody(
     decisions: Decisions, others: list[tuple[int, float]]
@@ -707,6 +832,30 @@ def test_a_decision_that_has_not_started_cannot_borrow_the_next_conversation(
         await room.handle()
         await room.personal.wait_for_decisions()
         assert decisions.told == [] and "Mag Nelkenfalter" in room.facts(room.sara)
+
+    scene(talk, decisions)
+
+
+def test_a_late_correction_does_not_bring_back_a_deleted_fact(decisions: Decisions) -> None:
+    async def talk(room: Room) -> None:
+        old = room.store.add_memory(room.sara.id, "fact", "Trinkt Kaffee mit Zucker")
+        deciding = decisions.hold()
+        decisions.next = [
+            ("remember", {"text": "Trinkt Kaffee ohne Zucker", "explicit": True, "replaces": old.text})
+        ]
+        await room.speak(room.sara.id)
+        room.write("Ich trinke den Kaffee jetzt ohne Zucker")
+        await room.handle()
+        while not decisions.told:
+            await asyncio.sleep(0.01)
+        assert old.text in decisions.told[-1][1]
+        room.end()
+        room.state.begin_turn({"role": "user", "content": "Vergiss den Kaffee"})
+        assert room.store.delete_memory(old.id)
+        before = room.facts(room.sara)
+        deciding.set()
+        await room.personal.wait_for_decisions()
+        assert room.facts(room.sara) == before
 
     scene(talk, decisions)
 
