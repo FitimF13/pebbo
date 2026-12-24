@@ -8,6 +8,7 @@ aae1b7a6d193d968cf53e42f291a60c4ca1c622c. Nothing was measured on a real part.
 from __future__ import annotations
 
 TOLERANCE = 0.3  # mm; most numbers below are read from a model, not from a dimension
+BOX = (66.0, 16.6, 61.0)  # nominal width, depth and height of the main unit, see hardware/README.md
 
 # Dimensioned on hardware/ESP32-S3-BOX-3-BRACKET_template.PDF, for an upright wall. Two M3 screws go
 # through it level, with nuts and washers. The board with USB-C and PMOD reaches through the opening.
@@ -22,6 +23,14 @@ BOX_IN_BRACKET = 15.1  # how deep the BOX-3 goes in, about
 MUTE_BUTTON = (6.0, 4.7)  # wide and deep, level with the top of the BOX-3, about
 MUTE_BUTTON_FORWARD = 2.5  # its middle lies this far in front of the middle of the BOX-3, about
 SIDE_BUTTONS = {"BOOT": 17.6, "RESET": 42.6}  # below the top, on the left as seen from the front
+
+
+def box_problem(width: float, depth: float, height: float) -> str:
+    """Compare nominal dimensions, without the allowance for measurements from STEP."""
+    if (width, depth, height) == BOX:
+        return ""
+    wanted = "{} mm wide, {} deep and {} high".format(*BOX)
+    return f"the source has a BOX-3 {width:g} mm wide, {depth:g} deep and {height:g} high, the maker {wanted}"
 
 
 def bracket_problem(width: float, depth: float, height: float) -> str:

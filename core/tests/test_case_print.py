@@ -460,6 +460,31 @@ def test_driver_without_a_seat_cannot_pass(changed: Changed) -> None:
     assert status(case, "tool:back left head screw") == "open"
 
 
+@pytest.mark.parametrize("reinforced", [False, True], ids=["wrong thickness", "narrow reinforcement"])
+def test_the_shank_starts_where_the_driver_stops(changed: Changed, reinforced: bool) -> None:
+    case = changed(more="" if reinforced else "TORSO_PLATE = 2")
+    case.bracket_problem = ""  # isolate the driver and screw from the known bracket error
+    x, y = case.head_screws["back left"]
+    top = case.source["Z_HEAD"]
+    torso = SUPPLIED["torso"].astype(np.float64)
+    if reinforced:
+        z = torso[:, :, 2]
+        z[np.isclose(z, top - 3)] = top - 3.4
+        centre = (x, y, top - 3.2)
+        obstacle = np.concatenate(
+            [meshes.cylinder(centre, 1.69, 0.4), meshes.cylinder(centre, 1.0, 0.4)[:, ::-1]]
+        )
+    else:
+        obstacle = meshes.box((x, y, top - 2.5), (1, 1, 0.01))
+    case.parts["torso"] = torso
+    assert check_print.head_seat(case, x, y)[0] == pytest.approx(top - (3.4 if reinforced else 3))
+    keys = ("hole:head screws", "screw:head")
+    assert [status(case, key) for key in keys] == ["ok", "ok"]
+    case.parts["torso"] = np.concatenate([torso, obstacle])
+    assert status(case, "tool:back left head screw") == "ok"
+    assert [status(case, key) for key in keys] == ["FAIL", "FAIL"]
+
+
 @pytest.mark.parametrize(
     ("key", "part", "level", "offset"),
     [
@@ -468,6 +493,8 @@ def test_driver_without_a_seat_cannot_pass(changed: Changed) -> None:
         ("hole:head screws", "torso", "Z_HEAD", -0.2),
         ("screw:head", "head_front", "Z_HEAD", 0.02),
         ("screw:base", "torso", "Z_TORSO", 0.02),
+        ("screw:base", "torso", "Z_TORSO", -0.02),
+        ("screw:head", "head_front", "Z_HEAD", -0.02),
     ],
 )
 def test_a_thin_skin_stops_a_screw(changed: Changed, key: str, part: str, level: str, offset: float) -> None:
@@ -672,6 +699,19 @@ def test_empty_air_outside_the_joint_is_no_sound_opening(changed: Changed) -> No
     assert status(changed(more="SOUND_BACK = 200"), "open:sound") == "FAIL"
     assert status(changed(more="SOUND_D = 80\nSOUND_BACK = 45"), "open:sound") == "FAIL"
     assert status(changed(edits={"TORSO_PLATE = ": "NO_THICKNESS = "}), "open:sound") == "open"
+
+
+@pytest.mark.parametrize(
+    ("more", "part", "dz"), [("TORSO_PLATE = 2", "torso", -2.5), ("WALL = 2", "head_back", 2.3)]
+)
+def test_a_thinner_declared_plate_cannot_hide_a_sound_barrier(
+    changed: Changed, more: str, part: str, dz: float
+) -> None:
+    case = changed(more=more)
+    assert status(case, "open:sound") == "ok"
+    film = meshes.box((0, case.box_back + 9, case.source["Z_HEAD"] + dz), (50, 10, 0.01))
+    case.parts[part] = np.concatenate([SUPPLIED[part], film])
+    assert status(case, "open:sound") == "FAIL"
 
 
 def test_the_wires_need_a_way_out_of_plunger_and_guide(changed: Changed) -> None:
@@ -911,6 +951,33 @@ def test_nothing_leans_on_boot_and_reset(changed: Changed) -> None:
         clear = meshes.box((0, 200, 0), (5, 5, 5))
         case = changed({"head_front": rib, "head_back": clear, "torso": clear})
         assert status(case, "maker:side buttons") == expected
+
+
+@pytest.mark.parametrize("below", [17.6, 42.6])
+def test_a_narrower_box_cannot_hide_a_rib_at_a_button(changed: Changed, below: float) -> None:
+    case = changed(more="BOX_W = 64")
+    clear = meshes.box((0, 200, 0), (5, 5, 5))
+    rib = meshes.box((-35.8, case.box_y, case.source["BOX_TOP"] - below), (5, 10, 4))
+    case.parts.update(torso=clear, head_back=clear, head_front=rib)
+    assert status(case, "maker:side buttons") == "open"
+
+
+@pytest.mark.parametrize("more", ["BOX_W = 65.9", "BOX_H = 62", "BOX_D = 16"])
+def test_an_incorrect_box_invalidates_measurements_against_it(changed: Changed, more: str) -> None:
+    case = changed(more=more)
+    for key in (
+        "maker:side buttons",
+        "maker:mute button",
+        "mute:travel",
+        "open:microphones",
+        "place:BOX-3",
+        "hold:BOX-3 left",
+        "gap:torso/BOX-3",
+        "maker:BOX-3 in bracket",
+    ):
+        assert status(case, key) == "open", key
+    assert status(case, "maker:BOX-3 size") == "FAIL"
+    assert status(case, "hole:base screws") == "ok"
 
 
 @pytest.mark.parametrize("below", [17.6, 42.6])
@@ -1202,6 +1269,7 @@ def cad_check(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str
         left: Any = EMPTY,
         shell: Any = None,
         depth: float = 18.8,
+        width: float = 66.0,
         sink: float = 15.1,
         shelf: bool = False,
     ) -> tuple[int, str]:
@@ -1215,7 +1283,7 @@ def cad_check(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str
         shell = shell or Body()
         shell.left = left
         case.__dict__.update(BRACKET_W=70.5, BRACKET_D=depth, BRACKET_H=22.5 + 18.8 - depth)
-        case.__dict__.update(BOX_SINK=sink, BOX_Z=0.5 - sink)
+        case.__dict__.update(BOX_W=width, BOX_H=61.0, BOX_D=16.6, BOX_SINK=sink, BOX_Z=30.5 - sink)
         if shelf:
             case.__dict__["BRACKET_SCREW_OFFSET"] = 6.5
         case.__dict__.update(box_y=lambda: 0.0, PARTS=makers, head_outer=lambda: shell, torso_solid=Body)
@@ -1275,6 +1343,11 @@ def test_the_cad_check_fails_for_an_unusable_body(cad_check: CadCheck, body: Any
     if body is not None:
         code, text = cad_check({"ring": Body()}, shell=body)
         assert code == 1 and "NOT CHECKED BOX-3 outside the case" in text
+
+
+def test_the_cad_check_rejects_a_narrow_box(cad_check: CadCheck) -> None:
+    code, text = cad_check({"ring": Body()}, width=64)
+    assert code == 1 and "NOT CHECKED BOX-3 main unit" in text
 
 
 def test_the_cad_check_fails_with_a_bracket_that_lies_down(cad_check: CadCheck) -> None:

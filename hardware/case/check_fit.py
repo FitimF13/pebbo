@@ -87,6 +87,10 @@ def main() -> int:
         print("NOT CHECKED: the source has no parts")
         return 1
     failed, worst = False, 0.0
+    wrong_box = maker.box_problem(case.BOX_W, case.BOX_D, case.BOX_H)
+    if wrong_box:
+        failed = True
+        print(f"NOT CHECKED BOX-3 main unit: {wrong_box}")
     wrong = maker.bracket_problem(case.BRACKET_W, case.BRACKET_D, case.BRACKET_H)
     sink = case.Z_HEAD - case.BRACKET_DROP - (case.BOX_Z - case.BOX_H / 2)
     if not maker.seat_fits(case.BOX_SINK, sink):

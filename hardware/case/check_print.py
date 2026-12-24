@@ -161,7 +161,8 @@ class Case:
         s.give("box_front_y", self.box_front)
         self.box_y = self.box_front + s["BOX_D"] / 2
         self.box_back = self.box_front + s["BOX_D"]
-        self.box3 = box((0, self.box_y, s["BOX_Z"]), (s["BOX_W"], s["BOX_D"], s["BOX_H"]))
+        self.box_problem = maker.box_problem(s["BOX_W"], s["BOX_D"], s["BOX_H"])
+        self._box3 = box((0, self.box_y, s["BOX_Z"]), (s["BOX_W"], s["BOX_D"], s["BOX_H"]))
         self.bracket_top = s["Z_HEAD"] - s["BRACKET_DROP"]
         self.bracket = box(
             (0, self.box_y, self.bracket_top - s["BRACKET_H"] / 2),
@@ -175,6 +176,15 @@ class Case:
             (s["SCREW_R"] * math.cos(math.radians(a)), s["SCREW_R"] * math.sin(math.radians(a)))
             for a in s.series("SCREW_ANGLES")
         ]
+
+    def require_box(self) -> None:
+        if self.box_problem:
+            raise NotCheckable(self.box_problem)
+
+    @property
+    def box3(self) -> Mesh:
+        self.require_box()
+        return self._box3
 
     @cached_property
     def bracket_problem(self) -> str:
@@ -294,6 +304,7 @@ def check_mesh(name: str, mesh: Mesh, pieces: int = 1, rays: Rays | None = None)
 
 def check_place(case: Case) -> Iterator[Result]:
     """The visor and the plunger must agree on where the BOX-3 stands."""
+    case.require_box()
     low, high = bounds(case.parts["mute_plunger"])
     x, y = case.source.series("mute_xy", 2)
     off = max(abs(float(low[X] + high[X]) / 2 - x), abs(float(low[Y] + high[Y]) / 2 - y))
@@ -382,7 +393,11 @@ def check_mirror(case: Case, kind: str) -> Iterator[Result]:
 def check_overlaps(case: Case) -> Iterator[Result]:
     """No two solids may share space, bought parts included."""
     solids = {name: mesh for name, mesh in case.parts.items() if name in case.closed}
-    solids |= {"BOX-3": case.box3, "bracket": case.bracket, "LED ring": case.led_ring}
+    solids |= {"bracket": case.bracket, "LED ring": case.led_ring}
+    if case.box_problem:
+        yield Result("open", "overlap:BOX-3", f"not checked: {case.box_problem}")
+    else:
+        solids["BOX-3"] = case.box3
     if case.bracket_problem:
         del solids["bracket"]
         yield Result("open", "overlap:bracket", f"not checked: {case.bracket_problem}")
@@ -593,6 +608,7 @@ def through_wall(mesh: Mesh, front: float, back: float, z: float) -> bool:
 def check_bracket_wall(case: Case) -> Iterator[Result]:
     """Find a common wall immediately behind the bracket, on both sides and above the slot."""
     key, half = "maker:bracket wall", maker.BRACKET_HOLES_APART / 2
+    case.require_box()
     rear = float(bounds(case.bracket)[1][Y])
     z = case.bracket_top - maker.BRACKET_HOLES_BELOW_TOP
     for name in ("torso", "head_front", "head_back"):
@@ -626,6 +642,7 @@ BRACKET_CHECKS = {
 
 def check_button(case: Case) -> Iterator[Result]:
     """The tip of the plunger must stand on the mute button only, not on the housing around it."""
+    case.require_box()
     mesh = case.solid("mute_plunger")
     corners = mesh.reshape(-1, 3)
     bottom = corners[:, Z].min()
@@ -727,8 +744,15 @@ def check_holes(case: Case, name: str) -> Iterator[Result]:
         level = {"base": s["BASE_H"] / 2, "ring": s["Z_RING"] + 2, "torso": s["Z_TORSO"] + 2}[part]
         holes = [(part, x, y, level) for x, y in case.bolts]
     elif name == "head screws":
-        level = s["Z_HEAD"] - s["TORSO_PLATE"] / 2
-        holes = [("torso", x, y, level) for x, y in case.head_screws.values()]
+        torso = case.solid("torso")
+        for x, y in case.head_screws.values():
+            try:
+                seat, top = head_seat(case, x, y)
+            except NotCheckable as error:
+                yield result(False, "hole:head screws", str(error))
+                return
+            require_shank(torso, x, y, seat, top)
+            holes.append(("torso", x, y, (seat + top) / 2))
     elif name == "head inserts":
         for x, y in case.head_screws.values():
             holes.append(("head_front" if y < case.split else "head_back", x, y, s["Z_HEAD"] + 4))
@@ -741,12 +765,9 @@ def check_holes(case: Case, name: str) -> Iterator[Result]:
     widths = []
     for part, x, y, z in holes:
         mesh = case.solid(part)
-        if name.endswith("screws"):
-            if part == "torso":
-                require_shank(mesh, x, y, s["Z_HEAD"] - s["TORSO_PLATE"], s["Z_HEAD"])
-            else:
-                low_z, high_z = (float(corner[Z]) for corner in bounds(mesh))
-                require_shank(mesh, x, y, low_z, high_z)
+        if name in ("base screws", "ring screws"):
+            low_z, high_z = (float(corner[Z]) for corner in bounds(mesh))
+            require_shank(mesh, x, y, low_z, high_z)
         for axis in (X, Y):
             low, high = free_span(mesh, (x, y, z), axis)
             widths.append(high - low)
@@ -776,7 +797,7 @@ def check_base_screws(case: Case) -> Iterator[Result]:
         beside = x + s["CLEAR_M3"] / 2 + 0.6  # on the ring the head of the screw rests on
         seat = min(depth for depth in hits(case.solid("base"), (beside, y, 0), Z) if depth > 1.0)
         grips.append(seat + length - s["Z_TORSO"])
-        require_shank(case.solid("torso"), x, y, s["Z_TORSO"], seat + length)
+        require_shank(case.solid("torso"), x, y, seat, seat + length)
         start = (x, y, s["Z_TORSO"] + 0.05)
         depths.append(bore_depth(case.solid("torso"), start, Z, 1, s["INSERT_M3"] + 0.5) + 0.05)
     text = f"M3x{length:.0f} reaches {min(grips):.1f} mm into insert holes {min(depths):.1f} mm deep"
@@ -814,8 +835,9 @@ def check_head_screws(case: Case) -> Iterator[Result]:
             return
         grips.append(length - (top - seat))
         half = case.solid("head_front" if y < case.split else "head_back")
-        require_shank(half, x, y, s["Z_HEAD"], s["Z_HEAD"] + grips[-1])
-        start = (x, y, s["Z_HEAD"] + 0.05)
+        for mesh in (case.solid("torso"), half):
+            require_shank(mesh, x, y, seat, seat + length)
+        start = (x, y, top + 0.05)
         depths.append(bore_depth(half, start, Z, 1, s["INSERT_M3"] + 0.5) + 0.05)
     text = f"M3x{length:.0f} reaches {min(grips):.1f} to {max(grips):.1f} mm into insert holes "
     text += f"{min(depths):.1f} to {max(depths):.1f} mm deep"
@@ -1011,7 +1033,7 @@ def check_pins(case: Case) -> Iterator[Result]:
 
 def check_travel(case: Case) -> Iterator[Result]:
     """How far the cap can be pressed. Whether that is enough depends on the real button."""
-    rest = float(bounds(case.parts["mute_plunger"])[0][Z]) - case.source["BOX_TOP"]
+    rest = float(bounds(case.parts["mute_plunger"])[0][Z] - bounds(case.box3)[1][Z])
     travel = min(drop(case.solid("cap"), case.solid(half)) for half in ("head_front", "head_back"))
     text = f"the cap moves {travel:.2f} mm down until it touches the head, the plunger starts {rest:.2f} mm "
     text += f"above the BOX-3: {travel - rest:.2f} mm are left to press a button that is level with the top"
@@ -1083,7 +1105,7 @@ def drop(upper: Mesh, lower: Mesh, step: float = 0.4) -> float:
 def check_microphones(case: Case) -> Iterator[Result]:
     """The straight way from in front of the head up to the glass of the BOX-3."""
     s, width = case.source, case.bought("MIC_D")
-    port = s["BOX_TOP"] - s["MIC_FROM_TOP"]
+    port = float(bounds(case.box3)[1][Z]) - s["MIC_FROM_TOP"]
     far = float(min(bounds(case.parts[part])[0][Y] for part in ("visor", "head_front"))) - 5
     near = case.box_front
     blocked, margin = [], math.inf
@@ -1101,6 +1123,7 @@ def check_microphones(case: Case) -> Iterator[Result]:
 
 def check_sound(case: Case, step: float = 0.25) -> Iterator[Result]:
     """The opening from the head into the torso must not be smaller than the grille it leads to."""
+    case.require_box()
     s = case.source
     width, depth, back = s["SOUND_W"], s["SOUND_D"], s["SOUND_BACK"]
     if not (0 < width <= s["BOX_W"] <= FARTHEST and 0 < depth / 2 < back < FARTHEST):
@@ -1114,6 +1137,16 @@ def check_sound(case: Case, step: float = 0.25) -> Iterator[Result]:
     window[0][Z], window[1][Z] = s["Z_HEAD"] - s["TORSO_PLATE"], s["Z_HEAD"] + s["WALL"]
     # Free rays outside the body are not a passage. Locate the rim on both sides of the joint.
     for part, dz in (("torso", -s["TORSO_PLATE"] / 2), ("head_back", s["WALL"] / 2)):
+        # A thinner plate in the source must never shorten the path through the exported rim.
+        for side in (-1, 1):
+            rim = (side * (width / 2 + 0.6), middle + depth / 3, 0.0)
+            faces = hits(case.solid(part), rim, Z)
+            if len(faces) < 2 or len(faces) % 2:
+                raise ValueError(f"no measurable thickness at the sound opening in {part}")
+            if part == "torso":
+                window[0][Z] = min(window[0][Z], faces[-2])
+            else:
+                window[1][Z] = max(window[1][Z], faces[1])
         for axis in (X, Y):
             # The head screw bosses project into the middle of the slot. Look near its back edge
             # for the full width. Their material still counts against the clear area below.
@@ -1256,6 +1289,8 @@ def check_orientation(case: Case, name: str) -> Iterator[Result]:
 
 def checks(case: Case) -> Iterator[tuple[str, Callable[[], Iterable[Result]]]]:
     """All checks of the assembly, each one on its own."""
+    if case.box_problem:
+        yield "maker:BOX-3 size", lambda: [result(False, "maker:BOX-3 size", case.box_problem)]
     for key, check in BRACKET_CHECKS.items():
         yield key, partial(check, case)
     yield "maker:mute button", partial(check_button, case)
