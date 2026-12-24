@@ -345,11 +345,15 @@ class HomeStack:
         Running it again keeps data and customisations and returns the same connection. Only
         missing images are downloaded, from the registry of the pinned images, and before
         anything else changes: if a download fails, a stack that runs keeps running as it is.
+
+        Refuses while a snapshot or restore works on the data, and while a restore is unfinished.
+        In the second case it only repairs Pebbo's own files, because the next restore needs them.
         """
         directory = layout.stack_directory(data_dir)
         docker = self._docker(data_dir)
         self._require_docker(docker)
         published = any(service.name == GATEWAY and not service.ended for service in self._services(docker))
+        self._require_room_to_write(docker)
         if not published:
             for port in (self.settings.port, MUSIC_ASSISTANT_PORT):
                 if not self._port_free(port):
@@ -365,17 +369,21 @@ class HomeStack:
                     f"{image.name} could not be downloaded from {images.REGISTRY_HOSTS[0]}. Nothing was "
                     "updated. Check the internet connection and run setup again.",
                 )
+        # Again, because downloads take minutes.
+        unfinished = self._require_room_to_write(docker)
         stamp = self._stamp()
         stopped = []
-        if self._images_change(docker):
+        if not unfinished and self._images_change(docker):
             stopped = self._snapshot(docker, f"{stamp}-before-update", resume=False)
         try:
-            layout.write(directory, self.settings, stamp)
+            layout.write(directory, self.settings, stamp, data=not unfinished)
         except OSError as error:
             message = f"The home stack's files cannot be written to {directory} ({type(error).__name__})."
             if stopped:
                 raise HomeStackError(" ".join([message, *self._resume(docker, stopped)])) from None
             raise self._failure(docker, message) from None
+        if unfinished:
+            raise self._incomplete(docker, unfinished)
         self._up(docker)
         try:
             token = self._token(directory)
@@ -428,7 +436,10 @@ class HomeStack:
             fix = "Start Docker." if problem == engine.NOT_RUNNING else _ASK_DOCKER
             return [*items, Check("home_stack_docker", "error", message, fix)]
         if problem is not None:
-            return [*items, Check("home_stack_docker", "error", problem, f"Install {_REQUIREMENTS}.")]
+            fix = f"Install {_REQUIREMENTS}."
+            if docker.client_problem() is None:
+                fix = f"{_STOP_NOW}. Then install {_REQUIREMENTS}."  # Stopping works on an older engine.
+            return [*items, Check("home_stack_docker", "error", problem, fix)]
         try:
             found = docker.services()
         except engine.Foreign as error:
@@ -695,16 +706,17 @@ class HomeStack:
         if not names:
             return []
         again = f"{_names(names)} {_verb(names, 'was', 'were')} not started again."
-        try:
-            self._require_no_tool(docker)
-        except HomeStackError as error:
-            return [again, str(error)]
         seal = self._secure(docker)
         if not seal.holds:
             return [
                 again,
                 *replace(seal, outcome="" if seal.outcome == _NOT_STARTED else seal.outcome).sentences,
             ]
+        # Last, right before the start: its command may have given up while the tool works on.
+        try:
+            self._require_no_tool(docker)
+        except HomeStackError as error:
+            return [again, str(error)]
         docker.compose("start", *names, timeout=300)
         seal = self._secure(docker)
         if not seal.holds:
@@ -738,11 +750,31 @@ class HomeStack:
     def _require_data_at_rest(self, docker: engine.Docker) -> None:
         """Refuse to start a service while a snapshot or restore works on the data or left it
         unfinished. The tool comes first: what it has not finished yet is not left over."""
+        self._refuse_beside_a_tool(docker)
+        self._require_complete_data(docker)
+
+    def _refuse_beside_a_tool(self, docker: engine.Docker) -> None:
         try:
             self._require_no_tool(docker)
         except HomeStackError as error:
             raise self._failure(docker, f"{error} Nothing was started.") from None
-        self._require_complete_data(docker)
+
+    def _require_room_to_write(self, docker: engine.Docker) -> list[str]:
+        """Refuse to install while a snapshot or restore works on the data. Returns what a restore
+        that ended left unfinished.
+
+        Then only Pebbo's own files may be repaired, and not even they if that would be an update:
+        the versions that fit the data stay until the data is complete.
+        """
+        self._refuse_beside_a_tool(docker)
+        left = unfinished_restores(docker.directory)
+        named = self._named_images(docker)
+        if left and named and any(image.reference not in named for image in images.IMAGES):
+            raise self._incomplete(docker, left)
+        return left
+
+    def _incomplete(self, docker: engine.Docker, left: list[str]) -> HomeStackError:
+        return self._failure(docker, f"{_unfinished(left)} Nothing was started. {_FINISH}")
 
     def _missing_images(self, docker: engine.Docker) -> list[str]:
         """The images the installed compose file names and Docker says it does not have."""
@@ -792,7 +824,7 @@ class HomeStack:
             return
         running = {service.name for service in self._services(docker) if service.state == "running"}
         if not {HOME_ASSISTANT, MUSIC_ASSISTANT} <= running:
-            raise self._failure(docker, f"{_unfinished(left)} Nothing was started. {_FINISH}")
+            raise self._incomplete(docker, left)
 
     def _rejoin(self, docker: engine.Docker) -> bool:
         """Restart a service that still holds on to the network of a sandbox that restarted since,

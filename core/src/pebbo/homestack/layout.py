@@ -338,21 +338,26 @@ def _write(path: Path, text: str, mode: int) -> None:
     os.replace(_prepare(path, text, mode), path)
 
 
-def write(directory: Path, settings: Settings, stamp: str) -> list[str]:
+def write(directory: Path, settings: Settings, stamp: str, *, data: bool = True) -> list[str]:
     """Create the stack directory and bring its files up to date. Returns what changed.
 
     A managed file that differs is copied to ``replaced/<stamp>/`` and then replaced in one
     step by its new version, which is complete on disk before any file in use is touched. A
     failure, a full disk for example, therefore leaves no file missing or half written.
     Nothing is deleted. The stack's folder is kept to the owner's account.
+
+    Without ``data`` the two services' folders are left alone, also when they are missing: a
+    restore that did not finish may have moved them and still needs their places free.
     """
     managed, seeded = pending(directory, settings)
+    if not data:
+        seeded = []
     # Other accounts on this computer get no way into the stack's folder. The containers do
     # not need one: Docker mounts each folder and file by itself.
     for private in (directory, *(directory / name for name in PRIVATE_DIRECTORIES)):
         private.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(private, 0o700)
-    for name in DIRECTORIES:
+    for name in DIRECTORIES if data else ():
         (directory / name).mkdir(parents=True, exist_ok=True)
     texts = managed_files(settings)
     prepared: dict[str, Path] = {}

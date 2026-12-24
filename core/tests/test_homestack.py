@@ -11,8 +11,10 @@ import io
 import json
 import os
 import re
+import shutil
 import struct
 import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +27,7 @@ import pytest
 from pebbo import netguard
 from pebbo.homestack import HomeStack, HomeStackError, Settings, images, layout
 from pebbo.homestack import __main__ as cli
+from pebbo.homestack import docker as engine
 from pebbo.homestack import stack as stack_module
 from pebbo.homestack.container import snapshot
 from pebbo.homestack.docker import Completed, NotLocal, Service
@@ -785,7 +788,7 @@ def test_an_engine_that_became_too_old_starts_nothing_but_can_still_stop(
     assert (
         check.status == "error" and "reach a port that is published for this computer only" in check.message
     )
-    assert check.fix == f"Install {REQUIREMENTS}."
+    assert check.fix == f"{STOP_NOW}. Then install {REQUIREMENTS}."
     for action in ("start", "restart", "snapshot"):
         with pytest.raises(HomeStackError, match=r"older than 28\.3\.3"):
             getattr(stack, action)(tmp_path)
@@ -1693,6 +1696,186 @@ def test_restart_looks_for_a_tool_again_right_before_it_restarts(
         stack.restart(tmp_path)
     assert docker.compose("restart") == [] and len(docker.compose("up")) == ups
     assert states(docker) == ["exited"] * 2
+
+
+# The command that began a restore is gone, but what it started is not: ``install`` in between.
+
+
+def folders(root: Path) -> list[str]:
+    return sorted(path.relative_to(root).as_posix() for path in root.rglob("*") if path.is_dir())
+
+
+def move(source: Any, target: Any, replace: Callable[[Any, Any], None] = os.replace) -> None:
+    """Rename a folder. Windows refuses for a moment while another program, such as a virus
+    scanner, still looks at the files written to it."""
+    for _ in range(50):
+        try:
+            return replace(source, target)
+        except PermissionError:
+            time.sleep(0.1)
+    replace(source, target)
+
+
+def swap_away(directory: Path, *names: str) -> None:
+    """The state in the middle of a restore: folders moved out, the new ones not in place."""
+    for name in names:
+        kept, waiting = directory / "replaced" / "synthetic", directory / ".restore-synthetic"
+        kept.mkdir(exist_ok=True)
+        waiting.mkdir(exist_ok=True)
+        shutil.copytree(directory / name, waiting / name)
+        move(directory / name, kept / name)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_install_does_not_get_in_the_way_of_a_restore_that_swaps_the_folders(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    stack = make(docker, home)
+    first = stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+    notes = directory / "homeassistant" / "notes.yaml"
+    notes.write_text("before\n", encoding="utf-8")
+    name = stack.snapshot(tmp_path)
+    notes.write_text("after\n", encoding="utf-8")
+    stack.stop(tmp_path)
+    docker.containers["snapshot"] = {"State": "running", "Health": "", "StartedAt": "synthetic"}
+    changes, real, seen = len(docker.changes()), os.replace, []
+
+    def replace(source: Any, target: Any) -> None:
+        seen.append(Path(target).name)
+        if fails and len(seen) == 4:  # The second folder cannot be put in place, so all goes back.
+            raise PermissionError("synthetic")
+        move(source, target, real)
+        # After every single step somebody runs setup again.
+        monkeypatch.setattr(os, "replace", real)
+        before = tree(directory), folders(directory)
+        with pytest.raises(HomeStackError, match=r"still runs in Docker\. .* Nothing was started\."):
+            stack.install(tmp_path)
+        assert (tree(directory), folders(directory)) == before
+        monkeypatch.setattr(os, "replace", replace)
+
+    monkeypatch.setattr(os, "replace", replace)
+    if fails:
+        with pytest.raises(snapshot.SnapshotError, match="The data is as it was"):
+            snapshot.restore(directory, name, "20270102T000000Z")
+    else:
+        snapshot.restore(directory, name, "20270102T000000Z")
+    monkeypatch.setattr(os, "replace", real)
+
+    assert len(seen) == (7 if fails else 4) and len(docker.changes()) == changes
+    assert notes.read_text(encoding="utf-8") == ("after\n" if fails else "before\n")
+    assert not list(directory.glob(".restore-*")) and (directory / "music-assistant").is_dir()
+    docker.containers["snapshot"]["State"] = "exited"
+    assert stack.install(tmp_path) == first and states(docker) == ["running"] * 2
+
+
+@pytest.mark.parametrize("fault", ["", *FAULTS, "sandbox"])
+@pytest.mark.parametrize("tool", ["running", "paused", "synthetic", "exited"])
+@pytest.mark.parametrize("missing", [(HOME_ASSISTANT,), (HOME_ASSISTANT, MUSIC_ASSISTANT)])
+def test_install_touches_nothing_while_a_restore_is_at_work_or_unfinished(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, missing: tuple[str, ...], tool: str, fault: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+    swap_away(directory, *missing)
+    docker.containers["snapshot"] = {"State": tool, "Health": "", "StartedAt": "synthetic"}
+    docker.containers[MUSIC_ASSISTANT].update(State="exited", Health="")
+    if fault == "sandbox":
+        docker.containers[SANDBOX]["Health"], message = "unhealthy", INSIDE
+    else:
+        message = open_up(docker, fault) if fault else ""
+    before, changes = (tree(directory), folders(directory)), len(docker.changes())
+
+    said = "A restore did not finish" if tool == "exited" else "still runs in Docker"
+    with pytest.raises(HomeStackError, match=f"{said}.* Nothing was started") as raised:
+        stack.install(tmp_path)
+
+    assert (tree(directory), folders(directory)) == before
+    assert not any((directory / name).exists() for name in missing)
+    # The only thing it may do: stop what runs on an open stack.
+    assert len(docker.changes()) == changes + bool(fault) and message in str(raised.value)
+    assert docker.stops() == ([(30, [HOME_ASSISTANT])] if fault else [])
+    assert docker.containers["snapshot"]["State"] == tool
+
+
+@pytest.mark.parametrize("left", ["tool", "folder"])
+def test_install_looks_again_after_the_downloads(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch, left: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    stack.stop(tmp_path)
+    directory = tmp_path / "home-stack"
+    docker.images.discard(images.MUSIC_ASSISTANT.reference)
+    real = engine.Docker.pull
+
+    def pull(self: engine.Docker, reference: str) -> Completed:
+        swap_away(directory, HOME_ASSISTANT)
+        state = "running" if left == "tool" else "exited"
+        docker.containers["snapshot"] = {"State": state, "Health": "", "StartedAt": "synthetic"}
+        return real(self, reference)
+
+    monkeypatch.setattr(engine.Docker, "pull", pull)
+    ups = len(docker.compose("up"))
+    with pytest.raises(HomeStackError, match="still runs" if left == "tool" else "did not finish"):
+        stack.install(tmp_path)
+    assert not (directory / HOME_ASSISTANT).exists() and len(docker.compose("up")) == ups
+
+
+@pytest.mark.parametrize("damage", ["missing", "broken"])
+def test_install_repairs_what_a_restore_needs_and_leaves_the_data_to_it(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, damage: str
+) -> None:
+    stack = make(docker, home)
+    first = stack.install(tmp_path)
+    name = stack.snapshot(tmp_path)
+    stack.stop(tmp_path)
+    directory = tmp_path / "home-stack"
+    swap_away(directory, MUSIC_ASSISTANT)
+    compose, tools = directory / "compose.yaml", directory / "tools" / "snapshot.py"
+    wanted = compose.read_bytes(), tools.read_bytes()
+    tools.unlink()
+    if damage == "missing":
+        compose.unlink()
+    else:
+        compose.write_text("broken: [\n", encoding="utf-8")
+    ups = len(docker.compose("up"))
+    with pytest.raises(HomeStackError):
+        stack.restore(tmp_path, name)
+
+    with pytest.raises(HomeStackError, match="A restore did not finish"):
+        stack.install(tmp_path)
+    assert (compose.read_bytes(), tools.read_bytes()) == wanted
+    assert not (directory / MUSIC_ASSISTANT).exists() and len(docker.compose("up")) == ups
+
+    stack.restore(tmp_path, name)
+    assert (directory / MUSIC_ASSISTANT).is_dir() and not list(directory.glob(".restore-*"))
+    assert stack.install(tmp_path) == first
+
+
+@pytest.mark.parametrize("missing", [HOME_ASSISTANT, MUSIC_ASSISTANT])
+def test_an_update_waits_until_the_restore_is_finished(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, missing: str
+) -> None:
+    stack = make(docker, home)
+    first = stack.install(tmp_path)
+    name = stack.snapshot(tmp_path)
+    stack.stop(tmp_path)
+    directory = tmp_path / "home-stack"
+    earlier = outdated(directory, docker)
+    swap_away(directory, missing)
+    before, changes = (tree(directory), folders(directory)), len(docker.changes())
+
+    with pytest.raises(HomeStackError, match="A restore did not finish"):
+        stack.install(tmp_path)
+
+    assert (tree(directory), folders(directory)) == before and len(docker.changes()) == changes
+    assert (directory / "compose.yaml").read_text(encoding="utf-8") == earlier
+    docker.images.add(images.HOME_ASSISTANT.reference)  # The recorded Docker knows no earlier image.
+    stack.restore(tmp_path, name)
+    assert stack.install(tmp_path) == first
+    assert [entry for entry in stack.snapshots(tmp_path) if entry.endswith("-before-update")]
 
 
 def test_restart_names_the_tool_at_work_before_what_it_left_so_far(
