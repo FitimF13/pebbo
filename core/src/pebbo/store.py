@@ -298,7 +298,19 @@ class Store:
     ) -> None:
         with self._lock, self._db:
             if name is not None and name.strip():
-                self._db.execute("UPDATE people SET name = ? WHERE id = ?", (name.strip(), person_id))
+                changed = self._db.execute(
+                    "UPDATE people SET name = ? WHERE id = ? AND name <> ?",
+                    (name.strip(), person_id, name.strip()),
+                ).rowcount
+                # Another connection can rename a person without ever opening the peer service.
+                # A later change back to the earlier name must not restore the pairing's permission.
+                if (
+                    changed
+                    and self._db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'handoff_people'"
+                    ).fetchone()
+                ):
+                    self._db.execute("DELETE FROM handoff_people WHERE person_id = ?", (person_id,))
                 self._people_revision += 1
             if voice_enabled is not None:
                 self._db.execute(

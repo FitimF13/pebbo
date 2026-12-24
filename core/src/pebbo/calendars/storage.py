@@ -12,11 +12,12 @@ import threading
 import time
 import weakref
 from dataclasses import dataclass
-from datetime import datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
 from pebbo import clock
 from pebbo.calendars.ics import IcsEvent, occurrences
+from pebbo.calendars.times import spoken_time
 from pebbo.store import Store
 
 SCHEMA = """
@@ -180,6 +181,9 @@ class CalendarBook:
         zone = start.tzinfo or clock.timezone()
         found: list[Occurrence] = []
         for event in self.events(person_ids):
+            if event.source_id is None:
+                found.extend(_local_occurrences(event, start, end, zone))
+                continue
             event_zone = _zone(event.time_zone)
             first = datetime.fromtimestamp(event.starts_at, event_zone)
             duration = timedelta(seconds=(event.ends_at - event.starts_at)) if event.ends_at else timedelta(0)
@@ -187,7 +191,7 @@ class CalendarBook:
             for moment in occurrences(first, event.rrule, start, end, duration=duration, exdates=skipped):
                 local = moment.astimezone(zone)
                 found.append(Occurrence(event, local, local + duration if event.ends_at else None))
-        return sorted(found, key=lambda o: (not o.all_day, o.start))
+        return sorted(found, key=lambda o: (not o.all_day, o.start.timestamp()))
 
     def replace_source_events(self, source_id: int, person_id: int | None, events: list[IcsEvent]) -> int:
         """Swap the events of a subscription for freshly read ones."""
@@ -281,6 +285,43 @@ class CalendarBook:
         )
 
 
+def _local_occurrences(
+    event: CalendarEvent, start: datetime, end: datetime, zone: tzinfo
+) -> list[Occurrence]:
+    """Keep stored instants for single appointments and civil starts for a series."""
+    lower, upper = start.timestamp(), end.timestamp()
+    finish = event.ends_at
+    if not event.rrule:
+        if event.starts_at >= upper:
+            return []
+        if finish is None or finish <= event.starts_at:
+            if event.starts_at < lower:
+                return []
+        elif finish <= lower:
+            return []
+        begins = datetime.fromtimestamp(event.starts_at, zone)
+        ends = datetime.fromtimestamp(finish, zone) if finish is not None else None
+        return [Occurrence(event, begins, ends)]
+
+    event_zone = _zone(event.time_zone)
+    first = datetime.fromtimestamp(event.starts_at, event_zone)
+    skipped = tuple(datetime.fromtimestamp(stamp, event_zone) for stamp in event.exdates)
+    duration = timedelta(seconds=finish - event.starts_at) if finish is not None else timedelta()
+    if event.all_day and finish is not None:
+        duration = datetime.fromtimestamp(finish, event_zone).date() - first.date()
+    # Ask the recurrence engine for starts, including those before the window that
+    # could still overlap it. Only whole days advance on the local clock.
+    basis = event_zone if event.all_day else UTC
+    earliest = start.astimezone(basis) - duration
+    found = []
+    for moment in occurrences(first, event.rrule, earliest, end.astimezone(UTC), exdates=skipped):
+        until = (moment.astimezone(basis) + duration).astimezone(zone) if finish is not None else None
+        if until is not None and duration > timedelta() and until.timestamp() <= lower:
+            continue
+        found.append(Occurrence(event, moment.astimezone(zone), until))
+    return found
+
+
 def _zone(name: str | None) -> tzinfo:
     if name:
         try:
@@ -323,4 +364,4 @@ def spoken_occurrence(occurrence: Occurrence) -> str:
     """An appointment as Pebbo says it, for example "um 09:00 Zahnarzt" or "ganztägig Ferien"."""
     if occurrence.all_day:
         return f"ganztägig {occurrence.title}"
-    return f"um {occurrence.start.strftime('%H:%M')} {occurrence.title}"
+    return f"um {spoken_time(occurrence.start)} {occurrence.title}"
