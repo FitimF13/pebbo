@@ -340,6 +340,8 @@ class ActionGate(FrameProcessor):
         self._answer = ""
         # Until when a confirmation that was handed to speech synthesis counts as still to come.
         self._unheard_until = 0.0
+        # How much speech had never been understood when it was handed over (``Floor.lost``).
+        self._lost = 0
         self._person_speaking = False
         self._pauses: set[asyncio.Task[None]] = set()
 
@@ -369,12 +371,12 @@ class ActionGate(FrameProcessor):
         if turn != self._turn or not self._unheard_until:
             return
         if self._floor.open:
-            self._later(self._heard_once_understood(turn))
+            self._later(self._heard_once_understood(turn, self._lost))
         else:
-            self._was_heard(clearly=True)
+            self._was_heard(clearly=self._floor.lost == self._lost)
 
-    async def _heard_once_understood(self, turn: int) -> None:
-        clearly = await self._floor.understood()
+    async def _heard_once_understood(self, turn: int, lost: int) -> None:
+        clearly = await self._floor.understood(lost)
         if turn == self._turn and self._unheard_until:
             self._was_heard(clearly=clearly)
 
@@ -409,6 +411,7 @@ class ActionGate(FrameProcessor):
             return
         say, self._after = self._after, ""
         self._unheard_until = time.monotonic() + _SPOKEN_AT_MOST_SECONDS
+        self._lost = self._floor.lost
         turn = self._turn
         for frame in (ConfirmationFrame(turn), TTSSpeakFrame(say), ConfirmationFrame(turn, ends=True)):
             await self.push_frame(frame)
@@ -423,6 +426,8 @@ class ActionGate(FrameProcessor):
 
     async def _say_after_pause(self, turn: int, pause: float) -> None:
         await asyncio.sleep(pause)
+        if turn != self._turn or not self._after:
+            return  # A new turn has begun, or it was said already.
         await self._floor.understood()
         if turn == self._turn and self._answer_ended and not self._floor.open:
             await self._say_after()
@@ -497,6 +502,7 @@ class ActionAgent:
         *,
         unsure: bool = False,
         cuts: int | None = None,
+        lost: int | None = None,
     ) -> list[tuple[str, ToolResult]]:
         """Decide what to do after a sentence and do it.
 
@@ -507,7 +513,8 @@ class ActionAgent:
 
         ``cuts`` is how often Pebbo had been cut off when the sentence was taken up. A tool that
         asks for consent is not started if the person has spoken again since (see
-        :meth:`ToolContext.cut_off`).
+        :meth:`ToolContext.cut_off`). ``lost`` is how often speech had not been understood by then.
+        If more was lost since, it may have been a stop, so such a tool is not started either.
 
         When the decision fails, nothing is done and the results hold :data:`UNDECIDED`. A
         sentence about a routine only does that (see :func:`pebbo.routines.tools.one_step`);
@@ -521,6 +528,7 @@ class ActionAgent:
             allowed=self._allowed,
             floor=self._floor,
             cuts=cuts,
+            lost=lost,
             origin=self._origin,
             pairing=self._pairing,
         )
@@ -696,6 +704,7 @@ class PersonalContext(FrameProcessor):
         super().__init__()
         self._state = state
         self.on_history_dropped = on_history_dropped
+        self._floor = floor
         if floor is not None:
             floor.owes, floor.on_cut = self._owes, self._cut_off
         self._agent = ActionAgent(state, llm_base_url, decision_model or llm_model, registry, floor=floor)
@@ -802,8 +811,9 @@ class PersonalContext(FrameProcessor):
             said = [dict(m) for m in self._view(context) if isinstance(m, dict)]
             # Taken here, not when the task starts: whoever speaks from now on cuts this turn off.
             cuts = self._state.routines.cuts
+            lost = self._floor.lost if self._floor is not None else None
             task = asyncio.create_task(
-                self._act_and_confirm(turn, self._speaker, said, unsure=self._unsure, cuts=cuts)
+                self._act_and_confirm(turn, self._speaker, said, unsure=self._unsure, cuts=cuts, lost=lost)
             )
             self._acting = task
             self._background.add(task)
@@ -988,12 +998,19 @@ class PersonalContext(FrameProcessor):
         return True
 
     async def _act_and_confirm(
-        self, turn: int, speaker: Person | None, messages: list[dict[str, Any]], *, unsure: bool, cuts: int
+        self,
+        turn: int,
+        speaker: Person | None,
+        messages: list[dict[str, Any]],
+        *,
+        unsure: bool,
+        cuts: int,
+        lost: int | None,
     ) -> None:
         results: list[tuple[str, ToolResult]] = []
         talk = self._state.routines
         try:
-            results = await self._agent.act(speaker, messages, unsure=unsure, cuts=cuts)
+            results = await self._agent.act(speaker, messages, unsure=unsure, cuts=cuts, lost=lost)
         finally:
             say = confirmation(results)
             if turn == self._number:

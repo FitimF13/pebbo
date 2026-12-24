@@ -87,6 +87,10 @@ HOLD_WORDS = frozenset({"warte", "wart", "moment", "momentchen", "sekunde"})
 _HOLD_FILLERS = frozenset({"mal", "bitte", "kurz", "eine", "einen", "ganz", "doch", "noch", "pebbo"})
 _HOLD_MAX_WORDS = 4
 
+# A single word said while Pebbo is busy, such as "Morgen", starts no turn. It is kept this long for
+# what the person says next, because it can change it: "Morgen ... mach das Küchenlicht an".
+LOOSE_WORD_SECONDS = 5.0
+
 _WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
 
 
@@ -175,6 +179,8 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
     A person's turn can have several parts, each with its own transcript. Once it holds something
     they said, a short word or echo after it no longer clears it: what was said before belongs to
     it, also while the turn before is still being worked on. "Stopp" and "Warte mal" still do.
+    A single word that is no short word, said while Pebbo is busy, starts no turn and does not cut
+    Pebbo off, but the turn that follows within ``LOOSE_WORD_SECONDS`` begins with it.
 
     ``ends_speech`` is for a conversation without the wake phrase:
     the wake strategy, which otherwise interrupts Pebbo on "Stopp", is not there.
@@ -198,6 +204,8 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         self._awaiting_reply_until = 0.0
         # Whether a turn is open, and whether something the person said in it is kept.
         self._turn_open = self._turn_has_words = False
+        # When a single word was last kept for a turn that has not begun.
+        self._loose_since: float | None = None
 
     @property
     def busy(self) -> bool:
@@ -221,6 +229,9 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
         elif isinstance(frame, VADUserStartedSpeakingFrame):
+            loose = self._loose_since
+            if loose is not None and time.monotonic() - loose > LOOSE_WORD_SECONDS:
+                await self._forget_words()
             self._floor.speech_started()
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
             self._floor.speech_stopped()
@@ -254,14 +265,18 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         if kind in (Utterance.STOP, Utterance.CONTENT):
             self._floor.cut(stop=kind is Utterance.STOP)
             await self._keep_words()
-        elif not self._turn_has_words:
+        elif self._turn_has_words:
+            pass
+        elif kind is Utterance.BACKCHANNEL and any(word not in BACKCHANNELS for word in words(text)):
+            self._loose_since = time.monotonic()
+        elif self._loose_since is None:
             await self._forget_words()
 
     async def _keep_words(self) -> None:
         """Start a turn with what was said, or go on with the one that is open."""
         await self.report_user_turn_started()
-        self._turn_has_words = self._turn_open
+        self._turn_has_words, self._loose_since = self._turn_open, None
 
     async def _forget_words(self) -> None:
-        self._turn_has_words = False
+        self._turn_has_words, self._loose_since = False, None
         await self.trigger_reset_aggregation()

@@ -22,12 +22,14 @@ from pebbo.approvals.service import ASK_OWNER_YOURSELF
 from pebbo.approvals.storage import approval_book
 from pebbo.routines.talk import OpenQuestion, RoutineTalk
 from pebbo.routines.tools import SAVE_QUESTION
+from pebbo.store import Store
 from pebbo.tools.mcp import DONE
-from pebbo.tools.registry import NOT_HEARD
-from pebbo.voice import assistant, floor
+from pebbo.tools.registry import LISTEN_FIRST, NOT_HEARD, ToolContext
+from pebbo.voice import assistant, backchannel, floor
 from pebbo.voice.assistant import LEFT_UNDONE
 from pebbo.voice.backchannel import Utterance, classify
 from pebbo.voice.floor import Floor
+from pebbo.voice.session import ConversationState
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
@@ -160,6 +162,45 @@ def test_words_that_are_never_understood_leave_the_action_undone(
     play(scene)
 
 
+@pytest.mark.parametrize("order", ["both wait", "the action comes later"])
+def test_lost_words_stop_the_action_whoever_gave_up_on_them(
+    play: Play, monkeypatch: pytest.MonkeyPatch, order: str
+) -> None:
+    monkeypatch.setattr(floor, "TRANSCRIPT_SECONDS", 2.0)
+
+    async def scene(stage: Stage) -> None:
+        # A question about a routine is ready while Sara speaks, so its confirmation waits for her.
+        release = await teach(stage)
+        await stage.start_speaking()
+        release()
+        await stage.until(lambda: stage.routines() == ["draft"])
+        await stage.stop_speaking(stage.sara.id)
+        await asyncio.sleep(0.1)
+        # Before that is understood she speaks again. Her words are a new request, and what she
+        # says after them never gets a transcript.
+        await stage.start_speaking()
+        stage.does(LIGHT)
+        consent = stage.hold("consent")
+        await stage.transcript("Mach das Küchenlicht an", last=False)
+        await stage.stop_speaking(stage.sara.id)
+        await stage.while_thinking("consent")
+        assert stage.floor.open and stage.floor.lost == 0
+        if order == "both wait":
+            consent.set()
+        await stage.until(lambda: stage.floor.lost == 1)
+        await asyncio.sleep(0.1)
+        consent.set()
+        await stage.silence()
+        assert stage.lit() == 0 and stage.played[-1] == NOT_HEARD
+
+        # What is said and understood after that counts again.
+        await stage.say(stage.sara.id, "Mach bitte das Küchenlicht an")
+        await stage.silence()
+        assert stage.lit() == 1
+
+    play(scene)
+
+
 # A turn with several parts --------------------------------------------------------
 
 
@@ -203,6 +244,59 @@ def test_a_short_end_does_not_lose_the_request_it_belongs_to(play: Play, end: st
         await stage.silence()
         assert stage.turns()[before:] == [f"Und am Wochenende erst um acht {end}"]
         assert stage.lit() == 1 and "active" not in stage.routines() and not question(stage)
+
+    play(scene)
+
+
+@pytest.mark.parametrize("between", ["", "Ähm"], ids=["a pause", "a filler"])
+def test_a_single_word_before_a_request_is_not_lost(play: Play, between: str) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        before = len(stage.turns())
+        await stage.say(stage.sara.id, "Morgen")
+        if between:
+            await stage.say(stage.sara.id, between)
+        assert len(stage.turns()) == before, "a single word alone starts no turn"
+        stage.quiet()
+        await stage.say(stage.sara.id, "mach das Küchenlicht an")
+        await stage.until(lambda: len(stage.turns()) > before)
+        release()
+        await stage.silence()
+        words = " ".join(part for part in ("Morgen", between, "mach das Küchenlicht an") if part)
+        assert stage.turns()[before:] == [words]
+
+    play(scene)
+
+
+@pytest.mark.parametrize("why", ["long ago", "Stopp", "only a short word"])
+def test_a_word_that_belongs_to_nothing_is_not_put_before_a_request(
+    play: Play, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        before = len(stage.turns())
+        await stage.say(stage.sara.id, "Mhm" if why == "only a short word" else "Morgen")
+        if why == "long ago":
+            monkeypatch.setattr(backchannel, "LOOSE_WORD_SECONDS", 0.0)
+        elif why == "Stopp":
+            await stage.say(stage.sara.id, "Stopp")
+        release()
+        await stage.silence()
+        stage.quiet()
+        await stage.say(stage.sara.id, "Hey Pebbo, mach das Küchenlicht an")
+        await stage.silence()
+        assert stage.turns()[before:] == ["Hey Pebbo, mach das Küchenlicht an"]
+
+    play(scene)
+
+
+def test_a_single_word_does_not_cancel_the_action_before_it(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        await stage.say(stage.sara.id, "Prima")
+        release()
+        await stage.silence()
+        assert stage.lit() == 1 and stage.played == ["Mach ich!", DONE]
 
     play(scene)
 
@@ -503,6 +597,69 @@ def test_a_late_transcript_is_not_waited_for_twice(monkeypatch: pytest.MonkeyPat
         assert ground.late and not ground.open and await ground.understood()
         ground.transcribed(last=True)
         assert not ground.late
+
+    asyncio.run(scene())
+
+
+def test_everyone_who_waits_for_lost_words_learns_that_they_are_lost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(floor, "TRANSCRIPT_SECONDS", 0.1)
+
+    async def scene() -> None:
+        ground = Floor()
+        began = ground.lost
+        ground.speech_started()
+        first = asyncio.create_task(ground.understood())
+        await asyncio.sleep(0.02)
+        ground.speech_stopped()
+        second = asyncio.create_task(ground.understood(began))
+        assert not await first and not await second
+        # Neither a late transcript nor new words make up for it in the same turn.
+        assert not await ground.understood(began)
+        ground.transcribed(last=True)
+        ground.speech_started()
+        ground.speech_stopped()
+        ground.transcribed(last=True)
+        assert not await ground.understood(began)
+        # For what begins now, nothing is missing.
+        assert await ground.understood(ground.lost)
+
+    asyncio.run(scene())
+
+
+def test_a_later_transcript_does_not_stand_for_lost_words() -> None:
+    ground = Floor()
+    for _piece in range(2):
+        ground.speech_started()
+        ground.speech_stopped()
+    # Speech is transcribed in order, so nothing comes for the first piece any more.
+    ground.transcribed(last=True)
+    assert ground.lost == 1 and not ground.open
+    for _piece in range(2):
+        ground.speech_started()
+        ground.speech_stopped()
+    ground.transcribed(last=False)
+    ground.transcribed(last=True)
+    assert ground.lost == 1 and not ground.open
+
+
+def test_a_tool_that_comes_after_lost_words_is_not_started(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(floor, "TRANSCRIPT_SECONDS", 0.05)
+
+    async def scene() -> None:
+        ground, store = Floor(), Store(":memory:")
+        state = ConversationState(store, recognizer=None)
+        first = ToolContext(store, None, state, floor=ground)
+        ground.speech_started()
+        ground.speech_stopped()
+        assert not await ground.understood(), "someone else waits and gives up"
+        assert first.interrupted() is LISTEN_FIRST
+        halted = await first.halted()
+        assert halted is not None and halted.say == NOT_HEARD
+        again = await first.halted()
+        assert again is not None and again.outcome == "cut off", "nothing else of that turn is started"
+        assert await ToolContext(store, None, state, floor=ground).halted() is None
 
     asyncio.run(scene())
 

@@ -283,7 +283,7 @@ def test_speech_that_begins_while_connecting_is_heard_out_before_the_call(
         server = store.add_mcp_server("Home Assistant", server_url, TOKEN)
         await integrations.refresh_server(server.id)
         sent.clear()
-        member.consent, member.floor = given, floor
+        member.consent, member.floor, member.lost = given, floor, floor.lost
         return (await registry.call("home_assistant_HassTurnOn", {"name": "Stehlampe"}, member)).outcome
 
     outcome = asyncio.run(scene())
@@ -291,7 +291,7 @@ def test_speech_that_begins_while_connecting_is_heard_out_before_the_call(
     assert (outcome, sent.count("HassTurnOn")) == (("cut off", 0) if said == "stop" else ("done", 1))
 
 
-@pytest.mark.parametrize("change", ["nothing", "role", "removed", "tool", "switched off"])
+@pytest.mark.parametrize("change", ["nothing", "role", "removed", "phone", "tool", "switched off"])
 def test_what_changes_while_connecting_counts_before_the_call(
     store: Store, server_url: str, change: str
 ) -> None:
@@ -301,6 +301,8 @@ def test_what_changes_while_connecting_counts_before_the_call(
     registry = ToolRegistry()
     sent: list[str] = []
     ready = False
+    paired = ["the phone the sentence came from"]
+    member.allowed = lambda: bool(paired)
 
     @asynccontextmanager
     async def session(server: McpServer) -> AsyncIterator[Any]:
@@ -309,6 +311,8 @@ def test_what_changes_while_connecting_counts_before_the_call(
                 set_role(store, person, "adult")
             elif ready and change == "removed":
                 store.remove_person(person.id)
+            elif ready and change == "phone":
+                paired.clear()
             elif ready and change == "tool":
                 tool = registry.get(turn_on)
                 assert tool is not None
@@ -330,8 +334,10 @@ def test_what_changes_while_connecting_counts_before_the_call(
     asyncio.run(integrations.refresh_server(server.id))
     ready = True
     outcome = asyncio.run(registry.call(turn_on, {"name": "Stehlampe"}, member)).outcome
-    expected = {"nothing": "done", "role": "denied", "removed": "denied"}.get(change, "changed")
-    assert outcome == expected and sent == (["HassTurnOn"] if change == "nothing" else [])
+    expected = {"nothing": "done", "role": "denied", "removed": "denied", "phone": "revoked"}
+    assert outcome == expected.get(change, "changed") and sent == (
+        ["HassTurnOn"] if change == "nothing" else []
+    )
 
 
 def test_guests_and_non_owners_are_refused_by_the_registry(store: Store, server_url: str) -> None:

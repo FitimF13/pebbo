@@ -12,6 +12,10 @@ what that means, and frames reach them at different moments. They share this obj
   words it has not understood.
 
 Nobody waits unless someone is speaking or a transcript is missing.
+
+Speech that never got a transcript may have been "Stopp". That holds for everyone who asks about
+it, also for whoever asks after somebody else has given up waiting. So the floor counts such speech
+(``lost``), and who started something compares the count with the one from when it began.
 """
 
 from __future__ import annotations
@@ -34,7 +38,11 @@ class Floor:
         self.owes: Callable[[], bool] = lambda: False
         # Called when the person cut Pebbo off, with whether they want it to stop.
         self.on_cut: Callable[[bool], None] = lambda _stop: None
+        # How often speech was never understood. Only grows.
+        self.lost = 0
         self._speaking = False
+        # How many pieces of speech have ended without a transcript so far, and when the last did.
+        self._unread = 0
         self._unread_since: float | None = None
         self._given_up = False
         self._changed = asyncio.Event()
@@ -57,37 +65,55 @@ class Floor:
     def speech_stopped(self) -> None:
         if self._speaking:
             self._speaking, self._unread_since = False, time.monotonic()
+            self._unread += 1
             self._changed.set()
 
     def transcribed(self, *, last: bool) -> None:
-        """A transcript was heard and sorted. ``last`` is false if more speech came after it."""
+        """A transcript was heard and sorted. ``last`` is false if more speech came after it.
+
+        Speech is transcribed piece by piece and in order. Once the last piece has its transcript,
+        an earlier one without any never gets it.
+        """
         self._given_up = False
+        self._unread = max(0, self._unread - 1)
         if last and not self._speaking:
-            self._unread_since = None
+            self.lost += int(self._unread > 0)
+            self._unread, self._unread_since = 0, None
+        self._changed.set()
+
+    def _give_up(self) -> None:
+        """No transcript came. Whoever else waits for it has to know as well."""
+        self.lost += 1
+        self._unread, self._unread_since, self._given_up = 0, None, True
         self._changed.set()
 
     def cut(self, *, stop: bool) -> None:
         """The person spoke again. ``stop`` if they want Pebbo to stop rather than something else."""
         self.on_cut(stop)
 
-    async def understood(self) -> bool:
+    async def understood(self, since: int | None = None) -> bool:
         """Wait until everything begun to be said is understood. False if that took too long.
 
+        ``since`` is what ``lost`` was when the caller's turn began, by default now. If any speech
+        was lost after that, the answer is False, whoever gave up on it and whatever came later.
         Returns at once when nobody is speaking and no transcript is missing.
         """
+        since = self.lost if since is None else since
         started = time.monotonic()
-        while self.open:
+        while self.lost == since:
+            if not self.open:
+                return True
             until = started + SPEECH_SECONDS
             if not self._speaking and self._unread_since is not None:
                 until = min(until, self._unread_since + TRANSCRIPT_SECONDS)
             left = until - time.monotonic()
             if left <= 0:
                 if not self._speaking:
-                    self._unread_since, self._given_up = None, True
+                    self._give_up()
                 return False
             self._changed.clear()
             try:
                 await asyncio.wait_for(self._changed.wait(), left)
             except TimeoutError:
                 continue
-        return True
+        return False

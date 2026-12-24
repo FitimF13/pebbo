@@ -72,8 +72,13 @@ class Listening(Protocol):
     @property
     def open(self) -> bool: ...
 
-    async def understood(self) -> bool:
-        """Wait for it. False if that took too long. Returns at once when there is nothing."""
+    @property
+    def lost(self) -> int:
+        """How often speech was never understood so far."""
+
+    async def understood(self, since: int | None = None) -> bool:
+        """Wait for it. False if that took too long, or if speech was lost after ``since``.
+        Returns at once when there is nothing."""
 
 
 @dataclass
@@ -120,8 +125,12 @@ class ToolContext:
     # How often Pebbo had been cut off in this conversation when the turn began (``talk.cuts``).
     # Left out, it is taken when the context is made.
     cuts: int | None = None
+    # How often speech had never been understood when the turn began (``floor.lost``), likewise.
+    lost: int | None = None
 
     def __post_init__(self) -> None:
+        if self.lost is None and self.floor is not None:
+            self.lost = self.floor.lost
         self.talk = getattr(self.state, "routines", None)
         if self.cuts is None:
             self.cuts = self._cuts_now()
@@ -137,14 +146,17 @@ class ToolContext:
         """Why something the person agreed to must not be sent or saved at this very moment, or
         ``None``. Waits for nothing, so what was checked before still holds afterwards.
 
-        :data:`LISTEN_FIRST` means that someone is speaking, who may be saying stop. Whoever gets
-        it does nothing and hands it back, and the registry starts over once the words are understood.
+        :data:`LISTEN_FIRST` means that someone is speaking, who may be saying stop, or that what
+        was said since the turn began was never understood. Whoever gets it does nothing and hands
+        it back. The registry starts over once the words are understood, or gives the turn up.
         """
         if self.cut_off():
             return ToolResult(ok=False, outcome=CUT_OFF)
         if self.allowed is not None and not self.allowed():
             return ToolResult(ok=False, outcome="revoked")
-        return LISTEN_FIRST if self.floor is not None and self.floor.open else None
+        if self.floor is not None and (self.floor.open or self.floor.lost != self.lost):
+            return LISTEN_FIRST
+        return None
 
     async def halted(self) -> ToolResult | None:
         """Like :meth:`interrupted`, but hears out whoever is speaking first.
@@ -152,9 +164,9 @@ class ToolContext:
         Nobody knows whether they said stop before their words are understood. If they never are,
         nothing is done. Returns without waiting when nobody is speaking.
         """
-        if self.floor is not None and self.floor.open and not self.cut_off():
-            self.look_again = True
-            if not await self.floor.understood():
+        if self.floor is not None and not self.cut_off():
+            self.look_again = self.look_again or self.floor.open
+            if not await self.floor.understood(self.lost):
                 return self.interrupted() if self.cut_off() else self.not_heard()
         stopped = self.interrupted()
         return self.not_heard() if stopped is LISTEN_FIRST else stopped
