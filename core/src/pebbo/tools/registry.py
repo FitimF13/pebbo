@@ -108,8 +108,9 @@ class ToolContext:
     # Set by the registry while it runs a tool: whether the call may still be sent, checked as
     # right before the run and without waiting. For a tool that takes a moment before it sends.
     still_stands: Callable[[], ToolResult | None] | None = None
-    # Set by the approvals when they let a call run: judges it once more by the devices given, for a
-    # tool that reads them again right before it sends. ``None`` as long as nothing changed.
+    # Set by the approvals when they let a call run, with or without an approval: judges it once
+    # more by the devices given, for a tool that reads them again right before it sends. ``None``
+    # as long as nothing changed. Like ``still_stands`` it waits for nothing.
     rejudge: Callable[[list[dict[str, str]] | None], ToolResult | None] | None = None
     # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
     # carries the call out sets it, never a model or a client. It names the channel in approvals

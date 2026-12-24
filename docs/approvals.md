@@ -36,7 +36,7 @@ Pebbo judges a call by the tool, by the devices its arguments reach in the integ
 - **Scripts, and tools Pebbo does not know**, need the owner. This includes every tool of another MCP server, also one the server marks as read-only: Pebbo cannot verify that.
 - **Without a current device list**, every device action except a request to play something needs the owner, even for a lamp and whatever the rules say. A list is current for 30 seconds. If reading it fails, the devices read earlier are not used for this decision.
 - **A device that is not in the list** is refused ("Dieses Gerät finde ich nicht.").
-- **A request to play something** has to reach exactly one available player of the list, otherwise it is refused with the reason and nobody is asked to approve it, also when the list cannot be read. See [choosing a player](smart-home.md#choosing-a-player).
+- **A request to play something** at the home's Home Assistant has to reach exactly one available player of the list, otherwise it is refused with the reason and nobody is asked to approve it, also when the list cannot be read or the server offers none. A rule that refuses the call comes first, without a word about the players. See [choosing a player](smart-home.md#choosing-a-player).
 - **Guests** are refused as soon as a call would need an approval. No request is stored for them.
 - **Actions the agent chose on its own**, without the person asking, are dropped quietly instead of opening a request.
 
@@ -53,7 +53,7 @@ The owner can set what a tool, a device, or a tool on one device needs: `allow`,
 - A rule relaxes only the one thing it was made for: a tool as it was defined then, and one device of the same integration, kind and room that is the only one with its name. When another kind of device takes the name, the device moves to another room, a second device gets the same name, or the name belongs to a device of another integration, the rule stops relaxing anything until the owner sets it again. The rule list marks such a rule as not current.
 - A rule for a name that no device or several devices have when the rule is made relaxes nothing.
 - No rule lets a lock, an alarm, a valve or a cover that does not just shade a room act without an approval. The owner can relax these to `confirm`, so adults confirm on their own phone, but a voice alone never moves them.
-- A rule relaxes no device action whose devices Pebbo cannot work out, because a lock may be among them. That is so for a server that is not named as the home's Home Assistant, for a Home Assistant that offers no device list, while the list cannot be read, and for a device action of Home Assistant that Pebbo does not know. Each such call needs the owner, also with an `allow` rule for the tool.
+- A rule relaxes no device action whose devices Pebbo cannot work out, because a lock may be among them. That is so for a server that is not named as the home's Home Assistant, for a Home Assistant that offers no device list, while the list cannot be read, and for a device action of Home Assistant that Pebbo does not know. Each such call needs the owner, also with an `allow` rule for the tool. A request to play something at the home's Home Assistant is refused then, with or without a rule.
 - What a script or a tool of another server does, its name does not tell. An `allow` rule for one is the owner's own statement that it may run on a spoken sentence, also if it moves a lock.
 
 What a rule knows of a tool is its name, description, parameters, permission and the settings of its server (never the token), as of the last time the server listed its tools. Pebbo does not see what a tool does. A script that is changed in Home Assistant while all of this stays the same is still the tool the rule was made for. An `allow` rule for a script is therefore also the owner's trust in whoever can edit that script.
@@ -87,6 +87,8 @@ If nothing changed, the approval is used up in one database step and the stored 
 - A call that fails is not tried again. Its approval is used up.
 - A call that is cut off, or that was running when the core stopped, is marked as failed and never repeated, because nobody knows whether it took effect.
 - Removing a person removes their waiting requests.
+
+A call to an integration first has to connect, which takes a moment again. Right before an approved call is sent, Pebbo works all of this out once more, also who said yes: the phone the yes came from must still be paired for that person, the owner the control centre acted for must still be the owner, and the phone the request came from must still be paired. For a request to play something the device list is read again in that connection and counts. If anything differs, nothing is sent, the request ends as `failed` with the outcome `not sent`, and the log names the reason as a code. A call that was sent is not taken back.
 
 A call that needs no approval is checked the same way right before it runs: the tool must still be the one that was checked, the phone still paired and the person still allowed. Otherwise Pebbo says "Das hat sich gerade geändert. Sag es bitte noch einmal." or does nothing.
 

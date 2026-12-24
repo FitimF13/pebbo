@@ -20,8 +20,9 @@ Rules:
 - What a call may do without an approval is decided by ``pebbo.approvals``, from the device
   overview of the server (:meth:`McpTools.overview`) and never from what the server says about
   its own tools.
-- A request to play something is sent only for one available player. The devices are read once
-  more for it in the session that sends it (:meth:`McpTools._player_check`).
+- A request to play something at the home's Home Assistant is sent only for one available
+  player. The devices are read once more for it in the session that sends it, and without them
+  nothing is sent (:meth:`McpTools._player_check`).
 
 Pebbo opens a fresh MCP session for each call. On the home network this costs a few
 milliseconds and avoids stale sessions after the server restarts.
@@ -674,18 +675,19 @@ class McpTools:
         """For a request to play something at the home's Home Assistant: what may still stop it.
 
         Between the approvals' look at the devices and the call, a player can go away, or its name
-        can come to mean another one. A server the owner did not name is not judged by its devices.
-        There the owner has approved this very call.
+        can come to mean another one. Without a device list, also at a server that offers none,
+        nothing is sent. A server the owner did not name is not judged by its devices. There the
+        owner has approved this very call, and ``context.still_stands`` is asked as for any tool.
         """
         server = self._store.mcp_server(server_id)
-        if intent not in PLAY_INTENTS or server is None or server_id not in self._live:
-            return None
-        if not is_home(self._store, server):
+        if intent not in PLAY_INTENTS or server is None or not is_home(self._store, server):
             return None
 
         def check(devices: list[dict[str, str]] | None) -> ToolResult | None:
+            # First what the approvals say: a permission, a pairing or a rule that ended meanwhile
+            # is not answered with the state of a player.
             stopped = context.rejudge(devices) if context.rejudge is not None else None
-            if problem := player_problem(intent, arguments, devices):
+            if stopped is None and (problem := player_problem(intent, arguments, devices)):
                 stopped = ToolResult(PLAYER_PROBLEMS[problem], ok=False, outcome="refused")
             live = self._live.get(server_id)
             if stopped is not None and live is not None:
@@ -769,8 +771,8 @@ class McpTools:
         config = json.dumps([server.id, server.name, server.url, server.permission, server.allow_public])
         # Offering Home Assistant's tool names and a device list does not make a server one. Its
         # tools are judged by them only if the owner said that this is the home's Home Assistant.
-        judged = server.id in self._live and is_home(self._store, server)
-        return ToolInfo(intent=known[1], config=config, judged=judged)
+        home = is_home(self._store, server)
+        return ToolInfo(intent=known[1], config=config, judged=home and server.id in self._live, home=home)
 
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         """The devices of a tool source, or ``None`` without a current overview. Never raises.

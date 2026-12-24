@@ -14,8 +14,9 @@ names, the devices its arguments reach in the source's own device overview, and 
   alarms, covers that do not just shade a room, valves and devices of an unknown kind need the
   owner.
 - Playing something at the home's Home Assistant needs exactly one available player of a current
-  overview. Anything else is refused with the reason, also without an overview, so the choice is
-  never left to Home Assistant.
+  overview. Anything else is refused with the reason, also when the overview cannot be read or
+  the server offers none, so the choice is never left to Home Assistant. A rule that refuses the
+  call comes first, so what the owner withdrew is not answered with the state of a player.
 - A rule can make anything stricter. It relaxes only the one thing it was made for: the same
   definition of the tool, and one device of the same source, kind and room that is the only one
   with its name. A lamp's rule never opens a lock that took its name or shares it.
@@ -88,7 +89,8 @@ PLAYER_PROBLEMS = {
         "Welche Lautsprecher bereit sind, sehe ich gerade nicht. Versuch es bitte später noch einmal."
     ),
     "no player chosen": "Auf welchem Lautsprecher soll ich das abspielen?",
-    "unknown target": "Diesen Lautsprecher finde ich nicht.",
+    # The same sentence as for any other device that is not in the overview.
+    "unknown target": "Dieses Gerät finde ich nicht.",
     "unavailable player": "Dieser Lautsprecher ist gerade nicht erreichbar.",
     "several players": "Das passt auf mehrere Lautsprecher. Welchen meinst du?",
 }
@@ -136,6 +138,9 @@ class ToolInfo:
     # the source as the home's Home Assistant, and the source offers an overview of its devices.
     # A name or a device list alone never earns that, because any server can offer both.
     judged: bool
+    # Whether the owner named the source as the home's Home Assistant, also if it offers no
+    # overview of its devices. Then it is not ``judged``, but nothing is played through it either.
+    home: bool = False
 
 
 class ToolSource(Protocol):
@@ -366,6 +371,28 @@ def classify(
     rules: Sequence[Rule],
 ) -> Verdict:
     """What a call needs before it may run."""
+    verdict = _by_tool_and_devices(tool, info, arguments, devices, rules)
+    if info is None or not info.home or info.intent not in PLAY_INTENTS:
+        return verdict
+    own = next((rule for rule in rules if rule.tool == tool.name and not rule.device), None)
+    if verdict.policy == "refuse" and (
+        verdict.reason == "rule" or (own is not None and own.policy == "refuse")
+    ):
+        # The owner refused it. Whoever asks then learns nothing about the players.
+        return verdict
+    # An approval could not make such a call work, so nobody is asked for one.
+    problem = player_problem(info.intent, arguments, devices if info.judged else None)
+    return Verdict("refuse", problem) if problem else verdict
+
+
+def _by_tool_and_devices(
+    tool: Tool,
+    info: ToolInfo | None,
+    arguments: dict[str, Any],
+    devices: Sequence[dict[str, str]] | None,
+    rules: Sequence[Rule],
+) -> Verdict:
+    """What a call needs by its tool, the devices it reaches and the owner's rules."""
     current = definition(tool, info)
     own = next((rule for rule in rules if rule.tool == tool.name and not rule.device), None)
     if info is None or not by_device(info):
@@ -377,11 +404,6 @@ def classify(
         relaxes = own.definition == current and not moves_devices(tool, info)
         return Verdict(own.policy if relaxes else stricter(own.policy, default), "rule")
     base: Policy = own.policy if own is not None else "allow"
-    if info.intent in PLAY_INTENTS and base != "refuse":
-        # An approval could not make such a call work, so nobody is asked for one.
-        problem = player_problem(info.intent, arguments, devices)
-        if problem:
-            return Verdict("refuse", problem)
     if devices is None:
         return Verdict(stricter(base, "owner"), "no overview")
     targets = reached(info.intent, arguments, devices)

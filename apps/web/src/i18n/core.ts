@@ -101,6 +101,15 @@ const KNOWN = new Map<string, Translation>([
     { de: 'Die Adresse muss mit http:// oder https:// beginnen.', en: 'The address must start with http:// or https://.' },
   ],
   same('Das hat nicht geklappt.', 'That did not work.'),
+  // Players
+  same('Dieses Gerät finde ich nicht.', 'I cannot find this device.'),
+  same(
+    'Welche Lautsprecher bereit sind, sehe ich gerade nicht. Versuch es bitte später noch einmal.',
+    'I cannot see right now which speakers are ready. Please try again later.',
+  ),
+  same('Auf welchem Lautsprecher soll ich das abspielen?', 'Which speaker should I play this on?'),
+  same('Dieser Lautsprecher ist gerade nicht erreichbar.', 'This speaker cannot be reached right now.'),
+  same('Das passt auf mehrere Lautsprecher. Welchen meinst du?', 'This fits several speakers. Which one do you mean?'),
 ]);
 
 /** Messages that contain a name or a number, with it as the first group. */

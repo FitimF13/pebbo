@@ -10,18 +10,19 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from mcp.types import CallToolResult, TextContent
-from test_approvals import set_role
+from test_approvals import give_phone, pairing_of, set_role
 
 from pebbo.approvals.policy import PLAYER_PROBLEMS
 from pebbo.approvals.service import ASK_OWNER, REFUSED, UNKNOWN_DEVICE, ApprovalError, Approvals
 from pebbo.store import McpServer, Person, Store
 from pebbo.tools.mcp import McpTools, set_home
-from pebbo.tools.registry import TOOL_CHANGED, ToolContext, ToolRegistry, ToolResult
+from pebbo.tools.registry import OWNER_ONLY, TOOL_CHANGED, ToolContext, ToolRegistry, ToolResult
 
 PLAY, PAUSE, VOLUME = "HassMediaSearchAndPlay", "HassMediaPause", "HassSetVolume"
 LIST = "synthetic-list-1"
@@ -36,7 +37,7 @@ def player(names: str, area: str, state: str = "idle", domain: str = "media_play
 class Home:
     """The home's Home Assistant as a session inside this process."""
 
-    def __init__(self, store: Store) -> None:
+    def __init__(self, store: Store, *, lists_devices: bool = True, named: bool = True) -> None:
         self.devices = [
             player("Portable", "Kitchen", "unavailable"),
             player("Desk Speaker", "Desk"),
@@ -50,22 +51,28 @@ class Home:
         ]
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.readable = True
+        # Whether it offers the tool that lists its devices.
+        self.lists_devices = lists_devices
         # Each runs once, in this order, right before the devices are read.
         self.before_reads: list[Callable[[], object]] = []
+        # Each runs once, in this order, while a session is being opened.
+        self.before_connects: list[Callable[[], object]] = []
         self.store = store
         self.registry = ToolRegistry()
         self.tools = McpTools(store, self.registry, self.session)
         self.approvals = self.registry.guard = Approvals(store, self.registry, self.tools)
         self.server = store.add_mcp_server("Home", "http://127.0.0.1:9/mcp", "stand-in-token")
-        set_home(store, self.server, True)
+        set_home(store, self.server, named)
         asyncio.run(self.tools.refresh_server(self.server.id))
 
     @asynccontextmanager
     async def session(self, _server: McpServer) -> AsyncIterator[Any]:
+        if self.before_connects:
+            self.before_connects.pop(0)()
         yield self
 
     async def list_tools(self, cursor: str | None = None) -> Any:
-        names = ("GetLiveContext", PLAY, PAUSE, VOLUME, "HassTurnOn")
+        names = ("GetLiveContext", PLAY, PAUSE, VOLUME, "HassTurnOn")[not self.lists_devices :]
         tools = [
             SimpleNamespace(name=n, description="Synthetic.", title=None, annotations=None, input_schema={})
             for n in names
@@ -85,6 +92,15 @@ class Home:
         text = json.dumps({"success": True, "result": "\n".join(lines)})
         return CallToolResult(content=[TextContent(type="text", text=text)], is_error=not self.readable)
 
+    def decide(self, waiting: ToolResult, by: Person | None = None, phone: int = 0) -> str:
+        """A yes in the control centre, or on the phone of ``by``. Returns how the request ended."""
+        via, pairing = (f"phone:{phone}", pairing_of(by)) if by is not None else ("control centre", "")
+        number = waiting.data["approval_id"]
+        try:
+            return asyncio.run(self.approvals.decide(number, True, by=by, via=via, pairing=pairing)).status
+        except ApprovalError as error:
+            return error.code
+
     def change(self, names: str, **changes: str) -> None:
         next(device for device in self.devices if device["names"] == names).update(changes)
 
@@ -94,11 +110,15 @@ class Home:
         intent: str = PLAY,
         *,
         allowed: Callable[[], bool] | None = None,
+        phone: int = 0,
         **arguments: Any,
     ) -> ToolResult:
+        """Ask by voice, or through the person's paired phone with this number."""
         if intent == PLAY:
             arguments["search_query"] = LIST
         context = ToolContext(self.store, person, allowed=allowed)
+        if phone and person is not None:
+            context.origin, context.pairing = f"phone:{phone}", pairing_of(person)
         return asyncio.run(self.registry.call(f"home_{intent}", arguments, context))
 
 
@@ -219,7 +239,7 @@ def nothing() -> None:
     [
         (lambda home: home.change("Desk Speaker", state="unavailable"), UNAVAILABLE),
         (lambda home: home.devices.append(player("Desk Speaker", "Hall")), SEVERAL),
-        (lambda home: home.devices.pop(1), PLAYER_PROBLEMS["unknown target"]),
+        (lambda home: home.devices.pop(1), UNKNOWN_DEVICE),
         # The name now belongs to another player than the one that was judged.
         (lambda home: home.change("Desk Speaker", areas="Hall"), TOOL_CHANGED),
         (lambda home: setattr(home, "readable", False), UNREADABLE),
@@ -319,3 +339,118 @@ def test_a_server_that_is_not_the_homes_still_waits_for_the_owner(home: Home, ad
 
 def test_guests_play_nothing_by_default(home: Home) -> None:
     assert (home.ask(None, name="Desk Speaker").outcome, home.sent) == ("denied", [])
+
+
+@pytest.mark.parametrize(
+    ("revoked", "say"),
+    [("role", OWNER_ONLY), ("phone", ""), ("rule", REFUSED), ("home", TOOL_CHANGED)],
+)
+def test_a_withdrawn_permission_is_not_answered_with_the_state_of_a_player(
+    home: Home, owner: Person, revoked: str, say: str
+) -> None:
+    home.store.update_mcp_server(home.server.id, permission="owner")
+    asyncio.run(home.tools.refresh_server(home.server.id))
+    paired = [True]
+
+    def both() -> None:
+        home.change("Desk Speaker", state="unavailable")
+        if revoked == "role":
+            set_role(home.store, owner, "adult")
+        elif revoked == "phone":
+            paired.clear()
+        elif revoked == "rule":
+            home.approvals.book.set_rule("", "desk speaker", "refuse", "", "", "")
+        else:
+            set_home(home.store, home.server, False)
+
+    home.before_reads = [nothing, both]
+    result = home.ask(owner, name="Desk Speaker", allowed=lambda: bool(paired))
+    assert (result.say, home.sent, home.before_reads) == (say, [], [])
+
+
+@pytest.mark.parametrize("ended", ["nothing", "the phone that asked", "the phone that said yes"])
+def test_an_approved_request_needs_both_phones_until_it_is_sent(
+    home: Home, owner: Person, adult: Person, ended: str
+) -> None:
+    asking, deciding = give_phone(home.store, adult), give_phone(home.store, owner)
+    asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
+    waiting = home.ask(adult, name="Desk Speaker", phone=asking)
+    assert (waiting.say, home.sent) == (ASK_OWNER, [])
+
+    def pair_again() -> None:
+        person, phone = (adult, asking) if ended == "the phone that asked" else (owner, deciding)
+        assert home.store.remove_phone(phone)
+        # The same person at once pairs a phone again. It is not the one the request rests on.
+        give_phone(home.store, person, 2)
+
+    if ended != "nothing":
+        home.before_reads = [nothing, pair_again]
+    status = home.decide(waiting, owner, deciding)
+    assert home.before_reads == []
+    assert (status, len(home.sent)) == (("done", 1) if ended == "nothing" else ("failed", 0))
+
+
+def test_a_yes_in_the_control_centre_counts_only_while_there_is_an_owner(
+    home: Home, owner: Person, adult: Person
+) -> None:
+    asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
+    waiting = home.ask(adult, name="Desk Speaker")
+    home.before_reads = [nothing, lambda: set_role(home.store, owner, "adult")]
+    assert (home.decide(waiting), home.sent, home.before_reads) == ("failed", [], [])
+
+
+@pytest.mark.parametrize("intent", [PLAY, PAUSE, "HassTurnOn"])
+def test_every_approved_call_is_checked_again_after_connecting(
+    home: Home, adult: Person, intent: str
+) -> None:
+    asking = give_phone(home.store, adult)
+    asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
+    waiting = home.ask(adult, intent, name="Desk Speaker", phone=asking)
+    assert (waiting.say, home.sent) == (ASK_OWNER, [])
+    # The first session reads the devices for the decision, the second one sends the call.
+    home.before_connects = [nothing, lambda: home.store.remove_phone(asking)]
+    assert (home.decide(waiting), home.sent, home.before_connects) == ("failed", [], [])
+
+
+@pytest.mark.parametrize("selection", [{}, {"name": "Desk Speaker"}, {"area": "Desk"}])
+def test_a_home_assistant_that_lists_no_devices_plays_nothing(selection: dict[str, Any]) -> None:
+    home = Home(Store(":memory:"), lists_devices=False)
+    owner, adult = home.store.add_person("Alex", "owner"), home.store.add_person("Robin", "adult")
+    for person in (adult, owner):
+        result = home.ask(person, **selection)
+        assert (result.say, result.outcome, home.sent) == (UNREADABLE, "refused", [])
+    # Nobody is asked for a yes that could only let Home Assistant choose.
+    assert home.approvals.visible(None) == []
+    # Every other control waits for the owner as before, and a refusing rule needs no reason.
+    assert home.ask(adult, PAUSE, name="Desk Speaker").say == ASK_OWNER
+    asyncio.run(home.approvals.set_rule(f"home_{PLAY}", "", "refuse"))
+    assert (home.ask(adult, **selection).say, home.sent) == (REFUSED, [])
+    home.registry.guard = None
+    assert (home.ask(owner, **selection).say, home.sent) == (UNREADABLE, [])
+
+
+@pytest.mark.parametrize(("named", "status", "sent"), [(True, "invalid", 0), (False, "done", 1)])
+def test_a_yes_from_before_the_home_was_named_plays_nothing_without_a_list(
+    named: bool, status: str, sent: int
+) -> None:
+    home = Home(Store(":memory:"), lists_devices=False, named=False)
+    home.store.add_person("Alex", "owner")
+    waiting = home.ask(home.store.add_person("Robin", "adult"))
+    assert (waiting.say, home.sent) == (ASK_OWNER, [])
+    set_home(home.store, home.server, named)
+    # At a server that is not the home's, the owner's yes is for exactly this call.
+    assert (home.decide(waiting), len(home.sent)) == (status, sent)
+
+
+def test_a_list_that_goes_away_after_the_yes_stops_the_request(home: Home, adult: Person) -> None:
+    asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
+    waiting = home.ask(adult, name="Desk Speaker")
+    home.before_reads = [nothing, lambda: setattr(home, "readable", False)]
+    assert (home.decide(waiting), home.sent, home.before_reads) == ("failed", [], [])
+
+
+def test_the_control_centre_knows_what_is_said_about_players() -> None:
+    known = (Path(__file__).parents[2] / "apps/web/src/i18n/core.ts").read_text(encoding="utf-8")
+    for sentence in {*PLAYER_PROBLEMS.values(), UNKNOWN_DEVICE}:
+        assert f"same(\n    '{sentence}'," in known or f"same('{sentence}'," in known
+    assert PLAYER_PROBLEMS["unknown target"] == UNKNOWN_DEVICE

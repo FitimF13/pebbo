@@ -213,6 +213,23 @@ describe('errors of the core', () => {
     expect(errorMessage('de', de, new CoreError(422, 'A person needs a name.')).text).toBe('Gib einen Namen ein.');
   });
 
+  test('about a player that cannot be chosen are known in both languages', () => {
+    const said = (language: 'de' | 'en', message: string) =>
+      errorMessage(language, language === 'de' ? de : en, new CoreError(409, message)).text;
+    const sentences = {
+      'Dieses Gerät finde ich nicht.': 'I cannot find this device.',
+      'Welche Lautsprecher bereit sind, sehe ich gerade nicht. Versuch es bitte später noch einmal.':
+        'I cannot see right now which speakers are ready. Please try again later.',
+      'Auf welchem Lautsprecher soll ich das abspielen?': 'Which speaker should I play this on?',
+      'Dieser Lautsprecher ist gerade nicht erreichbar.': 'This speaker cannot be reached right now.',
+      'Das passt auf mehrere Lautsprecher. Welchen meinst du?': 'This fits several speakers. Which one do you mean?',
+    };
+    for (const [german, english] of Object.entries(sentences)) {
+      expect(said('de', german)).toBe(german);
+      expect(said('en', german)).toBe(english);
+    }
+  });
+
   test('say who did not confirm a handoff', () => {
     expect(errorMessage('en', en, new NotDelivered('Office'))).toEqual({
       kind: 'generic',
