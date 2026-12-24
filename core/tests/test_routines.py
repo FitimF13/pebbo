@@ -12,6 +12,7 @@ from clients import local_client
 from pebbo import clock
 from pebbo.app import create_app
 from pebbo.presence import PresenceService
+from pebbo.reminders import ReminderScheduler
 from pebbo.routines.engine import NOT_APPROVED, Firing, RoutineEngine, RoutineScheduler, StateChange
 from pebbo.routines.model import RoutineError, describe, parse_weekdays
 from pebbo.routines.storage import Routine, RoutineRun, routine_book
@@ -42,7 +43,7 @@ class Speaker:
     def __init__(self) -> None:
         self.said: list[str] = []
 
-    async def __call__(self, text: str) -> int:
+    async def __call__(self, text: str, _allowed: Callable[[], bool]) -> int:
         self.said.append(text)
         return 1
 
@@ -770,7 +771,7 @@ def test_no_later_step_runs_for_someone_who_got_the_number(store: Store, leaves:
     active = book.activate(routine, owner.id if leaves == "approver" else None)
     assert active is not None
 
-    async def speak(text: str) -> int:
+    async def speak(text: str, _allowed: Callable[[], bool]) -> int:
         said.append(text)
         if len(said) == 1 and leaves != "nobody":
             replace_person(store, mia if leaves == "teacher" else owner)
@@ -807,6 +808,49 @@ def test_a_report_ends_with_the_person_it_is_about(store: Store, leaves: bool) -
     asyncio.run(RoutineEngine(store, registry, speaker).run(routine, Firing("Test"), at(MONDAY, 12)))
 
     assert speaker.said == ([] if leaves else ["Mia hat um neun einen Arzttermin."])
+
+
+def voice_removed(store: Store, person: Person) -> None:
+    store.reset_voice(person.id)
+
+
+def recognition_switched_off(store: Store, person: Person) -> None:
+    store.update_person(person.id, voice_enabled=False)
+
+
+@pytest.mark.parametrize("ends", [None, replace_person, voice_removed, recognition_switched_off])
+@pytest.mark.parametrize("report", [False, True], ids=["words", "report"])
+def test_words_are_not_said_in_a_further_conversation_once_their_person_is_gone(
+    store: Store, ends: Callable[[Store, Person], object] | None, report: bool
+) -> None:
+    mia = store.add_person("Mia", "adult")
+    announcements, said = ReminderScheduler(store), []
+
+    async def first(text: str) -> None:
+        said.append(("first", text))
+        if ends is not None:
+            ends(store, mia)
+
+    async def second(text: str) -> None:
+        said.append(("second", text))
+
+    async def read_calendar(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        return ToolResult("Mia hat um neun einen Arzttermin.")
+
+    announcements.connect(first)
+    announcements.connect(second)
+    registry = ToolRegistry()
+    registry.register(Tool("read_calendar", "Liest Termine.", {"type": "object"}, read_calendar))
+    words = "Mia hat um neun einen Arzttermin."
+    step: dict[str, Any] = {"type": "say", "text": words}
+    if report:
+        step = {"type": "tool", "tool": "read_calendar", "arguments": {}}
+    routine = active_routine(store, mia, actions=[step], report=report)
+
+    engine = RoutineEngine(store, registry, announcements.announce)
+    asyncio.run(engine.run(routine, Firing("Test"), at(MONDAY, 12)))
+
+    assert said == [("first", words), ("second", words)][: 2 if ends is None else 1]
 
 
 @pytest.mark.parametrize("leaves", ["teacher", "approver"])

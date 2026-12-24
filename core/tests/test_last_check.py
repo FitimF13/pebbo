@@ -26,7 +26,7 @@ from pebbo.approvals.storage import Approval, Policy
 from pebbo.routines.engine import Firing, RoutineEngine
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import McpServer, Person, Store
-from pebbo.tools.mcp import McpTools, set_home
+from pebbo.tools.mcp import LIVE_SECONDS, McpTools, set_home
 from pebbo.tools.registry import TOOL_CHANGED, ToolContext, ToolRegistry, ToolResult
 
 TURN_ON = "home_assistant_HassTurnOn"
@@ -51,6 +51,8 @@ class Watched:
         self.redirect = 0
         self.location = "/mcp/"
         self.redirected = ""
+        # Let it happen only where a message is answered, not where it is sent on.
+        self.where_answered = False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["method"] != "POST":
@@ -67,7 +69,8 @@ class Watched:
         away = self.redirect and scope["path"] == "/mcp" and self.redirected in ("", request["method"])
         if not away and request["method"] == "tools/call" and request["params"]["name"] != "GetLiveContext":
             self.sent.append(request["params"]["name"])
-        if request["method"] == self.moment and self.happens is not None:
+        here = request["method"] == self.moment and not (away and self.where_answered)
+        if here and self.happens is not None:
             happens, self.happens = self.happens, None
             happens()
         if away:
@@ -388,6 +391,63 @@ def test_a_call_without_an_approval_follows_a_redirect_as_well(
     )
 
 
+def carried_out(house: House) -> None:
+    """The lamp's call arrived once and its answer was used, whatever ended while it ran."""
+    assert house.watched.happens is None and house.watched.sent == ["HassTurnOn"]
+    # Its answer is only given out after another message, which is sent on as well.
+    assert house.watched.messages[-4:] == ["tools/call"] * 2 + ["tools/list"] * 2
+    assert house.integrations._live[house.server.id].fetched_at == -LIVE_SECONDS
+
+
+@pytest.mark.parametrize("status", [307, 308])
+@pytest.mark.parametrize("change", [nothing, lose_the_asking_phone, lose_the_approving_phone, forbid])
+def test_an_approved_call_that_was_redirected_and_sent_ends_as_done(
+    house: House, status: int, change: Callable[[House], None]
+) -> None:
+    approval = house.held()
+    house.watched.redirect, house.watched.where_answered = status, True
+    house.while_it_runs(approval, "tools/call", change)
+
+    after = house.approve(approval)
+
+    carried_out(house)
+    assert (after.status, house.log()[-1][0]) == ("done", "executed")
+
+
+@pytest.mark.parametrize("status", [307, 308])
+@pytest.mark.parametrize("change", [nothing, lose_the_asking_phone, forbid])
+def test_a_redirected_call_without_an_approval_that_was_sent_ends_as_done(
+    house: House, status: int, change: Callable[[House], None]
+) -> None:
+    house.watched.redirect, house.watched.where_answered = status, True
+    house.meanwhile("tools/call", change)
+
+    result = house.ask()
+
+    carried_out(house)
+    assert (result.ok, result.outcome) == (True, "done")
+
+
+@pytest.mark.parametrize("status", [307, 308])
+@pytest.mark.parametrize("sent", [False, True], ids=["between the addresses", "while it runs"])
+def test_a_redirected_step_of_a_routine_ends_with_its_people_only_until_it_was_sent(
+    house: House, status: int, sent: bool
+) -> None:
+    routine = approved_routine(house)
+    house.watched.redirect, house.watched.where_answered = status, sent
+    house.meanwhile("tools/call", the_approving_owner_leaves)
+
+    run = asyncio.run(RoutineEngine(house.store, house.registry).run(routine, Firing("18:00", by_clock=True)))
+
+    assert run is not None
+    if sent:
+        carried_out(house)
+        assert (run.result, run.actions[0]["outcome"]) == ("done", "done")
+    else:
+        assert house.watched.happens is None and house.watched.sent == []
+        assert run.result == "failed" and run.actions[0]["ok"] is False
+
+
 @pytest.mark.parametrize("status", [307, 308])
 @pytest.mark.parametrize("redirected", ["", "tools/call"], ids=["everything", "the call"])
 def test_a_redirect_to_another_host_is_refused(house: House, status: int, redirected: str) -> None:
@@ -405,31 +465,58 @@ def test_a_redirect_to_another_host_is_refused(house: House, status: int, redire
 # Between the head and the content of the request -------------------------------------------
 
 
+@pytest.mark.parametrize("status", [0, 307, 308], ids=["direct", "307", "308"])
 @pytest.mark.parametrize("change", [nothing, lose_the_asking_phone])
 def test_an_approved_call_can_still_be_stopped_before_its_content_is_sent(
-    house: House, monkeypatch: pytest.MonkeyPatch, change: Callable[[House], None]
+    house: House, monkeypatch: pytest.MonkeyPatch, status: int, change: Callable[[House], None]
 ) -> None:
     approval = house.held()
+    house.watched.redirect = status
+    last = b"/mcp/" if status else b"/mcp"
     send_head = AsyncHTTP11Connection._send_request_headers
     heads: list[bytes] = []
 
     async def then_change(connection: AsyncHTTP11Connection, request: Any) -> None:
         await send_head(connection, request)
         found = house.approvals.book.approval(approval)
-        # Only the requests of a call are watched.
+        # Only the requests of a call are watched, at each address it is sent to.
         if "trace" in request.extensions and found is not None and found.status == "executing":
-            heads.append(request.method)
-            change(house)
+            heads.append(request.url.target)
+            if request.url.target == last:
+                change(house)
 
     monkeypatch.setattr(AsyncHTTP11Connection, "_send_request_headers", then_change)
     after = house.approve(approval)
 
-    assert heads == [b"POST"], "the head of the call was on its way"
+    assert heads == ([b"/mcp", b"/mcp/"] if status else [b"/mcp"]), "the head of the call was on its way"
     if change is nothing:
         assert after.status == "done" and house.watched.sent == ["HassTurnOn"]
     else:
         assert (after.status, after.outcome) == ("invalid", "pairing") and house.watched.sent == []
         assert house.log()[-1] == ("invalid", "pairing")
+
+
+@pytest.mark.parametrize("status", [307, 308])
+def test_nothing_of_a_call_reaches_the_next_address_once_it_ended(
+    house: House, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    approval = house.held()
+    house.watched.redirect = status
+    house.while_it_runs(approval, "tools/call", lose_the_asking_phone)
+    send_head = AsyncHTTP11Connection._send_request_headers
+    heads: list[bytes] = []
+
+    async def note(connection: AsyncHTTP11Connection, request: Any) -> None:
+        await send_head(connection, request)
+        found = house.approvals.book.approval(approval)
+        if "trace" in request.extensions and found is not None and found.status == "executing":
+            heads.append(request.url.target)
+
+    monkeypatch.setattr(AsyncHTTP11Connection, "_send_request_headers", note)
+    after = house.approve(approval)
+
+    assert heads == [b"/mcp"], "not even a head was sent on"
+    assert (after.status, after.outcome) == ("invalid", "pairing") and house.watched.sent == []
 
 
 # The people of a routine -------------------------------------------------------------------

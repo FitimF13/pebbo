@@ -31,7 +31,7 @@ from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolContext, ToolRegistry
 
 # Says a text in every connected conversation and returns in how many.
-Speak = Callable[[str], Awaitable[int]]
+Speak = Callable[[str, Callable[[], bool]], Awaitable[int]]
 # A draft nobody said yes to is removed after this long. Its question is stale much earlier.
 DRAFT_SECONDS = 60 * 60
 NOT_APPROVED = "der Besitzer die Routine freigegeben hat"
@@ -305,14 +305,18 @@ class RoutineEngine:
         Each may take a while. If one of the two was removed meanwhile, nothing more is done, said
         or planned: the words are theirs, and their number may already be someone else's.
         """
+
+        def allowed() -> bool:
+            return self._still_here(person, teacher)
+
         reports: list[str] = []
         for action in routine.actions:
             entry: dict[str, Any] = {"text": describe_action(action, True)}
             kind = action["type"]
-            if person is None or not self._still_here(person, teacher):
+            if person is None or not allowed():
                 entry.update(ok=False, outcome="no person")
             elif kind == "say":
-                entry.update(await self._say(action["text"], moment))
+                entry.update(await self._say(action["text"], moment, allowed))
             elif kind == "remind":
                 due = moment.timestamp() + int(action.get("in_minutes", 0)) * 60
                 try:
@@ -331,7 +335,7 @@ class RoutineEngine:
                     None,
                     origin=f"routine:{routine.id}",
                     requester=teacher,
-                    allowed=lambda: self._still_here(person, teacher),
+                    allowed=allowed,
                     by_clock=firing.by_clock,
                     routine_version=routine.version,
                 )
@@ -343,15 +347,15 @@ class RoutineEngine:
                     if result.ok:
                         reports.append(result.say)
             outcome.actions.append(entry)
-        if routine.report and reports and self._still_here(person, teacher):
-            await self._say(" ".join(reports), moment)
+        if routine.report and reports and allowed():
+            await self._say(" ".join(reports), moment, allowed)
 
-    async def _say(self, text: str, moment: datetime) -> dict[str, Any]:
+    async def _say(self, text: str, moment: datetime, allowed: Callable[[], bool]) -> dict[str, Any]:
         if clock.in_quiet_hours(moment):
             return {"ok": True, "outcome": "quiet hours"}
         if self.speak is None:
             return {"ok": False, "outcome": "no Pebbo connected"}
-        heard = await self.speak(text)
+        heard = await self.speak(text, allowed)
         return {"ok": heard > 0, "outcome": "spoken" if heard else "no Pebbo connected"}
 
 

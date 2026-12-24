@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -103,7 +103,7 @@ class Home:
         self.scheduler = RoutineScheduler(store, self.registry, self._speak)
         self.book: RoutineBook = routine_book(store)
 
-    async def _speak(self, text: str) -> int:
+    async def _speak(self, text: str, _allowed: Callable[[], bool]) -> int:
         self.spoken.append(text)
         return 1
 

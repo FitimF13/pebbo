@@ -715,15 +715,20 @@ _BEFORE_SENDING = ("send_request_headers.started", "send_request_body.started")
 
 
 def _may_call_a_tool(request: httpx2.Request) -> bool:
-    """Whether a request carries a tool call, or may carry one because its content cannot be read.
+    """Whether a request carries a tool call, or may carry one because its content is not understood.
 
-    A request that follows a redirect has the content of the first one, but not loaded.
+    Not for a request that follows a redirect. Its content is not loaded, but it takes over the
+    extensions of the first one, so a tool call keeps its last check at the next address. Any other
+    message must not get one: the client still sends some after a call was carried out, and stopping
+    them would drop its result.
     """
     if request.method != "POST":
         return False
     try:
         return bool(json.loads(request.content).get("method") == "tools/call")
-    except (httpx2.RequestNotRead, ValueError, AttributeError):
+    except httpx2.RequestNotRead:
+        return False
+    except (ValueError, AttributeError):
         return True
 
 
@@ -734,7 +739,8 @@ async def open_session(server: McpServer) -> AsyncIterator[Client]:
     The client hands a tool call over only once the server has answered its last message, and may
     have to connect again for it. So the last check sits below it: when the connection stands,
     right before the first byte of the call and once more before its content, also after a
-    redirect. If it fails, the server never gets a whole call and has nothing to carry out.
+    redirect. If it fails, the address that would carry the call out never gets a whole one. An
+    address that redirected it before had it, but only sent the client on.
     """
     if server.locked:
         raise TokenLocked  # Never connect without the token the owner stored.

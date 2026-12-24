@@ -201,7 +201,7 @@ class Household:
             raise RuntimeError("The simulated phone could not be paired.")
         return phone.id, person, pairing
 
-    async def _speak(self, text: str) -> int:
+    async def _speak(self, text: str, _allowed: Callable[[], bool]) -> int:
         self.spoken.append(text)
         return 1
 
