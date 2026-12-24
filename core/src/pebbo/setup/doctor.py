@@ -22,12 +22,12 @@ from contextlib import closing
 from importlib import metadata, util
 from pathlib import Path
 
-from pebbo import settings
+from pebbo import settings, vault
 from pebbo.access import REFUSAL
 from pebbo.config import ServerConfig, VoiceConfig
 from pebbo.local_http import NotLocalError, request
 from pebbo.models_router import has_model, listed_models
-from pebbo.setup import home, models
+from pebbo.setup import credentials, home, models
 from pebbo.setup.home import HomeStack
 from pebbo.setup.install import DATABASE
 from pebbo.setup.report import Item, Report, command, shell_path
@@ -59,6 +59,7 @@ def run_doctor(
         ("settings", lambda: _settings(data_dir, environ, invalid)),
         ("data_dir", lambda: _data_dir(data_dir)),
         ("database", lambda: _database(database, data_dir)),
+        ("credentials", lambda: credentials.check(database, data_dir)),
         ("graphics_card", lambda: _graphics_card(voice, data_dir)),
         ("speech_models", lambda: _speech_models(voice, data_dir)),
         ("speaker_model", lambda: _speaker_model(data_dir)),
@@ -123,13 +124,15 @@ def _database(database: Path, data_dir: Path) -> list[Item]:
                 home.has_table(connection, "people")
                 and connection.execute("SELECT 1 FROM people WHERE role = 'owner'").fetchone()
             )
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as error:
+        if vault.was_interrupted(error):  # Not damaged: starting Pebbo is all it needs.
+            return [Item("database", "warning", *credentials.interrupted(database))]
         fix = "Close other programs that use the database and check its file permissions."
         return [Item("database", "error", "The database cannot be opened.", fix)]
     except sqlite3.DatabaseError:
         healthy, owner = False, None
     if not healthy:
-        fix = "Stop Pebbo, keep a copy of the damaged file and restore your last backup."
+        fix = f"To restore your last backup, {credentials.going_back(database)} Keep the damaged files."
         return [Item("database", "error", "The database is damaged.", fix)]
     items = [Item("database", "ok", "The database is healthy.")]
     if sys.platform != "win32" and database.stat().st_mode & 0o077:
@@ -402,6 +405,10 @@ async def _server(server: McpServer) -> Item:
             ),
             mcp.NOT_FOUND: ("This integration's host name cannot be found.", "Use its IP address."),
             mcp.BAD_URL: ("This integration's address is not valid.", "Correct it in the control centre."),
+            mcp.TOKEN_LOCKED: (
+                "This integration's stored access token cannot be read.",
+                "See the credentials check in this report.",
+            ),
         }.get(
             mcp.describe(error),
             (

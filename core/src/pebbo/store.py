@@ -18,6 +18,8 @@ from typing import Literal
 
 import numpy as np
 
+from pebbo.vault import Vault, default_key_dir
+
 # How alike a misheard name must be to a household member's name (0 to 1).
 SIMILAR_NAME = 0.75
 
@@ -159,17 +161,23 @@ def _vector(blob: bytes) -> np.ndarray:
 class Store:
     """Thread-safe access to the instance database."""
 
-    def __init__(self, path: Path | str) -> None:
-        if str(path) != ":memory:":
+    def __init__(self, path: Path | str, key_dir: Path | None = None) -> None:
+        """Open or create the database. Its keys live in ``key_dir``, by default ``keys`` next to it."""
+        memory = str(path) == ":memory:"
+        if not memory:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         with self._lock:
             self._db.execute("PRAGMA foreign_keys = ON")
+            # What a changed or removed row held is overwritten in its place instead of only released.
+            self._db.execute("PRAGMA secure_delete = ON")
             self._db.executescript(SCHEMA)
             self._db.executescript(INTEGRATIONS_SCHEMA)
             self._db.executescript(PHONE_SCHEMA)
+        # Seals the secrets the core must read back (see ``pebbo.vault``).
+        self.vault = Vault(None if memory else key_dir or default_key_dir(Path(path)), self._db, self._lock)
 
     def close(self) -> None:
         with self._lock:
@@ -566,11 +574,20 @@ class Store:
         enabled: bool = True,
         allow_public: bool = False,
     ) -> McpServer:
-        with self._lock, self._db:
+        """Add a server. Raises ``VaultError`` if its token cannot be stored safely."""
+        with self.vault.writing() as seal:
             cursor = self._db.execute(
                 "INSERT INTO mcp_servers (name, url, token, permission, enabled, allow_public, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (name.strip(), url.strip(), token, permission, int(enabled), int(allow_public), time.time()),
+                (
+                    name.strip(),
+                    url.strip(),
+                    seal(token),
+                    permission,
+                    int(enabled),
+                    int(allow_public),
+                    time.time(),
+                ),
             )
         server = self.mcp_server(int(cursor.lastrowid or 0))
         if server is None:
@@ -598,7 +615,10 @@ class Store:
         enabled: bool | None = None,
         allow_public: bool | None = None,
     ) -> None:
-        """Change the given fields. A ``token`` of ``None`` keeps the stored one."""
+        """Change the given fields. A ``token`` of ``None`` keeps the stored one.
+
+        Raises ``VaultError`` if a new token cannot be stored safely. Nothing is changed then.
+        """
         changes: dict[str, object] = {
             "name": name.strip() if name is not None else None,
             "url": url.strip() if url is not None else None,
@@ -611,7 +631,9 @@ class Store:
         if not changes:
             return
         assignments = ", ".join(f"{column} = ?" for column in changes)
-        with self._lock, self._db:
+        with self.vault.writing() as seal:
+            if token is not None:
+                changes["token"] = seal(token)
             self._db.execute(
                 f"UPDATE mcp_servers SET {assignments} WHERE id = ?",  # noqa: S608 (fixed column names)
                 (*changes.values(), server_id),
@@ -621,18 +643,8 @@ class Store:
         with self._lock, self._db:
             return self._db.execute("DELETE FROM mcp_servers WHERE id = ?", (server_id,)).rowcount > 0
 
-    @staticmethod
-    def _mcp_server(row: sqlite3.Row) -> McpServer:
-        return McpServer(
-            id=row["id"],
-            name=row["name"],
-            url=row["url"],
-            token=row["token"],
-            permission=row["permission"],
-            enabled=bool(row["enabled"]),
-            allow_public=bool(row["allow_public"]),
-            created_at=row["created_at"],
-        )
+    def _mcp_server(self, row: sqlite3.Row) -> McpServer:
+        return mcp_server(row, *self.vault.read(row["token"]))
 
     # Phones ---------------------------------------------------------------
     #
@@ -776,6 +788,8 @@ class McpServer:
     """An MCP server the owner added in the control centre, for example Home Assistant.
 
     The access token is only read by the core to connect. The control centre API never returns it.
+    It is stored encrypted. ``locked`` means a token is stored but cannot be read, for example
+    because the instance's key is missing; ``token`` is empty then.
     """
 
     id: int
@@ -786,6 +800,22 @@ class McpServer:
     enabled: bool
     allow_public: bool
     created_at: float
+    locked: bool = False
+
+
+def mcp_server(row: sqlite3.Row, token: str, locked: bool) -> McpServer:
+    """A stored server with its token as read by the vault."""
+    return McpServer(
+        id=row["id"],
+        name=row["name"],
+        url=row["url"],
+        token=token,
+        permission=row["permission"],
+        enabled=bool(row["enabled"]),
+        allow_public=bool(row["allow_public"]),
+        created_at=row["created_at"],
+        locked=locked,
+    )
 
 
 PHONE_SCHEMA = """
