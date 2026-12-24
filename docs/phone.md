@@ -88,7 +88,7 @@ All routes are under `/api/app/` and, except pairing, need `Authorization: Beare
 | `GET /notifications` | Reminders that became due since the phone last acknowledged |
 | `POST /notifications/ack` `{until}` | Acknowledge everything due up to `until` (Unix time) |
 | `GET /approvals` | The [approvals](approvals.md) the person asked for or is to decide |
-| `POST /approvals/{id}` `{approve}` | Approve, turn down or withdraw one. The core checks the person and their role again and runs only the call it stored. |
+| `POST /approvals/{id}` `{approve}` | Approve, turn down or withdraw one. The core checks this pairing, the person and their role again, also right before the call starts, and runs only the call it stored. |
 
 The control centre manages phones with `GET /api/control/phones`, `POST /api/control/phones/pairings` `{person_id}`, `DELETE /api/control/phones/pairings/{id}` and `DELETE /api/control/phones/{id}`. These routes, like the rest of the control centre, answer only on the computer that runs the core.
 

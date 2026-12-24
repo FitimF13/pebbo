@@ -158,8 +158,12 @@ class World:
         person: Person | None,
         origin: str = "voice",
         requester: Person | None = None,
+        pairing: str = "",
+        allowed: Callable[[], bool] | None = None,
     ) -> ToolResult:
-        context = ToolContext(self.store, person, origin=origin, requester=requester)
+        context = ToolContext(
+            self.store, person, origin=origin, requester=requester, pairing=pairing, allowed=allowed
+        )
         return asyncio.run(self.registry.call(tool, arguments or {}, context))
 
     def pairing(self, person: Person | None) -> str:
@@ -1195,6 +1199,51 @@ def test_a_yes_counts_only_while_the_phone_it_came_from_is_paired(
     assert world.status(approval) == "pending" and world.home.calls == []
 
     assert from_phone(2).status == "done" and world.home.calls == [(ON, LOCK)]
+
+
+def test_a_request_ends_with_the_pairing_of_the_phone_it_came_from(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    phone = give_phone(world.store, jonas)
+    asked: dict[str, Any] = {"person": jonas, "origin": f"phone:{phone}", "pairing": pairing_of(jonas)}
+    approval = world.approvals.book.approval(held(world.call(ON, LOCK, **asked)))
+    assert approval is not None and approval.pairing == pairing_of(jonas)
+
+    # The phone is removed, say because it was lost. What was asked through it does not run,
+    # also not when another phone of the same person takes its number.
+    world.store.remove_phone(phone)
+    give_phone(world.store, jonas, 2)
+    after = world.decide(approval.id, by=sara)
+
+    assert after.status == "invalid" and world.log()[-1] == ("invalid", "pairing")
+    assert world.home.calls == []
+    # While the pairing stands, the same request runs.
+    asked["pairing"] = pairing_of(jonas, 2)
+    assert world.decide(held(world.call(ON, LOCK, **asked)), by=sara).status == "done"
+    # A token that is someone else's does not carry a request either.
+    asked["pairing"] = world.pairing(sara)
+    assert world.decide(held(world.call(ON, LOCK, **asked)), by=sara).status == "invalid"
+    assert world.home.calls == [(ON, LOCK)]
+
+
+def test_a_phone_unpaired_while_pebbo_looks_gets_nothing_done_or_asked_for(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    paired: list[bool] = []
+
+    for arguments in ({"name": "Küchenlicht"}, LOCK):
+        paired.append(True)
+        world.home.meanwhile = paired.clear
+        result = world.call(ON, arguments, person=jonas, origin="phone:1", allowed=lambda: bool(paired))
+        assert (result.say, result.ok, result.outcome) == ("", False, "revoked")
+        assert world.home.meanwhile is None, "the phone was unpaired while the devices were read"
+
+    assert world.home.calls == [] and world.waiting() == [] and world.log() == []
+    # The registry looks once more itself, right before the tool runs.
+    paired.append(True)
+    world.registry.guard = Meanwhile(paired.clear)
+    result = world.call(ON, {"name": "Küchenlicht"}, person=jonas, allowed=lambda: bool(paired))
+    assert result.outcome == "revoked" and world.home.calls == []
 
 
 def test_a_call_that_is_cut_off_counts_as_used(world: World, sara: Person, jonas: Person) -> None:

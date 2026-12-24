@@ -460,6 +460,33 @@ def test_control_api_never_returns_the_token(store: Store, server_url: str) -> N
     assert client.delete(f"/api/control/integrations/{server_id}").status_code == 404
 
 
+def test_only_the_owners_word_makes_a_server_the_homes_home_assistant(store: Store, server_url: str) -> None:
+    client = local_client(create_app(store=store))
+    route = "/api/control/integrations"
+
+    plain = client.post(route, json={"name": "Home Assistant", "url": server_url, "token": TOKEN}).json()
+    assert plain["status"]["state"] == "connected" and not plain["home_assistant"]
+    path = f"{route}/{plain['id']}"
+    assert client.patch(path, json={"home_assistant": True}).json()["home_assistant"]
+    # Other changes leave the owner's word alone, a new address does not inherit it.
+    assert client.patch(path, json={"permission": "owner"}).json()["home_assistant"]
+    moved = client.patch(path, json={"url": server_url.replace("/mcp", "/other")}).json()
+    assert not moved["home_assistant"]
+    assert client.patch(path, json={"url": server_url, "home_assistant": True}).json()["home_assistant"]
+    assert not client.patch(path, json={"home_assistant": False}).json()["home_assistant"]
+
+    # A removed entry leaves no word behind for one that gets its number later.
+    client.patch(path, json={"home_assistant": True})
+    assert client.delete(path).status_code == 204
+    again = client.post(route, json={"name": "Haus", "url": server_url, "token": TOKEN}).json()
+    assert not again["home_assistant"]
+    assert client.delete(f"{route}/{again['id']}").status_code == 204
+    named = client.post(
+        route, json={"name": "Haus", "url": server_url, "token": TOKEN, "home_assistant": True}
+    ).json()
+    assert named["home_assistant"] and named["status"]["state"] == "connected"
+
+
 def test_tool_names_are_valid_and_unique_per_server() -> None:
     assert tool_name("Home Assistant", "HassTurnOn") == "home_assistant_HassTurnOn"
     assert tool_name("Küche & Bad", "Turn on.") == "kueche_bad_Turn_on_"

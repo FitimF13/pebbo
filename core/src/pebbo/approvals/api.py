@@ -132,7 +132,7 @@ class Caller(Protocol):
     def person(self) -> Person: ...
 
     @property
-    def pairing(self) -> str: ...
+    def token_hash(self) -> str: ...
 
 
 def _error(error: ApprovalError) -> HTTPException:
@@ -273,7 +273,7 @@ def add_app_routes(
                 body.approve,
                 by=current.person,
                 via=f"phone:{current.phone.id}",
-                pairing=current.pairing,
+                pairing=current.token_hash,
             )
         except ApprovalError as error:
             raise _error(error) from error

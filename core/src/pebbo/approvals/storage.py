@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS approvals (
     policy TEXT NOT NULL CHECK (policy IN ('confirm', 'owner')),
     reason TEXT NOT NULL,
     origin TEXT NOT NULL,
+    -- The hash of the token of the phone the request came from, or ''. Never the token.
+    pairing TEXT NOT NULL DEFAULT '',
     actor_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     requester_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     approver_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
@@ -130,6 +132,9 @@ class Approval:
     reason: str
     # Where the request came from: "voice", "phone:<id>", "routine:<id>" or "".
     origin: str
+    # The hash of the token of the phone the request came from, or "". It names that one
+    # pairing: when it ends, the request ends with it.
+    pairing: str
     # Whose permissions the call uses, who asked for it and who is meant to approve it.
     actor_id: int
     requester_id: int
@@ -251,6 +256,7 @@ class ApprovalBook:
         policy: Policy,
         reason: str,
         origin: str,
+        pairing: str,
         actor_id: int,
         requester_id: int,
         approver_id: int,
@@ -279,9 +285,9 @@ class ApprovalBook:
             if int(waiting[0]) >= max_open:
                 return None, False
             cursor = self._db.execute(
-                "INSERT INTO approvals (tool, source, arguments, targets, policy, reason, origin, actor_id, "
-                "requester_id, approver_id, digest, status, created_at, expires_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+                "INSERT INTO approvals (tool, source, arguments, targets, policy, reason, origin, pairing, "
+                "actor_id, requester_id, approver_id, digest, status, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
                 (
                     tool,
                     source,
@@ -290,6 +296,7 @@ class ApprovalBook:
                     policy,
                     reason,
                     origin,
+                    pairing,
                     actor_id,
                     requester_id,
                     approver_id,
@@ -462,6 +469,7 @@ def _approval(row: sqlite3.Row) -> Approval:
         policy=row["policy"],
         reason=row["reason"],
         origin=row["origin"],
+        pairing=row["pairing"],
         actor_id=row["actor_id"],
         requester_id=row["requester_id"],
         approver_id=row["approver_id"],

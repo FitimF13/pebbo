@@ -19,12 +19,18 @@ A held call does nothing. Pebbo says "Das mache ich erst, wenn der Besitzer es f
 
 A voice never approves anything, not even the owner's. Voice recognition tells Pebbo who is probably speaking. It does not prove it.
 
+## Naming the home's Home Assistant
+
+Pebbo judges device actions one by one only for a server the owner named as the home's Home Assistant: with the switch "Das ist das Home Assistant dieses Haushalts" when adding an integration, with "Als Home Assistant führen" on an existing one, or by connecting it with `pebbo setup --home-assistant-url`. Offering Home Assistant's tool names and a device list is not enough, because any MCP server can do both.
+
+The owner's word is for that entry at that address. After the address changes it has to be given again. Every call to a server without it waits for the owner, whatever the tool is called. An integration that was added before this existed has to be named once, otherwise all its actions wait.
+
 ## What needs an approval
 
 Pebbo judges a call by the tool, by the devices its arguments reach in the integration's own device list, and by the owner's rules. It does not trust what the language model or a server says about a call.
 
 - **Pebbo's own tools** (memories, reminders, routines, calendar) run without an approval. Their permissions are checked by the registry as before.
-- **Device actions of Home Assistant** are judged by the devices they reach. Lights, switches, fans, media players, climate devices, humidifiers, vacuum cleaners, lawn mowers and covers that only shade a room (blinds, shutters, awnings, curtains) run at once. Locks, alarms, garage doors, gates, doors, windows, valves and every device of a kind Pebbo does not know need the owner.
+- **Device actions of Home Assistant** are judged by the devices they reach. Lights, switches, fans, media players, climate devices, humidifiers, vacuum cleaners, lawn mowers and covers that only shade a room (blinds, shutters, awnings, curtains) run at once. Locks, alarms, every other cover (garage doors, gates, doors, windows and covers of a kind nobody named), valves and every device of a kind Pebbo does not know need the owner.
 - **A call that reaches several devices** needs what its strictest device needs. "Mach im Flur alles aus" reaches the lock in the hall, so it is held. Arguments Pebbo cannot check against the device list are ignored, which can only make a call reach more devices in Pebbo's eyes, never fewer.
 - **Reads, lists and timers** of Home Assistant run at once.
 - **Scripts, and tools Pebbo does not know**, need the owner. This includes every tool of another MCP server, also one the server marks as read-only: Pebbo cannot verify that.
@@ -33,14 +39,21 @@ Pebbo judges a call by the tool, by the devices its arguments reach in the integ
 - **Guests** are refused as soon as a call would need an approval. No request is stored for them.
 - **Actions the agent chose on its own**, without the person asking, are dropped quietly instead of opening a request.
 
+Two limits of this judgement are worth knowing:
+
+- **A switch is a switch.** Pebbo cannot see what is wired to it. A relay that opens a door, exposed as a switch, runs like a lamp. The same goes for heating, mowers and vacuum cleaners in the hands of children. Give such a device a rule, or do not expose it to Assist.
+- **The device list is Home Assistant's.** Pebbo knows the devices Home Assistant lists for Assist. Whether a call for a whole room reaches something Home Assistant does not list there has not been checked against a real Home Assistant.
+
 ## The owner's rules
 
-The owner can set what a tool, a device, or a tool on one device needs: `allow`, `confirm`, `owner` or `refuse`. A device is named as in the device list.
+The owner can set what a tool, a device, or a tool on one device needs: `allow`, `confirm`, `owner` or `refuse`. A device is named as in the device list. When several rules apply to a device, the strictest counts.
 
-- A rule can always make things stricter.
-- A rule relaxes only what it was made for. It remembers the definition of the tool (name, description, parameters, permission and the settings of its server, never the token) and the kind of the device. When a script is changed at its source, or another kind of device takes the name, the rule stops relaxing anything until the owner sets it again. The rule list marks such a rule as not current.
-- A rule for a device that is not in the device list when the rule is made relaxes nothing.
-- No rule lets a lock, an alarm, a door, a garage door, a gate or a window act without an approval. The owner can relax these to `confirm`, so adults confirm on their own phone, but a voice alone never moves them.
+- A rule can always make things stricter, for every device with that name.
+- A rule relaxes only the one thing it was made for: a tool as it was defined then, and one device of the same integration, kind and room that is the only one with its name. When another kind of device takes the name, the device moves to another room, a second device gets the same name, or the name belongs to a device of another integration, the rule stops relaxing anything until the owner sets it again. The rule list marks such a rule as not current.
+- A rule for a name that no device or several devices have when the rule is made relaxes nothing.
+- No rule lets a lock, an alarm, a valve or a cover that does not just shade a room act without an approval. The owner can relax these to `confirm`, so adults confirm on their own phone, but a voice alone never moves them.
+
+What a rule knows of a tool is its name, description, parameters, permission and the settings of its server (never the token), as of the last time the server listed its tools. Pebbo does not see what a tool does. A script that is changed in Home Assistant while all of this stays the same is still the tool the rule was made for. An `allow` rule for a script is therefore the owner's trust in whoever can edit that script.
 
 Rules are set in the control centre API. They are part of the owner's settings and can only be changed on the computer that runs the core.
 
@@ -51,33 +64,42 @@ Rules are set in the control centre API. They are part of the owner's settings a
 - Only the person the request was meant for can approve it. The owner cannot confirm for an adult, but can turn the request down.
 - The person who asked, the intended approver and the owner can each end a waiting request. When the person who asked does it, the request counts as withdrawn.
 - Without an owner nobody can approve, and the call is refused.
-- A person can have five requests waiting. Further ones are refused until some are decided.
+- A person can have five requests waiting. Further ones are refused until some are decided. Held steps of a routine count for the person who taught it.
+
+An approval belongs to a person, not to one of their phones: any phone paired for the approver can decide, also one paired after the request was made. The phone a decision comes from must be paired at the moment the decision takes effect.
+
+What a person told one of Pebbo's own tools, such as the text of a reminder, is shown only to that person. If the owner made a rule that holds such a tool, the owner decides whether it runs without reading what it was given.
 
 ## What an approval is bound to
 
-A request stores the exact tool and arguments, the devices they reach, the person whose permissions the call uses, the person who asked, the intended approver, the roles of all three, where the request came from, and the definition of the tool with the settings of its source.
+A request stores the exact tool and arguments, the devices they reach, the person whose permissions the call uses, the person who asked, the intended approver, the roles of all three, where the request came from, the pairing of the phone it came from, and the definition of the tool with the settings of its source.
 
-When the approver says yes, Pebbo reads the device list again, reads the people and their roles again, and works all of this out from the current state. If anything differs, the approval is invalid and nothing runs: a changed rule, a device that was added, removed, moved or replaced, a tool that changed or disappeared, a changed server setting, a changed role, a new owner. The person then asks again and gets a request for what is true now.
+When the approver says yes, Pebbo reads the device list again. That takes a moment, so everything else is read after it and nothing is waited for between that reading and the start of the call: the pairing of the deciding phone, the people and their roles, the rules, the tool as it is registered at that moment, and the pairing of the phone the request came from. A phone is recognised by the hash of its token, never by its number, which a later phone can get. If anything differs, the approval is invalid and nothing runs: a changed rule, a device that was added, removed, moved or replaced, a tool that changed, disappeared or was registered again in the meantime, a changed server setting, a changed role, a new owner, or a requesting phone that is no longer paired. The person then asks again and gets a request for what is true now. If the deciding phone was removed in the meantime, its yes does not count and the request stays open.
 
 If nothing changed, the approval is used up in one database step and the stored call runs once, at that moment. Two decisions at the same instant cannot both win. Whatever a client sends along with its decision is ignored: a decision names a request, and what runs is what the core stored.
 
 - A request lasts five minutes. After that it has expired.
 - A call that fails is not tried again. Its approval is used up.
-- If the core stops while an approved call runs, the call is marked as failed and never repeated, because nobody knows whether it took effect.
+- A call that is cut off, or that was running when the core stopped, is marked as failed and never repeated, because nobody knows whether it took effect.
 - Removing a person removes their waiting requests.
+
+A call that needs no approval is checked the same way right before it runs: the tool must still be the one that was checked, the phone still paired and the person still allowed. Otherwise Pebbo says "Das hat sich gerade geändert. Sag es bitte noch einmal." or does nothing.
 
 ## Routines
 
 A routine is not a way around this. Its tool actions pass the same check on every run.
 
-- A routine that needs the owner and was approved by the owner on their phone or in the control centre ([safety rules](routines.md#safety-rules)) runs the steps that were read out to the owner then, without a new request. This holds only while the routine is active, the person who approved it is still the owner, the step is one Pebbo spelled out itself, it still reads the same, and a current device list shows what it reaches.
+- When the owner approves a routine, on their phone or in the control centre ([safety rules](routines.md#safety-rules)), Pebbo remembers each step it spelled out, together with the devices the step reaches in a device list read at that moment, what they need and the rules that apply to them.
+- A run is covered by that approval only while all of it is the same: the routine is active, the person who approved it is still the owner, the tool is defined as it was, and the step reaches exactly the same devices under the same rules. The read-back alone is not enough. "Alles im Flur ausschalten" reads the same after a new device moved into the hall, but the step then waits for a new approval.
+- A rule the owner sets later for a device or tool of an approved step makes the step wait again, also when the rule would relax it.
 - Everything else a routine calls is held like any other call. Approving a routine does not give it the owner's rights.
 - A script, a tool Pebbo does not know and a call without a current device list are never covered by a routine's approval.
 - A request from a routine names the person who taught it as the one who asked, and the person whose permissions it runs with separately.
+- To approve a routine again as it is now, pause it and resume it in the control centre. A routine that was approved before this was built has to be approved once more in that way.
 
 ## The log
 
-Every request, decision, refusal, expiry, run and rule change is logged with the time, the tool, the names of the devices, the person and the channel. The log never contains arguments. The arguments of a request are deleted when it closes, whatever the outcome. The log keeps its entries when the people or requests they name are removed.
+Every request, decision, refusal, expiry, run, rule change and routine approval is logged with the time, the tool, the names of the devices, the person and the channel. The log never contains arguments. The arguments of a request are deleted when it closes, whatever the outcome. The log keeps its entries when the people or requests they name are removed. It holds the newest 5000 entries, so many refusals in a row can push older entries out.
 
 ## API
 
@@ -94,19 +116,21 @@ The control centre routes answer only on the computer that runs the core and act
 | `GET /api/app/approvals` | The requests the phone's person asked for or is to decide |
 | `POST /api/app/approvals/{id}` `{approve}` | Approve, turn down or withdraw |
 
-A request someone may not see answers 404, one they may see but not approve 403, and one that is no longer waiting 409. An approval that turned out invalid answers 200 with the status `invalid`.
+A request someone may not see answers 404, one they may see but not approve 403, and one that is no longer waiting 409. An approval that turned out invalid answers 200 with the status `invalid`. The `arguments` of a request are `null` for someone who may not read them.
 
-The implementation is in [`core/src/pebbo/approvals`](../core/src/pebbo/approvals): `policy.py` judges a call, `service.py` holds and decides, `storage.py` keeps requests, rules and the log, `api.py` serves the routes.
+Whether a server is the home's Home Assistant is the field `home_assistant` of `/api/control/integrations`.
+
+The implementation is in [`core/src/pebbo/approvals`](../core/src/pebbo/approvals): `policy.py` judges a call, `service.py` holds and decides, `storage.py` keeps requests, rules and the log, `api.py` serves the routes. The service only acts when it is set as the registry's guard, which the core does at start. A registry built without it, as in some tests and tools, runs every call.
 
 ## What is still open
 
 - **Screens.** The control centre and the phone app do not show requests, rules or the log yet. Until they do, a held call can be decided only through the API above, so in daily use it does not run.
 - **Telling the approver.** Nobody is notified about a waiting request. Push notifications are not built ([phone app](phone.md#what-is-still-open)).
 - **Teaching routines** does not look at the owner's rules yet. A routine can be saved whose step is later held on every run.
-- **Other integrations.** Only Home Assistant's device tools are judged by device. Tools of other MCP servers need the owner unless the owner makes a rule for them.
+- **Other integrations.** Only the device tools of the home's Home Assistant are judged by device. Tools of other MCP servers need the owner unless the owner makes a rule for them.
 - **Messages to other people and handoffs between instances** do not use this service yet.
 - **A real Home Assistant.** Everything is tested against local fakes with synthetic devices.
 
 ## Tests
 
-`core/tests/test_approvals.py` runs offline with the network guard, against a synthetic home: what is held, refused and allowed; guests; expiry; denial and withdrawal; one run for two decisions at the same moment; every change that makes an approval invalid; rules per tool and device and what they cannot relax; routines; a log and database without arguments; and both APIs with their person checks. `core/tests/test_mcp.py` checks the device list of a fake Home Assistant MCP server, including that an old list is not used after a failed reading.
+`core/tests/test_approvals.py` runs offline with the network guard, against a synthetic home whose read-backs come from the real code: what is held, refused and allowed; guests; expiry; denial and withdrawal; one run for two decisions at the same moment; every change that makes an approval invalid, also while Pebbo is reading the devices; phones that are removed or replaced; a call that is cut off; rules per tool and device and what they cannot relax; routines whose room, devices or rules changed; a log and database without arguments; and both APIs with their person checks. `core/tests/test_mcp.py` checks the device list of a fake Home Assistant MCP server, that it counts only once the owner named the server, and that an old list is not used after a failed reading. `core/tests/test_routine_chat.py` runs an approved routine in a simulated home and checks that it waits after its room changed.

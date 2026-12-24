@@ -126,6 +126,9 @@ class Approvals:
         # is held, so the tool, the people and their roles are judged as they are now.
         if self.registry.get(tool.name) is not tool:
             return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+        if context.allowed is not None and not context.allowed():
+            # The phone the request came from was unpaired in the meantime.
+            return ToolResult(ok=False, outcome="revoked")
         actor = context.person = self._person(context.person)
         requester = self._person(context.requester) if context.requester is not None else actor
         denied = self.registry.denial(tool, context)
@@ -147,7 +150,7 @@ class Approvals:
         if actor is None or requester is None:
             self._refused(tool, verdict, None, context.origin, "guest")
             return ToolResult(GUEST, ok=False, outcome="refused")
-        binding = self._bind(tool, arguments, verdict, actor, requester, context.origin)
+        binding = self._bind(tool, arguments, verdict, actor, requester, context.origin, context.pairing)
         if binding.approver is None:
             self._refused(tool, verdict, requester.id, context.origin, "no approver")
             return ToolResult(NO_APPROVER, ok=False, outcome="refused")
@@ -161,6 +164,7 @@ class Approvals:
             policy=verdict.policy,
             reason=verdict.reason,
             origin=context.origin,
+            pairing=context.pairing,
             actor_id=actor.id,
             requester_id=requester.id,
             approver_id=binding.approver.id,
@@ -343,8 +347,17 @@ class Approvals:
             return "tool"
         if actor is None or requester is None:
             return "person"
+        if approval.pairing:
+            # Asked for through a phone: that pairing must still stand, for the same person. It
+            # is found by the hash of its token, never by the phone's number, which a later
+            # phone may get.
+            phone = self.store.phone_by_token_hash(approval.pairing)
+            if phone is None or phone.person_id != requester.id:
+                return "pairing"
         verdict = self._verdict(tool, approval.arguments, devices)
-        binding = self._bind(tool, approval.arguments, verdict, actor, requester, approval.origin)
+        binding = self._bind(
+            tool, approval.arguments, verdict, actor, requester, approval.origin, approval.pairing
+        )
         if binding.approver is None or binding.approver.id != decider.id:
             return "approver"
         if verdict.policy != approval.policy or binding.digest != approval.digest:
@@ -540,6 +553,7 @@ class Approvals:
         actor: Person,
         requester: Person,
         origin: str,
+        pairing: str,
     ) -> _Binding:
         approver = self._approver(verdict.policy, actor, requester)
         bound = {
@@ -550,6 +564,7 @@ class Approvals:
             "targets": verdict.targets,
             "policy": verdict.policy,
             "origin": origin,
+            "pairing": pairing,
             "actor": [actor.id, actor.role],
             "requester": [requester.id, requester.role],
             "approver": [approver.id, approver.role] if approver is not None else None,

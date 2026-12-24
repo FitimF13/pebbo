@@ -25,7 +25,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 - Smart home and music through Home Assistant's MCP server (and Music Assistant inside it): Pebbo uses its tools like its own and knows the state of the devices. Any MCP server can be added in the control centre. See [smart home and music](smart-home.md).
 - Routines taught in plain language ("Wenn ich gehe und niemand mehr da ist, schalte alle Lichter aus"), read back and saved only after a yes, by voice or in the phone app's chat. They run in the core, even without a language model.
 - A second look before devices are switched or routines change, so a question about a lamp does not switch it.
-- Sensitive actions are held instead of carried out: locks, alarms, doors, gates, scripts and anything Pebbo cannot judge wait for a one-time approval, which a voice can never give. The owner can set per device and per tool what needs one. See [approvals](approvals.md).
+- Sensitive actions are held instead of carried out: locks, alarms, doors, gates, valves, scripts and anything Pebbo cannot judge wait for a one-time approval, which a voice can never give. The owner can set per device and per tool what needs one. Pebbo judges devices one by one only for the integration the owner named as the home's Home Assistant: an integration added before has to be named once in the control centre, and until then all its actions wait. A routine that reaches such a device is covered by the owner's approval of exactly those steps and devices, so a routine approved before has to be approved again. See [approvals](approvals.md).
 - A calendar per person with read-only ICS subscriptions, and a short morning overview when Pebbo first hears you on a day. See [routines, calendar and briefing](routines.md).
 
 ### Body
@@ -66,5 +66,6 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 - A handoff that was not delivered cannot be sent again. An invitation code for another instance is no longer shown after leaving the section.
 - The iOS app store submission follows later. The phone app works only on the home network and has no push notifications yet. Its native tab bar, headers and buttons are not yet checked on a device, and Pebbo's own answers are German in both languages of the app.
 - Approvals can be decided only through the API so far. The control centre and the phone app have no screens for them, and nobody is notified about a waiting request, so a held action does not run in daily use.
+- Pebbo cannot see what a Home Assistant script or a tool of another server does. A rule for such a tool holds for its name, description and parameters, not for its content. A relay listed as a switch counts as a switch, whatever is wired to it.
 - Home Assistant, the routines and ICS subscriptions are tested against local fakes only, not yet against a real Home Assistant or a real calendar feed. Device-state triggers for routines are not yet connected to Home Assistant.
 - How often the local model gets the routine dialogues right is not measured yet, see [the routine probe](routines.md#checking-it-with-a-real-model).
