@@ -15,7 +15,7 @@ from loguru import logger
 
 from pebbo.app import create_app
 from pebbo.instances.api import register_handoff_tool
-from pebbo.instances.peers import PeerError, Peers
+from pebbo.instances.peers import SCHEMA, PeerError, Peers
 from pebbo.store import Store
 from pebbo.tools.registry import ToolContext, ToolRegistry
 
@@ -239,7 +239,8 @@ def test_unpairing_closes_the_draft_even_if_the_same_peer_returns(offices: Offic
     assert offices.office.delete(f"{CONTROL}/{peer['id']}").status_code == 204
     offices.pair()
     assert not offices.decide(number).is_success
-    assert offices.office.get(CONTROL).json()["handoffs"][0]["status"] == "failed"
+    [closed] = offices.office.get(CONTROL).json()["handoffs"]
+    assert (closed["status"], closed["person"], closed["content"]) == ("failed", "", "")
     assert not offices.deliveries
 
 
@@ -294,6 +295,16 @@ def test_renaming_and_renaming_back_does_not_restore_the_binding(offices: Office
     assert offices.prepare() != "prepared" and not offices.deliveries
 
 
+def test_a_rename_on_another_store_connection_also_ends_the_binding(offices: Offices) -> None:
+    number = offices.draft()
+    with closing(Store(offices.root / "Work" / "pebbo.sqlite3")) as separate:
+        [original] = separate.people()
+        separate.update_person(original.id, name="Other")
+        separate.update_person(original.id, name=original.name)
+    assert offices.decide(number).json()["status"] == "failed"
+    assert not offices.deliveries
+
+
 def test_a_failed_receipt_cannot_later_deliver_to_a_different_person(offices: Offices) -> None:
     number = offices.draft()
     duplicate = offices.home.add_person("EXAMPLE ONE", "adult")
@@ -341,3 +352,65 @@ def test_migration_preserves_the_history_and_the_pair_but_does_not_authorise_the
                 peers.prepare("Example One", PRIVATE, "Home")
             assert [m.text for m in store.memories(person.id)] == ["Local fixture"]
             assert [r.text for r in store.reminders(person.id)] == ["Earlier reminder"]
+
+
+def test_the_schema_alone_can_retire_pairings_and_count_drafts_without_archiving_triggers(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "current.sqlite3"
+    with closing(Store(path)) as store:
+        person = store.add_person("Example One", "owner")
+        peers = Peers(store, "Work", WORK, transport=lambda *_: pytest.fail("unexpected send"))
+        token = peers.accept(peers.invite(), "Home", HOME, "synthetic-credential")
+        assert peers.receive(token, "a" * 32, "Work", person.name, "Earlier reminder")
+        peers.invite()
+        pending = [peers.prepare(person.name, PRIVATE, "Home").id for _ in range(2)]
+
+    # A backup contains only the main schema. Recovery installs the rules from the running core.
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("PRAGMA foreign_keys = ON")
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger', 'view')").fetchall()
+        db.executescript(SCHEMA)
+        db.execute("DELETE FROM peers")
+        db.execute("DELETE FROM peer_invites")
+        assert db.execute("UPDATE handoffs SET status = 'failed' WHERE status = 'pending'").rowcount == 2
+        assert not db.execute("SELECT 1 FROM handoff_people").fetchall()
+        assert not db.execute("SELECT 1 FROM handoffs WHERE content <> '' OR person_name <> ''").fetchall()
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+    with closing(Store(path)) as store:
+        peers = Peers(store, "Work", WORK, transport=lambda *_: pytest.fail("unexpected send"))
+        assert not peers.peers() and peers.peer_by_token(token) is None
+        fresh = peers.accept(peers.invite(), "Home", HOME, "synthetic-replacement")
+        with pytest.raises(PeerError):
+            peers.receive(fresh, "a" * 32, "Work", person.name, "Earlier reminder")
+        for number in pending:
+            with pytest.raises(PeerError):
+                peers.decide(number, True)
+        assert len(store.reminders()) == 1
+
+
+def test_a_live_early_v2_database_keeps_receipts_when_the_identifier_moves(tmp_path: Path) -> None:
+    path = tmp_path / "early.sqlite3"
+    with closing(Store(path)) as store:
+        owner = store.add_person("Example One", "owner")
+        peers = Peers(store, "Work", WORK, transport=lambda *_: pytest.fail("unexpected send"))
+        token = peers.accept(peers.invite(), "Home", HOME, "synthetic-credential")
+        assert peers.receive(token, "b" * 32, "Work", owner.name, "Earlier reminder")
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            ALTER TABLE handoffs ADD COLUMN delivery TEXT;
+            ALTER TABLE handoffs ADD COLUMN receipt_digest TEXT;
+            CREATE UNIQUE INDEX handoff_delivery ON handoffs(delivery);
+            UPDATE handoffs SET (delivery, receipt_digest) =
+                (SELECT delivery, receipt_digest FROM handoff_ids WHERE handoff_id = handoffs.id);
+            DROP TABLE handoff_ids;
+            CREATE TRIGGER handoff_closed AFTER UPDATE OF status ON handoffs
+            WHEN NEW.delivery IS NOT NULL BEGIN SELECT RAISE(ABORT, 'old rule'); END;
+        """)
+    with closing(Store(path)) as store:
+        peers = Peers(store, "Work", WORK, transport=lambda *_: pytest.fail("unexpected send"))
+        assert peers.receive(token, "b" * 32, "Work", owner.name, "Earlier reminder")
+        assert len(store.reminders()) == 1
+    with closing(sqlite3.connect(path)) as db:
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE type = 'trigger'").fetchall()
+        assert "delivery" not in {row[1] for row in db.execute("PRAGMA table_info(handoffs)")}

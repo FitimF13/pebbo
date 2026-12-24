@@ -61,27 +61,37 @@ CREATE TABLE IF NOT EXISTS handoff_people (
     person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     PRIMARY KEY (peer_id, person_id)
 );
-CREATE TRIGGER IF NOT EXISTS handoff_person_changed AFTER UPDATE OF name, role ON people
-WHEN OLD.name <> NEW.name OR OLD.role <> NEW.role
+-- Keep the original handoffs table readable as it stands, also during a restore. The delivery
+-- identity outlives the pairing and grants no permission. There is no message text here.
+CREATE TABLE IF NOT EXISTS handoff_ids (
+    handoff_id INTEGER PRIMARY KEY REFERENCES handoffs(id),
+    delivery TEXT NOT NULL UNIQUE,
+    receipt_digest TEXT
+);
+-- Only this connection runs the rules shipped with the core. No trigger goes into a backup.
+CREATE TEMP TRIGGER IF NOT EXISTS handoff_person_changed AFTER UPDATE OF role ON main.people
+WHEN OLD.role <> NEW.role
 BEGIN
     DELETE FROM handoff_people WHERE person_id = OLD.id;
 END;
-CREATE TRIGGER IF NOT EXISTS handoff_peer_changed AFTER UPDATE OF name, address, incoming_token_hash ON peers
+CREATE TEMP TRIGGER IF NOT EXISTS handoff_peer_changed
+AFTER UPDATE OF name, address, incoming_token_hash ON main.peers
 BEGIN
     DELETE FROM handoff_people WHERE peer_id = OLD.id;
 END;
--- An id can only approve the original message. This includes unpairing (ON DELETE SET NULL).
-CREATE TRIGGER IF NOT EXISTS handoff_changed
-AFTER UPDATE OF peer_id, peer_name, person_name, content, direction ON handoffs
-WHEN OLD.status = 'pending'
+-- ON DELETE SET NULL leaves the decision for the unpair or restore to close and count.
+CREATE TEMP TRIGGER IF NOT EXISTS handoff_changed
+AFTER UPDATE OF peer_id, peer_name, person_name, content, direction ON main.handoffs
+WHEN NEW.status = 'pending' AND NEW.peer_id IS NOT NULL
 BEGIN
     UPDATE handoffs SET status = 'failed', decided_at = unixepoch() WHERE id = OLD.id;
 END;
--- Keep historical data as it was. New messages are only needed while awaiting approval.
-CREATE TRIGGER IF NOT EXISTS handoff_closed AFTER UPDATE OF status ON handoffs
-WHEN OLD.status = 'pending' AND NEW.status <> 'pending' AND NEW.delivery IS NOT NULL
+-- A restore also closes older drafts after removing all pairings. Preserve completed history.
+CREATE TEMP TRIGGER IF NOT EXISTS handoff_closed AFTER UPDATE OF status ON main.handoffs
+WHEN OLD.status = 'pending' AND NEW.status <> 'pending'
+    AND (NEW.peer_id IS NULL OR EXISTS (SELECT 1 FROM handoff_ids WHERE handoff_id = NEW.id))
 BEGIN
-    UPDATE handoffs SET content = '' WHERE id = NEW.id;
+    UPDATE handoffs SET content = '', person_name = '' WHERE id = NEW.id;
 END;
 """
 
@@ -164,15 +174,27 @@ class Peers:
         self._db, self._lock = store.extension(SCHEMA)
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            if not any(r["name"] == "delivery" for r in self._db.execute("PRAGMA table_info(handoffs)")):
-                self._db.execute("ALTER TABLE handoffs ADD COLUMN delivery TEXT")
-                self._db.execute("ALTER TABLE handoffs ADD COLUMN receipt_digest TEXT")
-                self._db.execute("CREATE UNIQUE INDEX handoff_delivery ON handoffs(delivery)")
-                # Old drafts never bound the person or pairing. Keep the text for the owner.
+            if any(r["name"] == "delivery" for r in self._db.execute("PRAGMA table_info(handoffs)")):
+                # Only a live database from the first v2 build can have this layout. The archive
+                # reader must continue to refuse all persistent triggers, including those four.
+                self._db.execute("DROP TRIGGER IF EXISTS main.handoff_person_changed")
+                self._db.execute("DROP TRIGGER IF EXISTS main.handoff_peer_changed")
+                self._db.execute("DROP TRIGGER IF EXISTS main.handoff_changed")
+                self._db.execute("DROP TRIGGER IF EXISTS main.handoff_closed")
                 self._db.execute(
-                    "UPDATE handoffs SET status = 'failed', decided_at = ? WHERE status = 'pending'",
-                    (time.time(),),
+                    "INSERT INTO handoff_ids SELECT id, delivery, receipt_digest FROM handoffs "
+                    "WHERE delivery IS NOT NULL"
                 )
+                self._db.execute("DROP INDEX handoff_delivery")
+                self._db.execute("ALTER TABLE handoffs DROP COLUMN delivery")
+                self._db.execute("ALTER TABLE handoffs DROP COLUMN receipt_digest")
+            # Earlier drafts never bound the person or pairing. A restore counts its own closures.
+            self._db.execute(
+                "UPDATE handoffs SET status = 'failed', decided_at = ? WHERE status = 'pending' "
+                "AND (peer_id IS NULL OR NOT EXISTS "
+                "(SELECT 1 FROM handoff_ids WHERE handoff_id = handoffs.id))",
+                (time.time(),),
+            )
 
     def _query(self, sql: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
         with self._lock:
@@ -297,7 +319,13 @@ class Peers:
     def remove(self, peer_id: int) -> bool:
         """Unpair at once: the other instance's token stops working."""
         with self._lock, self._db:
-            return self._db.execute("DELETE FROM peers WHERE id = ?", (peer_id,)).rowcount > 0
+            removed = self._db.execute("DELETE FROM peers WHERE id = ?", (peer_id,)).rowcount
+            self._db.execute(
+                "UPDATE handoffs SET status = 'failed', decided_at = ? "
+                "WHERE peer_id IS NULL AND status = 'pending'",
+                (time.time(),),
+            )
+            return removed > 0
 
     # Handoffs -------------------------------------------------------------
 
@@ -348,7 +376,7 @@ class Peers:
                 raise PeerError("Prüfe die Personen und verbinde die beiden Instanzen erneut.")
             row = self._db.execute(
                 "INSERT INTO handoffs (id, peer_id, peer_name, direction, person_name, content, "
-                "status, created_at, delivery) VALUES (?, ?, ?, 'out', ?, ?, 'pending', ?, ?) RETURNING *",
+                "status, created_at) VALUES (?, ?, ?, 'out', ?, ?, 'pending', ?) RETURNING *",
                 (
                     _number(),
                     peer["id"],
@@ -356,9 +384,12 @@ class Peers:
                     person_name,
                     content,
                     time.time(),
-                    secrets.token_hex(16),
                 ),
             ).fetchone()
+            self._db.execute(
+                "INSERT INTO handoff_ids (handoff_id, delivery) VALUES (?, ?)",
+                (row["id"], secrets.token_hex(16)),
+            )
             return self._handoff(row)
 
     def handoffs(self) -> list[Handoff]:
@@ -372,27 +403,32 @@ class Peers:
     def decide(self, handoff_id: int, approve: bool) -> Handoff:
         """Consume the decision before I/O. An interrupted send stays unconfirmed, never pending."""
         with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
             row = self._db.execute(
-                "UPDATE handoffs SET status = ?, decided_at = ? "
-                "WHERE id = ? AND status = 'pending' AND direction = 'out' RETURNING *",
-                ("failed" if approve else "rejected", time.time(), handoff_id),
+                "SELECT h.*, i.delivery FROM handoffs h JOIN handoff_ids i ON i.handoff_id = h.id "
+                "WHERE h.id = ? AND h.status = 'pending' AND h.direction = 'out'",
+                (handoff_id,),
             ).fetchone()
             if row is None:
                 raise PeerError("Diese Übergabe wartet nicht mehr auf eine Freigabe.")
+            closed = self._db.execute(
+                "UPDATE handoffs SET status = ?, decided_at = ?, person_name = '', content = '' "
+                "WHERE id = ? AND status = 'pending' RETURNING *",
+                ("failed" if approve else "rejected", time.time(), handoff_id),
+            ).fetchone()
             if not approve:
-                return self._handoff(row)
+                return self._handoff(closed)
             peer = self._destination(row["peer_name"])
             if (
                 peer is None
                 or peer["id"] != row["peer_id"]
-                or not row["delivery"]
                 or self._person(peer["id"], row["person_name"]) is None
             ):
-                return self._handoff(row)
+                return self._handoff(closed)
             try:
                 token = self.store.vault.open(peer["outgoing_token"])
             except VaultError:
-                return self._handoff(row)
+                return self._handoff(closed)
 
         body = {
             "delivery": row["delivery"],
@@ -404,12 +440,13 @@ class Peers:
             reply = self._transport(f"{peer['address']}/api/peer/v2/handoff", body, token)
         except (OSError, ValueError):
             logger.warning("Handoff receipt missing")
-            return self._handoff(row)
+            return self._handoff(closed)
         if reply != {"status": "received", "delivery": row["delivery"]}:
-            return self._handoff(row)
+            return self._handoff(closed)
         with self._lock, self._db:
             sent = self._db.execute(
-                "UPDATE handoffs SET status = 'sent' WHERE id = ? AND delivery = ? RETURNING *",
+                "UPDATE handoffs SET status = 'sent' WHERE id = ? AND id = "
+                "(SELECT handoff_id FROM handoff_ids WHERE delivery = ?) RETURNING *",
                 (handoff_id, row["delivery"]),
             ).fetchone()
             return self._handoff(sent)
@@ -425,7 +462,11 @@ class Peers:
                 raise PermissionError
             # Compare repeats without keeping a second copy of the message in the audit history.
             digest = _hash(json.dumps([delivery, destination, person_name, content]))
-            prior = self._db.execute("SELECT * FROM handoffs WHERE delivery = ?", (delivery,)).fetchone()
+            prior = self._db.execute(
+                "SELECT h.*, i.receipt_digest FROM handoffs h JOIN handoff_ids i ON i.handoff_id = h.id "
+                "WHERE i.delivery = ?",
+                (delivery,),
+            ).fetchone()
             if prior is not None:
                 if (
                     prior["direction"] != "in"
@@ -438,21 +479,21 @@ class Peers:
             person_id = self._person(peer["id"], person_name)
             received = person_id is not None and bool(content.strip()) and destination == self.name.strip()
             now = time.time()
-            self._db.execute(
+            cursor = self._db.execute(
                 "INSERT INTO handoffs (id, peer_id, peer_name, direction, person_name, content, status, "
-                "created_at, decided_at, delivery, receipt_digest) "
-                "VALUES (?, ?, ?, 'in', ?, '', ?, ?, ?, ?, ?)",
+                "created_at, decided_at) VALUES (?, ?, ?, 'in', '', '', ?, ?, ?)",
                 (
                     _number(),
                     peer["id"],
                     peer["name"],
-                    person_name if received else "",
                     "received" if received else "failed",
                     now,
                     now,
-                    delivery,
-                    digest,
                 ),
+            )
+            self._db.execute(
+                "INSERT INTO handoff_ids (handoff_id, delivery, receipt_digest) VALUES (?, ?, ?)",
+                (cursor.lastrowid, delivery, digest),
             )
             if received:
                 self._db.execute(
@@ -464,9 +505,7 @@ class Peers:
 
     @staticmethod
     def _handoff(row: sqlite3.Row) -> Handoff:
-        # RETURNING sees the message before the AFTER trigger removes it. Only a draft may show it.
-        content = row["content"] if row["status"] == "pending" or row["delivery"] is None else ""
         return Handoff(
-            row["id"], row["peer_name"], row["direction"], row["person_name"], content, row["status"],
+            row["id"], row["peer_name"], row["direction"], row["person_name"], row["content"], row["status"],
             row["created_at"], row["decided_at"],
         )  # fmt: skip

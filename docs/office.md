@@ -48,4 +48,8 @@ Each instance now holds its own token for the other. The token for calling the o
 
 Upgrade both sides, disconnect the old pairing at both ends, then pair again. Pairing and delivery use only `/api/peer/v2/pair` and `/api/peer/v2/handoff`. Older cores cannot confirm a delivery by its identifier and could turn private content into a household note. There is no fallback. Earlier pairings remain listed but cannot authorise new handoffs. Earlier drafts are closed as unconfirmed and kept for review. Prepare a new draft after checking the history. The upgrade preserves previous records, reminders and notes, including any household notes created by older versions. Check those separately.
 
-An ordinary restart uses the same database. [Restoring an older backup](backup.md#what-a-restore-has-to-do) needs additional steps because it can predate a receipt or a revocation. Automatic task summaries, office applications and desktop actions are outside this flow.
+An ordinary restart uses the same database. [Restoring an older backup](backup.md#what-is-in-it) needs additional steps because it can predate a receipt or a revocation. A restore must close and count all pending handoffs, remove the draft text and recipient, and retire the pairings. Delivery identifiers stay in the history so that pairing again cannot repeat an earlier delivery.
+
+The core keeps the original history table readable. It stores delivery identifiers separately in `handoff_ids` and revocable links to local people in `handoff_people`. Only the running core installs temporary database triggers on its connection. An archive containing persistent triggers must be refused. If you ran an early development build of v2 that stored triggers, open the original instance with the updated core to migrate it, then make a fresh backup.
+
+Automatic task summaries, office applications and desktop actions are outside this flow.
