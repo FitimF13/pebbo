@@ -104,6 +104,26 @@ The core answers `/api/app/` and the body endpoints `/xiaozhi/` from private add
 
 On the home network the app talks to the core over plain HTTP. The Wi-Fi encryption protects it from outside, but other devices on the same network could read the traffic, including the token. Encrypted connections come with the relay (decision 38). Until then, pair phones only on a home network you trust.
 
+### Identity for encrypted connections (prepared)
+
+Not in use yet: the app and the core still talk as described above, and nothing listens with what follows. The core already contains the part by which a phone will recognise its own instance before it sends a code or a token, also in a foreign Wi-Fi where another device has the same address, and behind a relay that only passes bytes on (`pebbo.identity`, decision 143).
+
+An instance's identity is a certificate of its own, the anchor. A paired phone trusts exactly this certificate, for this instance only. Below it the core issues the certificates its servers answer with. Connections are standard TLS 1.3, and the usual check of the chain, the validity and the name stays in force.
+
+| Part | Lasts | Renewed |
+| --- | --- | --- |
+| Anchor | 10 years | Only by the owner, with a code. Every phone is paired again. |
+| Server certificate | 30 days, starting a day early for clocks that differ, never longer than the anchor | By the core, from 10 days before its end or when its addresses and names change, each time with a new key. Phones notice nothing. |
+| Code for a new identity | 10 minutes and one attempt | By requesting the change again. |
+
+- **Where it is.** In `identity/` of the data directory, for the instance's user only. The place is fixed, and no setting names another. A server certificate's key is never stored: it reaches the disk only encrypted, for the moment in which the TLS library loads it.
+- **Not in a backup.** `pebbo backup` does not contain the identity, so an instance built from a backup has none and its phones are paired again. Whoever copies the data directory itself copies the identity with it, like the key for the stored credentials.
+- **Never on its own.** The core creates no identity by itself and replaces none, also not a missing or damaged one: it reports that and stays without. A new identity needs a request, which returns a code for exactly what is in place then, and the code.
+- **Withdrawing.** There is no list of withdrawn certificates and no service to ask, because checking a certificate must not send a request anywhere. To withdraw an identity, change it. A copied server certificate is accepted by phones for 31 days at most, and by no phone that was paired after the change.
+- **Addresses and names.** A server certificate is issued for addresses of a home network, a private VPN or this computer, and for host names without wildcards.
+
+Still to come, each as a step of its own: the command for the owner, a listener, the anchor in the pairing link, the check in the app on iOS and Android, which has to be proved on devices, and the relay.
+
 ## Building the app
 
 The app is plain Expo with these native modules: expo-secure-store, expo-haptics, expo-localization, expo-status-bar, expo-system-ui, @expo/ui, react-native-svg, react-native-screens and react-native-safe-area-context. Always start the Expo CLI through the package scripts. They run `scripts/expo.mjs`, which sets `EXPO_NO_TELEMETRY=1` (no usage data to Expo) and `EXPO_OFFLINE=1` (no requests to Expo's servers).

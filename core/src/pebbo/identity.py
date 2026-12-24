@@ -1,0 +1,576 @@
+"""The identity of an instance for encrypted connections from its phones (decision 143).
+
+Prepared and not in use: nothing in Pebbo listens with it, hands it out or reads it at start.
+
+- **Anchor.** An instance has one self-signed certificate of its own, with a P-256 key. A phone that
+  was paired with the instance trusts exactly this certificate, for this instance only, and
+  recognises it by :attr:`Identity.fingerprint`. Nothing is added to a trust store of the system or
+  of a browser.
+- **Server certificates.** For the names and addresses it is reached under, the instance issues
+  short-lived certificates below its anchor (:meth:`Identity.issue`), each with a new key that is
+  never stored. They are renewed without anyone noticing: a phone keeps the anchor.
+- **Standard TLS.** Certificates come from the ``cryptography`` library and connections from
+  Python's ``ssl`` module, with TLS 1.3 and the usual check of chain, validity and name. Nothing
+  here designs cryptography, and nothing replaces or relaxes that check.
+- **One place, never from a backup.** The anchor and its key live in ``identity/`` of the data
+  directory, for the instance's user only. The place is fixed: no setting, database entry or backup
+  names it. A backup does not contain it, so an instance restored from one has no identity, and the
+  identity of before does not come back with a copy.
+- **Only the owner changes it.** Nothing creates or replaces an identity on its own, also not a
+  missing or damaged one: :func:`load` reports it, and the instance stays without. A new identity
+  needs :func:`request_change` and then :func:`confirm_change` with the code that only the request
+  returned, for exactly the state the request saw. Every phone must be paired again after it.
+
+Messages of :class:`IdentityError` are safe to show and to share. No function here logs, prints or
+puts a key, a certificate, a name or a path into an error.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import ssl
+import sys
+import tempfile
+import time
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from pebbo import vault
+
+IDENTITY_DIR = "identity"
+IDENTITY_FILE = "identity.json"
+CHANGE_FILE = "change.json"
+VERSION = 1
+
+# How long an anchor lasts. There is no automatic successor: before it ends, the owner changes the
+# identity and pairs the phones again.
+ANCHOR_LIFETIME = timedelta(days=3650)
+# How long a server certificate lasts, and how long before its end the next one is issued. Nothing
+# withdraws a single certificate, so this is also how long a copied one stays usable at most.
+SERVER_LIFETIME = timedelta(days=30)
+RENEW_BEFORE = timedelta(days=10)
+# Certificates start a day early, for a phone whose clock is behind the instance's.
+BACKDATED = timedelta(days=1)
+# How long the code of a requested change can be used, in seconds.
+CHANGE_VALID = 600.0
+
+_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+
+
+class IdentityError(Exception):
+    """The identity cannot be read, used or changed. The message is safe to show and to share."""
+
+
+class IdentityMissing(IdentityError):
+    def __init__(self) -> None:
+        super().__init__("This instance has no identity for encrypted connections.")
+
+
+class IdentityDamaged(IdentityError):
+    def __init__(self) -> None:
+        super().__init__("The identity of this instance cannot be read. It was not replaced.")
+
+
+class IdentityExpired(IdentityError):
+    def __init__(self) -> None:
+        super().__init__("The identity of this instance has expired. Only the owner can renew it.")
+
+
+class ChangeRefused(IdentityError):
+    """A change of the identity was not carried out. Nothing was changed."""
+
+
+@dataclass(frozen=True)
+class ServerCredentials:
+    """A server certificate below an instance's anchor, with its key. Lives in memory only."""
+
+    # The names and addresses the certificate is valid for, sorted.
+    names: tuple[str, ...]
+    not_before: float
+    not_after: float
+    # The anchor that issued it, as DER.
+    anchor: bytes = field(repr=False)
+    _chain: bytes = field(repr=False, compare=False)
+    _key: ec.EllipticCurvePrivateKey = field(repr=False, compare=False)
+
+    def due(self, now: float | None = None) -> bool:
+        """Whether it is time to issue the next certificate."""
+        moment = time.time() if now is None else now
+        return moment >= self.not_after - RENEW_BEFORE.total_seconds()
+
+    def server_context(self, directory: Path) -> ssl.SSLContext:
+        """What a server of this instance answers with: TLS 1.3 only, and no resumed sessions.
+
+        Python's ``ssl`` reads a certificate and its key from a file only. So both are written to
+        ``directory``, the instance's identity directory, for the moment of loading, the key
+        encrypted with a password that never leaves this call. The file is removed again.
+
+        Raises:
+            IdentityError: The file could not be written or the certificate could not be loaded.
+        """
+        password = secrets.token_urlsafe(32).encode("ascii")
+        key = self._key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(password),
+        )
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        # A resumed session would skip the certificate. Python offers no early data.
+        context.num_tickets = 0
+        path: Path | None = None
+        try:
+            path = _temporary(directory, ".server-", self._chain + key)
+            context.load_cert_chain(path, password=password)
+        except (OSError, ssl.SSLError):
+            raise IdentityError("The server certificate could not be loaded.") from None
+        finally:
+            if path is not None:
+                with contextlib.suppress(OSError):
+                    path.unlink()
+        return context
+
+
+@dataclass(frozen=True)
+class Identity:
+    """The anchor of one instance and the key that issues its server certificates."""
+
+    # The anchor certificate as DER: what a paired phone trusts.
+    anchor: bytes = field(repr=False)
+    created_at: float
+    _certificate: x509.Certificate = field(repr=False, compare=False)
+    _key: ec.EllipticCurvePrivateKey = field(repr=False, compare=False)
+
+    @classmethod
+    def generate(cls, now: float | None = None) -> Identity:
+        moment = time.time() if now is None else now
+        key = ec.generate_private_key(ec.SECP256R1())
+        # A random name, so that the anchors of two instances are never mistaken for each other.
+        # It says nothing about the instance, its computer or its people.
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"Pebbo instance {secrets.token_hex(8)}")])
+        certificate = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(_moment(moment) - BACKDATED)
+            .not_valid_after(_moment(moment) + ANCHOR_LIFETIME)
+            # It may issue server certificates and nothing below them.
+            .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+            .add_extension(_key_usage(issues=True), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+            .sign(key, hashes.SHA256())
+        )
+        return cls(certificate.public_bytes(serialization.Encoding.DER), moment, certificate, key)
+
+    @classmethod
+    def parse(cls, document: bytes) -> Identity:
+        """Read an identity file.
+
+        Raises:
+            IdentityDamaged: It is not a complete identity of a version this Pebbo knows, or the
+                certificate and the key in it do not belong together.
+        """
+        try:
+            content = json.loads(document.decode("utf-8"))
+            if content["version"] != VERSION:
+                raise ValueError
+            certificate = x509.load_pem_x509_certificate(str(content["certificate"]).encode("ascii"))
+            key = serialization.load_pem_private_key(str(content["key"]).encode("ascii"), password=None)
+            if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
+                raise ValueError
+            if certificate.public_key() != key.public_key():
+                raise ValueError
+            certificate.verify_directly_issued_by(certificate)
+            limits = certificate.extensions.get_extension_for_class(x509.BasicConstraints).value
+            if not limits.ca:
+                raise ValueError
+            created_at = float(content["created_at"])
+        except Exception:  # Whatever a changed file makes the parsers raise: it is damaged.
+            raise IdentityDamaged from None
+        return cls(certificate.public_bytes(serialization.Encoding.DER), created_at, certificate, key)
+
+    def document(self) -> bytes:
+        """The identity file. It contains the key, so it belongs nowhere but in the identity directory."""
+        key = self._key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+        content = {
+            "version": VERSION,
+            "created_at": self.created_at,
+            "certificate": self._certificate.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+            "key": key.decode("ascii"),
+        }
+        return (json.dumps(content, indent=2) + "\n").encode("utf-8")
+
+    @property
+    def fingerprint(self) -> str:
+        """SHA-256 of the anchor certificate, as a pairing hands it to a phone."""
+        return hashlib.sha256(self.anchor).hexdigest()
+
+    @property
+    def not_after(self) -> float:
+        return self._certificate.not_valid_after_utc.timestamp()
+
+    def issue(self, names: Iterable[str], now: float | None = None) -> ServerCredentials:
+        """A new server certificate with a new key for these names and addresses.
+
+        Names are host names without wildcards. Addresses are those of a home network, a private
+        VPN or this computer, never public ones.
+
+        Raises:
+            IdentityExpired: The anchor has ended. Nothing below it would be accepted.
+            IdentityError: The clock is earlier than the anchor's beginning.
+            ValueError: No name, or one that cannot stand in a certificate. The message does not
+                repeat it.
+        """
+        moment = time.time() if now is None else now
+        if moment >= self.not_after:
+            raise IdentityExpired
+        if _moment(moment) < self._certificate.not_valid_before_utc:
+            raise IdentityError("The clock of this computer is earlier than the identity of this instance.")
+        listed = _alternative_names(names)
+        key = ec.generate_private_key(ec.SECP256R1())
+        not_before = max(_moment(moment) - BACKDATED, self._certificate.not_valid_before_utc)
+        not_after = min(_moment(moment) + SERVER_LIFETIME, self._certificate.not_valid_after_utc)
+        certificate = (
+            x509.CertificateBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Pebbo")]))
+            .issuer_name(self._certificate.subject)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(not_before)
+            .not_valid_after(not_after)
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(_key_usage(issues=False), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .add_extension(x509.SubjectAlternativeName([entry for _name, entry in listed]), critical=False)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+            .add_extension(
+                x509.AuthorityKeyIdentifier.from_issuer_public_key(self._key.public_key()), critical=False
+            )
+            .sign(self._key, hashes.SHA256())
+        )
+        chain = certificate.public_bytes(serialization.Encoding.PEM) + self._certificate.public_bytes(
+            serialization.Encoding.PEM
+        )
+        return ServerCredentials(
+            tuple(name for name, _entry in listed),
+            not_before.timestamp(),
+            not_after.timestamp(),
+            self.anchor,
+            chain,
+            key,
+        )
+
+    def current(
+        self, held: ServerCredentials | None, names: Iterable[str], now: float | None = None
+    ) -> ServerCredentials:
+        """The credentials to serve with now.
+
+        The held ones, as long as this identity issued them, they are for exactly these names and
+        it is not time for the next ones. Otherwise new ones, as :meth:`issue` makes them.
+        """
+        wanted = tuple(name for name, _entry in _alternative_names(names))
+        if held is not None and held.anchor == self.anchor and held.names == wanted and not held.due(now):
+            return held
+        return self.issue(wanted, now)
+
+
+def client_context(anchor: bytes) -> ssl.SSLContext:
+    """How a client must check a server of the instance with this anchor (DER).
+
+    It trusts this one certificate and nothing of the system, requires TLS 1.3, and leaves the
+    check of the chain, its validity and the name to the TLS library, with nothing switched off.
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)  # Requires a certificate and checks the name.
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.verify_flags |= ssl.VERIFY_X509_STRICT
+    context.load_verify_locations(cadata=anchor)
+    return context
+
+
+def check_handshake(credentials: ServerCredentials, directory: Path) -> None:
+    """Prove the credentials with a real TLS handshake for each of their names, in memory.
+
+    Both sides are the contexts that are used for real connections. No socket is opened.
+
+    Raises:
+        IdentityError: A client that trusts the anchor would not accept these credentials now, for
+            example because they have expired or this computer's clock is wrong.
+    """
+    server, client = credentials.server_context(directory), client_context(credentials.anchor)
+    if not all(_completes(server, client, name) for name in credentials.names):
+        raise IdentityError("The server certificate does not pass the check a phone makes.")
+
+
+def _completes(server: ssl.SSLContext, client: ssl.SSLContext, name: str) -> bool:
+    """Whether a TLS handshake between the two, for this name, ends with both sides satisfied."""
+    to_server, to_client = ssl.MemoryBIO(), ssl.MemoryBIO()
+    waiting = [
+        client.wrap_bio(to_client, to_server, server_hostname=name),
+        server.wrap_bio(to_server, to_client, server_side=True),
+    ]
+    try:
+        for _round in range(8):
+            for side in list(waiting):
+                try:
+                    side.do_handshake()
+                except ssl.SSLWantReadError:
+                    continue
+                waiting.remove(side)
+            if not waiting:
+                return True
+    except ssl.SSLError:
+        pass
+    return False
+
+
+def _moment(seconds: float) -> datetime:
+    """A point in time as certificates hold it: in whole seconds."""
+    return datetime.fromtimestamp(int(seconds), UTC)
+
+
+def _key_usage(*, issues: bool) -> x509.KeyUsage:
+    return x509.KeyUsage(
+        digital_signature=not issues,
+        content_commitment=False,
+        key_encipherment=False,
+        data_encipherment=False,
+        key_agreement=False,
+        key_cert_sign=issues,
+        crl_sign=False,
+        encipher_only=False,
+        decipher_only=False,
+    )
+
+
+def _alternative_names(names: Iterable[str]) -> list[tuple[str, x509.GeneralName]]:
+    """Names and addresses as a certificate lists them, sorted and each once."""
+    listed: dict[str, x509.GeneralName] = {}
+    for given in names:
+        name = given.strip().lower()
+        try:
+            address = ipaddress.ip_address(name)
+        except ValueError:
+            labels = name.split(".")
+            if (
+                len(name) > 253
+                or not all(_LABEL.fullmatch(label) for label in labels)
+                or labels[-1].isdigit()
+            ):
+                raise ValueError("A name cannot stand in a server certificate.") from None
+            listed[name] = x509.DNSName(name)
+        else:
+            scoped = isinstance(address, ipaddress.IPv6Address) and address.scope_id is not None
+            if address.is_global or address.is_multicast or address.is_unspecified or scoped:
+                raise ValueError("An address is not one of a home network.")
+            listed[str(address)] = x509.IPAddress(address)
+    if not listed:
+        raise ValueError("A server certificate needs at least one name or address.")
+    return sorted(listed.items())
+
+
+# The identity file -------------------------------------------------------------
+
+
+def default_directory(data_dir: Path) -> Path:
+    """Where an instance keeps its identity. The only place: nothing stored anywhere names another."""
+    return data_dir / IDENTITY_DIR
+
+
+def load(directory: Path) -> Identity:
+    """The identity of the instance. Changes nothing, also when there is none or it is damaged.
+
+    Raises:
+        IdentityMissing: The instance has none, as before the owner gave it one and after a restore.
+        IdentityDamaged: There is an identity file, but it cannot be used.
+    """
+    document = _read(directory, IDENTITY_FILE)
+    if document is None:
+        raise IdentityMissing
+    return Identity.parse(document)
+
+
+def _read(directory: Path, name: str) -> bytes | None:
+    """A file of the identity directory, or ``None`` if there is none. Links are not followed.
+
+    Raises:
+        IdentityDamaged: Something is there, but it cannot be read as the instance's own file.
+    """
+    path = directory / name
+    try:
+        for part in (directory, path):
+            if part.is_symlink() or part.is_junction():
+                raise IdentityDamaged
+        return path.read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        raise IdentityDamaged from None
+
+
+def _seen(directory: Path) -> str:
+    """What stands in the place of the identity right now, as a requested change is bound to it."""
+    try:
+        return load(directory).fingerprint
+    except IdentityMissing:
+        return "none"
+    except IdentityDamaged:
+        pass
+    try:
+        content = (directory / IDENTITY_FILE).read_bytes()
+    except OSError:
+        content = b""
+    return f"damaged:{hashlib.sha256(content).hexdigest()}"
+
+
+# Changing the identity ---------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Change:
+    """A requested change of the identity, as only the owner at this computer gets to see it."""
+
+    # Shown once, in the owner's own terminal. Never stored: the directory keeps its hash.
+    code: str = field(repr=False)
+    # "none", "damaged" or the fingerprint of the identity that the change ends.
+    replaces: str
+    expires_at: float
+
+
+def request_change(directory: Path, now: float | None = None) -> Change:
+    """Prepare a new identity for the owner to confirm. The identity itself stays as it is.
+
+    The request is for what is in place now: no identity, a damaged one, or the present one. An
+    earlier request ends with this one.
+
+    Raises:
+        IdentityError: The request could not be stored for this user only.
+    """
+    moment = time.time() if now is None else now
+    _private(directory)
+    seen = _seen(directory)
+    code = f"{secrets.token_hex(2)}-{secrets.token_hex(2)}-{secrets.token_hex(2)}"
+    content = {"version": VERSION, "code": _hashed(code), "seen": seen, "expires_at": moment + CHANGE_VALID}
+    temporary = _temporary(directory, ".change-", (json.dumps(content) + "\n").encode("utf-8"))
+    try:
+        os.replace(temporary, directory / CHANGE_FILE)
+        vault.sync_directory(directory)
+    except OSError:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+        raise IdentityError("The request could not be stored in the data directory.") from None
+    return Change(code, seen.partition(":")[0], moment + CHANGE_VALID)
+
+
+def confirm_change(directory: Path, code: str, now: float | None = None) -> Identity:
+    """Give the instance a new identity, if ``code`` is the one of the request that is open.
+
+    The request is used up by the attempt, whatever its result. The identity of before, also a
+    damaged one, is replaced in one step and not kept. Phones that trusted it must be paired again.
+
+    Raises:
+        ChangeRefused: No request is open, the code is not its code, it is too old, or the
+            identity is no longer what the request saw. Nothing was changed.
+        IdentityError: The new identity could not be stored for this user only. Nothing was changed.
+    """
+    moment = time.time() if now is None else now
+    request = _claim(directory)
+    try:
+        expected, seen, expires_at = str(request["code"]), str(request["seen"]), float(request["expires_at"])
+        if request["version"] != VERSION:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise ChangeRefused("The request cannot be read. Request the change again.") from None
+    if not hmac.compare_digest(_hashed(code), expected):
+        raise ChangeRefused("This is not the code of the request. Request the change again.")
+    if moment >= expires_at:
+        raise ChangeRefused("The request is too old. Request the change again.")
+    if _seen(directory) != seen:
+        raise ChangeRefused("The identity changed after the request. Request the change again.")
+    _private(directory)
+    identity = Identity.generate(moment)
+    temporary = _temporary(directory, ".identity-", identity.document())
+    target = directory / IDENTITY_FILE
+    try:
+        if seen != "none":
+            os.replace(temporary, target)
+        elif sys.platform == "win32":
+            os.rename(temporary, target)  # Fails on Windows if the target exists.
+        else:
+            os.link(temporary, target)  # A rename would silently replace the target here.
+        vault.sync_directory(directory)
+    except FileExistsError:
+        raise ChangeRefused("The identity changed after the request. Request the change again.") from None
+    except OSError:
+        raise IdentityError("The new identity could not be stored in the data directory.") from None
+    finally:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+    return identity
+
+
+def _hashed(code: str) -> str:
+    return hashlib.sha256(code.strip().lower().encode("utf-8")).hexdigest()
+
+
+def _claim(directory: Path) -> dict[str, Any]:
+    """Take the open request out of the directory, so that it can be used by one attempt only."""
+    claimed = directory / f".claimed-{secrets.token_hex(8)}"
+    try:
+        os.rename(directory / CHANGE_FILE, claimed)
+    except OSError:
+        raise ChangeRefused("No change of the identity was requested.") from None
+    content = None
+    try:
+        if not (claimed.is_symlink() or claimed.is_junction()):
+            content = json.loads(claimed.read_bytes().decode("utf-8"))
+    except (OSError, ValueError):
+        pass
+    finally:
+        with contextlib.suppress(OSError):
+            claimed.unlink()
+    return content if isinstance(content, dict) else {}
+
+
+def _private(directory: Path) -> None:
+    """Make sure the identity directory is there and closed to other users of this computer."""
+    try:
+        if directory.is_symlink() or directory.is_junction():
+            raise IdentityError("The identity directory is a link. Nothing was written through it.")
+        vault.private_directory(directory)
+        exposed = vault.others_have_access(directory)
+    except (OSError, vault.VaultError):
+        raise IdentityError("The identity directory could not be created for this user only.") from None
+    if exposed:
+        raise IdentityError("Other users of this computer can read the identity directory.")
+
+
+def _temporary(directory: Path, prefix: str, content: bytes) -> Path:
+    """Write a complete file under a new name in the identity directory, for its owner only."""
+    try:
+        handle, name = tempfile.mkstemp(prefix=prefix, dir=directory)
+        with os.fdopen(handle, "wb") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+    except OSError:
+        raise IdentityError("A file could not be written in the identity directory.") from None
+    return Path(name)
