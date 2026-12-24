@@ -65,7 +65,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 ### Known limits
 
-- The body firmware and case are not yet verified on a printed and assembled unit.
+- The body firmware and case are not yet verified on a printed and assembled unit. The supplied STL files should not be printed yet: the [print list](../hardware/print-list.md) names the errors found in them.
 - The PC app was tested in jsdom and in a browser with a synthetic core and microphone, not yet with a real screen reader. A screen reader on loudspeakers can wake Pebbo and be taken for a person in an open conversation, so use headphones.
 - The token of a Pebbo body is stored in the database as it was issued, not encrypted or hashed. Protecting it is part of the privacy review in [issue 41](https://github.com/FitimF13/pebbo/issues/41).
 - The key for the stored credentials is protected by the access rights of its file only. `pebbo secrets migrate` cannot remove earlier values from backups made before it, or from places of the disk the database once used, and it does not look for remains of credentials that were all removed before it ran, see [stored credentials](running.md#after-updating-from-an-earlier-version).

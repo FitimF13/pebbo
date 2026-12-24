@@ -8,7 +8,7 @@
 | `apps/web/` | PC app with face and voice client, and web settings (React, Vite) |
 | `apps/mobile/` | Native iOS and Android app (Expo, React Native), see [phone app](phone.md) |
 | `packages/contracts/` | TypeScript types for the core's API, shared by the apps |
-| `hardware/` | Bill of materials, CAD sources and print files, from phase 7 |
+| `hardware/` | Bill of materials, CAD sources, print files with their [print list](../hardware/print-list.md), and firmware, from phase 7 |
 | `deploy/home-stack/` | The container setup of the [home stack](home-stack.md) as `pebbo.homestack` writes it, kept for review |
 | `docs/` | Project documentation |
 
@@ -50,6 +50,8 @@ The body firmware is not part of `pnpm check`, because it needs ESP-IDF and down
 ```sh
 python hardware/firmware/build_firmware.py --core http://127.0.0.1:8100
 ```
+
+The printed case has an offline check of its STL files, `hardware/case/check_print.py`, which the tests run as well. The supplied files fail it for the reasons in the [print list](../hardware/print-list.md), and a test fails if the list and the check differ. So after a change to `pebbo_case.py`, export the parts again, run the check and update the list. `check_fit.py` and the export need build123d, which is not a dependency of the core.
 
 To update a component, change its version in `hardware/firmware/xiaozhi/idf_component.yml`, delete `dependencies.lock` in the build folder, let `idf.py reconfigure` write a new one and copy it back. Take only versions that have been public for at least 7 days, and check licence and network code again.
 

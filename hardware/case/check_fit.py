@@ -1,13 +1,15 @@
 """Check that the bought parts fit the printed parts without collisions.
 
 Places simple stand-ins for the BOX-3 main unit, the BRACKET and the LED ring and reports
-how much of each overlaps a printed part. Everything should be (close to) zero.
+how much of each overlaps a printed part. Everything should be (close to) zero, otherwise it ends with 1.
+It builds all parts anew with the CAD library. check_print.py checks the supplied STL files without it.
 
     uv run --with build123d python check_fit.py
 """
 
 from __future__ import annotations
 
+import sys
 from itertools import combinations
 
 from build123d import Align, Box, Cylinder, Pos
@@ -24,6 +26,7 @@ STAND_INS = {
         - Cylinder(case.LED_RING_ID / 2, case.LED_RING_T, align=(Align.CENTER, Align.CENTER, Align.MIN))
     ),
 }
+ALLOWED = 1.0  # mm3, rounding of the CAD library where faces touch
 
 
 def overlap_volume(a: object, b: object) -> float:
@@ -35,18 +38,18 @@ def overlap_volume(a: object, b: object) -> float:
     return float(shared.volume) if shared is not None else 0.0
 
 
-def main() -> None:
+def main() -> int:
     parts = {name: make() for name, make in case.PARTS.items()}
     worst = 0.0
     for stand_in, solid in STAND_INS.items():
         for name, part in parts.items():
             overlap = overlap_volume(solid, part)
-            if overlap > 1.0:
+            if overlap > ALLOWED:
                 print(f"COLLISION {stand_in} with {name}: {overlap:.1f} mm3")
             worst = max(worst, overlap)
     for (first, a), (second, b) in combinations(parts.items(), 2):
         overlap = overlap_volume(a, b)
-        if overlap > 1.0:
+        if overlap > ALLOWED:
             print(f"OVERLAP {first} with {second}: {overlap:.1f} mm3")
             worst = max(worst, overlap)
     box = STAND_INS["BOX-3 main unit"]
@@ -54,7 +57,8 @@ def main() -> None:
     outside = (box - shell).volume
     print(f"BOX-3 outside the case: {outside:.1f} mm3")
     print(f"largest overlap {worst:.2f} mm3")
+    return 1 if max(worst, outside) > ALLOWED else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
