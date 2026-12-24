@@ -420,23 +420,7 @@ class ApprovalBook:
         a restored backup, and what is waiting in it may have been denied or used since.
         """
         with self._lock, self._db:
-            rows = self._db.execute(
-                "SELECT id FROM approvals WHERE status IN ('pending', 'executing') ORDER BY seq"
-            ).fetchall()
-            self._db.execute(
-                "UPDATE approvals SET status = 'failed', outcome = 'interrupted', arguments = '{}' "
-                "WHERE status = 'executing'"
-            )
-            self._db.execute(
-                "UPDATE approvals SET status = 'invalid', outcome = 'restart', arguments = '{}', "
-                "decided_at = ? WHERE status = 'pending'",
-                (now,),
-            )
-            closed = [
-                self._db.execute("SELECT * FROM approvals WHERE id = ?", (row["id"],)).fetchone()
-                for row in rows
-            ]
-        return [_approval(row) for row in closed]
+            return end_open_in(self._db, now)
 
     # Audit ----------------------------------------------------------------
 
@@ -477,25 +461,8 @@ class ApprovalBook:
         now: float | None = None,
     ) -> None:
         """Add an entry within the caller's transaction."""
-        self._db.execute(
-            "INSERT INTO approval_audit (at, event, approval_id, tool, targets, person_id, via, detail) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                time.time() if now is None else now,
-                event,
-                approval_id,
-                tool,
-                targets,
-                person_id,
-                via,
-                detail,
-            ),
-        )
-        self._db.execute(
-            "DELETE FROM approval_audit WHERE id NOT IN "
-            "(SELECT id FROM approval_audit ORDER BY id DESC LIMIT ?)",
-            (KEEP_AUDIT,),
-        )
+        at = time.time() if now is None else now
+        add_log_in(self._db, (at, event, approval_id, tool, targets, person_id, via, detail))
 
     def audit(self, limit: int = 100) -> list[AuditEntry]:
         """The newest entries first."""
@@ -517,6 +484,60 @@ class ApprovalBook:
             )
             for row in rows
         ]
+
+
+def add_log_in(
+    db: sqlite3.Connection, entry: tuple[float, str, int | None, str, str, int | None, str, str]
+) -> None:
+    """Add a log entry, as the columns of the table after its number, within the caller's transaction."""
+    db.execute(
+        "INSERT INTO approval_audit (at, event, approval_id, tool, targets, person_id, via, detail) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        entry,
+    )
+    db.execute(
+        "DELETE FROM approval_audit WHERE id NOT IN (SELECT id FROM approval_audit ORDER BY id DESC LIMIT ?)",
+        (KEEP_AUDIT,),
+    )
+
+
+def end_open_in(db: sqlite3.Connection, now: float) -> list[Approval]:
+    """See :meth:`ApprovalBook.end_open`. Within the caller's transaction."""
+    rows = db.execute(
+        "SELECT id FROM approvals WHERE status IN ('pending', 'executing') ORDER BY seq"
+    ).fetchall()
+    db.execute(
+        "UPDATE approvals SET status = 'failed', outcome = 'interrupted', arguments = '{}' "
+        "WHERE status = 'executing'"
+    )
+    db.execute(
+        "UPDATE approvals SET status = 'invalid', outcome = 'restart', arguments = '{}', "
+        "decided_at = ? WHERE status = 'pending'",
+        (now,),
+    )
+    return [
+        _approval(db.execute("SELECT * FROM approvals WHERE id = ?", (row["id"],)).fetchone()) for row in rows
+    ]
+
+
+def void_in(db: sqlite3.Connection, now: float) -> int:
+    """End what a restored database still holds of earlier decisions. Returns how many calls were open.
+
+    Waiting requests, calls that were running and everything approved with a routine. The owner's
+    rules stay for the owner to review, but get new numbers, so a page from before the restore
+    cannot remove one.
+    """
+    ended = end_open_in(db, now)
+    for approval in ended:
+        names = "; ".join(target["name"] for target in approval.targets)
+        entry = (now, approval.status, approval.id, approval.tool, names, None, "", approval.outcome)
+        add_log_in(db, entry)
+    db.execute("DELETE FROM approval_grants")
+    rules = db.execute("SELECT seq FROM approval_rules").fetchall()
+    db.executemany(
+        "UPDATE approval_rules SET id = ? WHERE seq = ?", [(new_id(), row["seq"]) for row in rules]
+    )
+    return len(ended)
 
 
 def _rule(row: sqlite3.Row) -> Rule:

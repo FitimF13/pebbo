@@ -8,7 +8,7 @@
 | `apps/web/` | PC app with face and voice client, and web settings (React, Vite) |
 | `apps/mobile/` | Native iOS and Android app (Expo, React Native), see [phone app](phone.md) |
 | `packages/contracts/` | TypeScript types for the core's API, shared by the apps |
-| `hardware/` | Bill of materials, CAD sources and print files, from phase 7 |
+| `hardware/` | Bill of materials, CAD sources, print files with their [print list](../hardware/print-list.md), and firmware, from phase 7 |
 | `deploy/home-stack/` | The container setup of the [home stack](home-stack.md) as `pebbo.homestack` writes it, kept for review |
 | `docs/` | Project documentation |
 
@@ -29,7 +29,7 @@ cd core && uv sync
 
 Run all checks before every commit with `pnpm check` at the repository root. Continuous integration runs the same commands.
 
-While the repository is private and has no GitHub Actions budget, CI jobs do not start. Until then, `pnpm check` must pass locally before every push.
+It runs for every pull request and for `main`. `pnpm check` must still pass locally before every push.
 
 ```sh
 # Core
@@ -45,6 +45,28 @@ pnpm test
 pnpm build
 ```
 
+### Python tests in several processes
+
+The Python tests run one after another, here and in continuous integration. On a computer with enough free memory, two or three processes can share them with [pytest-xdist](https://github.com/pytest-dev/pytest-xdist) (decision 132). Ask for it in the shell that runs the check:
+
+```sh
+PYTEST_ADDOPTS="-n 2" pnpm check                 # sh
+$env:PYTEST_ADDOPTS = "-n 2"; pnpm check         # PowerShell, until Remove-Item Env:PYTEST_ADDOPTS
+```
+
+It is the same complete check, with the same tests and the same limits, and nothing is repeated:
+
+- The controller and each worker load `core/tests/conftest.py`. The [network guard](#network-guard) keeps the host and model port restrictions in force from that point through shutdown, including when pytest-socket restores the saved connection function at teardown. Keep imports and shutdown code offline. Each worker has its own pytest temporary folders. Workers communicate with pytest through pipes.
+- Run pytest from `core/` with its project configuration. Omit paths for the full suite or select paths under `tests/`. The configuration loads `core/tests/parallel.py` before worker startup, even when the selected path would miss the guard. Parallel runs require the guarded test directory, local workers and load scheduling. Selecting a parent directory is refused. Keep the project plugins and options enabled.
+- Before assigning tests, the controller rejects duplicate IDs in a worker's collection. It checks both the pytest result each worker reports and the exit code of the process, since either can fail after the last test. Each collected ID must have one setup, one result and one teardown. A skip or error during setup counts as the result. Errors still fail the check.
+- The tests of the runner itself start small groups of two or three workers, even in a serial check. They run one at a time in the controller after all ordinary workers have exited. The controller checks their IDs against the original collection. Include both worker and controller results when comparing verbose logs and JUnit reports.
+- Each synthetic pytest has a 60-second timeout. A timeout stops the whole test group and checks that it has exited before the next case. On POSIX the test starts a separate session. On Windows it uses a job object through pywin32, already installed with the MCP SDK.
+- Stand-ins ask the operating system for a port by binding to port 0 and keep the socket. The test gateway hands those sockets to its event loop. Doctor checks the health of a synthetic core on a port the test owns. For an unreachable service, `silent_port()` in `core/tests/ports.py` holds a port without listening until the test ends. The latency tool itself (`own_core.start`) names a port that is free again until the new process binds it. Its tests therefore start the real child process, but the stand-in in it binds a port of its own first and then writes the number into its data directory. The test turns the tool to that port before the first request, and checks the reason of each refusal and that the stand-in received every expected request. So an answer from another server cannot pass.
+
+If a test fails only this way, do not repeat the run until it passes. Look for something the tests share, such as a fixed port or folder, or for a time limit that a busy computer misses. Do not start two checks at once.
+
+Compare times and results only on the same revision with the same `core/uv.lock`. A revision with another lock file has other dependencies and is judged on its own.
+
 The body firmware is not part of `pnpm check`, because it needs ESP-IDF and downloads. The tests cover the rules of its build script, and the network check of the board code, with fakes below it, if a C++23 compiler is found (`c++`, `g++` or the command in `PEBBO_CXX`). After a change in `hardware/firmware/`, build it with a core on 127.0.0.1, see [building the firmware](devices.md#building-the-firmware):
 
 ```sh
@@ -55,6 +77,8 @@ python hardware/firmware/notices.py --build hardware/firmware/build/xiaozhi
 The second command compares the build offline with the image for which the [licence notices](../hardware/firmware/notices/README.md) were checked. It stops at every new object file.
 
 To update a component, change its version in `hardware/firmware/xiaozhi/idf_component.yml`, delete `dependencies.lock` in the build folder, let `idf.py reconfigure` write a new one and copy it back. Take only versions that have been public for at least 7 days, and check licence and network code again. The tests fail until the [notices](../hardware/firmware/notices/README.md) name the new version.
+
+The printed case has an offline check of its STL files, `hardware/case/check_print.py`. The tests cover the check itself, on synthetic solids and changed copies of the parts, so they pass although the supplied parts are defective. For the state of the parts, run the check: it ends with 0 only if nothing failed and nothing stayed open. The [print list](../hardware/print-list.md) names both, and a test fails if the names differ from the check. So after a change to `pebbo_case.py`, export the parts again, run the check and update the list, which also says [what a source has to offer](../hardware/print-list.md#for-a-new-export). `check_fit.py` and the export need build123d, which is not a dependency of the core.
 
 ## Run locally
 
@@ -120,16 +144,28 @@ The page and the synthetic core come from the script itself, on a random port of
 
 ## Network guard
 
-Tests may only reach loopback addresses. Any other connection fails immediately:
+Tests may only reach loopback addresses. Use a test-owned listener on an ephemeral port. Other services on the same computer may hold real data.
 
-- **Python:** `pytest-socket` with `--allow-hosts=127.0.0.1,::1` (configured in `core/pyproject.toml`). On Windows, asyncio connects and sends datagrams through the IOCP proactor, which pytest-socket does not see, so `core/tests/conftest.py` limits the proactor to loopback as well. Loopback is where a model server on a developer's computer listens, so the same file refuses Ollama's default port (11434) for every test, as if nothing listened there. Tests bring their own stand-in on another port. A test module can ask for the fixture `only_stand_in_models`, which fails a test that reached for that port at all.
+- **Python:** `core/pyproject.toml` sets `--allow-hosts=127.0.0.1,::1` for pytest-socket. The plugin wraps `socket.socket.connect` during individual tests and restores its saved function at teardown. `core/tests/conftest.py` guards that saved function as well as `connect_ex`. In serial pytest, and in the controller and every worker of a [parallel run](#python-tests-in-several-processes), both methods accept only those two literal addresses from the time the guard loads through collection, setup, test bodies, fixture teardown, gaps between tests, session finish and `atexit`. Any other network host raises `SocketConnectBlockedError`, even on the home network. On Windows, asyncio can bypass the socket methods through IOCP. The test guard also checks the proactor's `connect` and `sendto`.
 - **TypeScript:** `apps/web/src/test/network-guard.ts` wraps `fetch`, `WebSocket` and Node sockets. The phone app's tests use the same guard.
 
-Each guard has its own test that proves an external connection is rejected.
+The Python test guard refuses connections to Ollama's default port (11434) on either allowed address with `ConnectionRefusedError`, as if nothing listened there. This includes `connect_ex` and Windows proactor connections. Request the `only_stand_in_models` fixture to fail a test even if the code handles that refusal.
+
+The guard checks connections in the Python process. It does not cover code that runs before it loads, name resolution that may happen before a connection, arbitrary UDP traffic, native code that opens its own sockets or separate programs. Use numeric loopback addresses or fake the resolver. The guard cannot tell who owns another loopback port. Even with the guard active, never point clients at real services to test a refusal.
+
+`core/tests/test_network_guard.py` starts a fresh serial pytest with the project configuration. `guard_phases.py` installs socket and resolver stand-ins before pytest loads either guard. In each phase it tries another host, another loopback address and the model port, each through `create_connection`, `connect`, `connect_ex` and asyncio, and records every refusal. The two-item test module `guard_items.py` probes connections at import time, before the separate check at the end of collection. The parent requires all twelve refusals from every phase, including shutdown. In the main test process, negative tests verify that the wrappers are installed before relying on stand-ins beneath them. Separate tests connect to their own IPv4 and, where available, IPv6 listeners. `core/tests/test_parallel.py` repeats the same probe in a synthetic run with two and with three workers. It requires the twelve refusals from each worker when the guard has loaded, at session start, module import and the end of collection, in fixture setup, test body and fixture teardown, after each test, at session finish, `unconfigure` and `atexit`. The controller neither imports nor runs these tests, so its report covers the other phases. A control loses one record in one worker and must be noticed. These checks cover the Python process from the time the guard loads, not the start of a worker before that.
 
 The access rules (`core/src/pebbo/access.py`) have no exception for clients inside the process. Tests of the control centre therefore use `local_client` from `core/tests/clients.py`, which connects from `127.0.0.1` under the host name `127.0.0.1:8100`, and tests of bodies and phones pass the address they come from to `TestClient`. The address is only a label on the in-process request; no socket is opened.
 
 The running core has its own guard as well (`core/src/pebbo/netguard.py`): it blocks TCP connections and UDP datagrams to public addresses unless a host is explicitly allowed, including those asyncio makes through the Windows IOCP proactor, and `pebbo.runtime` switches off the telemetry of ONNX Runtime and Hugging Face before those libraries load. When it is installed, it calls the connection functions that are in place at that moment, so the stricter test guard stays in force while a test runs a `pebbo` command. Every request to the language model or to another instance follows the rules of `pebbo.local_http` (decision 152): no proxy, no redirect, no credentials in the address, and a connection only to addresses that were looked up and checked for this request, all of which must be at home (`netguard.is_home_address`, a narrower list than the guard's own). Setup, doctor, the warm-up, the model router, creating the Ollama model, `llm_request` (actions and routines), the app chat (`chat.py`) and requests to another instance (`instances/peers.py`) use `local_http` itself. The streamed voice answers use Pipecat's Ollama service with an HTTP client that applies the same rules (`voice/local_llm.py`). Use one of the two for a new request to a service at home instead of a client of your own. The address of a host name is looked up before each request, which can take a moment with `.local` names. Calendar subscriptions, model downloads and integrations keep their own clients, because they may reach hosts the owner allowed. Never weaken or bypass the guard. If a feature needs an external service, test it against a local fake. `core/tests/fake_ollama.py` stands in for the language model on 127.0.0.1, so tests run Pebbo's real requests and parsing.
+
+### Tests of the voice pipeline
+
+`core/tests/voice_stage.py` runs scenes through the real pipeline with stand-ins for the models, the microphone and the loudspeaker. A busy computer must not change what a scene shows:
+
+- Each step of the person waits until the pipeline has handled the one before. Voice detection overtakes a transcript that is still on its way, so to test that order, send the transcript after the speech that overtakes it.
+- `Stage.silence()` sends a marker through the whole pipeline before each look. Do not wait for a fixed time instead: on Windows an `asyncio.sleep` below 16 ms takes no time while the event loop is busy.
+- A test about how long someone may take stops `Stage.clock` and lets time pass with `advance()`. The clock covers the pause after an unfinished sentence, the wait for a transcript and Pipecat's own limits for a turn. The time limits for model requests still run in real time.
 
 ### Browser tests of the home stack
 
@@ -140,8 +176,6 @@ PEBBO_TEST_BROWSER=<path of chrome-headless-shell> uv run pytest tests/test_home
 ```
 
 The Python guards do not reach into another program, so the test limits the browser itself: an empty profile in a temporary folder, no name resolution (`--host-resolver-rules`), background services off, and as its proxy a stand-in on loopback that notes and refuses every request. The names in the tests end in `.invalid`. Never point the test at a browser profile in use, and never remove one of these limits. The first test is the control: every way out has to reach the stand-in without the gateway, otherwise its absence behind the gateway would prove nothing.
-
-Known gap: on Windows, asyncio's default Proactor event loop opens TCP connections through `ConnectEx` and sends datagrams through the proactor, which bypasses `socket.socket.connect` and `sendto`. Neither `pytest-socket` nor the runtime guard sees those connections. Code that connects with asyncio must check addresses itself (as `pebbo.tools.mcp` does), and tests must never point asyncio clients at public addresses, not even with the guards active.
 
 ## Dependency safety
 

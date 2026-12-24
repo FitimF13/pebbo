@@ -32,6 +32,8 @@ DATA_DIRECTORIES = ("homeassistant", "music-assistant")
 SKIPPED = ("music-assistant/.cache",)
 BACKUPS = "backups"
 REPLACED = "replaced"
+# How long the folders wait to be moved, once for the restore and once for undoing it.
+MOVE_SECONDS = 10.0
 SUFFIX = ".tar.gz"
 _BINARY = getattr(os, "O_BINARY", 0)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
@@ -97,6 +99,23 @@ def _top_level(archive: tarfile.TarFile) -> set[str]:
     return found
 
 
+def move(source: Path, target: Path, until: float) -> None:
+    """Move a directory, and wait until the monotonic time ``until`` for whoever still reads in it.
+
+    On a disk of Windows a directory cannot be moved while another program, such as a virus
+    scanner, has a file in it open. That mostly lasts for a moment, right after the files were
+    written. A refused move changes nothing. One that is still refused at the end raises.
+    """
+    while True:
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if time.monotonic() >= until:
+                raise
+        time.sleep(0.1)
+
+
 def restore(root: Path, name: str, stamp: str) -> list[str]:
     """Put a snapshot in place of the current data.
 
@@ -127,29 +146,33 @@ def restore(root: Path, name: str, stamp: str) -> list[str]:
         raise SnapshotError(f"The snapshot cannot be read ({type(error).__name__}).") from None
     moved: list[str] = []
     placed: list[str] = []
+    until = time.monotonic() + MOVE_SECONDS
     try:
         (root / REPLACED).mkdir(mode=0o700, exist_ok=True)
         for directory in directories:
             if (root / directory).exists():
                 kept.mkdir(mode=0o700, exist_ok=True)
-                os.replace(root / directory, kept / directory)
+                move(root / directory, kept / directory, until)
                 moved.append(directory)
         for directory in directories:
-            os.replace(staging / directory, root / directory)
+            move(staging / directory, root / directory, until)
             placed.append(directory)
     except OSError as error:
+        until = time.monotonic() + MOVE_SECONDS
         try:
             # Undo in reverse, so the stack is as it was before.
             for directory in placed:
-                os.replace(root / directory, staging / directory)
+                move(root / directory, staging / directory, until)
             for directory in moved:
-                os.replace(kept / directory, root / directory)
+                move(kept / directory, root / directory, until)
             outcome, intact = "The data is as it was.", True
         except OSError:
             outcome = f"Parts of the data are in {REPLACED}/{stamp} and .restore-{stamp}."
             intact = False
         else:
             shutil.rmtree(staging, ignore_errors=True)
+            if staging.exists():
+                outcome += f" The unpacked copy in .restore-{stamp} could not be deleted."
             with contextlib.suppress(OSError):
                 kept.rmdir()
         raise SnapshotError(
@@ -162,7 +185,7 @@ def restore(root: Path, name: str, stamp: str) -> list[str]:
     for leftover in sorted(root.glob(".restore-*")):
         with contextlib.suppress(OSError):
             kept.mkdir(mode=0o700, exist_ok=True)
-            os.replace(leftover, kept / leftover.name.lstrip("."))
+            move(leftover, kept / leftover.name.lstrip("."), until)
     return directories
 
 

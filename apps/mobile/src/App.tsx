@@ -144,6 +144,7 @@ function Paired({
     return {
       credentials,
       client,
+      active: () => !ended,
       announce: (text) => {
         if (!ended) announce(text);
       },
@@ -158,6 +159,8 @@ function Paired({
         return code;
       },
       unpair: async () => {
+        // The question about it can still be open when the session ends another way.
+        if (ended) return false;
         ended = true;
         try {
           const told = await unpairPhone(client.unpair, services.credentials, token);

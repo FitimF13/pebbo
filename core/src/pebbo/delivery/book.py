@@ -164,6 +164,47 @@ def _open(row: sqlite3.Row) -> OpenDelivery:
     )
 
 
+def adopt_earlier_in(db: sqlite3.Connection) -> None:
+    """See ``DeliveryBook._adopt_earlier_reminders``. Within the caller's transaction."""
+    done = db.execute("SELECT 1 FROM delivery_steps WHERE name = 'earlier_reminders'").fetchone()
+    if done is not None:
+        return
+    db.execute(
+        "INSERT OR IGNORE INTO open_deliveries (reminder_id, person_id, spoken_at, queued_at) "
+        "SELECT r.id, r.person_id, COALESCE(r.delivered_at, r.due_at), r.due_at FROM reminders r "
+        "WHERE r.status = 'delivered' AND EXISTS (SELECT 1 FROM phones p "
+        "WHERE p.person_id = r.person_id AND r.due_at > p.notified_until)"
+    )
+    db.execute("INSERT INTO delivery_steps (name) VALUES ('earlier_reminders')")
+
+
+def keep_silent_in(db: sqlite3.Connection, now: float) -> int:
+    """Move what is already due in a restored database to the phone outbox, without a word aloud.
+
+    The instance the backup was made of has probably said these reminders since. Nobody can tell, so
+    they are neither said again nor lost: each waits for its own person's phone. Returns how many
+    wait there. Within the caller's transaction.
+    """
+    due = "SELECT id FROM reminders WHERE status = 'pending' AND due_at <= ?"
+    db.execute(
+        "INSERT OR IGNORE INTO open_deliveries (reminder_id, person_id, urgent) SELECT id, person_id, "
+        "id IN (SELECT reminder_id FROM urgent_reminders) FROM reminders "
+        "WHERE status = 'pending' AND due_at <= ?",
+        (now,),
+    )
+    db.execute(f"DELETE FROM urgent_reminders WHERE reminder_id IN ({due})", (now,))  # noqa: S608
+    db.execute(
+        "UPDATE reminders SET status = 'delivered', delivered_at = ? "
+        "WHERE status = 'pending' AND due_at <= ?",
+        (now, now),
+    )
+    db.execute(
+        "UPDATE open_deliveries SET spoken_at = COALESCE(spoken_at, ?), queued_at = COALESCE(queued_at, ?)",
+        (now, now),
+    )
+    return int(db.execute("SELECT count(*) FROM open_deliveries").fetchone()[0])
+
+
 class NotPaired(Exception):
     """The pairing a request came with no longer stands."""
 
@@ -192,18 +233,7 @@ class DeliveryBook:
         an entry that was acknowledged since does not come back.
         """
         with self._lock, self._db:
-            done = self._db.execute(
-                "SELECT 1 FROM delivery_steps WHERE name = 'earlier_reminders'"
-            ).fetchone()
-            if done is not None:
-                return
-            self._db.execute(
-                "INSERT OR IGNORE INTO open_deliveries (reminder_id, person_id, spoken_at, queued_at) "
-                "SELECT r.id, r.person_id, COALESCE(r.delivered_at, r.due_at), r.due_at FROM reminders r "
-                "WHERE r.status = 'delivered' AND EXISTS (SELECT 1 FROM phones p "
-                "WHERE p.person_id = r.person_id AND r.due_at > p.notified_until)"
-            )
-            self._db.execute("INSERT INTO delivery_steps (name) VALUES ('earlier_reminders')")
+            adopt_earlier_in(self._db)
 
     def _pairing(self, token_hash: str) -> sqlite3.Row:
         """The phone and person of a pairing. Call it inside the transaction that acts for it."""

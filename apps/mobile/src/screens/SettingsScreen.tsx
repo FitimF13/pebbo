@@ -54,7 +54,7 @@ export function SettingsScreen() {
     setError(undefined);
     try {
       // If the core does not know, the pairing screen says what is left to do.
-      if (await unpair()) announce(texts.unpaired);
+      if (await unpair()) announce(latest.current.settings.unpaired);
     } catch (cause) {
       setError(report(cause));
       setUnpairing(false);
