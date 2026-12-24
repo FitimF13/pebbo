@@ -186,7 +186,9 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
 
     ``own_voice`` tells whether a transcript is only Pebbo's own voice, whose words count for
     nothing of this. ``on_stop`` is told the sentence that ended the conversation, after it
-    ended. Nothing said to a sleeping Pebbo gets there.
+    ended. Nothing said to a sleeping Pebbo gets there. A stop word said to a sleeping Pebbo goes
+    to ``on_stop_again``: it has nothing to stop and wakes nothing, but whoever still waits whether
+    the sentence that ended the conversation goes on learns that it was said once more.
     """
 
     def __init__(
@@ -196,10 +198,11 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         fragment_seconds: float = 4.0,
         own_voice: Callable[[str], bool] = lambda _text: False,
         on_stop: Callable[[str], object] = lambda _text: None,
+        on_stop_again: Callable[[str], object] = lambda _text: None,
     ) -> None:
         super().__init__(phrases=["hey pebbo"], timeout=timeout)
         self._own_voice = own_voice
-        self._on_stop = on_stop
+        self._on_stop, self._on_stop_again = on_stop, on_stop_again
         self._fragment = ""
         self._fragment_at = 0.0
         self._fragment_seconds = fragment_seconds
@@ -229,6 +232,8 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
             elif self._farewell == "heard" and time.monotonic() - self._farewell_at > _FAREWELL_REPLY_SECONDS:
                 self.go_to_sleep()  # No goodbye came, end the conversation anyway.
                 return None
+        elif isinstance(frame, TranscriptionFrame) and is_sleep_command(frame.text):
+            self._on_stop_again(frame.text)
         return await super().process_frame(frame)
 
     @property

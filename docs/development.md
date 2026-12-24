@@ -140,7 +140,8 @@ The running core has its own guard as well (`core/src/pebbo/netguard.py`): it bl
 
 - Each step of the person waits until the pipeline has handled the one before. Voice detection overtakes a transcript that is still on its way, so to test that order, send the transcript after the speech that overtakes it.
 - `Stage.silence()` sends a marker through the whole pipeline before each look. Do not wait for a fixed time instead: on Windows an `asyncio.sleep` below 16 ms takes no time while the event loop is busy.
-- A test about how long someone may take stops `Stage.clock` and lets time pass with `advance()`. The clock covers the pause after an unfinished sentence, the wait for a transcript and Pipecat's own limits for a turn. The time limits for model requests still run in real time.
+- A test about how long someone may take stops `Stage.clock` and lets time pass with `advance()`. The clock covers the pause after an unfinished sentence, the wait for a transcript, Pipecat's own limits for a turn and the pause after a stop word that may mean a timer (`pebbo.voice.timer_stop`). The time limits for model requests still run in real time.
+- Code that waits for the person in a module the clock does not cover yet gets that module into `Clock.rules`, and its scene stops the clock. Do not shorten the wait for the test and sleep through it instead: such a scene passes or fails with the load of the computer. A scene that is not about the length of a wait may still shorten it, as the timer scenes do with the pause after a stop word.
 
 ### Browser tests of the home stack
 

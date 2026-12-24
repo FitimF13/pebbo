@@ -132,6 +132,10 @@ class ToolContext:
     cuts: int | None = None
     # How often speech had never been understood when the turn began (``floor.lost``), likewise.
     lost: int | None = None
+    # For a timer that is stopped by a stop word: the number of the newest timer that ran when the
+    # word was heard (``LocalTimers.newest``). A timer started since is not meant. Only the
+    # conversation sets it, never a model or a client.
+    timers_until: int | None = None
 
     def __post_init__(self) -> None:
         if self.lost is None and self.floor is not None:

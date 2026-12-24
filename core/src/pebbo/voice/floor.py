@@ -42,6 +42,9 @@ class Floor:
         self.lost = 0
         # How many transcripts were heard and sorted. Only grows.
         self.transcripts = 0
+        # What ``lost`` was once the newest transcript was sorted. Speech that was lost before
+        # those words is counted by then, so whatever is lost after that came after them.
+        self.lost_by_then = 0
         # Whether a word right before the newest turn was dropped that may have belonged to it.
         self.word_missing = False
         self._speaking = False
@@ -87,6 +90,7 @@ class Floor:
         elif not last and not self._speaking and self._unread == 0:
             # Nobody counted the piece that is still to come, because someone had given up on it.
             self._unread, self._unread_since = 1, time.monotonic()
+        self.lost_by_then = self.lost
         self._changed.set()
 
     def _give_up(self) -> None:

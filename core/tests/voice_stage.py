@@ -63,7 +63,7 @@ from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
 from pebbo.store import Store
 from pebbo.tools import builtin_tools
-from pebbo.voice import assistant, backchannel, floor, pipeline, turn_end
+from pebbo.voice import assistant, backchannel, floor, pipeline, timer_stop, turn_end
 from pebbo.voice.announce import Announcements, AnnouncementStartFrame, DiscreetTTSService
 from pebbo.voice.backchannel import SpokenTextMemory
 from pebbo.voice.floor import Floor
@@ -121,7 +121,8 @@ class Clock:
             late.cancel()
 
     def rules(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Put this clock where the pipeline measures and waits for the end of a turn."""
+        """Put this clock where the pipeline measures and waits for the end of a turn, and where
+        it waits whether a stop word for a timer goes on."""
 
         class Waits:
             sleep, wait_for = self.sleep, self.wait_for
@@ -131,7 +132,7 @@ class Clock:
 
         for module in (turn_end, turn_analyzer_user_turn_stop_strategy, floor, backchannel):
             monkeypatch.setattr(module, "time", self)
-        for module in (turn_analyzer_user_turn_stop_strategy, user_turn_controller):
+        for module in (turn_analyzer_user_turn_stop_strategy, user_turn_controller, timer_stop):
             monkeypatch.setattr(module, "asyncio", Waits())
 
 

@@ -14,20 +14,26 @@ Speech recognition hands over what was said piece by piece, and a short pause en
 den Timer", a breath, "nicht" is one sentence in two pieces, and it is no request to stop a timer.
 The stop itself never waits, but the timer does: Pebbo gives the person the pause an unfinished
 sentence gets, and waits for words that were begun by then. If anything was said after the stop
-sentence, or may have been, the timer stays. What is cancelled after that wait are the timers that
-ran when the stop was heard, never one that was started since.
+sentence, or may have been, the timer stays. What was said or heard before it changes nothing. What
+is cancelled after that wait are the timers that ran when the stop was heard, never one that was
+started since.
+
+The same request said once more in that pause is no other sentence: the pause begins anew, and the
+request stays the one it was. Where Pebbo needs the wake phrase it sleeps by then, and the second
+time wakes it as little as anything else. It only keeps what was asked of an awake Pebbo.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from loguru import logger
 
 from pebbo.store import Store
-from pebbo.timers import LocalTimers, stop_asked
+from pebbo.timers import LocalTimers, Stopped, stop_asked
 from pebbo.tools.registry import ToolContext, ToolRegistry
 from pebbo.tools.timers import VOICE, kept_sentence
 from pebbo.voice.floor import Floor
@@ -36,6 +42,15 @@ from pebbo.voice.turn_end import UNFINISHED_PAUSE_SECONDS
 CANCEL = "cancel_timer"
 # How long after a stop sentence the person may go on with it, as after any unfinished sentence.
 GO_ON_SECONDS = UNFINISHED_PAUSE_SECONDS
+
+
+@dataclass(frozen=True, eq=False)
+class _Request:
+    """A stop of timers as one sentence asked for it."""
+
+    wanted: Stopped
+    # The newest timer that ran when it was asked for first. A later one is not meant.
+    until: int
 
 
 class TimerStop:
@@ -66,6 +81,8 @@ class TimerStop:
         self._own_voice = own_voice
         self._floor = floor
         self._work: set[asyncio.Task[None]] = set()
+        # What was asked for last, as long as Pebbo waits whether that sentence goes on.
+        self._open: _Request | None = None
 
     def heard(self, text: str) -> bool:
         """A stop word ended the listening with ``text``. Whether that may also stop a timer here.
@@ -77,37 +94,68 @@ class TimerStop:
             wanted = stop_asked(text)
             if wanted is None or not self._timers.running or self._own_voice(text):
                 return False
-            # What the request is about, and what was said so far: both as they are right now.
-            until = self._timers.newest
-            said = (self._floor.transcripts, self._floor.lost) if self._floor is not None else None
+            if self.again(text):
+                return True
+            # What the request is about: the timers that run right now.
+            self._wait(_Request(wanted, self._timers.newest))
         except Exception as error:
             logger.warning("A stop could not be checked for a timer: {}", type(error).__name__)
             return False
-        task = asyncio.create_task(self._cancel(wanted == "all", until, said))
-        self._work.add(task)
-        task.add_done_callback(self._work.discard)
         return True
 
-    async def _whole(self, said: tuple[int, int] | None) -> bool:
-        """Wait for what the person may add. Whether the stop sentence stayed all they said."""
-        if self._floor is None or said is None:
-            return True
-        transcripts, lost = said
-        await asyncio.sleep(GO_ON_SECONDS)
-        # Words that were begun are waited for. Words that were never understood may have been "nicht".
-        if not await self._floor.understood(lost):
-            return False
-        # The stop sentence itself is the one transcript that was still to be counted.
-        return self._floor.transcripts <= transcripts + 1
+    def again(self, text: str) -> bool:
+        """A stop word was heard with ``text``. Whether it repeats what Pebbo still waits on.
 
-    async def _cancel(self, everything: bool, until: int, said: tuple[int, int] | None) -> None:
+        For a stop word said to a Pebbo that sleeps, and like :meth:`heard` before the floor is told
+        of this transcript. It asks for nothing new: without a request from an awake conversation
+        whose pause still runs it does nothing. With one, the person gets the pause once more.
+        It never raises.
+        """
         try:
-            if not await self._whole(said):
-                logger.info("Stop word for a timer: the sentence went on")
+            asked = self._open
+            if asked is None or stop_asked(text) != asked.wanted or self._own_voice(text):
+                return False
+            # The wait for the first time ends by itself: this sentence came after that one.
+            self._wait(_Request(asked.wanted, asked.until))
+        except Exception as error:
+            logger.warning("A repeated stop could not be checked for a timer: {}", type(error).__name__)
+            return False
+        return True
+
+    def _wait(self, asked: _Request) -> None:
+        """Carry ``asked`` out once the sentence that was just heard has stayed all that was said."""
+        # The transcripts so far. The sentence itself is still to be counted.
+        before = self._floor.transcripts if self._floor is not None else 0
+        self._open = asked
+        task = asyncio.create_task(self._cancel(asked, before))
+        self._work.add(task)
+        task.add_done_callback(self._work.discard)
+
+    async def _whole(self, before: int) -> bool:
+        """Wait for what the person may add. Whether the stop sentence stayed all they said."""
+        if self._floor is None:
+            return True
+        await asyncio.sleep(GO_ON_SECONDS)
+        # Words that were begun are waited for. Words that were never understood may have been
+        # "nicht", but only words after the sentence: what was lost before it is counted by now.
+        if not await self._floor.understood(self._floor.lost_by_then):
+            return False
+        return self._floor.transcripts == before + 1
+
+    async def _cancel(self, asked: _Request, before: int) -> None:
+        try:
+            try:
+                whole = await self._whole(before)
+            finally:
+                # Whatever is said from here on is no repetition any more.
+                if self._open is asked:
+                    self._open = None
+            if not whole:
+                logger.info("Stop word for a timer: more was said after it")
                 return
             # A guest's call: whoever speaks here may do this, so nobody has to be recognised.
-            context = ToolContext(self._store, None, self._state, origin=VOICE)
-            arguments = {"all": True, "until": until} if everything else {"until": until}
+            context = ToolContext(self._store, None, self._state, origin=VOICE, timers_until=asked.until)
+            arguments = {"all": True} if asked.wanted == "all" else {}
             result = await self._registry.call(CANCEL, arguments, context)
             logger.info("Stop word for a timer: {}", result.outcome)
             if result.outcome == "cancelled":

@@ -15,7 +15,16 @@ import math
 from collections.abc import Sequence
 from typing import Any
 
-from pebbo.timers import MAX_SECONDS, MAX_TIMERS, MIN_SECONDS, LocalTimers, listed, spoken_length, spoken_rest
+from pebbo.timers import (
+    MAX_SECONDS,
+    MAX_TIMERS,
+    MIN_SECONDS,
+    LocalTimers,
+    ended_text,
+    listed,
+    spoken_length,
+    spoken_rest,
+)
 from pebbo.tools.registry import Preview, Tool, ToolContext, ToolRegistry, ToolResult, flag
 
 # Said where there is no Pebbo to say the end at. German like everything else there.
@@ -40,7 +49,6 @@ _SENTENCES: dict[str, dict[str, str]] = {
         "unclear": "Sag mir bitte noch einmal, welchen Timer du meinst.",
         "none": "Hier läuft gerade kein Timer.",
         "running": "Der Timer über {length} läuft noch {rest}.",
-        "over": "Der Timer über {length} ist abgelaufen.",
         "cancelled": "Timer abgebrochen: {length}.",
         "all cancelled": "Alle Timer abgebrochen.",
         "missing": "Einen Timer über {length} gibt es hier nicht.",
@@ -58,7 +66,6 @@ _SENTENCES: dict[str, dict[str, str]] = {
         "unclear": "Please tell me again which timer you mean.",
         "none": "No timer is running here right now.",
         "running": "The timer for {length} has {rest} left.",
-        "over": "The timer for {length} is done.",
         "cancelled": "Timer cancelled: {length}.",
         "all cancelled": "All timers cancelled.",
         "missing": "There is no timer for {length} here.",
@@ -164,12 +171,9 @@ async def timer_status(context: ToolContext, _arguments: dict[str, Any]) -> Tool
     if not status:
         return ToolResult(_say(timers, "none"), outcome="none")
     sentences = [
-        _say(
-            timers,
-            "running" if left > 0 else "over",
-            length=spoken_length(seconds, language),
-            rest=spoken_rest(left, language),
-        )
+        _say(timers, "running", length=spoken_length(seconds, language), rest=spoken_rest(left, language))
+        if left > 0
+        else ended_text(seconds, language)
         for seconds, left in status
     ]
     return ToolResult(
@@ -186,14 +190,8 @@ async def cancel_timer(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         seconds = length_of(arguments)
     except ValueError:
         return ToolResult(_say(timers, "unclear"), ok=False, outcome="invalid")
-    until = arguments.get("until")
-    outcome, about = timers.cancel(
-        seconds,
-        everything=flag(arguments, "all"),
-        # Set by the conversation for a stop word, never part of what a model is offered. A
-        # model that sent it could only cancel less.
-        until=until if isinstance(until, int) and not isinstance(until, bool) else None,
-    )
+    # Which timers a stop word is about is the conversation's to say, so it is no argument.
+    outcome, about = timers.cancel(seconds, everything=flag(arguments, "all"), until=context.timers_until)
     if outcome == "ended":
         return _ENDED
     lengths = [spoken_length(timer.seconds, language) for timer in about]

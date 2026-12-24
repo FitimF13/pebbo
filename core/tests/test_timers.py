@@ -38,11 +38,12 @@ from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext, ToolRegistry, ToolResult
 from pebbo.tools.timers import NOT_HERE, NOT_IN_A_ROUTINE
 from pebbo.voice import floor as floor_rules
-from pebbo.voice import pipeline, timer_stop, turn_end
+from pebbo.voice import pipeline, timer_stop
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech, claims_action
 from pebbo.voice.session import ConversationState
 from pebbo.voice.timer_stop import TimerStop
+from pebbo.voice.wake import is_sleep_command
 
 FIVE_MINUTES_OVER = "Der Timer über 5 Minuten ist abgelaufen."
 
@@ -1018,9 +1019,10 @@ def test_the_spoken_stop_is_a_guests_call_through_the_tools(home: Home) -> None:
         home.registry.call = noted  # type: ignore[method-assign]
         assert await pebbo.hears("Stopp den Timer")
         # Only what ran when the stop was heard: the first timer of this Pebbo.
-        assert [(name, arguments) for name, arguments, _context in asked] == [("cancel_timer", {"until": 1})]
+        assert [(name, arguments) for name, arguments, _context in asked] == [("cancel_timer", {})]
         context = asked[0][2]
         assert context.person is None and context.origin == "voice" and context.state is pebbo.state
+        assert context.timers_until == 1
         # A core without the tool does nothing rather than something else.
         await pebbo.ask("start_timer", minutes=5)
         pebbo.stop = TimerStop(pebbo.timers, ToolRegistry(), home.store, pebbo.state)
@@ -1156,6 +1158,22 @@ def test_a_stop_never_touches_a_timer_that_was_started_after_it(home: Home) -> N
     asyncio.run(scene())
 
 
+def test_what_a_model_adds_to_a_call_does_not_decide_which_timers_are_meant(home: Home) -> None:
+    """Which timers ran when a stop was heard is the conversation's to say, never a model's."""
+
+    async def scene() -> None:
+        pebbo = home.pebbo()
+        await pebbo.ask("start_timer", minutes=5)
+        cancelled = await pebbo.ask("cancel_timer", until=0)
+        assert cancelled.say == "Timer abgebrochen: 5 Minuten." and pebbo.running() == []
+        await pebbo.ask("start_timer", minutes=5)
+        await pebbo.ask("start_timer", minutes=10)
+        cancelled = await pebbo.ask("cancel_timer", all=True, until=1)
+        assert cancelled.say == "Alle Timer abgebrochen." and pebbo.running() == []
+
+    asyncio.run(scene())
+
+
 class Listener:
     """A Pebbo with the floor of its conversation: what was begun to be said, and what was understood."""
 
@@ -1172,11 +1190,29 @@ class Listener:
     def pauses(self) -> None:
         self.floor.speech_stopped()
 
-    def understood(self, text: str, *, last: bool = True) -> bool:
-        """A transcript arrives, as the conversation sorts it: the stop first, then the floor."""
-        meant = self.pebbo.stop.heard(text) if timers.stop_asked(text) else False
+    def understood(self, text: str, *, last: bool = True, awake: bool = True) -> bool:
+        """A transcript arrives, as the conversation sorts it: the stop first, then the floor.
+
+        Not ``awake`` where Pebbo needs the wake phrase and a stop has ended the conversation.
+        """
+        stop = self.pebbo.stop
+        meant = is_sleep_command(text) and (stop.heard(text) if awake else stop.again(text))
         self.floor.transcribed(last=last)
         return meant
+
+    def says(self, text: str, *, awake: bool = True) -> bool:
+        """Someone speaks, pauses, and the words are understood."""
+        self.speaks()
+        self.pauses()
+        return self.understood(text, awake=awake)
+
+    def noise(self) -> None:
+        """Something sets the voice detection off, and speech recognition makes nothing of it."""
+        self.speaks()
+        self.pauses()
+
+    async def done(self) -> None:
+        await asyncio.wait_for(self.pebbo.stop.settled(), 5)
 
 
 @pytest.fixture
@@ -1227,28 +1263,167 @@ def test_words_after_stop_the_timer_make_it_another_sentence(home: Home, more: s
 
 
 @pytest.mark.usefixtures("no_pause")
+@pytest.mark.parametrize("noise_before", [False, True])
 def test_words_after_stop_the_timer_that_were_never_understood_leave_the_timer_alone(
-    home: Home, monkeypatch: pytest.MonkeyPatch
+    home: Home, monkeypatch: pytest.MonkeyPatch, noise_before: bool
 ) -> None:
     monkeypatch.setattr(floor_rules, "TRANSCRIPT_SECONDS", 0.05)
 
     async def scene() -> None:
         there = Listener(home)
         await there.pebbo.ask("start_timer", minutes=5)
-        there.speaks()
-        there.pauses()
-        assert there.understood("Stopp den Timer")
+        if noise_before:
+            there.noise()
+        assert there.says("Stopp den Timer")
         # They may have been "nicht".
-        there.speaks()
-        there.pauses()
-        await asyncio.wait_for(there.pebbo.stop.settled(), 5)
+        there.noise()
+        await there.done()
         assert there.pebbo.running() == [300] and there.pebbo.loudspeaker.asked == 0
 
     asyncio.run(scene())
 
 
-def test_the_pause_for_more_words_is_the_one_an_unfinished_sentence_gets() -> None:
-    assert timer_stop.GO_ON_SECONDS == turn_end.UNFINISHED_PAUSE_SECONDS
+@pytest.mark.usefixtures("no_pause")
+def test_words_after_stop_the_timer_that_someone_else_gave_up_on_leave_the_timer_alone(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(floor_rules, "TRANSCRIPT_SECONDS", 0.0)
+
+    async def scene() -> None:
+        there = Listener(home)
+        await there.pebbo.ask("start_timer", minutes=5)
+        assert there.says("Stopp den Timer")
+        there.noise()
+        # Something else that waits for those words, such as an answer, is the first to give up.
+        assert not await there.floor.understood()
+        await there.done()
+        assert there.pebbo.running() == [300] and there.pebbo.loudspeaker.asked == 0
+
+    asyncio.run(scene())
+
+
+@pytest.mark.usefixtures("no_pause")
+@pytest.mark.parametrize("noises", [1, 3])
+def test_a_noise_before_stop_the_timer_does_not_keep_the_timer_running(home: Home, noises: int) -> None:
+    """Only what comes after the sentence can make it another one."""
+
+    async def scene() -> None:
+        there = Listener(home)
+        await there.pebbo.ask("start_timer", minutes=5)
+        for _noise in range(noises):
+            there.noise()
+        assert there.says("Stopp den Timer")
+        await there.done()
+        assert there.pebbo.running() == []
+        assert there.pebbo.loudspeaker.heard == ["Timer abgebrochen: 5 Minuten."]
+
+    asyncio.run(scene())
+
+
+# Where Pebbo needs the wake phrase, the stop has ended the conversation by the second time.
+said_again = pytest.mark.parametrize("awake", [True, False], ids=["no wake phrase", "wake phrase"])
+
+
+@pytest.mark.usefixtures("no_pause")
+@said_again
+def test_stop_the_timer_said_again_while_pebbo_waits_stops_the_timer_once(home: Home, awake: bool) -> None:
+    async def scene() -> None:
+        there = Listener(home)
+        await there.pebbo.ask("start_timer", seconds=10)
+        assert there.says("Stopp den Timer")
+        # A timer that is started meanwhile is none that was meant, also not the second time.
+        await there.pebbo.ask("start_timer", seconds=29)
+        assert there.says("Stopp den Timer", awake=awake)
+        assert there.says("Stopp den Timer", awake=awake)
+        await there.done()
+        assert there.pebbo.running() == [29]
+        assert there.pebbo.loudspeaker.heard == ["Timer abgebrochen: 10 Sekunden."]
+
+    asyncio.run(scene())
+
+
+@pytest.mark.usefixtures("no_pause")
+@said_again
+def test_words_after_stop_the_timer_said_again_make_it_another_sentence(home: Home, awake: bool) -> None:
+    async def scene() -> None:
+        there = Listener(home)
+        await there.pebbo.ask("start_timer", minutes=5)
+        assert there.says("Stopp den Timer")
+        assert there.says("Stopp den Timer", awake=awake)
+        assert not there.says("nicht", awake=awake)
+        await there.done()
+        assert there.pebbo.running() == [300] and there.pebbo.loudspeaker.asked == 0
+
+    asyncio.run(scene())
+
+
+@pytest.mark.usefixtures("no_pause")
+def test_another_stop_of_the_timers_is_no_repetition(home: Home) -> None:
+    async def scene() -> None:
+        # Where Pebbo sleeps by then, nothing new is asked of it: the first request is void as well.
+        there = Listener(home)
+        await there.pebbo.ask("start_timer", minutes=5)
+        assert there.says("Stopp den Timer")
+        assert not there.says("Stopp alle Timer", awake=False)
+        await there.done()
+        assert there.pebbo.running() == [300] and there.pebbo.loudspeaker.asked == 0
+        # Where it still listens, the second sentence is a request of its own.
+        there = Listener(home)
+        await there.pebbo.ask("start_timer", minutes=5)
+        await there.pebbo.ask("start_timer", minutes=10)
+        assert there.says("Stopp den Timer")
+        assert there.says("Stopp alle Timer")
+        await there.done()
+        assert there.pebbo.running() == []
+        assert there.pebbo.loudspeaker.heard == ["Alle Timer abgebrochen."]
+
+    asyncio.run(scene())
+
+
+@pytest.mark.usefixtures("no_pause")
+def test_pebbos_own_voice_repeats_no_stop_of_the_timer(home: Home) -> None:
+    async def scene() -> None:
+        there = Listener(home)
+        own_voice = False
+        there.pebbo.stop = TimerStop(
+            there.pebbo.timers,
+            home.registry,
+            home.store,
+            there.pebbo.state,
+            own_voice=lambda _text: own_voice,
+            floor=there.floor,
+        )
+        await there.pebbo.ask("start_timer", minutes=5)
+        assert there.says("Stopp den Timer")
+        # Nobody can tell what the person said meanwhile, so it is another sentence.
+        own_voice = True
+        assert not there.says("Stopp den Timer", awake=False)
+        await there.done()
+        assert there.pebbo.running() == [300] and there.pebbo.loudspeaker.asked == 0
+
+    asyncio.run(scene())
+
+
+@pytest.mark.usefixtures("no_pause")
+def test_stop_the_timer_said_to_a_sleeping_pebbo_repeats_nothing_it_does_not_wait_on(home: Home) -> None:
+    async def scene() -> None:
+        there = Listener(home)
+        await there.pebbo.ask("start_timer", minutes=5)
+        await there.pebbo.ask("start_timer", minutes=10)
+        # Nothing was asked while it was awake.
+        assert not there.says("Stopp den Timer", awake=False)
+        await there.done()
+        assert there.pebbo.running() == [300, 600] and there.pebbo.loudspeaker.asked == 0
+        # What was asked is done and said. The same words later are a sleeping Pebbo's.
+        assert there.says("Stopp alle Timer")
+        await there.done()
+        assert there.pebbo.loudspeaker.heard == ["Alle Timer abgebrochen."]
+        await there.pebbo.ask("start_timer", minutes=5)
+        assert not there.says("Stopp alle Timer", awake=False)
+        await there.done()
+        assert there.pebbo.running() == [300] and there.pebbo.loudspeaker.asked == 1
+
+    asyncio.run(scene())
 
 
 # In the pipeline ---------------------------------------------------------------------------
@@ -1262,6 +1437,8 @@ class Noted(LocalTimers):
 
     def __init__(self, announce: Announcer, **options: Any) -> None:
         self.told: list[tuple[str, Said]] = []
+        # What stops a timer by word in this conversation.
+        self.stop_word: TimerStop | None = None
 
         async def noted(text: str, allowed: Allowed) -> Said:
             said = await announce(text, allowed)
@@ -1275,14 +1452,25 @@ class Noted(LocalTimers):
         """What reached the loudspeaker, in whole or in part."""
         return [(text, said) for text, said in self.told if said != "withheld"]
 
+    async def decided(self) -> None:
+        """Wait until every stop word heard so far has stopped its timers or left them alone."""
+        assert self.stop_word is not None
+        await asyncio.wait_for(self.stop_word.settled(), 5)
+
 
 Scene = Callable[[Stage, Noted, Time], Coroutine[Any, Any, None]]
 Play = Callable[[Scene], None]
 
 
 @asynccontextmanager
-async def connected(wake: bool, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Stage, Noted, Time]]:
-    """A conversation in the real pipeline whose timers go by a clock the test moves."""
+async def connected(
+    wake: bool, monkeypatch: pytest.MonkeyPatch, *, pause: float | None = 0.05
+) -> AsyncIterator[tuple[Stage, Noted, Time]]:
+    """A conversation in the real pipeline whose timers go by a clock the test moves.
+
+    After a stop word the person gets a short ``pause`` to go on. Without one it is as long as in
+    a running core, for a scene that stops ``Stage.clock`` and lets that time pass itself.
+    """
     with fake_ollama(lambda _kind, _body: {}) as ollama:
         time, made = Time(), []
 
@@ -1290,8 +1478,14 @@ async def connected(wake: bool, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
             made.append(Noted(*arguments, **{**options, "now": time}))
             return made[-1]
 
+        def stop_word(local: Noted, *arguments: Any, **options: Any) -> TimerStop:
+            local.stop_word = TimerStop(local, *arguments, **options)
+            return local.stop_word
+
         monkeypatch.setattr(pipeline, "LocalTimers", timers)
-        monkeypatch.setattr(timer_stop, "GO_ON_SECONDS", 0.05)
+        monkeypatch.setattr(pipeline, "TimerStop", stop_word)
+        if pause is not None:
+            monkeypatch.setattr(timer_stop, "GO_ON_SECONDS", pause)
         async with Stage(ollama, wake=wake).running(monkeypatch) as stage:
             assert len(made) == 1 and made[0].language == "de"
             yield stage, made[0], time
@@ -1301,9 +1495,9 @@ async def connected(wake: bool, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
         assert made[0].start(60) == ("ended", None)
 
 
-def played_by(wake: bool, monkeypatch: pytest.MonkeyPatch) -> Play:
+def played_by(wake: bool, monkeypatch: pytest.MonkeyPatch, *, pause: float | None = 0.05) -> Play:
     async def run(scene: Scene) -> None:
-        async with connected(wake, monkeypatch) as (stage, local, time):
+        async with connected(wake, monkeypatch, pause=pause) as (stage, local, time):
             await scene(stage, local, time)
 
     return lambda scene: asyncio.run(run(scene))
@@ -1317,6 +1511,12 @@ def play(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Pla
 @pytest.fixture
 def play_with_wake_phrase(monkeypatch: pytest.MonkeyPatch) -> Play:
     return played_by(True, monkeypatch)
+
+
+@pytest.fixture(params=[True, False], ids=["wake phrase", "no wake phrase"])
+def play_by_the_clock(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Play:
+    """For a scene about how long the person may take: it stops ``Stage.clock`` and moves it."""
+    return played_by(request.param, monkeypatch, pause=None)
 
 
 def spoken(stage: Stage) -> str:
@@ -1575,25 +1775,30 @@ def test_stop_the_timer_said_over_the_end_of_one_timer_does_not_cancel_another(p
     play(scene)
 
 
+# How long the person may take. Each scene stops the clock, so only the scene lets time pass: the
+# pause to go on is 1.2 seconds, and speech recognition may take 4 seconds for words that were begun.
+
+
 @pipeline_tests
 @pytest.mark.parametrize("more", ["nicht", "in der Küche"])
 @pytest.mark.parametrize("order", ["goes on before the first words are understood", "goes on after them"])
 def test_stop_the_timer_with_words_after_a_pause_stops_pebbo_and_not_the_timer(
-    play: Play, monkeypatch: pytest.MonkeyPatch, more: str, order: str
+    play_by_the_clock: Play, more: str, order: str
 ) -> None:
     async def scene(stage: Stage, local: Noted, time: Time) -> None:
-        monkeypatch.setattr(timer_stop, "GO_ON_SECONDS", turn_end.UNFINISHED_PAUSE_SECONDS)
         assert local.start(300)[0] == "started"
         stage.sentence_seconds = 1.5
         stage.answer = "Das ist eine lange Antwort auf deine Frage."
         await stage.say(GUEST, "Erzähl mir bitte etwas")
         await stage.until(lambda: stage.speaking)
+        stage.clock.stop()
         # The first words stop Pebbo at once, whatever comes after them.
         await stage.start_speaking()
         await stage.stop_speaking(GUEST)
         if order == "goes on after them":
             await stage.transcript("Stopp den Timer")
             await stage.until(lambda: not stage.speaking)
+            await stage.clock.advance(1.0)
             await stage.start_speaking()
         else:
             await stage.start_speaking()
@@ -1601,27 +1806,121 @@ def test_stop_the_timer_with_words_after_a_pause_stops_pebbo_and_not_the_timer(
             await stage.until(lambda: not stage.speaking)
         await stage.stop_speaking(GUEST)
         await stage.transcript(more)
-        await asyncio.sleep(turn_end.UNFINISHED_PAUSE_SECONDS + 0.5)
+        await stage.clock.advance(1.3)
+        await local.decided()
         await stage.silence()
         assert local.status() == [(300, 300.0)] and local.told == [] and stage.announced == 0
 
-    play(scene)
+    play_by_the_clock(scene)
 
 
 @pipeline_tests
-def test_stop_the_timer_is_carried_out_after_the_pause_for_more_words(
-    play: Play, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_stop_the_timer_is_carried_out_after_the_pause_for_more_words(play_by_the_clock: Play) -> None:
     async def scene(stage: Stage, local: Noted, time: Time) -> None:
-        monkeypatch.setattr(timer_stop, "GO_ON_SECONDS", turn_end.UNFINISHED_PAUSE_SECONDS)
         assert local.start(300)[0] == "started"
         before = model_calls(stage)
+        stage.clock.stop()
         await stage.say(GUEST, "Stopp den Timer")
+        await stage.clock.advance(1.0)
         await stage.silence()
-        # Pebbo has stopped, and waits for what the person may add.
+        # Pebbo has stopped, and still waits for what the person may add.
         assert local.status() == [(300, 300.0)] and local.told == []
-        await stage.until(lambda: len(local.heard) == 1)
+        await stage.clock.advance(0.3)
+        await local.decided()
+        await stage.silence()
         assert local.status() == [] and local.heard == [("Timer abgebrochen: 5 Minuten.", "played")]
         assert stage.played == [] and model_calls(stage) == before
 
-    play(scene)
+    play_by_the_clock(scene)
+
+
+@pipeline_tests
+@pytest.mark.parametrize("noises", [1, 2])
+def test_a_noise_before_stop_the_timer_does_not_keep_the_timer_running_in_a_conversation(
+    play_by_the_clock: Play, noises: int
+) -> None:
+    async def scene(stage: Stage, local: Noted, time: Time) -> None:
+        assert local.start(300)[0] == "started"
+        before = model_calls(stage)
+        stage.clock.stop()
+        # Something sets the voice detection off, and speech recognition makes nothing of it.
+        for _noise in range(noises):
+            await stage.start_speaking()
+            await stage.stop_speaking(GUEST)
+        await stage.say(GUEST, "Stopp den Timer")
+        await stage.clock.advance(1.3)
+        await local.decided()
+        await stage.silence()
+        assert local.status() == [] and local.heard == [("Timer abgebrochen: 5 Minuten.", "played")]
+        assert stage.played == [] and model_calls(stage) == before
+
+    play_by_the_clock(scene)
+
+
+@pipeline_tests
+@pytest.mark.parametrize("noise_before", [False, True])
+def test_a_noise_after_stop_the_timer_keeps_the_timer_running(
+    play_by_the_clock: Play, noise_before: bool
+) -> None:
+    async def scene(stage: Stage, local: Noted, time: Time) -> None:
+        assert local.start(300)[0] == "started"
+        stage.clock.stop()
+        if noise_before:
+            await stage.start_speaking()
+            await stage.stop_speaking(GUEST)
+        await stage.say(GUEST, "Stopp den Timer")
+        # It may have been "nicht". Pebbo waits for the words, and they never come.
+        await stage.start_speaking()
+        await stage.stop_speaking(GUEST)
+        await stage.clock.advance(1.2 + 4.1)
+        await local.decided()
+        await stage.silence()
+        assert local.status() == [(300, 300.0)] and local.told == [] and stage.announced == 0
+
+    play_by_the_clock(scene)
+
+
+@pipeline_tests
+def test_stop_the_timer_said_again_in_the_pause_stops_the_timer_after_a_pause_of_its_own(
+    play_by_the_clock: Play,
+) -> None:
+    async def scene(stage: Stage, local: Noted, time: Time) -> None:
+        assert local.start(300)[0] == "started"
+        # A model would cancel it, if the second sentence woke Pebbo and reached one.
+        stage.does(("cancel_timer", {}))
+        before = model_calls(stage)
+        stage.clock.stop()
+        await stage.say(GUEST, "Stopp den Timer")
+        await stage.clock.advance(0.8)
+        await stage.say(GUEST, "Stopp den Timer")
+        await stage.clock.advance(1.0)
+        await stage.silence()
+        # The person may go on after the second time as after the first.
+        assert local.status() == [(300, 300.0)] and local.told == []
+        await stage.clock.advance(0.3)
+        await local.decided()
+        await stage.silence()
+        assert local.status() == [] and local.heard == [("Timer abgebrochen: 5 Minuten.", "played")]
+        assert stage.played == [] and model_calls(stage) == before and stage.announced == 1
+
+    play_by_the_clock(scene)
+
+
+@pipeline_tests
+def test_stop_the_timer_said_again_with_words_after_it_leaves_the_timer_alone(
+    play_by_the_clock: Play,
+) -> None:
+    async def scene(stage: Stage, local: Noted, time: Time) -> None:
+        assert local.start(300)[0] == "started"
+        stage.clock.stop()
+        await stage.say(GUEST, "Stopp den Timer")
+        await stage.clock.advance(0.8)
+        await stage.say(GUEST, "Stopp den Timer")
+        await stage.clock.advance(0.8)
+        await stage.say(GUEST, "nicht")
+        await stage.clock.advance(1.3)
+        await local.decided()
+        await stage.silence()
+        assert local.status() == [(300, 300.0)] and local.told == [] and stage.announced == 0
+
+    play_by_the_clock(scene)

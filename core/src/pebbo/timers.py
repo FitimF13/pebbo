@@ -173,12 +173,13 @@ class Timer:
     due: float
     # Not before this moment Pebbo tries to say its end.
     try_at: float
-    # The how-manieth timer of its Pebbo it is. A later one has a higher number.
+    # Its place among the timers of its Pebbo, counted from one as they were started. A later
+    # one has a higher number.
     number: int = 0
 
 
 @dataclass(frozen=True)
-class Rang:
+class Ended:
     """What became of the end of a timer in one round, for callers and tests."""
 
     seconds: int
@@ -319,17 +320,17 @@ class LocalTimers:
 
     # Saying the end ------------------------------------------------------------
 
-    async def run(self) -> list[Rang]:
+    async def run(self) -> list[Ended]:
         """Say the end of every timer that is over, one after the other.
 
         Returns what became of each end that was dealt with in this round.
         """
-        rang: list[Rang] = []
+        ended: list[Ended] = []
         async with self._round:
             while (timer := self._next_over()) is not None:
                 if self._now() - timer.due > SAY_WITHIN_SECONDS:
                     self._timers.remove(timer)
-                    rang.append(Rang(timer.seconds, "expired"))
+                    ended.append(Ended(timer.seconds, "expired"))
                     continue
                 said = await self._say(timer)
                 if timer in self._timers:
@@ -338,11 +339,11 @@ class LocalTimers:
                         timer.try_at = now + RETRY_SECONDS
                     else:
                         self._timers.remove(timer)
-                rang.append(Rang(timer.seconds, said))
-        if rang:
+                ended.append(Ended(timer.seconds, said))
+        if ended:
             # Without lengths: they would say what someone at that Pebbo is doing.
-            logger.info("Timers: {}", ", ".join(sorted({entry.said for entry in rang})))
-        return rang
+            logger.info("Timers: {}", ", ".join(sorted({entry.said for entry in ended})))
+        return ended
 
     def _next_over(self) -> Timer | None:
         if self._closed:
@@ -409,7 +410,9 @@ class LocalTimers:
         if self._saying is None:
             return
         timer, saying = self._saying
-        if self._closed if timer is None else timer not in self._timers:
+        # The end of a timer goes with its timer. Anything else is said as long as the connection is.
+        gone = self._closed if timer is None else timer not in self._timers
+        if gone:
             saying.cancel()
 
     # Keeping watch --------------------------------------------------------------

@@ -284,6 +284,7 @@ async def run_conversation(
             timeout=config.conversation_timeout,
             own_voice=lambda text: interruptions.overheard(text) is Overheard.ECHO,
             on_stop=timer_stop.heard,
+            on_stop_again=timer_stop.again,
         )
         stt.asleep = lambda: wake.asleep
 
