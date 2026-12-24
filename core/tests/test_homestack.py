@@ -982,19 +982,28 @@ def test_a_failed_download_leaves_a_running_stack_as_it_is(
     assert snapshot.names(directory) == ["20270101T000001Z-before-update"]
 
 
-def test_an_update_whose_snapshot_fails_changes_nothing_and_starts_the_services_again(
-    tmp_path: Path, docker: Docker, home: HomeAssistant
+@pytest.mark.parametrize("older_tool", [False, True])
+def test_an_update_whose_snapshot_fails_keeps_the_service_versions_and_resumes(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, older_tool: bool
 ) -> None:
     make(docker, home).install(tmp_path)
     directory = tmp_path / "home-stack"
     earlier = outdated(directory, docker)
     taken = directory / "backups" / "20270101T000001Z-before-update.tar.gz"
     taken.write_bytes(b"a snapshot of this name exists")
+    tool = directory / layout.SNAPSHOT_TOOL
+    current = tool.read_bytes()
+    if older_tool:
+        tool.write_bytes(b"# an earlier tool without permits\n")
     before = tree(directory)
 
     with pytest.raises(HomeStackError, match="exists already"):
         make(docker, home).install(tmp_path)
 
+    if older_tool:
+        (kept,) = (directory / "replaced").glob("*-tool/tools/snapshot.py")
+        before[kept.relative_to(directory).as_posix()] = before[layout.SNAPSHOT_TOOL]
+        before[layout.SNAPSHOT_TOOL] = current
     assert tree(directory) == before
     assert (directory / "compose.yaml").read_text(encoding="utf-8") == earlier
     assert docker.compose("start") == [[HOME_ASSISTANT, MUSIC_ASSISTANT]]
@@ -2496,7 +2505,7 @@ def test_nothing_starts_while_a_restore_is_unfinished(
     assert len(docker.compose("up")) == ups and docker.compose("restart") == []
     (check,) = [check for check in stack.check(tmp_path) if check.id == "home_stack_data"]
     assert (check.status, check.message) == ("error", said)
-    assert check.fix.endswith("Then start the stack.")
+    assert "Use the restore command" in check.fix and "move every folder" not in check.fix
 
     # Restoring a snapshot completes the data, keeps what the unfinished attempt left, and starts.
     stack.restore(tmp_path, name)
@@ -2762,6 +2771,16 @@ def test_the_command_line_walks_through_the_whole_life_of_a_stack(
     assert "must be between 1024 and 65535" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         command("uninstall")
+
+
+def test_status_shows_a_helper_without_its_command(
+    docker: Docker, command: Callable[..., int], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert command("install") == 0
+    capsys.readouterr()
+    docker.containers["snapshot"] = {"State": "running", "Health": "", "StartedAt": "synthetic"}
+    assert command("status") == 0
+    assert "snapshot: running" in capsys.readouterr().out
 
 
 def test_the_command_line_renders_the_files_for_review(

@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tarfile
 import time
@@ -45,6 +46,7 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 # tool, or a command that takes it back. Creating a folder succeeds for one of them only, also on
 # Windows, where two programs can rename or delete the same file at the same time and both succeed.
 PERMIT = ".helper-"
+PERMIT_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16}")
 TAKEN = ".taken"
 _CLAIM_ATTEMPTS = 25
 
@@ -66,6 +68,21 @@ def _checked(name: str) -> str:
     return name
 
 
+def permit_details(permit: Path) -> tuple[str, str, str]:
+    """Refuse to use or delete a file on the strength of its name alone."""
+    info = permit.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 8192:
+        raise ValueError("Not a permit")
+    note = json.loads(permit.read_text(encoding="utf-8"))
+    if (
+        not isinstance(note, dict)
+        or set(note) != {"work", "endpoint", "project"}
+        or not all(isinstance(value, str) for value in note.values())
+    ):
+        raise ValueError("Not a permit")
+    return note["work"], note["endpoint"], note["project"]
+
+
 def taken_by(permit: Path) -> Path:
     """The folder that decides about a permit."""
     return permit.with_name(permit.name + TAKEN)
@@ -83,8 +100,10 @@ def give_up(permit: Path) -> None:
 
 def claim(root: Path, name: str) -> Path:
     """Use a permit. Succeeds only once, and not after somebody took it back."""
-    permit = root / (PERMIT + _checked(name))
     gone = "This snapshot or restore was called off before it began. The data was not touched."
+    if not PERMIT_NAME.fullmatch(name):
+        raise SnapshotError(gone)
+    permit = root / (PERMIT + name)
     for attempt in range(_CLAIM_ATTEMPTS):
         if attempt:
             time.sleep(0.2)
@@ -95,11 +114,14 @@ def claim(root: Path, name: str) -> Path:
         except PermissionError:
             continue  # Windows, while such a folder is being removed.
         # Only now: whoever took the permit back removed the file before the folder.
-        if permit.exists():
+        try:
+            permit_details(permit)
+        except (OSError, ValueError):
+            with contextlib.suppress(OSError):
+                taken_by(permit).rmdir()
+            raise SnapshotError(gone) from None
+        else:
             return permit
-        with contextlib.suppress(OSError):
-            taken_by(permit).rmdir()
-        raise SnapshotError(gone)
     raise SnapshotError("The permit for this snapshot or restore cannot be used. The data was not touched.")
 
 

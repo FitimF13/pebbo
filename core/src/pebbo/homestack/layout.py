@@ -21,10 +21,11 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from pebbo.homestack import images
+from pebbo.homestack import images, lock
 
 STACK_DIRECTORY = "home-stack"
 COMPOSE_FILE = "compose.yaml"
+PROJECT_FILE = ".pebbo-project"
 LOOPBACK = "127.0.0.1"
 HOME_ASSISTANT_PORT = 8123
 # Pebbo's local page, which shows the two services in a browser.
@@ -102,6 +103,32 @@ class Settings:
 
 def stack_directory(data_dir: Path) -> Path:
     return data_dir / STACK_DIRECTORY
+
+
+def project_problem(directory: Path, settings: Settings) -> str:
+    """The project must survive even a lost compose file. Older stacks only have that file."""
+    unknown = "The home stack's project name cannot be read. Check its original files before continuing."
+    marker = directory / PROJECT_FILE
+    try:
+        if not stat.S_ISREG(marker.lstat().st_mode):
+            return unknown
+        project = marker.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        project = None
+    except (OSError, UnicodeError):
+        return unknown
+    # The compose file can be missing or damaged. When both names are known, both must agree.
+    compose_path = directory / COMPOSE_FILE
+    names = re.findall(r'^name: "([a-z0-9][a-z0-9_-]*)"\r?$', _content(compose_path) or "", re.MULTILINE)
+    if project is not None:
+        names.append(project)
+    if not names and any(
+        (directory / name).exists() for name in (COMPOSE_FILE, HOME_ASSISTANT, MUSIC_ASSISTANT, SECRETS)
+    ):
+        return unknown
+    if any(name != settings.project for name in names):
+        return "This home stack has a different project name. Use its original project name."
+    return ""
 
 
 def home_assistant_url(settings: Settings) -> str:
@@ -403,7 +430,13 @@ def write(directory: Path, settings: Settings, stamp: str, *, data: bool = True)
         seeded = []
     # Other accounts on this computer get no way into the stack's folder. The containers do
     # not need one: Docker mounts each folder and file by itself, with its own access rights.
-    for private in (directory, *(directory / name for name in PRIVATE_DIRECTORIES)):
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(directory, 0o700)
+    # Record the project before creating any data folders, also if a later write fails.
+    if not (directory / PROJECT_FILE).exists():
+        with (directory / PROJECT_FILE).open("x", encoding="utf-8") as marker:
+            marker.write(settings.project + "\n")
+    for private in (directory / name for name in PRIVATE_DIRECTORIES):
         private.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(private, 0o700)
     for name in DIRECTORIES if data else ():
@@ -449,11 +482,25 @@ def open_to_others(directory: Path) -> list[str]:
 def render(directory: Path, settings: Settings) -> list[str]:
     """Write the files of a new stack to a directory, to read them or to keep a copy.
 
-    Unlike :func:`write` it overwrites, so it refuses a directory that a Home Assistant has used.
+    A restore can move both data folders away. Check for a managed stack under its own lock,
+    including the parts that stay in place even when its helper outlives the command.
     """
-    if (directory / HOME_ASSISTANT / ".HA_VERSION").exists():
-        raise ValueError("This directory is a home stack in use. Choose an empty one.")
-    files = {**managed_files(settings), **seeded_files()}
-    for name, text in files.items():
-        _write(directory / name, text, 0o644)
-    return list(files)
+    refused = "This directory is a home stack in use. Choose an empty one."
+    try:
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        held = lock.acquire(lock.path_for(directory), "render", 0)
+    except (lock.Busy, OSError):
+        raise ValueError(refused) from None
+    try:
+        if directory.exists():
+            allowed = {COMPOSE_FILE, "README.md", HOME_ASSISTANT, "tools"}
+            if any(path.name not in allowed or path.is_symlink() for path in directory.iterdir()):
+                raise ValueError(refused)
+            if (directory / HOME_ASSISTANT / ".HA_VERSION").exists():
+                raise ValueError(refused)
+        files = {**managed_files(settings), **seeded_files()}
+        for name, text in files.items():
+            _write(directory / name, text, 0o644)
+        return list(files)
+    finally:
+        held.release()

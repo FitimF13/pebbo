@@ -210,9 +210,10 @@ Everything lives in `<data directory>/home-stack/`, in plain folders:
 | `backups/` | Snapshots | The owner |
 | `replaced/<time>/` | Files and data that an update or a restore replaced | The owner. Delete what is no longer needed |
 | `secrets/` | Pebbo's access token, the name of that token and the first sign-in | The owner. Never in a snapshot |
+| `.pebbo-project` | The original Compose project name. A different project would hide containers already using this data | Pebbo. Leave it alone |
 | `.helper-<name>` | The permit of a snapshot or restore that is at work or was interrupted, see [One command at a time](#one-command-at-a-time). While its container works, there is a folder `.helper-<name>.taken` as well | Pebbo. Leave it alone |
 
-Next to the folder lies `home-stack.lock`, the lock of this home stack. It stays there when nothing runs, and it does no harm. Do not delete it while a command works.
+Next to the folder lies `home-stack.lock`, the lock of this home stack. It stays there when nothing runs, and it does no harm. Do not delete it while a command works. Pebbo refuses a link, a file with several names or a file with unrelated contents. It recognises permits by their full name and contents. Other files such as `.helper-notes` stay untouched.
 
 The compose file is written from code with every value in place, so nothing is resolved from the environment when the stack starts. [deploy/home-stack](../deploy/home-stack/README.md) holds the rendering of the default settings for review.
 
@@ -311,6 +312,8 @@ In the sealed stack Music Assistant finds no speakers and reaches no music servi
 
 `install`, `start`, `stop`, `restart`, `snapshot` and `restore` take a lock first, whether they come from the command line or from a program that uses `HomeStack`. A second one waits up to 30 seconds. Then it ends with an error that names the command at work and since when, and has done nothing. Another installation, with its own data directory and project name, has its own lock and is not affected.
 
+`render` takes the same lock without waiting and refuses a managed directory, even in the middle of a restore. Use an empty directory or the review copy in `deploy/home-stack`.
+
 **Across processes.** The operating system holds the lock, on Linux and macOS through `flock`, on Windows by letting only one program open the file for writing. It ends by itself with the last program that has it, so a command that was killed leaves nothing to clean up. The `docker` programs a command starts hold it too. If Pebbo is ended while `docker compose up` still works, the next command waits for that one as well.
 
 **The container of a snapshot or restore** belongs to Docker's engine, not to the command. It can go on after the command gave up or was ended, and it can even begin afterwards. Therefore it does nothing without a permit, a file the command writes for it. Before Pebbo starts a service, it
@@ -320,7 +323,7 @@ In the sealed stack Music Assistant finds no speakers and reaches no music servi
 
 An earlier version's `tools/snapshot.py` knows no permits. Pebbo replaces it before the next snapshot or restore and keeps the old one in `replaced/<time>-tool/`.
 
-**Reading never waits.** `check`, `plan` and `status` say which command is at work. `check` reports it as `home_stack_work`, and likewise a snapshot or restore that was interrupted. As long as one may still write, no message suggests moving a `.restore-<time>` folder or starting the stack.
+**Reading does not queue behind a writer.** `plan` stops at a busy command, an outstanding permit or an unfinished restore. `status` lists a running snapshot or restore container as `snapshot`, even if its client is gone. If a permit remains and the container is not visible, `status` reports uncertainty. `check` reports current or interrupted work as `home_stack_work`. The file system and Docker can change between observations. Only a command holding the lock can reclaim an unused permit and check that the data is at rest. Never move a recovery folder on the strength of a read-only check.
 
 **`stop` waits its turn as well.** To stop the services at once while another command works, end that command first (Ctrl+C), or stop the containers in Docker.
 
@@ -338,17 +341,18 @@ What this does not cover:
 | The computer or Docker restarted | `start`. Docker brings containers back by itself where it can; `start` completes the rest and reconnects a service that still holds on to a network that is gone |
 | Home Assistant does not come up after a change to `configuration.yaml` | `restart` checks the configuration first and names the problem. Correct the file, or `restore` a snapshot |
 | `check` reports `home_stack_network` or `home_stack_access` | The stack is not shown to be sealed. If the message says that the services run, `stop` the stack first. Then remove the cause, for example a network that was attached to `sandbox` by hand, and run `install` again; it rewrites Pebbo's files and leaves the two services stopped while the fault remains |
-| A command says that another one is at work | Wait for it. If its window was closed, the Docker command it started can go on for some minutes. `status` says when nothing is at work any more |
+| A command says that another one is at work | Wait for it. Its Docker client or helper can outlive it. Use `status` and `check` to see what Pebbo can confirm |
 | `check` reports `home_stack_work` | A command is at work, or a snapshot or restore was interrupted. Follow what it says, and leave the folder alone until then |
-| A message says that an earlier snapshot or restore ran in another Docker engine | Set Docker back to that engine and run `start` or `restore` again. Only if that engine is no longer installed on this computer can nothing of it be at work: then delete the `.helper-` file and the folder of the same name |
-| `check` reports `home_stack_data` | A restore did not finish, see below. If its container may still work, the message says to wait. Otherwise `restore` a snapshot, or put the data in order and move the `.restore-<time>` folder away |
+| A message says that an earlier snapshot or restore ran in another Docker engine | Return to the original engine and project. Leave the permit in place and retry the interrupted command there |
+| `check` reports `home_stack_data` | Wait for any helper to finish. Use `restore` with a known good snapshot. The command checks again while holding the lock |
 | `start` says an image is not on this computer any more | Someone removed it in Docker. `start` never downloads; `install` downloads what is missing |
 | `check` reports `home_stack_files` | A file of Pebbo's was changed. `install` writes it again and keeps the changed one in `replaced/` |
 | `check` reports `home_stack_privacy` | Another account can enter a folder with sign-ins or snapshots. `install` closes it again |
 | `check` reports `home_stack_docker` | Docker is not running, does not answer, does not let this account use it, is older than required, or is set to an engine on another computer. The message says which. Pebbo then does not know whether the stack runs. With an engine that is too old, `stop` the stack first, which still works, then install a newer one |
 | `check` says that Docker did not say which containers run | Nothing is known about the stack until Docker answers. Commands that would change something refuse |
 | Docker has containers of another folder under the project name | A second data directory, or one that was moved. Use the other one, or remove the left-over containers in Docker; they hold no data |
-| `compose.yaml` is damaged or gone | `install` writes it again. `check` and `stop` work without it |
+| The project name differs or cannot be read | Use the original project. Older installations without `.pebbo-project` need the original `compose.yaml` to identify it. If both are missing or unreadable, keep the services stopped in Docker and recover the original files first |
+| `compose.yaml` is damaged or gone | With `.pebbo-project` intact, `install` can repair the file and `stop` still works. If the file names a different project, restore the original file first |
 | Something went wrong after a change | `snapshots`, then `restore <name>`. The current data moves to `replaced/<time>/` first |
 | Pebbo's token was revoked or its file is gone | `plan` names it and `install` signs in with the first password and replaces the token, or asks for a token of yours |
 | A new version of Pebbo pins newer images | `install` downloads them first. Then it takes a snapshot named `<time>-before-update` while both services are stopped, and starts the new versions. Home Assistant upgrades its own data on start; to go back, install the earlier Pebbo and `restore` that snapshot |
@@ -357,11 +361,11 @@ What a failure leaves behind:
 
 - **A download fails:** nothing was changed. A stack that ran keeps running with the versions it had.
 - **A service does not end before a snapshot, an update or a restore,** or Docker does not confirm it: the data is not touched. What was stopped starts again if the stack is sealed.
-- **The snapshot before an update fails:** the two services start again, the files stay as they were, and nothing is updated.
+- **The snapshot before an update fails.** The services keep their previous versions. Pebbo tries to resume those it stopped once the helper is known to have ended and the network is sealed. A newer `tools/snapshot.py` installed before the attempt stays in place so the next attempt also requires a permit. The earlier script is in `replaced/<time>-tool/tools/`.
 - **The services do not run again** after a snapshot, a failed update or a failed restore: Pebbo waits up to about five minutes and then says so as an error. If the snapshot itself was made, the message names it.
 - **The command for a snapshot or restore ended, but its container still works:** the services stay stopped, and nothing starts until that container has ended. `start`, `restart` and `install` refuse and say so; `restart` looks once more right before it restarts anything. A container that had not begun by then finds no permit and does nothing. `install` refuses before it downloads or writes anything: a restore moves the two data folders away for a moment, and a folder created in their place would be in its way.
 - **The new versions do not come up:** `install` names the service that is not ready and changes nothing further. The snapshot and the previous `compose.yaml` in `replaced/<time>/` are there; going back is the manual step named in the table.
-- **Pebbo's new files cannot be written,** for example because the disk is full after the snapshot: every file stays as it was, the two services start again with the versions they had, and `install` reports it.
+- **A write fails after the snapshot.** Pebbo keeps the previous version of each file it replaces. Files already replaced can remain updated. Pebbo attempts to resume the stopped services and reports the failure.
 - **The stack is not shown to be sealed after a start:** both services are stopped, see [When the seal is checked](#when-the-seal-is-checked).
 - **A restore fails:** an archive that cannot be read or holds anything but the two data folders is refused before the data is touched. If putting the folders in place fails halfway, the restore puts back what it moved, and the services that ran before start again. If the unpacked copy cannot be deleted then, the message names it.
 - **A file is in use during a restore:** on a disk of Windows a folder cannot be moved while another program, such as a virus scanner, has a file in it open. The restore waits up to ten seconds for all moves together, and up to ten more to put everything back if that was not enough. After that it fails as described here. Nothing is copied or forced.
@@ -378,11 +382,11 @@ A snapshot is a `tar.gz` of `homeassistant/` and `music-assistant/` without Musi
 | Member | Meaning |
 | --- | --- |
 | `url` | The MCP address, known before anything is installed |
-| `plan(data_dir) -> list[str]` | One sentence per step, with every possible download, its size and its hosts. Changes nothing, runs no Docker command and contacts no other computer: it reads files and asks the stack on the loopback address. Empty when nothing is left to do |
+| `plan(data_dir) -> list[str]` | A blocking condition, or one sentence per step, with every possible download, its size and its hosts. Changes nothing, runs no Docker command and contacts no other computer: it reads files and asks the stack on the loopback address. Empty when nothing is left to do |
 | `install(data_dir) -> Connection` | Installs or completes, and returns `url` and `token`. Repeatable. Raises `HomeStackError` with a message that is safe to show |
 | `check(data_dir) -> list[Check]` | Findings with `id`, `status` (`ok`, `warning`, `error`, `skipped`), `message` and `fix`. Read-only. Empty when no stack is installed |
 
-`Connection`, `Check` and `HomeStackError` carry the same fields as setup's own types but are classes of their own. Connecting the two is a small adapter that comes with the wiring into `pebbo setup`: it maps the three types, passes the instance's time zone and language on, leaves naming the entry as the home's Home Assistant to setup's own `connect`, and takes care of starting the stack after the computer restarts. `start`, `stop`, `restart`, `status`, `snapshot`, `snapshots` and `restore` take the same `data_dir`. Those that change something block while they wait for their turn, `HomeStack(patience=...)` says for how long. `at_work(data_dir)` names the command at work without waiting. A second instance on the same computer needs its own `Settings(port=..., project=...)`; Music Assistant's fixed port allows one home stack per computer for now.
+`Connection`, `Check` and `HomeStackError` carry the same fields as setup's own types but are classes of their own. Connecting the two is a small adapter that comes with the wiring into `pebbo setup`: it maps the three types, passes the instance's time zone and language on, leaves naming the entry as the home's Home Assistant to setup's own `connect`, and takes care of starting the stack after the computer restarts. `start`, `stop`, `restart`, `status`, `snapshot`, `snapshots` and `restore` take the same `data_dir`. Those that change something block while they wait for their turn, `HomeStack(patience=...)` says for how long. `at_work(data_dir)` only reports the lock holder. `status(data_dir)` includes a running helper and raises `HomeStackError` if a permit is outstanding but no active helper is visible. A second instance on the same computer needs its own `Settings(port=..., project=...)`; Music Assistant's fixed port allows one home stack per computer for now.
 
 Messages never contain a password or a token, and `Connection` hides the token in its text form. A refusal of a remote engine names the kind of setting, never the address or the name of the context.
 
@@ -401,7 +405,7 @@ Messages never contain a password or a token, and `Connection` hides the token i
 - the gateway (`test_homestack_gateway.py`): the exact policies on every kind of answer, the way to the local page, WebSockets and uploads, and that it refuses redirects to other addresses, service workers, pages it cannot read, addresses instead of paths and requests with an unclear length,
 - what a browser does with that (`test_homestack_browser.py`), only where one is named, see [What was measured](#what-was-measured),
 - access rights of folders, sign-ins and snapshots, on systems with POSIX rights. These tests are skipped on Windows,
-- commands that overlap (`test_homestack_lock.py`), each in a process of its own through `HomeStack`, with programs of their own in place of `docker` and of the snapshot container (`home_engine.py`): that they take turns, that an unrelated installation goes on, that a command which waited too long does nothing, that a killed command's Docker command keeps the others out, that nothing starts while the container of a killed command or of one that gave up still works, also in the middle of swapping the folders, and that a container which begins too late changes nothing.
+- commands that overlap (`test_homestack_lock.py`), each in a process of its own through `HomeStack`, with programs of their own in place of `docker` and of the snapshot container (`home_engine.py`): that they take turns, that an unrelated installation goes on, that a command which waited too long does nothing, that a killed command's Docker command keeps the others out, that nothing starts while the container of a killed command or of one that gave up still works, also in the middle of swapping the folders, and that a container which begins too late changes nothing, and that a change of project, a concurrent `render` or a stale diagnosis cannot bypass recovery. Link tests require permission to create the respective kind of link.
 
 **What they cannot show**
 

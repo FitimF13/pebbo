@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from pebbo.homestack.container.snapshot import PERMIT, TAKEN, give_up, taken_by
+from pebbo.homestack.container.snapshot import PERMIT, PERMIT_NAME, give_up, permit_details, taken_by
 
 # Windows refuses to create a folder for a moment while one of the same name is being removed.
 _ATTEMPTS = 25
@@ -55,7 +55,7 @@ def _paths(directory: Path) -> list[Path]:
     """The permits' files. None in a folder that does not exist yet."""
     try:
         names = sorted(path for path in directory.iterdir() if path.name.startswith(PERMIT))
-        return [path for path in names if not path.name.endswith(TAKEN)]
+        return [path for path in names if PERMIT_NAME.fullmatch(path.name.removeprefix(PERMIT))]
     except FileNotFoundError:
         return []
 
@@ -66,12 +66,12 @@ def left(directory: Path) -> list[Permit]:
     for path in _paths(directory):
         begun = taken_by(path).exists()
         try:
-            note = json.loads(path.read_text(encoding="utf-8"))
-            details = [str(note[key]) for key in ("work", "endpoint", "project")]
+            details = permit_details(path)
         except FileNotFoundError:
             continue  # Used up in this moment.
-        except (OSError, ValueError, KeyError, TypeError):
-            details = []
+        except (OSError, ValueError):
+            found.append(Permit(path, begun=True))
+            continue
         found.append(Permit(path, begun, *details))
     return found
 
@@ -82,7 +82,10 @@ def withdraw(directory: Path) -> list[Permit]:
     Raises:
         OSError: A permit cannot be taken back, so its container may still begin.
     """
-    for path in _paths(directory):
+    for permit in left(directory):
+        if permit.begun:
+            continue
+        path = permit.path
         for attempt in range(_ATTEMPTS):
             if attempt:
                 time.sleep(_PAUSE)

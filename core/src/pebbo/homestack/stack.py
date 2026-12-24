@@ -344,15 +344,17 @@ class HomeStack:
         does not ask the engine which images it has, it names a download whenever one is possible.
         """
         directory = layout.stack_directory(data_dir)
-        steps = []
         if work := self.at_work(data_dir):
-            steps.append(f"Wait. {work}")
-        elif self._interrupted(directory):
-            steps.append(
+            return [f"Wait. {work}"]
+        if self._interrupted(directory):
+            return [
                 "Make sure that an interrupted snapshot or restore has ended, and start nothing before that."
-            )
-        elif left := unfinished_restores(directory):
-            steps.append(f"{_unfinished(left)} Until it is complete, only Pebbo's own files are repaired.")
+            ]
+        if problem := layout.project_problem(directory, self.settings):
+            return [problem]
+        if left := unfinished_restores(directory):
+            return [f"{_unfinished(left)} Until it is complete, only Pebbo's own files can be repaired."]
+        steps = []
         try:
             self._endpoint()
         except engine.NotLocal as error:
@@ -491,7 +493,7 @@ class HomeStack:
             )
         items.append(self._privacy_check(directory, repeat))
         docker, found, trouble = self._asked(data_dir)
-        # After Docker's answer: a command that began since then holds the lock or left a permit.
+        # Docker and the file system are separate observations. Neither authorises a manual repair.
         working, advice = self._work_check(data_dir, docker, found)
         items += working
         if docker is None or found is None:
@@ -574,8 +576,14 @@ class HomeStack:
             self._up(docker)
 
     def status(self, data_dir: Path) -> list[engine.Service]:
-        """The stack's containers as Docker reports them."""
-        return [service for service in self._services(self._docker(data_dir)) if not service.one_off]
+        """Include a running helper, and refuse to give the all-clear for an unseen one."""
+        docker = self._docker(data_dir)
+        found = self._services(docker)
+        if not any(self._writes(service) for service in found) and self._interrupted(docker.directory):
+            raise HomeStackError(
+                "A snapshot or restore may be running or was interrupted. Run check. " + _HANDS_OFF
+            )
+        return [service for service in found if not service.one_off or self._writes(service)]
 
     def snapshot(self, data_dir: Path, label: str = "manual") -> str:
         """Stop both services, archive their data and start again what ran. Returns the name.
@@ -651,11 +659,13 @@ class HomeStack:
 
     def _docker(self, data_dir: Path, keep: int | None = None) -> engine.Docker:
         """Docker for this stack, on this computer's own engine and on no other."""
+        directory = layout.stack_directory(data_dir)
+        if problem := layout.project_problem(directory, self.settings):
+            raise HomeStackError(problem)
         try:
             endpoint = self._endpoint()
         except engine.NotLocal as error:
             raise HomeStackError(str(error)) from None
-        directory = layout.stack_directory(data_dir)
         return engine.Docker(directory, self.settings.project, endpoint, self._runner, keep)
 
     def _asked(self, data_dir: Path) -> tuple[engine.Docker | None, list[engine.Service] | None, list[Check]]:
@@ -693,14 +703,15 @@ class HomeStack:
     ) -> tuple[list[Check], str]:
         """What is at work on the stack or was interrupted, and what to do before anything else.
 
-        Moving the folder of an unfinished restore is only suggested when it is certain that no
-        container can still write to it.
+        Only a command holding the lock can withdraw a permit and confirm the helper has ended.
+        Even a quiet check may already be out of date when the owner reads it.
         """
         name, directory = "home_stack_work", layout.stack_directory(data_dir)
         left = unfinished_restores(directory)
         checks, advice = [], ""
+        work = self.at_work(data_dir)
         interrupted = self._interrupted(directory)
-        if work := self.at_work(data_dir):
+        if work:
             advice = _WAIT
             message = f"{work} What else is said here can change until it has ended."
             checks.append(Check(name, "warning", message, advice))
@@ -708,8 +719,8 @@ class HomeStack:
             advice = _WAIT
             message = f"{_AT_WORK} {_BOTH} stay stopped until it has ended."
             checks.append(Check(name, "warning", message, advice))
-        elif interrupted and docker is not None and self._elsewhere(docker, interrupted):
-            advice = _OTHER_DOCKER
+        elif interrupted and (problem := self._permit_problem(docker, interrupted)):
+            advice = problem
             checks.append(
                 Check(name, "error", "It is not known whether a snapshot or a restore has ended.", advice)
             )
@@ -718,23 +729,38 @@ class HomeStack:
             message = "It is not known whether a snapshot or a restore still works on the data."
             checks.append(Check(name, "error", message, advice))
         elif interrupted:
-            advice = self._start_fix()
-            message = (
-                "A snapshot or a restore was interrupted, and nothing of it runs in Docker. The next start "
-                "first makes sure that it cannot begin any more."
-            )
+            advice = (
+                "After the helper ends, retry the restore."
+                if left
+                else "After the helper ends, retry the interrupted command."
+            ) + f" Pebbo checks again under the lock. {_HANDS_OFF}"
+            message = "A snapshot or a restore was interrupted. Its helper may still run or begin later."
             checks.append(Check(name, "warning", message, advice))
         if left and advice:
             message = f"A restore has not finished ({', '.join(left)} is there)."
             checks.append(Check("home_stack_data", "error", message, advice))
         elif left:
-            checks.append(Check("home_stack_data", "error", _unfinished(left), _FINISH))
+            advice = (
+                "Use the restore command with a known good snapshot. It first checks that no other "
+                f"helper can write. {_HANDS_OFF}"
+            )
+            checks.append(Check("home_stack_data", "error", _unfinished(left), advice))
         return checks, advice
 
-    def _elsewhere(self, docker: engine.Docker, permits: list[helper.Permit]) -> bool:
-        """Whether a container that began may run where ``docker`` does not list it."""
-        here = (docker.endpoint, docker.project)
-        return any(permit.begun and (permit.endpoint, permit.project) != here for permit in permits)
+    def _permit_problem(self, docker: engine.Docker | None, permits: list[helper.Permit]) -> str:
+        """Whether a helper may be running outside the view of this Docker client."""
+        for permit in permits:
+            if not permit.endpoint or not permit.project:
+                return (
+                    f"A snapshot or restore permit cannot be read. Check access to the folder. {_HANDS_OFF}"
+                )
+            if (
+                docker
+                and permit.begun
+                and (permit.endpoint, permit.project) != (docker.endpoint, docker.project)
+            ):
+                return _OTHER_DOCKER
+        return ""
 
     def _writes(self, service: engine.Service) -> bool:
         return service.name == SNAPSHOT and not service.ended
@@ -933,8 +959,8 @@ class HomeStack:
                 "An earlier snapshot or restore was interrupted, and Pebbo cannot make sure that it does not "
                 f"begin after all ({type(error).__name__}). Try again. {_HANDS_OFF}"
             ) from None
-        if self._elsewhere(docker, begun):
-            raise HomeStackError(_OTHER_DOCKER)
+        if problem := self._permit_problem(docker, begun):
+            raise HomeStackError(problem)
         if any(self._writes(service) for service in self._services(docker)):
             raise HomeStackError(f"{_AT_WORK} Wait until it has ended, then try again. {_HANDS_OFF}")
         helper.clear(begun)

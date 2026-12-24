@@ -14,6 +14,7 @@ import contextlib
 import json
 import os
 import re
+import stat
 import sys
 import time
 from pathlib import Path
@@ -34,7 +35,7 @@ if sys.platform == "win32":
     _READ, _WRITE = 0x80000000, 0x40000000
     _SHARE_READ = 0x1
     _OPEN_EXISTING, _OPEN_ALWAYS = 3, 4
-    _NORMAL = 0x80
+    _OPEN_REPARSE_POINT = 0x00200000
     _SHARING_VIOLATION = 32
     _INVALID = ctypes.c_void_p(-1).value
     _create_file = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
@@ -52,7 +53,7 @@ if sys.platform == "win32":
     def _open(path: Path, take: bool) -> int:
         """Open the file as its only writer, or just try whether there is one. Never waits."""
         access, how = (_READ | _WRITE, _OPEN_ALWAYS) if take else (_READ, _OPEN_EXISTING)
-        handle = _create_file(str(path), access, _SHARE_READ, None, how, _NORMAL, None)
+        handle = _create_file(str(path), access, _SHARE_READ, None, how, _OPEN_REPARSE_POINT, None)
         if handle is None or handle == _INVALID:
             code = ctypes.get_last_error()
             if code == _SHARING_VIOLATION:
@@ -72,12 +73,12 @@ else:
         """Open and lock the file, or just try whether it is locked. Never waits."""
         flags = os.O_RDWR | os.O_CREAT if take else os.O_RDONLY
         while True:
-            descriptor = os.open(path, flags, 0o600)
+            descriptor = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
             try:
                 fcntl.flock(descriptor, (fcntl.LOCK_EX if take else fcntl.LOCK_SH) | fcntl.LOCK_NB)
                 with contextlib.suppress(FileNotFoundError):
                     # Somebody may have put another file in this place since it was opened.
-                    if os.path.samestat(os.fstat(descriptor), os.stat(path)):
+                    if os.path.samestat(os.fstat(descriptor), os.lstat(path)):
                         return descriptor
             except BaseException:
                 os.close(descriptor)
@@ -92,6 +93,25 @@ class Busy(Exception):
     """Another command is at work on this home stack. Safe to show."""
 
 
+def _safe_file(info: os.stat_result) -> bool:
+    return (
+        stat.S_ISREG(info.st_mode)
+        and info.st_nlink == 1
+        and not (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    )
+
+
+def _ours(descriptor: int) -> None:
+    """Only an empty lock or the exact note of an interrupted command may be overwritten."""
+    info = os.fstat(descriptor)
+    if not _safe_file(info):
+        raise OSError("Unsafe lock file")
+    if info.st_size:
+        note = os.read(descriptor, 256)
+        if len(note) != info.st_size or not _description(note):
+            raise OSError("Unrecognised lock file")
+
+
 class Lock:
     """The lock of one home stack, while a command holds it."""
 
@@ -101,11 +121,13 @@ class Lock:
         # or on Windows a handle.
         self.keep = _passed_on(descriptor)
         since = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-        self._note(json.dumps({"command": command, "since": since}))
+        self._note(json.dumps({"pebbo": "home-stack", "command": command, "since": since}))
 
     def _note(self, text: str) -> None:
         """Say in the file who holds the lock. Only for messages: a full disk is no reason to stop."""
         with contextlib.suppress(OSError):
+            if not _safe_file(os.fstat(self._descriptor)):
+                return
             os.lseek(self._descriptor, 0, os.SEEK_SET)
             os.ftruncate(self._descriptor, 0)
             os.write(self._descriptor, text.encode())
@@ -124,15 +146,27 @@ def path_for(directory: Path) -> Path:
     return real.with_name(real.name + ".lock")
 
 
+def _description(data: bytes) -> str:
+    try:
+        note = json.loads(data)
+        command, since = str(note["command"]), str(note["since"])
+    except (ValueError, KeyError, TypeError):
+        return ""
+    if (
+        note == {"pebbo": "home-stack", "command": command, "since": since}
+        and _COMMAND.fullmatch(command)
+        and _SINCE.fullmatch(since)
+    ):
+        return f"The command {command} has been at work on this home stack since {since}."
+    return ""
+
+
 def _described(path: Path) -> str:
     """Who holds a lock that is taken."""
-    try:
-        note = json.loads(path.read_text(encoding="utf-8"))
-        command, since = str(note["command"]), str(note["since"])
-    except (OSError, ValueError, KeyError, TypeError):
-        command = since = ""
-    if _COMMAND.fullmatch(command) and _SINCE.fullmatch(since):
-        return f"The command {command} has been at work on this home stack since {since}."
+    with contextlib.suppress(OSError):
+        info = path.lstat()
+        if _safe_file(info) and info.st_size <= 256 and (description := _description(path.read_bytes())):
+            return description
     return "Another command, or a Docker command it started, is still at work on this home stack."
 
 
@@ -146,19 +180,30 @@ def acquire(path: Path, command: str, patience: float) -> Lock:
     until = time.monotonic() + patience
     while True:
         try:
-            return Lock(_open(path, take=True), command)
+            descriptor = _open(path, take=True)
         except BlockingIOError:
             if time.monotonic() >= until:
                 raise Busy(_described(path)) from None
+        else:
+            try:
+                _ours(descriptor)
+                return Lock(descriptor, command)
+            except BaseException:
+                os.close(descriptor)
+                raise
         time.sleep(_PAUSE)
 
 
 def holder(path: Path) -> str:
     """Who is at work right now, as a sentence. Empty if nobody is. Creates and changes nothing."""
     try:
-        os.close(_open(path, take=False))
+        descriptor = _open(path, take=False)
     except BlockingIOError:
         return _described(path)
     except FileNotFoundError:
-        pass
+        return ""
+    try:
+        _ours(descriptor)
+    finally:
+        os.close(descriptor)
     return ""

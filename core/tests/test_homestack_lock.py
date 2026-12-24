@@ -212,6 +212,48 @@ def test_an_unrelated_installation_goes_on_meanwhile(make: Callable[[str], Home]
     assert said(snapshot_of_one).endswith("-manual") and one.states() == ["running"] * 2
 
 
+def test_another_project_cannot_use_the_same_data(home: Home) -> None:
+    name = home.here.snapshot(home.data)
+    other = home_stack(home.engine, "different")
+    previous = home.log()
+    for action in (
+        other.snapshot,
+        lambda data: other.restore(data, name),
+        other.install,
+        other.start,
+        other.stop,
+        other.restart,
+        other.status,
+    ):
+        with pytest.raises(HomeStackError, match="project name"):
+            action(home.data)
+    assert "project name" in other.plan(home.data)[0]
+    assert any("project name" in check.message for check in other.check(home.data))
+    assert home.log() == previous and home.states() == ["running"] * 2
+    (home.directory / "compose.yaml").unlink()
+    with pytest.raises(HomeStackError, match="project name"):
+        other.install(home.data)
+
+
+def test_an_older_installation_keeps_its_project_and_refuses_an_unknown_one(home: Home) -> None:
+    other = home_stack(home.engine, "different")
+    marker = home.directory / ".pebbo-project"
+    marker.unlink()
+    with pytest.raises(HomeStackError, match="different project name"):
+        other.snapshot(home.data)
+    compose = home.directory / "compose.yaml"
+    original = compose.read_bytes()
+    compose.write_bytes(b"broken")
+    with pytest.raises(HomeStackError, match="cannot be read"):
+        other.install(home.data)
+    compose.write_bytes(original)
+    home.here.install(home.data)
+    assert marker.read_text(encoding="utf-8").strip() == home.project
+    marker.write_text("different\n", encoding="utf-8")
+    with pytest.raises(HomeStackError, match="project name"):
+        other.snapshot(home.data)
+
+
 def test_the_threads_of_one_process_take_turns_too(home: Home) -> None:
     gate = home.hold("up")
     first = threading.Thread(target=home.here.start, args=(home.data,))
@@ -292,6 +334,7 @@ def test_nothing_starts_while_the_container_of_a_killed_command_works(
     notes.write_text("after\n", encoding="utf-8")
     gate = killed_with_its_client(home, point, command, *([name] if command == "restore" else []))
     assert home.permits() == [True] and home.states() == ["exited"] * 2
+    assert any(service.name == "snapshot" and not service.ended for service in home.here.status(home.data))
 
     for other in ("start", "restart", "install", "snapshot"):
         answer = home.run(other)
@@ -321,8 +364,11 @@ def test_a_container_that_begins_too_late_does_nothing(home: Home, command: str)
     notes.write_text("after\n", encoding="utf-8")
     gate = killed_with_its_client(home, "begin", command, *([name] if command == "restore" else []))
     assert home.permits() == [False]  # Docker lists no container, and one may still come.
+    with pytest.raises(HomeStackError, match="interrupted"):
+        home.here.status(home.data)
     status, message, fix = home.checked()["home_stack_work"]
-    assert status == "warning" and "was interrupted" in message and "pebbo.homestack start" in fix
+    assert status == "warning" and "was interrupted" in message and HANDS_OFF in fix
+    assert "start" not in fix and "move every folder" not in fix
 
     worked = home.log().count("works create"), home.log().count("works restore")
     assert home.run("start") == "done"
@@ -334,6 +380,20 @@ def test_a_container_that_begins_too_late_does_nothing(home: Home, command: str)
     assert notes.read_text(encoding="utf-8") == "after\n"
     assert home.here.snapshots(home.data) == [name] and not list(home.directory.glob(".restore-*"))
     until(lambda: "home_stack_work" not in home.checked(), "nothing is at work")
+
+
+def test_render_cannot_fill_in_a_folder_during_a_restore(home: Home) -> None:
+    name = home.here.snapshot(home.data)
+    gate = killed_with_its_client(home, "swap", "restore", name)
+    try:
+        with pytest.raises(ValueError, match="in use"):
+            layout.render(home.directory, home.here.settings)
+        assert not (home.directory / "homeassistant").exists()
+    finally:
+        gate.unlink()
+        until(lambda: not home.permits(), "the restore ended")
+    assert (home.directory / "homeassistant" / ".HA_VERSION").is_file()
+    assert not list(home.directory.glob(".restore-*"))
 
 
 @pytest.mark.parametrize("command", ["snapshot", "restore"])
@@ -349,6 +409,55 @@ def test_a_command_that_stops_waiting_starts_nothing_beside_its_container(home: 
     until(lambda: home.permits() == [], "the container has ended")
     until(lambda: "home_stack_work" not in home.checked(), "nothing is at work")
     assert home.run("start") == "done" and "OVERLAP" not in home.log()
+
+
+def test_check_never_authorises_moving_a_folder_from_an_earlier_observation(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home.here.stop(home.data)
+    (home.directory / ".restore-synthetic").mkdir()
+    listing = Path.iterdir
+    began = False
+
+    def race(path: Path) -> Iterator[Path]:
+        nonlocal began
+        yield from listing(path)
+        if path == home.directory and not began:
+            # Both clients came and went after the directory listing. The helper did not.
+            began = True
+            held = lock.acquire(lock.path_for(path), "restore", 0)
+            try:
+                name = helper.issue(path, "restore", "unix:///run/synthetic/docker.sock", home.project)
+                snapshot.claim(path, name)
+            finally:
+                held.release()
+
+    monkeypatch.setattr(Path, "iterdir", race)
+    checks = home.checked()
+    assert began and home.permits() == [True]
+    for _, message, fix in checks.values():
+        assert "move every folder" not in fix and "start the stack" not in fix.lower()
+        assert "nothing of it runs" not in message
+    assert "restore" in checks["home_stack_data"][2].lower()
+
+
+def test_plan_stops_at_the_first_obstacle_to_recovery(home: Home) -> None:
+    home.here.stop(home.data)
+    held = lock.acquire(lock.path_for(home.directory), "restore", 0)
+    try:
+        (waiting,) = home.here.plan(home.data)
+        assert waiting.startswith("Wait.")
+        permit = helper.issue(home.directory, "restore", "unix:///synthetic", home.project)
+    finally:
+        held.release()
+    (interrupted,) = home.here.plan(home.data)
+    assert "interrupted" in interrupted
+    claimed = snapshot.claim(home.directory, permit)
+    (home.directory / ".restore-synthetic").mkdir()
+    assert home.here.plan(home.data) == [interrupted]
+    snapshot.give_up(claimed)
+    (unfinished,) = home.here.plan(home.data)
+    assert "did not finish" in unfinished and "Start" not in unfinished
 
 
 def test_reading_neither_waits_nor_changes_anything(home: Home) -> None:
@@ -404,6 +513,28 @@ def test_a_lock_that_cannot_be_taken_stops_the_command(tmp_path: Path) -> None:
     with pytest.raises(HomeStackError, match=r"cannot make sure that no other command .* Nothing was done\."):
         stack.install(tmp_path)
     assert not (tmp_path / "home-stack").exists() and not (tmp_path / "engine").exists()
+
+
+@pytest.mark.parametrize("kind", ["file", "note", "hardlink", "symlink"])
+def test_the_lock_never_writes_through_an_unrelated_file(tmp_path: Path, kind: str, engine: Path) -> None:
+    path = tmp_path / "home-stack.lock"
+    other = path if kind in {"file", "note"} else tmp_path / "notes"
+    original = b"synthetic notes" if kind == "file" else b""
+    if kind == "note":
+        original = b'{"command":"other","since":"2026-01-01 00:00:00 UTC"}'
+    other.write_bytes(original)
+    if kind == "hardlink":
+        path.hardlink_to(other)
+    if kind == "symlink":
+        try:
+            path.symlink_to(other)
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+            pytest.skip("creating symlinks requires a Windows privilege")
+    with pytest.raises(HomeStackError, match="Nothing was done"):
+        home_stack(engine, "synthetic").install(tmp_path)
+    assert other.read_bytes() == original and not (tmp_path / "home-stack").exists()
 
 
 def test_a_permit_is_used_or_taken_back_but_never_both(tmp_path: Path) -> None:
@@ -490,13 +621,28 @@ def test_a_container_of_another_engine_is_not_taken_for_ended(home: Home) -> Non
     assert claimed.exists() and home.states() == ["exited"] * 2
 
 
-def test_a_damaged_permit_is_not_taken_for_ended(home: Home) -> None:
+def test_files_that_only_look_like_permits_are_left_alone(home: Home) -> None:
+    notes = home.directory / ".helper-notes"
+    notes.write_bytes(b"synthetic")
+    home.here.start(home.data)
+    assert notes.read_bytes() == b"synthetic"
+    with pytest.raises(snapshot.SnapshotError):
+        snapshot.claim(home.directory, "notes")
+    assert notes.read_bytes() == b"synthetic"
+
+
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_damaged_permit_is_not_taken_for_ended(home: Home, taken: bool) -> None:
     home.here.stop(home.data)
-    (home.directory / f"{snapshot.PERMIT}synthetic").write_bytes(b"\xff")
-    snapshot.claim(home.directory, "synthetic")
-    with pytest.raises(HomeStackError, match="ran in another Docker engine"):
+    name = helper.issue(home.directory, "restore", "unix:///synthetic", home.project)
+    permit = home.directory / (snapshot.PERMIT + name)
+    if taken:
+        snapshot.claim(home.directory, name)
+    permit.write_bytes(b"\xff")
+    with pytest.raises(HomeStackError, match="cannot be read"):
         home.here.start(home.data)
-    assert home.states() == ["exited"] * 2
+    assert "cannot be read" in home.checked()["home_stack_work"][2]
+    assert permit.read_bytes() == b"\xff" and home.states() == ["exited"] * 2
 
 
 def test_an_earlier_snapshot_tool_is_replaced_before_it_is_used(home: Home) -> None:
