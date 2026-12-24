@@ -46,6 +46,7 @@ def _serve() -> int:
     from pebbo.runtime import disable_onnxruntime_telemetry
     from pebbo.setup.report import redact
     from pebbo.store import Store, default_data_dir
+    from pebbo.voice import actions, assistant, models
     from pebbo.voice.models import preload
     from pebbo.voice.ollama_setup import warm_up
     from pebbo.voice.pipeline import VoiceServices
@@ -87,6 +88,15 @@ def _serve() -> int:
         logger.error("Pebbo cannot load its models ({}). Run 'pebbo doctor'.", type(error).__name__)
         store.close()
         return 1
+    logger.info("Warming up, so the first answer is as fast as the next")
+    try:
+        models.warm_up(services.speech, voice_config.language, "german", voice_config.tts_voice)
+        # The same model decides and answers on another compute device (see run_conversation).
+        decider = (voice_config.decision_model if device.id == 0 else "") or device.model
+        actions.warm_up(device.base_url, decider, services.registry.schemas())
+        assistant.warm_up(device.base_url, device.model)
+    except Exception as error:  # Pebbo still works, only its first answers are slow.
+        logger.warning("Could not warm up: {}", type(error).__name__)
     logger.info("Pebbo is ready on http://{}:{}", server_config.host, server_config.port)
     uvicorn.run(
         create_app(services, server_config.web_dist),

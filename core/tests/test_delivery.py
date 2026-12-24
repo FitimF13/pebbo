@@ -1796,7 +1796,8 @@ def test_no_part_of_a_reminder_leaves_speech_synthesis_except_as_audio(
             raise ValueError(f"cannot read '{text[-40:]}'")
 
         monkeypatch.setattr(pipeline, "speech_transform", broken)
-    services = SimpleNamespace(config=SimpleNamespace(tts_voice="test"), language=Language.DE)
+    config = SimpleNamespace(tts_voice="test", speak_first_clause=True)
+    services = SimpleNamespace(config=config, language=Language.DE)
 
     def speech(announcements: Announcements) -> TTSService:
         # The service and the transforms a conversation really uses.

@@ -170,7 +170,7 @@ Both commands accept `--json` and `--data-dir`, contact nothing and never print 
 - Pebbo sleeps until it hears "Hey Pebbo". After that, the conversation stays open for 20 seconds after the last activity, so follow-up questions need no wake phrase.
 - "Stopp", "Halt" or "Ruhe" end the conversation at once. "Tschüss" or "Gute Nacht" end it after a short goodbye. **Schlafen legen** in the app disconnects Pebbo and turns the microphone off, **Stummschalten** mutes it, on Pebbo's page and in the control centre. A muted Pebbo glows red and shows a crossed-out microphone. It stays muted if the connection breaks off and you wake it again.
 - When people talk to each other near Pebbo, it stays silent if the sentence is clearly not meant for it.
-- "Mhm", "ja" or "genau" while Pebbo talks or thinks do not interrupt it. A real sentence does, and Pebbo answers it; if you cut Pebbo off, it remembers what it had begun to say. "Warte mal" or "Moment" on its own stops Pebbo without an answer, so you can go on.
+- "Mhm", "ja" or "genau" while Pebbo talks, thinks or still has something to do for you do not interrupt it. A real sentence does, and Pebbo answers it; if you cut Pebbo off, it remembers what it had begun to say. "Warte mal" or "Moment" on its own stops Pebbo without an answer, so you can go on.
 - Pebbo's light, body, face and the text below it show what it is doing: asleep, waking up, waiting for "Hey Pebbo", ready, listening, thinking, speaking, muted or not connected. The face shows the emotion of each answer, and the mouth follows the voice.
 - If Pebbo cannot talk, the text says why and what to do, for example when the browser blocks the microphone, no microphone is connected, another program uses it, or the core is not running.
 - **With a screen reader, use headphones.** Pebbo hears what comes out of the loudspeakers. Each of the page's own notices, questions, errors and section titles is worded so that it does not wake Pebbo on its own. Other things can: several texts in a row, because Pebbo joins short pieces of speech, a text it hears only from the middle on, names someone chose, the content of entries, messages the page quotes from the core, what the screen reader adds, and what you move to yourself, such as the window title. In an open conversation Pebbo can take the screen reader for a person.
@@ -205,6 +205,8 @@ They are kept in `settings.json` in the data directory, with the previous versio
 | `PEBBO_TTS_PITCH` | `1.0` | Raises pitch and tempo of the voice, for example `1.1` for a cuter sound |
 | `PEBBO_CONVERSATION_TIMEOUT` | `20` | Seconds a conversation stays open after the last activity |
 | `PEBBO_REQUIRE_WAKE_PHRASE` | `1` | Set to `0` to talk without "Hey Pebbo" |
+| `PEBBO_SPEAK_FIRST_CLAUSE` | `1` | Pebbo starts speaking at the first clause of its answer. Set to `0` to wait for the whole first sentence. |
+| `PEBBO_KEEP_GPU_AWAKE` | `0` | Set to `1` to keep the GPU at speed while someone speaks in a conversation, so the transcript is ready sooner. It is off until a complete series shows what it gains and costs. Without an NVIDIA GPU it does nothing. |
 | `PEBBO_DATA_DIR` | see above | Where the database and downloaded speaker model live |
 | `PEBBO_INSTANCE_NAME` | `Zuhause` | Name of this instance, see [two Pebbos](office.md) |
 | `PEBBO_PUBLIC_URL` | `http://<host>:<port>`, with `PEBBO_HOST=0.0.0.0` the detected home network address | Address another instance uses to reach this one |
@@ -219,13 +221,57 @@ They are kept in `settings.json` in the data directory, with the previous versio
 
 ## Testing without a microphone
 
-`core/tools/e2e_voice.py` plays a script of WAV clips into a running core over WebRTC, prints what Pebbo heard, said and felt, and records its reply:
+`core/tools/e2e_voice.py` plays a script of WAV clips into a running core over WebRTC, prints what Pebbo heard, said and felt, and records its reply. What is said to a core can be remembered there, so the tool has no address of its own choice. Start a core for it with a fresh data directory on a port of its own, never your own Pebbo. The tool refuses Pebbo's standard port 8100:
 
 ```sh
-uv run python tools/e2e_voice.py script.json --out reply.wav
+PEBBO_DATA_DIR=/tmp/pebbo-e2e PEBBO_PORT=8135 uv run pebbo serve
+uv run python tools/e2e_voice.py script.json --url http://127.0.0.1:8135 --out reply.wav
 ```
 
+It does not replace a recording that exists.
+
 A script is a JSON list of steps such as `{"at": 7, "clip": "hey-pebbo.wav"}` and a final `{"at": 45, "end": true}`.
+
+Both WebRTC tools only talk to a core on this computer (`http://127.0.0.1:…` or `localhost`), give WebRTC no STUN or TURN server, follow no redirect and run with Pebbo's network guard. Use clips of synthetic voices only, never recordings of people.
+
+### Measuring the time to the first word
+
+`core/tools/voice_latency.py` measures how long Pebbo takes from the end of a spoken sentence to its first audible word. It plays fixed German sentences, spoken by two synthetic Pocket TTS voices (never Pebbo's own), into a core over WebRTC like a microphone, and takes both moments on its own clock: when the last sample of the sentence was sent, and when the first of three audible 20 ms frames of the answer arrived. It also plays an interruption, an "mhm" into an answer, a question from a second voice and "Stopp".
+
+It works in two steps, so the measuring process loads no speech synthesis:
+
+```sh
+uv run python tools/voice_latency.py prepare --clips /tmp/pebbo-latency-clips
+uv run python tools/voice_latency.py run --clips /tmp/pebbo-latency-clips --out /tmp/pebbo-latency-run-1 \
+    --speaker-model MODELS/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx --rounds 3
+```
+
+`prepare` speaks the sentences into the clip folder and never replaces a file there. It needs the Pocket TTS voices `anna` and `george` on this computer. `pebbo download-models` fetches the voice named in `PEBBO_TTS_VOICE`, so run it once with each of the two names before; the tool itself downloads nothing and fails if a voice is missing.
+
+`MODELS` is the `models` folder of a data directory that `pebbo download-models` filled. `run` takes no address and never uses a core that is already running, whatever its port and whoever it knows:
+
+- It starts `pebbo serve` itself, with a data directory inside `--out`, on a free port of this computer that is not Pebbo's standard port. `--out` must be a folder that does not exist yet, so a report, a log or data from before is never replaced. Only the speaker model, which is public, is copied in.
+- It gives that core an instance name with a random code made for this run. Before it changes anything it asks the core on its port for the name and for its people and voice requests. Only the core started here knows the code, so anything else that answers there, and a core that already knows anybody, is left alone and the run ends.
+- Then it creates the synthetic owner Sara and confirms only the voice request her own introduction makes. At the end it stops its core. The folder stays, with `report.json`, the core's log and, with `--record`, Pebbo's audio.
+
+The settings under test come from the environment of the tool, for example `PEBBO_KEEP_GPU_AWAKE=1` or `PEBBO_SPEAK_FIRST_CLAUSE=0`, and are written into the report. Three rounds are 24 measured turns and take about seven minutes. The report gives:
+
+- **Series, answered:** median, the value 90 % of the turns stay under, the slowest and the fastest turn, of the turns that got an answer. This says nothing about the others.
+- **Series, every turn:** the same with every missing answer counted as the 12 seconds the tool waited for it, so a Pebbo that stays silent cannot look faster. Both are given per kind too: plain sentences, requests that make Pebbo act, questions about what it knows, and sentences with the wake phrase.
+- **Not counted:** a turn is marked and left out of every number if Pebbo was still speaking when the sentence began or spoke during it, because it then measures something else.
+- **Warm-up (apart):** the first four turns after the connection, in which the synthetic owner introduces herself. They are not part of the series.
+- **Phases:** the median of each of Pebbo's own messages after the end of the speech (transcript, end of the turn, start of the language model, its first text, start of speech synthesis), in seconds.
+- **Checks:** whether Pebbo stopped its old answer for the interruption and answered the new sentence, kept speaking through "mhm", recognised the owner again, and stayed silent after "Stopp". Whether a second voice heard the owner's fact only counts if Pebbo told the owner that fact right before; otherwise the check is reported as showing nothing.
+
+The reminders in the script are days away, so none becomes due and is spoken into a long series.
+
+What the numbers do not show:
+
+- The voices are synthetic and clean. A real microphone, room echo, a far-away speaker or a dialect change what speech recognition and the end-of-turn detection do.
+- The tool runs on the same computer as the core. A browser's audio buffers, the loudspeaker, a Pebbo body and the home network add time that is not measured (typically 0.1 to 0.3 s).
+- The first audible word is the start of the answer, which can be its first clause. A confirmation of an action follows the answer and is not part of the time.
+- The tool and the core share the CPU, and anything else that uses the GPU or the memory at the same time slows the turns. Run it on an otherwise idle computer, and repeat a series that was disturbed instead of keeping it.
+- The same sentences in the same order are reproducible, but the language model's answers are not, so two series differ by a few tenths of a second.
 
 `core/tools/persona_probe.py` checks the answers without speech. It sends typical sentences of a synthetic owner and a guest with Pebbo's real persona and context to the local Ollama model many times and counts the right answers, before and after Pebbo's speech filters, with their length and the time to the first token. Use it after changing the persona or the context, and to compare models before switching:
 
@@ -242,6 +288,15 @@ uv run python tools/persona_probe.py --rounds 10 --model pebbo-ministral
 | Speech recognition of a 4-second sentence (Whisper large-v3-turbo, GPU, greedy decoding) | about 0.4 s |
 | First token of the language model (Ministral 3 8B, GPU) | about 0.1 s |
 | First audio of speech synthesis (Pocket TTS, CPU) | about 0.2 to 0.3 s |
-| End of the user's sentence to Pebbo's first word, end to end | about 2 to 2.7 s |
+| End of the user's sentence to Pebbo's first word, end to end | 2.2 s (median of 7 turns), see below |
 
-The phase 1 target is under 1.5 seconds. The largest remaining delays are waiting for silence before transcribing, waiting for the action agent's decision before the answer is spoken, and synthesising a complete first sentence. In the end-to-end test of 2026-11-21, with a second core and other programs sharing the GPU, the median was 2.2 seconds over 18 turns (3.2 seconds before removing a fixed 0.8-second wait after every transcript and the slow synthesis of typographic apostrophes).
+The phase 1 target is a median under 1.5 seconds. It is not reached yet. Measured with `tools/voice_latency.py` on 2026-12-23 and 24 (a laptop NVIDIA GPU with 8 GB, with other programs running on the computer):
+
+| Series | Turns | Median | 90 % under | Slowest | No answer |
+| --- | --- | --- | --- | --- | --- |
+| Before decision 100 | 24 | 3.32 s | 4.07 s | 5.20 s | 1 |
+| With decision 100, without keeping the GPU awake | 7 | 2.21 s | 2.42 s | 2.42 s | 0 |
+
+The second series is one round only, and one of its eight turns is left out because the tool took the end of the previous confirmation for its answer (the tool has since been corrected). Both series are from before the tool started its own core, marked turns it could not measure and counted silence as the whole wait, and their conditions differed, so they show a direction and not the size of the gain. A full series with the GPU kept awake was stopped because the computer ran out of memory, and is not counted; keeping the GPU awake is therefore off by default. In that run Pebbo's own log showed the transcript 0.52 s after the end of the speech instead of 0.78 s. A complete series of the final state is still to be measured.
+
+Where the time of a turn goes, as medians of the second series, in seconds after the end of the sentence: transcript 0.99 (0.2 s of silence until the end of the speech is certain, then Whisper), first text of the language model 1.35, start of speech synthesis 1.86, first audible word 2.21. The language model writes about 20 tokens a second on this computer and begins every answer with its emotion tag, so the first clause takes about half a second.
