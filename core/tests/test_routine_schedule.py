@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -324,7 +325,7 @@ def test_an_interrupted_run_is_not_repeated_in_the_second_hour(
     said: list[str] = []
     raised = {"error": RuntimeError, "cancelled": asyncio.CancelledError, "killed": Killed}
 
-    async def speak(text: str) -> int:
+    async def speak(text: str, _allowed: Callable[[], bool]) -> int:
         said.append(text)
         if len(said) == 1 and issue in raised:
             raise raised[issue]("synthetic")
