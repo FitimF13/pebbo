@@ -7,12 +7,12 @@ update of it changes what Pebbo has to look for.
 from __future__ import annotations
 
 import re
-import socket
 from importlib import util
 from pathlib import Path
 
 import pytest
 from huggingface_hub import constants
+from ports import silent_port
 
 WHISPER_FILES = ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt")
 WITHOUT_CLONING = "kyutai/pocket-tts-without-voice-cloning"
@@ -65,21 +65,24 @@ def fake_model_cache(cache: Path, model: str) -> None:
     add_voice(cache, model)
 
 
-def isolate_doctor(monkeypatch: pytest.MonkeyPatch, folder: Path) -> Path:
-    """Keep a doctor in this process away from the models and services of the computer it runs on.
+def isolate_models(monkeypatch: pytest.MonkeyPatch, folder: Path) -> Path:
+    """Give this test a model cache of its own, empty and offline. Returns it.
 
-    Its model cache is an own folder that is empty, and what it contacts by default are ports on
-    which nothing listens. Returns the cache.
+    The folder belongs to one test, so tests in several processes never share a cache.
     """
     cache = folder / "model-cache"
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(cache))
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
-    monkeypatch.setenv("PEBBO_PORT", str(free_port()))
-    monkeypatch.setenv("PEBBO_LLM_BASE_URL", f"http://127.0.0.1:{free_port()}/v1")
     return cache
 
 
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
+def isolate_doctor(monkeypatch: pytest.MonkeyPatch, folder: Path) -> Path:
+    """Keep a doctor in this process away from the models and services of the computer it runs on.
+
+    Its model cache is an own folder that is empty. What it contacts by default are ports that this
+    test holds without listening, so no stand-in of another test process can appear there. The
+    doctor then reports its own port as taken. Returns the cache.
+    """
+    monkeypatch.setenv("PEBBO_PORT", str(silent_port()))
+    monkeypatch.setenv("PEBBO_LLM_BASE_URL", f"http://127.0.0.1:{silent_port()}/v1")
+    return isolate_models(monkeypatch, folder)

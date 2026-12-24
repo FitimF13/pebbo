@@ -167,7 +167,9 @@ def test_the_owner_chooses_a_language_and_can_go_back(pebbo: Pebbo, data_dir: Pa
     assert stored() == {"tts_voice": "alba"}
 
 
-@pytest.mark.parametrize("value", ["fr", "en-US", "de-CH", "english", ""])
+@pytest.mark.parametrize(
+    "value", ["fr", "en-US", "de-CH", "english", ""], ids=["fr", "en-US", "de-CH", "english", "empty"]
+)
 def test_another_language_is_refused(pebbo: Pebbo, data_dir: Path, value: str) -> None:
     code, report = pebbo("setup", "--set", f"language={value}")
     assert code == 2 and report["errors"] == ["language must be one of de, en."]
@@ -751,6 +753,7 @@ def test_language_and_voice_come_back_with_a_restore_and_wait_for_the_release(
         "/home/synthetic/voice.wav",
         r"C:\Users\Synthetic\voice.safetensors",
     ],
+    ids=["other case", "unknown name", "file name", "posix path", "windows path"],
 )
 def test_a_voice_file_of_the_earlier_computer_is_named_and_starts_no_download(
     pebbo: Pebbo,
@@ -1048,6 +1051,14 @@ def test_setup_stores_no_source_on_another_computer(
         ("TTS_VOICE", f"{NETWORK[0]}/known.safetensors"),
         ("TTS_VOICE", NETWORK[4]),
         ("TTS_VOICE", "https://synthetic.invalid/voice.wav"),
+    ],
+    ids=[
+        "cpu model share",
+        "model share",
+        "model address",
+        "voice share",
+        "voice long form",
+        "voice address",
     ],
 )
 def test_a_variable_with_a_source_elsewhere_stops_before_anything_is_loaded(
