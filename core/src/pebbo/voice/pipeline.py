@@ -19,7 +19,6 @@ from pipecat.processors.aggregators.llm_response_universal import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.frameworks.rtvi.frames import RTVIServerMessageFrame
-from pipecat.services.ollama.llm import OLLamaLLMService
 from pipecat.services.pocket_tts.tts import PocketTTSService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport, TransportParams
@@ -45,6 +44,7 @@ from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, SpokenTex
 from pebbo.voice.brevity import ShortAnswerFilter
 from pebbo.voice.emotion import EmotionTagProcessor
 from pebbo.voice.honesty import HonestSpeech
+from pebbo.voice.local_llm import LocalOllamaLLMService
 from pebbo.voice.models import SharedWhisperSTTService, speech_model
 from pebbo.voice.pitch import PitchShifter
 from pebbo.voice.session import ConversationState
@@ -128,10 +128,10 @@ class VoiceServices:
             return self.router.current()
         return ComputeDevice(0, "Dieser Rechner", self.config.llm_base_url, self.config.llm_model, 0)
 
-    def llm(self, device: ComputeDevice) -> OLLamaLLMService:
-        return OLLamaLLMService(
+    def llm(self, device: ComputeDevice) -> LocalOllamaLLMService:
+        return LocalOllamaLLMService(
             base_url=device.base_url,
-            settings=OLLamaLLMService.Settings(
+            settings=LocalOllamaLLMService.Settings(
                 model=device.model,
                 max_completion_tokens=160,
             ),

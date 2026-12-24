@@ -21,7 +21,7 @@ Setup stores these values for this instance only. As environment variables they 
 | `PEBBO_PUBLIC_URL` | Address the other instance uses to reach this one. Default `http://<host>:<port>`; with `PEBBO_HOST=0.0.0.0` the detected home network address of this computer, as for the phone QR code |
 | `PEBBO_HOST` | `0.0.0.0` so the other instance can reach this one |
 
-The instances reach each other on the same network or over a private VPN such as Headscale or Tailscale (addresses 100.64.0.0/10). Pebbo accepts instance calls only from private addresses, never from the public internet, and the control centre stays reachable only on its own computer.
+The instances reach each other on the same network or over a private VPN such as Headscale or Tailscale (addresses 100.64.0.0/10). Pebbo accepts instance calls only from private addresses, never from the public internet, and the control centre stays reachable only on its own computer. It also sends the pairing code and approved handoffs only to an address at home or in that VPN range, directly: without a proxy and without following a redirect. If the address of the other instance is a name, everything the name resolves to must be such an address.
 
 ## Pair them
 
