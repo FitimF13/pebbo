@@ -376,6 +376,43 @@
   background: var(--notice-soft);
   box-shadow: 0 0 1.75rem -0.5rem light-dark(#ffb866, #a8691f);
 }
+/* What the core says about one request. Each name stands above its text, whatever the width. */
+.approval h2 {
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+.approval-facts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.7rem;
+  margin: 0;
+}
+.approval-facts dt {
+  font-size: 0.88rem;
+}
+.approval-facts dd {
+  margin: 0;
+  font-weight: 600;
+}
+.approval-facts ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.approval-exact {
+  font-family: ui-monospace, monospace;
+  white-space: pre-wrap;
+}
+.approval-state {
+  max-width: 44rem;
+}
+.approval-notice {
+  justify-items: start;
+}
+.approval-notice a {
+  color: var(--text);
+  text-decoration: none;
+}
 .handoff-content {
   margin: 0;
   font-weight: 600;
@@ -708,6 +745,10 @@
   padding: 0.6rem 0.9rem;
   border-radius: 0.3rem 1rem 1rem;
   background: var(--accent-soft);
+}
+.answer a {
+  color: inherit;
+  font-weight: 650;
 }
 .run-log {
   display: grid;

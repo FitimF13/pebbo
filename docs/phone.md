@@ -182,7 +182,7 @@ These parts of phase 4 need external accounts or services and are not built yet:
 - **App Store release** and signed builds through Codemagic (decision 29), with a demo mode for the review (phase 8).
 - **Delivery settings in the app:** the core decides between speaking and the phone outbox by where the person is (decision 108), but the app has no screens for the delivery settings, the away switch and urgency yet.
 
-Also not in this first version: talking to Pebbo by voice in the app, a screen for approvals (the core's routes exist, see [approvals](approvals.md), but the app does not use them and their types are not in the contracts package yet), routines, switching between home and office, widgets and quick actions, and summaries of text chats. The chat can teach and manage routines, but the app has no list of them yet.
+Also not in this first version: talking to Pebbo by voice in the app, a screen for approvals (the core's routes exist, see [approvals](approvals.md), and their types are in the contracts package, but the app does not use them yet), routines, switching between home and office, widgets and quick actions, and summaries of text chats. The chat can teach and manage routines, but the app has no list of them yet.
 
 ## Tests
 

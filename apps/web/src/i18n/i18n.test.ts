@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { CoreError, NotDelivered } from '../control/api';
+import { CoreError, DecisionUnclear, NotDelivered } from '../control/api';
 import { errorMessage } from './core';
 import { de } from './de';
 import { en } from './en';
@@ -50,7 +50,7 @@ test('both languages have every text with the same values', () => {
  * of a title, area or button.
  */
 function readOut(t: Messages, spoken: { title: string; area: string; button: string }, name: string): [string, string][] {
-  const { claims, people, memories, reminders, routines, calendar, devices, phones, integrations, compute, instances } = t;
+  const { claims, people, memories, reminders, routines, calendar, devices, phones, integrations, compute, instances, approvals } = t;
   const { actionOn, ...common } = t.common;
   const { syncedCount, hint: _, ...calendarTexts } = calendar;
   const { list: __, hint: ___, voiceKnown: ____, ...peopleTexts } = people;
@@ -102,6 +102,17 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
           nowConnected: integrations.nowConnected,
           stillNotConnected: integrations.stillNotConnected,
           question: integrations.removeQuestion,
+        },
+        approvals: {
+          // Always a number, never a name.
+          waiting: [approvals.waiting(1), approvals.waiting(7)],
+          waitingUnknown: approvals.waitingUnknown,
+          results: approvals.results,
+          details: approvals.details,
+          // On the page as a status, or on the buttons of the request.
+          status: [approvals.once, approvals.sending, approvals.timeUp, approvals.outdated, approvals.denyOnly, approvals.noRight, approvals.gone, approvals.stillOpen],
+          buttons: [approvals.approve, approvals.deny, approvals.close],
+          unclear: approvals.unclear,
         },
         compute: { added: compute.added, movedUp: compute.movedUp, question: compute.removeQuestion },
         instances: { ...instances, empty: '', list: '' },
@@ -218,6 +229,10 @@ describe('errors of the core', () => {
       kind: 'generic',
       text: 'The handoff may not have arrived: Office did not confirm it. It cannot be sent again. Ask before you prepare a new one.',
     });
+  });
+
+  test('say that nobody knows whether a decision counted', () => {
+    expect(errorMessage('en', en, new DecisionUnclear())).toEqual({ kind: 'generic', text: en.approvals.unclear });
   });
 
   test('are quoted when they are not', () => {

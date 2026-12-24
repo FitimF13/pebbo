@@ -26,7 +26,7 @@ if (!options.browser) throw new Error('Pass --browser with the path of a Chromiu
 if (!existsSync(join(DIST, 'index.html'))) throw new Error('Build the web app first.');
 if (options.screenshots) mkdirSync(options.screenshots, { recursive: true });
 
-const SECTIONS = ['people', 'memories', 'reminders', 'routines', 'calendar', 'devices', 'integrations', 'compute', 'instances'];
+const SECTIONS = ['people', 'memories', 'reminders', 'approvals', 'routines', 'calendar', 'devices', 'integrations', 'compute', 'instances'];
 /** `font` is the default text size of the browser, `zoom` the size a style on the page asks for. */
 const LARGE = { width: 320, height: 640, font: 32 };
 const RUNS = ['de', 'en'].flatMap((language) => [
@@ -63,6 +63,28 @@ const DATA = {
     { id: 6, person_id: 1, kind: 'summary', text: TEXT, source: 'withdrawn', created_at: 0 },
   ],
   '/reminders': [{ id: 9, person_id: 1, text: TEXT, due_at: soon, due_text: 'morgen um 07:30' }],
+  '/approvals': [
+    {
+      id: 4,
+      tool: LONG,
+      source: `mcp:${LONG}`,
+      arguments: { name: TEXT, [LONG]: [LONG, 1, true] },
+      targets: [{ name: TEXT, domain: 'lock', area: LONG, kind: '' }, { name: LONG, domain: LONG, area: '', kind: LONG }],
+      policy: 'owner',
+      reason: LONG,
+      origin: 'routine:1',
+      actor: { id: 1, name: LONG },
+      requester: { id: 2, name: `${LONG} 2` },
+      approver: { id: 1, name: LONG },
+      status: 'pending',
+      outcome: '',
+      created_at: soon - 3600,
+      expires_at: soon,
+      decided_at: null,
+      can_approve: true,
+      can_deny: true,
+    },
+  ],
   '/routines': [
     { ...routine, id: 1, person_id: 1, name: LONG, status: 'active', needs_owner: false, waiting_for_owner: false },
     { ...routine, id: 2, person_id: 2, name: `${LONG} 2`, status: 'draft', needs_owner: true, waiting_for_owner: true },
@@ -486,11 +508,20 @@ async function check(call, run) {
       await click('.entry-actions [aria-expanded]');
       await look(`${section} form in an entry`);
     }
-    // Asks before something is gone, then the core refuses with a long reason.
-    await click('.entries .button-danger');
-    await look(`${section} question`);
-    await walk(`${section} question`);
-    await click('.dialog .button-danger-solid');
+    if (section === 'approvals') {
+      // One request in detail, then a yes that the core does not confirm.
+      await click('.entry-actions [aria-expanded]');
+      await look(`${section} details`);
+      await walk(`${section} details`);
+      await until('the decision', () => evaluate(() => document.querySelector('.approval .button-primary[aria-disabled=false]') !== null));
+      await click('.approval .button-primary');
+    } else {
+      // Asks before something is gone, then the core refuses with a long reason.
+      await click('.entries .button-danger');
+      await look(`${section} question`);
+      await walk(`${section} question`);
+      await click('.dialog .button-danger-solid');
+    }
     await errors(1);
     await look(`${section} error`);
     await open(section, 'down');

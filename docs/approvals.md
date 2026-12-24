@@ -2,7 +2,7 @@
 
 Some things Pebbo can do concern more than the person who asked: opening the front door, switching off the alarm, running a script nobody can look into. Pebbo does not do these on a spoken sentence. It holds the call and asks the right person to approve exactly this call, once, on their paired phone or in the control centre.
 
-This page describes what is built: the service in the core and its API. The screens for it in the control centre and the phone app are not built yet, see [what is still open](#what-is-still-open).
+This page describes what is built: the service in the core, its API and the screen in the control centre where the owner decides. The phone app has no screen for it yet, see [what is still open](#what-is-still-open).
 
 ## What happens to a call
 
@@ -71,6 +71,21 @@ Rules are set in the control centre API. They are part of the owner's settings a
 An approval belongs to a person, not to one of their phones: any phone paired for the approver can decide, also one paired after the request was made. The phone a decision comes from must be paired at the moment the decision takes effect.
 
 What a person told one of Pebbo's own tools, such as the text of a reminder, is shown only to that person. If the owner made a rule that holds such a tool, the owner decides whether it runs without reading what it was given.
+
+## Deciding in the control centre
+
+The section **Freigaben** (`#/control/approvals`), in German and English, acts for the owner on the computer that runs the core.
+
+- **Every section** says when requests wait for the owner's yes, also to screen readers. It gives only their number, and says so when nobody knows whether something waits. Following the link, opening a request or changing the section decides nothing.
+- **The list** shows the tool, the state and the times, without people, devices or arguments. What expires first comes first, so a new request never moves the others.
+- **The details of one request** show who asks, whose permissions the call uses if that is someone else, where the request came from, the tool and its integration, the devices with their kind and room, the exact arguments, why it needs an approval, who can say yes and until when. All of it is shown as text, with invisible characters and characters that change the direction of writing spelled out. Arguments the core withholds are called withheld, which is not the same as a call without arguments.
+- **Yes and no** appear only while the core says that the owner may decide this way. For a request that an adult confirms on their own phone, only the no is there. When the time is up or the right is gone, so are the buttons. While the core does not answer, they do nothing.
+- **One click sends one decision.** For 0.7 seconds after something on the page moved, the buttons do nothing. Another request can be decided while a slow call still runs.
+- **What came of it:** carried out, failed, result unknown, turned down, withdrawn, expired and no longer valid are told apart, for the requests of the last 24 hours. "Failed" also covers a call that got no answer, so the page says to check whether something happened anyway.
+- **Without a clear answer** to a decision (no connection, an error in the core, an answer that does not fit), the page claims nothing and sends nothing again. It reads the list, shows what the core has stored, and only a person can decide anew if the request is still open.
+- **A held step of a routine:** the run log of the routine says whether a request for this routine can be decided now, waits for someone else, is no longer open, or cannot be determined. A step cannot be approved afterwards.
+
+The page keeps requests in memory only. Nothing of them is written to the browser's storage, its log or the address.
 
 ## What an approval is bound to
 
@@ -144,12 +159,16 @@ The number of a request or a rule is a random whole number below 2^53. It says n
 
 Whether a server is the home's Home Assistant is the field `home_assistant` of `/api/control/integrations`.
 
-The implementation is in [`core/src/pebbo/approvals`](../core/src/pebbo/approvals): `policy.py` judges a call, `service.py` holds and decides, `storage.py` keeps requests, rules and the log, `api.py` serves the routes. The service only acts when it is set as the registry's guard, which the core does at start. A registry built without it, as in some tests and tools, runs every call.
+The TypeScript types are in [`packages/contracts/src/approvals.ts`](../packages/contracts/src/approvals.ts). The implementation is in [`core/src/pebbo/approvals`](../core/src/pebbo/approvals): `policy.py` judges a call, `service.py` holds and decides, `storage.py` keeps requests, rules and the log, `api.py` serves the routes. The service only acts when it is set as the registry's guard, which the core does at start. A registry built without it, as in some tests and tools, runs every call.
 
 ## What is still open
 
-- **Screens.** The control centre and the phone app do not show requests, rules or the log yet. Until they do, a held call can be decided only through the API above, so in daily use it does not run.
-- **Telling the approver.** Nobody is notified about a waiting request. Push notifications are not built ([phone app](phone.md#what-is-still-open)).
+- **Screens.** The phone app does not show requests, so a request that an adult is to confirm can be decided there only through the API. The rules and the log have no screen yet.
+- **What a call does, in words.** The API gives the tool, the devices and the arguments, but not the read-back Pebbo has for routines ("Haustür aufschliessen"). The control centre therefore shows `HassTurnOff` on a lock with a general note that this unlocks it.
+- **Which request belongs to a held step.** The run log stores that a step was held, but not the number of its request. The control centre can only say whether any request of this routine is open.
+- **Failed or no answer.** A call that was never sent and one whose answer got lost both end as `failed`.
+- **Changed routines.** A request made by a routine stays open when the routine is paused, changed or deleted. It has to be turned down.
+- **Telling the approver.** Only an open control centre says that a request waits. Push notifications are not built ([phone app](phone.md#what-is-still-open)).
 - **Teaching routines** does not look at the owner's rules or at what starts the routine yet. A routine can be saved, and approved, whose step is then held on every run, for example "unlock the door when Jonas comes home". Pebbo does not say so when it asks.
 - **Reading out routines** names what guards the home. A device of a kind Pebbo does not know, such as a siren in a room that is switched as a whole, is part of what the owner approves but is not named.
 - **Cleaning up.** Expired requests are closed only when something asks for approvals.
@@ -158,5 +177,7 @@ The implementation is in [`core/src/pebbo/approvals`](../core/src/pebbo/approval
 - **A real Home Assistant.** Everything is tested against local fakes with synthetic devices.
 
 ## Tests
+
+`apps/web/src/control/Approvals.test.tsx` tests the control centre against a synthetic core: that the shared types have the fields, states and refusals of `api.py` and `storage.py`; what is shown and withheld in both languages; double clicks, two decisions at the same time and lists that arrive late; every kind of unclear answer; refusals, expiry and rights that end while someone looks at a request; the hint in other sections; the focus; and that nothing reaches the browser's storage or log.
 
 `core/tests/test_approvals.py` runs offline with the network guard, against a synthetic home whose read-backs come from the real code: what is held, refused and allowed; guests; expiry; denial and withdrawal; one run for two decisions at the same moment; every change that makes an approval invalid, also while Pebbo is reading the devices; phones that are removed or replaced; a call that is cut off; rules per tool and device and what they cannot relax, also while the devices are not known; routines whose room, devices, rules or start changed, and routines that a voice, a device or a hand starts; a late decision after a person was removed, a restart or a restored database; a log and database without arguments; and both APIs with their person checks. `core/tests/test_mcp.py` checks the device list of a fake Home Assistant MCP server, that it counts only once the owner named the server, and that an old list is not used after a failed reading. `core/tests/test_routine_chat.py` runs an approved routine in a simulated home and checks that it waits after its room changed.

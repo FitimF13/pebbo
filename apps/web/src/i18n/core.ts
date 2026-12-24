@@ -2,7 +2,7 @@
  * The core answers with German messages. The control centre translates the ones it knows and
  * quotes any other message as it is, so nothing gets lost when the core learns a new one.
  */
-import { CoreError, NotDelivered } from '../control/api';
+import { CoreError, DecisionUnclear, NotDelivered } from '../control/api';
 import type { Language, Messages } from './index';
 
 interface Translation {
@@ -48,6 +48,10 @@ const KNOWN = new Map<string, Translation>([
     'Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.',
     'Only an owner can approve this routine, and there is none.',
   ),
+  // Approvals
+  same('Diese Freigabe gibt es nicht.', 'This approval does not exist.'),
+  same('Diese Freigabe kannst du nicht erteilen.', 'You cannot give this approval.'),
+  same('Diese Freigabe ist nicht mehr offen.', 'This approval is no longer open.'),
   // Calendar
   same('Datum oder Uhrzeit stimmen nicht.', 'The date or time is not valid.'),
   same('Diesen Kalender gibt es nicht mehr.', 'This calendar no longer exists.'),
@@ -150,6 +154,7 @@ export interface ErrorMessage {
 /** What went wrong, in the chosen language. */
 export function errorMessage(language: Language, t: Messages, error: unknown): ErrorMessage {
   if (error instanceof NotDelivered) return { kind: 'generic', text: t.instances.notDelivered(error.peer) };
+  if (error instanceof DecisionUnclear) return { kind: 'generic', text: t.approvals.unclear };
   if (!(error instanceof CoreError)) return { kind: 'unreachable', text: t.errors.unreachable };
   const kind: ErrorKind = error.status === 403 ? 'forbidden' : error.status === 404 ? 'missing' : 'generic';
   if (error.detail && !FRAMEWORK_WORDS.has(error.detail)) {
