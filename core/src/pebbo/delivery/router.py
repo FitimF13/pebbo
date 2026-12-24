@@ -118,6 +118,8 @@ class DeliveryRouter:
         self._saying: dict[int, _Saying] = {}
         self._listeners: list[OutboxListener] = []
         self._running = asyncio.Lock()
+        # Where the announcements run. Their tasks may be touched only there.
+        self._event_loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task[None] | None = None
 
     # Conversations --------------------------------------------------------
@@ -142,7 +144,20 @@ class DeliveryRouter:
         self._listeners.append(listener)
 
     def closed(self, deliveries: list[OpenDelivery]) -> None:
-        """Deliveries were acknowledged by a phone."""
+        """Deliveries were acknowledged by a phone. May be called from any thread.
+
+        A route of the phone API runs in a worker thread, while the announcement it ends and
+        the listeners belong to the router's event loop, so the work is handed over to it.
+        Until it gets there nothing new is said either: the acknowledged entry is gone from
+        the database, which is asked right before the first word.
+        """
+        loop = self._event_loop
+        if loop is not None and loop.is_running() and not _in_loop(loop):
+            loop.call_soon_threadsafe(self._closed, deliveries)
+        else:
+            self._closed(deliveries)
+
+    def _closed(self, deliveries: list[OpenDelivery]) -> None:
         for delivery in deliveries:
             saying = self._saying.pop(delivery.reminder_id, None)
             if saying is not None:
@@ -186,6 +201,7 @@ class DeliveryRouter:
 
         Nothing here waits for a loudspeaker, so one stuck body never delays the others.
         """
+        self._event_loop = asyncio.get_running_loop()
         async with self._running:
             now = self._now() if now is None else now
             self._book.take_due(now)
@@ -316,6 +332,13 @@ class DeliveryRouter:
             except Exception as error:
                 logger.warning("Reminder delivery failed: {}", type(error).__name__)
             await asyncio.sleep(interval)
+
+
+def _in_loop(loop: asyncio.AbstractEventLoop) -> bool:
+    try:
+        return asyncio.get_running_loop() is loop
+    except RuntimeError:
+        return False
 
 
 def _as_reminder(delivery: OpenDelivery) -> Reminder:

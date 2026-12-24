@@ -7,12 +7,15 @@ phones and reminders are synthetic.
 """
 
 import asyncio
+import logging
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -30,6 +33,8 @@ from pipecat.frames.frames import (
     InputAudioRawFrame,
     InterruptionFrame,
     OutputAudioRawFrame,
+    OutputTransportMessageFrame,
+    OutputTransportMessageUrgentFrame,
     StartFrame,
     TextFrame,
     TTSAudioRawFrame,
@@ -45,6 +50,7 @@ from pipecat.processors.aggregators.llm_response_universal import LLMAssistantAg
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.settings import TTSSettings
 from pipecat.services.tts_service import TTSService
+from pipecat.transcriptions.language import Language
 from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import TransportParams
 from pipecat.utils.text.base_text_aggregator import TextType
@@ -59,7 +65,7 @@ from pebbo.delivery.book import DeliveryBook, DeliverySettings
 from pebbo.delivery.reach import local_reach
 from pebbo.delivery.router import SAY_SECONDS
 from pebbo.delivery.whereabouts import APP_SECONDS, IDENTIFY_SECONDS, SPEAKING_SECONDS, Whereabouts
-from pebbo.logs import keep_out_of_logs
+from pebbo.logs import configure_logging, keep_out_of_logs
 from pebbo.people.speaker import MIN_SECONDS, SAMPLE_RATE, Identification
 from pebbo.reminders import ReminderScheduler
 from pebbo.store import Person, Reminder, Store
@@ -73,6 +79,7 @@ from pebbo.voice.announce import (
     PlaybackReceipt,
     private_speech_path,
 )
+from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
 
@@ -1311,6 +1318,13 @@ class Loudspeaker(BaseOutputTransport):
         # After this much audio the body refuses the rest.
         self.takes = float("inf")
         self._taken: dict[int, int] = {}
+        # What the PC app gets besides audio, such as captions and errors.
+        self.messages: list[Any] = []
+
+    async def send_message(
+        self, frame: OutputTransportMessageFrame | OutputTransportMessageUrgentFrame
+    ) -> None:
+        self.messages.append(frame.message)
 
     async def start(self, frame: StartFrame) -> None:
         await super().start(frame)
@@ -1349,7 +1363,7 @@ class Witness(FrameProcessor):
 class Stage:
     """A PC app or body whose conversation runs in a real pipeline."""
 
-    def __init__(self, home: Home) -> None:
+    def __init__(self, home: Home, speech: Callable[[Announcements], TTSService] | None = None) -> None:
         self.home = home
         self.state = ConversationState(home.store, home.voices)  # type: ignore[arg-type]
         self.announcements = Announcements()
@@ -1367,7 +1381,10 @@ class Stage:
             [
                 SpeakerTap(self.state),
                 *private_speech_path(
-                    self.announcements, [self.voice], [self.before, self.loudspeaker], on_play=on_play
+                    self.announcements,
+                    [speech(self.announcements) if speech is not None else self.voice],
+                    [self.before, self.loudspeaker],
+                    on_play=on_play,
                 ),
                 self.after,
                 assistant,
@@ -1691,6 +1708,135 @@ def test_a_voice_that_fails_plays_nothing_and_writes_no_text(
     written = "\n".join(log)
     assert "[private]" in written and "Tee" not in written and "T-E-E" not in written
     assert "erinnern" not in written
+
+
+# Words for a reminder that no log line and no message may hold a part of. Without punctuation,
+# so the library of the voice model finds no place to split it and warns about its length.
+MARKED = "Zebrafink Quittenmus Wolkenkuckuck Bernsteinzimmer Kieselalge Trommelwirbel"
+
+
+class Letters:
+    """Stands in for the tokenizer of the voice model: every letter is one token."""
+
+    def __init__(self, text: str = "") -> None:
+        self.tokens = [np.array([ord(letter) for letter in text])]
+        self.sp = self
+
+    def __call__(self, text: str) -> "Letters":
+        return Letters(text)
+
+    def decode(self, tokens: list[int]) -> str:
+        return "".join(map(chr, tokens))
+
+
+class PocketModel:
+    """Stands in for the voice model inside the real Pocket TTS service.
+
+    long: the library warns about the text and speaks it. refuses: an error that quotes the
+    text before any audio. breaks: the same after some audio, reported by a thread of the
+    library as well. silent: no audio and no error. transform: the text never gets here.
+    """
+
+    sample_rate = SAMPLE_RATE
+
+    def __init__(self, fault: str) -> None:
+        self.fault = fault
+
+    def load_model(self, **_settings: object) -> "PocketModel":
+        return self
+
+    def get_state_for_audio_prompt(self, _voice: str) -> None:
+        return None
+
+    def generate_audio_stream(self, _state: object, text: str, copy_state: bool) -> Any:
+        import torch
+        from pocket_tts.models.tts_model import split_into_best_sentences
+
+        assert copy_state and self.fault != "transform"
+        split_into_best_sentences(Letters(), text, 50, False, False)
+        if self.fault == "silent":
+            return
+        for piece in range(10):
+            if self.fault == "refuses" or (self.fault == "breaks" and piece == 5):
+                try:
+                    raise ValueError(f"no sound for '{text[-40:]}'")
+                except ValueError as error:
+                    if self.fault == "breaks":
+                        logging.getLogger("pocket_tts.models.tts_model").error(
+                            f"Error in autoregressive generation: {error}"
+                        )
+                    raise
+            yield torch.full((SAMPLE_RATE // 10,), 0.25)
+
+
+@pytest.fixture
+def every_log() -> Any:
+    """Every line of Pebbo and of the libraries, as the core logs them with all details."""
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    lines: list[str] = []
+    configure_logging("TRACE", sink=lines.append)
+    yield lines
+    logger.remove()
+    logger.add(sys.stderr)
+    root.handlers[:] = handlers
+    root.setLevel(level)
+
+
+@pytest.mark.parametrize("fault", ["long", "refuses", "breaks", "silent", "transform"])
+def test_no_part_of_a_reminder_leaves_speech_synthesis_except_as_audio(
+    fault: str, every_log: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pebbo.voice import pipeline
+
+    monkeypatch.setattr("pipecat.services.pocket_tts.tts.TTSModel", PocketModel(fault))
+    if fault == "transform":
+
+        async def broken(text: str, _text_type: object) -> str:
+            raise ValueError(f"cannot read '{text[-40:]}'")
+
+        monkeypatch.setattr(pipeline, "speech_transform", broken)
+    services = SimpleNamespace(config=SimpleNamespace(tts_voice="test"), language=Language.DE)
+
+    def speech(announcements: Announcements) -> TTSService:
+        # The service and the transforms a conversation really uses.
+        return pipeline.VoiceServices.tts(services, HonestSpeech(), announcements)  # type: ignore[arg-type]
+
+    home = Home()
+    errors: list[ErrorFrame] = []
+
+    async def play() -> None:
+        async with Stage(home, speech) as stage:
+
+            async def on_error(_worker: object, frame: ErrorFrame) -> None:
+                errors.append(frame)
+
+            stage.worker.add_event_handler("on_pipeline_error", on_error)
+            await stage.hears(home.sara)
+            home.remind(home.sara, MARKED)
+            if fault == "long":
+                assert await rounds(home, 1) == [("spoken", None)]
+            else:
+                assert await rounds(home, 1) == [("queued", "speech_failed")]
+                assert stage.played == [] and stage.loudspeaker._taken == {}
+                await until(lambda: bool(errors))
+            await asyncio.sleep(0.1)
+            sent = repr(stage.loudspeaker.messages)
+            assert ("Speech synthesis failed" in sent) == (fault != "long")
+            assert not [word for word in MARKED.split() if word[:5] in sent]
+            assert stage.before.texts == [] and stage.context.messages == []
+
+    scene(play)
+    # The person still gets it, and the log still says what failed.
+    assert home.outbox(home.sara) == ([] if fault == "long" else [MARKED])
+    assert all(frame.error.startswith("Speech synthesis failed") for frame in errors)
+    assert all(frame.exception is None for frame in errors)
+    written = "".join(every_log)
+    assert not [word for word in MARKED.split() if word[:5] in written]
+    if fault != "transform":
+        assert "tokens (max 50)" in written
+    if fault in ("refuses", "breaks", "transform"):
+        assert "ValueError" in written and "ERROR" in written
 
 
 def test_a_body_that_reports_it_stopped_playing_did_not_play_the_reminder() -> None:
@@ -2314,3 +2460,50 @@ def test_taking_over_earlier_reminders_happens_whole_or_not_at_all(tmp_path: Pat
     again = Home(path, clock=home.clock)
     assert again.outbox(again.sara) == [] and again.run() == []
     again.store.close()
+
+
+def test_acknowledging_a_reminder_on_the_phone_while_it_is_said_stops_it_in_its_own_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home = Home()
+    api = Phones(home)
+    _, sara = api.pair(home.sara)
+    closed: list[tuple[int, int]] = []
+
+    def on_event(event: OutboxEvent) -> None:
+        if event.kind == "closed":
+            closed.append((event.reminder_id, threading.get_ident()))
+
+    home.delivery.router.subscribe(on_event)
+    stopped: list[int] = []
+    give_up = home.delivery.router._give_up
+
+    def watched(saying: Any) -> None:
+        stopped.append(threading.get_ident())
+        give_up(saying)
+
+    monkeypatch.setattr(home.delivery.router, "_give_up", watched)
+
+    async def play() -> None:
+        async with Stage(home) as stage:
+            # Nobody is near, so the phone gets it first. Then Pebbo hears Sara and says it.
+            reminder = home.remind(home.sara)
+            assert await rounds(home, 1) == [("queued", "unknown")]
+            assert [n["id"] for n in await asyncio.to_thread(api.notifications, sara)] == [reminder.id]
+            await stage.hears(home.sara)
+            assert await home.delivery.router.run() == []
+            await until(lambda: stage.loudspeaker.heard(1) > 0)
+
+            assert await asyncio.to_thread(api.acknowledge, sara, [reminder.id]) == 204
+            # No round of the router is needed to stop it.
+            await until(lambda: not stage.announcements._waiting)
+            heard = stage.loudspeaker.heard(1)
+            assert stopped == [threading.get_ident()]
+            assert closed == [(reminder.id, threading.get_ident())]
+            assert home.delivery.router._saying == {}
+            await asyncio.sleep(0.3)
+            assert stage.loudspeaker.heard(1) <= heard + 2 * CHUNK_SECONDS < REMINDER_SECONDS
+            assert await home.round() == []
+
+    scene(play)
+    assert home.outbox(home.sara) == []

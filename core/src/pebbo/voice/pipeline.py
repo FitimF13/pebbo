@@ -35,7 +35,7 @@ from pebbo.reminders import ReminderScheduler
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolRegistry
-from pebbo.voice.announce import Announcements, TextTransform, private_speech_path
+from pebbo.voice.announce import Announcements, DiscreetTTSService, TextTransform, private_speech_path
 from pebbo.voice.assistant import (
     TRANSCRIPT_LEVEL,
     ActionGate,
@@ -79,6 +79,10 @@ class SpokenTextRecorder(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+class SpeechService(DiscreetTTSService, PocketTTSService):
+    """Pocket TTS, whose errors do not repeat what it was asked to say."""
+
+
 class VoiceServices:
     """Models that are loaded once and shared by all sessions."""
 
@@ -118,15 +122,15 @@ class VoiceServices:
             ),
         )
 
-    def tts(self, honest: HonestSpeech, announcements: Announcements | None = None) -> PocketTTSService:
+    def tts(self, honest: HonestSpeech, announcements: Announcements | None = None) -> SpeechService:
         """Speech synthesis for one conversation.
 
         ``announcements`` watches the text on its way to the voice, so that a private one
         stays out of the logs in every form it takes.
         """
         transforms: list[TextTransform] = [honest.transform, speech_transform]
-        return PocketTTSService(
-            settings=PocketTTSService.Settings(voice=self.config.tts_voice, language=self.language),
+        return SpeechService(
+            settings=SpeechService.Settings(voice=self.config.tts_voice, language=self.language),
             text_transforms=(
                 announcements.watched(transforms)
                 if announcements is not None

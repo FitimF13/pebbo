@@ -7,13 +7,16 @@ happened, and the values of variables are never added to a traceback. For troubl
 ``PEBBO_LOG_LEVEL=DEBUG`` adds the messages of such errors, like it adds transcripts
 (decision 106).
 
-The text of a log line is not changed, with one exception. An error that a library or a
-module writes into its message still appears in full, for example when the application fails
-to start.
+The text of a log line is not changed, with two exceptions. An error that a library or a
+module writes into its message otherwise appears in full, for example when the application
+fails to start.
 
-The exception are texts that are for one person only, such as a due reminder Pebbo is about
-to say. Whoever hands such a text to a library names it with :func:`keep_out_of_logs`, and
-for a while no log line of this process shows it, at any level, whoever writes the line.
+- Texts that are for one person only, such as a due reminder Pebbo is about to say. Whoever
+  hands such a text to a library names it with :func:`keep_out_of_logs`, and for a while no
+  log line of this process shows the whole of it, at any level, whoever writes the line.
+- Speech synthesis. It also writes parts of the text it works on, and errors that may quote
+  it, and a part cannot be recognised by the whole. So its warnings keep their numbers but no
+  piece of text, and its errors show their type and place in the code only, at every level.
 """
 
 from __future__ import annotations
@@ -37,12 +40,17 @@ _LINE = (
 _DETAILED_LEVELS = ("TRACE", "DEBUG")
 
 
-# How long a private text is kept out of the logs. It is held in memory only for that long.
+# How long a private text is kept out of the logs. It stays in memory until the first log line
+# or private text after that.
 _PRIVATE_SECONDS = 15 * 60.0
 _HIDDEN = "[private]"
 _private: dict[str, float] = {}
 _private_lock = threading.Lock()
 _patched = False
+
+# The modules that turn text into speech, by the names their log lines carry.
+_POCKET_TTS = "pocket_tts"
+_SPEECH = (_POCKET_TTS, "pipecat.services.pocket_tts", "pipecat.services.tts_service")
 
 
 def keep_out_of_logs(text: str) -> None:
@@ -52,35 +60,77 @@ def keep_out_of_logs(text: str) -> None:
     as speech synthesis. Lines are matched by the text itself, so a text that a library
     changed before logging it has to be named again in its changed form.
     """
-    global _patched
     text = text.strip()
     if not text:
         return
+    _guard_lines()
     now = time.monotonic()
     with _private_lock:
-        for known in [known for known, until in _private.items() if until < now]:
-            del _private[known]
+        _forget_expired(now)
         _private[text] = now + _PRIVATE_SECONDS
-        if not _patched:
-            from loguru import logger
 
-            # Applied to every line before any sink sees it, also sinks added later.
-            logger.configure(patcher=_hide_private)
-            _patched = True
+
+def _guard_lines() -> None:
+    """Look at every line before any sink sees it, also sinks that are added later."""
+    global _patched
+    with _private_lock:
+        if _patched:
+            return
+        from loguru import logger
+
+        logger.configure(patcher=_hide_private)
+        _patched = True
+
+
+def _forget_expired(now: float) -> None:
+    for known in [known for known, until in _private.items() if until < now]:
+        del _private[known]
 
 
 def _hide_private(record: loguru.Record) -> None:
+    error = sys.exc_info()[1]
+    if isinstance(error, Exception) and _is_speech(record["name"]):
+        record["message"] = _speech_error(error)
+        record["exception"] = None
     if not _private:
         return
-    now = time.monotonic()
     with _private_lock:
-        texts = [text for text, until in _private.items() if until >= now]
+        _forget_expired(time.monotonic())
+        # Longest first, so that a text that contains another one is hidden as a whole.
+        texts = sorted(_private, key=len, reverse=True)
     message = record["message"]
-    # Longest first, so that a text that contains another one is hidden as a whole.
-    for text in sorted(texts, key=len, reverse=True):
-        if text in message:
-            message = message.replace(text, _HIDDEN)
+    for text in texts:
+        message = message.replace(text, _HIDDEN)
+    attached = record["exception"]
+    if attached is not None and attached.value is not None:
+        written = "".join(traceback.format_exception(attached.value))
+        if any(text in written for text in texts):
+            message += "\n" + describe_error(attached.value)
+            record["exception"] = None
     record["message"] = message
+
+
+def _is_speech(name: str | None) -> bool:
+    return name is not None and any(name == part or name.startswith(part + ".") for part in _SPEECH)
+
+
+def _speech_error(error: BaseException) -> str:
+    return f"Speech synthesis failed\n{describe_error(error)}"
+
+
+def _library_message(record: logging.LogRecord) -> str:
+    """The message of a library's log record, without the text speech synthesis worked on."""
+    if not (record.name == _POCKET_TTS or record.name.startswith(_POCKET_TTS + ".")):
+        return record.getMessage()
+    error = record.exc_info[1] if record.exc_info else sys.exc_info()[1]
+    if isinstance(error, Exception):
+        return _speech_error(error)
+    if not record.args or not isinstance(record.args, tuple):
+        return str(record.msg)
+    # What it was told to fill in is a number, or it may be a piece of the text.
+    return str(record.msg) % tuple(
+        value if isinstance(value, (int, float)) else _HIDDEN for value in record.args
+    )
 
 
 def describe_error(error: BaseException | None) -> str:
@@ -121,15 +171,18 @@ class _ToLoguru(logging.Handler):
             level: str | int = logger.level(record.levelname).name
         except ValueError:
             level = record.levelno
+        message = _library_message(record)
         error = record.exc_info[1] if record.exc_info else None
-        logger.patch(place).opt(exception=error).log(level, "{}", record.getMessage())
+        if _is_speech(record.name):
+            error = None  # Its type and place are part of the message.
+        logger.patch(place).opt(exception=error).log(level, "{}", message)
 
 
 def configure_logging(level: str | int = "INFO", sink: Any = None) -> None:
     """Send every log of this process through one sink that reduces attached errors.
 
     An attached error is reduced to its type and place in the code. The text of the lines is
-    passed on unchanged.
+    passed on unchanged, except for what this module keeps out of every log.
 
     Args:
         level: The lowest level to log. ``DEBUG`` and ``TRACE`` also show the messages of
@@ -139,6 +192,7 @@ def configure_logging(level: str | int = "INFO", sink: Any = None) -> None:
     from loguru import logger
 
     detailed = str(level).upper() in _DETAILED_LEVELS
+    _guard_lines()
     logger.remove()
     logger.add(
         sys.stderr if sink is None else sink,

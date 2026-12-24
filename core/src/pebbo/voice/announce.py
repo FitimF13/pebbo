@@ -20,6 +20,9 @@ From the last question on, :meth:`Announcements.hush` stops the audio that was n
 over yet: when someone starts to speak at any Pebbo, when the body reports that it stopped
 playing, and when the router no longer waits.
 
+Speech synthesis may quote the text in what it reports when it fails.
+:class:`DiscreetTTSService` takes that out before anything is logged or sent to the PC app.
+
 What "played" means here is that the core handed the whole audio to the PC app or the body
 without an interruption. Whether the loudspeaker was on, and whether the last moment of
 audio the body had already received was still played after a stop, the core does not know.
@@ -47,6 +50,7 @@ from pipecat.frames.frames import (
     TTSSpeakFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.services.tts_service import TTSService
 
 from pebbo.delivery import Allowed, Said
 from pebbo.logs import keep_out_of_logs
@@ -56,6 +60,8 @@ TextTransform = Callable[[str, Any], Awaitable[str]]
 # How much shorter than the synthesised audio the audio handed to the body may be and still
 # count as all of it. The output pads and resamples, so the two never match to the sample.
 PLAYED_TOLERANCE_SECONDS = 0.1
+# All that leaves speech synthesis about an error, besides its type.
+SPEECH_FAILED = "Speech synthesis failed"
 
 
 @dataclass
@@ -310,6 +316,32 @@ def private_speech_path(
     ]
 
 
+class DiscreetTTSService(TTSService):
+    """Speech synthesis whose errors do not repeat what it was asked to say.
+
+    Put it before the service class. The message of an error may hold the text or a part of
+    it, from a text transform or from the voice model, and it goes to the log here and to the
+    PC app from the start of the pipeline. Neither can tell a private text by a part of it,
+    so no error keeps its message, whatever is being said. The type of the error stays, and
+    with it the log line shows where in the code it happened.
+    """
+
+    async def append_to_audio_context(self, context_id: str | None, frame: Any) -> None:
+        # Errors of the voice model wait here for their turn, and are logged on the way in.
+        if isinstance(frame, ErrorFrame):
+            self._keep_type_only(frame)
+        await super().append_to_audio_context(context_id, frame)
+
+    async def push_error_frame(self, error: ErrorFrame, force_treat_as_permanent: bool = False) -> None:
+        self._keep_type_only(error)
+        await super().push_error_frame(error, force_treat_as_permanent=force_treat_as_permanent)
+
+    @staticmethod
+    def _keep_type_only(error: ErrorFrame) -> None:
+        kind = f" ({type(error.exception).__name__})" if error.exception is not None else ""
+        error.error = SPEECH_FAILED + kind
+
+
 class AnnouncementGate(FrameProcessor):
     """Hands a private announcement to speech synthesis if it may still be said.
 
@@ -334,6 +366,8 @@ class AnnouncementGate(FrameProcessor):
             return
         if isinstance(frame, ErrorFrame) and direction == FrameDirection.UPSTREAM:
             self._announcements.synthesis_failed()
+            # Its message may quote the text. Whoever reported the error logged what it was.
+            frame.exception = None
         elif isinstance(frame, (InterruptionFrame, CancelFrame)):
             self._announcements.interrupted()
         elif isinstance(frame, EndFrame):
