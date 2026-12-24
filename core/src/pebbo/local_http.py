@@ -1,8 +1,14 @@
-"""HTTP requests to services at home, such as Ollama, that can never take a detour.
+"""HTTP requests to services at home, such as Ollama or another Pebbo, that can never take a detour.
 
-What people say goes to the language model, so these requests ignore proxies from the
-environment and the system settings, refuse every address that is not local and do not follow
-redirects. The runtime network guard checks the connection as well.
+What people say goes to the language model, so these requests use no proxy, follow no redirect
+and carry no credentials in the address. The address is looked up once, every result must be an
+address at home (``pebbo.netguard.is_home_address``), and the connection goes to exactly the
+addresses that were checked: a name that answers differently a moment later cannot lead the
+request elsewhere, and a host the owner allowed for something else is no target here. The
+runtime network guard checks the connection as well.
+
+The streamed answers of a voice conversation follow the same rules, see
+``pebbo.voice.local_llm``.
 """
 
 from __future__ import annotations
@@ -10,20 +16,26 @@ from __future__ import annotations
 import http.client
 import json
 import socket
-import urllib.request
+import ssl
 from typing import Any
 from urllib.parse import urlsplit
 
-from pebbo.netguard import is_local_address
+from pebbo.netguard import is_home_address
+
+# A socket family and the address to connect to, as ``socket.getaddrinfo`` gives them.
+Address = tuple[socket.AddressFamily, Any]
 
 
 class NotLocalError(ValueError):
     """The address leads outside this computer and the home network."""
 
 
-class _NoRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
-        return None  # urllib then raises HTTPError with the redirect's status.
+class StatusError(OSError):
+    """The service answered with something other than success, a redirect for example."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"The service answered with HTTP status {status}.")
+        self.status = status
 
 
 def _refuse_credentials(url: str) -> None:
@@ -40,39 +52,126 @@ def server_url(base_url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-def check_local(url: str) -> None:
-    """Refuse an address unless everything it resolves to is local.
+def local_addresses(url: str) -> list[Address]:
+    """Where a request to ``url`` may connect: every address of its host, all of them at home.
 
     Raises:
-        NotLocalError: The host is, or resolves to, a public address.
+        NotLocalError: The host is, or resolves to, an address that is not at home.
         ValueError: The address is not a valid http(s) address or contains credentials.
         OSError: The host name cannot be resolved.
     """
     _refuse_credentials(url)
-    parts = urlsplit(url)
-    host = parts.hostname
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:  # Raised without the address, which may be mistyped credentials.
+        raise ValueError("The address is not a valid http:// or https:// address.") from None
     if parts.scheme not in ("http", "https") or not host:
         raise ValueError("The address must start with http:// or https://.")
-    if is_local_address(host):
-        return
-    port = parts.port or (443 if parts.scheme == "https" else 80)
-    # A public IP address resolves to itself and is refused here as well.
-    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    if not infos or not all(is_local_address(str(info[4][0])) for info in infos):
-        raise NotLocalError("Pebbo only sends this request to this computer or the home network.")
-
-
-def fetch(url: str, body: dict[str, Any] | None = None, *, timeout: float) -> bytes:
-    """GET ``url``, or POST ``body`` as JSON to it. Raises ``OSError`` or ``ValueError``."""
-    check_local(url)
-    request = urllib.request.Request(  # noqa: S310 - the scheme is checked above
-        url,
-        data=json.dumps(body).encode() if body is not None else None,
-        headers={"Content-Type": "application/json"} if body is not None else {},
-    )
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirects())
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
     try:
-        with opener.open(request, timeout=timeout) as response:
-            return bytes(response.read())
+        # An IP address resolves to itself, so a public one is refused here as well.
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except UnicodeError:  # A host name that cannot be written as one.
+        raise ValueError("The address is not a valid http:// or https:// address.") from None
+    addresses: list[Address] = []
+    for family, _type, _protocol, _name, address in infos:
+        if not is_home_address(str(address[0])):
+            raise NotLocalError("Pebbo only sends this request to this computer or the home network.")
+        if (family, address) not in addresses:
+            addresses.append((family, address))
+    if not addresses:
+        raise NotLocalError("Pebbo only sends this request to this computer or the home network.")
+    return addresses
+
+
+def check_local(url: str) -> None:
+    """Refuse an address unless everything it resolves to is at home. See :func:`local_addresses`."""
+    local_addresses(url)
+
+
+def _connect(addresses: list[Address], timeout: float | None) -> socket.socket:
+    """Connect to the first of the checked addresses that answers, and to nothing else."""
+    failure: OSError = OSError("There is no address to connect to.")
+    for family, address in addresses:
+        connection = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            connection.settimeout(timeout)
+            connection.connect(address)
+        except OSError as error:
+            connection.close()
+            failure = error
+        else:
+            return connection
+    raise failure
+
+
+class _Connection(http.client.HTTPConnection):
+    """A connection to checked addresses. It never looks the host up again and knows no proxy."""
+
+    def __init__(self, host: str, port: int, addresses: list[Address], timeout: float, secure: bool) -> None:
+        super().__init__(host, port, timeout=timeout)
+        self._addresses = addresses
+        self._tls = ssl.create_default_context() if secure else None
+        if secure:
+            self.default_port = 443  # Only decides whether the Host header names the port.
+
+    def connect(self) -> None:
+        connection = _connect(self._addresses, self.timeout)
+        connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        if self._tls is not None:
+            try:
+                connection = self._tls.wrap_socket(connection, server_hostname=self.host)
+            except BaseException:
+                connection.close()
+                raise
+        self.sock = connection
+
+
+def request(
+    url: str,
+    body: dict[str, Any] | None = None,
+    *,
+    timeout: float,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, bytes]:
+    """GET ``url``, or POST ``body`` as JSON to it. Returns the status and the answer.
+
+    A redirect is an answer like any other and is never followed. Raises ``OSError`` or
+    ``ValueError`` when the address is refused or nothing answers there with HTTP.
+    """
+    addresses = local_addresses(url)
+    parts = urlsplit(url)
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    sent = dict(headers or {})
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        sent["Content-Type"] = "application/json"
+    connection: _Connection | None = None
+    try:
+        connection = _Connection(parts.hostname or "", port, addresses, timeout, parts.scheme == "https")
+        connection.request("GET" if data is None else "POST", path, body=data, headers=sent)
+        response = connection.getresponse()
+        return response.status, response.read()
     except http.client.HTTPException as error:
         raise OSError("The service does not answer with valid HTTP.") from error
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def fetch(
+    url: str,
+    body: dict[str, Any] | None = None,
+    *,
+    timeout: float,
+    headers: dict[str, str] | None = None,
+) -> bytes:
+    """Like :func:`request`, but only success counts: any other status raises :class:`StatusError`."""
+    status, answer = request(url, body, timeout=timeout, headers=headers)
+    if not 200 <= status < 300:
+        raise StatusError(status)
+    return answer

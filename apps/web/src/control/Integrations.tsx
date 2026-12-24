@@ -1,298 +1,190 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
+import { useI18n, type Messages } from '../i18n';
+import { integrationsApi, type Integration, type IntegrationPermission } from './integrationsApi';
+import { ActionButton, Badge, CoreMessage, Entry, FaceNote, Field, FormCard, Panel, RemoveButton, Switch, type Tone } from './ui';
+import { useResource, type Run } from './useResource';
 
-/** Who may use an integration's tools. Guests never see device states, whatever is chosen here. */
-export type IntegrationPermission = 'everyone' | 'household' | 'owner';
+/** The core checks integrations on its own. This only reads what it found. */
+const REFRESH_MS = 5000;
 
-export interface IntegrationStatus {
-  state: 'connected' | 'error' | 'disabled';
-  message: string;
-  tools: string[];
-  live_context: boolean;
-  checked_at: number | null;
+const TONES: Record<Integration['status']['state'], Tone> = { connected: 'good', error: 'bad', disabled: 'plain' };
+
+function statusText({ status }: Integration, t: Messages): ReactNode {
+  if (status.state === 'disabled') return t.integrations.disabled;
+  if (status.state === 'error') return status.message ? <CoreMessage text={status.message} /> : t.integrations.notConnected;
+  const tools = t.integrations.tools(status.tools.length);
+  return status.live_context ? `${tools} · ${t.integrations.liveContext}` : tools;
 }
 
-/** An MCP server, for example Home Assistant. The core never sends the access token back. */
-export interface Integration {
-  id: number;
-  name: string;
-  url: string;
-  permission: IntegrationPermission;
-  enabled: boolean;
-  allow_public: boolean;
-  has_token: boolean;
-  public_host: string | null;
-  status: IntegrationStatus;
-}
+const isConnected = ({ status }: Integration) => status.state === 'connected';
 
-export interface IntegrationInput {
-  name: string;
-  url: string;
-  token: string;
-  permission: IntegrationPermission;
-  allow_public: boolean;
-}
-
-export type IntegrationPatch = Partial<Omit<IntegrationInput, 'token'>> & { token?: string; enabled?: boolean };
-
-export const PERMISSION_NAMES: Record<IntegrationPermission, string> = {
-  everyone: 'Alle, auch Gäste',
-  household: 'Haushalt',
-  owner: 'Nur Besitzer',
-};
-
-const BASE = '/api/control/integrations';
-
-async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const init: RequestInit = { method };
-  if (body !== undefined) {
-    init.body = JSON.stringify(body);
-    init.headers = { 'Content-Type': 'application/json' };
-  }
-  const response = await fetch(`${BASE}${path}`, init);
-  if (!response.ok) {
-    const detail = (await response.json().catch(() => undefined)) as { detail?: unknown } | undefined;
-    throw new Error(typeof detail?.detail === 'string' ? detail.detail : 'Das hat nicht geklappt.');
-  }
-  return (response.status === 204 ? undefined : await response.json()) as T;
-}
-
-export const integrationsApi = {
-  list: () => request<Integration[]>(''),
-  add: (input: IntegrationInput) => request<Integration>('', 'POST', input),
-  update: (id: number, patch: IntegrationPatch) => request<Integration>(`/${id}`, 'PATCH', patch),
-  refresh: (id: number) => request<Integration>(`/${id}/refresh`, 'POST'),
-  remove: (id: number) => request<void>(`/${id}`, 'DELETE'),
-};
-
-function statusText(integration: Integration): string {
-  const { status } = integration;
-  if (status.state === 'disabled') return 'Ausgeschaltet';
-  if (status.state === 'error') return status.message || 'Nicht verbunden';
-  const tools = `${status.tools.length} ${status.tools.length === 1 ? 'Werkzeug' : 'Werkzeuge'}`;
-  return status.live_context ? `${tools} · kennt den Zustand der Geräte` : tools;
-}
-
-const BADGES: Record<IntegrationStatus['state'], { label: string; className: string }> = {
-  connected: { label: 'Verbunden', className: 'badge online' },
-  error: { label: 'Fehler', className: 'badge' },
-  disabled: { label: 'Aus', className: 'badge' },
-};
-
-/** Integrations tab of the control centre: MCP servers such as Home Assistant. */
+/** MCP servers such as Home Assistant, whose tools Pebbo uses like its own. */
 export function Integrations() {
-  const [integrations, setIntegrations] = useState<Integration[]>();
-  const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
-
-  const load = useCallback(async () => {
-    try {
-      setIntegrations(await integrationsApi.list());
-    } catch {
-      setError('Die Integrationen lassen sich gerade nicht laden.');
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const run = useCallback(
-    async (action: () => Promise<unknown>) => {
-      setBusy(true);
-      try {
-        await action();
-        setError(undefined);
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : 'Das hat nicht geklappt.');
-      } finally {
-        setBusy(false);
-      }
-      await load();
-    },
-    [load],
-  );
-
+  const { t } = useI18n();
+  const resource = useResource(integrationsApi.list, REFRESH_MS);
   return (
-    <div className="stack" aria-busy={busy}>
-      {error && (
-        <p className="control-error" role="alert">
-          {error}
-        </p>
+    <Panel resource={resource}>
+      {(integrations) => (
+        <>
+          {integrations.length === 0 ? (
+            <FaceNote face="curious" title={t.integrations.emptyTitle}>
+              {t.integrations.empty}
+            </FaceNote>
+          ) : (
+            <ul className="entries" aria-label={t.integrations.list}>
+              {integrations.map((integration) => (
+                <IntegrationEntry key={integration.id} integration={integration} run={resource.run} />
+              ))}
+            </ul>
+          )}
+          <AddIntegration run={resource.run} />
+        </>
       )}
-      {!integrations ? (
-        <p className="control-empty">Lädt …</p>
-      ) : integrations.length === 0 ? (
-        <p className="control-empty">Noch keine Integration. Füge zum Beispiel Home Assistant hinzu.</p>
-      ) : (
-        <ul className="list" aria-label="Integrationen">
-          {integrations.map((integration) => (
-            <IntegrationItem key={integration.id} integration={integration} run={run} />
-          ))}
-        </ul>
-      )}
-      <AddIntegration run={run} busy={busy} />
-      <p className="hint">
-        Pebbo benutzt die Werkzeuge eines MCP-Servers wie seine eigenen und entscheidet selbst, wann sie passen.
-        Für Home Assistant aktivierst du dort die Integration «Model Context Protocol Server», gibst die
-        gewünschten Geräte für Assist frei und erstellst einen langlebigen Zugangstoken. Die Adresse ist dann
-        zum Beispiel http://homeassistant.local:8123/api/mcp/assist. Musik aus Music Assistant läuft über die
-        Mediaplayer von Home Assistant. Die ganze Anleitung steht in docs/smart-home.md.
-      </p>
-    </div>
+    </Panel>
   );
 }
 
-type Run = (action: () => Promise<unknown>) => Promise<void>;
+function PermissionSelect({ value, label, onChange }: { value: IntegrationPermission; label?: string; onChange(value: IntegrationPermission): void }) {
+  const { t } = useI18n();
+  return (
+    <select aria-label={label} value={value} onChange={(event) => onChange(event.target.value as IntegrationPermission)}>
+      {(['everyone', 'household', 'owner'] as const).map((option) => (
+        <option key={option} value={option}>
+          {t.integrations.permissions[option]}
+        </option>
+      ))}
+    </select>
+  );
+}
 
-function IntegrationItem({ integration, run }: { integration: Integration; run: Run }) {
-  const [token, setToken] = useState('');
-  const [editingToken, setEditingToken] = useState(false);
-  const badge = BADGES[integration.status.state];
+function IntegrationEntry({ integration, run }: { integration: Integration; run: Run }) {
+  const { t } = useI18n();
+  const [token, setToken] = useState<string>();
+  const { id, name, status } = integration;
 
-  function saveToken(event: FormEvent) {
+  async function saveToken(event: FormEvent) {
     event.preventDefault();
-    if (!token.trim()) return;
-    void run(() => integrationsApi.update(integration.id, { token: token.trim() }));
-    setToken('');
-    setEditingToken(false);
+    const next = token?.trim();
+    if (!next) return;
+    if (await run(() => integrationsApi.update(id, { token: next }), t.common.saved)) setToken(undefined);
   }
 
   return (
-    <li className="card item">
-      <div className="item-main">
-        <p className="item-title">
-          {integration.name} <span className={badge.className}>{badge.label}</span>
-        </p>
-        <p className="item-meta">{statusText(integration)}</p>
-        <p className="item-meta">
-          {integration.url} · {integration.has_token ? 'Token gespeichert' : 'Kein Token'}
-        </p>
-        {integration.public_host && (
-          <p className="item-meta">Öffentliche Adresse erlaubt: {integration.public_host}</p>
-        )}
-        {editingToken && (
-          <form className="row" onSubmit={saveToken}>
-            <input
-              type="password"
-              aria-label={`Neuer Token für ${integration.name}`}
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-              autoComplete="off"
-              autoFocus
-            />
-            <button type="submit" className="primary" disabled={!token.trim()}>
-              Speichern
-            </button>
-          </form>
-        )}
-      </div>
-      <div className="row">
-        <select
-          aria-label={`Wer darf ${integration.name} benutzen`}
-          value={integration.permission}
-          onChange={(event) =>
-            void run(() =>
-              integrationsApi.update(integration.id, { permission: event.target.value as IntegrationPermission }),
-            )
-          }
-        >
-          {Object.entries(PERMISSION_NAMES).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-        <button type="button" className="quiet" onClick={() => void run(() => integrationsApi.refresh(integration.id))}>
-          Neu verbinden
-        </button>
-        <button
-          type="button"
-          className="quiet"
-          onClick={() => void run(() => integrationsApi.update(integration.id, { enabled: !integration.enabled }))}
-        >
-          {integration.enabled ? 'Ausschalten' : 'Einschalten'}
-        </button>
-        {!editingToken && (
-          <button type="button" className="quiet" onClick={() => setEditingToken(true)}>
-            Token ändern
+    <Entry
+      title={name}
+      badge={<Badge tone={TONES[status.state]}>{t.integrations.states[status.state]}</Badge>}
+      actions={
+        <>
+          <PermissionSelect
+            label={t.integrations.whoMayUse(name)}
+            value={integration.permission}
+            onChange={(permission) => void run(() => integrationsApi.update(id, { permission }), t.common.saved)}
+          />
+          <ActionButton
+            label={t.integrations.reconnect}
+            item={name}
+            onClick={() =>
+              void run(
+                () => integrationsApi.refresh(id),
+                (now) => (isConnected(now) ? t.integrations.nowConnected(name) : t.integrations.stillNotConnected(name)),
+              )
+            }
+          />
+          <ActionButton
+            label={integration.enabled ? t.integrations.turnOff : t.integrations.turnOn}
+            item={name}
+            onClick={() => void run(() => integrationsApi.update(id, { enabled: !integration.enabled }), t.common.saved)}
+          />
+          <ActionButton
+            label={token === undefined ? t.integrations.changeToken : t.common.cancel}
+            item={name}
+            expanded={token !== undefined}
+            onClick={() => setToken(token === undefined ? '' : undefined)}
+          />
+          <RemoveButton
+            label={t.common.remove}
+            item={name}
+            question={t.integrations.removeQuestion(name)}
+            onRemove={() => run(() => integrationsApi.remove(id), t.common.removed)}
+          />
+        </>
+      }
+    >
+      <p className={status.state === 'error' ? 'entry-problem' : 'entry-meta'}>{statusText(integration, t)}</p>
+      <p className="entry-meta">
+        {integration.url} · {integration.has_token ? t.integrations.hasToken : t.integrations.noToken}
+      </p>
+      {integration.public_host && <p className="entry-meta">{t.integrations.publicHost(integration.public_host)}</p>}
+      {token !== undefined && (
+        <form className="inline-form" onSubmit={(event) => void saveToken(event)}>
+          <input
+            type="password"
+            aria-label={t.integrations.newToken(name)}
+            value={token}
+            onChange={(event) => setToken(event.target.value)}
+            autoComplete="off"
+            autoFocus
+          />
+          <button type="submit" className="button button-primary" disabled={!token.trim()}>
+            {t.common.save}
           </button>
-        )}
-        <button type="button" className="danger" onClick={() => void run(() => integrationsApi.remove(integration.id))}>
-          Entfernen
-        </button>
-      </div>
-    </li>
+        </form>
+      )}
+    </Entry>
   );
 }
 
-function AddIntegration({ run, busy }: { run: Run; busy: boolean }) {
+function AddIntegration({ run }: { run: Run }) {
+  const { t } = useI18n();
   const [name, setName] = useState('Home Assistant');
   const [url, setUrl] = useState('');
   const [token, setToken] = useState('');
   const [permission, setPermission] = useState<IntegrationPermission>('household');
   const [allowPublic, setAllowPublic] = useState(false);
-  const valid = name.trim() !== '' && /^https?:\/\/\S+$/.test(url.trim());
-
-  function add(event: FormEvent) {
-    event.preventDefault();
-    if (!valid) return;
-    const input = { name: name.trim(), url: url.trim(), token: token.trim(), permission, allow_public: allowPublic };
-    void run(() => integrationsApi.add(input));
-    setToken('');
-    setUrl('');
-  }
 
   return (
-    <form className="card stack" onSubmit={add} aria-label="Integration hinzufügen">
-      <div className="form-row">
-        <label className="field">
-          <span>Name</span>
-          <input value={name} onChange={(event) => setName(event.target.value)} maxLength={40} />
-        </label>
-        <label className="field grow">
-          <span>Adresse des MCP-Servers</span>
-          <input
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-            maxLength={300}
-            placeholder="http://homeassistant.local:8123/api/mcp/assist"
-          />
-        </label>
-      </div>
-      <div className="form-row">
-        <label className="field grow">
-          <span>Zugangstoken</span>
-          <input
-            type="password"
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
-            autoComplete="off"
-            placeholder="Langlebiger Zugangstoken"
-          />
-        </label>
-        <label className="field">
-          <span>Wer darf es benutzen</span>
-          <select value={permission} onChange={(event) => setPermission(event.target.value as IntegrationPermission)}>
-            {Object.entries(PERMISSION_NAMES).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <label className="check">
-        <input type="checkbox" checked={allowPublic} onChange={(event) => setAllowPublic(event.target.checked)} />
-        <span>
-          Öffentliche Adresse erlauben. Nur nötig, wenn der Server nicht im Heimnetz läuft. Pebbo lässt dann genau
-          diese Adresse durch seine Netzwerksperre.
-        </span>
-      </label>
-      <div className="row">
-        <button type="submit" className="primary" disabled={!valid || busy}>
-          Hinzufügen
-        </button>
-      </div>
-    </form>
+    <FormCard
+      title={t.integrations.addTitle}
+      submit={t.common.add}
+      ready={name.trim() !== '' && /^https?:\/\/\S+$/.test(url.trim())}
+      onSubmit={() =>
+        run(
+          () => integrationsApi.add({ name: name.trim(), url: url.trim(), token: token.trim(), permission, allow_public: allowPublic }),
+          (added) => (isConnected(added) ? t.integrations.added(added.name) : t.integrations.addedOnly(added.name)),
+        )
+      }
+      onDone={() => {
+        setToken('');
+        setUrl('');
+      }}
+      note={<p className="hint">{t.integrations.hint}</p>}
+    >
+      <Field label={t.common.name}>
+        <input value={name} onChange={(event) => setName(event.target.value)} maxLength={40} />
+      </Field>
+      <Field label={t.integrations.address} grow>
+        <input
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+          maxLength={300}
+          inputMode="url"
+          autoComplete="off"
+          placeholder="http://homeassistant.local:8123/api/mcp/assist"
+        />
+      </Field>
+      <Field label={t.integrations.token} grow>
+        <input
+          type="password"
+          value={token}
+          onChange={(event) => setToken(event.target.value)}
+          autoComplete="off"
+          placeholder={t.integrations.tokenExample}
+        />
+      </Field>
+      <Field label={t.integrations.permission}>
+        <PermissionSelect value={permission} onChange={setPermission} />
+      </Field>
+      <Switch label={t.integrations.allowPublic} hint={t.integrations.allowPublicHint} checked={allowPublic} onChange={setAllowPublic} />
+    </FormCard>
   );
 }

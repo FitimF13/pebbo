@@ -55,6 +55,40 @@ def is_local_address(address: str) -> bool:
     return not ip.is_global or ip.is_multicast
 
 
+# Where a service at home can be: this computer, the private and link-local ranges, and the
+# shared address space of private VPNs such as Headscale or Tailscale.
+_HOME_NETWORKS = tuple(
+    ipaddress.ip_network(network)
+    for network in (
+        "127.0.0.0/8",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "100.64.0.0/10",
+        "::1/128",
+        "fc00::/7",
+        "fe80::/10",
+    )
+)
+
+
+def is_home_address(address: str) -> bool:
+    """Return whether an IP address can belong to a computer at home.
+
+    Narrower than :func:`is_local_address`, for addresses Pebbo itself sends requests to: an
+    exact list of ranges, so multicast, broadcast, unspecified, reserved and documentation
+    addresses are not part of it.
+    """
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return any(ip in network for network in _HOME_NETWORKS)
+
+
 def _target_host(address: Any) -> str | None:
     if isinstance(address, tuple) and address and isinstance(address[0], str):
         return address[0]

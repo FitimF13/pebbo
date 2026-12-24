@@ -1,11 +1,177 @@
-import { render, screen } from '@testing-library/react';
-import { expect, test } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { expect, test, vi } from 'vitest';
 import { App } from './App';
+import { setLanguage } from './i18n';
+import { sectionOf } from './route';
+import { button, mockCore, press } from './test/core';
+import { FakePeer, mockVoice } from './test/voice';
 
-test('starts asleep with a button to wake Pebbo', () => {
+async function open(hash: string) {
+  await act(async () => {
+    window.location.hash = hash;
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+  });
+}
+
+test('starts asleep with a button to wake Pebbo, in the language of the browser', () => {
   render(<App />);
 
+  // jsdom's browser speaks American English.
+  expect(screen.getByRole('button', { name: 'Wake Pebbo up' })).toBeDefined();
+  expect(screen.getByRole('status').textContent).toContain('Pebbo is asleep');
+  expect(screen.getByRole('img', { name: "Pebbo's face: asleep" })).toBeDefined();
+  expect(document.documentElement.lang).toBe('en');
+});
+
+test('switches the language, says so to the browser and keeps the choice', () => {
+  const { unmount } = render(<App />);
+
+  const languages = screen.getByRole('group', { name: 'Language' });
+  fireEvent.click(within(languages).getByRole('radio', { name: 'Deutsch' }));
   expect(screen.getByRole('button', { name: 'Pebbo aufwecken' })).toBeDefined();
   expect(screen.getByRole('status').textContent).toContain('Pebbo schläft');
-  expect(screen.getByRole('img', { name: 'Pebbo: sleeping' })).toBeDefined();
+  expect(document.documentElement.lang).toBe('de');
+  expect(window.localStorage.getItem('pebbo.language')).toBe('de');
+
+  unmount();
+  render(<App />);
+  expect((screen.getByRole('radio', { name: 'Deutsch' }) as HTMLInputElement).checked).toBe(true);
+});
+
+test('follows a language chosen in another window', () => {
+  render(<App />);
+  window.localStorage.setItem('pebbo.language', 'de');
+  act(() => void window.dispatchEvent(new StorageEvent('storage', { key: 'pebbo.language' })));
+  expect(screen.getByRole('button', { name: 'Pebbo aufwecken' })).toBeDefined();
+});
+
+test('the language switch works without storage', () => {
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    throw new DOMException('denied', 'SecurityError');
+  });
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new DOMException('denied', 'SecurityError');
+  });
+  render(<App />);
+  fireEvent.click(screen.getByRole('radio', { name: 'Deutsch' }));
+  expect(screen.getByRole('button', { name: 'Pebbo aufwecken' })).toBeDefined();
+});
+
+test('opens the control centre and gives the focus back afterwards', async () => {
+  setLanguage('de');
+  mockCore({ '/people': [{ id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 }] });
+  render(<App />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Kontrollzentrum' }));
+  await open(window.location.hash);
+  expect(window.location.hash).toBe('#/control/people');
+  expect(document.title).toBe('Personen · Pebbo');
+  expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: 'Personen' }));
+  // The face stays mounted for a running conversation but is out of the way.
+  expect(screen.getAllByRole('main')).toHaveLength(1);
+  expect(await screen.findByText('Stimme bekannt · 3 Proben')).toBeDefined();
+
+  await open('#/');
+  expect(document.title).toBe('Pebbo');
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Kontrollzentrum' }));
+});
+
+test('every address leads somewhere', () => {
+  expect(sectionOf('')).toBeUndefined();
+  expect(sectionOf('#/')).toBeUndefined();
+  expect(sectionOf('#/control/calendar')).toBe('calendar');
+  expect(sectionOf('#/control')).toBe('people');
+  expect(sectionOf('#/control/nonsense')).toBe('people');
+  // The address of older guides and bookmarks.
+  expect(sectionOf('#/kontrollzentrum')).toBe('people');
+});
+
+test('less motion is a switch, and the wish of the system wins', async () => {
+  mockCore({ '/people': [{ id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 }] });
+  setLanguage('en');
+  await open('#/control/people');
+  const first = render(<App />);
+  await screen.findByText('Alex');
+  expect(document.documentElement.dataset.motion).toBe('full');
+  fireEvent.click(screen.getByRole('switch', { name: 'Less motion' }));
+  expect(document.documentElement.dataset.motion).toBe('reduced');
+  fireEvent.click(screen.getByRole('switch', { name: 'Less motion' }));
+  expect(document.documentElement.dataset.motion).toBe('full');
+  first.unmount();
+
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  render(<App />);
+  await screen.findByText('Alex');
+  expect(document.documentElement.dataset.motion).toBe('reduced');
+  expect((screen.getByRole('switch', { name: 'Less motion' }) as HTMLInputElement).disabled).toBe(true);
+});
+
+test('a whole conversation: wake, talk, mute, break off, wake again and sleep', async () => {
+  setLanguage('de');
+  const first = mockVoice();
+  const core = mockCore({ '/people': [{ id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 }] });
+  const { container } = render(<App />);
+  const hears = (type: string, data?: object) => act(() => FakePeer.last.message(type, data));
+  const wakes = (state: 'awake' | 'asleep') => hears('server-message', { type: 'wake', state });
+  const mode = () => container.querySelector('.stage')?.getAttribute('data-mode');
+  const title = () => container.querySelector('.status-title')?.textContent;
+  /** What a screen reader says by itself. */
+  const said = () => container.querySelector(':scope > .visually-hidden')?.textContent;
+  const talking = 'Verbunden. Das Mikrofon ist an.';
+
+  press('Pebbo aufwecken');
+  expect(mode()).toBe('waking');
+  expect(said()).toBe('Einen Moment. Erlaube das Mikrofon, falls dein Browser fragt.');
+  await waitFor(() => expect(mode()).toBe('dozing'));
+  expect(title()).toBe('Sag «Hey Pebbo»');
+  expect(said()).toBe(talking);
+
+  wakes('awake');
+  expect(mode()).toBe('idle');
+  hears('user-started-speaking');
+  expect(mode()).toBe('listening');
+  hears('user-stopped-speaking');
+  hears('user-transcription', { text: 'Wie trinke ich meinen Kaffee?', final: true });
+  hears('bot-llm-started');
+  expect(mode()).toBe('thinking');
+  hears('bot-started-speaking');
+  hears('bot-tts-text', { text: 'Ohne Zucker!' });
+  expect(mode()).toBe('speaking');
+  expect(screen.getByRole('region', { name: 'Untertitel' }).textContent).toBe('Du: Wie trinke ich meinen Kaffee?Pebbo: Ohne Zucker!');
+  hears('bot-stopped-speaking');
+  expect(mode()).toBe('idle');
+  // Something that was not meant for Pebbo
+  hears('bot-llm-started');
+  hears('server-message', { type: 'emotion', emotion: 'ignore' });
+  expect(mode()).toBe('idle');
+  // All of that could be seen and heard, so none of it was read out.
+  expect(said()).toBe(talking);
+
+  // The conversation goes on in the control centre, where it can be muted too.
+  await open('#/control/people');
+  await screen.findByText('Stimme bekannt · 3 Proben');
+  press('Stummschalten');
+  expect(first.enabled).toBe(false);
+  expect(button('Stummschalten').getAttribute('aria-pressed')).toBe('true');
+  expect(said()).toBe('Das Mikrofon ist aus.');
+  act(() => FakePeer.last.breakOff());
+  expect(first.stopped).toBe(true);
+  expect(said()).toMatch(/^Die Verbindung ist weg/);
+  expect(screen.queryByRole('button', { name: 'Stummschalten' })).toBeNull();
+  // The button is gone, so the focus is on the way back to Pebbo.
+  expect(document.activeElement).toBe(screen.getByRole('link', { name: /Zurück zu Pebbo/ }));
+
+  await open('#/');
+  expect(mode()).toBe('failed');
+  // Muted before, so still muted: nobody expects to be heard again.
+  press('Nochmal versuchen');
+  await waitFor(() => expect(mode()).toBe('muted'));
+  expect(FakePeer.last.sending).toEqual([false]);
+  press('Stummschalten');
+  expect(mode()).toBe('dozing');
+
+  press('Schlafen legen');
+  expect(mode()).toBe('asleep');
+  expect(document.activeElement).toBe(button('Pebbo aufwecken'));
+  expect(core.calls.every((call) => call.method === 'GET')).toBe(true);
 });
