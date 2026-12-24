@@ -1,6 +1,5 @@
 """The home stack's files: pinned images, the compose project and the scripts in its containers."""
 
-import asyncio
 import errno
 import hashlib
 import io
@@ -17,7 +16,7 @@ import pytest
 
 from pebbo.homestack import docker as engine
 from pebbo.homestack import images, layout
-from pebbo.homestack.container import forward, netcheck, snapshot
+from pebbo.homestack.container import gateway, netcheck, snapshot
 from pebbo.homestack.layout import (
     GATEWAY,
     HOME_ASSISTANT,
@@ -70,8 +69,25 @@ def test_only_the_gateway_publishes_ports_and_only_on_loopback() -> None:
     for name, service in services().items():
         if name != GATEWAY:
             assert "ports" not in service
-    assert services()[GATEWAY]["ports"] == ["127.0.0.1:8123:8123", "127.0.0.1:8095:8095"]
-    assert layout.compose(Settings(port=18123))["services"][GATEWAY]["ports"][0] == "127.0.0.1:18123:8123"
+    assert services()[GATEWAY]["ports"] == [
+        "127.0.0.1:8123:8123",
+        "127.0.0.1:8095:8095",
+        "127.0.0.1:8124:8124",
+    ]
+    moved = layout.compose(Settings(port=18123, page_port=18124))["services"][GATEWAY]
+    assert moved["ports"][::2] == ["127.0.0.1:18123:8123", "127.0.0.1:18124:8124"]
+    # The policies name the ports a browser uses, not the ones inside the container.
+    assert moved["command"][1::2] == ["8124:18124", "8123:18123=sandbox:8123", "8095=sandbox:8095"]
+
+
+def test_the_gateway_understands_its_command_and_finds_its_files() -> None:
+    page, home, music = services()[GATEWAY]["command"][1::2]
+    assert gateway.parse_listener(page) == (8124, 8124)
+    assert gateway.parse_service("x", home) == (8123, gateway.Service("x", 8123, "sandbox", 8123))
+    assert gateway.parse_service("x", music) == (8095, gateway.Service("x", 8095, "sandbox", 8095))
+    served = {"guard.js", *(name for name, _ in gateway.PAGE_FILES.values())}
+    assert served == set(layout.BROWSER_FILES) == {path.name for path in gateway.FILES.iterdir()}
+    assert "./tools/browser:/opt/pebbo/browser:ro" in services()[GATEWAY]["volumes"]
 
 
 def test_the_services_share_a_network_without_a_way_out() -> None:
@@ -161,7 +177,15 @@ def test_yaml_refuses_what_it_cannot_write_exactly() -> None:
 
 @pytest.mark.parametrize(
     "values",
-    [{"port": 80}, {"port": 8095}, {"port": 70000}, {"timezone": "Europe/Zurich; x"}, {"project": "Home"}],
+    [
+        {"port": 80},
+        {"port": 8095},
+        {"port": 8124},
+        {"page_port": 8095},
+        {"page_port": 80},
+        {"timezone": "Europe/Zurich; x"},
+        {"project": "Home"},
+    ],
 )
 def test_settings_refuse_unusable_values(values: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
@@ -240,6 +264,31 @@ def test_write_keeps_the_stack_to_its_owner_and_closes_it_again(tmp_path: Path) 
     assert layout.open_to_others(tmp_path / "missing") == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="needs POSIX access rights")
+@pytest.mark.parametrize("umask", [0o077, 0o027])
+def test_a_strict_umask_closes_nothing_the_gateway_has_to_read(tmp_path: Path, umask: int) -> None:
+    directory = tmp_path / "home-stack"
+    previous = os.umask(umask)
+    try:
+        layout.write(directory, Settings(), "20270101T000000Z")
+        page = directory / layout.PAGE_DIRECTORY
+        page.chmod(0o700)
+        layout.write(directory, Settings(), "20270101T000001Z")  # Also when no file changes.
+    finally:
+        os.umask(previous)
+
+    def mode(path: Path) -> int:
+        return path.stat().st_mode & 0o777
+
+    assert mode(page) == 0o755
+    assert {path.name: mode(path) for path in page.iterdir()} == dict.fromkeys(layout.BROWSER_FILES, 0o644)
+    # Nothing else is opened for it.
+    for private in (directory, *(directory / name for name in layout.PRIVATE_DIRECTORIES)):
+        assert mode(private) == 0o700, private
+    for name in layout.DIRECTORIES:
+        assert mode(directory / name) == 0o777 & ~umask, name
+
+
 def test_write_keeps_what_the_owner_changed_and_what_it_replaces(tmp_path: Path) -> None:
     directory = tmp_path / "home-stack"
     layout.write(directory, Settings(), "20270101T000000Z")
@@ -266,7 +315,7 @@ def _changed_stack(directory: Path) -> dict[str, bytes]:
     return _files(directory)
 
 
-@pytest.mark.parametrize("failing", ["tools/forward.py", "tools/snapshot.py", "compose.yaml"])
+@pytest.mark.parametrize("failing", ["tools/gateway.py", "tools/snapshot.py", "compose.yaml"])
 def test_a_write_that_cannot_complete_a_new_file_changes_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
@@ -338,78 +387,6 @@ def test_a_home_assistant_that_ran_is_never_seeded_again(tmp_path: Path) -> None
     (directory / "homeassistant" / ".storage" / "onboarding").unlink()
     assert layout.write(directory, Settings(), "20270101T000001Z") == []
     assert not (directory / "homeassistant" / "scenes.yaml").exists()
-
-
-# --- the gateway's forwarder ---
-
-
-async def _echo_upper() -> tuple[asyncio.Server, int]:
-    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        writer.write((await reader.read()).upper())
-        await writer.drain()
-        writer.close()
-
-    server = await asyncio.start_server(answer, "127.0.0.1", 0)
-    return server, server.sockets[0].getsockname()[1]
-
-
-async def _through(port: int, data: bytes) -> bytes:
-    reader, writer = await asyncio.open_connection("127.0.0.1", port)
-    try:
-        writer.write(data)
-        writer.write_eof()
-        return await asyncio.wait_for(reader.read(), 10)
-    except ConnectionError:
-        # Closed before it read what was sent, which the other end reports as a reset.
-        return b""
-    finally:
-        writer.close()
-
-
-def test_the_forwarder_relays_both_directions_and_the_end_of_the_stream() -> None:
-    async def scenario() -> tuple[bytes, bytes]:
-        target, target_port = await _echo_upper()
-        (listener,) = await forward.serve([forward.Route(0, "127.0.0.1", target_port)], "127.0.0.1")
-        port = listener.sockets[0].getsockname()[1]
-        try:
-            small = await _through(port, b"hello")
-            large = await _through(port, b"x" * 300_000)
-        finally:
-            listener.close()
-            target.close()
-        return small, large
-
-    small, large = asyncio.run(scenario())
-    assert small == b"HELLO"
-    assert large == b"X" * 300_000
-
-
-def test_the_forwarder_closes_a_connection_it_cannot_pass_on() -> None:
-    async def scenario() -> tuple[bytes, bool, bool]:
-        target, target_port = await _echo_upper()
-        target.close()
-        await target.wait_closed()
-        (listener,) = await forward.serve([forward.Route(0, "127.0.0.1", target_port)], "127.0.0.1")
-        port = listener.sockets[0].getsockname()[1]
-        try:
-            answer = await _through(port, b"hello")
-            return (
-                answer,
-                await forward.probe([("127.0.0.1", port)]),
-                await forward.probe([("127.0.0.1", port), ("127.0.0.1", target_port)]),
-            )
-        finally:
-            listener.close()
-
-    assert asyncio.run(scenario()) == (b"", True, False)
-
-
-def test_the_forwarder_reads_its_command_line(capsys: pytest.CaptureFixture[str]) -> None:
-    assert forward.parse_route("8123=sandbox:8123") == forward.Route(8123, "sandbox", 8123)
-    assert forward.parse_target("127.0.0.1:8095") == ("127.0.0.1", 8095)
-    for wrong in (["8123"], ["0=sandbox:8123"], ["8123=sandbox"], ["8123=:8123"], [], ["--probe"]):
-        assert forward.main(wrong) == 2
-    assert "forward.py:" in capsys.readouterr().err
 
 
 # --- the sandbox's isolation probe ---
