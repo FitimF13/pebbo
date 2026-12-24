@@ -4,3 +4,5 @@
 *.stl binary
 *.3mf binary
 *.patch -whitespace
+# Licence texts as their authors wrote them.
+hardware/firmware/notices/texts/*.txt -whitespace

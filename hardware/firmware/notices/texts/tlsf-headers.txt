@@ -1,0 +1,4 @@
+SPDX-FileCopyrightText: 2006-2016 Matthew Conte (tlsf.c, tlsf_block_functions.h)
+SPDX-FileCopyrightText: 2024 Matthew Conte (tlsf_control_functions.h)
+
+SPDX-License-Identifier: BSD-3-Clause

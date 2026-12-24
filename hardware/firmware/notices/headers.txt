@@ -1,0 +1,1833 @@
+# Every header the compiler read for an object in the checked image. Written by read_build.py.
+# Header, licences it states itself (- for none), number of objects it was read for.
+# That it was read does not mean that anything of it is in the image.
+compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/float.h	GPL-3.0-or-later WITH GCC-exception-3.1	702
+compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/limits.h	GPL-3.0-or-later WITH GCC-exception-3.1	406
+compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/stdarg.h	GPL-3.0-or-later WITH GCC-exception-3.1	656
+compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/stdatomic.h	GPL-3.0-or-later WITH GCC-exception-3.1	32
+compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/stdbool.h	GPL-3.0-or-later WITH GCC-exception-3.1	653
+compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/stddef.h	GPL-3.0-or-later WITH GCC-exception-3.1	702
+compiler/picolibc/include/alloca.h	no terms	688
+compiler/picolibc/include/assert.h	BSD	677
+compiler/picolibc/include/ctype.h	BSD	122
+compiler/picolibc/include/dirent.h	BSD-3-Clause	9
+compiler/picolibc/include/errno.h	BSD	134
+compiler/picolibc/include/fcntl.h	BSD	10
+compiler/picolibc/include/inttypes.h	LicenseRef-Picolibc-Other-1	581
+compiler/picolibc/include/limits.h	no terms	406
+compiler/picolibc/include/locale.h	BSD	51
+compiler/picolibc/include/machine/_default_types.h	no terms	702
+compiler/picolibc/include/machine/_endian.h	no terms	334
+compiler/picolibc/include/machine/_time.h	no terms	154
+compiler/picolibc/include/machine/_types.h	no terms	564
+compiler/picolibc/include/machine/endian.h	no terms	334
+compiler/picolibc/include/machine/fastmath.h	LicenseRef-Picolibc-Other-6	7
+compiler/picolibc/include/machine/ieeefp.h	LicenseRef-Picolibc-Other-6	702
+compiler/picolibc/include/machine/malloc.h	no terms	2
+compiler/picolibc/include/machine/math.h	BSD-3-Clause	16
+compiler/picolibc/include/machine/param.h	no terms	94
+compiler/picolibc/include/machine/stdlib.h	no terms	688
+compiler/picolibc/include/machine/types.h	LicenseRef-Picolibc-Other-6	244
+compiler/picolibc/include/malloc.h	BSD	2
+compiler/picolibc/include/math.h	BSD	16
+compiler/picolibc/include/picolibc.h	-	702
+compiler/picolibc/include/pthread.h	LicenseRef-Picolibc-Other-7	72
+compiler/picolibc/include/sched.h	LicenseRef-Picolibc-Other-7	72
+compiler/picolibc/include/signal.h	BSD	2
+compiler/picolibc/include/stdint.h	LicenseRef-Picolibc-Other-1	702
+compiler/picolibc/include/stdio-bufio.h	BSD-3-Clause	2
+compiler/picolibc/include/stdio.h	BSD	526
+compiler/picolibc/include/stdlib.h	BSD	688
+compiler/picolibc/include/string.h	BSD	490
+compiler/picolibc/include/strings.h	BSD	491
+compiler/picolibc/include/sys/_default_fcntl.h	no terms	96
+compiler/picolibc/include/sys/_intsup.h	LicenseRef-Picolibc-Other-1	702
+compiler/picolibc/include/sys/_locale.h	no terms	694
+compiler/picolibc/include/sys/_pthreadtypes.h	LicenseRef-Picolibc-Other-7	244
+compiler/picolibc/include/sys/_select.h	BSD	154
+compiler/picolibc/include/sys/_sigset.h	BSD	148
+compiler/picolibc/include/sys/_stdint.h	LicenseRef-Picolibc-Other-1	702
+compiler/picolibc/include/sys/_timespec.h	BSD-3-Clause	244
+compiler/picolibc/include/sys/_timeval.h	BSD-2-Clause-FreeBSD	154
+compiler/picolibc/include/sys/_types.h	BSD	564
+compiler/picolibc/include/sys/_wait.h	BSD	688
+compiler/picolibc/include/sys/cdefs.h	BSD-3-Clause	702
+compiler/picolibc/include/sys/config.h	BSD	702
+compiler/picolibc/include/sys/dirent.h	-	9
+compiler/picolibc/include/sys/errno.h	BSD	140
+compiler/picolibc/include/sys/fcntl.h	BSD	96
+compiler/picolibc/include/sys/features.h	LicenseRef-Picolibc-Other-7	702
+compiler/picolibc/include/sys/lock.h	no terms	528
+compiler/picolibc/include/sys/param.h	BSD	94
+compiler/picolibc/include/sys/queue.h	BSD	84
+compiler/picolibc/include/sys/sched.h	LicenseRef-Picolibc-Other-7	244
+compiler/picolibc/include/sys/select.h	BSD	148
+compiler/picolibc/include/sys/stat.h	BSD	12
+compiler/picolibc/include/sys/string.h	no terms	490
+compiler/picolibc/include/sys/syslimits.h	BSD	461
+compiler/picolibc/include/sys/time.h	BSD-3-Clause	154
+compiler/picolibc/include/sys/times.h	BSD	1
+compiler/picolibc/include/sys/types.h	BSD	244
+compiler/picolibc/include/sys/unistd.h	BSD	148
+compiler/picolibc/include/time.h	BSD	193
+compiler/picolibc/include/unistd.h	BSD	148
+compiler/picolibc/include/utime.h	BSD	7
+compiler/picolibc/include/wchar.h	BSD	52
+compiler/picolibc/include/wctype.h	no terms	39
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/atomic_word.h	GPL-3.0-or-later WITH GCC-exception-3.1	42
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/c++allocator.h	GPL-3.0-or-later WITH GCC-exception-3.1	58
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/c++config.h	GPL-3.0-or-later WITH GCC-exception-3.1	64
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/c++locale.h	GPL-3.0-or-later WITH GCC-exception-3.1	51
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/cpu_defines.h	GPL-3.0-or-later WITH GCC-exception-3.1	64
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/ctype_base.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/ctype_inline.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/cxxabi_tweaks.h	GPL-3.0-or-later WITH GCC-exception-3.1	1
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/error_constants.h	GPL-3.0-or-later WITH GCC-exception-3.1	50
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/gthr-default.h	GPL-3.0-or-later WITH GCC-exception-3.1	45
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/gthr.h	GPL-3.0-or-later WITH GCC-exception-3.1	45
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/messages_members.h	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/os_defines.h	GPL-3.0-or-later WITH GCC-exception-3.1	64
+compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/time_members.h	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/algorithm	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	22
+compiler/xtensa-esp-elf/include/c++/15.2.0/array	GPL-3.0-or-later WITH GCC-exception-3.1	48
+compiler/xtensa-esp-elf/include/c++/15.2.0/atomic	GPL-3.0-or-later WITH GCC-exception-3.1	30
+compiler/xtensa-esp-elf/include/c++/15.2.0/backward/auto_ptr.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/backward/binders.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	59
+compiler/xtensa-esp-elf/include/c++/15.2.0/bit	GPL-3.0-or-later WITH GCC-exception-3.1	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/algorithmfwd.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/align.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/alloc_traits.h	GPL-3.0-or-later WITH GCC-exception-3.1	58
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/allocated_ptr.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/allocator.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	58
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/atomic_base.h	GPL-3.0-or-later WITH GCC-exception-3.1	44
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/atomic_lockfree_defines.h	GPL-3.0-or-later WITH GCC-exception-3.1	44
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/atomic_timed_wait.h	GPL-3.0-or-later WITH GCC-exception-3.1	17
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/atomic_wait.h	GPL-3.0-or-later WITH GCC-exception-3.1	44
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_ios.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_ios.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.h	GPL-3.0-or-later WITH GCC-exception-3.1	51
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	51
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/char_traits.h	GPL-3.0-or-later WITH GCC-exception-3.1	52
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/charconv.h	GPL-3.0-or-later WITH GCC-exception-3.1	51
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/chrono.h	GPL-3.0-or-later WITH GCC-exception-3.1	31
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/chrono_io.h	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/codecvt.h	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/concept_check.h	GPL-3.0-or-later WITH GCC-exception-3.1	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/cpp_type_traits.h	GPL-3.0-or-later WITH GCC-exception-3.1	62
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/cxxabi_forced.h	GPL-3.0-or-later WITH GCC-exception-3.1	53
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/cxxabi_init_exception.h	GPL-3.0-or-later WITH GCC-exception-3.1	47
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/deque.tcc	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	16
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/enable_special_members.h	GPL-3.0-or-later WITH GCC-exception-3.1	53
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/erase_if.h	GPL-3.0-or-later WITH GCC-exception-3.1	50
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/exception.h	GPL-3.0-or-later WITH GCC-exception-3.1	62
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/exception_defines.h	GPL-3.0-or-later WITH GCC-exception-3.1	62
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/exception_ptr.h	GPL-3.0-or-later WITH GCC-exception-3.1	47
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/formatfwd.h	GPL-3.0-or-later WITH GCC-exception-3.1	43
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/functexcept.h	GPL-3.0-or-later WITH GCC-exception-3.1	62
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/functional_hash.h	GPL-3.0-or-later WITH GCC-exception-3.1	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/hash_bytes.h	GPL-3.0-or-later WITH GCC-exception-3.1	62
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/hashtable.h	GPL-3.0-or-later WITH GCC-exception-3.1	47
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/hashtable_policy.h	GPL-3.0-or-later WITH GCC-exception-3.1	47
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/invoke.h	GPL-3.0-or-later WITH GCC-exception-3.1	60
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ios_base.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/istream.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/iterator_concepts.h	GPL-3.0-or-later WITH GCC-exception-3.1	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/list.tcc	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	5
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/locale_classes.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/locale_classes.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/locale_conv.h	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/locale_facets.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/locale_facets.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/locale_facets_nonio.h	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/locale_facets_nonio.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/localefwd.h	GPL-3.0-or-later WITH GCC-exception-3.1	51
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/max_size_type.h	GPL-3.0-or-later WITH GCC-exception-3.1	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/memory_resource.h	GPL-3.0-or-later WITH GCC-exception-3.1	58
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/memoryfwd.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	59
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/mofunc_impl.h	GPL-3.0-or-later WITH GCC-exception-3.1	38
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/monostate.h	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/move.h	GPL-3.0-or-later WITH GCC-exception-3.1	63
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/move_only_function.h	GPL-3.0-or-later WITH GCC-exception-3.1	38
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/nested_exception.h	GPL-3.0-or-later WITH GCC-exception-3.1	47
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/new_allocator.h	GPL-3.0-or-later WITH GCC-exception-3.1	58
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/node_handle.h	GPL-3.0-or-later WITH GCC-exception-3.1	50
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ostream.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ostream.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ostream_insert.h	GPL-3.0-or-later WITH GCC-exception-3.1	52
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/out_ptr.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/parse_numbers.h	GPL-3.0-or-later WITH GCC-exception-3.1	31
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/postypes.h	GPL-3.0-or-later WITH GCC-exception-3.1	52
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/predefined_ops.h	GPL-3.0-or-later WITH GCC-exception-3.1	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ptr_traits.h	GPL-3.0-or-later WITH GCC-exception-3.1	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/quoted_string.h	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/range_access.h	GPL-3.0-or-later WITH GCC-exception-3.1	59
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_algo.h	GPL-3.0-or-later WITH GCC-exception-3.1	22
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_algobase.h	GPL-3.0-or-later WITH GCC-exception-3.1	58
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_base.h	GPL-3.0-or-later WITH GCC-exception-3.1	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_cmp.h	GPL-3.0-or-later WITH GCC-exception-3.1	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_uninitialized.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ranges_util.h	GPL-3.0-or-later WITH GCC-exception-3.1	60
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/refwrap.h	GPL-3.0-or-later WITH GCC-exception-3.1	57
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/requires_hosted.h	GPL-3.0-or-later WITH GCC-exception-3.1	60
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/semaphore_base.h	GPL-3.0-or-later WITH GCC-exception-3.1	17
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr.h	BSL-1.0; GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr_atomic.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr_base.h	BSL-1.0; GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/specfun.h	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/sstream.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_abs.h	GPL-3.0-or-later WITH GCC-exception-3.1	58
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_function.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_mutex.h	GPL-3.0-or-later WITH GCC-exception-3.1	45
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_thread.h	GPL-3.0-or-later WITH GCC-exception-3.1	17
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_algo.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_algobase.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_bvector.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	43
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_construct.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_deque.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	16
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_function.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	59
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_heap.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator_base_funcs.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator_base_types.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_list.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	5
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_map.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	28
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_multimap.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	28
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_pair.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	62
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_raw_storage_iter.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_relops.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	18
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_tempbuf.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	45
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_tree.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	28
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_uninitialized.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	51
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_vector.h	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	43
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stream_iterator.h	GPL-3.0-or-later WITH GCC-exception-3.1	2
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/streambuf.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/streambuf_iterator.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/string_view.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	52
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stringfwd.h	GPL-3.0-or-later WITH GCC-exception-3.1	52
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/text_encoding-data.h	GPL-3.0-or-later WITH GCC-exception-3.1	13
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/this_thread_sleep.h	GPL-3.0-or-later WITH GCC-exception-3.1	17
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unicode-data.h	GPL-3.0-or-later WITH GCC-exception-3.1	33
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unicode.h	GPL-3.0-or-later WITH GCC-exception-3.1	33
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/uniform_int_dist.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unique_lock.h	GPL-3.0-or-later WITH GCC-exception-3.1	28
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unique_ptr.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unordered_map.h	GPL-3.0-or-later WITH GCC-exception-3.1	47
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/uses_allocator.h	GPL-3.0-or-later WITH GCC-exception-3.1	59
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/uses_allocator_args.h	GPL-3.0-or-later WITH GCC-exception-3.1	58
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/utility.h	GPL-3.0-or-later WITH GCC-exception-3.1	62
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/vector.tcc	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	43
+compiler/xtensa-esp-elf/include/c++/15.2.0/bits/version.h	GPL-3.0-or-later WITH GCC-exception-3.1	64
+compiler/xtensa-esp-elf/include/c++/15.2.0/cassert	GPL-3.0-or-later WITH GCC-exception-3.1	11
+compiler/xtensa-esp-elf/include/c++/15.2.0/cctype	GPL-3.0-or-later WITH GCC-exception-3.1	52
+compiler/xtensa-esp-elf/include/c++/15.2.0/cerrno	GPL-3.0-or-later WITH GCC-exception-3.1	53
+compiler/xtensa-esp-elf/include/c++/15.2.0/charconv	GPL-3.0-or-later WITH GCC-exception-3.1	42
+compiler/xtensa-esp-elf/include/c++/15.2.0/chrono	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/climits	GPL-3.0-or-later WITH GCC-exception-3.1	1
+compiler/xtensa-esp-elf/include/c++/15.2.0/clocale	GPL-3.0-or-later WITH GCC-exception-3.1	51
+compiler/xtensa-esp-elf/include/c++/15.2.0/cmath	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/compare	GPL-3.0-or-later WITH GCC-exception-3.1	62
+compiler/xtensa-esp-elf/include/c++/15.2.0/concepts	GPL-3.0-or-later WITH GCC-exception-3.1	62
+compiler/xtensa-esp-elf/include/c++/15.2.0/condition_variable	GPL-3.0-or-later WITH GCC-exception-3.1	17
+compiler/xtensa-esp-elf/include/c++/15.2.0/cstddef	GPL-3.0-or-later WITH GCC-exception-3.1	60
+compiler/xtensa-esp-elf/include/c++/15.2.0/cstdint	GPL-3.0-or-later WITH GCC-exception-3.1	51
+compiler/xtensa-esp-elf/include/c++/15.2.0/cstdio	GPL-3.0-or-later WITH GCC-exception-3.1	52
+compiler/xtensa-esp-elf/include/c++/15.2.0/cstdlib	GPL-3.0-or-later WITH GCC-exception-3.1	58
+compiler/xtensa-esp-elf/include/c++/15.2.0/cstring	GPL-3.0-or-later WITH GCC-exception-3.1	38
+compiler/xtensa-esp-elf/include/c++/15.2.0/ctime	GPL-3.0-or-later WITH GCC-exception-3.1	31
+compiler/xtensa-esp-elf/include/c++/15.2.0/cwchar	GPL-3.0-or-later WITH GCC-exception-3.1	52
+compiler/xtensa-esp-elf/include/c++/15.2.0/cwctype	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/cxxabi.h	GPL-3.0-or-later WITH GCC-exception-3.1	1
+compiler/xtensa-esp-elf/include/c++/15.2.0/debug/assertions.h	GPL-3.0-or-later WITH GCC-exception-3.1	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/debug/debug.h	GPL-3.0-or-later WITH GCC-exception-3.1	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/deque	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	16
+compiler/xtensa-esp-elf/include/c++/15.2.0/exception	GPL-3.0-or-later WITH GCC-exception-3.1	47
+compiler/xtensa-esp-elf/include/c++/15.2.0/expected	GPL-3.0-or-later WITH GCC-exception-3.1	28
+compiler/xtensa-esp-elf/include/c++/15.2.0/ext/aligned_buffer.h	GPL-3.0-or-later WITH GCC-exception-3.1	50
+compiler/xtensa-esp-elf/include/c++/15.2.0/ext/alloc_traits.h	GPL-3.0-or-later WITH GCC-exception-3.1	58
+compiler/xtensa-esp-elf/include/c++/15.2.0/ext/atomicity.h	GPL-3.0-or-later WITH GCC-exception-3.1	42
+compiler/xtensa-esp-elf/include/c++/15.2.0/ext/concurrence.h	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/ext/numeric_traits.h	GPL-3.0-or-later WITH GCC-exception-3.1	62
+compiler/xtensa-esp-elf/include/c++/15.2.0/ext/string_conversions.h	GPL-3.0-or-later WITH GCC-exception-3.1	51
+compiler/xtensa-esp-elf/include/c++/15.2.0/ext/type_traits.h	GPL-3.0-or-later WITH GCC-exception-3.1	62
+compiler/xtensa-esp-elf/include/c++/15.2.0/format	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/functional	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	38
+compiler/xtensa-esp-elf/include/c++/15.2.0/initializer_list	GPL-3.0-or-later WITH GCC-exception-3.1	62
+compiler/xtensa-esp-elf/include/c++/15.2.0/iomanip	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/ios	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/iosfwd	GPL-3.0-or-later WITH GCC-exception-3.1	52
+compiler/xtensa-esp-elf/include/c++/15.2.0/istream	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/iterator	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	2
+compiler/xtensa-esp-elf/include/c++/15.2.0/limits	GPL-3.0-or-later WITH GCC-exception-3.1	34
+compiler/xtensa-esp-elf/include/c++/15.2.0/list	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	5
+compiler/xtensa-esp-elf/include/c++/15.2.0/locale	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/map	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	28
+compiler/xtensa-esp-elf/include/c++/15.2.0/memory	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/mutex	GPL-3.0-or-later WITH GCC-exception-3.1	28
+compiler/xtensa-esp-elf/include/c++/15.2.0/new	GPL-3.0-or-later WITH GCC-exception-3.1	62
+compiler/xtensa-esp-elf/include/c++/15.2.0/numbers	GPL-3.0-or-later WITH GCC-exception-3.1	61
+compiler/xtensa-esp-elf/include/c++/15.2.0/optional	GPL-3.0-or-later WITH GCC-exception-3.1	38
+compiler/xtensa-esp-elf/include/c++/15.2.0/ostream	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/pstl/execution_defs.h	Apache-2.0 WITH LLVM-exception	45
+compiler/xtensa-esp-elf/include/c++/15.2.0/pstl/glue_algorithm_defs.h	Apache-2.0 WITH LLVM-exception	22
+compiler/xtensa-esp-elf/include/c++/15.2.0/pstl/glue_memory_defs.h	Apache-2.0 WITH LLVM-exception	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/pstl/pstl_config.h	Apache-2.0 WITH LLVM-exception	64
+compiler/xtensa-esp-elf/include/c++/15.2.0/ratio	GPL-3.0-or-later WITH GCC-exception-3.1	31
+compiler/xtensa-esp-elf/include/c++/15.2.0/semaphore	GPL-3.0-or-later WITH GCC-exception-3.1	17
+compiler/xtensa-esp-elf/include/c++/15.2.0/span	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/sstream	GPL-3.0-or-later WITH GCC-exception-3.1	21
+compiler/xtensa-esp-elf/include/c++/15.2.0/stdexcept	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/stop_token	GPL-3.0-or-later WITH GCC-exception-3.1	17
+compiler/xtensa-esp-elf/include/c++/15.2.0/streambuf	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/string	GPL-3.0-or-later WITH GCC-exception-3.1	51
+compiler/xtensa-esp-elf/include/c++/15.2.0/string_view	GPL-3.0-or-later WITH GCC-exception-3.1	52
+compiler/xtensa-esp-elf/include/c++/15.2.0/system_error	GPL-3.0-or-later WITH GCC-exception-3.1	39
+compiler/xtensa-esp-elf/include/c++/15.2.0/text_encoding	GPL-3.0-or-later WITH GCC-exception-3.1	13
+compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/bessel_function.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/beta_function.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/ell_integral.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/exp_integral.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/gamma.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/hypergeometric.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/legendre_function.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/modified_bessel_func.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/poly_hermite.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/poly_laguerre.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/riemann_zeta.tcc	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/special_function_util.h	GPL-3.0-or-later WITH GCC-exception-3.1	3
+compiler/xtensa-esp-elf/include/c++/15.2.0/tuple	GPL-3.0-or-later WITH GCC-exception-3.1	59
+compiler/xtensa-esp-elf/include/c++/15.2.0/type_traits	GPL-3.0-or-later WITH GCC-exception-3.1	63
+compiler/xtensa-esp-elf/include/c++/15.2.0/typeinfo	GPL-3.0-or-later WITH GCC-exception-3.1	53
+compiler/xtensa-esp-elf/include/c++/15.2.0/unordered_map	GPL-3.0-or-later WITH GCC-exception-3.1	47
+compiler/xtensa-esp-elf/include/c++/15.2.0/utility	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	18
+compiler/xtensa-esp-elf/include/c++/15.2.0/variant	GPL-3.0-or-later WITH GCC-exception-3.1	2
+compiler/xtensa-esp-elf/include/c++/15.2.0/vector	GPL-3.0-or-later WITH GCC-exception-3.1; HPND-sell-variant	43
+compiler/xtensa-esp-elf/include/reent.h	-	4
+compiler/xtensa-esp-elf/include/sys/statvfs.h	-	1
+esp-idf/components/app_update/include/esp_ota_ops.h	Apache-2.0	6
+esp-idf/components/bootloader/subproject/main/bootloader_hooks.h	Apache-2.0	1
+esp-idf/components/bootloader_support/bootloader_flash/include/bootloader_flash.h	Apache-2.0	17
+esp-idf/components/bootloader_support/bootloader_flash/include/bootloader_flash_config.h	Apache-2.0	6
+esp-idf/components/bootloader_support/bootloader_flash/include/bootloader_flash_override.h	Apache-2.0	17
+esp-idf/components/bootloader_support/bootloader_flash/include/bootloader_flash_priv.h	Apache-2.0	11
+esp-idf/components/bootloader_support/bootloader_flash/include/esp_private/bootloader_flash_internal.h	Apache-2.0	1
+esp-idf/components/bootloader_support/bootloader_flash/include/flash_qio_mode.h	Apache-2.0	3
+esp-idf/components/bootloader_support/include/bootloader_clock.h	Apache-2.0	3
+esp-idf/components/bootloader_support/include/bootloader_common.h	Apache-2.0	10
+esp-idf/components/bootloader_support/include/bootloader_mem.h	Apache-2.0	3
+esp-idf/components/bootloader_support/include/bootloader_memory_utils.h	Apache-2.0	2
+esp-idf/components/bootloader_support/include/bootloader_random.h	Apache-2.0	6
+esp-idf/components/bootloader_support/include/bootloader_util.h	Apache-2.0	2
+esp-idf/components/bootloader_support/include/esp_app_format.h	Apache-2.0	18
+esp-idf/components/bootloader_support/include/esp_flash_encrypt.h	Apache-2.0	2
+esp-idf/components/bootloader_support/include/esp_flash_partitions.h	Apache-2.0	25
+esp-idf/components/bootloader_support/include/esp_image_format.h	Apache-2.0	15
+esp-idf/components/bootloader_support/include/esp_secure_boot.h	Apache-2.0	3
+esp-idf/components/bootloader_support/private_include/bootloader_config.h	Apache-2.0	3
+esp-idf/components/bootloader_support/private_include/bootloader_console.h	Apache-2.0	4
+esp-idf/components/bootloader_support/private_include/bootloader_init.h	Apache-2.0	5
+esp-idf/components/bootloader_support/private_include/bootloader_sha.h	Apache-2.0	4
+esp-idf/components/bootloader_support/private_include/bootloader_soc.h	Apache-2.0	2
+esp-idf/components/bootloader_support/private_include/bootloader_utility.h	Apache-2.0	3
+esp-idf/components/efuse/esp32s3/include/esp_efuse_chip.h	Apache-2.0	25
+esp-idf/components/efuse/esp32s3/include/esp_efuse_rtc_calib.h	Apache-2.0	2
+esp-idf/components/efuse/esp32s3/include/esp_efuse_table.h	Apache-2.0	11
+esp-idf/components/efuse/esp32s3/private_include/esp_efuse_utility.h	Apache-2.0	5
+esp-idf/components/efuse/include/esp_efuse.h	Apache-2.0	25
+esp-idf/components/efuse/private_include/esp_efuse_utility.h	Apache-2.0	5
+esp-idf/components/esp-tls/esp-tls-crypto/esp_tls_crypto.h	Apache-2.0	2
+esp-idf/components/esp-tls/esp_tls.h	Apache-2.0	10
+esp-idf/components/esp-tls/esp_tls_errors.h	Apache-2.0	12
+esp-idf/components/esp-tls/private_include/esp_tls_error_capture_internal.h	Apache-2.0	3
+esp-idf/components/esp-tls/private_include/esp_tls_mbedtls.h	Apache-2.0	2
+esp-idf/components/esp-tls/private_include/esp_tls_platform_port.h	Apache-2.0	2
+esp-idf/components/esp-tls/private_include/esp_tls_private.h	Apache-2.0	2
+esp-idf/components/esp_adc/esp32s3/include/adc_cali_schemes.h	Apache-2.0	2
+esp-idf/components/esp_adc/include/esp_adc/adc_cali.h	Apache-2.0	2
+esp-idf/components/esp_adc/include/esp_adc/adc_cali_scheme.h	Apache-2.0	2
+esp-idf/components/esp_adc/include/esp_adc/adc_oneshot.h	Apache-2.0	2
+esp-idf/components/esp_adc/include/esp_private/adc_private.h	Apache-2.0	1
+esp-idf/components/esp_app_format/include/esp_app_desc.h	Apache-2.0	12
+esp-idf/components/esp_blockdev/include/esp_blockdev.h	Apache-2.0	75
+esp-idf/components/esp_bootloader_format/include/esp_bootloader_desc.h	Apache-2.0	8
+esp-idf/components/esp_coex/include/esp_coexist.h	Apache-2.0	2
+esp-idf/components/esp_coex/include/private/esp_coexist_adapter.h	Apache-2.0	3
+esp-idf/components/esp_coex/include/private/esp_coexist_debug.h	Apache-2.0	1
+esp-idf/components/esp_coex/include/private/esp_coexist_internal.h	Apache-2.0	2
+esp-idf/components/esp_coex/include/private/esp_modem_wrapper.h	Apache-2.0	1
+esp-idf/components/esp_common/include/esp_assert.h	Apache-2.0	608
+esp-idf/components/esp_common/include/esp_attr.h	Apache-2.0	567
+esp-idf/components/esp_common/include/esp_bit_defs.h	Apache-2.0	444
+esp-idf/components/esp_common/include/esp_check.h	Apache-2.0	61
+esp-idf/components/esp_common/include/esp_compiler.h	Apache-2.0	502
+esp-idf/components/esp_common/include/esp_err.h	Apache-2.0	487
+esp-idf/components/esp_common/include/esp_fault.h	Apache-2.0	5
+esp-idf/components/esp_common/include/esp_idf_version.h	Apache-2.0	300
+esp-idf/components/esp_common/include/esp_macros.h	Apache-2.0	404
+esp-idf/components/esp_common/include/esp_types.h	Apache-2.0	226
+esp-idf/components/esp_driver_dma/include/esp_dma_utils.h	Apache-2.0	1
+esp-idf/components/esp_driver_dma/include/esp_private/esp_dma_utils.h	Apache-2.0	6
+esp-idf/components/esp_driver_dma/include/esp_private/gdma.h	Apache-2.0	18
+esp-idf/components/esp_driver_dma/include/esp_private/gdma_link.h	Apache-2.0	7
+esp-idf/components/esp_driver_dma/src/gdma_priv.h	Apache-2.0	1
+esp-idf/components/esp_driver_gpio/include/driver/gpio.h	Apache-2.0	49
+esp-idf/components/esp_driver_gpio/include/driver/gpio_etm.h	Apache-2.0	49
+esp-idf/components/esp_driver_gpio/include/driver/lp_io.h	Apache-2.0	1
+esp-idf/components/esp_driver_gpio/include/driver/rtc_io.h	Apache-2.0	3
+esp-idf/components/esp_driver_gpio/include/esp_private/gpio.h	Apache-2.0	13
+esp-idf/components/esp_driver_i2c/i2c_private.h	Apache-2.0	2
+esp-idf/components/esp_driver_i2c/include/driver/i2c_master.h	Apache-2.0	5
+esp-idf/components/esp_driver_i2c/include/driver/i2c_slave.h	Apache-2.0	2
+esp-idf/components/esp_driver_i2c/include/driver/i2c_types.h	Apache-2.0	12
+esp-idf/components/esp_driver_i2s/i2s_private.h	Apache-2.0	5
+esp-idf/components/esp_driver_i2s/include/driver/i2s_common.h	Apache-2.0	21
+esp-idf/components/esp_driver_i2s/include/driver/i2s_pdm.h	Apache-2.0	2
+esp-idf/components/esp_driver_i2s/include/driver/i2s_std.h	Apache-2.0	19
+esp-idf/components/esp_driver_i2s/include/driver/i2s_tdm.h	Apache-2.0	4
+esp-idf/components/esp_driver_i2s/include/driver/i2s_types.h	Apache-2.0	22
+esp-idf/components/esp_driver_i2s/include/esp_private/i2s_platform.h	Apache-2.0	2
+esp-idf/components/esp_driver_ledc/include/driver/ledc.h	Apache-2.0	2
+esp-idf/components/esp_driver_ledc/include/driver/ledc_etm.h	Apache-2.0	2
+esp-idf/components/esp_driver_parlio/include/driver/parlio_types.h	Apache-2.0	7
+esp-idf/components/esp_driver_rmt/include/driver/rmt_common.h	Apache-2.0	2
+esp-idf/components/esp_driver_rmt/include/driver/rmt_encoder.h	Apache-2.0	6
+esp-idf/components/esp_driver_rmt/include/driver/rmt_tx.h	Apache-2.0	2
+esp-idf/components/esp_driver_rmt/include/driver/rmt_types.h	Apache-2.0	10
+esp-idf/components/esp_driver_rmt/src/rmt_private.h	Apache-2.0	5
+esp-idf/components/esp_driver_spi/include/driver/spi_common.h	Apache-2.0	12
+esp-idf/components/esp_driver_spi/include/driver/spi_master.h	Apache-2.0	12
+esp-idf/components/esp_driver_spi/include/esp_private/spi_common_internal.h	Apache-2.0	3
+esp-idf/components/esp_driver_spi/include/esp_private/spi_dma.h	Apache-2.0	3
+esp-idf/components/esp_driver_spi/include/esp_private/spi_master_internal.h	Apache-2.0	1
+esp-idf/components/esp_driver_uart/include/driver/esp_private/uart_vfs.h	Apache-2.0	2
+esp-idf/components/esp_driver_uart/include/driver/uart.h	Apache-2.0	2
+esp-idf/components/esp_driver_uart/include/driver/uart_select.h	Apache-2.0	2
+esp-idf/components/esp_driver_uart/include/driver/uart_vfs.h	Apache-2.0	2
+esp-idf/components/esp_driver_usb_serial_jtag/include/driver/esp_private/usb_serial_jtag_vfs.h	Apache-2.0	2
+esp-idf/components/esp_driver_usb_serial_jtag/include/driver/usb_serial_jtag.h	Apache-2.0	3
+esp-idf/components/esp_driver_usb_serial_jtag/include/driver/usb_serial_jtag_select.h	Apache-2.0	2
+esp-idf/components/esp_driver_usb_serial_jtag/include/driver/usb_serial_jtag_vfs.h	Apache-2.0	2
+esp-idf/components/esp_event/include/esp_event.h	Apache-2.0	68
+esp-idf/components/esp_event/include/esp_event_base.h	Apache-2.0	73
+esp-idf/components/esp_event/private_include/esp_event_internal.h	Apache-2.0	2
+esp-idf/components/esp_event/private_include/esp_event_private.h	Apache-2.0	1
+esp-idf/components/esp_hal_ana_conv/esp32s3/include/hal/adc_ll.h	Apache-2.0	6
+esp-idf/components/esp_hal_ana_conv/esp32s3/include/hal/temperature_sensor_ll.h	Apache-2.0	2
+esp-idf/components/esp_hal_ana_conv/include/hal/adc_hal.h	Apache-2.0	1
+esp-idf/components/esp_hal_ana_conv/include/hal/adc_hal_common.h	Apache-2.0	4
+esp-idf/components/esp_hal_ana_conv/include/hal/adc_periph.h	Apache-2.0	6
+esp-idf/components/esp_hal_ana_conv/include/hal/adc_types.h	Apache-2.0	11
+esp-idf/components/esp_hal_ana_conv/include/hal/adc_types_private.h	Apache-2.0	6
+esp-idf/components/esp_hal_ana_conv/include/hal/temperature_sensor_hal.h	Apache-2.0	3
+esp-idf/components/esp_hal_ana_conv/include/hal/temperature_sensor_periph.h	Apache-2.0	2
+esp-idf/components/esp_hal_ana_conv/include/hal/temperature_sensor_types.h	Apache-2.0	2
+esp-idf/components/esp_hal_clock/esp32s3/include/hal/clk_gate_ll.h	Apache-2.0	1
+esp-idf/components/esp_hal_clock/esp32s3/include/hal/clk_tree_ll.h	Apache-2.0	9
+esp-idf/components/esp_hal_clock/esp32s3/include/hal/clkout_channel.h	Apache-2.0	9
+esp-idf/components/esp_hal_clock/include/hal/clk_tree_hal.h	Apache-2.0	4
+esp-idf/components/esp_hal_dma/esp32s3/include/hal/gdma_channel.h	Apache-2.0	27
+esp-idf/components/esp_hal_dma/esp32s3/include/hal/gdma_ll.h	Apache-2.0	13
+esp-idf/components/esp_hal_dma/include/hal/dma_types.h	Apache-2.0	19
+esp-idf/components/esp_hal_dma/include/hal/gdma_hal.h	Apache-2.0	3
+esp-idf/components/esp_hal_dma/include/hal/gdma_hal_ahb.h	Apache-2.0	2
+esp-idf/components/esp_hal_dma/include/hal/gdma_hal_axi.h	Apache-2.0	1
+esp-idf/components/esp_hal_dma/include/hal/gdma_periph.h	Apache-2.0	2
+esp-idf/components/esp_hal_dma/include/hal/gdma_types.h	Apache-2.0	27
+esp-idf/components/esp_hal_gpio/esp32s3/include/hal/gpio_caps.h	Apache-2.0	3
+esp-idf/components/esp_hal_gpio/esp32s3/include/hal/gpio_ll.h	Apache-2.0	8
+esp-idf/components/esp_hal_gpio/esp32s3/include/hal/rtc_io_ll.h	Apache-2.0	7
+esp-idf/components/esp_hal_gpio/esp32s3/include/soc/gpio_num.h	Apache-2.0	69
+esp-idf/components/esp_hal_gpio/include/hal/gpio_hal.h	Apache-2.0	5
+esp-idf/components/esp_hal_gpio/include/hal/gpio_types.h	Apache-2.0	69
+esp-idf/components/esp_hal_gpio/include/hal/rtc_io_hal.h	Apache-2.0	5
+esp-idf/components/esp_hal_gpio/include/hal/rtc_io_periph.h	Apache-2.0	8
+esp-idf/components/esp_hal_gpio/include/hal/rtc_io_types.h	Apache-2.0	5
+esp-idf/components/esp_hal_gpspi/esp32s3/include/hal/spi_ll.h	Apache-2.0	10
+esp-idf/components/esp_hal_gpspi/esp32s3/include/soc/spi_pins.h	Apache-2.0	16
+esp-idf/components/esp_hal_gpspi/include/hal/spi_hal.h	Apache-2.0	4
+esp-idf/components/esp_hal_gpspi/include/hal/spi_types.h	Apache-2.0	48
+esp-idf/components/esp_hal_gpspi/include/soc/spi_periph.h	Apache-2.0	12
+esp-idf/components/esp_hal_i2c/esp32s3/include/hal/i2c_ll.h	Apache-2.0	3
+esp-idf/components/esp_hal_i2c/include/hal/i2c_hal.h	Apache-2.0	3
+esp-idf/components/esp_hal_i2c/include/hal/i2c_periph.h	Apache-2.0	4
+esp-idf/components/esp_hal_i2c/include/hal/i2c_types.h	Apache-2.0	13
+esp-idf/components/esp_hal_i2s/esp32s3/include/hal/i2s_ll.h	Apache-2.0	8
+esp-idf/components/esp_hal_i2s/include/hal/i2s_hal.h	Apache-2.0	6
+esp-idf/components/esp_hal_i2s/include/hal/i2s_periph.h	Apache-2.0	6
+esp-idf/components/esp_hal_i2s/include/hal/i2s_types.h	Apache-2.0	25
+esp-idf/components/esp_hal_i2s/include/hal/lp_i2s_hal.h	Apache-2.0	5
+esp-idf/components/esp_hal_lcd/esp32s3/include/hal/lcd_ll.h	Apache-2.0	1
+esp-idf/components/esp_hal_lcd/include/hal/lcd_hal.h	Apache-2.0	2
+esp-idf/components/esp_hal_lcd/include/hal/lcd_periph.h	Apache-2.0	1
+esp-idf/components/esp_hal_lcd/include/hal/lcd_types.h	Apache-2.0	9
+esp-idf/components/esp_hal_ledc/esp32s3/include/hal/ledc_ll.h	Apache-2.0	4
+esp-idf/components/esp_hal_ledc/include/hal/ledc_hal.h	Apache-2.0	3
+esp-idf/components/esp_hal_ledc/include/hal/ledc_periph.h	Apache-2.0	2
+esp-idf/components/esp_hal_ledc/include/hal/ledc_types.h	Apache-2.0	5
+esp-idf/components/esp_hal_mspi/esp32s3/include/hal/gpspi_flash_ll.h	Apache-2.0	31
+esp-idf/components/esp_hal_mspi/esp32s3/include/hal/mspi_ll.h	Apache-2.0	8
+esp-idf/components/esp_hal_mspi/esp32s3/include/hal/psram_ctrlr_ll.h	Apache-2.0	1
+esp-idf/components/esp_hal_mspi/esp32s3/include/hal/spi_flash_encrypted_ll.h	Apache-2.0	2
+esp-idf/components/esp_hal_mspi/esp32s3/include/hal/spi_flash_ll.h	Apache-2.0	31
+esp-idf/components/esp_hal_mspi/esp32s3/include/hal/spimem_flash_ll.h	Apache-2.0	31
+esp-idf/components/esp_hal_mspi/include/hal/esp_flash_err.h	Apache-2.0	43
+esp-idf/components/esp_hal_mspi/include/hal/mspi_periph.h	Apache-2.0	1
+esp-idf/components/esp_hal_mspi/include/hal/psram_types.h	Apache-2.0	1
+esp-idf/components/esp_hal_mspi/include/hal/spi_flash_encrypt_hal.h	Apache-2.0	1
+esp-idf/components/esp_hal_mspi/include/hal/spi_flash_encrypt_types.h	Apache-2.0	1
+esp-idf/components/esp_hal_mspi/include/hal/spi_flash_hal.h	Apache-2.0	31
+esp-idf/components/esp_hal_mspi/include/hal/spi_flash_types.h	Apache-2.0	42
+esp-idf/components/esp_hal_mspi/spi_flash_hal_common.inc	Apache-2.0	2
+esp-idf/components/esp_hal_parlio/include/hal/parlio_types.h	Apache-2.0	7
+esp-idf/components/esp_hal_pmu/esp32s3/include/hal/brownout_ll.h	Apache-2.0	4
+esp-idf/components/esp_hal_pmu/esp32s3/include/hal/rtc_cntl_ll.h	Apache-2.0	2
+esp-idf/components/esp_hal_pmu/include/hal/brownout_hal.h	Apache-2.0	2
+esp-idf/components/esp_hal_pmu/include/hal/rtc_hal.h	Apache-2.0	2
+esp-idf/components/esp_hal_regi2c/esp32s3/include/hal/regi2c_ctrl_ll.h	Apache-2.0	26
+esp-idf/components/esp_hal_regi2c/include/hal/regi2c_ctrl.h	Apache-2.0	21
+esp-idf/components/esp_hal_regi2c/include/hal/regi2c_impl.h	Apache-2.0	24
+esp-idf/components/esp_hal_rmt/esp32s3/include/hal/rmt_ll.h	Apache-2.0	7
+esp-idf/components/esp_hal_rmt/include/hal/rmt_hal.h	Apache-2.0	6
+esp-idf/components/esp_hal_rmt/include/hal/rmt_periph.h	Apache-2.0	6
+esp-idf/components/esp_hal_rmt/include/hal/rmt_types.h	Apache-2.0	12
+esp-idf/components/esp_hal_rtc_timer/esp32s3/include/hal/rtc_timer_ll.h	Apache-2.0	4
+esp-idf/components/esp_hal_rtc_timer/include/hal/rtc_timer_hal.h	Apache-2.0	3
+esp-idf/components/esp_hal_security/esp32s3/include/hal/aes_ll.h	Apache-2.0	7
+esp-idf/components/esp_hal_security/esp32s3/include/hal/ds_ll.h	Apache-2.0	3
+esp-idf/components/esp_hal_security/esp32s3/include/hal/hmac_ll.h	Apache-2.0	4
+esp-idf/components/esp_hal_security/esp32s3/include/hal/mpi_ll.h	Apache-2.0	2
+esp-idf/components/esp_hal_security/esp32s3/include/hal/mpu_ll.h	Apache-2.0	1
+esp-idf/components/esp_hal_security/esp32s3/include/hal/sha_ll.h	Apache-2.0	5
+esp-idf/components/esp_hal_security/include/hal/aes_hal.h	Apache-2.0	5
+esp-idf/components/esp_hal_security/include/hal/aes_types.h	Apache-2.0	11
+esp-idf/components/esp_hal_security/include/hal/apm_hal.h	Apache-2.0	1
+esp-idf/components/esp_hal_security/include/hal/ds_hal.h	Apache-2.0	2
+esp-idf/components/esp_hal_security/include/hal/ds_types.h	Apache-2.0	3
+esp-idf/components/esp_hal_security/include/hal/hmac_hal.h	Apache-2.0	3
+esp-idf/components/esp_hal_security/include/hal/hmac_types.h	Apache-2.0	82
+esp-idf/components/esp_hal_security/include/hal/mpi_hal.h	Apache-2.0	3
+esp-idf/components/esp_hal_security/include/hal/mpi_types.h	Apache-2.0	4
+esp-idf/components/esp_hal_security/include/hal/mpu_hal.h	Apache-2.0	3
+esp-idf/components/esp_hal_security/include/hal/mpu_types.h	Apache-2.0	3
+esp-idf/components/esp_hal_security/include/hal/sha_hal.h	Apache-2.0	3
+esp-idf/components/esp_hal_security/include/hal/sha_types.h	Apache-2.0	12
+esp-idf/components/esp_hal_systimer/esp32s3/include/hal/systimer_ll.h	Apache-2.0	3
+esp-idf/components/esp_hal_systimer/include/hal/systimer_hal.h	Apache-2.0	3
+esp-idf/components/esp_hal_systimer/include/hal/systimer_types.h	Apache-2.0	3
+esp-idf/components/esp_hal_timg/esp32s3/include/hal/timg_ll.h	Apache-2.0	11
+esp-idf/components/esp_hal_timg/include/hal/timer_hal.h	Apache-2.0	1
+esp-idf/components/esp_hal_touch_sens/esp32s3/include/hal/touch_sensor_ll.h	Apache-2.0	1
+esp-idf/components/esp_hal_touch_sens/include/hal/touch_sens_hal.h	Apache-2.0	1
+esp-idf/components/esp_hal_touch_sens/include/hal/touch_sens_types.h	Apache-2.0	1
+esp-idf/components/esp_hal_touch_sens/include/hal/touch_sensor_legacy_types.h	Apache-2.0	1
+esp-idf/components/esp_hal_touch_sens/include/hal/touch_sensor_periph.h	Apache-2.0	1
+esp-idf/components/esp_hal_uart/esp32s3/include/hal/uart_ll.h	Apache-2.0	10
+esp-idf/components/esp_hal_uart/include/hal/uart_hal.h	Apache-2.0	4
+esp-idf/components/esp_hal_uart/include/hal/uart_periph.h	Apache-2.0	2
+esp-idf/components/esp_hal_uart/include/hal/uart_types.h	Apache-2.0	13
+esp-idf/components/esp_hal_usb/esp32s3/include/hal/usb_serial_jtag_ll.h	Apache-2.0	5
+esp-idf/components/esp_hal_usb/include/hal/usb_serial_jtag_types.h	Apache-2.0	5
+esp-idf/components/esp_hal_wdt/esp32s3/include/hal/mwdt_ll.h	Apache-2.0	10
+esp-idf/components/esp_hal_wdt/esp32s3/include/hal/rwdt_ll.h	Apache-2.0	12
+esp-idf/components/esp_hal_wdt/include/hal/mwdt_periph.h	Apache-2.0	2
+esp-idf/components/esp_hal_wdt/include/hal/wdt_hal.h	Apache-2.0	10
+esp-idf/components/esp_hal_wdt/include/hal/wdt_types.h	Apache-2.0	12
+esp-idf/components/esp_http_server/include/esp_http_server.h	Apache-2.0	8
+esp-idf/components/esp_http_server/src/esp_httpd_priv.h	Apache-2.0	5
+esp-idf/components/esp_http_server/src/port/esp32/osal.h	Apache-2.0	5
+esp-idf/components/esp_http_server/src/util/ctrl_sock.h	Apache-2.0	3
+esp-idf/components/esp_hw_support/etm/include/esp_etm.h	Apache-2.0	80
+esp-idf/components/esp_hw_support/include/esp_chip_info.h	Apache-2.0	5
+esp-idf/components/esp_hw_support/include/esp_clk_tree.h	Apache-2.0	38
+esp-idf/components/esp_hw_support/include/esp_cpu.h	Apache-2.0	309
+esp-idf/components/esp_hw_support/include/esp_intr_alloc.h	Apache-2.0	316
+esp-idf/components/esp_hw_support/include/esp_intr_types.h	Apache-2.0	319
+esp-idf/components/esp_hw_support/include/esp_mac.h	Apache-2.0	9
+esp-idf/components/esp_hw_support/include/esp_memory_utils.h	Apache-2.0	281
+esp-idf/components/esp_hw_support/include/esp_memprot.h	Apache-2.0	3
+esp-idf/components/esp_hw_support/include/esp_memprot_err.h	Apache-2.0	5
+esp-idf/components/esp_hw_support/include/esp_memprot_types.h	Apache-2.0	4
+esp-idf/components/esp_hw_support/include/esp_private/adc_share_hw_ctrl.h	Apache-2.0	5
+esp-idf/components/esp_hw_support/include/esp_private/esp_clk.h	Apache-2.0	15
+esp-idf/components/esp_hw_support/include/esp_private/esp_clk_tree_common.h	Apache-2.0	38
+esp-idf/components/esp_hw_support/include/esp_private/esp_clk_tree_derived.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/include/esp_private/esp_clk_utils.h	Apache-2.0	2
+esp-idf/components/esp_hw_support/include/esp_private/esp_crypto_lock_internal.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/include/esp_private/esp_gpio_reserve.h	Apache-2.0	21
+esp-idf/components/esp_hw_support/include/esp_private/esp_memprot_internal.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/include/esp_private/esp_sleep_internal.h	Apache-2.0	4
+esp-idf/components/esp_hw_support/include/esp_private/io_mux.h	Apache-2.0	4
+esp-idf/components/esp_hw_support/include/esp_private/periph_ctrl.h	Apache-2.0	69
+esp-idf/components/esp_hw_support/include/esp_private/regi2c_ctrl.h	Apache-2.0	24
+esp-idf/components/esp_hw_support/include/esp_private/rtc_clk.h	Apache-2.0	6
+esp-idf/components/esp_hw_support/include/esp_private/rtc_ctrl.h	Apache-2.0	3
+esp-idf/components/esp_hw_support/include/esp_private/sar_periph_ctrl.h	Apache-2.0	8
+esp-idf/components/esp_hw_support/include/esp_private/sleep_cache.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/include/esp_private/sleep_console.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/include/esp_private/sleep_cpu.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/include/esp_private/sleep_event.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/include/esp_private/sleep_flash.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/include/esp_private/sleep_gpio.h	Apache-2.0	3
+esp-idf/components/esp_hw_support/include/esp_private/sleep_modem.h	Apache-2.0	2
+esp-idf/components/esp_hw_support/include/esp_private/sleep_retention.h	Apache-2.0	11
+esp-idf/components/esp_hw_support/include/esp_private/sleep_uart.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/include/esp_private/sleep_usb.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/include/esp_private/spi_share_hw_ctrl.h	Apache-2.0	9
+esp-idf/components/esp_hw_support/include/esp_private/systimer.h	Apache-2.0	3
+esp-idf/components/esp_hw_support/include/esp_random.h	Apache-2.0	95
+esp-idf/components/esp_hw_support/include/esp_rtc_time.h	Apache-2.0	4
+esp-idf/components/esp_hw_support/include/esp_sleep.h	Apache-2.0	9
+esp-idf/components/esp_hw_support/include/hal/soc_hal.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/include/hal/soc_ll.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/include/soc/esp32s3/soc_memprot_types.h	Apache-2.0	3
+esp-idf/components/esp_hw_support/include/spinlock.h	Apache-2.0	270
+esp-idf/components/esp_hw_support/ldo/include/esp_ldo_regulator.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/mspi/mspi_intr/include/esp_private/mspi_intr.h	Apache-2.0	2
+esp-idf/components/esp_hw_support/mspi/mspi_timing_tuning/include/esp_private/mspi_timing_config.h	Apache-2.0	3
+esp-idf/components/esp_hw_support/mspi/mspi_timing_tuning/include/esp_private/mspi_timing_tuning.h	Apache-2.0	5
+esp-idf/components/esp_hw_support/mspi/mspi_timing_tuning/include/esp_private/mspi_timing_types.h	Apache-2.0	3
+esp-idf/components/esp_hw_support/mspi/mspi_timing_tuning/port/esp32s3/mspi_timing_tuning_configs.h	Apache-2.0	3
+esp-idf/components/esp_hw_support/mspi/mspi_timing_tuning/tuning_scheme_impl/include/esp_private/mspi_timing_by_dqs.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/mspi/mspi_timing_tuning/tuning_scheme_impl/include/esp_private/mspi_timing_by_flash_delay.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/mspi/mspi_timing_tuning/tuning_scheme_impl/include/esp_private/mspi_timing_by_mspi_delay.h	Apache-2.0	2
+esp-idf/components/esp_hw_support/mspi/mspi_timing_tuning/tuning_scheme_impl/include/esp_private/mspi_timing_impl_types.h	Apache-2.0	2
+esp-idf/components/esp_hw_support/port/esp32s3/include/soc/rtc.h	Apache-2.0	33
+esp-idf/components/esp_hw_support/port/include/esp_hw_log.h	Apache-2.0	5
+esp-idf/components/esp_hw_support/power_supply/include/esp_brownout.h	Apache-2.0	1
+esp-idf/components/esp_hw_support/power_supply/include/esp_private/brownout.h	Apache-2.0	2
+esp-idf/components/esp_hw_support/power_supply/include/esp_private/vbat.h	Apache-2.0	1
+esp-idf/components/esp_lcd/include/esp_lcd_io_i2c.h	Apache-2.0	7
+esp-idf/components/esp_lcd/include/esp_lcd_io_i80.h	Apache-2.0	7
+esp-idf/components/esp_lcd/include/esp_lcd_io_parl.h	Apache-2.0	7
+esp-idf/components/esp_lcd/include/esp_lcd_io_spi.h	Apache-2.0	7
+esp-idf/components/esp_lcd/include/esp_lcd_panel_commands.h	Apache-2.0	1
+esp-idf/components/esp_lcd/include/esp_lcd_panel_dev.h	Apache-2.0	2
+esp-idf/components/esp_lcd/include/esp_lcd_panel_io.h	Apache-2.0	7
+esp-idf/components/esp_lcd/include/esp_lcd_panel_ops.h	Apache-2.0	7
+esp-idf/components/esp_lcd/include/esp_lcd_panel_ssd1306.h	Apache-2.0	2
+esp-idf/components/esp_lcd/include/esp_lcd_panel_st7789.h	Apache-2.0	2
+esp-idf/components/esp_lcd/include/esp_lcd_panel_vendor.h	Apache-2.0	2
+esp-idf/components/esp_lcd/include/esp_lcd_types.h	Apache-2.0	9
+esp-idf/components/esp_lcd/interface/esp_lcd_panel_interface.h	Apache-2.0	3
+esp-idf/components/esp_lcd/interface/esp_lcd_panel_io_interface.h	Apache-2.0	2
+esp-idf/components/esp_lcd/priv_include/esp_lcd_common.h	Apache-2.0	2
+esp-idf/components/esp_lcd/rgb/include/esp_lcd_panel_rgb.h	Apache-2.0	2
+esp-idf/components/esp_lcd/rgb/rgb_lcd_rotation_sw.h	Apache-2.0	1
+esp-idf/components/esp_libc/platform_include/assert.h	Apache-2.0	677
+esp-idf/components/esp_libc/platform_include/endian.h	BSD-2-Clause-FreeBSD AND Apache-2.0	2
+esp-idf/components/esp_libc/platform_include/esp_libc_clock.h	Apache-2.0	1
+esp-idf/components/esp_libc/platform_include/esp_newlib.h	Apache-2.0	273
+esp-idf/components/esp_libc/platform_include/net/if.h	Apache-2.0	37
+esp-idf/components/esp_libc/platform_include/pthread.h	Apache-2.0	72
+esp-idf/components/esp_libc/platform_include/semaphore.h	Apache-2.0	18
+esp-idf/components/esp_libc/platform_include/signal.h	Apache-2.0	2
+esp-idf/components/esp_libc/platform_include/stdatomic.h	Apache-2.0	32
+esp-idf/components/esp_libc/platform_include/stdio.h	Apache-2.0	526
+esp-idf/components/esp_libc/platform_include/sys/cdefs.h	Apache-2.0	702
+esp-idf/components/esp_libc/platform_include/sys/errno.h	Apache-2.0	140
+esp-idf/components/esp_libc/platform_include/sys/fcntl.h	Apache-2.0	96
+esp-idf/components/esp_libc/platform_include/sys/ioctl.h	Apache-2.0	89
+esp-idf/components/esp_libc/platform_include/sys/lock.h	Apache-2.0	528
+esp-idf/components/esp_libc/platform_include/sys/poll.h	Apache-2.0	93
+esp-idf/components/esp_libc/platform_include/sys/random.h	Apache-2.0	3
+esp-idf/components/esp_libc/platform_include/sys/reent.h	Apache-2.0	277
+esp-idf/components/esp_libc/platform_include/sys/select.h	Apache-2.0	148
+esp-idf/components/esp_libc/platform_include/sys/termios.h	Apache-2.0	7
+esp-idf/components/esp_libc/platform_include/sys/time.h	Apache-2.0	154
+esp-idf/components/esp_libc/platform_include/sys/timex.h	Apache-2.0	1
+esp-idf/components/esp_libc/platform_include/sys/unistd.h	Apache-2.0	148
+esp-idf/components/esp_libc/platform_include/sys/utime.h	Apache-2.0	7
+esp-idf/components/esp_libc/platform_include/time.h	Apache-2.0	193
+esp-idf/components/esp_libc/priv_include/esp_libc_timekeeping.h	Apache-2.0	2
+esp-idf/components/esp_libc/priv_include/esp_stdatomic.h	Apache-2.0	2
+esp-idf/components/esp_libc/priv_include/esp_time_impl.h	Apache-2.0	3
+esp-idf/components/esp_mm/ext_mem_layout.h	Apache-2.0	2
+esp-idf/components/esp_mm/include/esp_cache.h	Apache-2.0	10
+esp-idf/components/esp_mm/include/esp_mmu_map.h	Apache-2.0	3
+esp-idf/components/esp_mm/include/esp_private/esp_cache_esp32_private.h	Apache-2.0	1
+esp-idf/components/esp_mm/include/esp_private/esp_cache_private.h	Apache-2.0	10
+esp-idf/components/esp_mm/include/esp_private/esp_mmu_map_private.h	Apache-2.0	4
+esp-idf/components/esp_netif/include/esp_netif.h	Apache-2.0	61
+esp-idf/components/esp_netif/include/esp_netif_defaults.h	Apache-2.0	61
+esp-idf/components/esp_netif/include/esp_netif_ip_addr.h	Apache-2.0	62
+esp-idf/components/esp_netif/include/esp_netif_net_stack.h	Apache-2.0	2
+esp-idf/components/esp_netif/include/esp_netif_ppp.h	Apache-2.0	3
+esp-idf/components/esp_netif/include/esp_netif_types.h	Apache-2.0	61
+esp-idf/components/esp_netif/include/lwip/esp_netif_net_stack.h	Apache-2.0	3
+esp-idf/components/esp_netif/include/lwip/esp_pbuf_ref.h	Apache-2.0	2
+esp-idf/components/esp_netif/lwip/esp_netif_lwip_internal.h	Apache-2.0	2
+esp-idf/components/esp_netif/lwip/esp_netif_lwip_ppp.h	Apache-2.0	1
+esp-idf/components/esp_netif/private_include/esp_netif_private.h	Apache-2.0	3
+esp-idf/components/esp_partition/include/esp_partition.h	Apache-2.0	42
+esp-idf/components/esp_phy/esp32s3/include/phy_init_data.h	Apache-2.0	3
+esp-idf/components/esp_phy/esp32s3/include/phy_init_deps.h	Apache-2.0	1
+esp-idf/components/esp_phy/include/esp_phy.h	Apache-2.0	1
+esp-idf/components/esp_phy/include/esp_phy_init.h	Apache-2.0	5
+esp-idf/components/esp_phy/include/esp_private/phy.h	Apache-2.0	3
+esp-idf/components/esp_pm/include/esp_pm.h	Apache-2.0	32
+esp-idf/components/esp_pm/include/esp_private/pm_impl.h	Apache-2.0	2
+esp-idf/components/esp_psram/device/include/esp_private/esp_psram_impl.h	Apache-2.0	3
+esp-idf/components/esp_psram/include/esp_private/esp_psram_extram.h	Apache-2.0	5
+esp-idf/components/esp_psram/include/esp_private/esp_psram_io.h	Apache-2.0	2
+esp-idf/components/esp_psram/include/esp_private/esp_psram_mspi.h	Apache-2.0	3
+esp-idf/components/esp_psram/include/esp_psram.h	Apache-2.0	7
+esp-idf/components/esp_psram/xip_impl/include/esp_private/mmu_psram_flash.h	Apache-2.0	3
+esp-idf/components/esp_ringbuf/include/freertos/ringbuf.h	Apache-2.0	6
+esp-idf/components/esp_rom/esp32s3/esp_rom_caps.h	Apache-2.0	40
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/apb_backup_dma.h	Apache-2.0	1
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/cache.h	Apache-2.0	50
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/digital_signature.h	Apache-2.0	77
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/efuse.h	Apache-2.0	31
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/ets_sys.h	Apache-2.0	61
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/hmac.h	Apache-2.0	1
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/libc_stubs.h	Apache-2.0	1
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/opi_flash.h	no terms	29
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/rom_layout.h	Apache-2.0	1
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/rsa_pss.h	Apache-2.0	4
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/rtc.h	Apache-2.0	15
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/secure_boot.h	Apache-2.0	4
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/sha.h	Apache-2.0	13
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/spi_flash.h	Apache-2.0	29
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/usb/cdc_acm.h	BSD-3-Clause	1
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/usb/chip_usb_dw_wrapper.h	Apache-2.0	1
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/usb/usb_dc.h	Apache-2.0	1
+esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/usb/usb_persist.h	Apache-2.0	1
+esp-idf/components/esp_rom/include/esp_rom_crc.h	Apache-2.0	9
+esp-idf/components/esp_rom/include/esp_rom_efuse.h	Apache-2.0	9
+esp-idf/components/esp_rom/include/esp_rom_gpio.h	Apache-2.0	54
+esp-idf/components/esp_rom/include/esp_rom_lldesc.h	Apache-2.0	11
+esp-idf/components/esp_rom/include/esp_rom_md5.h	Apache-2.0	80
+esp-idf/components/esp_rom/include/esp_rom_regi2c.h	Apache-2.0	24
+esp-idf/components/esp_rom/include/esp_rom_serial_output.h	Apache-2.0	13
+esp-idf/components/esp_rom/include/esp_rom_spiflash.h	Apache-2.0	29
+esp-idf/components/esp_rom/include/esp_rom_spiflash_defs.h	Apache-2.0	29
+esp-idf/components/esp_rom/include/esp_rom_sys.h	Apache-2.0	419
+esp-idf/components/esp_security/include/esp_crypto_lock.h	Apache-2.0	7
+esp-idf/components/esp_security/include/esp_crypto_periph_clk.h	Apache-2.0	6
+esp-idf/components/esp_security/include/esp_ds.h	Apache-2.0	77
+esp-idf/components/esp_security/include/esp_ds_err.h	Apache-2.0	77
+esp-idf/components/esp_security/include/esp_hmac.h	Apache-2.0	80
+esp-idf/components/esp_security/include/esp_key_config.h	Apache-2.0	10
+esp-idf/components/esp_security/src/esp32s3/esp_crypto_clk.h	Apache-2.0	3
+esp-idf/components/esp_security/src/esp_security_priv.h	Apache-2.0	1
+esp-idf/components/esp_stdio/include/esp_stdio.h	Apache-2.0	1
+esp-idf/components/esp_stdio/include/esp_stdio_cli_config.h	Apache-2.0	1
+esp-idf/components/esp_system/include/esp_debug_helpers.h	Apache-2.0	4
+esp-idf/components/esp_system/include/esp_freertos_hooks.h	Apache-2.0	5
+esp-idf/components/esp_system/include/esp_ipc.h	Apache-2.0	17
+esp-idf/components/esp_system/include/esp_ipc_isr.h	Apache-2.0	3
+esp-idf/components/esp_system/include/esp_private/critical_section.h	Apache-2.0	17
+esp-idf/components/esp_system/include/esp_private/crosscore_int.h	Apache-2.0	271
+esp-idf/components/esp_system/include/esp_private/esp_int_wdt.h	Apache-2.0	4
+esp-idf/components/esp_system/include/esp_private/esp_ipc.h	Apache-2.0	1
+esp-idf/components/esp_system/include/esp_private/esp_ipc_isr.h	Apache-2.0	2
+esp-idf/components/esp_system/include/esp_private/esp_system_attr.h	Apache-2.0	9
+esp-idf/components/esp_system/include/esp_private/esp_task_wdt.h	Apache-2.0	3
+esp-idf/components/esp_system/include/esp_private/esp_task_wdt_impl.h	Apache-2.0	2
+esp-idf/components/esp_system/include/esp_private/panic_internal.h	Apache-2.0	5
+esp-idf/components/esp_system/include/esp_private/startup_internal.h	Apache-2.0	23
+esp-idf/components/esp_system/include/esp_private/system_internal.h	Apache-2.0	16
+esp-idf/components/esp_system/include/esp_system.h	Apache-2.0	289
+esp-idf/components/esp_system/include/esp_task.h	Apache-2.0	92
+esp-idf/components/esp_system/include/esp_task_wdt.h	Apache-2.0	3
+esp-idf/components/esp_system/include/esp_xt_wdt.h	Apache-2.0	1
+esp-idf/components/esp_system/port/include/esp_clk_internal.h	Apache-2.0	2
+esp-idf/components/esp_system/port/include/port/panic_funcs.h	Apache-2.0	1
+esp-idf/components/esp_system/port/include/private/esp_private/cache_err_int.h	Apache-2.0	4
+esp-idf/components/esp_system/port/include/private/esp_private/esp_ipc_isr_port.h	Apache-2.0	1
+esp-idf/components/esp_system/port/include/private/esp_private/image_process.h	Apache-2.0	1
+esp-idf/components/esp_timer/include/esp_private/esp_timer_private.h	Apache-2.0	2
+esp-idf/components/esp_timer/include/esp_timer.h	Apache-2.0	49
+esp-idf/components/esp_timer/private_include/esp_timer_impl.h	Apache-2.0	6
+esp-idf/components/esp_wifi/include/esp_mesh.h	Apache-2.0	1
+esp-idf/components/esp_wifi/include/esp_mesh_internal.h	Apache-2.0	1
+esp-idf/components/esp_wifi/include/esp_now.h	Apache-2.0	1
+esp-idf/components/esp_wifi/include/esp_private/esp_wifi_private.h	Apache-2.0	42
+esp-idf/components/esp_wifi/include/esp_private/wifi.h	Apache-2.0	12
+esp-idf/components/esp_wifi/include/esp_private/wifi_os_adapter.h	Apache-2.0	42
+esp-idf/components/esp_wifi/include/esp_private/wifi_types.h	Apache-2.0	12
+esp-idf/components/esp_wifi/include/esp_smartconfig.h	Apache-2.0	14
+esp-idf/components/esp_wifi/include/esp_wifi.h	Apache-2.0	53
+esp-idf/components/esp_wifi/include/esp_wifi_crypto_types.h	Apache-2.0	53
+esp-idf/components/esp_wifi/include/esp_wifi_default.h	Apache-2.0	53
+esp-idf/components/esp_wifi/include/esp_wifi_netif.h	Apache-2.0	2
+esp-idf/components/esp_wifi/include/esp_wifi_types.h	Apache-2.0	53
+esp-idf/components/esp_wifi/include/esp_wifi_types_generic.h	Apache-2.0	54
+esp-idf/components/esp_wifi/include/local/esp_wifi_types_native.h	Apache-2.0	53
+esp-idf/components/esp_wifi/include/smartconfig_ack.h	Apache-2.0	2
+esp-idf/components/esp_wifi/wifi_apps/roaming_app/include/esp_roaming.h	Apache-2.0	2
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/FreeRTOS.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/deprecated_definitions.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/event_groups.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/list.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/message_buffer.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/mpu_wrappers.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/portable.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/projdefs.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/queue.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/semphr.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/stack_macros.h	MIT	1
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/stream_buffer.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/task.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/include/freertos/timers.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/portable/xtensa/include/freertos/portbenchmark.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/portable/xtensa/include/freertos/portmacro.h	MIT	270
+esp-idf/components/freertos/FreeRTOS-Kernel/portable/xtensa/include/freertos/xtensa_rtos.h	MIT	4
+esp-idf/components/freertos/config/include/freertos/FreeRTOSConfig.h	Apache-2.0	276
+esp-idf/components/freertos/config/xtensa/include/freertos/FreeRTOSConfig_arch.h	Apache-2.0	276
+esp-idf/components/freertos/esp_additions/freertos_tasks_c_additions.h	Apache-2.0	1
+esp-idf/components/freertos/esp_additions/include/esp_private/freertos_idf_additions_priv.h	Apache-2.0	7
+esp-idf/components/freertos/esp_additions/include/freertos/freertos_debug.h	Apache-2.0	3
+esp-idf/components/freertos/esp_additions/include/freertos/idf_additions.h	Apache-2.0	270
+esp-idf/components/freertos/port_systick.h	Apache-2.0	1
+esp-idf/components/hal/esp32s3/include/hal/cache_ll.h	Apache-2.0	22
+esp-idf/components/hal/esp32s3/include/hal/cpu_utility_ll.h	Apache-2.0	2
+esp-idf/components/hal/esp32s3/include/hal/crosscore_int_ll.h	Apache-2.0	1
+esp-idf/components/hal/esp32s3/include/hal/efuse_hal.h	Apache-2.0	25
+esp-idf/components/hal/esp32s3/include/hal/efuse_ll.h	Apache-2.0	30
+esp-idf/components/hal/esp32s3/include/hal/memprot_ll.h	Apache-2.0	1
+esp-idf/components/hal/esp32s3/include/hal/mmu_ll.h	Apache-2.0	8
+esp-idf/components/hal/esp32s3/include/hal/rng_ll.h	Apache-2.0	2
+esp-idf/components/hal/esp32s3/include/hal/sar_ctrl_ll.h	Apache-2.0	1
+esp-idf/components/hal/include/hal/cache_hal.h	Apache-2.0	21
+esp-idf/components/hal/include/hal/cache_types.h	Apache-2.0	26
+esp-idf/components/hal/include/hal/color_hal.h	Apache-2.0	1
+esp-idf/components/hal/include/hal/color_types.h	Apache-2.0	9
+esp-idf/components/hal/include/hal/efuse_hal.h	Apache-2.0	25
+esp-idf/components/hal/include/hal/etm_types.h	Apache-2.0	80
+esp-idf/components/hal/include/hal/hal_utils.h	Apache-2.0	28
+esp-idf/components/hal/include/hal/memprot_types.h	Apache-2.0	2
+esp-idf/components/hal/include/hal/mmu_hal.h	Apache-2.0	12
+esp-idf/components/hal/include/hal/mmu_types.h	Apache-2.0	13
+esp-idf/components/hal/include/hal/psdet_types.h	Apache-2.0	4
+esp-idf/components/hal/platform_port/include/hal/assert.h	Apache-2.0	140
+esp-idf/components/hal/platform_port/include/hal/config.h	Apache-2.0	2
+esp-idf/components/hal/platform_port/include/hal/log.h	Apache-2.0	12
+esp-idf/components/hal/platform_port/include/hal/misc.h	Apache-2.0	97
+esp-idf/components/heap/heap_private.h	Apache-2.0	3
+esp-idf/components/heap/include/esp_heap_caps.h	Apache-2.0	307
+esp-idf/components/heap/include/esp_heap_caps_init.h	Apache-2.0	3
+esp-idf/components/heap/include/heap_memory_layout.h	Apache-2.0	13
+esp-idf/components/heap/include/multi_heap.h	Apache-2.0	307
+esp-idf/components/heap/include/soc/soc_memory_layout.h	Apache-2.0	12
+esp-idf/components/heap/multi_heap_config.h	Apache-2.0	1
+esp-idf/components/heap/multi_heap_internal.h	Apache-2.0	1
+esp-idf/components/heap/multi_heap_platform.h	Apache-2.0	4
+esp-idf/components/heap/private_include/esp_heap_task_info_internal.h	Apache-2.0	1
+esp-idf/components/heap/tlsf/include/tlsf.h	BSD-3-Clause	2
+esp-idf/components/heap/tlsf/tlsf_block_functions.h	BSD-3-Clause	2
+esp-idf/components/heap/tlsf/tlsf_control_functions.h	BSD-3-Clause	1
+esp-idf/components/http_parser/http_parser.h	MIT	13
+esp-idf/components/log/include/esp_log.h	Apache-2.0	315
+esp-idf/components/log/include/esp_log_args.h	Apache-2.0	315
+esp-idf/components/log/include/esp_log_attr.h	Apache-2.0	315
+esp-idf/components/log/include/esp_log_buffer.h	Apache-2.0	315
+esp-idf/components/log/include/esp_log_color.h	Apache-2.0	315
+esp-idf/components/log/include/esp_log_config.h	Apache-2.0	317
+esp-idf/components/log/include/esp_log_format.h	Apache-2.0	315
+esp-idf/components/log/include/esp_log_level.h	Apache-2.0	321
+esp-idf/components/log/include/esp_log_timestamp.h	Apache-2.0	317
+esp-idf/components/log/include/esp_log_write.h	Apache-2.0	316
+esp-idf/components/log/include/esp_private/log_attr.h	Apache-2.0	315
+esp-idf/components/log/include/esp_private/log_format.h	Apache-2.0	1
+esp-idf/components/log/include/esp_private/log_level.h	Apache-2.0	4
+esp-idf/components/log/include/esp_private/log_lock.h	Apache-2.0	4
+esp-idf/components/log/include/esp_private/log_message.h	Apache-2.0	1
+esp-idf/components/log/include/esp_private/log_print.h	Apache-2.0	1
+esp-idf/components/log/include/esp_private/log_timestamp.h	Apache-2.0	1
+esp-idf/components/log/include/esp_private/log_util.h	Apache-2.0	3
+esp-idf/components/log/include/inttypes_ext.h	Apache-2.0	2
+esp-idf/components/log/src/log_level/tag_log_level/cache/log_cache.h	Apache-2.0	1
+esp-idf/components/log/src/log_level/tag_log_level/linked_list/log_linked_list.h	Apache-2.0	2
+esp-idf/components/lwip/include/apps/dhcpserver/dhcpserver.h	Apache-2.0	3
+esp-idf/components/lwip/include/apps/dhcpserver/dhcpserver_options.h	Apache-2.0	2
+esp-idf/components/lwip/include/lwip/netdb.h	Apache-2.0	9
+esp-idf/components/lwip/include/lwip/sockets.h	Apache-2.0	46
+esp-idf/components/lwip/lwip/src/include/lwip/acd.h	BSD	9
+esp-idf/components/lwip/lwip/src/include/lwip/altcp.h	BSD	1
+esp-idf/components/lwip/lwip/src/include/lwip/api.h	BSD	7
+esp-idf/components/lwip/lwip/src/include/lwip/arch.h	BSD	87
+esp-idf/components/lwip/lwip/src/include/lwip/autoip.h	BSD	3
+esp-idf/components/lwip/lwip/src/include/lwip/debug.h	BSD	87
+esp-idf/components/lwip/lwip/src/include/lwip/def.h	BSD	86
+esp-idf/components/lwip/lwip/src/include/lwip/dhcp.h	BSD	9
+esp-idf/components/lwip/lwip/src/include/lwip/dhcp6.h	BSD	3
+esp-idf/components/lwip/lwip/src/include/lwip/dns.h	BSD	22
+esp-idf/components/lwip/lwip/src/include/lwip/err.h	BSD	86
+esp-idf/components/lwip/lwip/src/include/lwip/errno.h	BSD	47
+esp-idf/components/lwip/lwip/src/include/lwip/etharp.h	BSD	14
+esp-idf/components/lwip/lwip/src/include/lwip/ethip6.h	BSD	2
+esp-idf/components/lwip/lwip/src/include/lwip/icmp.h	BSD	19
+esp-idf/components/lwip/lwip/src/include/lwip/icmp6.h	BSD	24
+esp-idf/components/lwip/lwip/src/include/lwip/if_api.h	BSD	37
+esp-idf/components/lwip/lwip/src/include/lwip/igmp.h	BSD	10
+esp-idf/components/lwip/lwip/src/include/lwip/inet.h	BSD	46
+esp-idf/components/lwip/lwip/src/include/lwip/inet_chksum.h	BSD	13
+esp-idf/components/lwip/lwip/src/include/lwip/init.h	BSD	2
+esp-idf/components/lwip/lwip/src/include/lwip/ip.h	BSD	35
+esp-idf/components/lwip/lwip/src/include/lwip/ip4.h	BSD	36
+esp-idf/components/lwip/lwip/src/include/lwip/ip4_addr.h	BSD	82
+esp-idf/components/lwip/lwip/src/include/lwip/ip4_frag.h	BSD	4
+esp-idf/components/lwip/lwip/src/include/lwip/ip4_napt.h	BSD	1
+esp-idf/components/lwip/lwip/src/include/lwip/ip6.h	BSD	37
+esp-idf/components/lwip/lwip/src/include/lwip/ip6_addr.h	BSD	82
+esp-idf/components/lwip/lwip/src/include/lwip/ip6_frag.h	BSD	4
+esp-idf/components/lwip/lwip/src/include/lwip/ip6_zone.h	BSD	82
+esp-idf/components/lwip/lwip/src/include/lwip/ip_addr.h	BSD	82
+esp-idf/components/lwip/lwip/src/include/lwip/mem.h	BSD	84
+esp-idf/components/lwip/lwip/src/include/lwip/memp.h	BSD	83
+esp-idf/components/lwip/lwip/src/include/lwip/mld6.h	BSD	11
+esp-idf/components/lwip/lwip/src/include/lwip/nd6.h	BSD	11
+esp-idf/components/lwip/lwip/src/include/lwip/netbuf.h	BSD	8
+esp-idf/components/lwip/lwip/src/include/lwip/netdb.h	BSD	9
+esp-idf/components/lwip/lwip/src/include/lwip/netif.h	BSD	80
+esp-idf/components/lwip/lwip/src/include/lwip/opt.h	BSD	87
+esp-idf/components/lwip/lwip/src/include/lwip/pbuf.h	BSD	83
+esp-idf/components/lwip/lwip/src/include/lwip/priv/api_msg.h	BSD	3
+esp-idf/components/lwip/lwip/src/include/lwip/priv/mem_priv.h	BSD	83
+esp-idf/components/lwip/lwip/src/include/lwip/priv/memp_priv.h	BSD	83
+esp-idf/components/lwip/lwip/src/include/lwip/priv/memp_std.h	-	83
+esp-idf/components/lwip/lwip/src/include/lwip/priv/nd6_priv.h	BSD	2
+esp-idf/components/lwip/lwip/src/include/lwip/priv/raw_priv.h	BSD	4
+esp-idf/components/lwip/lwip/src/include/lwip/priv/sockets_priv.h	BSD	3
+esp-idf/components/lwip/lwip/src/include/lwip/priv/tcp_priv.h	BSD	11
+esp-idf/components/lwip/lwip/src/include/lwip/priv/tcpip_priv.h	BSD	7
+esp-idf/components/lwip/lwip/src/include/lwip/prot/acd.h	BSD	9
+esp-idf/components/lwip/lwip/src/include/lwip/prot/dhcp.h	BSD	3
+esp-idf/components/lwip/lwip/src/include/lwip/prot/dns.h	BSD	1
+esp-idf/components/lwip/lwip/src/include/lwip/prot/etharp.h	BSD	14
+esp-idf/components/lwip/lwip/src/include/lwip/prot/ethernet.h	BSD	15
+esp-idf/components/lwip/lwip/src/include/lwip/prot/iana.h	BSD	4
+esp-idf/components/lwip/lwip/src/include/lwip/prot/icmp.h	BSD	19
+esp-idf/components/lwip/lwip/src/include/lwip/prot/icmp6.h	BSD	24
+esp-idf/components/lwip/lwip/src/include/lwip/prot/ieee.h	BSD	15
+esp-idf/components/lwip/lwip/src/include/lwip/prot/igmp.h	BSD	1
+esp-idf/components/lwip/lwip/src/include/lwip/prot/ip.h	BSD	35
+esp-idf/components/lwip/lwip/src/include/lwip/prot/ip4.h	BSD	36
+esp-idf/components/lwip/lwip/src/include/lwip/prot/ip6.h	BSD	37
+esp-idf/components/lwip/lwip/src/include/lwip/prot/mld6.h	BSD	2
+esp-idf/components/lwip/lwip/src/include/lwip/prot/nd6.h	BSD	1
+esp-idf/components/lwip/lwip/src/include/lwip/prot/tcp.h	BSD	11
+esp-idf/components/lwip/lwip/src/include/lwip/prot/udp.h	BSD	18
+esp-idf/components/lwip/lwip/src/include/lwip/raw.h	BSD	10
+esp-idf/components/lwip/lwip/src/include/lwip/snmp.h	BSD	6
+esp-idf/components/lwip/lwip/src/include/lwip/sockets.h	BSD	46
+esp-idf/components/lwip/lwip/src/include/lwip/stats.h	BSD	83
+esp-idf/components/lwip/lwip/src/include/lwip/sys.h	BSD	23
+esp-idf/components/lwip/lwip/src/include/lwip/tcp.h	BSD	16
+esp-idf/components/lwip/lwip/src/include/lwip/tcpbase.h	BSD	16
+esp-idf/components/lwip/lwip/src/include/lwip/tcpip.h	BSD	9
+esp-idf/components/lwip/lwip/src/include/lwip/timeouts.h	BSD	16
+esp-idf/components/lwip/lwip/src/include/lwip/udp.h	BSD	18
+esp-idf/components/lwip/lwip/src/include/netif/etharp.h	-	1
+esp-idf/components/lwip/lwip/src/include/netif/ethernet.h	BSD	6
+esp-idf/components/lwip/lwip/src/include/netif/ppp/ppp_impl.h	LicenseRef-lwIP-PPP	1
+esp-idf/components/lwip/lwip/src/include/netif/ppp/ppp_opts.h	BSD	3
+esp-idf/components/lwip/port/esp32xx/include/arch/cc.h	BSD-3-Clause	87
+esp-idf/components/lwip/port/esp32xx/include/arch/vfs_lwip.h	Apache-2.0	1
+esp-idf/components/lwip/port/esp32xx/include/sys/socket.h	BSD-3-Clause	34
+esp-idf/components/lwip/port/freertos/include/arch/sys_arch.h	BSD-3-Clause	87
+esp-idf/components/lwip/port/include/arpa/inet.h	Apache-2.0	7
+esp-idf/components/lwip/port/include/lwip_default_hooks.h	Apache-2.0	18
+esp-idf/components/lwip/port/include/lwipopts.h	BSD-3-Clause	87
+esp-idf/components/lwip/port/include/netdb.h	BSD-3-Clause	6
+esp-idf/components/lwip/port/include/netif/dhcp_state.h	Apache-2.0	18
+esp-idf/components/lwip/port/include/netinet/in.h	Apache-2.0	21
+esp-idf/components/lwip/port/include/netinet/tcp.h	Apache-2.0	2
+esp-idf/components/lwip/port/include/sntp/sntp_get_set_time.h	Apache-2.0	87
+esp-idf/components/lwip/port/include/sockets_ext.h	Apache-2.0	87
+esp-idf/components/mbedtls/esp_crt_bundle/include/esp_crt_bundle.h	Apache-2.0	5
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/build_info.h	Apache-2.0 OR GPL-2.0-or-later	31
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/debug.h	Apache-2.0 OR GPL-2.0-or-later	10
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/error.h	Apache-2.0 OR GPL-2.0-or-later	26
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/net_sockets.h	Apache-2.0 OR GPL-2.0-or-later	3
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/oid.h	Apache-2.0 OR GPL-2.0-or-later	7
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/private/config_adjust_ssl.h	Apache-2.0 OR GPL-2.0-or-later	31
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/private/config_adjust_x509.h	Apache-2.0 OR GPL-2.0-or-later	31
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/ssl.h	Apache-2.0 OR GPL-2.0-or-later	25
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/ssl_ciphersuites.h	Apache-2.0 OR GPL-2.0-or-later	25
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/version.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/x509.h	Apache-2.0 OR GPL-2.0-or-later	28
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/x509_crl.h	Apache-2.0 OR GPL-2.0-or-later	26
+esp-idf/components/mbedtls/mbedtls/include/mbedtls/x509_crt.h	Apache-2.0 OR GPL-2.0-or-later	26
+esp-idf/components/mbedtls/mbedtls/library/debug_internal.h	Apache-2.0 OR GPL-2.0-or-later	10
+esp-idf/components/mbedtls/mbedtls/library/mbedtls_common.h	Apache-2.0 OR GPL-2.0-or-later	13
+esp-idf/components/mbedtls/mbedtls/library/mbedtls_platform_requirements.h	Apache-2.0 OR GPL-2.0-or-later	13
+esp-idf/components/mbedtls/mbedtls/library/mbedtls_utils.h	-	3
+esp-idf/components/mbedtls/mbedtls/library/ssl_ciphersuites_internal.h	Apache-2.0 OR GPL-2.0-or-later	10
+esp-idf/components/mbedtls/mbedtls/library/ssl_client.h	Apache-2.0 OR GPL-2.0-or-later	3
+esp-idf/components/mbedtls/mbedtls/library/ssl_debug_helpers.h	Apache-2.0 OR GPL-2.0-or-later	4
+esp-idf/components/mbedtls/mbedtls/library/ssl_misc.h	Apache-2.0 OR GPL-2.0-or-later	10
+esp-idf/components/mbedtls/mbedtls/library/ssl_tls13_keys.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/library/x509_internal.h	Apache-2.0 OR GPL-2.0-or-later	13
+esp-idf/components/mbedtls/mbedtls/library/x509_oid.h	Apache-2.0 OR GPL-2.0-or-later	3
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/alignment.h	Apache-2.0 OR GPL-2.0-or-later	59
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/check_crypto_config.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/psa_crypto_core.h	Apache-2.0 OR GPL-2.0-or-later	12
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/psa_crypto_core_common.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/psa_crypto_driver_wrappers.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/psa_crypto_invasive.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/psa_crypto_its.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/psa_crypto_random.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/psa_crypto_random_impl.h	Apache-2.0 OR GPL-2.0-or-later	5
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/psa_crypto_slot_management.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/psa_crypto_storage.h	Apache-2.0 OR GPL-2.0-or-later	3
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/tf_psa_crypto_common.h	Apache-2.0 OR GPL-2.0-or-later	59
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/core/tf_psa_crypto_platform_requirements.h	Apache-2.0 OR GPL-2.0-or-later	59
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/dispatch/psa_crypto_driver_wrappers_no_static.h	Apache-2.0 OR GPL-2.0-or-later	3
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/aes.h	Apache-2.0 OR GPL-2.0-or-later	4
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/bignum.h	Apache-2.0 OR GPL-2.0-or-later	89
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/camellia.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/ccm.h	Apache-2.0 OR GPL-2.0-or-later	77
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/chacha20.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/chachapoly.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/cipher.h	Apache-2.0 OR GPL-2.0-or-later	79
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/cmac.h	Apache-2.0 OR GPL-2.0-or-later	77
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/crypto_adjust_config_enable_builtins.h	Apache-2.0 OR GPL-2.0-or-later	105
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/crypto_adjust_config_tweak_builtins.h	Apache-2.0 OR GPL-2.0-or-later	105
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/crypto_builtin_composites.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/crypto_builtin_key_derivation.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/crypto_builtin_primitives.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/ecdsa.h	Apache-2.0 OR GPL-2.0-or-later	77
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/ecjpake.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/ecp.h	Apache-2.0 OR GPL-2.0-or-later	79
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/entropy.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/error_common.h	Apache-2.0 OR GPL-2.0-or-later	64
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/gcm.h	Apache-2.0 OR GPL-2.0-or-later	77
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/hmac_drbg.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/md5.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/pkcs5.h	Apache-2.0 OR GPL-2.0-or-later	3
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/poly1305.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/ripemd160.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/rsa.h	Apache-2.0 OR GPL-2.0-or-later	8
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/sha1.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/sha256.h	Apache-2.0 OR GPL-2.0-or-later	77
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/sha3.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/sha512.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private_access.h	Apache-2.0 OR GPL-2.0-or-later	101
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum_core.h	Apache-2.0 OR GPL-2.0-or-later	5
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum_core_invasive.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum_internal.h	Apache-2.0 OR GPL-2.0-or-later	6
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum_mod.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/bn_mul.h	Apache-2.0 OR GPL-2.0-or-later	4
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/cipher_invasive.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/cipher_wrap.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/ctr.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/ecp_invasive.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/md_psa.h	Apache-2.0 OR GPL-2.0-or-later	3
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/psa_crypto_aead.h	Apache-2.0 OR GPL-2.0-or-later	3
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/psa_crypto_cipher.h	Apache-2.0 OR GPL-2.0-or-later	5
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/psa_crypto_ecp.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/psa_crypto_ffdh.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/psa_crypto_hash.h	Apache-2.0 OR GPL-2.0-or-later	3
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/psa_crypto_mac.h	Apache-2.0 OR GPL-2.0-or-later	3
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/psa_crypto_pake.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/psa_crypto_rsa.h	Apache-2.0 OR GPL-2.0-or-later	3
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/psa_crypto_xof.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/psa_util_internal.h	Apache-2.0 OR GPL-2.0-or-later	23
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/rsa_alt_helpers.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/drivers/builtin/src/rsa_internal.h	Apache-2.0 OR GPL-2.0-or-later	2
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/extras/md_wrap.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/extras/pk_internal.h	Apache-2.0 OR GPL-2.0-or-later	18
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/extras/pk_wrap.h	Apache-2.0 OR GPL-2.0-or-later	4
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/extras/pkwrite.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/asn1.h	Apache-2.0 OR GPL-2.0-or-later	52
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/asn1write.h	Apache-2.0 OR GPL-2.0-or-later	37
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/base64.h	Apache-2.0 OR GPL-2.0-or-later	6
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/compat-3-crypto.h	Apache-2.0 OR GPL-2.0-or-later	68
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/constant_time.h	Apache-2.0 OR GPL-2.0-or-later	15
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/md.h	Apache-2.0 OR GPL-2.0-or-later	79
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/nist_kw.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/pem.h	Apache-2.0 OR GPL-2.0-or-later	4
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/pk.h	Apache-2.0 OR GPL-2.0-or-later	40
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/platform.h	Apache-2.0 OR GPL-2.0-or-later	51
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/platform_time.h	Apache-2.0 OR GPL-2.0-or-later	68
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/platform_util.h	Apache-2.0 OR GPL-2.0-or-later	97
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/private/pk_private.h	Apache-2.0 OR GPL-2.0-or-later	24
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/psa_util.h	Apache-2.0 OR GPL-2.0-or-later	33
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/threading.h	Apache-2.0 OR GPL-2.0-or-later	19
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_compat.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_config.h	Apache-2.0 OR GPL-2.0-or-later	105
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_driver_common.h	Apache-2.0 OR GPL-2.0-or-later	92
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_driver_contexts_composites.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_driver_contexts_key_derivation.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_driver_contexts_primitives.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_driver_random.h	Apache-2.0 OR GPL-2.0-or-later	51
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_extra.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_platform.h	Apache-2.0 OR GPL-2.0-or-later	101
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_sizes.h	Apache-2.0 OR GPL-2.0-or-later	92
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_struct.h	Apache-2.0 OR GPL-2.0-or-later	76
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_types.h	Apache-2.0 OR GPL-2.0-or-later	101
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_values.h	Apache-2.0 OR GPL-2.0-or-later	101
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/tf-psa-crypto/build_info.h	Apache-2.0 OR GPL-2.0-or-later	105
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/tf-psa-crypto/private/crypto_adjust_config_auto_enabled.h	Apache-2.0 OR GPL-2.0-or-later	105
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/tf-psa-crypto/private/crypto_adjust_config_dependencies.h	Apache-2.0 OR GPL-2.0-or-later	105
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/tf-psa-crypto/private/crypto_adjust_config_derived.h	Apache-2.0 OR GPL-2.0-or-later	105
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/tf-psa-crypto/private/crypto_adjust_config_key_pair_types.h	Apache-2.0 OR GPL-2.0-or-later	105
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/tf-psa-crypto/private/crypto_adjust_config_support.h	Apache-2.0 OR GPL-2.0-or-later	105
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/tf-psa-crypto/private/crypto_adjust_config_synonyms.h	Apache-2.0 OR GPL-2.0-or-later	105
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/platform/threading_internal.h	Apache-2.0 OR GPL-2.0-or-later	3
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/utilities/base64_internal.h	Apache-2.0 OR GPL-2.0-or-later	1
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/utilities/constant_time_impl.h	Apache-2.0 OR GPL-2.0-or-later	17
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/utilities/constant_time_internal.h	Apache-2.0 OR GPL-2.0-or-later	17
+esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/utilities/crypto_oid.h	Apache-2.0 OR GPL-2.0-or-later	4
+esp-idf/components/mbedtls/port/aes/dma/include/esp_aes_dma_priv.h	Apache-2.0	4
+esp-idf/components/mbedtls/port/aes/include/esp_aes_internal.h	Apache-2.0	4
+esp-idf/components/mbedtls/port/dynamic/esp_mbedtls_dynamic_impl.h	Apache-2.0	4
+esp-idf/components/mbedtls/port/include/aes/esp_aes.h	Apache-2.0	8
+esp-idf/components/mbedtls/port/include/aes/esp_aes_gcm.h	Apache-2.0	2
+esp-idf/components/mbedtls/port/include/bignum_impl.h	-	2
+esp-idf/components/mbedtls/port/include/entropy_poll.h	Apache-2.0	1
+esp-idf/components/mbedtls/port/include/esp_crypto_dma.h	Apache-2.0	8
+esp-idf/components/mbedtls/port/include/esp_crypto_shared_gdma.h	Apache-2.0	3
+esp-idf/components/mbedtls/port/include/esp_mem.h	Apache-2.0	106
+esp-idf/components/mbedtls/port/include/mbedtls/bignum.h	Apache-2.0	6
+esp-idf/components/mbedtls/port/include/mbedtls/ecp.h	Apache-2.0	3
+esp-idf/components/mbedtls/port/include/mbedtls/esp_config.h	Apache-2.0	105
+esp-idf/components/mbedtls/port/include/mbedtls/esp_debug.h	Apache-2.0	2
+esp-idf/components/mbedtls/port/include/mbedtls/esp_mbedtls_dynamic.h	Apache-2.0	5
+esp-idf/components/mbedtls/port/include/mbedtls/esp_mbedtls_random.h	Apache-2.0	2
+esp-idf/components/mbedtls/port/include/psa/error.h	Apache-2.0	1
+esp-idf/components/mbedtls/port/include/psa/internal_trusted_storage.h	Apache-2.0	1
+esp-idf/components/mbedtls/port/include/sha/sha_core.h	Apache-2.0	7
+esp-idf/components/mbedtls/port/psa_driver/esp_rsa_ds/include/psa_crypto_driver_esp_rsa_ds_utilities.h	Apache-2.0	2
+esp-idf/components/mbedtls/port/psa_driver/esp_sha/include/psa_crypto_driver_esp_sha1.h	Apache-2.0	2
+esp-idf/components/mbedtls/port/psa_driver/esp_sha/include/psa_crypto_driver_esp_sha256.h	Apache-2.0	2
+esp-idf/components/mbedtls/port/psa_driver/esp_sha/include/psa_crypto_driver_esp_sha512.h	Apache-2.0	2
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_aes.h	Apache-2.0	3
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_aes_contexts.h	Apache-2.0	76
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_aes_gcm.h	Apache-2.0	2
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_cmac.h	Apache-2.0	2
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_cmac_contexts.h	Apache-2.0	76
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_hmac_opaque.h	Apache-2.0	2
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_hmac_opaque_contexts.h	Apache-2.0	76
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_hmac_transparent.h	Apache-2.0	2
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_hmac_transparent_contexts.h	Apache-2.0	76
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_md5.h	Apache-2.0	3
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_md5_contexts.h	Apache-2.0	76
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_opaque_common.h	Apache-2.0	2
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_rsa_ds.h	Apache-2.0	3
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_rsa_ds_contexts.h	Apache-2.0	76
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_sha.h	Apache-2.0	6
+esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_sha_contexts.h	Apache-2.0	76
+esp-idf/components/mbedtls/port/sha/core/include/esp_sha_dma_priv.h	Apache-2.0	2
+esp-idf/components/mbedtls/port/sha/core/include/esp_sha_internal.h	Apache-2.0	5
+esp-idf/components/nvs_flash/include/nvs.h	Apache-2.0	33
+esp-idf/components/nvs_flash/include/nvs_flash.h	Apache-2.0	26
+esp-idf/components/nvs_flash/include/nvs_handle.hpp	Apache-2.0	8
+esp-idf/components/nvs_flash/private_include/nvs_constants.h	Apache-2.0	9
+esp-idf/components/nvs_flash/private_include/nvs_internal.h	Apache-2.0	8
+esp-idf/components/nvs_flash/private_include/nvs_xts_aes.h	Apache-2.0	2
+esp-idf/components/nvs_flash/src/compressed_enum_table.hpp	Apache-2.0	8
+esp-idf/components/nvs_flash/src/intrusive_list.h	Apache-2.0	10
+esp-idf/components/nvs_flash/src/nvs.hpp	Apache-2.0	4
+esp-idf/components/nvs_flash/src/nvs_encrypted_partition.hpp	Apache-2.0	2
+esp-idf/components/nvs_flash/src/nvs_handle_simple.hpp	Apache-2.0	3
+esp-idf/components/nvs_flash/src/nvs_item_hash_list.hpp	Apache-2.0	8
+esp-idf/components/nvs_flash/src/nvs_memory_management.hpp	Apache-2.0	10
+esp-idf/components/nvs_flash/src/nvs_page.hpp	Apache-2.0	7
+esp-idf/components/nvs_flash/src/nvs_pagemanager.hpp	Apache-2.0	5
+esp-idf/components/nvs_flash/src/nvs_partition.hpp	Apache-2.0	4
+esp-idf/components/nvs_flash/src/nvs_partition_lookup.hpp	Apache-2.0	3
+esp-idf/components/nvs_flash/src/nvs_partition_manager.hpp	Apache-2.0	3
+esp-idf/components/nvs_flash/src/nvs_platform.hpp	Apache-2.0	4
+esp-idf/components/nvs_flash/src/nvs_storage.hpp	Apache-2.0	4
+esp-idf/components/nvs_flash/src/nvs_types.hpp	Apache-2.0	8
+esp-idf/components/nvs_flash/src/partition.hpp	Apache-2.0	9
+esp-idf/components/nvs_sec_provider/include/nvs_sec_provider.h	Apache-2.0	1
+esp-idf/components/nvs_sec_provider/include/private/nvs_sec_provider_private.h	Apache-2.0	1
+esp-idf/components/pthread/include/esp_pthread.h	Apache-2.0	3
+esp-idf/components/pthread/pthread_internal.h	Apache-2.0	4
+esp-idf/components/soc/esp32s3/include/soc/adc_channel.h	Apache-2.0 OR MIT	6
+esp-idf/components/soc/esp32s3/include/soc/bb_reg.h	Apache-2.0	1
+esp-idf/components/soc/esp32s3/include/soc/clk_tree_defs.h	Apache-2.0 OR MIT	168
+esp-idf/components/soc/esp32s3/include/soc/dport_access.h	Apache-2.0 OR MIT	23
+esp-idf/components/soc/esp32s3/include/soc/dport_reg.h	Apache-2.0 OR MIT	14
+esp-idf/components/soc/esp32s3/include/soc/efuse_defs.h	Apache-2.0 OR MIT	43
+esp-idf/components/soc/esp32s3/include/soc/ext_mem_defs.h	Apache-2.0 OR MIT	35
+esp-idf/components/soc/esp32s3/include/soc/fe_reg.h	Apache-2.0	1
+esp-idf/components/soc/esp32s3/include/soc/gpio_pins.h	Apache-2.0 OR MIT	54
+esp-idf/components/soc/esp32s3/include/soc/gpio_sig_map.h	Apache-2.0 OR MIT	32
+esp-idf/components/soc/esp32s3/include/soc/hwcrypto_reg.h	Apache-2.0 OR MIT	16
+esp-idf/components/soc/esp32s3/include/soc/interrupt_reg.h	Apache-2.0 OR MIT	14
+esp-idf/components/soc/esp32s3/include/soc/interrupts.h	Apache-2.0 OR MIT	109
+esp-idf/components/soc/esp32s3/include/soc/memprot_defs.h	Apache-2.0 OR MIT	2
+esp-idf/components/soc/esp32s3/include/soc/mmu.h	Apache-2.0 OR MIT	1
+esp-idf/components/soc/esp32s3/include/soc/nrx_reg.h	Apache-2.0	1
+esp-idf/components/soc/esp32s3/include/soc/periph_defs.h	Apache-2.0 OR MIT	74
+esp-idf/components/soc/esp32s3/include/soc/regi2c_bbpll.h	Apache-2.0 OR MIT	9
+esp-idf/components/soc/esp32s3/include/soc/regi2c_brownout.h	Apache-2.0 OR MIT	4
+esp-idf/components/soc/esp32s3/include/soc/regi2c_defs.h	Apache-2.0 OR MIT	26
+esp-idf/components/soc/esp32s3/include/soc/regi2c_dig_reg.h	Apache-2.0 OR MIT	3
+esp-idf/components/soc/esp32s3/include/soc/regi2c_lp_bias.h	Apache-2.0 OR MIT	1
+esp-idf/components/soc/esp32s3/include/soc/regi2c_saradc.h	Apache-2.0 OR MIT	8
+esp-idf/components/soc/esp32s3/include/soc/regi2c_ulp.h	Apache-2.0 OR MIT	1
+esp-idf/components/soc/esp32s3/include/soc/reset_reasons.h	Apache-2.0	419
+esp-idf/components/soc/esp32s3/include/soc/rtc_io_channel.h	Apache-2.0 OR MIT	8
+esp-idf/components/soc/esp32s3/include/soc/soc.h	Apache-2.0 OR MIT	394
+esp-idf/components/soc/esp32s3/include/soc/soc_caps.h	Apache-2.0 OR MIT	544
+esp-idf/components/soc/esp32s3/include/soc/system_intr.h	Apache-2.0 OR MIT	4
+esp-idf/components/soc/esp32s3/include/soc/tracemem_config.h	Apache-2.0 OR MIT	1
+esp-idf/components/soc/esp32s3/include/soc/uart_pins.h	Apache-2.0 OR MIT	5
+esp-idf/components/soc/esp32s3/include/soc/wdev_reg.h	Apache-2.0	2
+esp-idf/components/soc/esp32s3/register/soc/apb_saradc_reg.h	Apache-2.0 OR MIT	6
+esp-idf/components/soc/esp32s3/register/soc/apb_saradc_struct.h	Apache-2.0 OR MIT	8
+esp-idf/components/soc/esp32s3/register/soc/assist_debug_reg.h	Apache-2.0 OR MIT	3
+esp-idf/components/soc/esp32s3/register/soc/efuse_reg.h	Apache-2.0 OR MIT	43
+esp-idf/components/soc/esp32s3/register/soc/efuse_struct.h	Apache-2.0 OR MIT	32
+esp-idf/components/soc/esp32s3/register/soc/extmem_reg.h	Apache-2.0 OR MIT	28
+esp-idf/components/soc/esp32s3/register/soc/gdma_reg.h	Apache-2.0 OR MIT	13
+esp-idf/components/soc/esp32s3/register/soc/gdma_struct.h	Apache-2.0 OR MIT	14
+esp-idf/components/soc/esp32s3/register/soc/gpio_reg.h	Apache-2.0 OR MIT	2
+esp-idf/components/soc/esp32s3/register/soc/gpio_struct.h	Apache-2.0 OR MIT	15
+esp-idf/components/soc/esp32s3/register/soc/i2c_reg.h	Apache-2.0 OR MIT	4
+esp-idf/components/soc/esp32s3/register/soc/i2c_struct.h	Apache-2.0 OR MIT	4
+esp-idf/components/soc/esp32s3/register/soc/i2s_reg.h	Apache-2.0 OR MIT	8
+esp-idf/components/soc/esp32s3/register/soc/i2s_struct.h	Apache-2.0 OR MIT	8
+esp-idf/components/soc/esp32s3/register/soc/interrupt_core0_reg.h	Apache-2.0 OR MIT	14
+esp-idf/components/soc/esp32s3/register/soc/interrupt_core1_reg.h	Apache-2.0 OR MIT	14
+esp-idf/components/soc/esp32s3/register/soc/io_mux_reg.h	Apache-2.0 OR MIT	42
+esp-idf/components/soc/esp32s3/register/soc/lcd_cam_reg.h	Apache-2.0 OR MIT	1
+esp-idf/components/soc/esp32s3/register/soc/lcd_cam_struct.h	Apache-2.0 OR MIT	1
+esp-idf/components/soc/esp32s3/register/soc/ledc_reg.h	Apache-2.0 OR MIT	4
+esp-idf/components/soc/esp32s3/register/soc/ledc_struct.h	Apache-2.0 OR MIT	4
+esp-idf/components/soc/esp32s3/register/soc/reg_base.h	Apache-2.0 OR MIT	394
+esp-idf/components/soc/esp32s3/register/soc/rmt_struct.h	Apache-2.0 OR MIT	7
+esp-idf/components/soc/esp32s3/register/soc/rtc_cntl_reg.h	Apache-2.0 OR MIT	52
+esp-idf/components/soc/esp32s3/register/soc/rtc_cntl_struct.h	Apache-2.0 OR MIT	26
+esp-idf/components/soc/esp32s3/register/soc/rtc_io_reg.h	Apache-2.0 OR MIT	8
+esp-idf/components/soc/esp32s3/register/soc/rtc_io_struct.h	Apache-2.0 OR MIT	7
+esp-idf/components/soc/esp32s3/register/soc/sens_reg.h	Apache-2.0 OR MIT	1
+esp-idf/components/soc/esp32s3/register/soc/sens_struct.h	Apache-2.0 OR MIT	14
+esp-idf/components/soc/esp32s3/register/soc/sensitive_reg.h	Apache-2.0 OR MIT	15
+esp-idf/components/soc/esp32s3/register/soc/spi_mem_reg.h	Apache-2.0 OR MIT	36
+esp-idf/components/soc/esp32s3/register/soc/spi_mem_struct.h	Apache-2.0 OR MIT	35
+esp-idf/components/soc/esp32s3/register/soc/spi_reg.h	Apache-2.0 OR MIT	41
+esp-idf/components/soc/esp32s3/register/soc/spi_struct.h	Apache-2.0 OR MIT	40
+esp-idf/components/soc/esp32s3/register/soc/syscon_reg.h	Apache-2.0 OR MIT	14
+esp-idf/components/soc/esp32s3/register/soc/syscon_struct.h	Apache-2.0 OR MIT	8
+esp-idf/components/soc/esp32s3/register/soc/system_reg.h	Apache-2.0 OR MIT	39
+esp-idf/components/soc/esp32s3/register/soc/system_struct.h	Apache-2.0 OR MIT	79
+esp-idf/components/soc/esp32s3/register/soc/systimer_struct.h	Apache-2.0 OR MIT	3
+esp-idf/components/soc/esp32s3/register/soc/timer_group_reg.h	Apache-2.0 OR MIT	5
+esp-idf/components/soc/esp32s3/register/soc/timer_group_struct.h	Apache-2.0 OR MIT	18
+esp-idf/components/soc/esp32s3/register/soc/uart_reg.h	Apache-2.0 OR MIT	10
+esp-idf/components/soc/esp32s3/register/soc/uart_struct.h	Apache-2.0 OR MIT	10
+esp-idf/components/soc/esp32s3/register/soc/usb_serial_jtag_reg.h	Apache-2.0 OR MIT	16
+esp-idf/components/soc/esp32s3/register/soc/usb_serial_jtag_struct.h	Apache-2.0 OR MIT	12
+esp-idf/components/soc/include/soc/chip_revision.h	Apache-2.0 OR MIT	9
+esp-idf/components/soc/include/soc/efuse_periph.h	Apache-2.0 OR MIT	32
+esp-idf/components/soc/include/soc/gpio_periph.h	Apache-2.0 OR MIT	10
+esp-idf/components/soc/include/soc/hwcrypto_periph.h	Apache-2.0 OR MIT	2
+esp-idf/components/soc/include/soc/lldesc.h	Apache-2.0 OR MIT	11
+esp-idf/components/soc/include/soc/mpi_periph.h	Apache-2.0 OR MIT	3
+esp-idf/components/soc/include/soc/power_supply_periph.h	Apache-2.0 OR MIT	1
+esp-idf/components/soc/include/soc/regdma.h	Apache-2.0 OR MIT	15
+esp-idf/components/soc/include/soc/rtc_cntl_periph.h	Apache-2.0 OR MIT	17
+esp-idf/components/soc/include/soc/rtc_periph.h	Apache-2.0 OR MIT	5
+esp-idf/components/soc/include/soc/soc_caps_eval.h	Apache-2.0 OR MIT	544
+esp-idf/components/spi_flash/esp32s3/opi_flash_cmd_format_mxic.h	Apache-2.0	1
+esp-idf/components/spi_flash/esp32s3/opi_flash_private.h	Apache-2.0	2
+esp-idf/components/spi_flash/include/esp_flash.h	Apache-2.0	37
+esp-idf/components/spi_flash/include/esp_flash_chips/esp_flash_types.h	Apache-2.0	34
+esp-idf/components/spi_flash/include/esp_flash_chips/spi_flash_chip_boya.h	Apache-2.0	1
+esp-idf/components/spi_flash/include/esp_flash_chips/spi_flash_chip_driver.h	Apache-2.0	11
+esp-idf/components/spi_flash/include/esp_flash_chips/spi_flash_chip_gd.h	Apache-2.0	3
+esp-idf/components/spi_flash/include/esp_flash_chips/spi_flash_chip_generic.h	Apache-2.0	9
+esp-idf/components/spi_flash/include/esp_flash_chips/spi_flash_chip_issi.h	Apache-2.0	2
+esp-idf/components/spi_flash/include/esp_flash_chips/spi_flash_chip_mxic.h	Apache-2.0	1
+esp-idf/components/spi_flash/include/esp_flash_chips/spi_flash_chip_th.h	Apache-2.0	1
+esp-idf/components/spi_flash/include/esp_flash_chips/spi_flash_chip_winbond.h	Apache-2.0	1
+esp-idf/components/spi_flash/include/esp_flash_chips/spi_flash_defs.h	Apache-2.0	15
+esp-idf/components/spi_flash/include/esp_flash_chips/spi_flash_override.h	Apache-2.0	23
+esp-idf/components/spi_flash/include/esp_flash_spi_init.h	Apache-2.0	1
+esp-idf/components/spi_flash/include/esp_private/cache_utils.h	Apache-2.0	14
+esp-idf/components/spi_flash/include/esp_private/esp_flash_internal.h	Apache-2.0	3
+esp-idf/components/spi_flash/include/esp_private/flash_mmap.h	Apache-2.0	2
+esp-idf/components/spi_flash/include/esp_private/memspi_host_driver.h	Apache-2.0	3
+esp-idf/components/spi_flash/include/esp_private/spi_flash_freq_limit_cbs.h	Apache-2.0	1
+esp-idf/components/spi_flash/include/esp_private/spi_flash_os.h	Apache-2.0	23
+esp-idf/components/spi_flash/include/esp_spi_flash_counters.h	Apache-2.0	28
+esp-idf/components/spi_flash/include/spi_flash_mmap.h	Apache-2.0	28
+esp-idf/components/spiffs/include/esp_spiffs.h	Apache-2.0	1
+esp-idf/components/tcp_transport/include/esp_transport.h	Apache-2.0	8
+esp-idf/components/tcp_transport/include/esp_transport_ssl.h	Apache-2.0	2
+esp-idf/components/tcp_transport/include/esp_transport_tcp.h	Apache-2.0	2
+esp-idf/components/tcp_transport/include/esp_transport_ws.h	no terms	2
+esp-idf/components/tcp_transport/private_include/esp_transport_internal.h	Apache-2.0	4
+esp-idf/components/vfs/include/esp_private/nullfs.h	Apache-2.0	1
+esp-idf/components/vfs/include/esp_private/socket.h	Apache-2.0	3
+esp-idf/components/vfs/include/esp_vfs.h	Apache-2.0	7
+esp-idf/components/vfs/include/esp_vfs_common.h	Apache-2.0	3
+esp-idf/components/vfs/include/esp_vfs_dev.h	Apache-2.0	2
+esp-idf/components/vfs/include/esp_vfs_null.h	Apache-2.0	1
+esp-idf/components/vfs/include/esp_vfs_ops.h	Apache-2.0	7
+esp-idf/components/vfs/private_include/esp_vfs_private.h	Apache-2.0	2
+esp-idf/components/vfs/private_include/esp_vfs_utils.h	Apache-2.0	1
+esp-idf/components/wpa_supplicant/esp_supplicant/include/esp_dpp.h	Apache-2.0	3
+esp-idf/components/wpa_supplicant/esp_supplicant/include/esp_eap_client.h	Apache-2.0	1
+esp-idf/components/wpa_supplicant/esp_supplicant/include/esp_rrm.h	Apache-2.0	1
+esp-idf/components/wpa_supplicant/esp_supplicant/include/esp_wnm.h	Apache-2.0	1
+esp-idf/components/wpa_supplicant/esp_supplicant/include/esp_wpa.h	Apache-2.0	2
+esp-idf/components/wpa_supplicant/esp_supplicant/include/esp_wps.h	Apache-2.0	5
+esp-idf/components/wpa_supplicant/esp_supplicant/src/crypto/fastpsk.h	Apache-2.0	2
+esp-idf/components/wpa_supplicant/esp_supplicant/src/crypto/p256_common.h	Apache-2.0	2
+esp-idf/components/wpa_supplicant/esp_supplicant/src/esp_common_i.h	Apache-2.0	4
+esp-idf/components/wpa_supplicant/esp_supplicant/src/esp_dpp_i.h	Apache-2.0	2
+esp-idf/components/wpa_supplicant/esp_supplicant/src/esp_eap_client_i.h	Apache-2.0	1
+esp-idf/components/wpa_supplicant/esp_supplicant/src/esp_hostap.h	Apache-2.0	4
+esp-idf/components/wpa_supplicant/esp_supplicant/src/esp_owe_i.h	Apache-2.0	5
+esp-idf/components/wpa_supplicant/esp_supplicant/src/esp_scan_i.h	Apache-2.0	1
+esp-idf/components/wpa_supplicant/esp_supplicant/src/esp_wifi_driver.h	Apache-2.0	22
+esp-idf/components/wpa_supplicant/esp_supplicant/src/esp_wpa3_i.h	Apache-2.0	5
+esp-idf/components/wpa_supplicant/esp_supplicant/src/esp_wpas_glue.h	Apache-2.0	5
+esp-idf/components/wpa_supplicant/esp_supplicant/src/esp_wps_i.h	Apache-2.0	4
+esp-idf/components/wpa_supplicant/include/utils/wpa_debug.h	GPL-2.0-only OR BSD	41
+esp-idf/components/wpa_supplicant/include/utils/wpabuf.h	GPL-2.0-only OR BSD	41
+esp-idf/components/wpa_supplicant/port/include/os.h	GPL-2.0-only OR BSD	42
+esp-idf/components/wpa_supplicant/port/include/supplicant_opt.h	Apache-2.0	42
+esp-idf/components/wpa_supplicant/src/ap/ap_config.h	BSD	12
+esp-idf/components/wpa_supplicant/src/ap/comeback_token.h	BSD	2
+esp-idf/components/wpa_supplicant/src/ap/hostapd.h	BSD	11
+esp-idf/components/wpa_supplicant/src/ap/ieee802_11.h	BSD	2
+esp-idf/components/wpa_supplicant/src/ap/ieee802_1x.h	BSD	6
+esp-idf/components/wpa_supplicant/src/ap/pmksa_cache_auth.h	BSD	4
+esp-idf/components/wpa_supplicant/src/ap/sta_info.h	BSD	8
+esp-idf/components/wpa_supplicant/src/ap/wpa_auth.h	BSD	8
+esp-idf/components/wpa_supplicant/src/ap/wpa_auth_i.h	BSD	7
+esp-idf/components/wpa_supplicant/src/ap/wpa_auth_ie.h	BSD	2
+esp-idf/components/wpa_supplicant/src/common/bss.h	BSD	2
+esp-idf/components/wpa_supplicant/src/common/defs.h	BSD	21
+esp-idf/components/wpa_supplicant/src/common/dpp.h	BSD	2
+esp-idf/components/wpa_supplicant/src/common/dragonfly.h	BSD	2
+esp-idf/components/wpa_supplicant/src/common/eapol_common.h	GPL-2.0-only OR BSD	13
+esp-idf/components/wpa_supplicant/src/common/ieee802_11_common.h	BSD	15
+esp-idf/components/wpa_supplicant/src/common/ieee802_11_defs.h	BSD	22
+esp-idf/components/wpa_supplicant/src/common/rrm.h	-	1
+esp-idf/components/wpa_supplicant/src/common/sae.h	BSD	9
+esp-idf/components/wpa_supplicant/src/common/wnm_sta.h	BSD	1
+esp-idf/components/wpa_supplicant/src/common/wpa_common.h	BSD	21
+esp-idf/components/wpa_supplicant/src/common/wpa_supplicant_i.h	BSD	3
+esp-idf/components/wpa_supplicant/src/crypto/aes.h	BSD	10
+esp-idf/components/wpa_supplicant/src/crypto/aes_siv.h	BSD	2
+esp-idf/components/wpa_supplicant/src/crypto/aes_wrap.h	BSD	12
+esp-idf/components/wpa_supplicant/src/crypto/ccmp.h	BSD	2
+esp-idf/components/wpa_supplicant/src/crypto/crypto.h	BSD	19
+esp-idf/components/wpa_supplicant/src/crypto/dh_group5.h	BSD	2
+esp-idf/components/wpa_supplicant/src/crypto/dh_groups.h	BSD	2
+esp-idf/components/wpa_supplicant/src/crypto/md5.h	BSD	3
+esp-idf/components/wpa_supplicant/src/crypto/random.h	BSD	8
+esp-idf/components/wpa_supplicant/src/crypto/sha1.h	BSD	9
+esp-idf/components/wpa_supplicant/src/crypto/sha256.h	BSD	12
+esp-idf/components/wpa_supplicant/src/crypto/sha384.h	BSD	2
+esp-idf/components/wpa_supplicant/src/drivers/driver.h	BSD	3
+esp-idf/components/wpa_supplicant/src/eap_common/eap_wsc_common.h	BSD	1
+esp-idf/components/wpa_supplicant/src/eap_peer/eap.h	BSD	1
+esp-idf/components/wpa_supplicant/src/eap_peer/eap_common.h	BSD	1
+esp-idf/components/wpa_supplicant/src/eap_peer/eap_defs.h	BSD	3
+esp-idf/components/wpa_supplicant/src/eap_server/eap.h	BSD	1
+esp-idf/components/wpa_supplicant/src/eap_server/eap_methods.h	BSD	1
+esp-idf/components/wpa_supplicant/src/eapol_auth/eapol_auth_sm.h	BSD	1
+esp-idf/components/wpa_supplicant/src/rsn_supp/pmksa_cache.h	BSD	5
+esp-idf/components/wpa_supplicant/src/rsn_supp/wpa.h	BSD	12
+esp-idf/components/wpa_supplicant/src/rsn_supp/wpa_i.h	BSD	12
+esp-idf/components/wpa_supplicant/src/rsn_supp/wpa_ie.h	GPL-2.0-only OR BSD	3
+esp-idf/components/wpa_supplicant/src/utils/base64.h	BSD	1
+esp-idf/components/wpa_supplicant/src/utils/common.h	BSD	41
+esp-idf/components/wpa_supplicant/src/utils/const_time.h	BSD	2
+esp-idf/components/wpa_supplicant/src/utils/eloop.h	BSD	9
+esp-idf/components/wpa_supplicant/src/utils/includes.h	GPL-2.0-only OR BSD	39
+esp-idf/components/wpa_supplicant/src/utils/list.h	GPL-2.0-only OR BSD	41
+esp-idf/components/wpa_supplicant/src/utils/state_machine.h	BSD	1
+esp-idf/components/wpa_supplicant/src/wps/wps.h	BSD	4
+esp-idf/components/wpa_supplicant/src/wps/wps_attr_parse.h	BSD	4
+esp-idf/components/wpa_supplicant/src/wps/wps_defs.h	BSD	4
+esp-idf/components/wpa_supplicant/src/wps/wps_dev_attr.h	BSD	1
+esp-idf/components/wpa_supplicant/src/wps/wps_i.h	BSD	1
+esp-idf/components/xtensa/esp32s3/include/xtensa/config/core-isa.h	MIT	321
+esp-idf/components/xtensa/esp32s3/include/xtensa/config/core-matmap.h	MIT	321
+esp-idf/components/xtensa/esp32s3/include/xtensa/config/core.h	MIT	319
+esp-idf/components/xtensa/esp32s3/include/xtensa/config/extreg.h	Apache-2.0	309
+esp-idf/components/xtensa/esp32s3/include/xtensa/config/system.h	MIT	317
+esp-idf/components/xtensa/esp32s3/include/xtensa/config/tie-asm.h	MIT	8
+esp-idf/components/xtensa/esp32s3/include/xtensa/config/tie.h	MIT	319
+esp-idf/components/xtensa/esp32s3/include/xtensa/config/xt_specreg.h	MIT	319
+esp-idf/components/xtensa/include/esp_cpu_utils.h	Apache-2.0	1
+esp-idf/components/xtensa/include/esp_private/panic_reason.h	-	6
+esp-idf/components/xtensa/include/xt_asm_utils.h	Apache-2.0	2
+esp-idf/components/xtensa/include/xt_instr_macros.h	Apache-2.0	310
+esp-idf/components/xtensa/include/xt_utils.h	Apache-2.0	309
+esp-idf/components/xtensa/include/xtensa/coreasm.h	MIT	8
+esp-idf/components/xtensa/include/xtensa/corebits.h	MIT	320
+esp-idf/components/xtensa/include/xtensa/hal.h	MIT	319
+esp-idf/components/xtensa/include/xtensa/semihosting.h	Apache-2.0	1
+esp-idf/components/xtensa/include/xtensa/xtensa-versions.h	MIT	319
+esp-idf/components/xtensa/include/xtensa/xtensa_zol_macros.h	Apache-2.0	1
+esp-idf/components/xtensa/include/xtensa/xtruntime-core-state.h	MIT	311
+esp-idf/components/xtensa/include/xtensa/xtruntime-frames.h	MIT	318
+esp-idf/components/xtensa/include/xtensa/xtruntime.h	MIT	311
+esp-idf/components/xtensa/include/xtensa_api.h	MIT	309
+esp-idf/components/xtensa/include/xtensa_config.h	MIT	276
+esp-idf/components/xtensa/include/xtensa_context.h	MIT	316
+xiaozhi-esp32/build/bootloader/config/sdkconfig.h	generated	33
+xiaozhi-esp32/build/config/sdkconfig.h	generated	697
+xiaozhi-esp32/main/application.h	-	10
+xiaozhi-esp32/main/assets.h	-	21
+xiaozhi-esp32/main/assets/lang_config.h	-	8
+xiaozhi-esp32/main/audio/audio_codec.h	-	16
+xiaozhi-esp32/main/audio/audio_debugger.h	-	15
+xiaozhi-esp32/main/audio/audio_engine.h	-	14
+xiaozhi-esp32/main/audio/audio_service.h	-	14
+xiaozhi-esp32/main/audio/codecs/box_audio_codec.h	-	2
+xiaozhi-esp32/main/audio/demuxer/ogg_demuxer.h	-	15
+xiaozhi-esp32/main/audio/engines/afe_audio_engine.h	-	2
+xiaozhi-esp32/main/audio/fixed_queue.h	-	14
+xiaozhi-esp32/main/audio/wake_word.h	-	2
+xiaozhi-esp32/main/audio/wake_words/custom_wake_word.h	-	2
+xiaozhi-esp32/main/audio/wake_words/wake_word_audio_cache.h	-	4
+xiaozhi-esp32/main/boards/common/backlight.h	-	20
+xiaozhi-esp32/main/boards/common/board.h	-	19
+xiaozhi-esp32/main/boards/common/button.h	-	2
+xiaozhi-esp32/main/boards/common/camera.h	-	19
+xiaozhi-esp32/main/boards/common/wifi_board.h	-	2
+xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/config.h	-	1
+xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/core_address.h	-	2
+xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/core_only_network.h	-	2
+xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/touch_panel.h	-	2
+xiaozhi-esp32/main/cjson_utils.h	-	4
+xiaozhi-esp32/main/device_state.h	-	11
+xiaozhi-esp32/main/device_state_machine.h	-	11
+xiaozhi-esp32/main/display/display.h	-	11
+xiaozhi-esp32/main/display/lcd_display.h	-	2
+xiaozhi-esp32/main/display/lvgl_display/dynamic_glyph_cache.h	-	2
+xiaozhi-esp32/main/display/lvgl_display/emoji_collection.h	-	12
+xiaozhi-esp32/main/display/lvgl_display/gif/gifdec.h	-	4
+xiaozhi-esp32/main/display/lvgl_display/gif/lvgl_gif.h	-	3
+xiaozhi-esp32/main/display/lvgl_display/jpg/image_to_jpeg.h	-	2
+xiaozhi-esp32/main/display/lvgl_display/lvgl_display.h	-	3
+xiaozhi-esp32/main/display/lvgl_display/lvgl_font.h	-	6
+xiaozhi-esp32/main/display/lvgl_display/lvgl_image.h	-	14
+xiaozhi-esp32/main/display/lvgl_display/lvgl_theme.h	-	5
+xiaozhi-esp32/main/display/lvgl_psram_pool.h	-	1
+xiaozhi-esp32/main/display/text_glyph.h	-	13
+xiaozhi-esp32/main/led/circular_strip.h	-	2
+xiaozhi-esp32/main/led/led.h	-	19
+xiaozhi-esp32/main/mcp_server.h	-	2
+xiaozhi-esp32/main/notify/notify_player.h	-	11
+xiaozhi-esp32/main/ota.h	-	11
+xiaozhi-esp32/main/protocols/protocol.h	-	16
+xiaozhi-esp32/main/protocols/text_glyph_payload.h	-	2
+xiaozhi-esp32/main/protocols/websocket_protocol.h	-	2
+xiaozhi-esp32/main/settings.h	-	14
+xiaozhi-esp32/main/system_info.h	-	7
+xiaozhi-esp32/managed_components/78__esp-ml307/include/at_error.h	-	1
+xiaozhi-esp32/managed_components/78__esp-ml307/include/esp_network.h	-	4
+xiaozhi-esp32/managed_components/78__esp-ml307/include/http.h	-	23
+xiaozhi-esp32/managed_components/78__esp-ml307/include/http_client.h	-	3
+xiaozhi-esp32/managed_components/78__esp-ml307/include/mqtt.h	-	24
+xiaozhi-esp32/managed_components/78__esp-ml307/include/network_error.h	-	28
+xiaozhi-esp32/managed_components/78__esp-ml307/include/network_interface.h	-	23
+xiaozhi-esp32/managed_components/78__esp-ml307/include/tcp.h	-	25
+xiaozhi-esp32/managed_components/78__esp-ml307/include/udp.h	-	24
+xiaozhi-esp32/managed_components/78__esp-ml307/include/web_socket.h	-	23
+xiaozhi-esp32/managed_components/78__esp-ml307/src/esp/esp_mqtt.h	-	2
+xiaozhi-esp32/managed_components/78__esp-ml307/src/esp/esp_resolve.h	-	2
+xiaozhi-esp32/managed_components/78__esp-ml307/src/esp/esp_ssl.h	-	2
+xiaozhi-esp32/managed_components/78__esp-ml307/src/esp/esp_tcp.h	-	2
+xiaozhi-esp32/managed_components/78__esp-ml307/src/esp/esp_udp.h	-	2
+xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/dns_server.h	-	3
+xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/ota_url.h	-	3
+xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/ssid_manager.h	-	4
+xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/wifi_configuration_ap.h	-	2
+xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/wifi_manager.h	-	2
+xiaozhi-esp32/managed_components/78__esp-wifi-connect/include/wifi_station.h	-	3
+xiaozhi-esp32/managed_components/78__xiaozhi-fonts/include/cbin_font.h	-	4
+xiaozhi-esp32/managed_components/78__xiaozhi-fonts/include/material_symbols.h	-	4
+xiaozhi-esp32/managed_components/78__xiaozhi-fonts/include/noto_emoji.h	-	2
+xiaozhi-esp32/managed_components/78__xiaozhi-fonts/include/noto_font_bundle.h	-	1
+xiaozhi-esp32/managed_components/espressif__button/include/button_adc.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__button/include/button_gpio.h	Apache-2.0	3
+xiaozhi-esp32/managed_components/espressif__button/include/button_types.h	Apache-2.0	7
+xiaozhi-esp32/managed_components/espressif__button/include/iot_button.h	Apache-2.0	7
+xiaozhi-esp32/managed_components/espressif__button/interface/button_interface.h	Apache-2.0	7
+xiaozhi-esp32/managed_components/espressif__cjson/cJSON/cJSON.h	MIT	24
+xiaozhi-esp32/managed_components/espressif__dl_fft/base/dl_fft_base.h	-	7
+xiaozhi-esp32/managed_components/espressif__dl_fft/base/dl_fft_dtype.h	-	7
+xiaozhi-esp32/managed_components/espressif__dl_fft/base/isa/dl_fft_platform.h	-	7
+xiaozhi-esp32/managed_components/espressif__dl_fft/dl_fft.h	-	1
+xiaozhi-esp32/managed_components/espressif__dl_fft/dl_rfft.h	-	1
+xiaozhi-esp32/managed_components/espressif__esp-dsp/modules/common/include/dsp_err.h	Apache-2.0	1
+xiaozhi-esp32/managed_components/espressif__esp-dsp/modules/common/include/dsp_err_codes.h	Apache-2.0	1
+xiaozhi-esp32/managed_components/espressif__esp-dsp/modules/dotprod/include/dsps_dotprod_platform.h	-	2
+xiaozhi-esp32/managed_components/espressif__esp-dsp/modules/math/sqrt/include/dsps_sqrt.h	Apache-2.0	1
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/dl_lib.h	Apache-2.0	23
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/dl_lib_coefgetter_if.h	Apache-2.0	22
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/dl_lib_conv_queue.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/dl_lib_convq_queue.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/dl_lib_matrix.h	Apache-2.0	23
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/dl_lib_matrixq.h	Apache-2.0	23
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/dl_lib_matrixq8.h	Apache-2.0	23
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_aec.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_aec_nlp.h	-	2
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_afe_config.h	-	2
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_afe_sr_iface.h	-	2
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_afe_sr_models.h	-	2
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_agc.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_mn_iface.h	-	3
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_mn_models.h	-	2
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_nsn_iface.h	-	2
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_nsn_models.h	-	2
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_vad.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_vadn_iface.h	-	2
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_vadn_models.h	-	2
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_wn_iface.h	-	5
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/esp_wn_models.h	-	3
+xiaozhi-esp32/managed_components/espressif__esp-sr/include/esp32s3/flite_g2p.h	-	1
+xiaozhi-esp32/managed_components/espressif__esp-sr/src/include/esp_mn_speech_commands.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__esp-sr/src/include/esp_sr_debug.h	-	1
+xiaozhi-esp32/managed_components/espressif__esp-sr/src/include/model_path.h	-	22
+xiaozhi-esp32/managed_components/espressif__esp_audio_codec/include/decoder/esp_audio_dec.h	LicenseRef-Espressif-Modified-MIT	14
+xiaozhi-esp32/managed_components/espressif__esp_audio_codec/include/decoder/esp_audio_dec_reg.h	LicenseRef-Espressif-MIT	14
+xiaozhi-esp32/managed_components/espressif__esp_audio_codec/include/decoder/impl/esp_opus_dec.h	LicenseRef-Espressif-MIT	14
+xiaozhi-esp32/managed_components/espressif__esp_audio_codec/include/encoder/esp_audio_enc.h	LicenseRef-Espressif-MIT	14
+xiaozhi-esp32/managed_components/espressif__esp_audio_codec/include/encoder/impl/esp_opus_enc.h	LicenseRef-Espressif-Modified-MIT	14
+xiaozhi-esp32/managed_components/espressif__esp_audio_codec/include/esp_audio_types.h	LicenseRef-Espressif-Modified-MIT	14
+xiaozhi-esp32/managed_components/espressif__esp_audio_effects/include/esp_ae_rate_cvt.h	LicenseRef-Espressif-MIT	14
+xiaozhi-esp32/managed_components/espressif__esp_audio_effects/include/esp_ae_types.h	LicenseRef-Espressif-MIT	14
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/audio_codec_sw_vol.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/codec_dev_mirror.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/es7210/es7210_reg.h	Apache-2.0	1
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/es8311/es8311_reg.h	Apache-2.0	1
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/include/aw88298_dac.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/include/es7210_adc.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/include/es7243_adc.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/include/es7243e_adc.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/include/es8156_dac.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/include/es8311_codec.h	Apache-2.0	6
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/include/es8374_codec.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/include/es8388_codec.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/include/es8389_codec.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/include/tas5805m_dac.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/priv_include/codec_ref_mgr.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/device/priv_include/es_common.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/include/esp_codec_dev.h	Apache-2.0	3
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/include/esp_codec_dev_defaults.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/include/esp_codec_dev_os.h	Apache-2.0	4
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/include/esp_codec_dev_types.h	Apache-2.0	13
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/include/esp_codec_dev_vol.h	Apache-2.0	8
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/interface/audio_codec_ctrl_if.h	Apache-2.0	8
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/interface/audio_codec_data_if.h	Apache-2.0	7
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/interface/audio_codec_gpio_if.h	Apache-2.0	8
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/interface/audio_codec_if.h	Apache-2.0	8
+xiaozhi-esp32/managed_components/espressif__esp_codec_dev/interface/audio_codec_vol_if.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__esp_image_effects/include/esp_imgfx_color_convert.h	LicenseRef-Espressif-MIT	1
+xiaozhi-esp32/managed_components/espressif__esp_image_effects/include/esp_imgfx_types.h	LicenseRef-Espressif-MIT	1
+xiaozhi-esp32/managed_components/espressif__esp_lcd_ili9341/include/esp_lcd_ili9341.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__esp_lvgl_port/include/esp_lvgl_port.h	Apache-2.0	3
+xiaozhi-esp32/managed_components/espressif__esp_lvgl_port/include/esp_lvgl_port_button.h	Apache-2.0	3
+xiaozhi-esp32/managed_components/espressif__esp_lvgl_port/include/esp_lvgl_port_disp.h	Apache-2.0	3
+xiaozhi-esp32/managed_components/espressif__esp_lvgl_port/include/esp_lvgl_port_knob.h	Apache-2.0	3
+xiaozhi-esp32/managed_components/espressif__esp_lvgl_port/include/esp_lvgl_port_touch.h	Apache-2.0	3
+xiaozhi-esp32/managed_components/espressif__esp_lvgl_port/include/esp_lvgl_port_usbhid.h	Apache-2.0	3
+xiaozhi-esp32/managed_components/espressif__esp_lvgl_port/priv_include/esp_lvgl_port_priv.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__esp_new_jpeg/include/esp_jpeg_common.h	no terms	1
+xiaozhi-esp32/managed_components/espressif__esp_new_jpeg/include/esp_jpeg_enc.h	no terms	1
+xiaozhi-esp32/managed_components/espressif__led_strip/include/led_strip.h	Apache-2.0	4
+xiaozhi-esp32/managed_components/espressif__led_strip/include/led_strip_rmt.h	Apache-2.0	4
+xiaozhi-esp32/managed_components/espressif__led_strip/include/led_strip_spi.h	Apache-2.0	4
+xiaozhi-esp32/managed_components/espressif__led_strip/include/led_strip_types.h	Apache-2.0	5
+xiaozhi-esp32/managed_components/espressif__led_strip/interface/led_strip_interface.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__led_strip/src/led_strip_rmt_encoder.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__mqtt/include/mqtt_client.h	Apache-2.0	4
+xiaozhi-esp32/managed_components/espressif__mqtt/include/mqtt_supported_features.h	Apache-2.0	1
+xiaozhi-esp32/managed_components/espressif__mqtt/lib/include/mqtt_client_priv.h	Apache-2.0	1
+xiaozhi-esp32/managed_components/espressif__mqtt/lib/include/mqtt_config.h	Apache-2.0	3
+xiaozhi-esp32/managed_components/espressif__mqtt/lib/include/mqtt_msg.h	BSD-3-Clause	2
+xiaozhi-esp32/managed_components/espressif__mqtt/lib/include/mqtt_outbox.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/espressif__mqtt/lib/include/platform.h	Apache-2.0	4
+xiaozhi-esp32/managed_components/espressif__mqtt/lib/include/platform_esp32_idf.h	Apache-2.0	4
+xiaozhi-esp32/managed_components/espressif__mqtt/lib/mqtt_utils/include/mqtt_utils.h	Apache-2.0	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/lv_version.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/lvgl.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_global.h	-	38
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_group.h	-	106
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_group_private.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj.h	-	106
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_class.h	-	106
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_class_private.h	-	21
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_draw.h	-	106
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_draw_private.h	-	7
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_event.h	-	106
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_event_private.h	-	7
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_pos.h	-	106
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_private.h	-	33
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_property.h	-	106
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_scroll.h	-	106
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_scroll_private.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_style.h	-	106
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_style_gen.h	-	106
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_style_private.h	-	5
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_obj_tree.h	-	106
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_observer.h	-	73
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_observer_private.h	-	9
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_refr.h	-	60
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/core/lv_refr_private.h	-	10
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/debugging/monkey/lv_monkey.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/debugging/sysmon/lv_sysmon.h	-	63
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/debugging/sysmon/lv_sysmon_private.h	-	38
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/debugging/test/lv_test.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/debugging/test/lv_test_private.h	-	38
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/display/lv_display.h	-	111
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/display/lv_display_private.h	-	13
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/convert/lv_draw_buf_convert.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/eve/lv_draw_eve_target.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw.h	-	112
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_3d.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_arc.h	-	110
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_blur.h	-	111
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_buf.h	-	117
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_buf_private.h	-	38
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_image.h	-	110
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_image_private.h	-	3
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_label.h	-	110
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_label_private.h	-	5
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_line.h	-	110
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_mask.h	-	59
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_private.h	-	59
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_rect.h	-	110
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_rect_private.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_triangle.h	-	110
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_triangle_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_vector.h	-	82
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_draw_vector_private.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_image_decoder.h	-	112
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_image_decoder_private.h	-	9
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/lv_image_dsc.h	-	117
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/snapshot/lv_snapshot.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/blend/lv_draw_sw_blend.h	-	57
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/blend/lv_draw_sw_blend_private.h	-	18
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/blend/lv_draw_sw_blend_to_a8.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/blend/lv_draw_sw_blend_to_al88.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/blend/lv_draw_sw_blend_to_argb8888.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/blend/lv_draw_sw_blend_to_argb8888_premultiplied.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/blend/lv_draw_sw_blend_to_i1.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/blend/lv_draw_sw_blend_to_l8.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/blend/lv_draw_sw_blend_to_rgb565.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/blend/lv_draw_sw_blend_to_rgb565_swapped.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/blend/lv_draw_sw_blend_to_rgb888.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/lv_draw_sw.h	-	57
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/lv_draw_sw_grad.h	-	3
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/lv_draw_sw_mask.h	-	57
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/lv_draw_sw_mask_private.h	-	45
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/lv_draw_sw_private.h	-	38
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/draw/sw/lv_draw_sw_utils.h	-	83
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/display/drm/lv_linux_drm.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/display/fb/lv_linux_fbdev.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/display/ft81x/lv_ft81x.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/display/ili9341/lv_ili9341.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/display/lcd/lv_lcd_generic_mipi.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/display/lovyan_gfx/lv_lovyan_gfx.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/display/nv3007/lv_nv3007.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/display/renesas_glcdc/lv_renesas_glcdc.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/display/st7735/lv_st7735.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/display/st7789/lv_st7789.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/display/st7796/lv_st7796.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/display/st_ltdc/lv_st_ltdc.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/display/tft_espi/lv_tft_espi.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/draw/eve/lv_draw_eve_display.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/draw/eve/lv_draw_eve_display_defines.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/evdev/lv_evdev.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/libinput/lv_libinput.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/lv_drivers.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/nuttx/lv_nuttx_entry.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/nuttx/lv_nuttx_fbdev.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/nuttx/lv_nuttx_lcd.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/nuttx/lv_nuttx_libuv.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/nuttx/lv_nuttx_touchscreen.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/opengles/lv_opengles_driver.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/opengles/lv_opengles_egl.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/opengles/lv_opengles_glfw.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/opengles/lv_opengles_texture.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/opengles/lv_opengles_window.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/qnx/lv_qnx.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/sdl/lv_sdl_keyboard.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/sdl/lv_sdl_mouse.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/sdl/lv_sdl_mousewheel.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/sdl/lv_sdl_window.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/uefi/lv_uefi_context.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/uefi/lv_uefi_display.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/uefi/lv_uefi_indev.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/wayland/lv_wayland.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/wayland/lv_wayland_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/windows/lv_windows_display.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/windows/lv_windows_input.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/drivers/x11/lv_x11.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/font/binfont_loader/lv_binfont_loader.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/font/fmt_txt/lv_font_fmt_txt.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/font/fmt_txt/lv_font_fmt_txt_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/font/font_manager/lv_font_manager.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/font/imgfont/lv_imgfont.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/font/lv_font.h	-	115
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/font/lv_symbol_def.h	-	115
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_gridnav.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_indev.h	-	106
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_indev_gesture.h	no terms	37
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_indev_private.h	-	8
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/indev/lv_indev_scroll.h	-	9
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/layouts/flex/lv_flex.h	-	114
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/layouts/grid/lv_grid.h	-	114
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/layouts/lv_layout.h	-	114
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/layouts/lv_layout_private.h	-	38
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/barcode/lv_barcode.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/bin_decoder/lv_bin_decoder.h	-	31
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/bmp/lv_bmp.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/ffmpeg/lv_ffmpeg.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/freetype/lv_freetype.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/fsdrv/lv_fsdrv.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/gltf/gltf_data/lv_gltf_model.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/gltf/gltf_view/lv_gltf.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/gstreamer/lv_gstreamer.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/libjpeg_turbo/lv_libjpeg_turbo.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/libpng/lv_libpng.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/libwebp/lv_libwebp.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/lodepng/lodepng.h	Zlib	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/lodepng/lv_lodepng.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/qrcode/lv_qrcode.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/rle/lv_rle.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/rlottie/lv_rlottie.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/svg/lv_svg.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/svg/lv_svg_render.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/tiny_ttf/lv_tiny_ttf.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/tjpgd/lv_tjpgd.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/lv_api_map_v8.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/lv_api_map_v9_0.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/lv_api_map_v9_1.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/lv_api_map_v9_2.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/lv_api_map_v9_3.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/lv_api_map_v9_4.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/lv_conf_internal.h	-	132
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/lv_conf_kconfig.h	-	132
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/lv_init.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/cache/class/lv_cache_class.h	-	62
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/cache/class/lv_cache_lru_ll.h	-	62
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/cache/class/lv_cache_lru_rb.h	-	63
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/cache/class/lv_cache_sc_da.h	-	62
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/cache/instance/lv_cache_instance.h	-	62
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/cache/instance/lv_image_cache.h	-	62
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/cache/instance/lv_image_header_cache.h	-	62
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/cache/lv_cache.h	-	62
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/cache/lv_cache_entry.h	-	64
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/cache/lv_cache_entry_private.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/cache/lv_cache_private.h	-	63
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_anim.h	-	114
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_anim_private.h	-	44
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_anim_timeline.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_area.h	-	118
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_area_private.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_array.h	-	114
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_assert.h	-	128
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_async.h	-	32
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_bidi.h	-	114
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_bidi_private.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_circle_buf.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_color.h	-	121
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_color_op.h	-	121
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_color_op_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_event.h	-	113
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_event_private.h	-	6
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_ext_data.h	-	115
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_fs.h	-	113
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_fs_private.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_grad.h	-	114
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_iter.h	-	33
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_ll.h	-	119
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_log.h	-	128
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_math.h	-	121
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_matrix.h	-	112
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_palette.h	-	121
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_profiler.h	-	114
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_profiler_builtin.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_profiler_builtin_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_rb.h	-	31
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_rb_private.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_style.h	-	114
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_style_gen.h	-	114
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_style_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_text.h	-	115
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_text_ap.h	-	8
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_text_private.h	-	13
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_timer.h	-	116
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_timer_private.h	-	39
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_tree.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_types.h	-	132
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/misc/lv_utils.h	-	32
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/osal/lv_os.h	-	89
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/osal/lv_os_none.h	-	65
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/osal/lv_os_private.h	-	65
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/others/file_explorer/lv_file_explorer.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/others/fragment/lv_fragment.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/others/translation/lv_translation.h	-	31
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/stdlib/builtin/lv_tlsf.h	BSD	39
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/stdlib/builtin/lv_tlsf_private.h	-	39
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/stdlib/lv_mem.h	-	131
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/stdlib/lv_mem_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/stdlib/lv_sprintf.h	-	119
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/stdlib/lv_string.h	-	131
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/themes/default/lv_theme_default.h	-	33
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/themes/lv_theme.h	-	33
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/themes/lv_theme_private.h	-	3
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/themes/mono/lv_theme_mono.h	-	33
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/themes/simple/lv_theme_simple.h	-	33
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/tick/lv_tick.h	-	116
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/tick/lv_tick_private.h	-	38
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/3dtexture/lv_3dtexture.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/animimage/lv_animimage.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/arc/lv_arc.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/arc/lv_arc_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/arclabel/lv_arclabel.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/bar/lv_bar.h	-	31
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/bar/lv_bar_private.h	-	2
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/button/lv_button.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/button/lv_button_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/buttonmatrix/lv_buttonmatrix.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/buttonmatrix/lv_buttonmatrix_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/calendar/lv_calendar.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/canvas/lv_canvas.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/chart/lv_chart.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/checkbox/lv_checkbox.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/checkbox/lv_checkbox_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/dropdown/lv_dropdown.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/dropdown/lv_dropdown_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/gif/lv_gif.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/image/lv_image.h	-	32
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/image/lv_image_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/imagebutton/lv_imagebutton.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/ime/lv_ime_pinyin.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/keyboard/lv_keyboard.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/label/lv_label.h	-	36
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/label/lv_label_private.h	-	3
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/led/lv_led.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/line/lv_line.h	-	31
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/line/lv_line_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/list/lv_list.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/lottie/lv_lottie.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/menu/lv_menu.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/msgbox/lv_msgbox.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/roller/lv_roller.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/roller/lv_roller_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/scale/lv_scale.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/scale/lv_scale_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/slider/lv_slider.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/slider/lv_slider_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/span/lv_span.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/spinbox/lv_spinbox.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/spinner/lv_spinner.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/switch/lv_switch.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/switch/lv_switch_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/table/lv_table.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/table/lv_table_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/tabview/lv_tabview.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/textarea/lv_textarea.h	-	30
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/textarea/lv_textarea_private.h	-	1
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/tileview/lv_tileview.h	-	29
+xiaozhi-esp32/managed_components/lvgl__lvgl/src/widgets/win/lv_win.h	-	29

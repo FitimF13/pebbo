@@ -1,0 +1,237 @@
+# The different notices in the headers of headers.txt, by paragraph. Written by read_build.py.
+# Number of headers, the texts with the same words (- for none), and how it begins. A paragraph
+# that no text has is here in full, with its headers below. The same for copyright lines that no
+# text has, except under Apache-2.0, which needs no list of them.
+229	libstdcxx-headers.txt	You should have received a copy of the GNU General Public License and a copy of the GCC Ru ...
+228	libstdcxx-headers.txt	Under Section 7 of GPL version 3, you are granted additional permissions described in the ...
+211	libstdcxx-headers.txt	This file is part of the GNU ISO C++ Library. This library is free software; you can redis ...
+211	libstdcxx-headers.txt	This library is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; ...
+77	esp-idf-headers.txt, freebsd-net80211.txt, lvgl-tlsf.txt, lwip-headers.txt, lwip.txt, mqtt-msg.txt, opus.txt, picolibc.txt, ubsan.txt, webrtc.txt, wpa-supplicant.txt	Redistribution and use in source and binary forms, with or without modification, are permi ...
+76	freebsd-net80211.txt, lwip-headers.txt, lwip.txt, picolibc.txt	THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, I ...
+74	lwip-headers.txt, lwip.txt, picolibc.txt	1. Redistributions of source code must retain the above copyright notice, this list of con ...
+53	wpa-supplicant-headers.txt	This software may be distributed under the terms of the BSD license. See README for more d ...
+43	bezier-easing.txt, cjson.txt, esp-dl.txt, esp-image-effects.txt, esp-new-jpeg.txt, esp-sr.txt, esp-wifi-connect.txt, feather.txt, font-awesome-5.txt, freertos-headers.txt, freertos.txt, http-parser.txt, picolibc.txt, xiaozhi-esp32.txt, xtensa.txt	THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUD ...
+43	bezier-easing.txt, cjson.txt, esp-audio.txt, esp-dl.txt, esp-image-effects.txt, esp-new-jpeg.txt, esp-sr.txt, esp-wifi-connect.txt, feather.txt, font-awesome-5.txt, freertos-headers.txt, freertos.txt, http-parser.txt, lvgl.txt, picolibc.txt, xiaozhi-esp32.txt, xtensa.txt	The above copyright notice and this permission notice shall be included in all copies or s ...
+36	bezier-easing.txt, cjson.txt, esp-dl.txt, esp-wifi-connect.txt, feather.txt, font-awesome-5.txt, freertos-headers.txt, freertos.txt, http-parser.txt, picolibc.txt, xiaozhi-esp32.txt, xtensa.txt	Permission is hereby granted, free of charge, to any person obtaining a copy of this softw ...
+35	libstdcxx-stl-headers.txt, libstdcxx-stl.txt	Permission to use, copy, modify, distribute and sell this software and its documentation f ...
+32	picolibc.txt	THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND ANY EXPRESS OR IMP ...
+31	libstdcxx-stl-headers.txt, libstdcxx-stl.txt	Permission to use, copy, modify, distribute and sell this software and its documentation f ...
+31	picolibc.txt	Redistribution and use in source and binary forms, with or without modification, are permi ...
+24	apache-2.0.txt, esp-mqtt.txt	Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file ...
+22	apache-2.0.txt, esp-mqtt.txt	Unless required by applicable law or agreed to in writing, software distributed under the ...
+18	libstdcxx-headers.txt	GCC is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without e ...
+18	libstdcxx-headers.txt	GCC is free software; you can redistribute it and/or modify it under the terms of the GNU ...
+14	picolibc.txt	All or some portions of this file are derived from material licensed to the University of ...
+7	wpa-supplicant-headers.txt	Alternatively, this software may be distributed under the terms of BSD license.
+7	esp-image-effects.txt, esp-new-jpeg.txt, esp-sr.txt	Permission is hereby granted for use on all ESPRESSIF SYSTEMS products, in which case, it ...
+7	wpa-supplicant-headers.txt	This program is free software; you can redistribute it and/or modify it under the terms of ...
+6	-	This file is subject to the terms and conditions defined in file 'LICENSE', which is part of this source code package. Tuan PM <tuanpm at live dot com>
+	esp-idf/components/tcp_transport/include/esp_transport_ws.h
+	xiaozhi-esp32/managed_components/espressif__mqtt/include/mqtt_client.h
+	xiaozhi-esp32/managed_components/espressif__mqtt/lib/include/mqtt_config.h
+	xiaozhi-esp32/managed_components/espressif__mqtt/lib/include/mqtt_outbox.h
+	xiaozhi-esp32/managed_components/espressif__mqtt/lib/include/platform.h
+	xiaozhi-esp32/managed_components/espressif__mqtt/lib/include/platform_esp32_idf.h
+5	picolibc.txt	Permission to use, copy, modify, and distribute this software for any purpose without fee ...
+5	picolibc.txt	THIS SOFTWARE IS BEING PROVIDED "AS IS", WITHOUT ANY EXPRESS OR IMPLIED WARRANTY. IN PARTI ...
+4	-	Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions. See https://llvm.org/LICENSE.txt for license information.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/pstl/execution_defs.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/pstl/glue_algorithm_defs.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/pstl/glue_memory_defs.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/pstl/pstl_config.h
+4	picolibc.txt	Permission to use, copy, modify, and distribute this software is freely granted, provided ...
+4	esp-idf-headers.txt, freebsd-net80211.txt, lwip-headers.txt, lwip.txt, mqtt-msg.txt, picolibc.txt, ubsan.txt, wpa-supplicant.txt	Redistribution and use in source and binary forms, with or without modification, are permi ...
+4	esp-idf-headers.txt, picolibc.txt	THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND ANY EXPRESS OR IMPL ...
+3	esp-audio.txt	1. This Software MUST BE USED IN CONJUNCTION WITH ESPRESSIF SYSTEMS PRODUCTS. 2. The above ...
+3	esp-audio.txt	Permission is hereby granted for use EXCLUSIVELY with Espressif Systems products. This inc ...
+3	picolibc.txt	Redistribution, modification, and use in source and binary forms is permitted provided tha ...
+3	esp-audio.txt	THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUD ...
+3	picolibc.txt	This file is distributed WITHOUT ANY WARRANTY; without even the implied warranty of MERCHA ...
+3	apache-2.0.txt, esp-mqtt.txt	Unless required by applicable law or agreed to in writing, software distributed under the ...
+2	esp-idf-headers.txt, freebsd-net80211.txt, lwip-headers.txt, lwip.txt, mqtt-msg.txt, picolibc.txt, ubsan.txt, wpa-supplicant.txt	1. Redistributions of source code must retain the above copyright notice, this list of con ...
+2	esp-idf-headers.txt, freebsd-net80211.txt, lwip-headers.txt, lwip.txt, mqtt-msg.txt, picolibc.txt, ubsan.txt, wpa-supplicant.txt	2. Redistributions in binary form must reproduce the above copyright notice, this list of ...
+2	boost-shared-ptr.txt	Distributed under the Boost Software License, Version 1.0. (See accompanying file LICENSE_ ...
+2	lwip-headers.txt, lwip.txt, picolibc.txt	Redistribution and use in source and binary forms, with or without modification, are permi ...
+2	mqtt-msg.txt, picolibc.txt, ubsan.txt, webrtc.txt	THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRES ...
+1	esp-idf-headers.txt	All the code below is a rework of https://github.com/freebsd/freebsd/blob/master/sys/sys/e ...
+1	lodepng.txt	Permission is granted to anyone to use this software for any purpose, including commercial ...
+1	lwip.txt	Redistribution and use in source and binary forms, with or without modification, are permi ...
+1	picolibc.txt	Redistribution and use in source and binary forms, with or without modification, are permi ...
+1	lvgl-tlsf.txt	Redistribution and use in source and binary forms, with or without modification, are permi ...
+1	esp-idf-headers.txt, freebsd-net80211.txt, lvgl-tlsf.txt, lwip-headers.txt, lwip.txt, mqtt-msg.txt, opus.txt, picolibc.txt, ubsan.txt, webrtc.txt, wpa-supplicant.txt	Redistributions in binary form must reproduce the above copyright notice, this list of con ...
+1	esp-idf-headers.txt, freebsd-net80211.txt, lvgl-tlsf.txt, lwip-headers.txt, lwip.txt, mqtt-msg.txt, opus.txt, picolibc.txt, ubsan.txt, webrtc.txt, wpa-supplicant.txt	Redistributions of source code must retain the above copyright notice, this list of condit ...
+1	lwip.txt	THIS SOFTWARE IS PROVIDED BY CITEL TECHNOLOGIES AND CONTRIBUTORS ``AS IS'' AND ANY EXPRESS ...
+1	lwip-headers.txt	THIS SOFTWARE IS PROVIDED BY THE CONTRIBUTORS *AS IS* AND ANY EXPRESS OR IMPLIED WARRANTIE ...
+1	lvgl-tlsf.txt	THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRES ...
+1	picolibc.txt, wpa-supplicant.txt	THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRES ...
+1	-	The Everest code is provided under the Apache 2.0 license only; therefore enabling this option is not compatible with taking the library under the GPL v2.0-or-later license.
+	esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/include/psa/crypto_config.h
+1	lwip-headers.txt	The authors hereby grant permission to use, copy, modify, distribute, and license this sof ...
+1	lwip.txt	This file is a contribution to the lwIP TCP/IP stack. The Swedish Institute of Computer Sc ...
+1	lodepng.txt	This software is provided 'as-is', without any express or implied warranty. In no event wi ...
+1	-	Under Section 7 of GPL version 3, you are granted additional permissions described in the GCC Runtime Library Exception, version 3.1, as published by the, 2009 Free Software Foundation.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_relops.h
+1	-	time.h -- An implementation of the standard Unix <sys/time.h> file. Written by Geoffrey Noer <noer@cygnus.com> Public domain; no rights reserved.
+	compiler/picolibc/include/sys/time.h
+2	-	COPYRIGHT (c) 1989-2013, 2015. On-Line Applications Research Corporation (OAR).
+	compiler/picolibc/include/pthread.h
+	compiler/picolibc/include/sys/_pthreadtypes.h
+2	-	Copyright (C) 1989-2025 Free Software Foundation, Inc.
+	compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/stdarg.h
+	compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/stddef.h
+1	-	Copyright (C) 1991-2025 Free Software Foundation, Inc.
+	compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/limits.h
+1	-	Copyright (C) 1992-2025 Free Software Foundation, Inc.
+	compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/limits.h
+2	-	Copyright (C) 1994-2025 Free Software Foundation, Inc.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/new
+	compiler/xtensa-esp-elf/include/c++/15.2.0/typeinfo
+1	-	Copyright (C) 1995-2025 Free Software Foundation, Inc.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/exception
+1	-	Copyright (C) 1996-2003 Gerard Jungman
+	compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/bessel_function.tcc
+1	-	Copyright (C) 1997-2024 Free Software Foundation, Inc.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/ostream.h
+1	-	Copyright (C) 1998-2025 Free Software Foundation, Inc.
+	compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/stdbool.h
+2	-	Copyright (C) 1999-2025 Free Software Foundation, Inc.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_ios.tcc
+	compiler/xtensa-esp-elf/include/c++/15.2.0/limits
+6	-	Copyright (C) 2000-2025 Free Software Foundation, Inc.
+	compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/ctype_base.h
+	compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/ctype_inline.h
+	compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/os_defines.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/codecvt.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/cpp_type_traits.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/cxxabi.h
+1	-	Copyright (C) 2002-2025 Free Software Foundation, Inc.
+	compiler/lib/gcc/xtensa-esp-elf/15.2.0/include/float.h
+2	-	Copyright (C) 2005-2025 Free Software Foundation, Inc.
+	compiler/picolibc/xtensa-esp-elf/include/c++/15.2.0/xtensa-esp-elf/esp32s3/no-rtti/bits/cpu_defines.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/ext/type_traits.h
+13	-	Copyright (C) 2006-2025 Free Software Foundation, Inc.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/specfun.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/bessel_function.tcc
+	compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/beta_function.tcc
+	compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/ell_integral.tcc
+	compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/exp_integral.tcc
+	compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/gamma.tcc
+	compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/hypergeometric.tcc
+	compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/legendre_function.tcc
+	compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/modified_bessel_func.tcc
+	compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/poly_hermite.tcc
+	compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/poly_laguerre.tcc
+	compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/riemann_zeta.tcc
+	compiler/xtensa-esp-elf/include/c++/15.2.0/tr1/special_function_util.h
+2	-	Copyright (C) 2009-2025 Free Software Foundation, Inc.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/nested_exception.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/uniform_int_dist.h
+5	-	Copyright (C) 2010-2025 Free Software Foundation, Inc.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/hash_bytes.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/hashtable_policy.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/range_access.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unordered_map.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/uses_allocator.h
+3	-	Copyright (C) 2014-2025 Free Software Foundation, Inc.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/align.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/allocated_ptr.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr_atomic.h
+2	-	Copyright (C) 2015-2025 Free Software Foundation, Inc.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/erase_if.h
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/locale_conv.h
+1	-	Copyright (C) 2023-2025 Free Software Foundation, Inc.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/version.h
+1	-	Copyright (c) 1996-1999 Silicon Graphics Computer Systems, Inc.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_bvector.h
+1	-	Copyright (c) 1997-1999 Silicon Graphics Computer Systems, Inc.
+	compiler/xtensa-esp-elf/include/c++/15.2.0/memory
+1	-	Copyright (c) 1999-2015 Cadence Design Systems, Inc.
+	esp-idf/components/xtensa/include/xtensa/hal.h
+1	-	Copyright (c) 2000-2014 Tensilica Inc.
+	esp-idf/components/xtensa/include/xtensa/coreasm.h
+1	-	Copyright (c) 2002-2006, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/utils/eloop.h
+1	-	Copyright (c) 2002-2012 Tensilica Inc.
+	esp-idf/components/xtensa/include/xtensa/xtruntime-frames.h
+1	-	Copyright (c) 2002-2012, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/ap/ieee802_1x.h
+1	-	Copyright (c) 2002-2013 Tensilica Inc.
+	esp-idf/components/xtensa/include/xtensa/xtruntime.h
+1	-	Copyright (c) 2002-2015, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/eapol_auth/eapol_auth_sm.h
+1	-	Copyright (c) 2003-2006, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/crypto/aes.h
+1	-	Copyright (c) 2003-2009, 2011-2012, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/rsn_supp/pmksa_cache.h
+2	-	Copyright (c) 2003-2009, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/crypto/md5.h
+	esp-idf/components/wpa_supplicant/src/crypto/sha1.h
+1	-	Copyright (c) 2003-2014, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/common/wpa_supplicant_i.h
+1	-	Copyright (c) 2003-2015, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/rsn_supp/wpa.h
+1	-	Copyright (c) 2003-2017, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/drivers/driver.h
+1	-	Copyright (c) 2004-2008, 2012, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/ap/pmksa_cache_auth.h
+1	-	Copyright (c) 2004-2009, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/eap_server/eap_methods.h
+2	-	Copyright (c) 2004-2012, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/eap_peer/eap.h
+	esp-idf/components/wpa_supplicant/src/eap_peer/eap_common.h
+2	-	Copyright (c) 2004-2014, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/eap_peer/eap_defs.h
+	esp-idf/components/wpa_supplicant/src/eap_server/eap.h
+1	-	Copyright (c) 2004-2017, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/crypto/crypto.h
+1	-	Copyright (c) 2004-2018, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/rsn_supp/wpa_i.h
+1	-	Copyright (c) 2005-2011 Tensilica Inc.
+	esp-idf/components/xtensa/include/xtensa/corebits.h
+1	-	Copyright (c) 2005-2015 Cadence Design Systems, Inc.
+	esp-idf/components/xtensa/esp32s3/include/xtensa/config/core.h
+1	-	Copyright (c) 2005-2022 Lode Vandevenne
+	xiaozhi-esp32/managed_components/lvgl__lvgl/src/libs/lodepng/lodepng.h
+1	-	Copyright (c) 2006-2015 Cadence Design Systems Inc.
+	esp-idf/components/xtensa/include/xtensa_api.h
+1	-	Copyright (c) 2006-2018 Tensilica Inc.
+	esp-idf/components/xtensa/include/xtensa/xtensa-versions.h
+1	-	Copyright (c) 2007-2008 Intel Corporation
+	esp-idf/components/wpa_supplicant/src/common/ieee802_11_defs.h
+1	-	Copyright (c) 2007-2016, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/wps/wps.h
+2	-	Copyright (c) 2008-2012, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/wps/wps_attr_parse.h
+	esp-idf/components/wpa_supplicant/src/wps/wps_i.h
+1	-	Copyright (c) 2009, 2012, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/crypto/dh_group5.h
+1	-	Copyright (c) 2009-2019, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/common/bss.h
+1	-	Copyright (c) 2010-2011, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/crypto/random.h
+1	-	Copyright (c) 2010-2013, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/crypto/ccmp.h
+1	-	Copyright (c) 2012-2013 Tensilica Inc.
+	esp-idf/components/xtensa/include/xtensa/xtruntime-core-state.h
+1	-	Copyright (c) 2012-2013, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/common/sae.h
+1	-	Copyright (c) 2015-2017, Jouni Malinen <j@w1.fi>
+	esp-idf/components/wpa_supplicant/src/crypto/sha384.h
+1	-	Copyright (c) 2017 Simon Goldschmidt
+	esp-idf/components/lwip/lwip/src/include/lwip/altcp.h
+1	-	Copyright (c) 2017 The MINIX 3 Project.
+	esp-idf/components/lwip/lwip/src/include/lwip/ip6_zone.h
+1	-	Copyright (c) 2018 Simon Goldschmidt
+	esp-idf/components/lwip/lwip/src/include/lwip/dhcp6.h
+1	-	Copyright (c) 2018 Swedish Institute of Computer Science.
+	esp-idf/components/lwip/lwip/src/include/lwip/priv/mem_priv.h
+1	-	Copyright (c) 2025-2026 <ESPRESSIF SYSTEMS (SHANGHAI) CO., LTD>
+	xiaozhi-esp32/managed_components/espressif__esp_image_effects/include/esp_imgfx_types.h
+1	-	SPDX-FileCopyrightText: 1998-2002 Tensilica Inc.
+	esp-idf/components/xtensa/esp32s3/include/xtensa/config/xt_specreg.h
+1	-	SPDX-FileCopyrightText: 2001 Swedish Institute of Computer Science
+	esp-idf/components/lwip/port/esp32xx/include/arch/cc.h
+1	-	SPDX-FileCopyrightText: 2015, 2016 Intel Corporation.
+	esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/usb/cdc_acm.h
+1	-	copyright (c) Espressif System 2019
+	esp-idf/components/esp_rom/esp32s3/include/esp32s3/rom/opi_flash.h
