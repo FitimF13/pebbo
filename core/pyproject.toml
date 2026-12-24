@@ -48,12 +48,12 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 strict = true
 python_version = "3.12"
 files = ["src", "tests", "tools/routine_probe.py"]
-# The tests also run the probe in tools/, which is not part of the package.
-mypy_path = "tools"
+# The tests also run the probe in tools/ and the check of the printed case, which are not part of the package.
+mypy_path = "tools:../hardware/case"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tools", "tests"]
+pythonpath = ["tools", "../hardware/case", "tests"]
 # Load the worker rules even when pytest hasn't discovered tests/conftest.py yet.
 addopts = "-p parallel --allow-hosts=127.0.0.1,::1"
 
