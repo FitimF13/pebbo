@@ -23,9 +23,13 @@ from pebbo.people.speaker import (
 from pebbo.presence import presence_for
 from pebbo.routines.talk import RoutineTalk
 from pebbo.store import Person, Store
+from pebbo.voice.wake import begins_with_call
 
 # An uncertain short turn does not turn a recognised person into a guest.
 _SECONDS_TO_LOSE_IDENTITY = 3.0
+# "Hey Pebbo" before a pause may stay unrecognised if it is not longer than this. An estimate,
+# not measured: long enough for the call, too short for a request after it.
+_CALL_SECONDS = 1.0
 # Stretches of speech remembered for one turn. While Pebbo sleeps there can be many.
 _MAX_VOICES = 50
 
@@ -55,16 +59,12 @@ class Voice:
     whole: bool = True
     # Whether the identification has finished. Until then nothing is known about the voice.
     done: bool = False
-    too_short: bool = False
-    # No match, but too short and too close to a known voice to be someone else for sure.
-    unclear: bool = False
-    # The person the voice itself matched, never one carried over from the turn before. ``None``
-    # for a guest, an unclear voice and while the identification is still running.
-    person_id: int | None = None
     # What this stretch of speech sounded like on its own, without the stretches before it, if
     # it was long enough to tell: the person it matched, or clearly nobody Pebbo knows.
     own_person_id: int | None = None
     own_guest: bool = False
+    # How long this stretch of speech was, without the silence before it.
+    seconds: float = 0.0
 
     def other_than(self, person_id: int) -> bool:
         """Whether this stretch of speech on its own was clearly not the person's voice."""
@@ -82,6 +82,8 @@ class SpokenTurn:
 
     message: dict[str, Any]
     voices: list[Voice]
+    # Voices of the turn before whose words may have come too late for it, and be in this one.
+    late: list[Voice] = field(default_factory=list)
     # Whether the forget tool ran for this turn.
     forgets: bool = False
     # Whom the turn was from when Pebbo handled it, see :meth:`settle`.
@@ -96,39 +98,42 @@ class SpokenTurn:
         keeps the person through a short unclear turn. This decides what is kept as the
         person's words, so an open, unclear or mixed identification counts as no.
         """
-        return (
-            bool(self.voices)
-            and all(voice.known and voice.fresh for voice in self.voices)
-            and all(voice.too_short or voice.person_id == person_id for voice in self.voices)
-            and not self.voices[-1].too_short
-            and not any(voice.other_than(person_id) for voice in self.voices)
-        )
+        return all(voice.fresh for voice in self.voices) and self._recognised(self.voices, person_id)
 
     def confirms(self, person_id: int) -> bool:
         """Whether the speech of this turn was recognised as the person's own voice.
 
         This decides what Pebbo does for the person and what of theirs the language model gets
-        to see (decision 151). The last stretch of speech must have matched them on its own, or
-        the speech of the turn identified together, with no audio from an earlier turn in it.
-        A short start that is unclear on its own, such as "Hey Pebbo" before a pause, is fine.
-        A stretch that on its own is clearly someone else's is not, and neither is one that is
-        still being identified or was not heard completely: what is not known yet, or never
-        will be, may be someone else. Speech from before a longer silence is not part of the
+        to see (decisions 151 and 160). Speech from before a longer silence is not part of the
         turn: unlike a quote (:meth:`spoken_by`), a request should not fail because the
         television ran a minute ago.
         """
         start = len(self.voices) - 1
         while start > 0 and self.voices[start].joined:
             start -= 1
-        speech = self.voices[max(start, 0) :]
-        if not speech or not all(voice.known for voice in speech):
+        return self._recognised(self.voices[max(start, 0) :], person_id)
+
+    def _recognised(self, speech: list[Voice], person_id: int) -> bool:
+        """Whether each stretch of speech matched the person on its own.
+
+        Together with a longer sentence of theirs, a few words of someone else still sound like
+        the person. So what several stretches sound like together is no evidence, and neither
+        is a stretch that is too short or unclear, still being identified or not heard
+        completely. The one exception is the call before a pause: a turn that begins with "Hey
+        Pebbo" may begin with a moment of unclear speech, because a call alone asks for nothing.
+        """
+        if not all(voice.known for voice in (*self.late, *speech)):
             return False
-        if any(voice.other_than(person_id) for voice in speech):
+        own = [voice.own_person_id == person_id for voice in speech]
+        if True not in own or any(voice.own_person_id != person_id for voice in self.late):
             return False
-        return speech[-1].own_person_id == person_id or (
-            speech[-1].person_id == person_id
-            and all(voice.fresh for voice in speech)
-            and all(voice.too_short or voice.unclear or voice.person_id == person_id for voice in speech)
+        first = own.index(True)
+        call = speech[:first]
+        if not all(own[first:]) or any(voice.other_than(person_id) for voice in call):
+            return False
+        return not call or (
+            sum(voice.seconds for voice in call) <= _CALL_SECONDS
+            and begins_with_call(str(self.message.get("content")))
         )
 
     def settle(self, person_id: int | None) -> None:
@@ -191,6 +196,8 @@ class ConversationState:
     turns: list[SpokenTurn] = field(default_factory=list)
     # Grows with every turn and conversation, so audio can be told apart by the turn it is from.
     turn_count: int = 0
+    # Grows when a conversation ends, so what is still running for it leaves the next one alone.
+    conversation: int = 0
     _voices: list[Voice] = field(default_factory=list)
     _heard: int = 0
     _applied: int = 0
@@ -198,6 +205,12 @@ class ConversationState:
     _identifying: set[asyncio.Task[None]] = field(default_factory=set)
     # Whether someone is speaking right now, as far as the speaker tap knows.
     _speaking: bool = False
+    # Whether someone has spoken since the newest words that were transcribed, and whose words
+    # may therefore still have been on their way when the last turn began.
+    _behind: bool = False
+    _late: list[Voice] = field(default_factory=list)
+    # The voice epoch (see ``Person``) under which each person was recognised in this conversation.
+    _epochs: dict[int, int] = field(default_factory=dict)
 
     @property
     def is_guest(self) -> bool:
@@ -206,6 +219,60 @@ class ConversationState:
     def history_person(self) -> Person | None:
         """The person the conversation in the context belongs to, ``None`` if only guests spoke."""
         return self.store.person(self.history_owner) if self.history_owner is not None else None
+
+    def still(self, person: Person) -> Person | None:
+        """The person as they are now, ``None`` once what they were recognised by is gone.
+
+        In a spoken conversation that is their stored voice, which ends with the profile. A
+        chat belongs to a pairing, which the chat checks itself.
+        """
+        now = self.store.person(person.id)
+        return now if now is not None and (self.by_phone or now.voice_epoch == person.voice_epoch) else None
+
+    def drop_ended(self) -> set[tuple[int, int]]:
+        """Let go of everyone whose profile or voice was removed since they were recognised.
+
+        Their number may belong to someone else by now. Nothing they said, asked for or were
+        asked counts any more, for nobody. Returns the numbers and voice epochs that are valid.
+        """
+        people = {person.id: person for person in self.store.people()}
+        if self.person is not None:
+            self._epochs.setdefault(self.person.id, self.person.voice_epoch)
+        ended = {
+            person_id
+            for person_id, epoch in self._epochs.items()
+            if person_id not in people or people[person_id].voice_epoch != epoch
+        }
+        if ended:
+            logger.info("Someone in this conversation was removed or their voice deleted")
+            self._let_go(ended)
+        if self.person is not None:
+            self.person = people[self.person.id]
+        return {(person.id, person.voice_epoch) for person in people.values()}
+
+    def _let_go(self, ended: set[int]) -> None:
+        for person_id in ended:
+            del self._epochs[person_id]
+        self.people_in_conversation -= ended
+        for voice in (*self._voices, *self._late, *(voice for turn in self.turns for voice in turn.voices)):
+            if voice.own_person_id in ended:
+                voice.own_person_id, voice.whole = None, False
+        for turn in self.turns:
+            turn.acts_for = None if turn.acts_for in ended else turn.acts_for
+            turn.surely_from = None if turn.surely_from in ended else turn.surely_from
+        question = self.routines.question
+        speaking = {self.history_owner, self.person.id if self.person is not None else None}
+        if ended & (speaking | {question.person_id if question is not None else None}):
+            # Also what is still being thought about for them, see RoutineTalk.
+            self.routines.end()
+            self.routines = RoutineTalk()
+        if self.person is not None and self.person.id in ended:
+            self.person, self.score = None, 0.0
+        if self.history_owner in ended:
+            self.history_owner = None
+        # Numbers of deleted facts come back as well, and a deleted voice may be introduced again.
+        self.created_memories.clear()
+        self.claimed_names.clear()
 
     def surely(self, person_id: int) -> bool:
         """Whether the last message is certainly from this person, not just carried over to them."""
@@ -219,7 +286,20 @@ class ConversationState:
 
     def speech_began(self) -> None:
         """Someone started to speak. Until their audio is in, nobody knows who it is."""
-        self._speaking = True
+        self._speaking = self._behind = True
+
+    def words_arrived(self, latest: bool) -> None:
+        """Speech was transcribed. ``latest`` is false if someone has spoken again since then."""
+        self._behind = self._speaking or not latest
+
+    def words_dropped(self, latest: bool) -> None:
+        """The words transcribed until now, such as a "mhm" while Pebbo speaks, are in no turn.
+
+        So it does not matter who said them. Unless someone has spoken again: whose words were
+        dropped is not known then, and all voices stay.
+        """
+        if latest:
+            self._voices, self._late = [], []
 
     def begin_turn(self, message: dict[str, Any]) -> SpokenTurn:
         """Tie the voices heard since the last turn to this one."""
@@ -228,8 +308,9 @@ class ConversationState:
             if self._speaking:
                 # The turn arrives while its speech is still being heard. That audio is not
                 # part of what was identified, so the turn is nobody's for sure.
-                voices.append(Voice(self._heard, fresh=False, whole=False, done=True, too_short=True))
-            self.turns.append(SpokenTurn(message, voices))
+                voices.append(Voice(self._heard, fresh=False, whole=False, done=True))
+            self.turns.append(SpokenTurn(message, voices, late=self._late))
+            self._late = [*self._late, *voices] if self._behind else []
             self.turn_count += 1
         return self.turns[-1]
 
@@ -258,6 +339,7 @@ class ConversationState:
         fresh: bool = True,
         alone: np.ndarray | None = None,
         whole: bool = True,
+        seconds: float | None = None,
     ) -> None:
         """Identify the speaker of an utterance without blocking the audio pipeline.
 
@@ -265,13 +347,16 @@ class ConversationState:
         not all of the speech since. When they also hold the stretches of speech heard just
         before, ``alone`` is the newest stretch without them. It is identified on its own as
         well, so that a second voice does not pass as the first. ``whole`` is false when the
-        newest stretch was not heard completely or lies in more than one turn.
+        newest stretch was not heard completely or lies in more than one turn. ``seconds`` is
+        how long it was, if its audio also holds the silence before it.
         """
         self._speaking = False
         if self.recognizer is None:
             return
         self._heard += 1
-        voice = Voice(self._heard, fresh and whole, joined=alone is not None, whole=whole)
+        if seconds is None:
+            seconds = len(samples if alone is None else alone) / SAMPLE_RATE
+        voice = Voice(self._heard, fresh and whole, joined=alone is not None, whole=whole, seconds=seconds)
         self._voices.append(voice)
         if len(self._voices) > _MAX_VOICES:
             # Which voices were left out is no longer known, so this turn is nobody's for sure.
@@ -299,6 +384,7 @@ class ConversationState:
         if recognizer is None:
             return
         seconds = len(samples) / SAMPLE_RATE
+        before = {person.id: person.voice_epoch for person in self.store.people()}
 
         def identify() -> tuple[Identification | None, Identification | None]:
             # Speech of which no audio arrived is too short to say anything about.
@@ -312,9 +398,13 @@ class ConversationState:
         finally:
             # Also after a failure: an open identification would otherwise look like a running one.
             voice.done = True
-        voice.too_short = result is None
-        voice.person_id = result.person_id if result is not None else None
-        voice.unclear = result is not None and _unclear(result, seconds)
+        valid = self.drop_ended()
+        matched = {r.person_id for r in (result, own) if r is not None and r.person_id is not None}
+        if any((person_id, before.get(person_id)) not in valid for person_id in matched):
+            # It matched a voice that was deleted meanwhile. The number may be someone else's now.
+            voice.whole = False
+            return
+        self._epochs.update((person_id, before[person_id]) for person_id in matched)
         if own is not None:
             voice.own_person_id = own.person_id
             voice.own_guest = own.person_id is None and not _unclear(
@@ -367,8 +457,10 @@ class ConversationState:
         self.routines.end()
         self.routines = RoutineTalk()
         self.turns.clear()
-        self._voices = []
+        self._voices, self._late, self._behind = [], [], False
+        self._epochs.clear()
         self._speaking = False
         self.turn_count += 1
+        self.conversation += 1
         # An identification still running belongs to the conversation that ended.
         self._applied = self._heard

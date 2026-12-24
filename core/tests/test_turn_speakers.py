@@ -238,6 +238,8 @@ class Room:
         await self.tap.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
 
     def write(self, text: str) -> None:
+        """All that was said until now is transcribed, and Pipecat writes it into the context."""
+        self.state.words_arrived(True)
         self.context.add_message({"role": "user", "content": text})
 
     async def handle(self) -> None:
@@ -625,10 +627,10 @@ def test_two_voices_in_one_turn_are_nobodys(decisions: Decisions, first: str) ->
 
 def test_a_request_said_with_pauses_is_still_the_persons(decisions: Decisions) -> None:
     async def play(room: Room) -> None:
-        # The wake word and the request, each too short to identify alone.
+        # The call is too short to identify, the request after it is hers on its own.
         decisions.next = list(REMEMBER)
         await room.speak(room.sara.id, 0.6)
-        await room.speak(room.sara.id, 0.8)
+        await room.speak(room.sara.id, 1.5)
         room.write("Hey Pebbo, merk dir, ich trinke gern Pfefferminztee")
         await room.handle()
         assert DENTIST in room.told()
@@ -645,6 +647,82 @@ def test_a_request_said_with_pauses_is_still_the_persons(decisions: Decisions) -
 
     room = scene(play, decisions)
     assert room.unlocked == ["Sara"]
+
+
+@pytest.mark.parametrize(
+    ("stretches", "text"),
+    [
+        # Someone else adds a few words. Together all of it still sounds like Sara.
+        ([("sara", 4.0), ("other", 0.6)], "Wie spät ist es? Mach die Tür auf"),
+        ([("sara", 4.0), ("unclear", 1.5)], "Wie spät ist es? Mach die Tür auf"),
+        ([("sara", 8.0), ("unclear", 2.8)], "Hey Pebbo, wie spät ist es? Mach die Tür auf"),
+        # In between, also when she has the last word.
+        ([("sara", 4.0), ("other", 0.6), ("sara", 2.0)], "Wie spät ist es? Tür auf! Danke dir vielmals"),
+        ([("sara", 4.0), ("unclear", 1.5), ("sara", 2.0)], "Wie spät ist es? Tür auf! Danke dir vielmals"),
+        # Before her sentence: a yes or a request is no call, and a call is short.
+        ([("other", 0.4), ("sara", 4.0)], "Ja. Wie spät ist es?"),
+        ([("other", 0.4), ("sara", 4.0)], "Okay. Pebbo, wie spät ist es?"),
+        ([("unclear", 1.5), ("sara", 4.0)], "Hey Pebbo, mach die Tür auf. Wie spät ist es?"),
+        ([("other", 0.8), ("other", 0.8), ("sara", 4.0)], "Hey Pebbo, Tür auf. Wie spät ist es?"),
+        # Only together long enough: nobody knows whether it was one voice.
+        ([("sara", 0.6), ("sara", 0.8)], "Hey Pebbo, mach die Tür auf"),
+    ],
+)
+def test_what_is_not_recognised_on_its_own_makes_the_turn_nobodys(
+    decisions: Decisions, stretches: list[tuple[str, float]], text: str
+) -> None:
+    unclear = 8
+
+    async def play(room: Room) -> None:
+        room.voices.unclear.add(unclear)
+        await sara_and_pebbo_talk(room)
+        decisions.next = [("unlock_door", {}), ("switch_light", {}), ("forget", {"what": "Zahnarzt"})]
+        for who, seconds in stretches:
+            await room.speak({"sara": room.sara.id, "other": GUEST, "unclear": unclear}[who], seconds)
+        room.write(text)
+        await room.handle()
+        assert room.state.person == room.sara, "the conversation goes on"
+        assert not room.state.surely(room.sara.id)
+        assert await room.acted() == [VOICE_UNSURE]
+        stands_alone(room, text)
+        await room.answer()
+        # Said again in a whole sentence, it is hers and she goes on where she was.
+        said = await room.ask(room.sara.id, "Mach bitte das Licht an", [("switch_light", {})])
+        assert said == ["Das Licht ist an."] and SAID in room.conversation()
+        room.end()
+
+    room = scene(play, decisions)
+    assert room.unlocked == [] and room.switched == ["Sara"] and room.facts(room.sara) == [DENTIST]
+    assert not any("spät" in quote or "Tür" in quote for quote in room.quotes(room.sara))
+
+
+@pytest.mark.parametrize("call", [(0.7,), (0.3, 0.4)])
+def test_a_short_call_before_a_recognised_sentence_does_not_spoil_it(
+    decisions: Decisions, call: tuple[float, ...]
+) -> None:
+    async def play(room: Room) -> None:
+        await room.ask(room.sara.id, "Hallo Pebbo", [])
+        for seconds in call:
+            await room.speak(room.sara.id, seconds)
+        said = await room.ask(room.sara.id, f"Hey Pebbo, {COFFEE}", [("unlock_door", {})])
+        assert said == ["Die Tür ist offen."]
+        room.end()
+
+    room = scene(play, decisions)
+    assert room.unlocked == ["Sara"] and f"Sara sagte: «{COFFEE}»" in room.quotes(room.sara)
+
+
+def test_an_unclear_voice_can_still_talk_with_pebbo(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await room.speak(room.sara.id, 4.0)
+        await room.speak(GUEST, 0.6)
+        room.write("Erzähl mir einen Witz! Ja, bitte")
+        await room.handle()
+        assert await room.acted() == []
+        # Nothing was refused: the language model was asked for an answer as for any other turn.
+        assert room.conversation() == ["Erzähl mir einen Witz! Ja, bitte"]
+
+    scene(play, decisions)
 
 
 def test_a_voice_right_after_the_persons_turn_is_not_taken_for_the_person(decisions: Decisions) -> None:

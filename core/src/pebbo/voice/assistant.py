@@ -86,10 +86,10 @@ CUT_OFF = ToolResult(ok=False, outcome="cut off")
 # Pebbo answers without the tool sources' context (such as device states) rather than wait longer.
 _SOURCE_CONTEXT_TIMEOUT_SECONDS = 1.5
 # The parts of a spoken conversation next to those of recognised people, who are named by
-# their number: what guests said and heard, and what no later turn may see.
+# their number and voice epoch: what guests said and heard, and what no later turn may see.
 _GUESTS: Literal["guests"] = "guests"
 _NOBODY: Literal["nobody"] = "nobody"
-_Part = int | Literal["guests", "nobody"]
+_Part = tuple[int, int] | Literal["guests", "nobody"]
 
 
 def context_message(
@@ -360,10 +360,19 @@ class ActionAgent:
         When the decision fails, nothing is done and the results hold :data:`UNDECIDED`. A
         sentence about a routine only does that (see :func:`pebbo.routines.tools.one_step`);
         anything else the agent picked is left out, noted as :data:`LEFT_OUT`.
+
+        A person whose profile or voice was removed gets nothing done from then on, and what
+        was already found out for them is not said.
         """
-        tool_context = ToolContext(
-            self._state.store, person, self._state, unsure=unsure, allowed=self._allowed
-        )
+
+        def allowed() -> bool:
+            return (self._allowed is None or self._allowed()) and (
+                person is None or self._state.still(person) is not None
+            )
+
+        if not allowed():
+            return []
+        tool_context = ToolContext(self._state.store, person, self._state, unsure=unsure, allowed=allowed)
         last = messages[-1] if messages else {}
         if last.get("role") == "user" and isinstance(last.get("content"), str):
             self._state.last_utterance = last["content"]
@@ -375,7 +384,7 @@ class ActionAgent:
             results += await self._decide_and_act(person, messages, tool_context)
         if results:
             logger.info("Actions: {}", ", ".join(f"{name} ({result.outcome})" for name, result in results))
-        return results
+        return results if allowed() else []
 
     async def _decide_and_act(
         self, person: Person | None, messages: list[dict[str, Any]], context: ToolContext
@@ -398,7 +407,7 @@ class ActionAgent:
             return [("decision", UNDECIDED)]
         if person is not None:
             # Deciding takes a moment. The person's role or phone may have changed since.
-            context.person = self._state.store.person(person.id)
+            context.person = self._state.still(person)
             if context.person is None or self._state.ended:
                 return []
         chosen, left_out = one_step(calls)
@@ -481,7 +490,7 @@ class ActionAgent:
             state.pending_name = None
             return None
         name = state.pending_name
-        if name is None or state.unknown_embedding is None or name in state.claimed_names:
+        if name is None or context.voice is None or name in state.claimed_names:
             return None
         return claim_voice(context, name)
 
@@ -583,6 +592,7 @@ class PersonalContext(FrameProcessor):
         await self._state.settled()
         if self._gone(context):
             return
+        self._let_go_of_removed(context)
         # Read once for the whole turn: a voice identified from now on is the next turn's.
         person = self._state.person
         if self._turn is not None:
@@ -595,7 +605,9 @@ class PersonalContext(FrameProcessor):
             self._unsure = person is not None and self._speaker is None
             if self._unsure:
                 logger.info("The voice of this turn is not surely the person's, nothing personal is used")
-            self._part = self._speaker.id if self._speaker else _NOBODY if self._unsure else _GUESTS
+            self._part = _NOBODY if self._unsure else _GUESTS
+            if self._speaker is not None:
+                self._part = (self._speaker.id, self._speaker.voice_epoch)
             self._note_what_pebbo_said()
             self._restore_interrupted_answer(context)
             self._keep_history_private(context)
@@ -613,12 +625,11 @@ class PersonalContext(FrameProcessor):
             task.add_done_callback(self._background.discard)
         elif self._turn is None:
             self._speaker, self._unsure, self._part = None, False, _NOBODY
-        speaker, unsure = self._speaker, self._unsure
-        text = context_for(
-            self._state.store, speaker, unsure=unsure, extra=await self._agent.source_context(speaker)
-        )
+        extra = await self._agent.source_context(self._speaker)
         if self._gone(context):
             return
+        self._let_go_of_removed(context)
+        text = context_for(self._state.store, self._speaker, unsure=self._unsure, extra=extra)
         # Nothing waits from here to the push, so the model gets what was just put together.
         self._note_what_pebbo_said()
         if new:
@@ -633,6 +644,28 @@ class PersonalContext(FrameProcessor):
     def _gone(self, context: LLMContext) -> bool:
         """Whether the conversation ended while Pebbo waited. Its turn is not handled any more."""
         return self._turn is not None and not any(m is self._turn for m in context.get_messages())
+
+    def _let_go_of_removed(self, context: LLMContext) -> None:
+        """Remove the part of a person whose profile or voice was removed (decision 160).
+
+        It is not summarised: the person is gone, or nobody knows any more whether it was them.
+        If that happens while their turn is handled, the turn goes on as nobody's.
+        """
+        valid = self._state.drop_ended()
+        ended = {
+            key for key, (_, part) in self._parts.items() if isinstance(part, tuple) and part not in valid
+        }
+        if isinstance(self._part, tuple) and self._part not in valid:
+            self._speaker, self._unsure, self._part = None, True, _NOBODY
+            if self._turn is not None and self._turn is self._handled:
+                self._parts[id(self._turn)] = (self._turn, _NOBODY)
+                ended.discard(id(self._turn))
+        if not ended:
+            return
+        context.set_messages([m for m in context.get_messages() if id(m) not in ended])
+        self._state.turns = [turn for turn in self._state.turns if id(turn.message) not in ended]
+        for key in ended:
+            del self._parts[key]
 
     def _for_a_guess(self, frame: LLMContextFrame) -> LLMContextFrame:
         """A guess at a turn that is not over is answered like a turn that is nobody's for sure."""
@@ -697,8 +730,10 @@ class PersonalContext(FrameProcessor):
     def end_conversation(self, context: LLMContext) -> None:
         """Hand the finished conversation over for its summary and start the next one fresh.
 
-        Only a recognised person's conversation is kept. Guests' small talk is not.
+        Only a recognised person's conversation is kept. Guests' small talk is not, and neither
+        is the conversation of someone who was removed, whoever has their number now.
         """
+        self._let_go_of_removed(context)
         person = self._state.history_person()
         messages = self._with_speakers(context.get_messages(), person) if person is not None else []
         context.set_messages([])
@@ -726,7 +761,7 @@ class PersonalContext(FrameProcessor):
         if self._part == _NOBODY:
             return
         owner = state.history_owner
-        speaker = self._part if isinstance(self._part, int) else None
+        speaker = self._part[0] if isinstance(self._part, tuple) else None
         if (owner is not None and speaker != owner) or (state.history_guest and speaker is not None):
             previous = state.store.person(owner) if owner is not None else None
             # Everything filed so far. The new turn is not, and neither is a sentence that

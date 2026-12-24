@@ -97,6 +97,9 @@ class Person:
     role: Role
     voice_enabled: bool
     voice_samples: int
+    # Grows when this number's stored voice is deleted or the person is removed. The database
+    # gives the numbers of removed people away again, so a conversation compares both.
+    voice_epoch: int = 0
 
 
 @dataclass(frozen=True)
@@ -169,6 +172,8 @@ class Store:
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
+        # In memory only, like the conversations that compare them.
+        self._voice_epochs: dict[int, int] = {}
         with self._lock:
             self._db.execute("PRAGMA foreign_keys = ON")
             # What a changed or removed row held is overwritten in its place instead of only released.
@@ -208,7 +213,7 @@ class Store:
                 "SELECT p.*, COALESCE(v.samples, 0) AS samples FROM people p "
                 "LEFT JOIN voiceprints v ON v.person_id = p.id ORDER BY p.id"
             ).fetchall()
-        return [self._person(row) for row in rows]
+            return [self._person(row) for row in rows]
 
     def person(self, person_id: int) -> Person | None:
         with self._lock:
@@ -217,7 +222,7 @@ class Store:
                 "LEFT JOIN voiceprints v ON v.person_id = p.id WHERE p.id = ?",
                 (person_id,),
             ).fetchone()
-        return self._person(row) if row else None
+            return self._person(row) if row else None
 
     def find_person(self, name: str) -> Person | None:
         wanted = name.strip().lower()
@@ -244,15 +249,23 @@ class Store:
                     "UPDATE people SET voice_enabled = ? WHERE id = ?", (int(voice_enabled), person_id)
                 )
                 if not voice_enabled:
-                    self._db.execute("DELETE FROM voiceprints WHERE person_id = ?", (person_id,))
+                    self._delete_voice(person_id)
 
     def remove_person(self, person_id: int) -> None:
         with self._lock, self._db:
+            self._delete_voice(person_id)
             self._db.execute("DELETE FROM people WHERE id = ?", (person_id,))
 
-    @staticmethod
-    def _person(row: sqlite3.Row) -> Person:
-        return Person(row["id"], row["name"], row["role"], bool(row["voice_enabled"]), int(row["samples"]))
+    def _person(self, row: sqlite3.Row) -> Person:
+        """Call it with the lock held, so the row and the epoch belong together."""
+        return Person(
+            row["id"],
+            row["name"],
+            row["role"],
+            bool(row["voice_enabled"]),
+            int(row["samples"]),
+            self._voice_epochs.get(row["id"], 0),
+        )
 
     # Voices ---------------------------------------------------------------
 
@@ -265,18 +278,29 @@ class Store:
             ).fetchall()
         return {row["person_id"]: (_vector(row["embedding"]), int(row["samples"])) for row in rows}
 
-    def save_voiceprint(self, person_id: int, embedding: np.ndarray, samples: int) -> None:
+    def save_voiceprint(
+        self, person_id: int, embedding: np.ndarray, samples: int, *, epoch: int | None = None
+    ) -> bool:
+        """Store a voice. With ``epoch`` only if no voice of this number was deleted since."""
         with self._lock, self._db:
+            if epoch is not None and self._voice_epochs.get(person_id, 0) != epoch:
+                return False
             self._db.execute(
                 "INSERT INTO voiceprints (person_id, embedding, samples, updated_at) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(person_id) DO UPDATE SET embedding = excluded.embedding, "
                 "samples = excluded.samples, updated_at = excluded.updated_at",
                 (person_id, embedding.astype(np.float32).tobytes(), samples, time.time()),
             )
+        return True
 
     def reset_voice(self, person_id: int) -> None:
         with self._lock, self._db:
-            self._db.execute("DELETE FROM voiceprints WHERE person_id = ?", (person_id,))
+            self._delete_voice(person_id)
+
+    def _delete_voice(self, person_id: int) -> None:
+        """Call it with the lock held. What was recognised by this voice no longer counts."""
+        self._voice_epochs[person_id] = self._voice_epochs.get(person_id, 0) + 1
+        self._db.execute("DELETE FROM voiceprints WHERE person_id = ?", (person_id,))
 
     def add_voice_claim(self, claimed_name: str, embedding: np.ndarray) -> VoiceClaim:
         person = self.find_similar_person(claimed_name)
@@ -314,12 +338,23 @@ class Store:
 
     # Memories -------------------------------------------------------------
 
-    def add_memory(self, person_id: int | None, kind: MemoryKind, text: str, source: str = "said") -> Memory:
+    def add_memory(
+        self,
+        person_id: int | None,
+        kind: MemoryKind,
+        text: str,
+        source: str = "said",
+        *,
+        epoch: int | None = None,
+    ) -> Memory:
+        """Keep a memory. With ``epoch``, raises ``LookupError`` if this number's voice was deleted since."""
         text = " ".join(text.split())
         if not text:
             raise ValueError("A memory needs text.")
         now = time.time()
         with self._lock, self._db:
+            if epoch is not None and person_id is not None and self._voice_epochs.get(person_id, 0) != epoch:
+                raise LookupError("The voice this was recognised by was deleted.")
             cursor = self._db.execute(
                 "INSERT INTO memories (person_id, kind, text, source, created_at) VALUES (?, ?, ?, ?, ?)",
                 (person_id, kind, text, source, now),

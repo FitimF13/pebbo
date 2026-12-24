@@ -66,15 +66,36 @@ class ToolContext:
     # Pebbo assumes a known person is speaking, but did not surely hear their voice in this
     # turn. ``person`` is then ``None``: nothing is done for them or read about them.
     unsure: bool = False
-    # Asked right before a tool runs. ``False`` once whoever asked lost the right to, for
-    # example a phone that was unpaired while the model decided. Then nothing runs.
+    # Asked right before a tool runs, see :meth:`stands`. ``False`` once whoever asked lost the
+    # right to, for example a phone that was unpaired, or a person whose profile or voice was
+    # removed, while the model decided. Then nothing runs.
     allowed: Callable[[], bool] | None = None
     # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
     # turn: it may end while a tool still runs, and its question must not reach the next conversation.
     talk: Any = field(init=False)
+    # The unknown voice at the start of the turn. Whoever speaks while a tool is decided on has another.
+    voice: Any = field(init=False)
+    _conversation: int = field(init=False)
+    _turn: int = field(init=False)
 
     def __post_init__(self) -> None:
         self.talk = getattr(self.state, "routines", None)
+        self.voice = getattr(self.state, "unknown_embedding", None)
+        self._conversation = getattr(self.state, "conversation", 0)
+        self._turn = getattr(self.state, "turn_count", 0)
+
+    def same_conversation(self) -> bool:
+        """Whether the conversation the tool was asked for in still goes on. What the state
+        holds belongs to the next one otherwise."""
+        return self.state is not None and getattr(self.state, "conversation", 0) == self._conversation
+
+    def same_turn(self) -> bool:
+        """Whether nobody has said anything new since the tool was asked for."""
+        return self.same_conversation() and getattr(self.state, "turn_count", 0) == self._turn
+
+    def stands(self) -> bool:
+        """Whether whoever asked still may. Ask again after every wait, right before acting."""
+        return self.allowed is None or self.allowed()
 
 
 @dataclass
@@ -233,12 +254,12 @@ class ToolRegistry:
         return ToolResult("" if consent == "question" else NOT_WANTED, ok=False, outcome="unwanted")
 
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
-        """Run a tool after checking that the context still stands, the permission and, in a
-        conversation, the consent. Never raises."""
+        """Run a tool after checking the permission and, in a conversation, the consent. Whether
+        the context still stands is checked first and last. Never raises."""
         tool = self._tools.get(name)
         if tool is None:
             return ToolResult(ok=False, outcome="unknown")
-        if context.allowed is not None and not context.allowed():
+        if not context.stands():
             return ToolResult(ok=False, outcome="revoked")
         denied = self.denial(tool, context)
         if denied is not None:
@@ -246,7 +267,11 @@ class ToolRegistry:
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
         try:
             unwanted = await self._without_consent(tool, arguments, context)
-            return unwanted if unwanted is not None else await tool.run(context, arguments)
+            if unwanted is not None:
+                return unwanted
+            if not context.stands():  # The second look took a moment.
+                return ToolResult(ok=False, outcome="revoked")
+            return await tool.run(context, arguments)
         except Exception as error:
             logger.exception("Tool {} failed", name)
             return ToolResult(

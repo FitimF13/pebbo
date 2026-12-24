@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 from difflib import SequenceMatcher
 
 from loguru import logger
@@ -114,6 +115,18 @@ def addresses_pebbo(text: str) -> bool:
     return False
 
 
+def begins_with_call(text: str) -> bool:
+    """Return whether the very first words are Pebbo's name, alone or after a greeting.
+
+    "Okay" is not taken for a greeting here, because on its own it is a yes.
+    """
+    tokens = _WORD.findall(text.lower())
+    if not tokens:
+        return False
+    name = 1 if tokens[0] in GREETINGS - {"ok", "okay"} else 0
+    return greeting_with_name(tokens[0]) or (name < len(tokens) and _name_length(tokens, name) > 0)
+
+
 def _name_length(tokens: list[str], index: int) -> int:
     """How many words at ``index`` form the name: 1, 2 for a split name such as "Pei Bo", or 0."""
     token = tokens[index]
@@ -182,10 +195,20 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
 
     While awake, "Stopp" or "Ruhe" ends the conversation at once without an answer, and a
     goodbye ends it after Pebbo has said goodbye.
+
+    ``on_dropped`` runs when speech is ignored because Pebbo sleeps, with whether its transcript
+    is of the latest speech.
     """
 
-    def __init__(self, *, timeout: float, fragment_seconds: float = 4.0) -> None:
+    def __init__(
+        self,
+        *,
+        timeout: float,
+        fragment_seconds: float = 4.0,
+        on_dropped: Callable[[bool], None] | None = None,
+    ) -> None:
         super().__init__(phrases=["hey pebbo"], timeout=timeout)
+        self._on_dropped = on_dropped
         self._fragment = ""
         self._fragment_at = 0.0
         self._fragment_seconds = fragment_seconds
@@ -211,7 +234,10 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
             elif self._farewell == "heard" and time.monotonic() - self._farewell_at > _FAREWELL_REPLY_SECONDS:
                 self.go_to_sleep()  # No goodbye came, end the conversation anyway.
                 return None
-        return await super().process_frame(frame)
+        result = await super().process_frame(frame)
+        if isinstance(frame, TranscriptionFrame) and self.asleep and self._on_dropped is not None:
+            self._on_dropped(frame.finalized)
+        return result
 
     @property
     def asleep(self) -> bool:

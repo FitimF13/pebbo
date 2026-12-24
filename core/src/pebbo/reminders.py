@@ -71,6 +71,10 @@ class ReminderScheduler:
         now = now or time.time()
         delivered = 0
         for reminder in self._store.due_reminders(now):
+            # Saying the one before took a moment. Its person may be gone and their number, or
+            # the reminder's, given to someone else.
+            if self._store.reminder_by_id(reminder.id) != reminder:
+                continue
             text = reminder_text(reminder, self._store.person(reminder.person_id), now)
             for speak in list(self._speakers):
                 await speak(text)

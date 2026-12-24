@@ -94,7 +94,13 @@ class SpeakerRecognizer:
         return Identification(person_id, score, embedding)
 
     def learn(self, person_id: int, embedding: np.ndarray) -> None:
-        """Strengthen a person's fingerprint with a confident sample."""
+        """Strengthen a person's fingerprint with a confident sample.
+
+        A fingerprint deleted in the meantime does not come back.
+        """
+        person = self._store.person(person_id)
         current = self._store.voiceprints().get(person_id)
-        vector, samples = merged(current[0] if current else None, current[1] if current else 0, embedding)
-        self._store.save_voiceprint(person_id, vector, samples)
+        if person is None or current is None:
+            return
+        vector, samples = merged(*current, embedding)
+        self._store.save_voiceprint(person_id, vector, samples, epoch=person.voice_epoch)

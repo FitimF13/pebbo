@@ -200,9 +200,13 @@ async def run_conversation(
         personal.end_conversation(context)
 
     stt = services.stt()
-    start_strategies: list[object] = [BackchannelAwareTurnStartStrategy(spoken=spoken)]
+    start_strategies: list[object] = [
+        BackchannelAwareTurnStartStrategy(
+            spoken=spoken, on_words=state.words_arrived, on_dropped=state.words_dropped
+        )
+    ]
     if config.require_wake_phrase:
-        wake = PebboWakeStrategy(timeout=config.conversation_timeout)
+        wake = PebboWakeStrategy(timeout=config.conversation_timeout, on_dropped=state.words_dropped)
         stt.asleep = lambda: wake.asleep
 
         @wake.event_handler("on_wake_phrase_detected")

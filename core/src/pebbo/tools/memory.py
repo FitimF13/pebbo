@@ -94,7 +94,7 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     if replaced is not None:
         store.delete_memory(replaced.id)
     memory = store.add_memory(person.id, "fact", fact, source="learned" if quiet else "said")
-    if context.state is not None:
+    if context.same_conversation():
         context.state.created_memories.append(memory.id)
     if replaced is not None:
         return ToolResult(f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact})
@@ -131,9 +131,10 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     candidates = store.facts(person.id)
     # A quote from a conversation could still hold what is to be forgotten, in any wording.
     store.withdraw_summaries(person.id)
-    if context.state is not None:
+    created: list[int] = []
+    if context.same_conversation():
         context.state.note_forget()
-    created = context.state.created_memories if context.state is not None else []
+        created = context.state.created_memories
     target = None
     if what.lower() in _LAST and created:
         target = next((m for m in candidates if m.id == created[-1]), None)
@@ -152,9 +153,10 @@ def claim_voice(context: ToolContext, name: str) -> ToolResult:
     """Link the unknown voice to a name once the person or the owner confirms it."""
     state = context.state
     store = context.store
-    claim = store.add_voice_claim(name, state.unknown_embedding)
-    state.claimed_names.add(name)
-    state.pending_name = None
+    claim = store.add_voice_claim(name, context.voice)
+    if context.same_conversation():
+        state.claimed_names.add(name)
+        state.pending_name = None
     logger.info("Voice claim {} created", claim.id)
     if claim.person_id is None:
         return ToolResult(
@@ -180,9 +182,12 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         return ToolResult(outcome="ignored")
     known = context.store.find_similar_person(name)
     name = known.name if known else name
-    if name in state.claimed_names:
+    if context.same_conversation() and name in state.claimed_names:
         return ToolResult(outcome="pending")
-    if state.unknown_embedding is None:
+    if context.voice is None:
+        if not context.same_turn():
+            # The next voice may be someone else's, so the name must not wait for it.
+            return ToolResult(outcome="ignored")
         state.pending_name = name
         logger.info("Introduction heard, waiting for enough speech to learn the voice")
         return ToolResult(

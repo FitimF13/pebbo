@@ -214,7 +214,9 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
             raise HTTPException(404, "Diese Anfrage gibt es nicht mehr.")
         current = store.voiceprints().get(person.id)
         vector, samples = merged(current[0] if current else None, current[1] if current else 0, taken[1])
-        store.save_voiceprint(person.id, vector, samples)
+        if not store.save_voiceprint(person.id, vector, samples, epoch=person.voice_epoch):
+            # The person or their voice was removed at the same moment. The number may be someone else's.
+            raise HTTPException(404, "Diese Anfrage gibt es nicht mehr.")
 
     @router.delete("/voice-claims/{claim_id}", status_code=204)
     def reject_claim(claim_id: int) -> None:

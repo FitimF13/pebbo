@@ -165,8 +165,11 @@ def keep_summary(store: Store, person: Person, messages: Sequence[dict[str, Any]
                 withdraw_if_asked(store, person, str(message.get("content")))
         if text is None:
             return
-        store.add_memory(person.id, "summary", text, source=QUOTED_SUMMARY)
+        store.add_memory(person.id, "summary", text, source=QUOTED_SUMMARY, epoch=person.voice_epoch)
         store.prune_summaries(person.id)
+    except LookupError:
+        logger.info("No conversation summary: the person or their voice was removed")
+        return
     except Exception:  # The next conversation starts either way.
         logger.exception("Could not store the conversation summary")
         return

@@ -1,0 +1,414 @@
+"""A person or their voice is removed while Pebbo talks with them (decision 160).
+
+The database gives the numbers of removed people away again. Whoever gets one must inherit
+nothing: no sentence, no open question, no running action and no summary. All people and
+voices are synthetic, and the models are stand-ins.
+"""
+
+import asyncio
+import threading
+import time
+from collections.abc import Callable, Coroutine, Iterator
+from typing import Any
+
+import numpy as np
+import pytest
+from clients import local_client
+from test_routine_chat import TEACH, YES, light
+from test_routine_voice import VoiceRoom, play
+from test_turn_speakers import (
+    ANSWERED,
+    COFFEE,
+    DENTIST,
+    LIGHT,
+    REMEMBER,
+    SAID,
+    TENNIS,
+    Decisions,
+    Room,
+    decisions,
+    scene,
+)
+
+from pebbo.app import create_app
+from pebbo.people.speaker import SpeakerRecognizer
+from pebbo.reminders import ReminderScheduler
+from pebbo.routines.tools import NOTHING_OPEN
+from pebbo.store import Person, Store
+from pebbo.tools.registry import GUEST_UNKNOWN, ContextSource, Tool, ToolContext, ToolRegistry, ToolResult
+from pebbo.voice import summary
+from pebbo.voice.summary import keep_summary
+
+__all__ = ["decisions", "play"]  # Fixtures.
+
+pytestmark = pytest.mark.usefixtures("only_stand_in_models")
+
+WAYS = ["replaced", "removed", "voice reset", "voice off"]
+
+
+def end(store: Store, person: Person, how: str) -> Person | None:
+    """End a profile or its voice. Returns who has the number afterwards."""
+    if how == "voice reset":
+        store.reset_voice(person.id)
+    elif how == "voice off":
+        store.update_person(person.id, voice_enabled=False)
+    else:
+        store.remove_person(person.id)
+        if how == "replaced":
+            mia = store.add_person("Mia", "adult")
+            assert mia.id == person.id, "the database gives the number away again"
+    return store.person(person.id)
+
+
+def everything(room: Room) -> str:
+    """All that both models got for the last turn."""
+    assert room.decisions is not None
+    sent = [str(m["content"]) for m in room.sent[-1].get_messages() if isinstance(m, dict)]
+    return " ".join([*sent, *room.decisions.seen[-1], *room.decisions.told[-1][1]])
+
+
+@pytest.mark.parametrize("how", WAYS)
+def test_the_next_turn_knows_nothing_of_whoever_had_the_number(decisions: Decisions, how: str) -> None:
+    async def talk(room: Room) -> None:
+        await room.ask(room.alex.id, SAID, [], answer=ANSWERED)
+        now = end(room.store, room.alex, how)
+        # The voice that has the number now, or a voice nobody has.
+        who = room.alex.id if how == "replaced" else 9
+        said = await room.ask(who, TENNIS, [("switch_light", {})], seconds=4.0)
+        assert room.conversation() == [TENNIS] and decisions.seen[-1] == [TENNIS]
+        assert not any(word in everything(room) for word in ("Quarzlibelle", "Zimtkolibri", "Alex"))
+        assert SAID not in str(room.context.get_messages()), "it is gone, not only hidden"
+        assert decisions.told[-1][0] == ("Mia" if how == "replaced" else "Gast")
+        assert said == (["Das Licht ist an."] if how == "replaced" else [GUEST_UNKNOWN])
+        room.end()
+        if now is not None:
+            assert room.quotes(now) == ([f"Mia sagte: «{TENNIS}»"] if how == "replaced" else [])
+
+    room = scene(talk, decisions)
+    assert not any("Quarzlibelle" in memory.text for memory in room.store.all_memories())
+
+
+@pytest.mark.parametrize("how", WAYS)
+def test_a_conversation_that_ends_afterwards_is_summarised_for_nobody(how: str) -> None:
+    async def talk(room: Room) -> None:
+        await room.turn(room.alex.id, COFFEE)
+        end(room.store, room.alex, how)
+        room.end()
+
+    assert scene(talk).store.all_memories() == []
+
+
+def test_a_summary_being_written_does_not_reach_the_next_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = Store(":memory:")
+    store.add_person("Sara", "owner")
+    alex = store.add_person("Alex", "adult")
+
+    def summarize(*_conversation: Any) -> str:
+        end(store, alex, "replaced")
+        return "Alex sagte: «…»"
+
+    monkeypatch.setattr(summary, "summarize", summarize)
+    keep_summary(store, alex, [])
+    assert store.all_memories() == []
+
+
+def test_removing_someone_else_changes_nothing_for_the_person_who_speaks(decisions: Decisions) -> None:
+    async def talk(room: Room) -> None:
+        await room.ask(room.alex.id, TENNIS, [])
+        await room.ask(room.sara.id, COFFEE, [])
+        question = room.state.routines
+        end(room.store, room.alex, "replaced")
+        assert await room.ask(room.sara.id, "Mach das Licht an", [("switch_light", {})]) == [
+            "Das Licht ist an."
+        ]
+        assert room.conversation() == [COFFEE, "Schön!", "Mach das Licht an"]
+        assert room.state.routines is question
+        room.end()
+
+    room = scene(talk, decisions)
+    assert any(COFFEE in quote for quote in room.quotes(room.sara))
+
+
+@pytest.mark.parametrize("how", WAYS)
+def test_a_voice_being_identified_while_its_person_is_removed_is_nobodys(
+    decisions: Decisions, how: str
+) -> None:
+    async def talk(room: Room) -> None:
+        running = room.hold(room.alex.id)
+        await room.speak(room.alex.id, 4.0)
+        await asyncio.sleep(0)  # The identification has begun, with the voices of that moment.
+        end(room.store, room.alex, how)
+        await room.finish(running)
+        assert room.state.person is None and room.state.people_in_conversation == set()
+        decisions.next = [("switch_light", {})]
+        room.write(SAID)
+        await room.handle()
+        assert await room.acted() == [GUEST_UNKNOWN]
+        assert decisions.told[-1] == ("Gast", [])
+        room.end()
+
+    room = scene(talk, decisions)
+    assert room.switched == [] and room.quotes(room.alex) == []
+
+
+@pytest.mark.parametrize("how", WAYS)
+def test_a_late_identification_does_not_quote_the_next_person(how: str) -> None:
+    async def talk(room: Room) -> None:
+        running = room.hold(room.alex.id)
+        await room.turn(room.alex.id, COFFEE)  # Handled before the voice is known.
+        end(room.store, room.alex, how)
+        await room.finish(running)
+        # Whoever has the number now speaks as well.
+        await room.turn(room.alex.id, "Danke Pebbo")
+        room.end()
+
+    assert not any("Kaffee" in memory.text for memory in scene(talk).store.all_memories())
+
+
+@pytest.mark.parametrize("how", WAYS)
+def test_removing_the_person_while_pebbo_decides_stops_the_action(decisions: Decisions, how: str) -> None:
+    async def talk(room: Room) -> None:
+        deciding = decisions.hold()
+        decisions.next = [*REMEMBER, ("switch_light", {})]
+        await room.speak(room.alex.id)
+        room.write("Merk dir, ich trinke gern Pfefferminztee, und mach das Licht an")
+        await room.handle()
+        end(room.store, room.alex, how)
+        deciding.set()
+        assert await room.acted() == [], "there is nobody left to tell"
+
+    room = scene(talk, decisions)
+    assert room.switched == [] and room.facts(room.alex) == []
+
+
+@pytest.mark.parametrize("how", WAYS)
+def test_removing_the_person_during_the_second_look_stops_the_action(
+    decisions: Decisions, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    async def talk(room: Room) -> None:
+        looks: list[str] = []
+
+        def look_again(*asked: Any) -> str:
+            looks.append(asked[-1])
+            end(room.store, room.alex, how)
+            return "given"
+
+        monkeypatch.setattr("pebbo.voice.assistant.check_consent", look_again)
+        assert await room.ask(room.alex.id, "Mach das Licht an", [("switch_light", {})]) == []
+        assert len(looks) == 1
+
+    assert scene(talk, decisions).switched == []
+
+
+def test_removing_the_person_while_the_context_is_put_together(decisions: Decisions) -> None:
+    async def talk(room: Room) -> None:
+        async def devices(_context: ToolContext) -> str:
+            end(room.store, room.alex, "replaced")
+            room.store.add_memory(room.alex.id, "fact", "Mag Nelkenfalter")
+            return LIGHT
+
+        await room.ask(room.alex.id, SAID, [], answer=ANSWERED)
+        # Removed when the devices are read for the answer. The action agent reads them later.
+        room.personal._agent._registry.add_context(ContextSource("home", devices))
+        assert await room.ask(room.alex.id, "Was weisst du?", [("switch_light", {})]) == []
+        assert room.conversation() == ["Was weisst du?"]
+        told = room.told()
+        assert not any(word in told for word in ("Nelkenfalter", "Mia", "Alex", LIGHT))
+
+    assert scene(talk, decisions).switched == []
+
+
+def test_a_tool_runs_only_if_the_right_to_it_outlasts_the_second_look() -> None:
+    store, ran = Store(":memory:"), []
+    alex = store.add_person("Alex", "owner")
+    standing = True
+
+    async def switch(_context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        ran.append("switched")
+        return ToolResult("Erledigt.")
+
+    async def consent(_action: str) -> Any:
+        nonlocal standing
+        standing = False  # For example a phone that is unpaired at this moment.
+        return "given"
+
+    registry = ToolRegistry()
+    registry.register(Tool("switch", "Schaltet.", {"type": "object"}, switch, consent=True))
+    context = ToolContext(store, alex, consent=consent, allowed=lambda: standing)
+    result = asyncio.run(registry.call("switch", {}, context))
+    assert (result.outcome, result.say, ran) == ("revoked", "", [])
+
+
+Play = Callable[[Callable[[VoiceRoom], Coroutine[Any, Any, None]]], None]
+
+
+@pytest.mark.parametrize("how", WAYS)
+def test_an_open_question_about_a_routine_ends_with_the_person_it_was_for(play: Play, how: str) -> None:
+    async def talk(room: VoiceRoom) -> None:
+        await room.says(room.alex.id, "Mach jeden Morgen Licht", TEACH, routine=light())
+        assert room.statuses() == ["draft"]
+        end(room.store, room.alex, how)
+        # Recognised under the same number again: the next person, or the voice introduced anew.
+        if room.store.person(room.alex.id) is not None:
+            assert await room.says(room.alex.id, "Ja, speichere die Routine", YES) == NOTHING_OPEN
+        assert "active" not in room.statuses()
+
+    play(talk)
+
+
+@pytest.mark.parametrize("how", WAYS)
+@pytest.mark.parametrize("consent", ["zustimmung", "ablehnung"])
+def test_removing_the_person_while_their_yes_is_checked(play: Play, how: str, consent: str) -> None:
+    async def talk(room: VoiceRoom) -> None:
+        await room.says(room.alex.id, "Mach jeden Morgen Licht", TEACH, routine=light())
+        before = room.statuses()
+
+        async def remove() -> None:
+            end(room.store, room.alex, how)
+
+        checked = room.meanwhile["consent"] = threading.Event()
+        await room.hear(room.alex.id, "Ja, speichere die Routine", YES, consent=consent)
+        await room.while_thinking("consent", remove)
+        checked.set()
+        assert await room.reply() == ""
+        # A draft goes with its person, and otherwise stays as it was.
+        assert room.statuses() == ([] if how in ("replaced", "removed") else before)
+
+    play(talk)
+
+
+def test_a_deleted_voice_can_be_introduced_again_in_the_same_conversation(decisions: Decisions) -> None:
+    async def talk(room: Room) -> None:
+        introduce = [("introduce", {"name": "Alex"})]
+        await room.ask(9, "Ich bin Alex und wohne auch hier", introduce, seconds=4.0)
+        [claim] = room.store.voice_claims()
+        room.store.take_voice_claim(claim.id)
+        await room.ask(room.alex.id, TENNIS, [])
+        room.store.reset_voice(room.alex.id)
+        await room.ask(9, "Ich bin Alex und wohne auch hier", introduce, seconds=4.0)
+        assert [claim.claimed_name for claim in room.store.voice_claims()] == ["Alex"]
+
+    scene(talk, decisions)
+
+
+VOICE = np.array([1.0, 0.0], dtype=np.float32)
+
+
+@pytest.fixture
+def store() -> Iterator[Store]:
+    store = Store(":memory:")
+    store.add_person("Sara", "owner")
+    yield store
+    store.close()
+
+
+@pytest.mark.parametrize("how", WAYS)
+def test_learning_from_a_sentence_does_not_bring_a_deleted_voice_back(store: Store, how: str) -> None:
+    alex = store.add_person("Alex", "adult")
+    store.save_voiceprint(alex.id, VOICE, 3)
+    recognizer = SpeakerRecognizer.__new__(SpeakerRecognizer)  # Without the model.
+    recognizer._store = store
+    recognizer.learn(alex.id, VOICE)
+    assert store.voiceprints()[alex.id][1] == 4
+    end(store, alex, how)
+    recognizer.learn(alex.id, VOICE)
+    assert not store.save_voiceprint(alex.id, VOICE, 5, epoch=alex.voice_epoch)
+    assert store.voiceprints() == {}
+
+
+def test_confirming_a_voice_for_a_person_who_is_removed_at_that_moment(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alex = store.add_person("Alex", "adult")
+    claim = store.add_voice_claim("Alex", VOICE)
+    take = store.take_voice_claim
+
+    def take_and_replace(claim_id: int) -> Any:
+        taken = take(claim_id)
+        end(store, alex, "replaced")
+        return taken
+
+    monkeypatch.setattr(store, "take_voice_claim", take_and_replace)
+    client = local_client(create_app(store=store))
+    url = f"/api/control/voice-claims/{claim.id}/confirm"
+    assert client.post(url, json={"person_id": alex.id}).status_code == 404
+    assert store.voiceprints() == {}
+
+
+def test_a_due_reminder_is_not_said_once_its_person_was_removed(store: Store) -> None:
+    alex = store.add_person("Alex", "adult")
+    now = time.time()
+    store.add_reminder(1, "Tee kaufen", now - 2)
+    store.add_reminder(alex.id, DENTIST, now - 1)
+    spoken: list[str] = []
+
+    async def speak(text: str) -> None:
+        spoken.append(text)
+        if len(spoken) == 1:
+            end(store, alex, "replaced")
+            store.add_reminder(alex.id, "Blumen giessen", now + 3600)
+
+    scheduler = ReminderScheduler(store)
+    scheduler.connect(speak)
+    assert asyncio.run(scheduler.deliver_due(now)) == 1
+    assert spoken == ["Sara, ich soll dich erinnern: Tee kaufen."]
+    assert [r.text for r in store.reminders(alex.id)] == ["Blumen giessen"]
+
+
+FIRST = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+SECOND = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+
+
+@pytest.mark.parametrize("ends", [True, False])
+@pytest.mark.parametrize("known", [True, False])
+def test_an_introduction_never_gets_the_voice_of_whoever_speaks_next(
+    decisions: Decisions, ends: bool, known: bool
+) -> None:
+    async def talk(room: Room) -> None:
+        deciding = decisions.hold()
+        decisions.next = [("introduce", {"name": "Tom"})]
+        await room.speak(9, 4.0)
+        await room.state.settled()
+        room.state.unknown_embedding = FIRST if known else None
+        room.write("Ich bin Tom")
+        await room.handle()
+        while not decisions.told:  # The decision has begun.
+            await asyncio.sleep(0.01)
+        if ends:
+            room.end()
+        else:
+            room.state.begin_turn({"role": "user", "content": "Ich bin Tom"})
+        room.state.unknown_embedding = SECOND
+        deciding.set()
+        await room.personal.wait_for_decisions()
+        claims = [room.store.take_voice_claim(claim.id) for claim in room.store.voice_claims()]
+        assert [claim[1].tolist() for claim in claims if claim] == ([FIRST.tolist()] if known else [])
+        assert room.state.pending_name is None
+        assert room.state.claimed_names == ({"Tom"} if known and not ends else set())
+
+    scene(talk, decisions)
+
+
+def test_a_decision_of_an_ended_conversation_leaves_the_facts_of_the_next_one_alone(
+    decisions: Decisions,
+) -> None:
+    async def talk(room: Room) -> None:
+        deciding = decisions.hold()
+        decisions.next = [("forget", {"what": "zuletzt"}), *REMEMBER]
+        await room.speak(room.sara.id)
+        room.write("Vergiss das, und ich trinke gern Pfefferminztee")
+        await room.handle()
+        while not decisions.told:
+            await asyncio.sleep(0.01)
+        room.end()
+        # The next conversation has a fact and a sentence of its own.
+        fact = room.store.add_memory(room.sara.id, "fact", "Mag Nelkenfalter")
+        room.state.created_memories.append(fact.id)
+        turn = room.state.begin_turn({"role": "user", "content": TENNIS})
+        deciding.set()
+        await room.personal.wait_for_decisions()
+        assert "Mag Nelkenfalter" in room.facts(room.sara), "not the last thing they meant"
+        assert "Trinkt gern Pfefferminztee" in room.facts(room.sara), "asked for before the end"
+        assert room.state.created_memories == [fact.id] and not turn.forgets
+
+    scene(talk, decisions)

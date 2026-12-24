@@ -12,6 +12,7 @@ import enum
 import re
 import time
 from collections import deque
+from collections.abc import Callable
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -153,16 +154,28 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
     Pebbo counts as busy while it speaks and while it prepares a reply, which ends when it
     starts speaking or after ``reply_wait_seconds``. A plain "ja" outside that window is a
     real answer, for example to a question Pebbo asked.
+
+    ``on_words`` runs for every transcript and ``on_dropped`` when its words are ignored. Both
+    get whether it is of the latest speech, or someone has spoken again since.
     """
 
     def __init__(
-        self, *, spoken: SpokenTextMemory, reply_wait_seconds: float = 8.0, **kwargs: object
+        self,
+        *,
+        spoken: SpokenTextMemory,
+        reply_wait_seconds: float = 8.0,
+        on_words: Callable[[bool], None] | None = None,
+        on_dropped: Callable[[bool], None] | None = None,
+        **kwargs: object,
     ) -> None:
         super().__init__(**kwargs)  # type: ignore[arg-type]
         self._spoken = spoken
         self._reply_wait = reply_wait_seconds
         self._bot_speaking = False
         self._awaiting_reply_until = 0.0
+        self._on_words = on_words
+        self._on_dropped = on_dropped
+        self._latest = False
 
     @property
     def busy(self) -> bool:
@@ -180,17 +193,25 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
         elif isinstance(frame, TranscriptionFrame) and not isinstance(frame, InterimTranscriptionFrame):
+            self._latest = frame.finalized
+            if self._on_words is not None:
+                self._on_words(self._latest)
             await self._handle_transcription(frame.text)
+
+    async def _drop(self) -> None:
+        await self.trigger_reset_aggregation()
+        if self._on_dropped is not None:
+            self._on_dropped(self._latest)
 
     async def _handle_transcription(self, text: str) -> None:
         if is_sleep_command(text):
-            await self.trigger_reset_aggregation()  # PebboWakeStrategy ends the conversation.
+            await self._drop()  # PebboWakeStrategy ends the conversation.
             return
         if is_hold_command(text):
             # Pebbo stops talking or thinking and listens. Answering "Ich warte" would be odd.
             logger.debug("Hold on: Pebbo stops and listens")
             await self.broadcast_frame(InterruptionFrame)
-            await self.trigger_reset_aggregation()
+            await self._drop()
             return
         if not self.busy:
             if words(text):
@@ -201,4 +222,4 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         if kind in (Utterance.STOP, Utterance.CONTENT):
             await self.report_user_turn_started()
         else:
-            await self.trigger_reset_aggregation()
+            await self._drop()

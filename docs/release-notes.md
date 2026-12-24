@@ -15,7 +15,8 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 ### Remember
 
 - Memories per person, told apart by voice (CAM++), with guest mode for unknown voices.
-- Personal answers and actions need your voice in that very sentence. When Pebbo is not sure who spoke, it answers that sentence on its own, without the conversation before it, and asks you to say a request again.
+- Personal answers and actions need your voice in every part of that very sentence. When Pebbo is not sure who spoke, it answers that sentence on its own, without the conversation before it, and asks you to say a request again.
+- Removing a person or their voice also ends their part of a running conversation. Nobody who joins later inherits it.
 - Conversation summaries quote what the person clearly said, so a mistake in an answer does not come back later. After "Vergiss das" earlier quotes are no longer used. Older summaries stay visible but unused.
 - Reminders in natural language ("in zwei Minuten", "morgen um acht"), spoken at the desk.
 - Pebbo never claims to have done something it has not done: spoken confirmations come from the tools that ran.
