@@ -32,15 +32,7 @@ def reminder_task(text: str) -> str:
 
 
 def _spoken_due(moment: datetime) -> str:
-    wording = clock.spoken_datetime(moment)
-    if clock.is_repeated_time(moment):
-        side = "nach" if moment.fold else "vor"
-        return f"{wording} {side} der Zeitumstellung"
-    return wording
-
-
-def _different_occurrences(first: datetime, second: datetime) -> bool:
-    return first.fold != second.fold and clock.is_repeated_time(first) and clock.is_repeated_time(second)
+    return clock.spoken_datetime(moment) + clock.spoken_side(moment)
 
 
 def due_moment(arguments: dict[str, Any]) -> datetime:
@@ -88,14 +80,17 @@ async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolR
             for r in store.reminders(person.id)
             if abs(r.due_at - due_at) <= SAME_REMINDER_SECONDS
             and similarity(r.text, task) >= SAME_TASK
-            and not _different_occurrences(moment, datetime.fromtimestamp(r.due_at, moment.tzinfo))
+            and not clock.different_occurrences(moment, datetime.fromtimestamp(r.due_at, moment.tzinfo))
         ),
         None,
     )
     if same is not None:
         existing = datetime.fromtimestamp(same.due_at, moment.tzinfo)
         return ToolResult(f"Die Erinnerung habe ich schon: {_spoken_due(existing)}.", outcome="known")
-    store.add_reminder(person.id, task, due_at)
+    try:
+        store.add_reminder(person.id, task, due_at, epoch=person.voice_epoch)
+    except LookupError:
+        return ToolResult(ok=False, outcome="revoked")
     return ToolResult(
         f"Ich erinnere dich {_spoken_due(moment)}: {task}.",
         outcome="planned",
@@ -110,7 +105,11 @@ async def cancel_reminder(context: ToolContext, arguments: dict[str, Any]) -> To
     best = max(reminders, key=lambda r: (overlap(r.text, what), similarity(r.text, what)), default=None)
     if best is None or (overlap(best.text, what) == 0 and len(reminders) > 1):
         return ToolResult("Diese Erinnerung habe ich nicht gefunden.", ok=False, outcome="missing")
-    context.store.cancel_reminder(best.id)
+    try:
+        if not context.store.cancel_reminder(best.id, for_person=person):
+            return ToolResult(ok=False, outcome="changed")
+    except LookupError:
+        return ToolResult(ok=False, outcome="revoked")
     return ToolResult(f"Erinnerung gelöscht: {best.text}.", outcome="deleted", data={"text": best.text})
 
 

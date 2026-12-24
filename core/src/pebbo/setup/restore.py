@@ -34,8 +34,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from pebbo import __version__, archive, restored, settings, vault
-from pebbo.setup import backup, credentials, models
+from pebbo import __version__, archive, restored, settings, speech_sources, vault
+from pebbo.setup import backup, credentials, models, speech
 from pebbo.setup.home import MCP_PATH, SetupError
 from pebbo.setup.install import DATABASE
 from pebbo.setup.report import Item, Report, command, shell_path
@@ -225,7 +225,7 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     """Remove what must not have an effect any more. What people told Pebbo stays."""
     from pebbo.approvals.storage import void_in
     from pebbo.delivery.book import adopt_earlier_in
-    from pebbo.routines.storage import stop_all_in
+    from pebbo.routines.storage import forget_starts_in, stop_all_in
     from pebbo.store import forget_voices_in
 
     def ended(statement: str) -> int:
@@ -242,13 +242,16 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
             "DELETE FROM peer_invites",
         )
     )
-    handoffs = db.execute(
-        "UPDATE handoffs SET status = 'failed', decided_at = ? WHERE status = 'pending'", (now,)
-    ).rowcount
+    handoffs = _close_handoffs(db, now)
     voices, questions = forget_voices_in(db)
     homes = _forget_moved_homes(db)
     requests = void_in(db, now)
     routines = stop_all_in(db, now)
+    if restored.found_in(db) is not None:
+        # A copy of a copy. The mark below keeps only the time of this backup, and the first copy
+        # could not tell what the instance before it had started (decision 141). What it did
+        # start stays taken.
+        forget_starts_in(db, now)
     restored.mark_in(db, backup_at, now)
     return [
         Item(
@@ -260,7 +263,11 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
         Item(
             "decisions",
             "ok",
-            f"Closed without an effect: {requests} request(s) or call(s) and {handoffs} handoff(s).",
+            f"Closed without an effect: {requests} request(s) or call(s).",
+        ),
+        # Never "without an effect": the owner can have approved one after the backup was made.
+        Item(
+            "handoffs", "ok", _HANDOFFS.format(handoffs) if handoffs else "No handoff was waiting for a yes."
         ),
         Item(
             "voices",
@@ -279,6 +286,35 @@ def _take_out(db: sqlite3.Connection, backup_at: float, now: float) -> list[Item
     ]
 
 
+def _close_handoffs(db: sqlite3.Connection, now: float) -> int:
+    """Close every handoff that waited for a yes, without its text and recipient, and count them.
+
+    A backup can be older than a rejection, a receipt or the end of a pairing. Said here in full and
+    checked, rather than left to a foreign key or to the rules a running core has on its connection.
+    Handoffs that were closed before stay as they are, with their delivery identifiers.
+    """
+    db.execute("DELETE FROM handoff_people")
+    closed = db.execute(
+        "UPDATE handoffs SET status = 'failed', decided_at = ?, content = '', person_name = '' "
+        "WHERE status = 'pending' RETURNING id",
+        (now,),
+    ).fetchall()
+    left = db.execute(
+        "SELECT 1 FROM handoffs WHERE status = 'pending' UNION ALL SELECT 1 FROM handoff_people "
+        "UNION ALL SELECT 1 FROM peers UNION ALL SELECT 1 FROM peer_invites"
+    ).fetchone()
+    kept = (
+        "SELECT 1 FROM handoffs WHERE id = ? AND (status <> 'failed' OR content <> '' OR person_name <> '')"
+    )
+    if left or any(db.execute(kept, (row[0],)).fetchone() for row in closed):
+        raise archive.ArchiveError("The handoffs and pairings in this backup could not be closed completely.")
+    return len(closed)
+
+
+_HANDOFFS = (
+    "Closed as not confirmed: {} handoff(s) that waited for a yes. They may have been delivered after this "
+    "backup was made, so check at the other end before preparing one again."
+)
 _MOVED = (
     "Removed: the word that {} server(s) are the home's Home Assistant. It was said for another address or "
     "for a server that is gone, and must not count again if that address comes back."
@@ -289,20 +325,30 @@ def _forget_moved_homes(db: sqlite3.Connection) -> int:
     """Remove the owner's word for a home from every server that is not at the address it was said for.
 
     Such a word has no effect as it is. It would count again without anyone saying so once the entry
-    gets its earlier address back.
+    gets its earlier address back. A word for the address that reaches every entity never counted:
+    Pebbo does not ask such an entry, also after the word was taken back. What is left of it in
+    that case (:func:`pebbo.tools.mcp.refusal_of`) stays, and a word of this kind is replaced by
+    it, so the entry is not asked for every entity either when that address comes back. Returns
+    the number of words that were removed.
     """
     from pebbo.store import mcp_server
-    from pebbo.tools.mcp import home_anchor
+    from pebbo.tools.mcp import WITHDRAWN, home_anchor, refusal_of
 
-    servers = [mcp_server(row, "", False) for row in db.execute("SELECT * FROM mcp_servers")]
-    named = {server.id: home_anchor(server) for server in servers}
-    moved = [
-        (row["server_id"],)
-        for row in db.execute("SELECT * FROM approval_homes").fetchall()
-        if named.get(row["server_id"]) != row["anchor"]
-    ]
-    db.executemany("DELETE FROM approval_homes WHERE server_id = ?", moved)
-    return len(moved)
+    servers = {row["id"]: mcp_server(row, "", False) for row in db.execute("SELECT * FROM mcp_servers")}
+    removed = 0
+    for row in db.execute("SELECT * FROM approval_homes").fetchall():
+        server, word = servers.get(row["server_id"]), str(row["anchor"])
+        if server is not None and word == home_anchor(server):
+            continue
+        left = refusal_of(word, server) if server is not None else ""
+        if left == word:
+            continue
+        removed += not word.startswith(WITHDRAWN)
+        if left:
+            db.execute("UPDATE approval_homes SET anchor = ? WHERE server_id = ?", (left, row["server_id"]))
+        else:
+            db.execute("DELETE FROM approval_homes WHERE server_id = ?", (row["server_id"],))
+    return removed
 
 
 # Writing it ---------------------------------------------------------------------
@@ -717,11 +763,23 @@ def _rules(db: sqlite3.Connection) -> list[_Entry]:
     return entries
 
 
+_NOT_ASKED = (
+    "Pebbo does not connect to it: it is or was named as the home's Home Assistant with the address that "
+    "reaches every entity. Correct its address in the control centre after the release."
+)
+
+
+_UNCLEAR = (
+    "Pebbo does not connect to it: its address can be read as more than one server. Correct its "
+    "address in the control centre after the release."
+)
+
+
 def _integrations(db: sqlite3.Connection) -> list[_Entry]:
     from pebbo.store import mcp_server
-    from pebbo.tools.mcp import home_anchor
+    from pebbo.tools.mcp import clear_address, every_entity, home_anchor, refused_word
 
-    homes = {row["server_id"]: row["anchor"] for row in db.execute("SELECT * FROM approval_homes")}
+    homes = {row["server_id"]: str(row["anchor"]) for row in db.execute("SELECT * FROM approval_homes")}
     servers = [mcp_server(row, "", False) for row in db.execute("SELECT * FROM mcp_servers ORDER BY id")]
     used_by = {"everyone": "everyone, also guests", "household": "the household", "owner": "the owner"}
     entries, named = [], []
@@ -734,11 +792,17 @@ def _integrations(db: sqlite3.Connection) -> list[_Entry]:
             message += " It may be outside the home network."
         if here:
             message += f" {_LOOPBACK}"
+        if refused_word(homes.get(server.id, ""), server):
+            message += f" {_NOT_ASKED}"
+        elif not clear_address(server.url):
+            message += f" {_UNCLEAR}"
         forget = ("DELETE FROM approval_homes WHERE server_id = ?", (server.id,))
         remove = ("DELETE FROM mcp_servers WHERE id = ?", (server.id,))
         status = "warning" if server.enabled and (here or server.allow_public) else "ok"
         entries.append(_Entry(Item(f"integration-{number}", status, message), (forget, remove)))
-        if homes.get(server.id) == home_anchor(server):
+        # With the address for every entity the word does not count, and leaving it out must not
+        # turn the entry into a server that is asked for every entity. The whole entry can go.
+        if homes.get(server.id) == home_anchor(server) and not every_entity(server.url):
             message = (
                 f'"{_shown(server.name)}" at {where} counts as the home\'s Home Assistant: its lights, '
                 "switches and other harmless devices are used without an approval."
@@ -791,11 +855,20 @@ def _can_be_a_path(value: str) -> bool:
     )
 
 
+def _named_voices() -> frozenset[str] | None:
+    """The voices Pocket TTS brings itself. Every other voice is a file. ``None`` if nobody can tell."""
+    try:
+        return speech.catalogue()
+    except (OSError, ImportError):
+        return None
+
+
 def _settings(path: Path, content: bytes | None, data_dir: Path) -> list[_Entry]:
     if content is None:
         return [_Entry(Item("settings", "ok", "There is no settings file, so the defaults apply."))]
     stored = settings.parse(path, content)
     entries, others = [], []
+    voices = _named_voices()
     for name, value in stored.values.items():
         if name in _OF_THE_COMPUTER:
             shown = (
@@ -804,10 +877,28 @@ def _settings(path: Path, content: bytes | None, data_dir: Path) -> list[_Entry]
             message = f"{name}={shown} comes from the earlier computer. It {_OF_THE_COMPUTER[name]}."
             fix = f"If it is not right here: {command(f'setup --unset {name}', data_dir)}, then review again."
             entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix)))
-        elif name in _MODELS and _can_be_a_path(str(value)):
+        elif name == "tts_voice" and voices is not None and value not in voices:
+            # A name such as "vera" comes with Pocket TTS in every language, so it is never a file.
+            message = (
+                f"{name}={_shown(value)} is not a voice that Pocket TTS brings itself. So it is a file of "
+                "the earlier computer. Pebbo has not looked for it."
+            )
+            unset = command(f"setup --unset {name}", data_dir)
+            fix = f"To use the default voice instead: {unset}, then review again."
+            entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix), is_path=True))
+        elif name != "tts_voice" and name in _MODELS and speech_sources.repository(str(value)):
+            # The only notation that makes the download ask a server for a model of the owner's choice.
+            message = (
+                f"{name}={_shown(value)} names a repository on huggingface.co. Downloading the models "
+                "asks that server for it."
+            )
+            unset = command(f"setup --unset {name}", data_dir)
+            fix = f"To use the default instead: {unset}, then review again."
+            entries.append(_Entry(Item(f"setting-{name}", "warning", message, fix)))
+        elif name in _MODELS and (name != "tts_voice" or voices is None) and _can_be_a_path(str(value)):
             message = (
                 f"{name}={_shown(value)} is not a plain name. It can be a file or directory of the earlier "
-                "computer. Pebbo has not looked for it."
+                "computer. Pebbo has not looked for it and never downloads it under this name."
             )
             unset = command(f"setup --unset {name}", data_dir)
             fix = f"To use the default instead: {unset}, then review again."

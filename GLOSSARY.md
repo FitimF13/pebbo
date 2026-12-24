@@ -62,6 +62,10 @@ _Avoid_: Portal, proxy, dashboard
 The optional outside helper that lets phones reach a home instance away from home, without seeing household data.
 _Avoid_: Cloud, proxy, tunnel
 
+**Identity**:
+What lets a paired phone recognise its own instance before it sends anything: a certificate that belongs to one instance and that only its owner can change. After a change every phone is paired again. Prepared in the core, not in use yet.
+_Avoid_: Root certificate, certificate authority, server key
+
 ## Behaviour
 
 **Approval**:

@@ -115,6 +115,28 @@ def addresses_pebbo(text: str) -> bool:
     return False
 
 
+def words_of(text: str) -> str:
+    """The words of a text in small letters, without punctuation and digits."""
+    return " ".join(_WORD.findall(text.lower()))
+
+
+def only_a_call(text: str) -> bool:
+    """Return whether a transcript is a greeting, Pebbo's name or both, and nothing else.
+
+    "Okay" is not taken for a greeting here, because on its own it is a yes. Digits and letters
+    of other scripts are words as well, although Pebbo does not look for its name in them.
+    """
+    if any(character.isalnum() for character in _WORD.sub("", text.lower())):
+        return False
+    tokens = _WORD.findall(text.lower())
+    if not tokens:
+        return False
+    index = 1 if tokens[0] in GREETINGS - {"ok", "okay"} else 0
+    if index < len(tokens):
+        index += 1 if greeting_with_name(tokens[index]) else _name_length(tokens, index)
+    return index == len(tokens)
+
+
 def _name_length(tokens: list[str], index: int) -> int:
     """How many words at ``index`` form the name: 1, 2 for a split name such as "Pei Bo", or 0."""
     token = tokens[index]
@@ -186,6 +208,9 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
 
     ``own_voice`` tells whether a transcript is only Pebbo's own voice, whose words count for
     nothing of this.
+
+    ``on_dropped`` runs when speech is ignored because Pebbo sleeps, with whether its transcript
+    is of the latest speech.
     """
 
     def __init__(
@@ -194,9 +219,11 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         timeout: float,
         fragment_seconds: float = 4.0,
         own_voice: Callable[[str], bool] = lambda _text: False,
+        on_dropped: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__(phrases=["hey pebbo"], timeout=timeout)
         self._own_voice = own_voice
+        self._on_dropped = on_dropped
         self._fragment = ""
         self._fragment_at = 0.0
         self._fragment_seconds = fragment_seconds
@@ -225,7 +252,10 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
             elif self._farewell == "heard" and time.monotonic() - self._farewell_at > _FAREWELL_REPLY_SECONDS:
                 self.go_to_sleep()  # No goodbye came, end the conversation anyway.
                 return None
-        return await super().process_frame(frame)
+        result = await super().process_frame(frame)
+        if isinstance(frame, TranscriptionFrame) and self.asleep and self._on_dropped is not None:
+            self._on_dropped(frame.finalized)
+        return result
 
     @property
     def asleep(self) -> bool:

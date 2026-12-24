@@ -9,26 +9,26 @@ import { useResource, type Run } from './useResource';
 const REFRESH_MS = 4000;
 
 const readCalendar = async () => {
-  const [events, sources] = await Promise.all([calendarApi.events(), calendarApi.sources()]);
-  return { events, sources };
+  const [zone, events, sources] = await Promise.all([calendarApi.zone(), calendarApi.events(), calendarApi.sources()]);
+  return { timeZone: zone.time_zone, events, sources };
 };
 
-/** Today as a date input wants it, in local time. */
-function today(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-}
-
-/** Pebbo's local calendar for the next two weeks and read-only ICS subscriptions. */
+/**
+ * Pebbo's local calendar for the next two weeks and read-only ICS subscriptions. All of it is in the
+ * household's time zone, because the browser can be in another one.
+ */
 export function Calendar({ people }: { people: Person[] }) {
   const { t } = useI18n();
   const resource = useResource(readCalendar, REFRESH_MS);
   return (
     <Panel area={t.control.sections.calendar.label} resource={resource}>
-      {({ events, sources }) => (
+      {({ timeZone, events, sources }) => (
         <>
-          <Agenda events={events} people={people} run={resource.run} />
-          <EventForm people={people} run={resource.run} />
+          {timeZone !== new Intl.DateTimeFormat().resolvedOptions().timeZone && (
+            <p className="hint">{t.calendar.zone(timeZone)}</p>
+          )}
+          <Agenda events={events} timeZone={timeZone} people={people} run={resource.run} />
+          <EventForm timeZone={timeZone} people={people} run={resource.run} />
           <section className="group" aria-label={t.calendar.sources}>
             <h2>{t.calendar.sources}</h2>
             {sources.length === 0 ? (
@@ -48,8 +48,16 @@ export function Calendar({ people }: { people: Person[] }) {
   );
 }
 
-function Agenda({ events, people, run }: { events: CalendarOccurrence[]; people: Person[]; run: Run }) {
-  const { t, format } = useI18n();
+interface AgendaProps {
+  events: CalendarOccurrence[];
+  timeZone: string;
+  people: Person[];
+  run: Run;
+}
+
+/** Day by day, each with its whole days first and then by the moment of the start. */
+function Agenda({ events, timeZone, people, run }: AgendaProps) {
+  const { t, format } = useI18n(timeZone);
   if (events.length === 0) {
     return (
       <FaceNote face="happy" title={t.calendar.emptyTitle}>
@@ -57,20 +65,20 @@ function Agenda({ events, people, run }: { events: CalendarOccurrence[]; people:
       </FaceNote>
     );
   }
-  const days: { title: string; items: CalendarOccurrence[] }[] = [];
-  for (const event of events) {
+  const days = new Map<string, CalendarOccurrence[]>();
+  // The core sends whole days first, also those after the next appointments.
+  for (const event of [...events].sort((a, b) => a.start - b.start)) {
     const title = format.day(event.start);
-    const last = days.at(-1);
-    if (last?.title === title) last.items.push(event);
-    else days.push({ title, items: [event] });
+    days.set(title, [...(days.get(title) ?? []), event]);
   }
-  return days.map((day) => (
-    <section key={day.title} className="group" aria-label={t.calendar.day(day.title)}>
-      <h2>{day.title}</h2>
+  return Array.from(days, ([title, items]) => (
+    <section key={title} className="group" aria-label={t.calendar.day(title)}>
+      <h2>{title}</h2>
       <ul className="entries">
-        {day.items.map((event) => {
+        {items.sort((a, b) => Number(b.all_day) - Number(a.all_day)).map((event) => {
           const details = [
             ownerName(people, event.person_id, t),
+            ...(event.start_offset ? [t.calendar.offset(event.start_offset)] : []),
             ...(event.recurring ? [t.calendar.recurring] : []),
             ...(event.source_id === null ? [] : [t.calendar.subscribed]),
           ];
@@ -99,11 +107,11 @@ function Agenda({ events, people, run }: { events: CalendarOccurrence[]; people:
   ));
 }
 
-function EventForm({ people, run }: { people: Person[]; run: Run }) {
-  const { t } = useI18n();
+function EventForm({ timeZone, people, run }: { timeZone: string; people: Person[]; run: Run }) {
+  const { t, format } = useI18n(timeZone);
   const [owner, setOwner] = useState<number | null>(people[0]?.id ?? null);
   const [title, setTitle] = useState('');
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(() => format.date(Date.now() / 1000));
   const [time, setTime] = useState('');
   return (
     <FormCard

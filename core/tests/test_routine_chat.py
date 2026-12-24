@@ -211,7 +211,9 @@ def demote(store: Store, person: Person, role: str = "adult") -> None:
         db.execute("UPDATE people SET role = ? WHERE id = ?", (role, person.id))
 
 
-def test_a_routine_from_the_first_sentence_to_its_end(home: Home, sara: Person) -> None:
+def test_a_routine_from_the_first_sentence_to_its_end(
+    home: Home, sara: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
     phone = home.phone(sara)
 
     said = phone.says("Mach jeden Morgen um halb sieben das Küchenlicht an", TEACH, routine=light())
@@ -233,8 +235,14 @@ def test_a_routine_from_the_first_sentence_to_its_end(home: Home, sara: Person) 
     assert "Ja, genau so" in checked and "Jeden Tag um 06:45 werde ich Küchenlicht einschalten." in checked
     assert home.statuses() == ["active"] and not home.switched
 
-    said = phone.says("Probier sie jetzt aus", ("test_routine", {}))
-    assert said == "Wenn «Morgenlicht» jetzt liefe, würde ich Küchenlicht einschalten."
+    noon = clock.now().replace(hour=12)
+    with monkeypatch.context() as patch:
+        patch.setattr(clock, "now", lambda: noon)
+        said = phone.says("Probier sie jetzt aus", ("test_routine", {}))
+    assert said == (
+        "Wenn «Morgenlicht» jetzt liefe, würde ich Küchenlicht einschalten. "
+        "Der nächste Termin ist morgen um 06:45."
+    )
     assert not home.switched, "a dry run switches nothing"
 
     home.at("06:44")
