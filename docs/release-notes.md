@@ -34,6 +34,13 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - A native iOS and Android app (Expo): pair it with a code or the QR code from the control centre, chat with Pebbo by text with the same personality and tools, and see your reminders and memories. Due reminders wait in the app until you acknowledge them, also those from before the update that were not acknowledged yet. Update the phone app together with the core: an older app can no longer acknowledge reminders. The app speaks German and English, uses the platforms' own tab bar, headers and buttons, and works with screen readers, large text and reduced motion. It connects only to a Pebbo on the local network. See [phone app](phone.md).
 
+### Face and control centre
+
+- Pebbo on the PC is one figure: its light, posture, face and a text all show whether it sleeps, wakes up, waits, listens, thinks, speaks, is muted or has a problem. Every problem says what to do about it.
+- The face and the control centre are in German and English, with a switch, dates in the format of your region and light and dark colours. Pebbo itself and the texts it writes, such as routine descriptions, are German for now.
+- Made for the keyboard and screen readers, in narrow and wide windows, and without animations if you prefer less motion. Pebbo can be muted from the control centre too, and waking up can be cancelled.
+- The control centre has an address for each section, says when something is loading, empty, not allowed or out of date, and asks before it deletes or disconnects anything. Nobody is suggested for an unknown voice, and a handoff counts as delivered only when the other instance confirmed it.
+
 ### More than one computer
 
 - A second instance for the office with its own data. Handoffs between the two instances need an approval. See [office](office.md).
@@ -47,11 +54,14 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 ### Security and privacy
 
 - A network guard blocks every outbound connection in tests. Third-party software is audited for telemetry, see [third-party software](third-party.md).
+- Requests to the language model and to another instance use no proxy, follow no redirect and connect only to addresses at home that were checked for that request. This holds for spoken answers, the app chat, decisions and handoffs.
 - The control centre answers only on this computer and refuses requests from foreign web pages and requests with forwarding headers. A reverse proxy in front of the core is not supported: one that adds no such headers is not recognised. Validation errors do not repeat what was submitted, and an error attached to a log line shows only its type and code location. Bodies, phones and instances pair with single-use codes; guessing a code withdraws it. On Windows the network guard also covers asyncio connections.
 
 ### Known limits
 
 - The body firmware and case are not yet verified on a printed and assembled unit.
+- The PC app was tested in jsdom and in a browser with a synthetic core and microphone, not yet with a real screen reader. A screen reader on loudspeakers can wake Pebbo and be taken for a person in an open conversation, so use headphones.
+- A handoff that was not delivered cannot be sent again. An invitation code for another instance is no longer shown after leaving the section.
 - The iOS app store submission follows later. The phone app works only on the home network and has no push notifications yet. Its native tab bar, headers and buttons are not yet checked on a device, and Pebbo's own answers are German in both languages of the app.
 - Home Assistant, the routines and ICS subscriptions are tested against local fakes only, not yet against a real Home Assistant or a real calendar feed. Device-state triggers for routines are not yet connected to Home Assistant.
 - How often the local model gets the routine dialogues right is not measured yet, see [the routine probe](routines.md#checking-it-with-a-real-model).

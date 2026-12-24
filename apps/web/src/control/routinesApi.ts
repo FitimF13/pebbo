@@ -36,16 +36,6 @@ export interface RoutineRun {
   dry_run: boolean;
 }
 
-export const RUN_RESULTS: Record<RoutineRun['result'], string> = {
-  done: 'Ausgeführt',
-  partial: 'Teilweise ausgeführt',
-  failed: 'Fehlgeschlagen',
-  skipped: 'Bedingung nicht erfüllt',
-  cooldown: 'Zu kurz nach dem letzten Lauf',
-  limit: 'Tageslimit erreicht',
-  test: 'Probelauf',
-};
-
 export const routinesApi = {
   routines: () => request<Routine[]>('/routines'),
   setStatus: (id: number, status: 'active' | 'paused') =>

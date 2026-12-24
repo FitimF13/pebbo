@@ -28,7 +28,7 @@ An N100 mini PC is too slow for the language model and speech recognition. It on
    ```
    Erasing first removes old settings. That matters if the BOX-3 ran the stock xiaozhi firmware: with old settings left over it could fall back to the manufacturer's cloud.
 4. **Wi-Fi.** On first start the body opens a hotspot named `Xiaozhi-XXXX`. Join it with a phone, open `http://192.168.4.1` and enter the home Wi-Fi. Under "Advanced", the OTA address can be changed later without rebuilding the firmware.
-5. **Pair it.** The body shows and says a six-digit code. Open the control centre, tab **Geräte**, and enter the code. The body connects and Pebbo greets you. A removed body must pair again.
+5. **Pair it.** The body shows and says a six-digit code. Open the control centre, section **Geräte**, and enter the code. The body connects and Pebbo greets you. A removed body must pair again.
 6. **Talk.** Say "Hey Pebbo" as with the PC app. Pressing the cap mutes the microphones. A click on the BOX-3's boot button (left side, under the case) pauses and resumes listening.
 
 ## How it works

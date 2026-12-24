@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, test, vi } from 'vitest';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { expect, test } from 'vitest';
+import { button, clickAndConfirm, mockCore, press, renderPanel } from '../test/core';
 import type { Person } from './api';
 import { Calendar } from './Calendar';
 import { Routines } from './Routines';
@@ -21,7 +22,7 @@ const routine = {
 };
 
 const responses: Record<string, unknown> = {
-  '/api/control/routines': [
+  '/routines': [
     { ...routine, id: 1, name: 'Guten Morgen', status: 'active', description: 'Jeden Tag um 07:00 sage ich «Guten Morgen».' },
     {
       ...routine,
@@ -34,7 +35,7 @@ const responses: Record<string, unknown> = {
       description: 'Wenn Alex heimkommt, sage ich «Hallo».',
     },
   ],
-  '/api/control/routine-runs': [
+  '/routine-runs': [
     {
       id: 5,
       routine_id: 1,
@@ -46,12 +47,12 @@ const responses: Record<string, unknown> = {
       dry_run: false,
     },
   ],
-  '/api/control/routines/1/test': { say: 'Wenn «Guten Morgen» jetzt liefe, würde ich «Guten Morgen» sagen.', run: {} },
-  '/api/control/calendar/events?days=14': [
+  'POST /routines/1/test': { say: 'Wenn «Guten Morgen» jetzt liefe, würde ich «Guten Morgen» sagen.', run: {} },
+  '/calendar/events?days=14': [
     { event_id: 3, person_id: 1, source_id: null, title: 'Zahnarzt', start: 1795500000, end: null, all_day: false, recurring: false },
     { event_id: 4, person_id: null, source_id: 8, title: 'Schulfest', start: 1795500000, end: null, all_day: true, recurring: false },
   ],
-  '/api/control/calendar/sources': [
+  '/calendar/sources': [
     {
       id: 8,
       person_id: null,
@@ -65,70 +66,120 @@ const responses: Record<string, unknown> = {
   ],
 };
 
-function mockApi() {
-  const calls: { url: string; method: string; body?: unknown }[] = [];
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async (url: string, init?: RequestInit) => {
-      const method = init?.method ?? 'GET';
-      calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-      if (method === 'DELETE') return new Response(null, { status: 204 });
-      return new Response(JSON.stringify(responses[url] ?? {}), { status: 200 });
-    }),
-  );
-  return calls;
-}
-
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
-
 test('lists routines, approves, pauses, tries and shows the run log', async () => {
-  const calls = mockApi();
-  render(<Routines people={people} />);
+  const core = mockCore(responses);
+  renderPanel(<Routines people={people} />);
 
   expect(await screen.findByText('Jeden Tag um 07:00 sage ich «Guten Morgen».')).toBeDefined();
   expect(screen.getByText('Wartet auf Freigabe')).toBeDefined();
   expect(screen.getByText(/Mia · braucht die Freigabe des Besitzers/)).toBeDefined();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Freigeben' }));
-  await waitFor(() =>
-    expect(calls).toContainEqual({ url: '/api/control/routines/2/status', method: 'POST', body: { status: 'active' } }),
-  );
-  fireEvent.click(screen.getByRole('button', { name: 'Pausieren' }));
-  await waitFor(() =>
-    expect(calls).toContainEqual({ url: '/api/control/routines/1/status', method: 'POST', body: { status: 'paused' } }),
-  );
-  fireEvent.click(screen.getAllByRole('button', { name: 'Testen' })[0]!);
+  fireEvent.click(button('Freigeben: Alex kommt'));
+  await core.received('POST', '/routines/2/status', { status: 'active' });
+  fireEvent.click(button('Pausieren: Guten Morgen'));
+  await core.received('POST', '/routines/1/status', { status: 'paused' });
+  fireEvent.click(button('Testen: Guten Morgen'));
   expect(await screen.findByText('Wenn «Guten Morgen» jetzt liefe, würde ich «Guten Morgen» sagen.')).toBeDefined();
-  fireEvent.click(screen.getAllByRole('button', { name: 'Verlauf' })[0]!);
-  expect(screen.getByText(/Ausgeführt/)).toBeDefined();
-  expect(screen.getByText('✓ Aktion: sage ich «Guten Morgen» (spoken)')).toBeDefined();
+
+  const log = button('Verlauf: Guten Morgen');
+  expect(log.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(log);
+  expect(log.getAttribute('aria-expanded')).toBe('true');
+  const runs = screen.getByRole('list', { name: 'Verlauf' });
+  expect(runs.textContent).toContain('Ausgeführt');
+  expect(runs.textContent).toContain('Aktion: sage ich «Guten Morgen» (gesprochen)');
+
+  clickAndConfirm('Löschen: Guten Morgen');
+  await core.received('DELETE', '/routines/1');
+});
+
+test('pausing, resuming and approving keep the keyboard focus', async () => {
+  const routines = (responses['/routines'] as { id: number; status: string; waiting_for_owner: boolean }[]).map((item) => ({ ...item }));
+  const set = (index: number, status: string) => () => {
+    Object.assign(routines[index]!, { status, waiting_for_owner: false });
+    return routines[index];
+  };
+  const core = mockCore({ ...responses, '/routines': () => routines, 'POST /routines/1/status': set(0, 'paused'), 'POST /routines/2/status': set(1, 'active') });
+  renderPanel(<Routines people={people} />);
+  await screen.findByText('Wartet auf Freigabe');
+
+  press('Pausieren: Guten Morgen');
+  const resume = await screen.findByRole('button', { name: 'Fortsetzen: Guten Morgen' });
+  expect(document.activeElement).toBe(resume);
+  // The second click of a double click was meant for "pause".
+  fireEvent.click(resume, { detail: 2 });
+  expect(core.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+  core.answers['POST /routines/1/status'] = set(0, 'active');
+  fireEvent.click(resume);
+  await waitFor(() => expect(document.activeElement).toBe(button('Pausieren: Guten Morgen')));
+
+  // Approving is over for good, so the focus stays with the routine.
+  press('Freigeben: Alex kommt');
+  await waitFor(() => expect(screen.queryByText('Wartet auf Freigabe')).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByText(/^Alex kommt/).closest('li')));
+});
+
+test('explains in English why a calendar could not be read', async () => {
+  const source = (responses['/calendar/sources'] as object[])[0]!;
+  mockCore({
+    ...responses,
+    '/calendar/sources': [
+      { ...source, id: 1, last_error: 'HTTP Error 404: Not Found' },
+      { ...source, id: 2, last_error: '<urlopen error [Errno 111] Connection refused>' },
+      { ...source, id: 3, last_error: 'Etwas ganz Neues.' },
+    ],
+  });
+  renderPanel(<Calendar people={people} />, 'en');
+  expect((await screen.findByText(/The server answers with error 404\./)).textContent).toBe('Error: The server answers with error 404.');
+  expect(screen.getByText(/The server cannot be reached\./)).toBeDefined();
+  expect(screen.getByText('Etwas ganz Neues.').lang).toBe('de');
+});
+
+test('marks what Pebbo wrote in German when the interface is English', async () => {
+  mockCore(responses);
+  renderPanel(<Routines people={people} />, 'en');
+  expect((await screen.findByText('Jeden Tag um 07:00 sage ich «Guten Morgen».')).closest('[lang]')?.getAttribute('lang')).toBe('de');
+  expect(screen.getByText('Waiting for approval')).toBeDefined();
+  fireEvent.click(button('History: Guten Morgen'));
+  const runs = screen.getByRole('list', { name: 'History' });
+  expect(runs.textContent).toContain('Action: sage ich «Guten Morgen» (spoken)');
+  expect(within(runs).getByText('sage ich «Guten Morgen»').lang).toBe('de');
+});
+
+test('explains empty routines and calendars', async () => {
+  mockCore();
+  renderPanel(
+    <>
+      <Routines people={people} />
+      <Calendar people={people} />
+    </>,
+  );
+  expect(await screen.findByText('Noch keine Routinen')).toBeDefined();
+  expect(await screen.findByText('Keine Termine in den nächsten zwei Wochen.')).toBeDefined();
+  expect(screen.getByText('Noch keine Kalender abonniert.')).toBeDefined();
 });
 
 test('shows appointments and keeps external calendars off until allowed', async () => {
-  const calls = mockApi();
-  render(<Calendar people={people} />);
+  const core = mockCore(responses);
+  renderPanel(<Calendar people={people} />);
 
   expect(await screen.findByText('Zahnarzt')).toBeDefined();
-  expect(screen.getByText(/Ganztägig · Haushalt · abonniert/)).toBeDefined();
-  expect(screen.getAllByRole('button', { name: 'Löschen' })).toHaveLength(1);
-  expect((screen.getByRole('button', { name: 'Abgleichen' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText('Ganztägig')).toBeDefined();
+  expect(screen.getByText('Haushalt · abonniert')).toBeDefined();
+  // Subscribed appointments are read-only.
+  expect(screen.queryByRole('button', { name: 'Löschen: Schulfest' })).toBeNull();
+  expect(button('Abgleichen: Schule').disabled).toBe(true);
   expect(screen.getByText(/cal.example.test · ausserhalb des Heimnetzes/)).toBeDefined();
 
-  fireEvent.click(screen.getByRole('checkbox'));
-  await waitFor(() =>
-    expect(calls).toContainEqual({
-      url: '/api/control/calendar/sources/8',
-      method: 'PATCH',
-      body: { allow_external: true },
-    }),
-  );
+  fireEvent.click(screen.getByRole('switch', { name: 'Externen Host erlauben: cal.example.test' }));
+  await core.received('PATCH', '/calendar/sources/8', { allow_external: true });
 
-  fireEvent.change(screen.getByPlaceholderText('z. B. Zahnarzt'), { target: { value: 'Coiffeur' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Eintragen' }));
-  await waitFor(() => expect(calls.some((call) => call.url === '/api/control/calendar/events' && call.method === 'POST')).toBe(true));
-  const added = calls.find((call) => call.url === '/api/control/calendar/events' && call.method === 'POST');
-  expect(added?.body).toMatchObject({ person_id: 1, title: 'Coiffeur' });
+  fireEvent.change(screen.getByLabelText('Was'), { target: { value: 'Coiffeur' } });
+  fireEvent.change(screen.getByLabelText('Datum'), { target: { value: '2026-12-24' } });
+  fireEvent.change(screen.getByLabelText(/^Zeit/), { target: { value: '09:30' } });
+  fireEvent.click(button('Eintragen'));
+  await core.received('POST', '/calendar/events', { person_id: 1, title: 'Coiffeur', start: '2026-12-24T09:30' });
+
+  clickAndConfirm('Löschen: Zahnarzt');
+  await core.received('DELETE', '/calendar/events/3');
 });

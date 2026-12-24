@@ -1,0 +1,196 @@
+/* The face view: Pebbo stands on a desk and its ring is the lamp of the room. */
+.stage {
+  /* A little stronger than elsewhere, because it is read in the light of the ring. */
+  --text-muted: light-dark(#4d4258, #ddd4e6);
+  position: relative;
+  display: grid;
+  grid-template: 'bar' auto 'pebbo' minmax(0, 1fr) 'console' auto / minmax(0, 1fr);
+  min-height: 100dvh;
+  overflow: hidden;
+  isolation: isolate;
+  background: linear-gradient(var(--wall-high), var(--wall));
+}
+/* Light on the wall. */
+.stage::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background: radial-gradient(
+    62rem 36rem at var(--lamp-wall, 50%) 58%,
+    color-mix(in oklab, var(--light) calc(var(--strength) * 58%), transparent),
+    color-mix(in oklab, var(--light) calc(var(--strength) * 22%), transparent) 45%,
+    transparent 80%
+  );
+}
+
+.stage-bar {
+  grid-area: bar;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem clamp(1rem, 3vw, 2rem);
+}
+.wordmark {
+  display: block;
+  height: 2.1rem;
+  width: auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 6.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.wordmark-sparks {
+  stroke: light-dark(#d9822b, #ffc27d);
+  stroke-width: 5;
+}
+.stage-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.stage-tools .button {
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+}
+
+.stage-pebbo {
+  grid-area: pebbo;
+  position: relative;
+  z-index: 1;
+  min-height: 12rem;
+  /* The base stands on the desk, a little in front of its edge. */
+  margin-bottom: -2.2rem;
+}
+/* Fills the space the text leaves, so the controls stay in view when captions appear. */
+.stage-pebbo .robot {
+  position: absolute;
+  inset: auto 0 0;
+  max-height: min(100%, 34rem);
+}
+
+.console {
+  grid-area: console;
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 1.1rem;
+  min-height: clamp(18rem, 44dvh, 24rem);
+  padding: 4rem clamp(1rem, 4vw, 2rem) 2rem;
+  text-align: center;
+}
+/* The desk, with the light of the ring around Pebbo. Dimmer in the dark, so light text stays readable on it. */
+.console::before {
+  content: '';
+  position: absolute;
+  inset: 0 -50vw;
+  z-index: -1;
+  border-top: 2px solid var(--desk-edge);
+  background:
+    radial-gradient(
+      26rem 7.5rem at var(--lamp-desk, 50%) 1.6rem,
+      light-dark(
+        color-mix(in oklab, var(--light) calc(var(--strength) * 85%), transparent),
+        color-mix(in oklab, var(--light) calc(var(--strength) * 52%), transparent)
+      ),
+      transparent
+    ),
+    linear-gradient(var(--desk), var(--desk-near));
+}
+
+.status-title {
+  font-size: clamp(1.6rem, 1.2rem + 1.8vw, 2.4rem);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.status-hint {
+  margin-top: 0.35rem;
+  max-width: 34rem;
+  color: var(--text-muted);
+  text-wrap: balance;
+}
+
+.stage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+}
+.stage-controls .button {
+  min-height: 3.25rem;
+  padding-inline: 1.5rem;
+  font-size: 1.05rem;
+}
+.stage-controls .button:not(.button-primary) {
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.stage-controls .button[aria-pressed='true'] {
+  background: var(--danger);
+  color: var(--surface);
+}
+.button-wake {
+  box-shadow: 0 0 0 0.35rem color-mix(in srgb, var(--glow) 40%, transparent);
+}
+
+.captions {
+  display: grid;
+  gap: 0.4rem;
+  width: min(100%, 42rem);
+}
+.caption-user {
+  color: var(--text-muted);
+}
+.caption-pebbo {
+  font-size: clamp(1.1rem, 1rem + 0.6vw, 1.4rem);
+  font-weight: 550;
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+.caption-name {
+  font-weight: 700;
+}
+.caption-pebbo .caption-name {
+  color: var(--accent);
+}
+
+@media (max-width: 34rem) {
+  .stage-tools {
+    display: contents;
+  }
+  .stage-tools .switcher {
+    order: 1;
+  }
+}
+
+/* Low and wide, such as a phone on its side: Pebbo left, the console right. */
+@media (max-height: 33rem) and (min-width: 40rem) {
+  .stage {
+    --lamp-wall: 20%;
+    /* The desk reaches 100vw beyond the console, which starts at 40vw. */
+    --lamp-desk: 80vw;
+    grid-template: 'bar bar' auto 'pebbo console' minmax(0, 1fr) / minmax(0, 2fr) minmax(0, 3fr);
+  }
+  .stage-pebbo {
+    margin-bottom: 0.75rem;
+  }
+  .console {
+    justify-items: start;
+    align-content: center;
+    min-height: 0;
+    padding-block: 1rem;
+    text-align: start;
+  }
+  .console::before {
+    inset: 68% -100vw 0;
+  }
+  .stage-controls {
+    justify-content: start;
+  }
+}

@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'vitest';
 import { parseMessage } from './rtvi';
-import { cleanCaption } from './usePebbo';
 
 const message = (type: string, data?: object) => JSON.stringify({ label: 'rtvi-ai', type, data });
 
@@ -20,15 +19,11 @@ describe('parseMessage', () => {
     expect(parseMessage(message('server-message', { type: 'wake', state: 'awake' }))).toEqual({ kind: 'wake', awake: true });
     expect(parseMessage(message('server-message', { type: 'emotion', emotion: 'proud' }))).toEqual({ kind: 'emotion', emotion: 'proud' });
     expect(parseMessage(message('server-message', { type: 'emotion', emotion: 'evil' }))).toBeUndefined();
+    expect(parseMessage(message('server-message', { type: 'emotion', emotion: 'ignore' }))).toEqual({ kind: 'ignored' });
   });
 
   test('ignores foreign or broken messages', () => {
     expect(parseMessage('not json')).toBeUndefined();
     expect(parseMessage(JSON.stringify({ label: 'other', type: 'bot-ready' }))).toBeUndefined();
   });
-});
-
-
-test('captions drop emphasis markers and emojis', () => {
-  expect(cleanCaption('aber ich *weiss* es! 😊')).toBe('aber ich weiss es! ');
 });
