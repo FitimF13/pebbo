@@ -434,6 +434,25 @@ describe('without a clear answer', () => {
     expect([yes(), no()]).toEqual([null, null]);
   });
 
+  test.each(['Enter', ' '])('a key (%j) that is still held decides nothing, even on an unlocked button', async (key) => {
+    const core = coreWith(door);
+    core.answers[`POST /approvals/${door.id}`] = refuse(500);
+    await open();
+    look();
+    await settle();
+    // False when the page stops the browser from clicking.
+    const clicks = (repeat: boolean) => fireEvent.keyDown(document.activeElement!, { key, repeat });
+    yes()!.focus();
+    expect(clicks(true)).toBe(false);
+    expect(clicks(false)).toBe(true);
+    press(texts.approve);
+    await settle();
+    renew()!.focus();
+    expect(clicks(true)).toBe(false);
+    expect(clicks(false)).toBe(true);
+    expect(core.sent()).toHaveLength(1);
+  });
+
   test('a success about another request leaves the warning, and each message names its request', async () => {
     const core = coreWith(door, script);
     core.answers[`POST /approvals/${door.id}`] = refuse(500);
@@ -644,6 +663,19 @@ describe('what may be decided comes from the core alone', () => {
     await wait(4100);
     expect(details().textContent).toContain(texts.gone);
     expect(details().textContent).not.toContain('Jonas');
+  });
+
+  test('the focus stays in the details the moment the time runs out, before the next refresh', async () => {
+    const core = coreWith({ ...door, expires_at: seconds + 2 });
+    await open();
+    look();
+    await settle();
+    yes()!.focus();
+    const asked = core.calls.length;
+    await wait(1500);
+    expect(yes()).toBeNull();
+    expect(core.calls).toHaveLength(asked);
+    expect(document.activeElement).toBe(details());
   });
 
   test('the time runs out by itself, also without an answer of the core', async () => {
