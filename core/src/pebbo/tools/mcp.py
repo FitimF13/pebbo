@@ -627,18 +627,18 @@ class McpTools:
         server_id: int,
         name: str,
         arguments: dict[str, Any],
-        interrupted: Callable[[], ToolResult | None] | None = None,
+        withdrawn: Callable[[], ToolResult | None] | None = None,
     ) -> CallToolResult | ToolResult:
         """Call a tool on a server. Raises if the server is gone or does not answer.
 
-        Connecting takes a moment. ``interrupted`` is asked after that, right before the call is
+        Connecting takes a moment. ``withdrawn`` is asked after that, right before the call is
         sent. If it returns a result, nothing is sent and that is the result.
         """
         server = self._store.mcp_server(server_id)
         if server is None or not server.enabled:
             raise LookupError("The integration is no longer enabled.")
         async with asyncio.timeout(CALL_TIMEOUT), self._session(server) as client:
-            if interrupted is not None and (stopped := interrupted()) is not None:
+            if withdrawn is not None and (stopped := withdrawn()) is not None:
                 return stopped
             result: CallToolResult = await client.call_tool(name, arguments)
             return result
@@ -649,8 +649,9 @@ class McpTools:
         async def run(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             logger.debug("MCP server {} tool {} with {}", server_id, name, arguments)
             try:
-                interrupted = context.interrupted if acts else None
-                result = await self.call(server_id, name, arguments, interrupted)
+                # The registry's own checks. An approved call does not come through the registry.
+                withdrawn = context.still_stands or (context.interrupted if acts else None)
+                result = await self.call(server_id, name, arguments, withdrawn)
             except Exception as error:
                 # No traceback: it could carry the arguments or the request headers.
                 logger.warning("MCP tool {} on server {} failed: {}", name, server_id, type(error).__name__)
@@ -723,7 +724,8 @@ class McpTools:
         """The devices of a tool source, or ``None`` without a current overview. Never raises.
 
         A reading is good for ``LIVE_SECONDS`` and is dropped after every device action. With
-        ``fresh`` the devices are read again now, for the moment an approved call is about to run.
+        ``fresh`` the devices are read again now: right before an approved call runs, and after
+        Pebbo had waited for someone's words.
         """
         server_id = next((key for key, value in self._sources.items() if value == source), None)
         live = self._live.get(server_id) if server_id is not None else None

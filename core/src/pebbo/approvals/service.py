@@ -126,7 +126,8 @@ class Approvals:
 
     async def check(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult | None:
         """Let a harmless call run, refuse a forbidden one and hold a sensitive one for approval."""
-        devices = await self._devices(tool)
+        fresh, context.look_again = context.look_again, False
+        devices = await self._devices(tool, fresh=fresh)
         # Reading the devices took a moment. Nothing is awaited from here until the call runs or
         # is held, so the tool, the people and their roles are judged as they are now.
         if self.registry.get(tool.name) is not tool:

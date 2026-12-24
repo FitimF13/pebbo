@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from clients import local_client
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from starlette.types import ASGIApp, Receive, Scope, Send
+from test_approvals import set_role
 
 from pebbo import netguard
 from pebbo.app import create_app
@@ -287,6 +289,49 @@ def test_speech_that_begins_while_connecting_is_heard_out_before_the_call(
     outcome = asyncio.run(scene())
     assert speaking
     assert (outcome, sent.count("HassTurnOn")) == (("cut off", 0) if said == "stop" else ("done", 1))
+
+
+@pytest.mark.parametrize("change", ["nothing", "role", "removed", "tool", "switched off"])
+def test_what_changes_while_connecting_counts_before_the_call(
+    store: Store, server_url: str, change: str
+) -> None:
+    member = context(store, "owner")
+    assert member.person is not None
+    person = member.person
+    registry = ToolRegistry()
+    sent: list[str] = []
+    ready = False
+
+    @asynccontextmanager
+    async def session(server: McpServer) -> AsyncIterator[Any]:
+        async with open_session(server) as client:
+            if ready and change == "role":
+                set_role(store, person, "adult")
+            elif ready and change == "removed":
+                store.remove_person(person.id)
+            elif ready and change == "tool":
+                tool = registry.get(turn_on)
+                assert tool is not None
+                registry.register(replace(tool, description="Does something else."))
+            elif ready and change == "switched off":
+                registry.unregister_source("mcp:Home Assistant")
+            send = client.call_tool
+
+            async def call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
+                sent.append(name)
+                return await send(name, arguments)
+
+            client.call_tool = call_tool  # type: ignore[method-assign, assignment]
+            yield client
+
+    turn_on = "home_assistant_HassTurnOn"
+    integrations = McpTools(store, registry, session)
+    server = store.add_mcp_server("Home Assistant", server_url, TOKEN, permission="owner")
+    asyncio.run(integrations.refresh_server(server.id))
+    ready = True
+    outcome = asyncio.run(registry.call(turn_on, {"name": "Stehlampe"}, member)).outcome
+    expected = {"nothing": "done", "role": "denied", "removed": "denied"}.get(change, "changed")
+    assert outcome == expected and sent == (["HassTurnOn"] if change == "nothing" else [])
 
 
 def test_guests_and_non_owners_are_refused_by_the_registry(store: Store, server_url: str) -> None:

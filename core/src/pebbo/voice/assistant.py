@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, cast
@@ -327,8 +327,9 @@ class ActionGate(FrameProcessor):
     def __init__(self, floor: Floor | None = None) -> None:
         super().__init__()
         self._floor = floor or Floor()
-        # Called when a confirmation was played to its end.
-        self.on_heard: Callable[[], None] = lambda: None
+        # Called when a confirmation was played to its end, with whether nothing was said into it
+        # that Pebbo failed to understand.
+        self.on_heard: Callable[[bool], None] = lambda _clearly: None
         self._turn = 0
         self._open = False  # whether this turn may still get a confirmation
         self._answer_started = False
@@ -359,10 +360,27 @@ class ActionGate(FrameProcessor):
         return bool(self._after) or time.monotonic() < self._unheard_until
 
     def heard(self, turn: int) -> None:
-        """The confirmation of ``turn`` was played to its end."""
+        """The confirmation of ``turn`` was played to its end.
+
+        Words begun before that are no answer to it, however late their transcript comes. Until
+        they are understood the confirmation counts as not heard, so they are sorted like
+        everything said while Pebbo speaks.
+        """
+        if turn != self._turn or not self._unheard_until:
+            return
+        if self._floor.open:
+            self._later(self._heard_once_understood(turn))
+        else:
+            self._was_heard(clearly=True)
+
+    async def _heard_once_understood(self, turn: int) -> None:
+        clearly = await self._floor.understood()
         if turn == self._turn and self._unheard_until:
-            self._unheard_until = 0.0
-            self.on_heard()
+            self._was_heard(clearly=clearly)
+
+    def _was_heard(self, *, clearly: bool) -> None:
+        self._unheard_until = 0.0
+        self.on_heard(clearly)
 
     async def confirm(self, turn: int, say: str = "", *, if_promised: str = "") -> bool:
         """Say ``say`` after the answer of ``turn``, now if that answer has already ended.
@@ -396,7 +414,10 @@ class ActionGate(FrameProcessor):
             await self.push_frame(frame)
 
     def _say_later(self, pause: float) -> None:
-        task = asyncio.create_task(self._say_after_pause(self._turn, pause))
+        self._later(self._say_after_pause(self._turn, pause))
+
+    def _later(self, work: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(work)
         self._pauses.add(task)
         task.add_done_callback(self._pauses.discard)
 
@@ -681,7 +702,7 @@ class PersonalContext(FrameProcessor):
         self._speech = speech
         self._gate = gate
         if gate is not None:
-            gate.on_heard = lambda: self._state.routines.heard()
+            gate.on_heard = self._confirmation_heard
         self._answer = answer
         # The user turn that was handled. A repeated sentence is a new turn and is handled
         # again, the same turn passing by a second time is not.
@@ -873,6 +894,14 @@ class PersonalContext(FrameProcessor):
         """Whether the last turn's tools still run or what they did was not heard yet."""
         acting = self._acting is not None and not self._acting.done()
         return acting or (self._gate is not None and self._gate.owes)
+
+    def _confirmation_heard(self, clearly: bool) -> None:
+        """Pebbo's question can be answered now, unless words that fell into it were not understood."""
+        talk = self._state.routines
+        if clearly:
+            talk.heard()
+        else:
+            talk.unheard()
 
     def _cut_off(self, stop: bool) -> None:
         """The person spoke again. The start strategy knows it before any frame arrives here."""

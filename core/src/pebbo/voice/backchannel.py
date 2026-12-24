@@ -170,7 +170,13 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
     that window is a real answer, for example to a question Pebbo asked.
 
     The strategy is the first to see speech and to know what was said, so it keeps the
-    :class:`Floor` up to date. ``ends_speech`` is for a conversation without the wake phrase:
+    :class:`Floor` up to date.
+
+    A person's turn can have several parts, each with its own transcript. Once it holds something
+    they said, a short word or echo after it no longer clears it: what was said before belongs to
+    it, also while the turn before is still being worked on. "Stopp" and "Warte mal" still do.
+
+    ``ends_speech`` is for a conversation without the wake phrase:
     the wake strategy, which otherwise interrupts Pebbo on "Stopp", is not there.
     """
 
@@ -190,6 +196,8 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         self._reply_wait = reply_wait_seconds
         self._bot_speaking = False
         self._awaiting_reply_until = 0.0
+        # Whether a turn is open, and whether something the person said in it is kept.
+        self._turn_open = self._turn_has_words = False
 
     @property
     def busy(self) -> bool:
@@ -201,9 +209,10 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         )
 
     async def handle_user_turn_started(self) -> None:
-        self._bot_speaking = False
+        self._bot_speaking, self._turn_open = False, True
 
     async def handle_user_turn_stopped(self) -> None:
+        self._turn_open = self._turn_has_words = False
         self._awaiting_reply_until = time.monotonic() + self._reply_wait
 
     async def process_frame(self, frame: Frame) -> None:
@@ -227,23 +236,32 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             self._floor.cut(stop=True)
             if self._ends_speech:
                 await self.broadcast_frame(InterruptionFrame)
-            await self.trigger_reset_aggregation()  # PebboWakeStrategy ends the conversation.
+            await self._forget_words()  # PebboWakeStrategy ends the conversation.
             return
         if is_hold_command(text):
             # Pebbo stops talking or thinking and listens. Answering "Ich warte" would be odd.
             logger.debug("Hold on: Pebbo stops and listens")
             self._floor.cut(stop=True)
             await self.broadcast_frame(InterruptionFrame)
-            await self.trigger_reset_aggregation()
+            await self._forget_words()
             return
         if not self.busy:
             if words(text):
-                await self.report_user_turn_started()
+                await self._keep_words()
             return
         kind = classify(text, self._spoken.recent_words())
         logger.debug("Heard while busy: {}", kind.value)
         if kind in (Utterance.STOP, Utterance.CONTENT):
             self._floor.cut(stop=kind is Utterance.STOP)
-            await self.report_user_turn_started()
-        else:
-            await self.trigger_reset_aggregation()
+            await self._keep_words()
+        elif not self._turn_has_words:
+            await self._forget_words()
+
+    async def _keep_words(self) -> None:
+        """Start a turn with what was said, or go on with the one that is open."""
+        await self.report_user_turn_started()
+        self._turn_has_words = self._turn_open
+
+    async def _forget_words(self) -> None:
+        self._turn_has_words = False
+        await self.trigger_reset_aggregation()

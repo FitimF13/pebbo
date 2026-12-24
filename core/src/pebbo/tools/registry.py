@@ -94,6 +94,12 @@ class ToolContext:
     allowed: Callable[[], bool] | None = None
     # Whether someone is speaking right now, in a voice conversation.
     floor: Listening | None = None
+    # Pebbo waited for someone's words, and the devices may have changed meanwhile. The approvals
+    # then read them once instead of relying on a recent reading, and clear this.
+    look_again: bool = False
+    # Set by the registry while it runs a tool: whether the call may still be sent, checked as
+    # right before the run and without waiting. For a tool that takes a moment before it sends.
+    still_stands: Callable[[], ToolResult | None] | None = None
     # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
     # carries the call out sets it, never a model or a client. It names the channel in approvals
     # and their log. For a routine it also says which routine's approval the call may rest on,
@@ -146,8 +152,10 @@ class ToolContext:
         Nobody knows whether they said stop before their words are understood. If they never are,
         nothing is done. Returns without waiting when nobody is speaking.
         """
-        if self.floor is not None and not self.cut_off() and not await self.floor.understood():
-            return self.interrupted() if self.cut_off() else self.not_heard()
+        if self.floor is not None and self.floor.open and not self.cut_off():
+            self.look_again = True
+            if not await self.floor.understood():
+                return self.interrupted() if self.cut_off() else self.not_heard()
         stopped = self.interrupted()
         return self.not_heard() if stopped is LISTEN_FIRST else stopped
 
@@ -345,8 +353,17 @@ class ToolRegistry:
         held = await self.guard.check(tool, arguments, context) if self.guard is not None else None
         if held is not None:
             return held
-        # The checks took a moment. What runs must be what was checked, for who the person
-        # is now: a source may have registered the tool again, with another meaning.
+        # The checks took a moment.
+        context.still_stands = lambda: self._withdrawn(tool, arguments, context)
+        withdrawn = context.still_stands()
+        return withdrawn if withdrawn is not None else await tool.run(context, arguments)
+
+    def _withdrawn(self, tool: Tool, arguments: dict[str, Any], context: ToolContext) -> ToolResult | None:
+        """Why a call that was checked may not be sent any more, or ``None``. Waits for nothing.
+
+        What is sent must be what was checked, for who the person is now: a source may have
+        registered the tool again, with another meaning.
+        """
         if self._tools.get(tool.name) is not tool:
             return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
         if context.allowed is not None and not context.allowed():
@@ -356,9 +373,7 @@ class ToolRegistry:
         denied = self.denial(tool, context)
         if denied is not None:
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
-        if tool.consent and (interrupted := context.interrupted()) is not None:
-            return interrupted
-        return await tool.run(context, arguments)
+        return context.interrupted() if tool.consent else None
 
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         """Run a tool after checking that the context still stands, the permission, in a

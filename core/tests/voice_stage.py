@@ -31,6 +31,7 @@ from pipecat.frames.frames import (
     LLMTextFrame,
     OutputAudioRawFrame,
     StartFrame,
+    STTMetadataFrame,
     TranscriptionFrame,
     TTSAudioRawFrame,
     TTSTextFrame,
@@ -39,6 +40,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.settings import TTSSettings
+from pipecat.services.stt_latency import WHISPER_TTFS_P99
 from pipecat.services.tts_service import TTSService
 from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import TransportParams
@@ -61,14 +63,14 @@ LIGHT: Call = (TURN_ON, {"name": "Küchenlicht"})
 _RATE = 16_000
 
 
-class _Complete:
-    """Stands in for Smart Turn: every sentence is finished."""
+class _SmartTurn:
+    """Stands in for Smart Turn: a sentence is finished if the test says so."""
 
     speech_triggered = False
     params = None
 
-    def __init__(self, *_args: Any, **_options: Any) -> None:
-        pass
+    def __init__(self, stage: Stage) -> None:
+        self._stage = stage
 
     def set_sample_rate(self, _rate: int) -> None:
         pass
@@ -80,7 +82,7 @@ class _Complete:
         return EndOfTurnState.INCOMPLETE
 
     async def analyze_end_of_turn(self) -> tuple[EndOfTurnState, None]:
-        return EndOfTurnState.COMPLETE, None
+        return EndOfTurnState.COMPLETE if self._stage.finished else EndOfTurnState.INCOMPLETE, None
 
     def clear(self) -> None:
         pass
@@ -90,11 +92,20 @@ class _Complete:
 
 
 class _Passes(FrameProcessor):
-    """Passes everything on. Stands in for the microphone and for speech recognition."""
+    """Passes everything on. Stands in for the microphone."""
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         await self.push_frame(frame, direction)
+
+
+class _Recognition(_Passes):
+    """Stands in for speech recognition, and announces how long a transcript may take like Whisper."""
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if isinstance(frame, StartFrame):
+            await self.push_frame(STTMetadataFrame("Test", ttfs_p99_latency=WHISPER_TTFS_P99))
 
 
 class _Answers(FrameProcessor):
@@ -172,12 +183,14 @@ class SlowHome(SimulatedHome):
     def __init__(self) -> None:
         super().__init__()
         self.readings = 0
+        self.fresh_readings = 0
         # Set while a reading waits, and what it waits for.
         self.reading = asyncio.Event()
         self.hold: asyncio.Event | None = None
 
     async def overview(self, source: str, *, fresh: bool = False) -> list[dict[str, str]] | None:
         self.readings += 1
+        self.fresh_readings += int(fresh)
         if self.hold is not None:
             hold, self.hold = self.hold, None
             self.reading.set()
@@ -194,6 +207,8 @@ class Stage:
         self.alex = self.store.add_person("Alex", "adult")
         self.wake = wake
         self.answer = "Mach ich!"
+        # Whether Smart Turn finds the next sentence finished.
+        self.finished = True
         self.sentence_seconds = 0.12
         # Speech synthesis fails for texts with one of these in them.
         self.silent: set[str] = set()
@@ -206,7 +221,7 @@ class Stage:
         self.held: dict[Kind, threading.Event] = {}
         self.thinking: dict[Kind, asyncio.Event] = {}
         self._loop = asyncio.get_running_loop()
-        self._url = ollama.url
+        self._ollama, self._url = ollama, ollama.url
         ollama.brain = self._think
         self.quiet()
         self._microphone = _Passes()
@@ -258,8 +273,9 @@ class Stage:
         await self._hears(VADUserStoppedSpeakingFrame())
         await self.settle()
 
-    async def transcript(self, text: str) -> None:
-        await self._hears(TranscriptionFrame(text, "", "now", finalized=True))
+    async def transcript(self, text: str, *, last: bool = True) -> None:
+        """What speech recognition made of the speech. Not ``last`` if there is more speech by now."""
+        await self._hears(TranscriptionFrame(text, "", "now", finalized=last))
         await self.settle()
 
     async def say(self, who: int, text: str, seconds: float = 2.0) -> None:
@@ -303,6 +319,11 @@ class Stage:
         """How often the kitchen light was really switched on."""
         return self.home.switched.count(("Küchenlicht", "on"))
 
+    def turns(self) -> list[str]:
+        """The person's turns as the action agent got them, oldest first."""
+        asked = [body["messages"][-1]["content"] for body in self._ollama.asked("decide")]
+        return [str(text).rsplit("\n", 1)[-1] for text in asked]
+
     def routines(self) -> list[str]:
         return [routine.status for routine in routine_book(self.store).routines()]
 
@@ -311,7 +332,7 @@ class Stage:
     @contextlib.asynccontextmanager
     async def running(self, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Stage]:
         monkeypatch.setattr(pipeline, "SileroVADAnalyzer", lambda **_options: None)
-        monkeypatch.setattr(pipeline, "LocalSmartTurnAnalyzerV3", _Complete)
+        monkeypatch.setattr(pipeline, "LocalSmartTurnAnalyzerV3", lambda **_options: _SmartTurn(self))
         monkeypatch.setattr(pipeline, "Floor", lambda: self.floor)
         monkeypatch.setattr(assistant, "_CONFIRMATION_PAUSE_SECONDS", 0.05)
         heard = assistant.HeardConfirmation
@@ -347,7 +368,7 @@ class Stage:
                 connect=lambda _speak: None, disconnect=lambda _speak: None, deliver_due=nothing_due
             ),
             device=lambda: ComputeDevice(0, "Test", self._url, "test", 0),
-            stt=_Passes,
+            stt=_Recognition,
             llm=lambda _device: _Answers(self),
             tts=lambda honest: _Voice(self, honest),
         )
