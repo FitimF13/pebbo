@@ -4,6 +4,7 @@ import { errorMessage } from './core';
 import { de } from './de';
 import { en } from './en';
 import { createFormat, localeFor } from './format';
+import { SPOKEN } from '../test/speech';
 import { wakesPebbo } from '../test/wake';
 import { detectLanguage, type Messages } from './index';
 
@@ -42,15 +43,11 @@ test('both languages have every text with the same values', () => {
   expect(german.filter(([, text]) => text.includes('ß'))).toEqual([]);
 });
 
-/** What screen readers add to a title, to an area and to a button. */
-const SPOKEN = {
-  de: { title: 'Überschrift Ebene 1', area: 'Region', button: 'Schaltfläche' },
-  en: { title: 'heading level 1', area: 'region', button: 'button' },
-};
-
 /**
- * What screen readers say on their own while the microphone may be on: notices, questions, errors,
- * the state and whatever the page puts the focus on. Every name in it is `name`.
+ * What the page gives screen readers to say on their own while the microphone may be on: notices,
+ * questions, errors, the state and whatever it puts the focus on. Every name in it is `name`. Not in
+ * it: what is in entries, what the core is quoted with and what a screen reader adds beyond the kind
+ * of a title, area or button.
  */
 function readOut(t: Messages, spoken: { title: string; area: string; button: string }, name: string): [string, string][] {
   const { claims, people, memories, reminders, routines, calendar, devices, phones, integrations, compute, instances } = t;
@@ -108,7 +105,33 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
   ];
 }
 
-describe('what is read out by itself does not wake Pebbo', () => {
+/** What names a body or another instance. Both are called "Pebbo" until someone names them. */
+function aboutNew(t: Messages, button: string): string[] {
+  const { devices, instances, common } = t;
+  const name = 'Pebbo';
+  const actions: [string, string][] = [
+    [devices.rename, devices.named(name)],
+    [common.cancel, devices.named(name)],
+    [common.remove, devices.named(name)],
+    [instances.disconnect, instances.named(name)],
+  ];
+  return [
+    ...actions.map(([action, item]) => `${common.actionOn(action, item)}, ${button}`),
+    `${devices.deviceName}, ${name}`,
+    common.listGoesOn(name),
+    devices.renamed(name),
+    devices.removeQuestion(name),
+    instances.delivered(name),
+    instances.notDelivered(name),
+    instances.disconnectQuestion(name),
+    instances.disconnected(name),
+  ];
+}
+
+// Each text on its own, and for new bodies and instances two that follow each other. This is not a
+// promise about everything a screen reader says: the core joins short transcripts, recognition can
+// start in the middle of a text, and other names or orders can still wake Pebbo.
+describe('texts that are read out by themselves do not wake Pebbo', () => {
   test('judged like the core does it', () => {
     for (const text of ['Hey Pebbo', 'Pebbo, wie spät ist es?', 'Eipepo wie geht es', 'Pei Bo, hör mal zu', 'People, heading level 1']) {
       expect(wakesPebbo(text), text).toBe(true);
@@ -130,8 +153,22 @@ describe('what is read out by itself does not wake Pebbo', () => {
   test.each([
     ['de', de],
     ['en', en],
-  ] as const)('in %s, even about something called "Pebbo", as a new body is', (language, messages) => {
+  ] as const)('in %s, each on its own, even about something called "Pebbo"', (language, messages) => {
     expect(readOut(messages, SPOKEN[language], 'Pebbo').filter(([, text]) => wakesPebbo(text))).toEqual([]);
+  });
+
+  test.each([
+    ['de', de],
+    ['en', en],
+  ] as const)('in %s, about a new body or instance also together with what is said before or after', (language, messages) => {
+    const others = readOut(messages, SPOKEN[language], 'X').map(([, text]) => text);
+    for (const text of aboutNew(messages, SPOKEN[language].button)) {
+      expect(text).toContain('Pebbo');
+      for (const other of [...others, ...aboutNew(messages, SPOKEN[language].button)]) {
+        expect(wakesPebbo(`${text} ${other}`), `${text} ${other}`).toBe(false);
+        expect(wakesPebbo(`${other} ${text}`), `${other} ${text}`).toBe(false);
+      }
+    }
   });
 });
 

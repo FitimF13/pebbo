@@ -98,13 +98,13 @@ function DeviceEntry({ device, run }: { device: Device; run: Run }) {
         <>
           <ActionButton
             label={name === undefined ? t.devices.rename : t.common.cancel}
-            item={device.name}
+            item={t.devices.named(device.name)}
             expanded={name !== undefined}
             onClick={() => setName(name === undefined ? device.name : undefined)}
           />
           <RemoveButton
             label={t.common.remove}
-            item={device.name}
+            item={t.devices.named(device.name)}
             question={t.devices.removeQuestion(device.name)}
             onRemove={() => run(() => controlApi.removeDevice(device.id), t.common.removed)}
           />

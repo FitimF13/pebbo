@@ -75,9 +75,9 @@ test('reduced motion stops every animation and transition', () => {
 
 test('an error of an action stays in view, wherever its button is', () => {
   const css = read('control.css');
-  expect(css).toMatch(/\.panel > \.message-danger \{[^}]*position: sticky/);
-  // Inside a grid, a sticky item cannot leave its row.
-  expect(css).toMatch(/\n\.panel \{[^}]*display: flex/);
-  // On narrow windows it takes the place of the notices, which move out of its way.
-  expect(css).toMatch(/:has\(\.panel > \.message-danger\) ~ \.notice \{[^}]*bottom: auto/);
+  expect(css).toMatch(/\n\.tray \{[^}]*position: fixed/);
+  // Several errors and a notice stand one above the other. None has a place of its own on top of that.
+  expect(css).toMatch(/\n\.tray \{[^}]*flex-direction: column/);
+  expect(css).toMatch(/\n\.tray-errors \{[^}]*display: grid/);
+  expect(css).not.toMatch(/\.(notice|message[\w-]*)[^{}]*\{[^}]*position:/);
 });

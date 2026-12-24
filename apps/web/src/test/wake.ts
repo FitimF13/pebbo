@@ -1,6 +1,8 @@
 /**
  * Whether the core would wake up on a text, as `addresses_pebbo` in core/src/pebbo/voice/wake.py
- * decides it. The words and limits are read from there, so only the steps are written twice.
+ * decides it for one transcript. The words and limits are read from there, so only the steps are
+ * written twice. The core also puts a transcript of up to three words before the next one, if that
+ * follows within seconds: pass texts that follow each other as one to judge that.
  */
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';

@@ -25,7 +25,7 @@ test('shows a pending handoff and approves it', async () => {
   expect(screen.getByText('Empfangen')).toBeDefined();
   fireEvent.click(button('Freigeben und senden'));
   await core.received('POST', '/instances/handoffs/4', { approve: true });
-  expect(await screen.findByText('Übergabe zugestellt an Zuhause.')).toBeDefined();
+  expect(await screen.findByText('Die Übergabe ist zugestellt an Zuhause.')).toBeDefined();
 });
 
 test.each([
@@ -131,6 +131,6 @@ test('rejects, invites and disconnects in English', async () => {
   await core.received('POST', '/instances/handoffs/4', { approve: false });
   fireEvent.click(button('Create code'));
   expect((await screen.findByRole('group', { name: 'Code for the other instance' })).textContent).toBe('123456');
-  clickAndConfirm('Disconnect: Zuhause');
-  expect(await screen.findByText('Disconnected: Zuhause.')).toBeDefined();
+  clickAndConfirm('Disconnect: the instance named Zuhause');
+  expect(await screen.findByText('The instance is now disconnected: Zuhause.')).toBeDefined();
 });

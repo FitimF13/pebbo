@@ -30,13 +30,18 @@ function focusPlace(place: HTMLElement, nameOf: (item: string) => string): void 
  * Remembers where someone is working before a change: at `from`, or where the focus is. The returned
  * function gives the focus back after the page has changed, if it got lost: to the same control, its
  * entry, a neighbour, the surrounding area or the title. It never takes the focus away from
- * something else. `nameOf` words an entry for screen readers.
+ * something else. With `onlyIfGone` it leaves everything as it is while the control is still on the
+ * page. `nameOf` words an entry for screen readers.
  */
-export function rememberFocus(nameOf: (item: string) => string, from: Element | null = document.activeElement): () => void {
+export function rememberFocus(
+  nameOf: (item: string) => string,
+  { from = document.activeElement, onlyIfGone = false }: { from?: Element | null | undefined; onlyIfGone?: boolean } = {},
+): () => void {
   if (!(from instanceof HTMLElement) || from === document.body) return () => undefined;
   const entry = from.closest('.entry, .request');
   const places = [entry, entry?.nextElementSibling, entry?.previousElementSibling, from.closest('form'), from.closest('section')];
   return () => {
+    if (onlyIfGone && from.isConnected) return;
     if (isLost() && from.isConnected) from.focus();
     for (const place of places) {
       if (!isLost()) return;

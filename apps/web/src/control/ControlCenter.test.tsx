@@ -242,12 +242,12 @@ test('pairs, renames and removes a body', async () => {
   fireEvent.click(button('Koppeln'));
   await core.received('POST', '/devices/pair', { code: '123456' });
 
-  fireEvent.click(button('Umbenennen: Wohnzimmer'));
-  fireEvent.change(screen.getByLabelText('Gerätename'), { target: { value: 'Stube' } });
+  fireEvent.click(button('Umbenennen: Gerät mit dem Namen Wohnzimmer'));
+  fireEvent.change(screen.getByLabelText('Neuer Name für dieses Gerät'), { target: { value: 'Stube' } });
   fireEvent.click(button('Speichern'));
   await core.received('PATCH', '/devices/3', { name: 'Stube' });
 
-  clickAndConfirm('Entfernen: Wohnzimmer');
+  clickAndConfirm('Entfernen: Gerät mit dem Namen Wohnzimmer');
   await core.received('DELETE', '/devices/3');
 });
 
@@ -336,6 +336,96 @@ describe('when something goes wrong', () => {
     press('Nochmal versuchen');
     await waitFor(() => expect(button('Nochmal versuchen').getAttribute('aria-disabled')).toBe('false'));
     expect(document.activeElement).toBe(button('Nochmal versuchen'));
+  });
+
+  test('when the core comes back by itself, the focus moves on from the button that is gone', async () => {
+    vi.useFakeTimers();
+    const core = mockCore({ ...household, '/devices': unreachable });
+    open('devices');
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    await wait(10);
+    press('Nochmal versuchen');
+    await wait(10);
+    // It failed again, and so does the next refresh.
+    await wait(4100);
+    expect(document.activeElement).toBe(button('Nochmal versuchen'));
+
+    core.answers['/devices'] = household['/devices'];
+    await wait(4100);
+    expect(screen.queryByRole('button', { name: 'Nochmal versuchen' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Roboterkörper' }));
+  });
+
+  test.each(['a field someone is typing in', 'nothing'])('when the core comes back by itself, the focus stays on %s', async (where) => {
+    vi.useFakeTimers();
+    const core = mockCore({ ...household, '/phones': unreachable });
+    open('devices');
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    await wait(10);
+    press('Nochmal versuchen');
+    await wait(10);
+    const field = screen.getByLabelText('Kopplungscode vom Bildschirm des Geräts') as HTMLInputElement;
+    field.focus();
+    fireEvent.change(field, { target: { value: '123' } });
+    if (where === 'nothing') field.blur();
+    const before = document.activeElement;
+    const moved = vi.fn();
+    document.addEventListener('focusin', moved);
+    core.answers['/phones'] = household['/phones'];
+    await wait(5100);
+    document.removeEventListener('focusin', moved);
+    expect(screen.getByText('Noch kein Handy gekoppelt.')).toBeDefined();
+    expect(moved).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(before);
+    expect(field.value).toBe('123');
+  });
+
+  test('typing goes on while an entry next to it disappears, and the focus moves on from an entry that is gone', async () => {
+    vi.useFakeTimers();
+    let devices = [household['/devices'][0]!, { ...household['/devices'][0]!, id: 5, name: 'Stube' }];
+    mockCore({ ...household, '/devices': () => devices });
+    open('devices');
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    await wait(10);
+    press('Umbenennen: Gerät mit dem Namen Stube');
+    const field = screen.getByLabelText('Neuer Name für dieses Gerät') as HTMLInputElement;
+    fireEvent.change(field, { target: { value: 'Stu' } });
+    expect(document.activeElement).toBe(field);
+    devices = devices.slice(1);
+    await wait(4100);
+    expect(screen.queryByText('Wohnzimmer')).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe('Stu');
+
+    // Another window removed this one too.
+    devices = [];
+    await wait(4100);
+    expect(field.isConnected).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Roboterkörper' }));
+  });
+
+  test('errors of different areas are shown together, each with its own way back', async () => {
+    mockCore({
+      ...household,
+      '/phones': { phones: [{ id: 5, person_id: 1, name: 'Testhandy', created_at: 0, last_seen_at: null }], pairings: [] },
+      'DELETE /devices/3': refuse(500),
+      'DELETE /phones/5': refuse(404),
+    });
+    open('devices');
+    await screen.findByText('Testhandy');
+    clickAndConfirm('Entfernen: Gerät mit dem Namen Wohnzimmer');
+    await screen.findByRole('alert');
+    clickAndConfirm('Entkoppeln: Testhandy');
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
+    const [first, second] = screen.getAllByRole('alert');
+    // One list, so the layout puts one below the other.
+    expect(first!.parentElement).toBe(second!.parentElement);
+    fireEvent.click(within(second!).getByRole('button', { name: 'Meldung schliessen' }));
+    expect(screen.getAllByRole('alert')).toEqual([first]);
+    first!.querySelector('button')!.focus();
+    fireEvent.click(first!.querySelector('button')!);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(document.activeElement).toBe(button('Entfernen: Gerät mit dem Namen Wohnzimmer'));
   });
 
   test('explains missing access without calling the core unreachable', async () => {
@@ -471,17 +561,17 @@ describe('when something goes wrong', () => {
     mockCore({ ...household, '/devices': () => devices, 'DELETE /devices/3': () => void devices.shift(), 'DELETE /devices/4': () => void devices.shift() });
     open('devices');
     await screen.findByText('Wohnzimmer');
-    clickAndConfirm('Entfernen: Wohnzimmer');
+    clickAndConfirm('Entfernen: Gerät mit dem Namen Wohnzimmer');
     await waitFor(() => expect(document.activeElement?.className).toBe('entry'));
     const entry = document.activeElement!;
     expect(entry.getAttribute('aria-label')).toBe('Weiter in der Liste mit: Pebbo Online');
     expect(wakesPebbo(entry.getAttribute('aria-label')!)).toBe(false);
     // Only for that moment, so it is read as usual afterwards.
-    press('Umbenennen: Pebbo');
+    press('Umbenennen: Gerät mit dem Namen Pebbo');
     expect(entry.hasAttribute('aria-label')).toBe(false);
 
     // The last one is gone: on to the area it was in.
-    fireEvent.click(button('Entfernen: Pebbo'));
+    fireEvent.click(button('Entfernen: Gerät mit dem Namen Pebbo'));
     expect(wakesPebbo(screen.getByRole('alertdialog').textContent!)).toBe(false);
     confirm('Entfernen');
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Roboterkörper' })));

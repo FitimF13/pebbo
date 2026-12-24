@@ -59,7 +59,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 ### Known limits
 
 - The body firmware and case are not yet verified on a printed and assembled unit.
-- The PC app was tested in jsdom and in a browser with a synthetic core and microphone, not yet with a real screen reader. A screen reader on loudspeakers can be taken for a person in an open conversation, so use headphones.
+- The PC app was tested in jsdom and in a browser with a synthetic core and microphone, not yet with a real screen reader. A screen reader on loudspeakers can wake Pebbo and be taken for a person in an open conversation, so use headphones.
 - A handoff that was not delivered cannot be sent again. An invitation code for another instance is no longer shown after leaving the section.
 - The iOS app store submission follows later. The phone app works only on the home network and has no push notifications yet. Its native tab bar, headers and buttons are not yet checked on a device, and Pebbo's own answers are German in both languages of the app.
 - Home Assistant, the routines and ICS subscriptions are tested against local fakes only, not yet against a real Home Assistant or a real calendar feed. Device-state triggers for routines are not yet connected to Home Assistant.

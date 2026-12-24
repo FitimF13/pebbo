@@ -101,7 +101,7 @@ function Peers({ overview, run }: { overview: InstancesOverview; run: Run }) {
               actions={
                 <RemoveButton
                   label={t.instances.disconnect}
-                  item={peer.name}
+                  item={t.instances.named(peer.name)}
                   question={t.instances.disconnectQuestion(peer.name)}
                   onRemove={() => run(() => instancesApi.remove(peer.id), t.instances.disconnected(peer.name))}
                 />

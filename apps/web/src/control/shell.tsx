@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useI18n } from '../i18n';
 import { rememberFocus } from '../focus';
 
@@ -18,9 +19,12 @@ interface ShellValue {
   /**
    * Call before something may disappear, and call the result after the change. If the keyboard
    * focus got lost with it, it moves to the closest thing that is still there: close to `from`, or
-   * to where the focus was.
+   * to where the focus was. `onlyIfGone` is for changes nobody asked for: they move the focus only
+   * when the control that had it is no longer on the page.
    */
-  holdFocus(from?: Element): () => void;
+  holdFocus(options?: { from?: Element | undefined; onlyIfGone?: boolean }): () => void;
+  /** Where errors of actions stay in view, one below the other. */
+  errors: HTMLElement | null;
 }
 
 const ShellContext = createContext<ShellValue | undefined>(undefined);
@@ -40,8 +44,11 @@ export function Shell({ children }: { children: ReactNode }) {
   const [notice, setNotice] = useState('');
   const [question, setQuestion] = useState<Question>();
   const dialog = useRef<HTMLDialogElement>(null);
-  // Set together with the change, so its effect runs once the page has really changed.
-  const [lostFocus, setLostFocus] = useState<{ restore(): void }>();
+  const [errors, setErrors] = useState<HTMLElement | null>(null);
+  // Counted together with the change, so the effect runs once the page has really changed.
+  const [settled, setSettled] = useState(0);
+  const restores = useRef<(() => void)[]>([]);
+  const nameOf = useRef(t.common.listGoesOn);
   const answer = useRef<((confirmed: boolean) => void) | undefined>(undefined);
 
   useEffect(() => {
@@ -50,15 +57,21 @@ export function Shell({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timeout);
   }, [notice]);
 
-  useEffect(() => lostFocus?.restore(), [lostFocus]);
+  useEffect(() => {
+    nameOf.current = t.common.listGoesOn;
+  }, [t]);
 
-  const holdFocus = useCallback(
-    (from?: Element) => {
-      const restore = rememberFocus(t.common.listGoesOn, from);
-      return () => setLostFocus({ restore });
-    },
-    [t],
-  );
+  useEffect(() => {
+    for (const restore of restores.current.splice(0)) restore();
+  }, [settled]);
+
+  const holdFocus: ShellValue['holdFocus'] = useCallback((options) => {
+    const restore = rememberFocus((item) => nameOf.current(item), options);
+    return () => {
+      restores.current.push(restore);
+      setSettled((count) => count + 1);
+    };
+  }, []);
 
   const confirm = useCallback(
     (next: Question) =>
@@ -71,7 +84,7 @@ export function Shell({ children }: { children: ReactNode }) {
       }),
     [],
   );
-  const value = useMemo(() => ({ announce: setNotice, confirm, holdFocus }), [confirm, holdFocus]);
+  const value = useMemo(() => ({ announce: setNotice, confirm, holdFocus, errors }), [confirm, holdFocus, errors]);
 
   const settle = (confirmed: boolean) => {
     answer.current?.(confirmed);
@@ -95,9 +108,23 @@ export function Shell({ children }: { children: ReactNode }) {
           </button>
         </div>
       </dialog>
-      <p className="notice" role="status" data-visible={notice !== ''}>
-        {notice}
-      </p>
+      {/* What has to be seen shares one place, so nothing covers anything else. */}
+      <div className="tray">
+        <p className="notice" role="status" data-visible={notice !== ''}>
+          {notice}
+        </p>
+        <div className="tray-errors" ref={setErrors} />
+      </div>
     </ShellContext>
   );
+}
+
+/** Keeps an error in view, together with those of other areas. */
+export function InTray({ children }: { children: ReactNode }) {
+  const { errors } = useShell();
+  useEffect(() => {
+    // The newest comes last. With large text, several may need more room than there is.
+    if (errors?.lastElementChild instanceof HTMLElement) errors.scrollTop = errors.lastElementChild.offsetTop - errors.offsetTop;
+  }, [errors]);
+  return errors && createPortal(children, errors);
 }

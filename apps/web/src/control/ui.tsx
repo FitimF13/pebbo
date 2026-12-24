@@ -4,7 +4,7 @@ import { Face } from '../face/Face';
 import { errorMessage, translateFromCore, useI18n, type ErrorMessage } from '../i18n';
 import type { ErrorKind } from '../i18n/core';
 import { Icon } from '../icons';
-import { isRepeat, useShell } from './shell';
+import { InTray, isRepeat, useShell } from './shell';
 import type { Resource } from './useResource';
 
 /** Text the core wrote itself. It is German, so other languages mark it for screen readers. */
@@ -76,17 +76,13 @@ function ErrorText({ message }: { message: ErrorMessage }) {
 /** Nothing could be loaded at all: says why and offers another try. */
 export function Failure({ error, onRetry }: { error: unknown; onRetry(): Promise<void> }) {
   const { language, t } = useI18n();
-  const { holdFocus } = useShell();
   const [trying, setTrying] = useState(false);
   const message = errorMessage(language, t, error);
 
   async function retry() {
-    const settleFocus = holdFocus();
     setTrying(true);
     await onRetry();
     setTrying(false);
-    // When it worked, the button made way for the content.
-    settleFocus();
   }
 
   return (
@@ -127,15 +123,17 @@ export function Panel<T>({ resource, children }: { resource: Resource<T>; childr
         </p>
       )}
       {actionError !== undefined && (
-        <div className="message message-danger" role="alert">
-          <Icon name="alert" />
-          <p>
-            <ErrorText message={errorMessage(language, t, actionError)} />
-          </p>
-          <button type="button" className="icon-button" aria-label={t.common.dismiss} onClick={dismiss}>
-            <Icon name="close" />
-          </button>
-        </div>
+        <InTray>
+          <div className="message message-danger" role="alert">
+            <Icon name="alert" />
+            <p>
+              <ErrorText message={errorMessage(language, t, actionError)} />
+            </p>
+            <button type="button" className="icon-button" aria-label={t.common.dismiss} onClick={dismiss}>
+              <Icon name="close" />
+            </button>
+          </div>
+        </InTray>
       )}
       <StaleContext value={stale || saidAbove}>{children(data)}</StaleContext>
     </div>

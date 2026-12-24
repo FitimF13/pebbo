@@ -217,7 +217,6 @@
   gap: 1rem;
   min-width: 0;
 }
-/* Not a grid: there, a sticky message could not leave its own row. */
 .panel {
   display: flex;
   flex-direction: column;
@@ -523,13 +522,6 @@
   background: var(--danger-soft);
   color: var(--danger);
 }
-/* The button that failed can be far below. The reason stays in view. */
-.panel > .message-danger {
-  position: sticky;
-  top: 1rem;
-  z-index: 3;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.16);
-}
 .message-notice {
   background: var(--notice-soft);
   color: var(--notice);
@@ -557,12 +549,50 @@
   display: none;
 }
 
-.notice {
+/* Stays in view, wherever the button was. One above the other, whatever the text size. */
+.tray {
   position: fixed;
-  right: 1.5rem;
-  bottom: 1.5rem;
+  inset: auto 1.5rem 1.5rem calc(17.5rem + clamp(1rem, 4vw, 3.5rem));
   z-index: 5;
-  max-width: min(26rem, calc(100vw - 2rem));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.75rem;
+  pointer-events: none;
+}
+.tray-errors {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  align-self: flex-start;
+  width: min(44rem, 100%);
+  max-height: 60dvh;
+  overflow-y: auto;
+  border-radius: var(--radius-small);
+  pointer-events: auto;
+}
+.tray-errors > .message {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  border: 1.5px solid color-mix(in srgb, var(--danger) 35%, transparent);
+}
+/* With large text, the words get a row of their own. */
+.tray-errors > .message > p {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+.tray-errors .icon-button {
+  margin-left: auto;
+}
+/* What lies below an error can still be scrolled into view, also by the keyboard. */
+:root:has(.tray-errors > .message) {
+  scroll-padding-bottom: min(14rem, 45dvh);
+}
+.control:has(~ .tray .message) .control-main {
+  padding-bottom: 16rem;
+}
+.notice {
+  max-width: min(26rem, 100%);
   padding: 0.8rem 1.2rem;
   border-radius: 99px;
   background: var(--screen);
@@ -765,24 +795,22 @@
   .control-main {
     padding-top: 1.75rem;
   }
-  /* The top belongs to the bar, whose height depends on the text size. */
-  .panel > .message-danger {
-    position: fixed;
-    inset: auto 1rem 1rem;
-  }
   .entry-actions {
     flex: 1 1 100%;
     justify-content: flex-start;
     margin-left: 0;
   }
-  .notice {
-    right: 1rem;
+  .tray {
+    inset-inline: 1rem;
     bottom: 1rem;
   }
-  /* The bottom belongs to an error. A notice then appears below the bar. */
-  .control:has(.panel > .message-danger) ~ .notice {
-    top: 8.5rem;
-    bottom: auto;
+}
+
+/* With large text or a low window, a bar that stays would leave no room for what it leads to. */
+@media (max-width: 56rem) and (max-height: 30rem) {
+  .rail {
+    position: static;
+    max-height: none;
   }
 }
 

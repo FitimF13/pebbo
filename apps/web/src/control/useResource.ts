@@ -41,9 +41,12 @@ export function useResource<T>(read: () => Promise<T>, refreshMs?: number): Reso
     // A slow old answer must not replace a newer one.
     if (ticket < shown.current) return;
     shown.current = ticket;
+    // Also when nobody asked for it: a button to try again or an entry can go with the old state.
+    const settleFocus = holdFocus({ onlyIfGone: true });
     if (error === undefined) setData(next);
     setLoadError(error);
-  }, [read]);
+    settleFocus();
+  }, [holdFocus, read]);
 
   useEffect(() => {
     void reload();
@@ -80,7 +83,7 @@ export function useResource<T>(read: () => Promise<T>, refreshMs?: number): Reso
   // The button to close the message goes with it. Work goes on where the action failed.
   const dismiss = useCallback(() => {
     const origin = failedAt.current;
-    const settleFocus = holdFocus(origin?.isConnected && origin !== document.body ? origin : undefined);
+    const settleFocus = holdFocus({ from: origin?.isConnected && origin !== document.body ? origin : undefined });
     setActionError(undefined);
     settleFocus();
   }, [holdFocus]);

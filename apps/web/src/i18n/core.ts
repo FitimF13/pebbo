@@ -39,6 +39,10 @@ const KNOWN = new Map<string, Translation>([
   same('Diese Routine gibt es nicht mehr.', 'This routine no longer exists.'),
   same('Diese Routine hat die Person noch nicht bestätigt.', 'The person has not confirmed this routine yet.'),
   same('Ein Entwurf kann nicht pausiert werden.', 'A draft cannot be paused.'),
+  same(
+    'Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.',
+    'Only an owner can approve this routine, and there is none.',
+  ),
   // Calendar
   same('Datum oder Uhrzeit stimmen nicht.', 'The date or time is not valid.'),
   same('Diesen Kalender gibt es nicht mehr.', 'This calendar no longer exists.'),
