@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
@@ -21,6 +21,15 @@ def timezone() -> ZoneInfo:
 
 def now() -> datetime:
     return datetime.now(timezone())
+
+
+def after(moment: datetime, elapsed: timedelta) -> datetime:
+    """The moment when this much time has really passed, in the same zone.
+
+    Adding to a local time moves the hands of the clock instead, which is an hour off when the
+    clocks change in between.
+    """
+    return (moment.astimezone(UTC) + elapsed).astimezone(moment.tzinfo)
 
 
 def spoken_datetime(moment: datetime, reference: datetime | None = None) -> str:
@@ -47,19 +56,39 @@ def describe_now(reference: datetime | None = None) -> str:
 
 
 def parse_due(value: str, reference: datetime | None = None) -> datetime:
-    """Parse a reminder time the model gives as local ISO 8601 and check it is plausible."""
+    """Parse a reminder time the model gives as local ISO 8601 and check it is plausible.
+
+    A time with an offset names one instant and is taken as it is. Without one it is local time,
+    which the clocks leave out or repeat when they change. Such a time is refused, not guessed.
+    The result is in the zone of the reference.
+    """
     reference = reference or now()
     try:
         moment = datetime.fromisoformat(value.strip())
-    except ValueError as error:
+    except (ValueError, OverflowError) as error:
         raise ValueError("Die Zeit muss im Format JJJJ-MM-TTTHH:MM angegeben werden.") from error
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=reference.tzinfo)
-    if moment <= reference:
+        moment = _only_instant(moment.replace(tzinfo=reference.tzinfo))
+    # Times in the same zone are subtracted as the clock shows them, so one side is in UTC.
+    ahead = moment - reference.astimezone(UTC)
+    if ahead <= timedelta(0):
         raise ValueError("Dieser Zeitpunkt liegt in der Vergangenheit.")
-    if moment - reference > MAX_REMINDER_AHEAD:
+    if ahead > MAX_REMINDER_AHEAD:
         raise ValueError("Erinnerungen gehen höchstens ein Jahr im Voraus.")
-    return moment
+    return moment.astimezone(reference.tzinfo)
+
+
+def _only_instant(local: datetime) -> datetime:
+    """A local time that happens exactly once. Raises ``ValueError`` for any other."""
+    # The two readings of a local time (PEP 495) have the same offset unless the clocks change there.
+    first, second = (local.replace(fold=fold).utcoffset() or timedelta(0) for fold in (0, 1))
+    if first == second:
+        return local
+    happens = "nicht, weil die Uhr vorgestellt" if first < second else "zweimal, weil die Uhr zurückgestellt"
+    raise ValueError(
+        f"{local:%H:%M} Uhr gibt es an diesem Tag {happens} wird. "
+        "Nenn mir eine andere Uhrzeit oder sag, in wie vielen Stunden."
+    )
 
 
 def parse_clock_time(value: str) -> tuple[int, int]:

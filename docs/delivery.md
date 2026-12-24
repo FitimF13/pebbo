@@ -2,6 +2,15 @@
 
 When a reminder becomes due, Pebbo decides whether to say it out loud or to hand it to the person's phone. This page describes the rules, the signals behind them, the phone outbox and the settings each person has (decision 108). The code is in `core/src/pebbo/delivery/`.
 
+## When a reminder is due
+
+A person gives a delay ("in 75 minutes") or a date and time. Either way the core stores one instant and confirms it in the household's time zone (`PEBBO_TIMEZONE`, decision 133).
+
+- **A delay** is real elapsed time. If the clocks change in between, the reminder still comes after 75 minutes.
+- **A date and time** is the household's local time, unless it carries an offset such as `+01:00` or `Z`. With an offset it is that instant, whatever zone the offset belongs to.
+- **A local time that does not exist or happens twice** because the clocks change is not guessed. Nothing is stored. Pebbo says why and asks for another time or for the number of hours from now.
+- **The range** goes from the next moment to 366 days ahead, measured in elapsed time. Anything else, and anything that is no time or number, is refused and nothing is stored.
+
 ## The rule
 
 A reminder is private. Pebbo says it out loud only when it has just heard the person it is for, was sure about the voice and heard nothing else. Everything else it hands to the person's phone outbox.
@@ -169,10 +178,13 @@ Push notifications are not built yet. The router reports every change of an outb
 - A reminder has no caption in the PC app, also for the person it is for. But the app shows what speech recognition heard, before Pebbo has sorted it. If the microphone heard the loudspeaker, words of the reminder can appear there.
 - A person without a paired phone gets a reminder that could not be said only when Pebbo next recognises them alone. Outbox entries do not expire, and the control centre does not show them.
 - Checking a stretch of speech on its own costs one more voice comparison in the background whenever it follows other stretches. Its effect on a slow computer is not measured yet.
+- In the hour that happens twice when summer time ends, the confirmation of a delay names the time on the clock, but not which of the two it is. The reminder comes at the right one.
 - None of this was checked with real voices, bodies or phones yet.
 
 ## Tests
 
 `core/tests/test_private_speech.py` runs reminders through the whole conversation pipeline, while Pebbo answers early and an action, a confirmation or a question is still to come. It also covers a stop, a yes or other words mixed with the reminder's echo, a reminder that holds a stop word itself, transcripts that come late and noise that never gets one.
+
+`core/tests/test_reminder_time.py` sets reminders through the tool registry around changes of the clocks by an hour and by half an hour, and follows them through the database, a restart and the router with a fake clock. It also covers refused times, offsets, both ends of the range, invalid input, guests and cancelling.
 
 `core/tests/test_delivery.py` runs offline with the network guard, a fake clock and synthetic people. Voices enter through the pipeline's real speaker check and its callbacks, with a stand-in only for the voice model. Announcements pass the real three steps, in part with stand-ins around them and in part inside a running pipeline with a real speech service class and a real audio output class that make and take synthetic tones. Covered are: the four places; speech that is still going on, a guest, another person, a short, uncertain, overlong or dropped stretch and a failed, slow, hanging or late check, each on every body and in both orders with the person's clean sentence; the away switch; contradicting signals; quiet hours per household and per person across both daylight saving changes; urgency and the waiting time; two due reminders with a guest who speaks during the first; a guest who speaks during synthesis or playback while Pebbo sleeps, at the same or another body; a reminder behind an answer; a reminder that is interrupted, without audio, with failing synthesis, on a body that hangs, refuses audio, reports a stop or disconnects, and one that is too slow for the router; the model's context, the captions and the log after each of these; long texts and errors that quote a part of the text, through the real Pocket TTS service and the speech library's own code with a stand-in for the model, in the log at every level and in what the PC app is sent; an acknowledgement on the phone while the reminder is being said; speech that is no acknowledgement; acknowledgement by numbers from two phones at once, a sleeping phone and a phone that was removed or replaced during its request; removed people and reset voices with a check still under way; a person who is removed while their reminder waits or is being said, also when the next person and reminder get the same numbers at the same desk; concurrent runs; a crash between marking and speaking; a core that was off; reminders from before the outbox, also when the step stops half way; the settings API and its scoping; and a stand-in relay that reports "away from home". The app's tests (`apps/mobile/src/api/client.test.ts`) cover acknowledging more than 500 entries in parts.

@@ -35,16 +35,21 @@ def due_moment(arguments: dict[str, Any]) -> datetime:
     """When a reminder is due: in a number of minutes from now, or at a local date and time.
 
     Relative times are short for the model to write and leave no room for arithmetic errors.
+    They are real elapsed time, also when the clocks change in between.
     """
     minutes = arguments.get("in_minutes")
     if minutes not in (None, ""):
+        if isinstance(minutes, bool):
+            raise ValueError("Die Anzahl Minuten ist keine Zahl.")
         try:
-            value = float(minutes)
+            elapsed = timedelta(minutes=float(minutes))
+        except OverflowError as error:
+            raise ValueError("Erinnerungen gehen höchstens ein Jahr im Voraus.") from error
         except (TypeError, ValueError) as error:
             raise ValueError("Die Anzahl Minuten ist keine Zahl.") from error
-        if not 0 < value <= 366 * 24 * 60:
+        if not timedelta(0) < elapsed <= clock.MAX_REMINDER_AHEAD:
             raise ValueError("Erinnerungen gehen höchstens ein Jahr im Voraus.")
-        return clock.now() + timedelta(minutes=value)
+        return clock.after(clock.now(), elapsed)
     return clock.parse_due(text_argument(arguments, "due"))
 
 
