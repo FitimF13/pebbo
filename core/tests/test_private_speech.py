@@ -20,7 +20,7 @@ from voice_stage import LIGHT, Stage
 
 from pebbo.routines.tools import SAVE_QUESTION
 from pebbo.tools.mcp import DONE
-from pebbo.voice import backchannel
+from pebbo.voice import backchannel, speaker_tap
 from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame
 from pebbo.voice.assistant import WORD_MISSING, ActionGate, ConfirmationFrame, HeardConfirmation
 from pebbo.voice.backchannel import Overheard, SpokenTextMemory
@@ -65,6 +65,8 @@ async def reminded(stage: Stage, seconds: float = 0.6, text: str = REMINDER) -> 
     said = stage.remind(text)
     await stage.until(lambda: stage.announced > before and stage.speaking)
     stage.sentence_seconds = usual
+    # Every part of the pipeline knows by then that Pebbo speaks.
+    await asyncio.sleep(0.1)
     return said  # type: ignore[return-value]
 
 
@@ -372,6 +374,8 @@ def test_the_echo_of_a_reminder_never_becomes_a_turn(
 ) -> None:
     async def scene(stage: Stage) -> None:
         before = len(stage.turns())
+        # What Sara says later is a new utterance, not one with the voice that was heard before.
+        monkeypatch.setattr(speaker_tap, "JOIN_SECONDS", 0.1)
         # What Pebbo said is remembered for a while. A reminder can be longer than that.
         stage.memory_seconds(remembered)
         reminder = await reminded(stage)
