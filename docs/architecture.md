@@ -80,7 +80,7 @@ flowchart LR
   Barge -. stop .-> TTS
 ```
 
-- The pipeline is built on a voice agent framework (candidate: Pipecat) with local services: openWakeWord, Silero VAD, a turn detection model, faster-whisper on the GPU, and a German speech synthesis model.
+- The pipeline is built on a voice agent framework (candidate: Pipecat) with local services: openWakeWord, Silero VAD, a turn detection model, faster-whisper on the GPU, and a speech synthesis model for the language of the core, German unless the owner chooses English (decision 125). A speech model or voice is a name the library knows, a file or folder on this computer, or a repository the owner names by its full address. A network path or another address is refused by its text, before a file is looked for. A folder that is missing on this computer is refused once Pebbo has looked for it there, and no server is asked for it. A Whisper model written as `owner/name` is loaded only from a complete copy in the local model cache and is never downloaded under that name.
 - Speech recognition keeps running while Pebbo speaks. Short backchannels are ignored, stop words and real content interrupt. The same holds while an action or its confirmation is still to come; what was begun to be said and is not understood yet is kept in one place (`pebbo.voice.floor`), and nothing is sent to a device before it is.
 - Each stage sits behind an interface, so a future full-duplex speech model can replace recognition, model and synthesis in one step.
 
@@ -146,7 +146,7 @@ What Pebbo reuses and what it builds itself.
 | Wake word "Hey Pebbo" | [openWakeWord](https://github.com/dscripka/openWakeWord) (Apache-2.0) | Decided |
 | Speech recognition | faster-whisper (MIT) | Decided, model size per device by benchmark |
 | Speaker identification | CAM++ embeddings through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) on the CPU | Decided, see decision 44 |
-| German speech synthesis | [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (MIT, CC BY 4.0 weights), on the CPU | Decided, see decision 34 |
+| Speech synthesis, German by default | [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) (MIT, CC BY 4.0 weights), on the CPU | Decided, see decisions 34 and 125. English can be chosen for the speech models; it has not been run with the real models yet |
 | Model runtime | [Ollama](https://github.com/ollama/ollama) (MIT), telemetry and cloud models off | Decided |
 | Local model | Ministral 3 8B (Apache-2.0) through Ollama | Decided, see decision 33 |
 | Always-on box | N100-class mini PC or Raspberry Pi 5 | Open, chosen by benchmark in phase 6 |
