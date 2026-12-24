@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -13,7 +14,7 @@ from pebbo.app import create_app
 from pebbo.presence import PresenceService
 from pebbo.routines.engine import Firing, RoutineEngine, RoutineScheduler, StateChange
 from pebbo.routines.model import RoutineError, describe, parse_weekdays
-from pebbo.routines.storage import Routine, routine_book
+from pebbo.routines.storage import Routine, RoutineRun, routine_book
 from pebbo.routines.sun import sun_times
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
@@ -110,6 +111,12 @@ def at(day: datetime, hour: int, minute: int = 0, second: int = 0) -> datetime:
     return day.replace(hour=hour, minute=minute, second=second)
 
 
+def ran(engine: RoutineEngine, routine: Routine, moment: datetime) -> RoutineRun:
+    run = asyncio.run(engine.run(routine, Firing("Test"), moment))
+    assert run is not None
+    return run
+
+
 def active_routine(store: Store, person: Person, **overrides: Any) -> Routine:
     fields: dict[str, Any] = {
         "trigger": {"type": "time", "at": "07:00", "weekdays": []},
@@ -121,7 +128,7 @@ def active_routine(store: Store, person: Person, **overrides: Any) -> Routine:
     }
     fields.update(overrides)
     book = routine_book(store)
-    return book.add(
+    routine = book.add(
         person.id,
         fields.pop("name", "Test"),
         "",
@@ -130,6 +137,11 @@ def active_routine(store: Store, person: Person, **overrides: Any) -> Routine:
         fields.pop("actions"),
         **fields,
     )
+    # It is older than the simulated days here. A time before its last change would not start it.
+    db, lock = store.extension("")
+    with lock, db:
+        db.execute("UPDATE routines SET changed_at = 0 WHERE id = ?", (routine.id,))
+    return replace(routine, changed_at=0)
 
 
 def test_teaching_creates_a_draft_that_needs_a_yes(store: Store) -> None:
@@ -228,7 +240,9 @@ def test_routines_watching_others_or_using_owner_tools_need_the_owner(store: Sto
     assert routine.status == "draft" and routine.waiting_for_owner
 
     client = local_client(create_app(store=store))
-    approved = client.post(f"/api/control/routines/{routine.id}/status", json={"status": "active"}).json()
+    shown = client.get("/api/control/routines").json()[0]
+    decision = {"status": "active", "version": shown["version"]}
+    approved = client.post(f"/api/control/routines/{routine.id}/status", json=decision).json()
     assert approved["status"] == "active"
     assert routine_book(store).routine(routine.id).approved_by == alex.id  # type: ignore[union-attr]
 
@@ -328,9 +342,9 @@ def test_conditions_are_checked_and_logged(store: Store) -> None:
     )
     evening = at(MONDAY, 19)
 
-    assert asyncio.run(engine.run(routine, Firing("Test"), evening)).result == "done"
+    assert ran(engine, routine, evening).result == "done"
     presence.heard(sara.id, evening.timestamp())
-    skipped = asyncio.run(engine.run(routine, Firing("Test"), evening))
+    skipped = ran(engine, routine, evening)
     assert skipped.result == "skipped"
     assert skipped.conditions == [
         {"text": "es Montag ist", "ok": True},
@@ -368,7 +382,7 @@ def test_actions_call_tools_with_the_runners_permissions_and_report(store: Store
     )
     noon = at(MONDAY, 12)
 
-    run = asyncio.run(engine.run(routine, Firing("Test"), noon))
+    run = ran(engine, routine, noon)
 
     assert lights.calls == [("Mia", {"area": "alle"})], "an owner-only tool is refused to Mia"
     assert run.result == "partial"
@@ -379,10 +393,10 @@ def test_actions_call_tools_with_the_runners_permissions_and_report(store: Store
     assert speaker.said == ["Ich habe drei Lichter ausgeschaltet."]
     assert OWNER_ONLY not in speaker.said
 
-    routine_book(store).activate(routine.id, approved_by=alex.id)
+    routine_book(store).activate(routine, approved_by=alex.id)
     approved = routine_book(store).routine(routine.id)
     assert approved is not None
-    asyncio.run(engine.run(approved, Firing("Test"), noon))
+    ran(engine, approved, noon)
     assert lights.calls[-1] == ("Alex", {}), "after the owner's approval it runs with the owner's permissions"
 
 
@@ -391,12 +405,8 @@ def test_routines_stay_quiet_in_quiet_hours_and_without_a_connected_pebbo(store:
     routine = active_routine(store, alex)
     speaker = Speaker()
 
-    night = asyncio.run(
-        RoutineEngine(store, builtin_tools(), speaker).run(routine, Firing("Test"), at(MONDAY, 23))
-    )
-    alone = asyncio.run(
-        RoutineEngine(store, builtin_tools(), None).run(routine, Firing("Test"), at(MONDAY, 12))
-    )
+    night = ran(RoutineEngine(store, builtin_tools(), speaker), routine, at(MONDAY, 23))
+    alone = ran(RoutineEngine(store, builtin_tools(), None), routine, at(MONDAY, 12))
 
     assert speaker.said == []
     assert night.actions[0]["outcome"] == "quiet hours" and night.result == "done"
@@ -583,15 +593,17 @@ def test_control_api_lists_tests_and_deletes_routines(store: Store) -> None:
         "Jeden Tag um 07:00 sage ich «Guten Morgen». Sie darf sofort wieder laufen. "
         "Sie läuft höchstens 5-mal am Tag."
     )
-    paused = client.post(f"/api/control/routines/{routine.id}/status", json={"status": "paused"}).json()
+    decision = {"status": "paused", "version": listed[0]["version"]}
+    paused = client.post(f"/api/control/routines/{routine.id}/status", json=decision).json()
     assert paused["status"] == "paused"
     tested = client.post(f"/api/control/routines/{routine.id}/test").json()
     assert tested["run"]["result"] == "test" and "würde ich «Guten Morgen» sagen" in tested["say"]
     runs = client.get("/api/control/routine-runs", params={"routine_id": routine.id}).json()
     assert [run["result"] for run in runs] == ["test"]
-    assert client.delete(f"/api/control/routines/{routine.id}").status_code == 204
+    shown = {"version": paused["version"]}
+    assert client.delete(f"/api/control/routines/{routine.id}", params=shown).status_code == 204
     assert client.get("/api/control/routines").json() == []
-    assert client.delete(f"/api/control/routines/{routine.id}").status_code == 404
+    assert client.delete(f"/api/control/routines/{routine.id}", params=shown).status_code == 404
 
 
 def test_the_action_agent_passes_only_words_and_the_structurer_fills_the_routine(store: Store) -> None:
