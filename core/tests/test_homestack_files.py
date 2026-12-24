@@ -6,13 +6,18 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import tarfile
+import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from folders import move_folder
 
 from pebbo.homestack import docker as engine
 from pebbo.homestack import images, layout
@@ -570,37 +575,135 @@ def _files(root: Path) -> dict[str, bytes]:
     }
 
 
-def _failing_replace(monkeypatch: pytest.MonkeyPatch, fails: set[int]) -> None:
-    """Let chosen moves of a restore fail, counted from 1."""
-    real, count = os.replace, [0]
+def _data(root: Path) -> dict[str, bytes]:
+    """The files in the two data folders, which a restore replaces."""
+    return {name: data for name, data in _files(root).items() if name.startswith(snapshot.DATA_DIRECTORIES)}
+
+
+FOR_GOOD = float("inf")
+
+
+def _refused_moves(monkeypatch: pytest.MonkeyPatch, refused: dict[int, float]) -> list[float]:
+    """Refuse chosen moves of a restore, counted from 1, as Windows does while a file is in use.
+
+    Each is refused for that many seconds from its first attempt. They pass on a clock of the
+    test's own. The result lists how long the tool waited each time.
+    """
+    real, waits = os.replace, list[float]()
+    moves: dict[tuple[Any, Any], tuple[int, float]] = {}
 
     def replace(source: Any, target: Any) -> None:
-        count[0] += 1
-        if count[0] in fails:
+        number, since = moves.setdefault((source, target), (len(moves) + 1, sum(waits)))
+        if sum(waits) - since < refused.get(number, 0):
             raise PermissionError("synthetic")
-        real(source, target)
+        move_folder(source, target, real)
 
     monkeypatch.setattr(os, "replace", replace)
+    clock = SimpleNamespace(
+        monotonic=lambda: sum(waits), sleep=waits.append, strftime=time.strftime, gmtime=time.gmtime
+    )
+    monkeypatch.setattr(snapshot, "time", clock)
+    return waits
 
 
-def test_a_restore_that_cannot_finish_puts_everything_back(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _changed_after_snapshot(root: Path) -> None:
+    _stack(root)
+    snapshot.create(root, "before")
+    (root / "homeassistant" / "configuration.yaml").write_text("later: 1\n", encoding="utf-8")
+
+
+# Both folders are moved aside (1, 2), then the unpacked ones are put in place (3, 4).
+@pytest.mark.parametrize("move", [1, 2, 3, 4])
+def test_a_restore_waits_while_another_program_reads_the_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, move: int
 ) -> None:
-    _stack(tmp_path)
-    snapshot.create(tmp_path, "before")
-    (tmp_path / "homeassistant" / "configuration.yaml").write_text("later: 1\n", encoding="utf-8")
+    _changed_after_snapshot(tmp_path)
+    current = _data(tmp_path)
+
+    waits = _refused_moves(monkeypatch, {move: 3})
+    assert snapshot.restore(tmp_path, "before", "20270102T000000Z") == list(snapshot.DATA_DIRECTORIES)
+
+    assert 3 <= sum(waits) < 3.2
+    assert _data(tmp_path) == {
+        "homeassistant/configuration.yaml": current["homeassistant/configuration.yaml"].replace(
+            b"later: 1", b"frontend:"
+        ),
+        "homeassistant/.storage/core.config": b"{}",
+        "music-assistant/settings.json": b"{}",
+    }
+    assert _files(tmp_path / "replaced" / "20270102T000000Z") == current
+    assert not list(tmp_path.glob(".restore-*"))
+
+
+def test_a_restore_waits_for_a_file_that_is_really_open(tmp_path: Path) -> None:
+    """Only Windows refuses to move the folder then. Elsewhere the restore just goes through."""
+    _changed_after_snapshot(tmp_path)
+    configuration = tmp_path / "homeassistant" / "configuration.yaml"
+
+    reader = configuration.open("rb")
+    closing = threading.Timer(0.5, reader.close)
+    closing.start()
+    try:
+        snapshot.restore(tmp_path, "before", "20270102T000000Z")
+    finally:
+        closing.join()
+
+    assert configuration.read_text(encoding="utf-8") == "frontend:\n"
+    kept = tmp_path / "replaced" / "20270102T000000Z" / "homeassistant" / "configuration.yaml"
+    assert kept.read_text(encoding="utf-8") == "later: 1\n"
+
+
+@pytest.mark.parametrize("move", [1, 2, 3, 4])
+def test_a_folder_that_stays_in_use_ends_the_restore_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, move: int
+) -> None:
+    _changed_after_snapshot(tmp_path)
     before = _files(tmp_path)
 
-    # Both folders are moved aside, the first is put in place, the second cannot be.
-    _failing_replace(monkeypatch, {4})
+    waits = _refused_moves(monkeypatch, {move: FOR_GOOD})
     with pytest.raises(snapshot.SnapshotError) as raised:
         snapshot.restore(tmp_path, "before", "20270102T000000Z")
 
-    assert str(raised.value) == (
+    assert raised.value.intact and str(raised.value) == (
         "The snapshot could not be put in place (PermissionError). The data is as it was."
     )
     assert _files(tmp_path) == before
+    assert snapshot.MOVE_SECONDS <= sum(waits) < snapshot.MOVE_SECONDS + 0.2
     assert not list(tmp_path.glob(".restore-*")) and list((tmp_path / "replaced").iterdir()) == []
+
+
+# Undone in reverse: the first unpacked folder goes back (5), then the owner's two (6, 7).
+@pytest.mark.parametrize("undo", [5, 6, 7])
+def test_undoing_a_restore_waits_for_a_file_in_use_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, undo: int
+) -> None:
+    _changed_after_snapshot(tmp_path)
+    before = _files(tmp_path)
+
+    waits = _refused_moves(monkeypatch, {4: FOR_GOOD, undo: 3})
+    with pytest.raises(snapshot.SnapshotError, match="The data is as it was") as raised:
+        snapshot.restore(tmp_path, "before", "20270102T000000Z")
+
+    assert raised.value.intact and _files(tmp_path) == before
+    assert sum(waits) >= snapshot.MOVE_SECONDS + 3
+    assert not list(tmp_path.glob(".restore-*"))
+
+
+def test_an_unpacked_copy_that_cannot_be_deleted_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _changed_after_snapshot(tmp_path)
+    data = _data(tmp_path)
+    _refused_moves(monkeypatch, {4: FOR_GOOD})
+    monkeypatch.setattr(shutil, "rmtree", lambda *_arguments, **_options: None)
+
+    with pytest.raises(snapshot.SnapshotError) as raised:
+        snapshot.restore(tmp_path, "before", "20270102T000000Z")
+
+    assert raised.value.intact and _data(tmp_path) == data
+    assert str(raised.value).endswith(
+        "The data is as it was. The unpacked copy in .restore-20270102T000000Z could not be deleted."
+    )
 
 
 def test_a_restore_that_cannot_be_undone_says_where_the_data_is(
@@ -611,7 +714,7 @@ def test_a_restore_that_cannot_be_undone_says_where_the_data_is(
     (tmp_path / "homeassistant" / "configuration.yaml").write_text("later: 1\n", encoding="utf-8")
     before = {name: data for name, data in _files(tmp_path).items() if not name.startswith("backups/")}
 
-    _failing_replace(monkeypatch, {4, 5})
+    _refused_moves(monkeypatch, {4: FOR_GOOD, 5: FOR_GOOD})
     with pytest.raises(snapshot.SnapshotError, match=r"replaced/20270102T000000Z and \.restore-20270102T"):
         snapshot.restore(tmp_path, "before", "20270102T000000Z")
 
@@ -627,21 +730,21 @@ def test_the_snapshot_tool_says_whether_the_data_is_as_it_was(
     assert snapshot.main(["create", "before"], tmp_path) == 0
     capsys.readouterr()
 
-    def restore(stamp: str, fails: set[int]) -> dict[str, Any]:
-        _failing_replace(monkeypatch, fails)
+    def restore(stamp: str, refused: dict[int, float]) -> dict[str, Any]:
+        _refused_moves(monkeypatch, refused)
         assert snapshot.main(["restore", "before", "--stamp", stamp], tmp_path) == 1
         monkeypatch.undo()
         printed: dict[str, Any] = json.loads(capsys.readouterr().out)
         return printed
 
-    assert restore("20270102T000000Z", {4}) == {
+    assert restore("20270102T000000Z", {4: FOR_GOOD}) == {
         "error": "The snapshot could not be put in place (PermissionError). The data is as it was.",
         "intact": True,
     }
     assert not list(tmp_path.glob(".restore-*"))
 
     # Neither put in place nor put back: the tool says so, and its folder stays as the sign of it.
-    printed = restore("20270102T000001Z", {4, 5})
+    printed = restore("20270102T000001Z", {4: FOR_GOOD, 5: FOR_GOOD})
     assert printed["intact"] is False and ".restore-20270102T000001Z" in printed["error"]
     assert (tmp_path / ".restore-20270102T000001Z").is_dir()
 
