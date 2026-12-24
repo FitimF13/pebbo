@@ -1,14 +1,16 @@
 """A run in several processes keeps the guard and never passes with lost workers or tests."""
 
-import os
+import shutil
+import sqlite3
 import subprocess
-import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
 import parallel
 import pytest
+from runner_process import pytest_in
 
 TESTS = Path(__file__).parent
 
@@ -144,17 +146,6 @@ def test_number(number):
 """
 
 
-def pytest_in(folder: Path, *arguments: str) -> tuple[int, str]:
-    if "PYTEST_XDIST_WORKER" in os.environ:
-        raise RuntimeError("A worker cannot start another group of workers.")
-    environment = {name: value for name, value in os.environ.items() if not name.startswith("PYTEST_")}
-    command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *arguments]
-    done = subprocess.run(  # noqa: S603 - fixed arguments
-        command, cwd=folder, env=environment, capture_output=True, text=True, timeout=60
-    )
-    return done.returncode, done.stdout + done.stderr
-
-
 def run(folder: Path, conftest: str, tests: str, *arguments: str) -> tuple[int, str]:
     (folder / "conftest.py").write_text(conftest, "utf-8")
     (folder / "test_synthetic.py").write_text(tests, "utf-8")
@@ -227,9 +218,93 @@ def test_a_run_passes_only_if_it_is_complete(tmp_path: Path, conftest: str, body
 
 def test_workers_cannot_start_another_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("nested subprocess"))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("nested subprocess"))
     with pytest.raises(RuntimeError, match="another group"):
         pytest_in(tmp_path, "-n", "2")
+
+
+def test_duplicate_ids_are_refused_before_dispatch(tmp_path: Path) -> None:
+    code, output = run(
+        tmp_path,
+        RULES,
+        "from pathlib import Path\ndef test_one(): Path('ran').touch()",
+        "-n",
+        "2",
+        "--keep-duplicates",
+        "test_synthetic.py",
+        "test_synthetic.py",
+    )
+    assert code != 0 and "duplicate test ID" in output, output
+    assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.parametrize("arguments", [("--dist", "each", ".."), ("..",), ("tests",), ()])
+def test_project_configuration_checks_paths_before_dispatch(
+    tmp_path: Path, arguments: tuple[str, ...]
+) -> None:
+    # The parent of this miniature core is the test's own temporary directory.
+    core = tmp_path / "core"
+    tests = core / "tests"
+    tests.mkdir(parents=True)
+    shutil.copyfile(TESTS.parent / "pyproject.toml", core / "pyproject.toml")
+    for name in ("parallel.py", "conftest.py", "ports.py"):
+        shutil.copyfile(TESTS / name, tests / name)
+    (tests / "test_one.py").write_text(
+        "from pathlib import Path\ndef test_one(): Path('ran').touch()", "utf-8"
+    )
+    code, output = pytest_in(core, "-c", "pyproject.toml", "-n", "2", *arguments)
+    if ".." in arguments:
+        assert code == pytest.ExitCode.USAGE_ERROR and "test processes" in output.lower(), output
+        assert "created:" not in output and not (core / "ran").exists()
+    else:
+        assert code == 0 and "1 passed" in output and "each collected test" in output, output
+
+
+def test_timeout_releases_the_lock_of_a_workers_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Trigger the subprocess timeout once the worker's child owns the lock, without waiting a minute.
+    communicate = subprocess.Popen.communicate
+
+    def expire(process: subprocess.Popen[str], *args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("timeout") == 60:
+            deadline = time.monotonic() + 20
+            while not (tmp_path / "busy").exists() and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            kwargs["timeout"] = 0
+        return communicate(process, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", expire)
+    (tmp_path / "blocked.py").write_text(BLOCKED, "utf-8")
+    with pytest.raises(subprocess.TimeoutExpired):
+        run(tmp_path, RULES, WAIT_FOR_CHILD, "-n", "2")
+    assert (tmp_path / "busy").exists() and not (tmp_path / "finished").exists()
+    connection = sqlite3.connect(tmp_path / "lock.db", timeout=0)
+    try:
+        connection.execute("BEGIN EXCLUSIVE")
+    finally:
+        connection.close()
+
+
+WAIT_FOR_CHILD = """
+import subprocess, sys
+
+def test_wait():
+    subprocess.run([sys.executable, "blocked.py"], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+"""
+BLOCKED = """
+import conftest
+from pathlib import Path
+import sqlite3, threading
+
+connection = sqlite3.connect("lock.db")
+connection.execute("BEGIN EXCLUSIVE")
+Path("busy").touch()
+threading.Event().wait(10)
+Path("finished").touch()
+connection.close()
+"""
 
 
 def test_the_controller_waits_for_all_workers_to_exit(tmp_path: Path) -> None:

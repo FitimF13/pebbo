@@ -2,8 +2,8 @@
 
 pytest-xdist passes a run in which a worker ended early if the tests it reported are green, for
 example when a worker is lost after its last test. Here a run passes only if every worker ended
-normally and every collected test finished exactly once. ``conftest.py`` brings these rules into
-each run; the worker processes load that file themselves, with the network guard in it.
+normally and every collected test finished exactly once. The project configuration loads
+these rules before distribution. Each process loads the network guard from ``conftest.py``.
 """
 
 from collections import Counter
@@ -63,7 +63,11 @@ class Completeness:
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_xdist_node_collection_finished(self, node: Any, ids: list[str]) -> None:
-        self._collected[node.gateway.id] = Counter(ids)
+        collected = Counter(ids)
+        for name, count in collected.items():
+            if count > 1:
+                raise pytest.UsageError(f"Cannot distribute duplicate test ID: {name}")
+        self._collected[node.gateway.id] = collected
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node: Any, error: object | None) -> None:
@@ -161,6 +165,13 @@ def pytest_configure(config: pytest.Config) -> None:
         raise pytest.UsageError("Test processes run on this computer only (use -n).")
     if config.getoption("dist") != "load":
         raise pytest.UsageError("Test processes share the tests, each runs once (use -n alone).")
+    # The project loads this plugin with -p. Synthetic runner tests use their own guarded conftest.
+    if config.pluginmanager.hasplugin("parallel"):
+        tests = Path(__file__).parent
+        if not config.pluginmanager.hasplugin(str(tests / "conftest.py")) or any(
+            not Path(arg.partition("::")[0]).resolve().is_relative_to(tests) for arg in config.args
+        ):
+            raise pytest.UsageError("Test processes require the guarded tests directory.")
     config.option.maxworkerrestart = "0"  # A lost worker fails the run and is never replaced.
     config.pluginmanager.register(Completeness(), "completeness")
 

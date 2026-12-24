@@ -53,9 +53,9 @@ mypy_path = "tools"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tools"]
-# Tests may only reach loopback. Any other connection fails (see docs/development.md).
-addopts = "--allow-hosts=127.0.0.1,::1"
+pythonpath = ["tools", "tests"]
+# Load the worker rules even when pytest hasn't discovered tests/conftest.py yet.
+addopts = "-p parallel --allow-hosts=127.0.0.1,::1"
 
 [dependency-groups]
 dev = [
