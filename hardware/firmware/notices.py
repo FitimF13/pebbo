@@ -90,6 +90,16 @@ BOOST_HEADERS = frozenset(
 BOOST_GAP = "Boost code in headers of libstdc++"
 # Licences that are no more than a finding, each with the open point that must name it.
 FINDINGS = {RUNTIME_LICENCE: RUNTIME_GAP, BOOST_LICENCE: BOOST_GAP}
+# Names of licences that an SPDX line may have. Those that are not in WORDING are no accepted ones.
+# Any other name is reported by read_build.py, however well formed it is.
+KNOWN = (
+    frozenset(WORDING)
+    | frozenset(FINDINGS)
+    | {"Apache-2.0 WITH LLVM-exception", "BSD-2-Clause-FreeBSD"}
+    | {f"{name}-{which}" for name in ("GPL-2.0", "GPL-3.0", "LGPL-2.1", "LGPL-3.0") for which in ("only", "or-later")}
+)
+# The GPL and its relatives, however they are written.
+GPL = re.compile(r"(?<![a-z])[al]?gpl|gnu (?:\w+ )?general public", re.IGNORECASE)
 # Content rather than code: each of these needs an entry of its own, not just one for its library.
 CONTENT = re.compile(r"^(lv_)?font_\w+_\d+\.|\.(ogg|html|png|gif|bin|pem)\.|crt_bundle\.S")
 # Evidence is what was read. What somebody concludes from it belongs into an open point.
@@ -300,12 +310,17 @@ def offers_apache(licences: Iterable[str]) -> bool:
     return any({"Apache-2.0"} in stated_offers(stated) for stated in licences)
 
 
-def only_gpl(stated: str) -> bool:
-    """Whether every choice is under the GPL or a relative of it, except the recorded finding."""
-    choices = stated_offers(stated)
-    return bool(choices) and all(
-        any(re.match(r"[AL]?GPL\b", part) and part != RUNTIME_LICENCE for part in choice) for choice in choices
-    )
+def is_gpl(licence: str) -> bool:
+    """Whether a name stands for the GPL or a relative of it, in any spelling."""
+    return bool(GPL.search(licence))
+
+
+def only_gpl(header: str, stated: str) -> bool:
+    """Whether every choice is under the GPL, except the recorded finding in the compiler's own headers."""
+    if stated == RUNTIME_LICENCE and header.startswith("compiler/"):
+        return False
+    choices = stated_offers(stated) or [frozenset({stated})]
+    return all(any(map(is_gpl, choice)) for choice in choices)
 
 
 def licence_covered(stated: str, licences: set[str]) -> bool:
@@ -347,7 +362,7 @@ def check_notice(
     ]
     # An offer of the GPL as well leaves a choice, and the entry must say who has to make it.
     choices = [found for stated in licences if len(found := stated_offers(stated)) > 1]
-    if any("GPL-" in part for found in choices for choice in found for part in choice) and not any(
+    if any(is_gpl(part) for found in choices for choice in found for part in choice) and not any(
         CHOICE_GAP in entry.get("open", []) for entry in entries
     ):
         problems.append(f"{file}: offers a choice of licences that no entry names as open")
@@ -378,7 +393,7 @@ def check_terms(inventory: dict[str, Any]) -> list[str]:
         f"{header}: only under the GPL: {stated}"
         for header, licences, _ in rows
         for stated in licences.split("; ")
-        if only_gpl(stated)
+        if only_gpl(header, stated)
     ]
     problems += [
         f"{header}: has no terms, and no record of where they are"

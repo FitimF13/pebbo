@@ -373,6 +373,18 @@ def test_a_licence_expression_leaves_these_choices(
 
 
 @pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        *((name, True) for name in ("GPL", "GPLv2", "gpl-2.0-only", "GNU GPL v3", "LGPLv2.1+", "AGPL-3.0")),
+        *((name, True) for name in ("LicenseRef-GPL", "GNU Lesser General Public License")),
+        *((name, False) for name in ("MIT", "MPL-2.0", "Apache-2.0", "no terms", "-", "generated")),
+    ],
+)
+def test_the_gpl_is_known_in_every_spelling(notices: ModuleType, name: str, expected: bool) -> None:
+    assert notices.is_gpl(name) == expected
+
+
+@pytest.mark.parametrize(
     "expression", ["", "MIT Zlib", "MIT AND", "OR MIT", "(MIT", "MIT)", "()", "MIT, Zlib"]
 )
 def test_what_is_no_licence_expression_is_never_covered(notices: ModuleType, expression: str) -> None:
@@ -568,6 +580,8 @@ def test_a_header_of_an_unknown_package_is_found(
             ["licence\tApache-2.0 AND (Apache-2.0 OR GPL-2.0-only)"],
             "offers a choice of licences that no entry names as open",
         ),
+        (["licence\tApache-2.0 OR GPLv2"], "offers a choice of licences that no entry names as open"),
+        (["licence\tApache-2.0 OR lgpl-2.1-only"], "offers a choice of licences that no entry names as open"),
         ([], None),
         (["licence\tMIT"], "no entry for its licence: MIT"),
         (["licence\tApache-2.0 AND MIT"], "no entry for its licence: Apache-2.0 AND MIT"),
@@ -618,6 +632,14 @@ def test_the_choice_between_licences_stays_open(notices: ModuleType, inventory: 
         ("esp-idf/new.h\tnot recognised\t1", "esp-idf/new.h: terms that are not recognised"),
         ("esp-idf/new.h\tno terms\t1", "esp-idf/new.h: has no terms, and no record of where they are"),
         ("esp-idf/new.h\tGPL-2.0-only\t1", "esp-idf/new.h: only under the GPL: GPL-2.0-only"),
+        ("esp-idf/new.h\tGPLv2\t1", "esp-idf/new.h: only under the GPL: GPLv2"),
+        ("esp-idf/new.h\tgpl-2.0-only\t1", "esp-idf/new.h: only under the GPL: gpl-2.0-only"),
+        ("esp-idf/new.h\tGNU GPL v3\t1", "esp-idf/new.h: only under the GPL: GNU GPL v3"),
+        ("esp-idf/new.h\tLGPLv2.1+\t1", "esp-idf/new.h: only under the GPL: LGPLv2.1+"),
+        (
+            "esp-idf/new.h\tGPL-3.0-or-later WITH GCC-exception-3.1\t1",
+            "esp-idf/new.h: only under the GPL: GPL-3.0-or-later WITH GCC-exception-3.1",
+        ),
         ("esp-idf/new.h\tMIT; LGPL\t1", "esp-idf/new.h: only under the GPL: LGPL"),
         (
             "esp-idf/new.h\tMIT AND (GPL-2.0-only OR GPL-3.0-only)\t1",

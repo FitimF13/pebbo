@@ -95,6 +95,11 @@ POINTER = "This file is subject to the terms and conditions defined in file 'LIC
 SPDX = re.compile(r"SPDX-(License-Identifier|FileCopyrightText|FileContributor)\s*:(.*?)(?:\*/(.*))?$", re.IGNORECASE)
 # The beginning of a line that goes on with the licence expression of the line above.
 GOES_ON = re.compile(r"(?:and|or|with)\b|[),]", re.IGNORECASE)
+# Words in a copyright line that name nobody.
+NO_NAME = r"SPDX-FileCopyrightText|copyright|\(c\)|all rights reserved|present"
+# Texts and comments, to tell whether a line is inside a comment.
+TOKEN = re.compile(r'"(?:\\.|[^"\\\n])*"|/\*.*?(?:\*/|\Z)|//[^\n]*', re.DOTALL)
+DIRECTIVE = re.compile(r"#\s*(?:define|undef|include|if|ifdef|ifndef|elif|else|endif|error|warning|pragma|line)\b")
 COMMENT = re.compile(r"/\*.*?\*/|(?:^[ \t]*//[^\n]*(?:\n|\Z))+", re.DOTALL | re.MULTILINE)
 # The steps of a line table that readelf writes, without those that move neither address nor file.
 STEP = re.compile(
@@ -411,9 +416,22 @@ def plain(text: str) -> str:
 
 def has_name(line: str) -> bool:
     """Whether a copyright line names a holder, or only years."""
-    return bool(
-        re.search(r"[A-Za-z]{3}", re.sub(r"SPDX-FileCopyrightText|copyright|\(c\)", "", line, flags=re.IGNORECASE))
-    )
+    return bool(re.search(r"[A-Za-z]{3}", re.sub(NO_NAME, "", line, flags=re.IGNORECASE)))
+
+
+def comment_after(lines: list[str], number: int) -> str:
+    """The next words in the comment that a line is in, and nothing if only code follows."""
+    for at in range(number + 1, len(lines)):
+        following = lines[at].strip()
+        *_, last = [""] + [found[0] for found in TOKEN.finditer("\n".join(lines[:at]))]
+        inside = last.startswith("/*") and not (last.endswith("*/") and len(last) > 3)
+        # Assembler has comments behind a #, but so are the directives of the preprocessor.
+        hashed = lines[number].lstrip().startswith("#") and following.startswith("#") and not DIRECTIVE.match(following)
+        if not inside and not following.startswith(("//", "/*")) and not hashed:
+            return ""
+        if words := plain(following.removeprefix("/*").split("*/")[0]):
+            return words
+    return ""
 
 
 def spdx_tags(line: str) -> tuple[list[tuple[str, str]], list[str]]:
@@ -437,12 +455,16 @@ def own_notice(text: str) -> Header:
     licences = set()
     copyrights = []
 
-    def with_holder(line: str, number: int) -> str:
-        """The copyright line, with the next one if it names nobody."""
-        if has_name(line):
-            return line
-        following = next(filter(None, map(plain, lines[number + 1 :])), "")
-        return line if "SPDX" in following.upper() else f"{line} {following}".strip()
+    def add_holder(line: str, number: int, tag: str = "") -> None:
+        """Keep a copyright line, with the next one if it names nobody. Without any name it is reported."""
+        if not has_name(line):
+            following = comment_after(lines, number)
+            if not re.search("SPDX", following, re.IGNORECASE) and not NOTICE.search(following):
+                line = f"{line} {following}".strip()
+        if has_name(line) and "<text>" not in line:
+            copyrights.append(tag + line)
+        else:
+            licences.add(UNKNOWN)
 
     for number, raw in enumerate(lines):
         if not re.search(r"SPDX|copyright|\bc\) ", raw, re.IGNORECASE):
@@ -455,16 +477,15 @@ def own_notice(text: str) -> Header:
                 # Brackets around the whole expression say nothing.
                 while expression.startswith("(") and notices.stated_offers(expression[1:-1]):
                     expression = expression[1:-1].strip()
-                licences.add(expression if notices.stated_offers(expression) and not goes_on else UNKNOWN)
+                names = frozenset().union(*notices.stated_offers(expression))
+                licences.add(expression if names and names <= notices.KNOWN and not goes_on else UNKNOWN)
             elif name == "filecopyrighttext":
-                line = with_holder(plain(said), number)
-                if has_name(line) and "<text>" not in line:
-                    copyrights.append(f"SPDX-FileCopyrightText: {line}")
-                else:
-                    licences.add(UNKNOWN)
+                add_holder(plain(said), number, "SPDX-FileCopyrightText: ")
             elif not name:
                 licences.add(UNKNOWN)
-        copyrights += [with_holder(line, number) for line in map(plain, others) if COPYRIGHT.match(line)]
+        for line in map(plain, others):
+            if COPYRIGHT.match(line):
+                add_holder(line, number)
     stated = {licence for phrase, licence in LICENCE_WORDS.items() if phrase in words}
     if stated & {notices.RUNTIME_LICENCE, DUAL}:
         stated.discard("GPL")  # it is part of these
