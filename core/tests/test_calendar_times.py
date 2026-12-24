@@ -52,6 +52,9 @@ def call(store: Store, person: Person | None, tool: str, **arguments: Any) -> To
         (ZURICH, "2027-11-03T14:10", "2027-11-04", "Uhrzeit"),
         (ZURICH, "2027-11-03", "2027-11-05", "Ende"),
         (ZURICH, "2027-11-03T14:10+00:60", None, "Uhrzeit"),
+        # Before the first and after the last instant that a stored timestamp can hold.
+        (ZURICH, "0001-01-01T00:00", "0001-01-01T05:00", "Bereich"),
+        ("America/New_York", "9999-12-31T20:00", "9999-12-31T21:00", "Bereich"),
     ],
 )
 def test_invalid_times_leave_no_appointment(
@@ -285,3 +288,90 @@ def test_local_series_keep_civil_starts_exceptions_and_whole_days(
         assert [item.title for item in repeated] == ["Ausflug"]
         following = day + timedelta(days=1)
         assert not book.occurrences(following, following + timedelta(hours=1))
+
+
+# The local day before each change and the day of the change itself.
+CHANGES = [
+    (ZURICH, "2027-03-27", "2027-03-28"),
+    (ZURICH, "2027-10-30", "2027-10-31"),
+    (HOWE, "2027-10-02", "2027-10-03"),
+    (HOWE, "2027-04-03", "2027-04-04"),
+]
+
+
+@pytest.mark.parametrize(("zone", "before", "day"), CHANGES)
+def test_reminders_and_appointments_read_every_clock_time_alike(
+    monkeypatch: pytest.MonkeyPatch, zone: str, before: str, day: str
+) -> None:
+    freeze(monkeypatch, zone, before)
+
+    def read(parse: Any, text: str) -> float | str:
+        try:
+            return float(parse(text).timestamp())
+        except ValueError as error:
+            message = str(error)
+            assert text[11:16] not in message and day not in message
+            return "twice" if "zweimal" in message else "never" if "nicht" in message else message
+
+    seen = set()
+    for minute in range(5 * 60):
+        for offset in ("", "Z", "+02:00", "-0930"):
+            text = f"{day}T{minute // 60:02}:{minute % 60:02}{offset}"
+            appointment = read(lambda value: clock.parse_instant(value, clock.timezone()), text)
+            assert read(clock.parse_due, text) == appointment
+            if not offset:
+                seen.add(appointment if isinstance(appointment, str) else "once")
+            else:
+                assert appointment == datetime.fromisoformat(text).timestamp()
+    assert seen == {"once", "never" if (zone, before) in (CHANGES[0][:2], CHANGES[2][:2]) else "twice"}
+
+
+@pytest.mark.parametrize(
+    ("zone", "before", "day", "first", "second"),
+    [
+        (ZURICH, "2027-10-30", "2027-10-31", "02:30+02:00", "02:30+01:00"),
+        # Only five minutes apart, within the window for duplicates of both tools.
+        (HOWE, "2027-04-03", "2027-04-04", "01:57+11:00", "01:32+10:30"),
+    ],
+)
+def test_a_reminder_and_an_appointment_share_both_sides_of_a_repeated_hour(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    zone: str,
+    before: str,
+    day: str,
+    first: str,
+    second: str,
+) -> None:
+    freeze(monkeypatch, zone, before)
+    path = tmp_path / "calendar.sqlite"
+    instants = [datetime.fromisoformat(f"{day}T{value}").timestamp() for value in (first, second)]
+    with closing(Store(path)) as store:
+        person = store.add_person("Alex", "owner")
+        for value, side in ((first, "vor"), (second, "nach")):
+            moment, said = f"{day}T{value}", f"morgen um {value[:5]} {side} der Zeitumstellung"
+            planned = call(store, person, "set_reminder", text="Testkurs", due=moment)
+            added = call(store, person, "add_event", title="Testkurs", start=moment)
+            assert (planned.outcome, added.outcome) == ("planned", "added")
+            assert planned.data["due"] == added.data["start"]
+            assert said in planned.say and said in added.say
+    with closing(Store(path)) as reopened:
+        for value, side in ((first, "vor"), (second, "nach")):
+            known = f"um {value[:5]} {side} der Zeitumstellung"
+            for tool, arguments in (
+                ("set_reminder", {"text": "Testkurs", "due": f"{day}T{value}"}),
+                ("add_event", {"title": "Testkurs", "start": f"{day}T{value}"}),
+            ):
+                again = call(reopened, person, tool, **arguments)
+                assert again.outcome == "known" and known in again.say
+        # A clock reading alone names neither, and nothing but the reason is said.
+        for tool, arguments in (
+            ("set_reminder", {"text": "Geheim", "due": f"{day}T{first[:5]}"}),
+            ("add_event", {"title": "Geheim", "start": f"{day}T{first[:5]}"}),
+        ):
+            refused = call(reopened, person, tool, **arguments)
+            assert refused.outcome == "invalid" and "zweimal" in refused.say
+            assert not any(word in refused.say for word in ("Geheim", "Alex", first[:5], day))
+        assert [reminder.due_at for reminder in reopened.reminders(person.id)] == instants
+        assert [event.starts_at for event in calendar_book(reopened).events()] == instants
+        assert [event.ends_at for event in calendar_book(reopened).events()] == [at + 3600 for at in instants]

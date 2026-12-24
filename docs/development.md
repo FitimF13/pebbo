@@ -8,7 +8,7 @@
 | `apps/web/` | PC app with face and voice client, and web settings (React, Vite) |
 | `apps/mobile/` | Native iOS and Android app (Expo, React Native), see [phone app](phone.md) |
 | `packages/contracts/` | TypeScript types for the core's API, shared by the apps |
-| `hardware/` | Bill of materials, CAD sources and print files, from phase 7 |
+| `hardware/` | Bill of materials, CAD sources, print files with their [print list](../hardware/print-list.md), and firmware, from phase 7 |
 | `deploy/home-stack/` | The container setup of the [home stack](home-stack.md) as `pebbo.homestack` writes it, kept for review |
 | `docs/` | Project documentation |
 
@@ -50,6 +50,8 @@ The body firmware is not part of `pnpm check`, because it needs ESP-IDF and down
 ```sh
 python hardware/firmware/build_firmware.py --core http://127.0.0.1:8100
 ```
+
+The printed case has an offline check of its STL files, `hardware/case/check_print.py`. The tests cover the check itself, on synthetic solids and changed copies of the parts, so they pass although the supplied parts are defective. For the state of the parts, run the check: it ends with 0 only if nothing failed and nothing stayed open. The [print list](../hardware/print-list.md) names both, and a test fails if the names differ from the check. So after a change to `pebbo_case.py`, export the parts again, run the check and update the list, which also says [what a source has to offer](../hardware/print-list.md#for-a-new-export). `check_fit.py` and the export need build123d, which is not a dependency of the core.
 
 To update a component, change its version in `hardware/firmware/xiaozhi/idf_component.yml`, delete `dependencies.lock` in the build folder, let `idf.py reconfigure` write a new one and copy it back. Take only versions that have been public for at least 7 days, and check licence and network code again.
 
@@ -117,12 +119,16 @@ The page and the synthetic core come from the script itself, on a random port of
 
 ## Network guard
 
-Tests may only reach loopback addresses. Any other connection fails immediately:
+Tests may only reach loopback addresses. Use a test-owned listener on an ephemeral port. Other services on the same computer may hold real data.
 
-- **Python:** `pytest-socket` with `--allow-hosts=127.0.0.1,::1` (configured in `core/pyproject.toml`). On Windows, asyncio connects and sends datagrams through the IOCP proactor, which pytest-socket does not see, so `core/tests/conftest.py` limits the proactor to loopback as well. Loopback is where a model server on a developer's computer listens, so the same file refuses Ollama's default port (11434) for every test, as if nothing listened there. Tests bring their own stand-in on another port. A test module can ask for the fixture `only_stand_in_models`, which fails a test that reached for that port at all.
+- **Python:** `core/pyproject.toml` sets `--allow-hosts=127.0.0.1,::1` for pytest-socket. The plugin wraps `socket.socket.connect` during individual tests and restores its saved function at teardown. `core/tests/conftest.py` guards that saved function as well as `connect_ex`. In ordinary serial pytest, both methods accept only those two literal addresses from the time the guard loads through collection, setup, test bodies, fixture teardown, gaps between tests, session finish and `atexit`. Any other network host raises `SocketConnectBlockedError`, even on the home network. On Windows, asyncio can bypass the socket methods through IOCP. The test guard also checks the proactor's `connect` and `sendto`.
 - **TypeScript:** `apps/web/src/test/network-guard.ts` wraps `fetch`, `WebSocket` and Node sockets. The phone app's tests use the same guard.
 
-Each guard has its own test that proves an external connection is rejected.
+The Python test guard refuses connections to Ollama's default port (11434) on either allowed address with `ConnectionRefusedError`, as if nothing listened there. This includes `connect_ex` and Windows proactor connections. Request the `only_stand_in_models` fixture to fail a test even if the code handles that refusal.
+
+The guard checks connections in the Python process. It does not cover code that runs before it loads, name resolution that may happen before a connection, arbitrary UDP traffic, native code that opens its own sockets or separate programs. Use numeric loopback addresses or fake the resolver. The guard cannot tell who owns another loopback port. Even with the guard active, never point clients at real services to test a refusal.
+
+`core/tests/test_network_guard.py` starts a fresh serial pytest with the project configuration. `guard_phases.py` installs socket and resolver stand-ins before pytest loads either guard. The two-item test module `guard_items.py` probes connections at import time, before the separate check at the end of collection. The parent requires a result from every phase, including shutdown. In the main test process, negative tests verify that the wrappers are installed before relying on stand-ins beneath them. Separate tests connect to their own IPv4 and, where available, IPv6 listeners. Repeat the phase checks in each worker before adopting parallel execution.
 
 The access rules (`core/src/pebbo/access.py`) have no exception for clients inside the process. Tests of the control centre therefore use `local_client` from `core/tests/clients.py`, which connects from `127.0.0.1` under the host name `127.0.0.1:8100`, and tests of bodies and phones pass the address they come from to `TestClient`. The address is only a label on the in-process request; no socket is opened.
 
@@ -145,8 +151,6 @@ PEBBO_TEST_BROWSER=<path of chrome-headless-shell> uv run pytest tests/test_home
 ```
 
 The Python guards do not reach into another program, so the test limits the browser itself: an empty profile in a temporary folder, no name resolution (`--host-resolver-rules`), background services off, and as its proxy a stand-in on loopback that notes and refuses every request. The names in the tests end in `.invalid`. Never point the test at a browser profile in use, and never remove one of these limits. The first test is the control: every way out has to reach the stand-in without the gateway, otherwise its absence behind the gateway would prove nothing.
-
-Known gap: on Windows, asyncio's default Proactor event loop opens TCP connections through `ConnectEx` and sends datagrams through the proactor, which bypasses `socket.socket.connect` and `sendto`. Neither `pytest-socket` nor the runtime guard sees those connections. Code that connects with asyncio must check addresses itself (as `pebbo.tools.mcp` does), and tests must never point asyncio clients at public addresses, not even with the guards active.
 
 ## Dependency safety
 

@@ -1,16 +1,13 @@
 """One interpretation of local appointment times for the tools and the control centre."""
 
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
 
 from pebbo import clock
 from pebbo.calendars.ics import day_window
 
 
 def spoken_time(start: datetime) -> str:
-    text = start.strftime("%H:%M")
-    if clock.is_repeated_time(start):
-        text += " nach der Zeitumstellung" if start.fold else " vor der Zeitumstellung"
-    return text
+    return start.strftime("%H:%M") + clock.spoken_side(start)
 
 
 def appointment_times(start: str, end: str | None, zone: tzinfo) -> tuple[datetime, datetime, bool]:
@@ -35,7 +32,7 @@ def appointment_times(start: str, end: str | None, zone: tzinfo) -> tuple[dateti
 
         begins = clock.parse_instant(start, zone)
         if end is None:
-            finishes = (begins.astimezone(UTC) + timedelta(hours=1)).astimezone(zone)
+            finishes = clock.after(begins, timedelta(hours=1))
         else:
             finishes = clock.parse_instant(end, zone)
             if finishes.timestamp() <= begins.timestamp():

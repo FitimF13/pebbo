@@ -82,7 +82,7 @@ async def add_event(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         existing = item.start.astimezone(start.tzinfo)
         if item.all_day != all_day or (all_day and existing.date() != start.date()):
             continue
-        if existing.fold != start.fold and clock.is_repeated_time(existing) and clock.is_repeated_time(start):
+        if clock.different_occurrences(existing, start):
             continue
         if similarity(item.title, title) >= 0.75:
             when = f" um {spoken_time(existing)}" if not all_day and clock.is_repeated_time(existing) else ""
