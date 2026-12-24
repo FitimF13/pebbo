@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -106,7 +105,6 @@ class ConversationState:
     # in the conversation in which it recognised the person (pebbo.delivery).
     voice_source: object = field(default_factory=object, repr=False, compare=False)
     _voices: list[Voice] = field(default_factory=list)
-    _locating: set[asyncio.Task[None]] = field(default_factory=set)
     _heard: int = 0
     _applied: int = 0
     _pending: asyncio.Task[None] | None = None
@@ -151,15 +149,40 @@ class ConversationState:
             marked.append(copy)
         return marked
 
+    def speech_started(self) -> int:
+        """Someone began to speak. Until it is known who, Pebbo says nothing private anywhere.
+
+        Returns a ticket for :meth:`identify_in_background` or :meth:`speech_dropped`.
+        """
+        return delivery_for(self.store).whereabouts.voice_started(self.voice_source)
+
+    def speech_dropped(self, ticket: int) -> None:
+        """Nobody will learn whose speech it was: the conversation ended or the audio is gone."""
+        delivery_for(self.store).whereabouts.voice_unclear(ticket)
+
     def identify_in_background(
-        self, samples: np.ndarray, *, fresh: bool = True, stretch: np.ndarray | None = None
+        self,
+        samples: np.ndarray,
+        *,
+        fresh: bool = True,
+        ticket: int | None = None,
+        stretch: np.ndarray | None = None,
+        whole: bool = True,
     ) -> None:
         """Identify the speaker of an utterance without blocking the audio pipeline.
 
         ``fresh`` is false when the samples also hold speech from before the last turn.
-        ``stretch`` is the newest stretch of speech alone, when the samples hold earlier ones too.
+        ``ticket`` is what :meth:`speech_started` returned for the newest stretch of speech.
+        ``stretch`` is that stretch alone, when the samples are not exactly it: they hold
+        earlier stretches too, or miss its beginning. ``whole`` is false when some of the
+        stretch was dropped, so that it proves nothing about who spoke.
         """
+        heard = delivery_for(self.store).whereabouts
+        if ticket is not None:
+            heard.voice_ended(ticket)
         if self.recognizer is None:
+            if ticket is not None:
+                heard.voice_unclear(ticket)
             return
         self._heard += 1
         voice = Voice(self._heard, fresh)
@@ -168,15 +191,7 @@ class ConversationState:
             # Which voices were left out is no longer known, so this turn is nobody's for sure.
             del self._voices[0]
             self._voices[0].fresh = False
-        # From now until it is known who spoke, Pebbo says nothing private on any body.
-        ticket = delivery_for(self.store).whereabouts.voice_started(self.voice_source)
-        if stretch is None:
-            self._pending = asyncio.create_task(self._identify(samples, voice, ticket))
-            return
-        self._pending = asyncio.create_task(self._identify(samples, voice, None))
-        locating = asyncio.create_task(self._locate(stretch, ticket, self._pending))
-        self._locating.add(locating)
-        locating.add_done_callback(self._locating.discard)
+        self._pending = asyncio.create_task(self._identify(samples, voice, ticket, stretch, whole))
 
     async def settled(self, timeout: float = 0.6) -> None:
         """Wait briefly for a running identification, so the answer uses the right person."""
@@ -186,52 +201,48 @@ class ConversationState:
             except TimeoutError:
                 logger.debug("Speaker identification is still running")
 
-    def _report(self, ticket: int, result: Identification | None, fresh: bool) -> None:
-        """Tell the delivery service whose voice a stretch of speech was, judged on its own."""
-        heard = delivery_for(self.store).whereabouts
-        if result is None:
-            heard.voice_unclear(ticket)
-        elif result.person_id is not None:
-            heard.voice_recognised(ticket, result.person_id, fresh=fresh)
-        elif result.score >= OTHER_VOICE_THRESHOLD:
-            # Possibly a household member on a weak sample: nobody is recognised, nobody is a guest.
-            heard.voice_unclear(ticket)
-        else:
-            heard.voice_guest(ticket)
+    def _report(self, ticket: int | None, result: Identification | None, clean: bool) -> None:
+        """Tell the delivery service whose voice a stretch of speech was, judged on its own.
 
-    async def _locate(self, stretch: np.ndarray, ticket: int, after: asyncio.Task[None]) -> None:
-        """Identify the newest stretch of speech alone.
-
-        Several stretches are identified together for the conversation, because short ones
-        give weak fingerprints. Together they can still sound like the person who spoke
-        first while a guest spoke last, so for presence each stretch counts on its own. It
-        runs after the identification the answer waits for, never at the same time.
+        Only a match counts for a person. A guest, a voice too short or too uncertain to
+        tell and a failed identification all mean that someone else may be listening.
         """
-        result: Identification | None = None
-        try:
-            with contextlib.suppress(Exception):
-                await asyncio.shield(after)
-            if self.recognizer is not None:
-                result = await asyncio.to_thread(self.recognizer.identify, stretch)
-        except Exception as error:
-            logger.warning("A stretch of speech could not be identified: {}", type(error).__name__)
-        finally:
-            self._report(ticket, result, fresh=True)
+        if ticket is None:
+            return
+        heard = delivery_for(self.store).whereabouts
+        if result is not None and result.person_id is not None:
+            heard.voice_recognised(ticket, result.person_id, clean=clean)
+        else:
+            heard.voice_unclear(ticket)
 
-    async def _identify(self, samples: np.ndarray, voice: Voice, ticket: int | None) -> None:
-        if self.recognizer is None:
+    async def _identify(
+        self,
+        samples: np.ndarray,
+        voice: Voice,
+        ticket: int | None = None,
+        stretch: np.ndarray | None = None,
+        whole: bool = True,
+    ) -> None:
+        recognizer = self.recognizer
+        if recognizer is None:
             return
         seconds = len(samples) / SAMPLE_RATE
+
+        def identify() -> tuple[Identification | None, Identification | None]:
+            # Several stretches are identified together for the conversation, because short
+            # ones give weak fingerprints. Together they can still sound like the person who
+            # spoke first while a guest spoke last, so the newest counts on its own as well.
+            result = recognizer.identify(samples)
+            return result, result if stretch is None else recognizer.identify(stretch)
+
         try:
-            result = await asyncio.to_thread(self.recognizer.identify, samples)
+            result, own = await asyncio.to_thread(identify)
         except BaseException:
-            if ticket is not None:
-                self._report(ticket, None, fresh=False)
+            self._report(ticket, None, clean=False)
             raise
+        self._report(ticket, own, clean=whole)
         voice.too_short = result is None
         voice.person_id = result.person_id if result is not None else None
-        if ticket is not None:
-            self._report(ticket, result, voice.fresh)
         if voice.order <= self._applied:
             logger.debug("A late speaker identification is ignored, someone spoke since")
             return

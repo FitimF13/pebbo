@@ -8,12 +8,13 @@ The outbox itself is served by ``GET /api/app/notifications`` in ``pebbo.phones`
 """
 
 # No "from __future__ import annotations": FastAPI must see the local Session dependency type.
-import ipaddress
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi import Path as PathParam
 from pydantic import BaseModel, Field, model_validator
 
 from pebbo import clock
@@ -22,32 +23,19 @@ from pebbo.delivery.book import (
     MAX_ESCALATE_SECONDS,
     MIN_ESCALATE_SECONDS,
     DeliverySettings,
+    NotPaired,
     OpenDelivery,
     QuietMode,
 )
-from pebbo.delivery.whereabouts import Place, Reach, SignalSource
+from pebbo.delivery.whereabouts import Place, SignalSource
 
 # The away switch turns itself off after at most this long, if a time is given.
 MAX_AWAY_MINUTES = 14 * 24 * 60
 _CLOCK = r"^([01]\d|2[0-3]):[0-5]\d$"
 
 
-def reach_of(request: Request) -> Reach | None:
-    """How an authenticated request of the phone app reached the core.
-
-    A private address of the home network means the phone is at home. Requests from this
-    computer (an emulator, or a forwarder that hides the real sender) say nothing about
-    where the phone is. "remote" is only reported by a trusted relay, which does not exist
-    yet (decision 38).
-    """
-    try:
-        address = ipaddress.ip_address(request.client.host if request.client else "")
-    except ValueError:
-        return None
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
-        address = address.ipv4_mapped
-    local = address.is_loopback or address.is_link_local or address.is_unspecified
-    return "home" if address.is_private and not local else None
+# A reminder's number, as far as the database can hold one. Anything else names nothing.
+ReminderNumber = Annotated[int, Field(ge=1, le=2**63 - 1)]
 
 
 class OutboxItemOut(BaseModel):
@@ -59,7 +47,7 @@ class OutboxItemOut(BaseModel):
     due_at: float
     due_text: str
     urgent: bool
-    # Whether Pebbo already said it out loud and nobody answered.
+    # Whether Pebbo said it out loud to the end. False also when it was cut off or failed.
     spoken: bool
     queued_at: float
 
@@ -73,7 +61,7 @@ def outbox_item(delivery: OpenDelivery) -> OutboxItemOut:
         due_at=delivery.due_at,
         due_text=clock.spoken_datetime(due),
         urgent=delivery.urgent,
-        spoken=delivery.spoken_at is not None,
+        spoken=delivery.played_at is not None,
         queued_at=delivery.queued_at or delivery.due_at,
     )
 
@@ -162,11 +150,18 @@ def _settings(settings: DeliverySettings, now: float) -> SettingsOut:
     )
 
 
-def delivery_routes(delivery: Delivery, session: Callable[..., Any]) -> APIRouter:
-    """Routes below ``/api/app``. ``session`` is the dependency that checks the phone's token."""
+def delivery_routes(
+    delivery: Delivery, session: Callable[..., Any], not_paired: Callable[[], HTTPException]
+) -> APIRouter:
+    """Routes below ``/api/app``.
+
+    ``session`` is the dependency that checks the phone's token, and ``not_paired`` the
+    answer for a token that stopped being valid. A change is written for the person of the
+    pairing in the same transaction that checks the pairing still stands.
+    """
     router = APIRouter()
     store, book = delivery.store, delivery.book
-    # The session has the paired phone and its person (pebbo.phones.AppSession).
+    # The session has the paired phone, its person and the token's hash (pebbo.phones.AppSession).
     Session = Annotated[Any, Depends(session)]
 
     def view(person_id: int) -> DeliveryOut:
@@ -184,18 +179,23 @@ def delivery_routes(delivery: Delivery, session: Callable[..., Any]) -> APIRoute
             urgent_reminders=sorted(book.urgent(open_reminders)),
         )
 
+    def changed(token_hash: str, change: Callable[[DeliverySettings], DeliverySettings]) -> DeliveryOut:
+        try:
+            return view(book.change_settings(token_hash, change))
+        except NotPaired as error:
+            raise not_paired() from error
+
     @router.get("/delivery")
     def read(current: Session) -> DeliveryOut:
         return view(current.person.id)
 
     @router.put("/delivery/settings")
     def change(body: SettingsIn, current: Session) -> DeliveryOut:
-        person_id = current.person.id
-        settings = book.settings(person_id)
         quiet = body.quiet
-        book.save_settings(
-            person_id,
-            DeliverySettings(
+
+        def apply(settings: DeliverySettings) -> DeliverySettings:
+            return replace(
+                settings,
                 speak=settings.speak if body.speak is None else body.speak,
                 quiet_mode=settings.quiet_mode if quiet is None else quiet.mode,
                 quiet_start=settings.quiet_start if quiet is None else quiet.start,
@@ -203,38 +203,27 @@ def delivery_routes(delivery: Delivery, session: Callable[..., Any]) -> APIRoute
                 escalate_seconds=(
                     settings.escalate_seconds if body.escalate_seconds is None else body.escalate_seconds
                 ),
-                away=settings.away,
-                away_until=settings.away_until,
-            ),
-        )
-        return view(person_id)
+            )
+
+        return changed(current.token_hash, apply)
 
     @router.put("/delivery/away")
     def away(body: AwayIn, current: Session) -> DeliveryOut:
-        person_id = current.person.id
-        settings = book.settings(person_id)
         until = delivery.now() + body.minutes * 60 if body.away and body.minutes is not None else None
-        book.save_settings(
-            person_id,
-            DeliverySettings(
-                speak=settings.speak,
-                quiet_mode=settings.quiet_mode,
-                quiet_start=settings.quiet_start,
-                quiet_end=settings.quiet_end,
-                escalate_seconds=settings.escalate_seconds,
-                away=body.away,
-                away_until=until,
-            ),
+        return changed(
+            current.token_hash, lambda settings: replace(settings, away=body.away, away_until=until)
         )
-        return view(person_id)
 
     @router.put("/reminders/{reminder_id}/urgent")
-    def mark_urgent(reminder_id: int, body: UrgentIn, current: Session) -> UrgentOut:
-        reminder = store.reminder_by_id(reminder_id)
-        if reminder is None or reminder.person_id != current.person.id:
-            raise HTTPException(404, "Diese Erinnerung gibt es nicht.")
-        if not book.set_urgent(reminder_id, body.urgent):
-            raise HTTPException(404, "Diese Erinnerung ist nicht mehr offen.")
+    def mark_urgent(
+        reminder_id: Annotated[int, PathParam(ge=1, le=2**63 - 1)], body: UrgentIn, current: Session
+    ) -> UrgentOut:
+        try:
+            marked = book.set_urgent(reminder_id, body.urgent, token_hash=current.token_hash)
+        except NotPaired as error:
+            raise not_paired() from error
+        if not marked:
+            raise HTTPException(404, "Diese Erinnerung gibt es nicht oder sie ist nicht mehr offen.")
         return UrgentOut(id=reminder_id, urgent=body.urgent)
 
     return router

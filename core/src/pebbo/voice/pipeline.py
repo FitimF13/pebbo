@@ -29,12 +29,14 @@ from pipecat.turns.user_turn_strategies import StrategyMode, UserTurnStrategies,
 from pipecat.workers.runner import WorkerRunner
 
 from pebbo.config import VoiceConfig
+from pebbo.delivery import Allowed, Said
 from pebbo.models_router import ComputeDevice, ModelRouter
 from pebbo.people.speaker import SpeakerRecognizer
 from pebbo.reminders import ReminderScheduler
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolRegistry
+from pebbo.voice.announce import AnnouncementGate, Announcements, PlaybackReceipt
 from pebbo.voice.assistant import (
     TRANSCRIPT_LEVEL,
     ActionGate,
@@ -173,6 +175,7 @@ async def run_conversation(
     honest = HonestSpeech()
     gate = ActionGate()
     state = ConversationState(services.store, services.recognizer)
+    announcements = Announcements()
     worker: PipelineWorker | None = None
 
     async def send(data: dict[str, str]) -> None:
@@ -190,6 +193,25 @@ async def run_conversation(
             await send({"type": "emotion", "emotion": "curious"})
             honest.allow(text)
             await worker.queue_frames([TTSSpeakFrame(text)])
+
+    async def announce(text: str, allowed: Allowed) -> Said:
+        """Say something private, such as a due reminder, and report whether it was played.
+
+        ``allowed`` is asked once more right before the first word.
+        """
+        if worker is None:
+            return "withheld"
+        frame, said = announcements.begin(text, allowed)
+        try:
+            await worker.queue_frames([frame])
+            return await said
+        finally:
+            # Also when the router stops waiting: nothing may be said after that.
+            announcements.forget(frame.number)
+
+    async def on_private(text: str) -> None:
+        await send({"type": "emotion", "emotion": "curious"})
+        honest.allow(text)
 
     def summarise(person: Person, messages: list[dict[str, Any]]) -> None:
         """Keep a short summary of a conversation for the person it belongs to."""
@@ -261,10 +283,12 @@ async def run_conversation(
             EmotionTagProcessor(on_emotion),
             StageNoteFilter(),
             ShortAnswerFilter(honest.filter),
+            AnnouncementGate(announcements, on_private),
             services.tts(honest),
             PitchShifter(config.tts_pitch),
             SpokenTextRecorder(spoken, answer),
             transport.output(),
+            PlaybackReceipt(announcements),
             assistant_aggregator,
         ]
     )
@@ -276,7 +300,7 @@ async def run_conversation(
     async def on_connected(_transport: object, _client: object) -> None:
         logger.info("Client connected")
         await send({"type": "wake", "state": "asleep" if config.require_wake_phrase else "awake"})
-        services.scheduler.connect(speak, state.voice_source)
+        services.scheduler.connect(speak, state.voice_source, announce)
         await services.scheduler.deliver_due()
 
     @transport.event_handler("on_client_disconnected")

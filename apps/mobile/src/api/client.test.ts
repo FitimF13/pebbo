@@ -45,7 +45,7 @@ describe('createClient', () => {
     const reply = await client.chat('Merk dir, ich mag Tee');
     await client.reminders();
     await client.deleteMemory(5);
-    await client.acknowledge(1700000000);
+    await client.acknowledge([4, 9]);
 
     expect(reply.actions).toEqual(['Hab ich mir gemerkt: Mag Tee.']);
     expect(core.calls.map((call) => `${call.method} ${call.url}`)).toEqual([
@@ -56,7 +56,7 @@ describe('createClient', () => {
     ]);
     expect(core.calls.every((call) => call.headers.Authorization === 'Bearer geheim')).toBe(true);
     expect(core.calls[0]?.body).toEqual({ text: 'Merk dir, ich mag Tee' });
-    expect(core.calls[3]?.body).toEqual({ until: 1700000000 });
+    expect(core.calls[3]?.body).toEqual({ ids: [4, 9] });
   });
 
   test('reports every failure as a code the app can translate', async () => {

@@ -1,15 +1,19 @@
 """Private reminders reach the right person: by voice only when it is safe, otherwise by phone.
 
-Time is a fake clock. Voices are reported the way the conversation reports them, and one
-test runs them through the real speaker tap. People, phones and reminders are synthetic.
+Time is a fake clock. Voices go through the real speaker tap and conversation state, with a
+stand-in for the voice model. What Pebbo says goes through the real gate and playback receipt
+of a conversation, with a loudspeaker the test controls. Phones use the real HTTP API. People,
+phones and reminders are synthetic.
 """
 
 import asyncio
 import sqlite3
+import threading
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -17,29 +21,54 @@ import pytest
 from clients import local_client
 from fastapi.testclient import TestClient
 from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    CancelFrame,
+    EndFrame,
     Frame,
     InputAudioRawFrame,
+    InterruptionFrame,
+    TTSAudioRawFrame,
+    TTSSpeakFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
-from pipecat.processors.frame_processor import FrameDirection
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.tests.utils import run_test
+from starlette.requests import Request
 
 from pebbo import phones
 from pebbo.app import create_app
-from pebbo.delivery import Delivery, OutboxEvent, Step, delivery_for, use_delivery
+from pebbo.delivery import Delivery, NotPaired, OutboxEvent, Reach, ReachOf, Said, delivery_for, use_delivery
 from pebbo.delivery.book import DeliverySettings
-from pebbo.delivery.whereabouts import APP_SECONDS, IDENTIFY_SECONDS, Whereabouts
+from pebbo.delivery.reach import local_reach
+from pebbo.delivery.router import SAY_SECONDS
+from pebbo.delivery.whereabouts import APP_SECONDS, IDENTIFY_SECONDS, SPEAKING_SECONDS, Whereabouts
 from pebbo.people.speaker import MIN_SECONDS, SAMPLE_RATE, Identification
 from pebbo.reminders import ReminderScheduler
 from pebbo.store import Person, Reminder, Store
+from pebbo.voice.announce import (
+    AnnouncementEndFrame,
+    AnnouncementGate,
+    Announcements,
+    AnnouncementStartFrame,
+    PlaybackReceipt,
+    PrivateAnnouncementFrame,
+)
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
 
 ZONE = ZoneInfo("Europe/Zurich")
-GUEST = "guest"
-UNCLEAR = "unclear"
 MINUTE = 60.0
 HOUR = 3600.0
+DOWN = FrameDirection.DOWNSTREAM
+
+# Voices the stand-in for the voice model tells apart by the loudness of the audio.
+GUEST = 90  # clearly nobody Pebbo knows
+UNSURE = 80  # too close to a known voice to be someone else for sure
+BROKEN = 70  # the model fails on it
+Who = Person | int
 
 
 def moment(month: int, day: int, hour: int, minute: int = 0, *, fold: int = 0) -> float:
@@ -62,6 +91,136 @@ class Clock:
         self.at += seconds
 
 
+class Voices:
+    """Stands in for the voice model.
+
+    The loudness of synthetic audio says who speaks. Audio of several people sounds like the
+    one who spoke first, which is the mistake the real model can make with mixed audio.
+    """
+
+    def __init__(self) -> None:
+        # Set to make every identification wait until the test lets it finish.
+        self.hold: threading.Event | None = None
+
+    def identify(self, samples: np.ndarray) -> Identification | None:
+        if self.hold is not None:
+            self.hold.wait(5)
+        if len(samples) < SAMPLE_RATE * MIN_SECONDS:
+            return None
+        level = round(float(samples[0]) * 100)
+        embedding = np.zeros(4, dtype=np.float32)
+        if level == BROKEN:
+            raise RuntimeError("The voice model failed.")
+        if level == GUEST:
+            return Identification(None, 0.2, embedding)
+        if level == UNSURE:
+            return Identification(None, 0.5, embedding)
+        return Identification(level, 0.9, embedding)
+
+    def learn(self, _person_id: int, _embedding: np.ndarray) -> None:
+        return None
+
+
+async def _nowhere(frame: Frame, direction: FrameDirection = DOWN) -> None:
+    return None
+
+
+class Desk:
+    """A PC app or body in one room, wired like a real conversation.
+
+    Speech goes through the real speaker tap into the conversation state. What Pebbo says
+    goes through the real announcement gate, then a loudspeaker the test controls, then the
+    real playback receipt.
+    """
+
+    def __init__(self, home: "Home", name: str) -> None:
+        self.home, self.name = home, name
+        self.state = ConversationState(home.store, home.voices)  # type: ignore[arg-type]
+        self.source = self.state.voice_source
+        self.tap = SpeakerTap(self.state, enable_direct_mode=True)
+        self.announcements = Announcements()
+        self.gate = AnnouncementGate(self.announcements, enable_direct_mode=True)
+        self.receipt = PlaybackReceipt(self.announcements, enable_direct_mode=True)
+        self.tap.push_frame = _nowhere  # type: ignore[method-assign]
+        self.gate.push_frame = self._to_loudspeaker  # type: ignore[method-assign]
+        self.receipt.push_frame = _nowhere  # type: ignore[method-assign]
+        # plays: to the end. cut: someone interrupts it. silent: speech synthesis gives no
+        # audio. stuck: nothing ever comes back. gone: the connection fails at once.
+        self.loudspeaker: Literal["plays", "cut", "silent", "stuck", "gone"] = "plays"
+        home.delivery.router.connect(self.announce, self.source)
+
+    # What Pebbo says ---------------------------------------------------------
+
+    async def announce(self, text: str, allowed: Callable[[], bool]) -> Said:
+        """What ``run_conversation`` gives the scheduler for private announcements."""
+        if self.loudspeaker == "gone":
+            raise RuntimeError("The connection is gone.")
+        frame, said = self.announcements.begin(text, allowed)
+        try:
+            await self.gate.process_frame(frame, DOWN)
+            return await said
+        finally:
+            self.announcements.forget(frame.number)
+
+    async def _to_loudspeaker(self, frame: Frame, direction: FrameDirection = DOWN) -> None:
+        """Speech synthesis and the audio output: they keep the marks in order with the audio."""
+        if self.loudspeaker == "stuck":
+            return
+        if isinstance(frame, (AnnouncementStartFrame, AnnouncementEndFrame)):
+            await self.receipt.process_frame(frame, DOWN)
+        elif isinstance(frame, TTSSpeakFrame) and self.loudspeaker != "silent":
+            self.home.said.append((self.name, frame.text))
+            audio = TTSAudioRawFrame(audio=b"\x01\x00" * 160, sample_rate=SAMPLE_RATE, num_channels=1)
+            await self.receipt.process_frame(audio, DOWN)
+            if self.loudspeaker == "cut":
+                await self.interrupt()
+
+    async def interrupt(self) -> None:
+        """Someone talks over Pebbo: the pipeline drops what was not played yet."""
+        for processor in (self.gate, self.receipt):
+            await processor.process_frame(InterruptionFrame(), DOWN)
+
+    async def pebbo_speaks(self, speaking: bool) -> None:
+        """Pebbo starts or stops saying something else, such as an answer."""
+        frame = BotStartedSpeakingFrame() if speaking else BotStoppedSpeakingFrame()
+        for processor in (self.tap, self.gate):
+            await processor.process_frame(frame, FrameDirection.UPSTREAM)
+
+    # What Pebbo hears --------------------------------------------------------
+
+    async def begin(self) -> None:
+        await self.tap.process_frame(VADUserStartedSpeakingFrame(), DOWN)
+
+    async def sound(self, who: Who, seconds: float = 2.0) -> None:
+        level = who.id if isinstance(who, Person) else who
+        samples = np.full(int(SAMPLE_RATE * seconds), level * 327, dtype=np.int16)
+        frame = InputAudioRawFrame(audio=samples.tobytes(), sample_rate=SAMPLE_RATE, num_channels=1)
+        await self.tap.process_frame(frame, DOWN)
+
+    async def end(self, *, wait: bool = True) -> None:
+        await self.tap.process_frame(VADUserStoppedSpeakingFrame(), DOWN)
+        if wait:
+            await self.identified()
+
+    async def identified(self) -> None:
+        """Wait for the running speaker identification, also when it fails."""
+        pending = self.state._pending
+        if pending is not None:
+            await asyncio.wait([pending])
+
+    async def say(self, who: Who, seconds: float = 2.0) -> None:
+        """One stretch of speech from its first sound to the finished identification."""
+        await self.begin()
+        await self.sound(who, seconds)
+        await self.end()
+
+    async def hang_up(self, frame: Frame | None = None) -> None:
+        """The client disconnects and the pipeline is cancelled."""
+        self.home.delivery.router.disconnect(self.announce)
+        for processor in (self.tap, self.gate, self.receipt):
+            await processor.process_frame(frame or CancelFrame(), DOWN)
+
+
 @pytest.fixture(autouse=True)
 def settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
@@ -74,39 +233,31 @@ def settings(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class Home:
-    """One Pebbo instance with two people, a fake clock and bodies that record what they say."""
+    """One Pebbo instance with two people, a fake clock and desks that record what they say."""
 
-    def __init__(self, path: Path | str = ":memory:", at: float = NOON, clock: Clock | None = None) -> None:
+    def __init__(
+        self,
+        path: Path | str = ":memory:",
+        at: float = NOON,
+        clock: Clock | None = None,
+        reach_of: ReachOf = local_reach,
+    ) -> None:
         self.clock = clock or Clock(at)
         self.store = Store(path)
-        self.delivery = use_delivery(self.store, Delivery(self.store, self.clock))
+        self.delivery = use_delivery(self.store, Delivery(self.store, self.clock, reach_of=reach_of))
+        self.voices = Voices()
+        # Every announcement of which at least the first word reached a loudspeaker.
         self.said: list[tuple[str, str]] = []
         people = {person.name: person for person in self.store.people()}
         self.sara = people.get("Sara") or self.store.add_person("Sara", "owner")
         self.alex = people.get("Alex") or self.store.add_person("Alex", "adult")
 
-    def body(self, name: str, *, broken: bool = False) -> object:
-        """Connect a conversation of the PC app or a body."""
-        source = object()
+    def desk(self, name: str = "desk") -> Desk:
+        return Desk(self, name)
 
-        async def speak(text: str) -> None:
-            if broken:
-                raise RuntimeError("The speaker is gone.")
-            self.said.append((name, text))
-
-        self.delivery.router.connect(speak, source)
-        return source
-
-    def hear(self, source: object, who: Person | str, *, fresh: bool = True) -> None:
-        """Someone spoke in a conversation and the identification finished."""
-        heard = self.delivery.whereabouts
-        ticket = heard.voice_started(source)
-        if isinstance(who, Person):
-            heard.voice_recognised(ticket, who.id, fresh=fresh)
-        elif who == GUEST:
-            heard.voice_guest(ticket)
-        else:
-            heard.voice_unclear(ticket)
+    def hear(self, desk: Desk, who: Who, seconds: float = 2.0) -> None:
+        """Someone says a sentence at a desk, and the identification finishes."""
+        asyncio.run(desk.say(who, seconds))
 
     def remind(
         self, person: Person, text: str = "Tee", *, after: float = 0.0, urgent: bool = False
@@ -116,9 +267,16 @@ class Home:
             assert self.delivery.book.set_urgent(reminder.id, True)
         return reminder
 
-    def run(self) -> list[tuple[str, str | None]]:
-        steps: list[Step] = asyncio.run(self.delivery.router.run())
+    async def round(self) -> list[tuple[str, str | None]]:
+        """One round of the router, time for the loudspeakers to report, and the next round."""
+        steps = list(await self.delivery.router.run())
+        for _ in range(20):
+            await asyncio.sleep(0)
+        steps += await self.delivery.router.run()
         return [(step.kind, step.reason) for step in steps]
+
+    def run(self) -> list[tuple[str, str | None]]:
+        return asyncio.run(self.round())
 
     def place(self, person: Person) -> str:
         return self.delivery.assess(person.id).place
@@ -132,16 +290,25 @@ class Home:
         return stored.status
 
 
+def scene[T](play: Callable[[], Awaitable[T]]) -> T:
+    """Run a test that needs one event loop from start to end."""
+
+    async def main() -> T:
+        return await play()
+
+    return asyncio.run(main())
+
+
 # Where someone is -----------------------------------------------------------
 
 
 def test_a_recognised_voice_is_near_then_home_then_unknown() -> None:
     home = Home()
-    desk = home.body("desk")
+    desk = home.desk()
     assert home.place(home.sara) == "unknown"
 
     home.hear(desk, home.sara)
-    assert home.delivery.assess(home.sara.id).source is desk
+    assert home.delivery.assess(home.sara.id).source is desk.source
     assert home.place(home.sara) == "near" and home.place(home.alex) == "unknown"
 
     home.clock.advance(10 * MINUTE + 1)
@@ -154,141 +321,280 @@ def test_a_recognised_voice_is_near_then_home_then_unknown() -> None:
 def test_the_near_time_can_be_set(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PEBBO_PRESENCE_NEAR_MINUTES", "2")
     home = Home()
-    home.hear(home.body("desk"), home.sara)
-    home.clock.advance(2 * MINUTE + 1)
+    home.hear(home.desk(), home.sara)
+    home.clock.advance(2 * MINUTE - 1)
+    assert home.place(home.sara) == "near"
+    home.clock.advance(2)
     assert home.place(home.sara) == "home"
-
     monkeypatch.setenv("PEBBO_PRESENCE_NEAR_MINUTES", "viel")
     assert Whereabouts().near_after == 10 * MINUTE
 
 
-def test_a_guest_stops_private_speech_on_every_body_at_once() -> None:
+def test_speech_blocks_from_its_first_sound_on_every_body() -> None:
     home = Home()
-    desk, kitchen = home.body("desk"), home.body("kitchen")
+    desk, kitchen = home.desk("desk"), home.desk("kitchen")
+    home.hear(desk, home.sara)
+    home.remind(home.sara)
+
+    async def play() -> None:
+        # Someone starts a long sentence in the kitchen. Nobody knows yet who it is.
+        await kitchen.begin()
+        await kitchen.sound(GUEST, 1.0)
+        assert home.place(home.sara) == "home"
+        assert await home.round() == [("queued", "others_present")]
+        # However long the sentence gets, nothing is waited out while it is being spoken.
+        home.clock.advance(IDENTIFY_SECONDS + 30)
+        await kitchen.sound(GUEST, 1.0)
+        assert home.place(home.sara) == "home"
+        await kitchen.end()
+        assert home.place(home.sara) == "home"
+
+    scene(play)
+    assert home.said == [] and home.outbox(home.sara) == ["Tee"]
+
+
+@pytest.mark.parametrize(
+    ("voice", "seconds"),
+    [
+        (GUEST, 2.0),  # clearly someone else
+        (GUEST, 0.5),  # a guest's short "Hallo"
+        (UNSURE, 4.0),  # a long sentence that might be someone else
+        (BROKEN, 2.0),  # the voice model fails
+        (1, 0.5),  # the person's own "ok", too short to tell
+    ],
+)
+def test_speech_nobody_can_place_blocks_also_after_the_persons_next_sentence(
+    voice: int, seconds: float
+) -> None:
+    home = Home()
+    desk = home.desk()
+    assert home.sara.id == 1
+    home.hear(desk, home.sara)
+    home.hear(desk, voice, seconds)
+    # Sara's next clear sentence does not prove that the other voice has left.
+    home.hear(desk, home.sara)
+    assert home.place(home.sara) == "home"
+    home.remind(home.sara, "Erste")
+    assert home.run() == [("queued", "others_present")] and home.said == []
+
+    home.clock.advance(10 * MINUTE + 1)
     home.hear(desk, home.sara)
     assert home.place(home.sara) == "near"
-
-    home.hear(kitchen, GUEST)
-    blocked = home.delivery.assess(home.sara.id)
-    assert (blocked.place, blocked.source, blocked.company) == ("home", None, True)
-
-    # Sara speaking again does not send the guest away.
-    home.clock.advance(MINUTE)
-    home.hear(desk, home.sara)
-    assert home.place(home.sara) == "home"
-    home.clock.advance(9 * MINUTE + 1)
-    assert home.place(home.sara) == "near"
+    home.remind(home.sara, "Zweite")
+    assert ("spoken", None) in home.run()
+    assert [text.rsplit(": ", 1)[1] for _, text in home.said] == ["Erste.", "Zweite."]
 
 
-def test_speech_blocks_before_anyone_knows_who_it_is() -> None:
+def test_two_people_of_the_household_block_each_other() -> None:
     home = Home()
-    desk, kitchen = home.body("desk"), home.body("kitchen")
+    desk, kitchen = home.desk("desk"), home.desk("kitchen")
     home.hear(desk, home.sara)
-    heard = home.delivery.whereabouts
-
-    ticket = heard.voice_started(kitchen)
-    assert home.place(home.sara) == "home"
-    heard.voice_recognised(ticket, home.sara.id)
-    assert home.delivery.assess(home.sara.id).source is kitchen
-
-    # An identification that never finishes counts as an unclear voice.
-    heard.voice_started(kitchen)
-    home.clock.advance(IDENTIFY_SECONDS + 1)
-    assert home.place(home.sara) == "home"
-    home.hear(desk, home.sara)
-    assert home.place(home.sara) == "near"
-
-
-def test_an_unclear_voice_blocks_until_the_person_is_recognised_again() -> None:
-    home = Home()
-    desk = home.body("desk")
-    home.hear(desk, home.sara)
-
-    home.hear(desk, UNCLEAR)  # "ok" is too short to tell whose voice it is
-    assert home.place(home.sara) == "home"
-    home.hear(desk, home.sara, fresh=False)  # may hold someone else's words from before
-    assert home.place(home.sara) == "home"
-    home.hear(desk, home.sara)
-    assert home.place(home.sara) == "near"
-
-
-def test_identifications_that_finish_out_of_order_do_not_unblock() -> None:
-    home = Home()
-    desk = home.body("desk")
-    heard = home.delivery.whereabouts
-    first = heard.voice_started(desk)
-    second = heard.voice_started(desk)
-
-    heard.voice_unclear(second)
-    heard.voice_recognised(first, home.sara.id)
-    assert home.place(home.sara) == "home"
-
-
-def test_two_household_members_block_each_other() -> None:
-    home = Home()
-    desk = home.body("desk")
-    home.hear(desk, home.sara)
-    home.clock.advance(MINUTE)
-    home.hear(desk, home.alex)
-
+    home.hear(kitchen, home.alex)
     assert home.place(home.sara) == "home" and home.place(home.alex) == "home"
-    home.clock.advance(9 * MINUTE + 1)  # Sara was last heard more than ten minutes ago
-    assert home.place(home.sara) == "home" and home.place(home.alex) == "near"
+    home.remind(home.sara)
+    home.remind(home.alex)
+    assert home.run() == [("queued", "others_present")] * 2 and home.said == []
+
+    home.clock.advance(10 * MINUTE + 1)
+    home.hear(desk, home.sara)
+    assert home.place(home.sara) == "near" and home.place(home.alex) == "home"
+
+
+def test_pebbo_talking_over_someone_does_not_hide_the_start_of_their_speech() -> None:
+    home = Home()
+    desk = home.desk()
+
+    async def play() -> None:
+        # A guest talks, Pebbo starts to answer, and Sara goes on in the same breath. What
+        # is left for the conversation is Sara alone.
+        await desk.begin()
+        await desk.sound(GUEST, 2.0)
+        await desk.pebbo_speaks(True)
+        await desk.sound(home.sara, 2.0)
+        await desk.end()
+        assert desk.state.person is not None and desk.state.person.id == home.sara.id
+        assert home.place(home.sara) != "near"
+
+    scene(play)
+    home.remind(home.sara)
+    assert home.run() == [("queued", "unknown")] and home.said == []
+
+
+def test_one_stretch_of_the_persons_speech_counts_whole() -> None:
+    home = Home()
+    desk = home.desk()
+
+    async def play() -> None:
+        # What is left after Pebbo started to speak would be too short to tell on its own.
+        await desk.begin()
+        await desk.sound(home.sara, 1.5)
+        await desk.pebbo_speaks(True)
+        await desk.sound(home.sara, 0.5)
+        await desk.end()
+
+    scene(play)
+    assert home.place(home.sara) == "near"
+
+
+def test_speech_too_long_to_keep_whole_confirms_nobody() -> None:
+    home = Home()
+    desk = home.desk()
+
+    async def play() -> None:
+        await desk.begin()
+        for _ in range(5):
+            await desk.sound(home.sara, 5.0)
+        await desk.end()
+
+    scene(play)
+    # The beginning was dropped, and someone else may have spoken it.
+    assert home.place(home.sara) == "home"
+    home.remind(home.sara)
+    assert home.run() == [("queued", "not_near")] and home.said == []
+
+
+def test_a_conversation_that_ends_in_the_middle_of_a_sentence_blocks() -> None:
+    home = Home()
+    desk, kitchen = home.desk("desk"), home.desk("kitchen")
+    home.hear(desk, home.sara)
+
+    async def play() -> None:
+        await kitchen.begin()
+        await kitchen.sound(home.sara, 2.0)
+        await kitchen.hang_up()
+
+    scene(play)
+    assert home.place(home.sara) == "home"
+    home.remind(home.sara)
+    assert home.run() == [("queued", "others_present")] and home.said == []
+
+
+def test_an_identification_that_is_still_running_blocks_and_counts_only_once() -> None:
+    home = Home()
+    desk = home.desk()
+    home.hear(desk, home.sara)
+    home.remind(home.sara)
+
+    async def play() -> None:
+        home.voices.hold = threading.Event()
+        await desk.begin()
+        await desk.sound(home.sara)
+        await desk.end(wait=False)
+        assert await home.round() == [("queued", "others_present")]
+        # It takes too long: the speech counts as unclear.
+        home.clock.advance(IDENTIFY_SECONDS + 1)
+        assert home.place(home.sara) == "home"
+        # The late answer changes nothing any more.
+        home.voices.hold.set()
+        await desk.identified()
+        assert home.place(home.sara) == "home"
+
+    scene(play)
+    assert home.said == []
+
+
+def test_speech_that_never_ends_is_given_up_as_unclear() -> None:
+    clock = Clock()
+    heard = Whereabouts(clock)
+    desk = object()
+    heard.voice_recognised(_ended(heard, desk), 1)
+    assert heard.assess(1).place == "near"
+
+    stuck = heard.voice_started(desk)
+    clock.advance(SPEAKING_SECONDS - 1)
+    assert heard.assess(1).place == "home" and heard.assess(1).company
+    clock.advance(2)
+    heard.voice_recognised(_ended(heard, desk), 1)
+    # Given up, and it still counts as another voice for the near time.
+    assert heard.assess(1).place == "home"
+    heard.voice_recognised(stuck, 1)
+    clock.advance(10 * MINUTE)
+    heard.voice_recognised(_ended(heard, desk), 1)
+    assert heard.assess(1).place == "near"
+
+
+def _ended(heard: Whereabouts, source: object) -> int:
+    ticket = heard.voice_started(source)
+    heard.voice_ended(ticket)
+    return ticket
 
 
 def test_the_phone_says_home_or_away_but_never_near() -> None:
     home = Home()
     heard = home.delivery.whereabouts
-    heard.app_seen(home.sara.id, 1, "home")
+    assert home.place(home.sara) == "unknown"
+
+    heard.app_seen(home.sara.id, "pairing", "home")
     assert heard.assess(home.sara.id).place == "home"
-    assert heard.assess(home.alex.id).place == "unknown"
+    heard.app_seen(home.sara.id, "pairing", "remote")
+    assert heard.assess(home.sara.id).place == "away"
 
     home.clock.advance(APP_SECONDS + 1)
+    # A phone that sleeps says nothing, which is not the same as being away.
     assert heard.assess(home.sara.id).place == "unknown"
-
-    heard.app_seen(home.sara.id, 1, "remote")
-    assert heard.assess(home.sara.id).place == "away"
-    assert [signal.source for signal in heard.signals(home.sara.id)] == ["app_remote"]
+    assert heard.signals(home.sara.id) == []
 
 
 def test_signals_that_contradict_each_other_are_unknown() -> None:
     home = Home()
-    desk = home.body("desk")
+    desk = home.desk()
     heard = home.delivery.whereabouts
-    heard.app_seen(home.sara.id, 1, "remote")
-    home.hear(desk, home.sara)
-    assert heard.assess(home.sara.id) == heard.assess(home.sara.id).__class__("unknown")
+    heard.app_seen(home.sara.id, "handy", "remote")
+    heard.app_seen(home.sara.id, "tablet", "home")
+    assert heard.assess(home.sara.id).place == "unknown"
+    # Only pairings that still stand count.
+    assert heard.assess(home.sara.id, phones=["tablet"]).place == "home"
+    assert heard.assess(home.sara.id, phones=[]).place == "unknown"
 
-    # Two phones of one person, one at home and one away.
-    heard.app_seen(home.alex.id, 2, "home")
-    heard.app_seen(home.alex.id, 3, "remote")
+    heard.app_seen(home.alex.id, "handy", "remote")
+    home.hear(desk, home.alex)
+    # A voice like Alex's at the desk while Alex's phone is out: Pebbo does not guess.
     assert heard.assess(home.alex.id).place == "unknown"
-    # Only phones that are still paired count.
-    assert heard.assess(home.alex.id, phones={2}).place == "home"
-    assert heard.assess(home.alex.id, phones=set()).place == "unknown"
+    assert heard.assess(home.alex.id).source is None
 
 
 def test_the_away_switch_and_switched_off_voice_recognition_win() -> None:
     home = Home()
-    desk = home.body("desk")
+    api = Phones(home)
+    desk = home.desk()
     home.hear(desk, home.sara)
-    heard = home.delivery.whereabouts
+    home.hear(desk, home.sara)
+    assert home.place(home.sara) == "near"
 
-    assert heard.assess(home.sara.id, away=True).place == "away"
-    assert heard.assess(home.sara.id, voice=False).place == "unknown"
-    assert heard.signals(home.sara.id, voice=False) == []
+    home.delivery.book.save_settings(home.sara.id, DeliverySettings(away=True))
+    assert home.place(home.sara) == "away"
+    home.delivery.book.save_settings(home.sara.id, DeliverySettings())
+    assert home.place(home.sara) == "near"
 
-    home.store.update_person(home.sara.id, voice_enabled=False)
+    change = {"voice_enabled": False}
+    assert api.control.patch(f"/api/control/people/{home.sara.id}", json=change).status_code == 200
     assert home.place(home.sara) == "unknown"
+    # Switching it back on does not bring back what Pebbo heard before.
+    change = {"voice_enabled": True}
+    assert api.control.patch(f"/api/control/people/{home.sara.id}", json=change).status_code == 200
+    assert home.place(home.sara) == "unknown"
+
+
+def test_resetting_a_voice_drops_what_pebbo_took_for_it() -> None:
+    home = Home()
+    api = Phones(home)
+    desk = home.desk()
+    home.hear(desk, home.sara)
+    assert home.place(home.sara) == "near"
+
+    assert api.control.delete(f"/api/control/people/{home.sara.id}/voice").status_code == 204
+    assert home.place(home.sara) == "unknown"
+    home.remind(home.sara)
+    assert home.run() == [("queued", "unknown")] and home.said == []
 
 
 def test_presence_is_kept_in_memory_only(tmp_path: Path) -> None:
     path = tmp_path / "pebbo.sqlite3"
     home = Home(path)
-    desk = home.body("desk")
+    desk = home.desk()
     home.hear(desk, home.sara)
     home.hear(desk, GUEST)
-    home.delivery.whereabouts.app_seen(home.alex.id, 1, "remote")
+    home.delivery.whereabouts.app_seen(home.alex.id, "pairing", "remote")
     home.store.close()
 
     with sqlite3.connect(path) as db:
@@ -301,19 +607,29 @@ def test_presence_is_kept_in_memory_only(tmp_path: Path) -> None:
 
 
 def test_a_removed_person_leaves_no_signals_for_the_next_one(tmp_path: Path) -> None:
-    store = Store(tmp_path / "pebbo.sqlite3")
-    store.add_person("Sara", "owner")
-    alex = store.add_person("Alex", "adult")
-    delivery = delivery_for(store)
-    assert delivery_for(store) is delivery
-    client = local_client(create_app(store=store))
-    delivery.whereabouts.voice_recognised(delivery.whereabouts.voice_started(object()), alex.id)
-    assert delivery.assess(alex.id).place == "near"
+    home = Home(tmp_path / "pebbo.sqlite3")
+    assert delivery_for(home.store) is home.delivery
+    api = Phones(home)
+    desk = home.desk()
+    home.hear(desk, home.alex)
+    assert home.place(home.alex) == "near"
 
-    assert client.delete(f"/api/control/people/{alex.id}").status_code == 204
-    again = store.add_person("Kim", "adult")
-    assert again.id == alex.id
-    assert delivery.assess(again.id).place == "unknown"
+    async def play() -> Person:
+        # Alex is removed while a sentence in Alex's voice is still being identified.
+        home.voices.hold = threading.Event()
+        await desk.begin()
+        await desk.sound(home.alex)
+        await desk.end(wait=False)
+        assert api.control.delete(f"/api/control/people/{home.alex.id}").status_code == 204
+        kim = home.store.add_person("Kim", "adult")
+        home.voices.hold.set()
+        await desk.identified()
+        return kim
+
+    kim = scene(play)
+    assert kim.id == home.alex.id
+    assert home.place(kim) == "unknown"
+    assert home.delivery.signals(kim.id) == []
 
 
 # Saying it or handing it to the phone -----------------------------------------
@@ -321,10 +637,10 @@ def test_a_removed_person_leaves_no_signals_for_the_next_one(tmp_path: Path) -> 
 
 def test_a_reminder_is_said_only_where_the_person_was_just_recognised() -> None:
     home = Home()
-    desk = home.body("desk")
-    home.body("kitchen")
-    reminder = home.remind(home.sara, "Paket mitnehmen")
+    desk = home.desk("desk")
+    home.desk("kitchen")
     home.hear(desk, home.sara)
+    reminder = home.remind(home.sara, "Paket mitnehmen")
 
     assert home.run() == [("spoken", None)]
     assert home.said == [("desk", "Sara, ich soll dich erinnern: Paket mitnehmen.")]
@@ -334,351 +650,423 @@ def test_a_reminder_is_said_only_where_the_person_was_just_recognised() -> None:
 
 def test_without_a_recognised_voice_the_reminder_goes_to_the_phone_at_once() -> None:
     home = Home()
-    home.body("desk")
-    later = home.remind(home.sara, "Später", after=HOUR)
-    home.remind(home.sara, "Paket mitnehmen")
-    home.remind(home.alex, "Schlüssel")
+    home.desk()
+    reminder = home.remind(home.sara, "Paket mitnehmen")
+    home.remind(home.alex, "Später", after=HOUR)
 
-    assert home.run() == [("queued", "unknown"), ("queued", "unknown")]
-    assert home.said == []
-    assert home.outbox(home.sara) == ["Paket mitnehmen"] and home.outbox(home.alex) == ["Schlüssel"]
-    assert home.status(later) == "pending"
-    assert home.run() == []
-
-
-@pytest.mark.parametrize(
-    ("company", "reason"),
-    [(GUEST, "others_present"), (UNCLEAR, "others_present"), ("alex", "others_present")],
-)
-def test_nothing_private_is_said_when_someone_else_may_listen(company: str, reason: str) -> None:
-    home = Home()
-    desk, kitchen = home.body("desk"), home.body("kitchen")
-    home.hear(desk, home.sara)
-    home.hear(kitchen, home.alex if company == "alex" else company)
-    home.remind(home.sara)
-
-    assert home.run() == [("queued", reason)]
-    assert home.said == [] and home.outbox(home.sara) == ["Tee"]
+    assert home.run() == [("queued", "unknown")]
+    assert home.said == [] and home.outbox(home.sara) == ["Paket mitnehmen"]
+    assert home.status(reminder) == "delivered"
+    assert home.run() == [] and home.outbox(home.alex) == []
 
 
 def test_a_guest_who_arrives_just_before_the_reminder_keeps_it_silent() -> None:
     home = Home()
-    desk = home.body("desk")
+    desk, hall = home.desk("desk"), home.desk("hall")
     home.hear(desk, home.sara)
-    home.remind(home.sara, after=30)
-    assert home.run() == []
-
-    home.clock.advance(29)
-    ticket = home.delivery.whereabouts.voice_started(desk)  # the guest starts to speak
+    home.remind(home.sara, after=MINUTE)
+    home.clock.advance(MINUTE - 1)
+    home.hear(hall, GUEST)
     home.clock.advance(1)
+
     assert home.run() == [("queued", "others_present")]
-    home.delivery.whereabouts.voice_guest(ticket)
-    assert home.run() == [] and home.said == []
+    assert home.said == []
 
 
 def test_a_reminder_that_was_never_said_is_said_once_when_it_becomes_safe() -> None:
     home = Home()
-    desk = home.body("desk")
-    home.hear(desk, GUEST)
+    desk = home.desk()
     home.remind(home.sara)
     assert home.run() == [("queued", "unknown")]
 
-    home.clock.advance(15 * MINUTE)
+    home.clock.advance(5 * MINUTE)
     home.hear(desk, home.sara)
-    assert home.run() == [("spoken", None)]
-    assert len(home.said) == 1 and home.said[0][1].startswith("Sara, du hattest eine Erinnerung für ")
-    # It stays in the outbox until someone acknowledges it, and is never said again.
+    assert home.run() == [("spoken", None)] and len(home.said) == 1
+    # It stays in the outbox until the phone acknowledges it, and is not said again.
     home.clock.advance(HOUR)
     home.hear(desk, home.sara)
-    assert home.run() == [] and len(home.said) == 1 and home.outbox(home.sara) == ["Tee"]
+    assert home.run() == [] and len(home.said) == 1
+    assert home.outbox(home.sara) == ["Tee"]
+    assert home.delivery.book.outbox(home.sara.id)[0].played_at == NOON + 5 * MINUTE
 
 
 def test_the_persons_own_settings_can_keep_pebbo_silent() -> None:
     home = Home()
-    desk = home.body("desk")
+    desk = home.desk()
     home.hear(desk, home.sara)
     home.hear(desk, home.sara)
-    home.delivery.book.save_settings(home.sara.id, DeliverySettings(speak=False))
-    home.remind(home.sara)
+    book = home.delivery.book
+
+    book.save_settings(home.sara.id, DeliverySettings(speak=False))
+    home.remind(home.sara, "Erste")
     assert home.run() == [("queued", "speech_off")]
 
-    alex = Home()
-    desk = alex.body("desk")
-    alex.hear(desk, alex.alex)
-    alex.delivery.book.save_settings(
-        alex.alex.id, DeliverySettings(away=True, away_until=alex.clock() + 30 * MINUTE)
-    )
-    alex.remind(alex.alex, "Erste")
-    assert alex.place(alex.alex) == "away"
-    assert alex.run() == [("queued", "away")] and alex.said == []
+    book.save_settings(home.sara.id, DeliverySettings(away=True, away_until=NOON + HOUR))
+    home.remind(home.sara, "Zweite")
+    assert home.run() == [("queued", "away")]
+    assert home.said == []
 
-    # The switch turns itself off. What is already in the outbox is then said once.
-    alex.clock.advance(30 * MINUTE)
-    alex.hear(desk, alex.alex)
-    alex.remind(alex.alex, "Zweite")
-    assert alex.run() == [("spoken", None), ("spoken", None)]
+    # Once the person allows it again, what waited is said, once.
+    book.save_settings(home.sara.id, DeliverySettings())
+    assert home.run() == [("spoken", None), ("spoken", None)]
+    assert home.outbox(home.sara) == ["Erste", "Zweite"]
 
 
 def test_no_body_is_connected_where_the_voice_was_heard() -> None:
     home = Home()
-    gone = object()
-    home.body("kitchen")
-    home.hear(gone, home.sara)
+    desk = home.desk("desk")
+    home.desk("kitchen")
+    home.hear(desk, home.sara)
+    scene(desk.hang_up)
     home.remind(home.sara)
 
     assert home.run() == [("queued", "no_body")]
     assert home.said == []
 
 
-def test_a_conversation_without_a_source_never_hears_private_reminders() -> None:
+def test_a_conversation_without_a_source_only_hears_announcements() -> None:
     home = Home()
     scheduler = ReminderScheduler(home.store)
-    heard: list[str] = []
+    said: list[str] = []
 
     async def speak(text: str) -> None:
-        heard.append(text)
+        said.append(text)
 
     scheduler.connect(speak)
+    home.hear(home.desk("elsewhere"), home.sara)
+    scene(lambda: home.desk("elsewhere").hang_up())
     home.remind(home.sara)
 
-    assert asyncio.run(scheduler.deliver_due()) == 0
-    assert heard == [] and home.outbox(home.sara) == ["Tee"]
-    assert asyncio.run(scheduler.announce("Guten Morgen!")) == 1 and heard == ["Guten Morgen!"]
+    async def play() -> int:
+        await scheduler.deliver_due()
+        return await scheduler.announce("Die Waschmaschine ist fertig.")
+
+    assert scene(play) == 1
+    assert said == ["Die Waschmaschine ist fertig."]
     scheduler.disconnect(speak)
-    assert asyncio.run(scheduler.announce("Guten Morgen!")) == 0
-
-
-# Quiet hours, urgency and the clock -------------------------------------------
+    assert scene(lambda: scheduler.announce("Niemand da.")) == 0
 
 
 def test_quiet_hours_send_reminders_to_the_phone_unless_they_are_urgent() -> None:
     home = Home(at=moment(1, 13, 23))
-    desk = home.body("desk")
+    desk = home.desk()
     home.hear(desk, home.sara)
     home.remind(home.sara, "Leise")
     home.remind(home.sara, "Herd aus", urgent=True)
 
-    assert sorted(home.run()) == [("queued", "quiet_hours"), ("spoken", None)]
+    assert home.run() == [("queued", "quiet_hours"), ("spoken", None)]
     assert home.said == [("desk", "Sara, ich soll dich erinnern: Herd aus.")]
     assert home.outbox(home.sara) == ["Leise"]
 
 
 def test_urgency_never_beats_privacy() -> None:
-    home = Home(at=moment(1, 13, 23))
-    desk = home.body("desk")
+    home = Home()
+    desk = home.desk()
     home.hear(desk, home.sara)
     home.hear(desk, GUEST)
-    home.remind(home.sara, "Herd aus", urgent=True)
+    home.remind(home.sara, "Arzt", urgent=True)
+    home.delivery.book.save_settings(home.alex.id, DeliverySettings(speak=False))
+    home.remind(home.alex, "Bank", urgent=True)
 
-    assert home.run() == [("queued", "others_present")]
-    assert home.delivery.book.outbox(home.sara.id)[0].urgent is True
+    assert home.run() == [("queued", "others_present"), ("queued", "speech_off")]
+    assert home.said == []
+    assert all(item.urgent for item in home.delivery.book.open())
 
 
 def test_each_person_has_their_own_quiet_hours() -> None:
     home = Home(at=moment(1, 13, 21))
-    desk = home.body("desk")
+    desk, kitchen = home.desk("desk"), home.desk("kitchen")
     book = home.delivery.book
     book.save_settings(
         home.sara.id, DeliverySettings(quiet_mode="own", quiet_start="20:00", quiet_end="06:00")
     )
+    book.save_settings(home.alex.id, DeliverySettings(quiet_mode="off"))
+
     home.hear(desk, home.sara)
-    home.remind(home.sara, "Früh ruhig")
+    home.remind(home.sara, "Sara abends")
     assert home.run() == [("queued", "quiet_hours")]
 
-    home.clock.at = moment(1, 13, 23, 30)
-    book.save_settings(home.sara.id, DeliverySettings(quiet_mode="off"))
-    home.hear(desk, home.sara)
-    home.remind(home.sara, "Nachteule")
-    assert ("spoken", None) in home.run()
+    # At night, long after Sara was heard. Alex has no quiet hours.
+    home.clock.advance(3 * HOUR)
+    home.hear(kitchen, home.alex)
+    home.remind(home.alex, "Alex nachts")
+    assert home.run() == [("spoken", None)]
+    assert home.said == [("kitchen", "Alex, ich soll dich erinnern: Alex nachts.")]
 
-    # Unreadable hours fall back to the household's.
-    broken = DeliverySettings(quiet_mode="own", quiet_start="25:99", quiet_end="07:00")
-    assert broken.quiet_at(moment(1, 13, 23)) and not broken.quiet_at(moment(1, 13, 12))
+    # Own hours that cannot be read fall back to the household's.
+    broken = DeliverySettings(quiet_mode="own", quiet_start="abends", quiet_end="06:00")
+    assert broken.quiet_at(moment(1, 13, 23)) and not broken.quiet_at(moment(1, 13, 21))
 
 
 def test_quiet_hours_follow_the_local_clock_when_summer_time_starts() -> None:
-    # On 28 March 2027 the clocks jump from 02:00 to 03:00, the night is an hour shorter.
-    quiet = DeliverySettings()
-    assert quiet.quiet_at(moment(3, 27, 22))
-    assert quiet.quiet_at(moment(3, 28, 3, 30))
-    assert quiet.quiet_at(moment(3, 28, 6, 59))
-    assert not quiet.quiet_at(moment(3, 28, 7))
-    assert moment(3, 28, 7) - moment(3, 27, 22) == 8 * HOUR
+    # On 28 March 2027 the clocks go from 02:00 to 03:00.
+    home = Home(at=moment(3, 28, 1, 30))
+    desk = home.desk()
+    early = home.remind(home.sara, "Früh", after=4.5 * HOUR - 60)  # 06:59 summer time
+    late = home.remind(home.sara, "Auf", after=4.5 * HOUR)  # 07:00 summer time
+    assert early.due_at == moment(3, 28, 6, 59) and late.due_at == moment(3, 28, 7)
 
-    home = Home(at=moment(3, 28, 6, 59))
-    desk = home.body("desk")
+    home.clock.advance(4.5 * HOUR - 60)
     home.hear(desk, home.sara)
-    home.remind(home.sara)
     assert home.run() == [("queued", "quiet_hours")]
-    home.clock.advance(MINUTE)
-    assert home.run() == [("spoken", None)]
+    home.clock.advance(60)
+    # The night is over: what waited is said as well, once.
+    assert home.run() == [("spoken", None), ("spoken", None)]
+    assert [text.rsplit(": ", 1)[1] for _, text in home.said] == ["Früh.", "Auf."]
 
 
 def test_the_repeated_hour_when_summer_time_ends_delivers_once() -> None:
     # On 31 October 2027 the hour from 02:00 to 03:00 happens twice.
     first, second = moment(10, 31, 2, 30, fold=0), moment(10, 31, 2, 30, fold=1)
     assert second - first == HOUR
-    home = Home(at=first - MINUTE)
-    desk = home.body("desk")
-    reminder = home.remind(home.sara, "Herd aus", after=MINUTE, urgent=True)
+    home = Home(at=first - 60)
+    home.desk()
+    reminder = home.remind(home.sara, "Uhr umstellen", after=60)
 
-    home.hear(desk, home.sara)
-    home.clock.advance(MINUTE)
-    assert home.run() == [("spoken", None)]
-    # A minute later, not an hour later or earlier, it also goes to the phone.
-    home.clock.advance(59)
     assert home.run() == []
-    home.clock.advance(1)
-    assert home.run() == [("queued", "unacknowledged")]
-
-    home.clock.at = second
-    home.hear(desk, home.sara)
-    assert home.run() == [] and len(home.said) == 1
-    assert [item.due_at for item in home.delivery.book.outbox(home.sara.id)] == [reminder.due_at]
+    home.clock.advance(60)
+    assert home.run() == [("queued", "quiet_hours")]
+    home.clock.advance(HOUR)
+    assert home.clock() == second
+    assert home.run() == [] and home.outbox(home.sara) == ["Uhr umstellen"]
+    assert home.status(reminder) == "delivered"
 
 
 def test_the_away_switch_ends_at_its_time_also_across_the_time_change() -> None:
-    home = Home(at=moment(3, 27, 23))
-    home.delivery.book.save_settings(
-        home.sara.id, DeliverySettings(away=True, away_until=home.clock() + 8 * HOUR)
-    )
-    home.clock.at = moment(3, 28, 7, 59)
+    home = Home(at=moment(3, 28, 1, 30))
+    until = home.clock() + HOUR  # 03:30 summer time
+    assert until == moment(3, 28, 3, 30)
+    home.delivery.book.save_settings(home.sara.id, DeliverySettings(away=True, away_until=until))
+
+    home.clock.advance(HOUR - 1)
     assert home.place(home.sara) == "away"
-    home.clock.at = moment(3, 28, 8)
+    home.clock.advance(1)
     assert home.place(home.sara) == "unknown"
 
 
-# Answers and escalation ---------------------------------------------------------
+# After it was said ------------------------------------------------------------
 
 
-def test_a_reminder_nobody_answers_also_goes_to_the_phone_after_a_while() -> None:
+def test_a_reminder_that_was_said_also_goes_to_the_phone_after_a_while() -> None:
     home = Home()
-    desk = home.body("desk")
+    desk = home.desk()
     home.hear(desk, home.sara)
     home.remind(home.sara)
     assert home.run() == [("spoken", None)]
 
-    home.clock.advance(179)
+    home.clock.advance(3 * MINUTE - 1)
     assert home.run() == [] and home.outbox(home.sara) == []
     home.clock.advance(1)
     assert home.run() == [("queued", "unacknowledged")]
-    item = home.delivery.book.outbox(home.sara.id)[0]
-    assert item.escalated and item.spoken_at == NOON and item.queued_at == NOON + 180
-    home.clock.advance(HOUR)
+    waiting = home.delivery.book.outbox(home.sara.id)
+    assert [(item.text, item.escalated, item.played_at) for item in waiting] == [("Tee", True, NOON)]
     assert home.run() == [] and len(home.said) == 1
 
 
 def test_the_wait_is_shorter_for_urgent_reminders_and_can_be_set_per_person() -> None:
     home = Home()
-    desk = home.body("desk")
-    home.delivery.book.save_settings(home.sara.id, DeliverySettings(escalate_seconds=600))
-    home.delivery.book.save_settings(home.alex.id, DeliverySettings(escalate_seconds=5))
-    assert home.delivery.book.settings(home.alex.id).escalate_seconds == 30
-    home.hear(desk, home.sara)
-    home.remind(home.sara, "Tee")
-    home.remind(home.sara, "Herd aus", urgent=True)
-    assert home.run() == [("spoken", None), ("spoken", None)]
+    desk, kitchen = home.desk("desk"), home.desk("kitchen")
+    book = home.delivery.book
+    book.save_settings(home.sara.id, DeliverySettings(escalate_seconds=600))
+    book.save_settings(home.alex.id, DeliverySettings(escalate_seconds=5))  # below the minimum
+    assert book.settings(home.alex.id).escalate_seconds == 30
 
+    home.hear(desk, home.sara)
+    home.remind(home.sara, "Langsam")
+    home.remind(home.sara, "Eilig", urgent=True)
+    assert home.run() == [("spoken", None), ("spoken", None)]
     home.clock.advance(60)
-    assert home.run() == [("queued", "unacknowledged")] and home.outbox(home.sara) == ["Herd aus"]
-    home.clock.advance(539)
-    assert home.run() == []
-    home.clock.advance(1)
+    assert home.run() == [("queued", "unacknowledged")] and home.outbox(home.sara) == ["Eilig"]
+    home.clock.advance(9 * MINUTE)
+    assert home.run() == [("queued", "unacknowledged")]
+
+    home.clock.advance(HOUR)
+    home.hear(kitchen, home.alex)
+    home.remind(home.alex, "Kurz")
+    assert home.run() == [("spoken", None)]
+    home.clock.advance(30)
     assert home.run() == [("queued", "unacknowledged")]
 
 
-def test_the_persons_own_sentence_after_the_reminder_acknowledges_it() -> None:
+def test_whatever_the_person_says_afterwards_is_no_acknowledgement() -> None:
     home = Home()
-    desk = home.body("desk")
+    api = Phones(home)
+    _, sara = api.pair(home.sara)
+    desk = home.desk()
     home.hear(desk, home.sara)
     reminder = home.remind(home.sara)
     assert home.run() == [("spoken", None)]
 
+    # "Wie spät ist es?", in Sara's own clear voice, right after the reminder.
     home.clock.advance(20)
-    home.hear(desk, home.sara)
-    assert home.run() == [("acknowledged", None)]
-    home.clock.advance(HOUR)
-    assert home.run() == [] and home.outbox(home.sara) == [] and home.delivery.book.open() == []
-    assert home.status(reminder) == "delivered"
-
-
-def test_what_is_no_clear_answer_does_not_acknowledge() -> None:
-    home = Home()
-    desk, kitchen = home.body("desk"), home.body("kitchen")
-    home.hear(desk, home.sara)
-    home.remind(home.sara, "Paket mitnehmen")
-    assert home.run() == [("spoken", None)]
-
-    home.clock.advance(1)
-    home.hear(desk, home.sara)  # began while Pebbo was still saying it
-    assert home.run() == []
-    home.clock.advance(20)
-    home.hear(desk, UNCLEAR)  # "ok": too short to tell whose voice it is
-    home.hear(desk, GUEST)
-    home.hear(kitchen, home.sara)  # another body, where the reminder was not said
-    assert home.run() == []
-
-    home.clock.advance(160)
+    home.hear(desk, home.sara, 3.0)
+    assert home.run() == [] and len(home.delivery.book.open()) == 1
+    home.clock.advance(3 * MINUTE)
     assert home.run() == [("queued", "unacknowledged")]
-    # After the wait only the phone acknowledges.
-    home.hear(desk, home.sara)
-    assert home.run() == [] and home.outbox(home.sara) == ["Paket mitnehmen"]
+
+    listed = api.notifications(sara)
+    assert [(n["id"], n["spoken"]) for n in listed] == [(reminder.id, True)]
+    assert api.acknowledge(sara, [reminder.id]) == 204
+    assert home.delivery.book.open() == [] and home.run() == []
 
 
-def test_a_speaker_that_fails_sends_the_reminder_to_the_phone() -> None:
+def test_a_reminder_that_was_cut_off_goes_to_the_phone_at_once_and_is_not_said_again() -> None:
     home = Home()
-    desk = home.body("desk", broken=True)
+    api = Phones(home)
+    _, sara = api.pair(home.sara)
+    desk = home.desk()
     home.hear(desk, home.sara)
+    desk.loudspeaker = "cut"
+    reminder = home.remind(home.sara, "Tabletten")
+
+    assert home.run() == [("queued", "speech_failed")]
+    assert home.said == [("desk", "Sara, ich soll dich erinnern: Tabletten.")]
+    # The sentence that cut it off, in Sara's own voice, acknowledges nothing.
+    home.hear(desk, home.sara)
+    desk.loudspeaker = "plays"
+    home.clock.advance(HOUR)
+    home.hear(desk, home.sara)
+    assert home.run() == [] and len(home.said) == 1
+
+    listed = api.notifications(sara)
+    assert [(n["id"], n["spoken"]) for n in listed] == [(reminder.id, False)]
+
+
+@pytest.mark.parametrize("loudspeaker", ["silent", "gone"])
+def test_a_reminder_that_could_not_be_played_goes_to_the_phone(
+    loudspeaker: Literal["silent", "gone"],
+) -> None:
+    home = Home()
+    desk = home.desk()
+    home.hear(desk, home.sara)
+    desk.loudspeaker = loudspeaker
     home.remind(home.sara)
 
     assert home.run() == [("queued", "speech_failed")]
     assert home.said == [] and home.outbox(home.sara) == ["Tee"]
-    assert home.run() == []
+    assert home.delivery.book.outbox(home.sara.id)[0].played_at is None
+    desk.loudspeaker = "plays"
+    assert home.run() == [] and home.said == []
+
+
+def test_a_body_that_never_reports_back_holds_up_nobody() -> None:
+    home = Home()
+    desk = home.desk()
+    home.hear(desk, home.sara)
+    desk.loudspeaker = "stuck"
+    home.remind(home.sara, "Hängt")
+
+    async def play() -> None:
+        assert await home.round() == []
+        # Alex's reminder is due while the desk is silent about Sara's.
+        home.clock.advance(5)
+        home.remind(home.alex, "Wartet nicht")
+        assert await asyncio.wait_for(home.round(), 5) == [("queued", "unknown")]
+        home.clock.advance(SAY_SECONDS - 6)
+        assert await home.round() == []
+        home.clock.advance(1)
+        assert await home.round() == [("queued", "speech_failed")]
+        # Whatever the body does later, nothing is said any more.
+        desk.loudspeaker = "plays"
+        await desk.pebbo_speaks(False)
+        assert await home.round() == []
+
+    scene(play)
+    assert home.said == [] and home.outbox(home.sara) == ["Hängt"]
+
+
+def test_what_happens_while_pebbo_still_speaks_decides_right_before_the_first_word() -> None:
+    home = Home()
+    desk, hall = home.desk("desk"), home.desk("hall")
+    home.hear(desk, home.sara)
+    home.remind(home.sara)
+
+    async def play() -> None:
+        # Pebbo is in the middle of an answer when the reminder is due.
+        await desk.pebbo_speaks(True)
+        assert await home.round() == [] and home.said == []
+        # A guest comes in before the answer ends.
+        await hall.say(GUEST)
+        await desk.pebbo_speaks(False)
+        assert await home.round() == [("queued", "withdrawn")]
+
+    scene(play)
+    assert home.said == [] and home.outbox(home.sara) == ["Tee"]
+    # Not a word was said, so Sara still hears it once when she is alone again.
+    home.clock.advance(10 * MINUTE + 1)
+    home.hear(desk, home.sara)
+    assert home.run() == [("spoken", None)] and len(home.said) == 1
+
+
+def test_an_interruption_before_the_first_word_says_nothing() -> None:
+    home = Home()
+    desk = home.desk()
+    home.hear(desk, home.sara)
+    home.remind(home.sara)
+
+    async def play() -> None:
+        await desk.pebbo_speaks(True)
+        assert await home.round() == []
+        await desk.interrupt()
+        await desk.pebbo_speaks(False)
+        # Still safe, so it is simply said now.
+        assert await home.round() == [("queued", "withdrawn")]
+        assert await home.round() == [("spoken", None)]
+
+    scene(play)
+    assert len(home.said) == 1
+
+
+def test_a_conversation_that_ends_while_pebbo_speaks_sends_the_reminder_to_the_phone() -> None:
+    home = Home()
+    desk = home.desk()
+    home.hear(desk, home.sara)
+    desk.loudspeaker = "stuck"
+    home.remind(home.sara)
+
+    async def play() -> None:
+        assert await home.round() == []
+        await desk.hang_up()
+        assert await home.round() == [("queued", "speech_failed")]
+
+    scene(play)
+    assert home.outbox(home.sara) == ["Tee"]
 
 
 def test_two_checks_at_the_same_time_say_a_reminder_once() -> None:
     home = Home()
-    desk = home.body("desk")
+    desk = home.desk()
     home.hear(desk, home.sara)
     home.remind(home.sara)
 
-    async def twice() -> list[list[Step]]:
-        return list(await asyncio.gather(home.delivery.router.run(), home.delivery.router.run()))
+    async def play() -> None:
+        router = home.delivery.router
+        await asyncio.gather(router.run(), router.run(), router.run())
+        await router.settled()
+        await asyncio.gather(router.run(), router.run())
 
-    first, second = asyncio.run(twice())
-    assert len(first) + len(second) == 1 and len(home.said) == 1
-    assert home.delivery.book.mark_spoken(home.delivery.book.open()[0].reminder_id, home.clock()) is False
-
-
-# Restarts, a core that was off, cancelled reminders --------------------------------
+    scene(play)
+    assert len(home.said) == 1 and home.run() == []
 
 
 def test_a_restart_never_says_a_reminder_twice(tmp_path: Path) -> None:
     path = tmp_path / "pebbo.sqlite3"
     home = Home(path)
-    desk = home.body("desk")
+    desk = home.desk()
     home.hear(desk, home.sara)
-    home.remind(home.sara)
-    assert home.run() == [("spoken", None)]
+    home.remind(home.sara, "Gesagt")
+    home.remind(home.alex, "Wartet")
+    assert home.run() == [("queued", "unknown"), ("spoken", None)]
     home.store.close()
 
-    home.clock.advance(30)
-    restarted = Home(path, clock=home.clock)
-    desk = restarted.body("desk")
-    restarted.hear(desk, restarted.sara)
-    assert restarted.run() == []
-    # What was said before the restart cannot be answered by voice any more.
-    restarted.clock.advance(30)
-    restarted.hear(desk, restarted.sara)
-    assert restarted.run() == []
-    restarted.clock.advance(120)
-    assert restarted.run() == [("queued", "unacknowledged")]
-    assert restarted.said == [] and restarted.outbox(restarted.sara) == ["Tee"]
-    restarted.store.close()
-
     again = Home(path, clock=home.clock)
-    again.hear(again.body("desk"), again.sara)
-    assert again.run() == [] and again.said == [] and again.outbox(again.sara) == ["Tee"]
+    desk = again.desk()
+    again.hear(desk, again.sara)
+    again.hear(desk, again.sara)
+    assert again.run() == [] and again.said == []
+    again.clock.advance(3 * MINUTE)
+    assert again.run() == [("queued", "unacknowledged")]
+    assert again.outbox(again.sara) == ["Gesagt"] and again.outbox(again.alex) == ["Wartet"]
 
 
 def test_a_crash_between_the_note_and_the_voice_still_delivers(tmp_path: Path) -> None:
@@ -686,37 +1074,35 @@ def test_a_crash_between_the_note_and_the_voice_still_delivers(tmp_path: Path) -
     home = Home(path)
     reminder = home.remind(home.sara)
     home.delivery.book.take_due(home.clock())
-    assert home.delivery.book.mark_spoken(reminder.id, home.clock())  # written, then the core dies
+    assert home.delivery.book.mark_spoken(reminder.id, home.clock())
     home.store.close()
 
-    restarted = Home(path, clock=home.clock)
-    restarted.hear(restarted.body("desk"), restarted.sara)
-    assert restarted.run() == []
-    restarted.clock.advance(180)
-    assert restarted.run() == [("queued", "unacknowledged")] and restarted.said == []
+    again = Home(path, clock=home.clock)
+    desk = again.desk()
+    again.hear(desk, again.sara)
+    # Nobody knows how far the sentence got: it is not started again, the phone gets it.
+    assert again.run() == [("queued", "speech_failed")]
+    assert again.said == [] and again.outbox(again.sara) == ["Tee"]
+    assert again.delivery.book.outbox(again.sara.id)[0].played_at is None
 
 
 def test_reminders_that_became_due_while_the_core_was_off_go_to_the_phone(tmp_path: Path) -> None:
     path = tmp_path / "pebbo.sqlite3"
     home = Home(path)
-    desk = home.body("desk")
-    home.hear(desk, home.sara)
-    home.remind(home.sara, "Verpasst", after=MINUTE)
-    home.remind(home.sara, "Morgen", after=24 * HOUR)
-    assert home.run() == []
+    home.remind(home.sara, "Verpasst", after=HOUR)
     home.store.close()
 
-    home.clock.advance(2 * HOUR)
-    restarted = Home(path, clock=home.clock)
-    restarted.body("desk")
-    assert restarted.run() == [("queued", "unknown")]
-    assert restarted.said == [] and restarted.outbox(restarted.sara) == ["Verpasst"]
-    assert restarted.delivery.book.outbox(restarted.sara.id)[0].due_at == NOON + MINUTE
+    home.clock.advance(5 * HOUR)
+    again = Home(path, clock=home.clock)
+    again.desk()
+    assert again.run() == [("queued", "unknown")]
+    assert again.outbox(again.sara) == ["Verpasst"]
+    assert again.delivery.book.outbox(again.sara.id)[0].due_at == NOON + HOUR
 
 
 def test_a_cancelled_reminder_is_never_delivered() -> None:
     home = Home()
-    desk = home.body("desk")
+    desk = home.desk()
     reminder = home.remind(home.sara, after=MINUTE, urgent=True)
     assert home.store.cancel_reminder(reminder.id)
     assert home.delivery.book.set_urgent(reminder.id, True) is False
@@ -743,9 +1129,99 @@ def test_a_push_sender_learns_about_the_outbox_without_any_text() -> None:
     assert home.run() == [("queued", "unknown")]
     assert events == [OutboxEvent("queued", reminder.id, home.sara.id, True)]
     assert api.notifications(sara)[0]["text"] == "Arzt anrufen"
-    assert api.acknowledge(sara, ids=[reminder.id]) == 204
+    assert api.acknowledge(sara, [reminder.id]) == 204
     assert events[1:] == [OutboxEvent("closed", reminder.id, home.sara.id, True)]
     assert "Arzt" not in repr(events)
+
+
+# The gate and the receipt in a real pipeline -------------------------------------
+
+
+class Synthesis(FrameProcessor):
+    """Stands in for speech synthesis and the audio output: text becomes audio, in order."""
+
+    def __init__(self, *, audio: bool = True) -> None:
+        super().__init__()
+        self._audio = audio
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if not isinstance(frame, TTSSpeakFrame):
+            await self.push_frame(frame, direction)
+        elif self._audio:
+            sound = TTSAudioRawFrame(audio=b"\x01\x00" * 160, sample_rate=SAMPLE_RATE, num_channels=1)
+            await self.push_frame(sound, direction)
+
+
+@pytest.mark.parametrize(
+    ("allowed", "audio", "expected", "heard"),
+    [(True, True, "played", 1), (True, False, "lost", 0), (False, True, "withheld", 0)],
+)
+def test_a_pipeline_reports_what_became_of_a_private_announcement(
+    allowed: bool, audio: bool, expected: str, heard: int
+) -> None:
+    async def play() -> tuple[str, list[Frame]]:
+        announcements = Announcements()
+        opened: list[str] = []
+
+        async def on_say(text: str) -> None:
+            opened.append(text)
+
+        frame, said = announcements.begin("Sara, ich soll dich erinnern: Tee.", lambda: allowed)
+        assert "Tee" not in repr(frame)
+        pipeline = Pipeline(
+            [AnnouncementGate(announcements, on_say), Synthesis(audio=audio), PlaybackReceipt(announcements)]
+        )
+        down, _ = await run_test(pipeline, frames_to_send=[frame])
+        assert opened == (["Sara, ich soll dich erinnern: Tee."] if allowed else [])
+        return said.result(), list(down)
+
+    result, down = scene(play)
+    assert result == expected
+    # Neither the announcement itself nor its marks travel on to the rest of the pipeline.
+    assert [type(frame) for frame in down] == [TTSAudioRawFrame] * heard
+
+
+def test_an_announcement_nobody_waits_for_any_more_is_never_said() -> None:
+    async def play() -> list[type]:
+        announcements = Announcements()
+        gate = AnnouncementGate(announcements, enable_direct_mode=True)
+        out: list[type] = []
+
+        async def push(frame: Frame, direction: FrameDirection = DOWN) -> None:
+            out.append(type(frame))
+
+        gate.push_frame = push  # type: ignore[method-assign]
+        frame, said = announcements.begin("Geheim", lambda: True)
+        # The router stopped waiting before the frame reached the gate.
+        announcements.forget(frame.number)
+        await gate.process_frame(frame, DOWN)
+        await gate.process_frame(PrivateAnnouncementFrame(999, "Unbekannt"), DOWN)
+
+        def fails() -> bool:
+            raise RuntimeError("The database is gone.")
+
+        frame, said = announcements.begin("Geheim", fails)
+        await gate.process_frame(frame, DOWN)
+        assert said.result() == "withheld"
+
+        # An orderly end lets what is playing finish and drops what was still held.
+        playing, played = announcements.begin("Läuft", lambda: True)
+        await gate.process_frame(playing, DOWN)
+        await gate.process_frame(BotStartedSpeakingFrame(), DOWN)
+        held, kept = announcements.begin("Wartet", lambda: True)
+        await gate.process_frame(held, DOWN)
+        await gate.process_frame(EndFrame(), DOWN)
+        assert kept.result() == "withheld" and not played.done()
+        return out
+
+    assert scene(play) == [
+        AnnouncementStartFrame,
+        TTSSpeakFrame,
+        AnnouncementEndFrame,
+        BotStartedSpeakingFrame,
+        EndFrame,
+    ]
 
 
 # Phones ------------------------------------------------------------------------
@@ -775,7 +1251,8 @@ class Phones:
         result: list[dict[str, Any]] = reply.json()
         return result
 
-    def acknowledge(self, headers: dict[str, str], **body: Any) -> int:
+    def acknowledge(self, headers: dict[str, str], ids: Any) -> int:
+        body = {"ids": ids}
         return self.wifi.post("/api/app/notifications/ack", json=body, headers=headers).status_code
 
 
@@ -797,14 +1274,42 @@ def test_the_phone_gets_the_outbox_and_acknowledges_what_it_showed() -> None:
     ]
     assert listed[1]["due_at"] == due.due_at and listed[1]["queued_at"] == NOON and listed[1]["due_text"]
 
-    assert api.acknowledge(sara, ids=[due.id, other.id, later.id, 999]) == 204
+    assert api.acknowledge(sara, [due.id, other.id, later.id, 999]) == 204
     assert [n["id"] for n in api.notifications(sara)] == [earlier.id]
     assert [n["id"] for n in api.notifications(alex)] == [other.id]
     assert home.status(later) == "pending" and home.status(due) == "delivered"
     # Asking again changes nothing, and a lost answer can simply be repeated.
-    assert api.acknowledge(sara, ids=[due.id]) == 204
-    assert api.acknowledge(sara) == 422
+    assert api.acknowledge(sara, [due.id]) == 204
+    assert api.acknowledge(sara, []) == 204
+    assert [n["id"] for n in api.notifications(sara)] == [earlier.id]
     assert api.wifi.get("/api/app/notifications").status_code == 401
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"until": 4102444800.0},  # the former way: everything up to a time
+        {"ids": None},
+        {"ids": [0]},
+        {"ids": [-1]},
+        {"ids": [2**63]},
+        {"ids": ["alle"]},
+        {"ids": [1.5]},
+        {"ids": list(range(1, 502))},
+    ],
+)
+def test_an_acknowledgement_must_name_what_was_seen(body: dict[str, Any]) -> None:
+    home = Home()
+    api = Phones(home)
+    _, sara = api.pair(home.sara)
+    home.remind(home.sara)
+    home.run()
+    assert len(api.notifications(sara)) == 1
+
+    reply = api.wifi.post("/api/app/notifications/ack", json=body, headers=sara)
+    assert reply.status_code == 422
+    assert len(api.notifications(sara)) == 1
 
 
 def test_two_phones_of_one_person_share_the_outbox() -> None:
@@ -817,9 +1322,9 @@ def test_two_phones_of_one_person_share_the_outbox() -> None:
 
     assert [n["id"] for n in api.notifications(first)] == [reminder.id]
     assert [n["id"] for n in api.notifications(second)] == [reminder.id]
-    assert api.acknowledge(second, ids=[reminder.id]) == 204
+    assert api.acknowledge(second, [reminder.id]) == 204
     assert api.notifications(first) == [] and api.notifications(second) == []
-    assert api.acknowledge(first, ids=[reminder.id]) == 204
+    assert api.acknowledge(first, [reminder.id]) == 204
     assert home.delivery.book.open() == []
 
 
@@ -836,12 +1341,14 @@ def test_a_phone_acknowledges_only_what_it_was_given() -> None:
     unseen = home.remind(home.sara, "Noch nie gezeigt", after=-MINUTE)
     assert home.run() == [("queued", "not_near")]
 
-    # An older app acknowledges by time. That covers only what this phone was given.
-    assert api.acknowledge(awake, until=home.clock() + HOUR) == 204
-    assert api.acknowledge(asleep, ids=[unseen.id, shown.id]) == 204
-    assert [n["text"] for n in api.notifications(asleep)] == ["Noch nie gezeigt"]
+    # Neither a guessed number nor an answer that got lost closes what nobody saw.
+    assert api.acknowledge(awake, [unseen.id]) == 204
+    assert api.acknowledge(asleep, [unseen.id, shown.id]) == 204
+    assert home.outbox(home.sara) == ["Noch nie gezeigt", "Gezeigt"]
+    assert [n["text"] for n in api.notifications(asleep)] == ["Noch nie gezeigt", "Gezeigt"]
+    assert api.acknowledge(asleep, [shown.id]) == 204
     assert [n["id"] for n in api.notifications(awake)] == [unseen.id]
-    assert api.acknowledge(awake, until=home.clock()) == 204
+    assert api.acknowledge(awake, [unseen.id]) == 204
     assert api.notifications(asleep) == []
 
 
@@ -858,7 +1365,7 @@ def test_a_phone_that_slept_gets_everything_when_it_wakes_up() -> None:
 
     listed = api.notifications(sara)
     assert [(n["id"], n["due_at"]) for n in listed] == [(first.id, NOON), (second.id, NOON + 5 * HOUR)]
-    assert api.acknowledge(sara, ids=[first.id, second.id]) == 204
+    assert api.acknowledge(sara, [first.id, second.id]) == 204
     assert api.notifications(sara) == []
 
 
@@ -873,21 +1380,80 @@ def test_removing_a_phone_keeps_the_outbox_for_the_next_one() -> None:
 
     assert api.control.delete(f"/api/control/phones/{old_id}").status_code == 204
     assert api.wifi.get("/api/app/notifications", headers=old).status_code == 401
-    assert api.acknowledge(old, ids=[reminder.id]) == 401
+    assert api.acknowledge(old, [reminder.id]) == 401
     # The removed phone no longer says where its person is.
     assert home.place(home.sara) == "unknown"
-    assert home.delivery.acknowledge(_phone(old_id, home.sara), ids=[reminder.id]) == []
 
     _, new = api.pair(home.sara, "Neues Handy")
     assert [n["id"] for n in api.notifications(new)] == [reminder.id]
-    assert api.acknowledge(new, ids=[reminder.id]) == 204
+    assert api.acknowledge(new, [reminder.id]) == 204
     assert home.run() == [] and home.delivery.book.open() == []
 
 
-def _phone(phone_id: int, person: Person) -> Any:
-    from pebbo.store import Phone
+def test_a_phone_that_gets_the_number_of_a_removed_one_inherits_nothing() -> None:
+    home = Home()
+    api = Phones(home)
+    old_id, old = api.pair(home.sara, "Saras Handy")
+    reminder = home.remind(home.sara, "Nur für Sara")
+    home.run()
+    assert [n["id"] for n in api.notifications(old)] == [reminder.id]
+    assert home.place(home.sara) == "home"
 
-    return Phone(phone_id, person.id, "Entfernt", 0.0, None, 0.0)
+    assert api.control.delete(f"/api/control/phones/{old_id}").status_code == 204
+    new_id, alex = api.pair(home.alex, "Alex' Handy")
+    assert new_id == old_id  # the database gives the number to the next phone
+
+    assert api.notifications(alex) == []
+    assert api.acknowledge(alex, [reminder.id]) == 204
+    assert home.outbox(home.sara) == ["Nur für Sara"]
+    assert api.acknowledge(old, [reminder.id]) == 401
+    # Where the removed phone was says nothing about Sara, also now that its number is back.
+    assert home.place(home.sara) == "unknown" and home.place(home.alex) == "home"
+    changed = api.wifi.put("/api/app/delivery/away", json={"away": True}, headers=old)
+    assert changed.status_code == 401 and not home.delivery.book.settings(home.sara.id).away
+
+
+def test_a_pairing_that_ends_during_a_request_changes_nothing() -> None:
+    home = Home()
+    api = Phones(home)
+    phone_id, sara = api.pair(home.sara)
+    reminder = home.remind(home.sara, after=HOUR)
+    due = home.remind(home.sara, "Fällig")
+    home.run()
+    assert len(api.notifications(sara)) == 1
+    book = home.delivery.book
+    hashed = phones.token_hash(sara["Authorization"].removeprefix("Bearer "))
+
+    # The token was valid when the request arrived, and the phone is removed right after.
+    original = home.delivery.app_seen
+
+    def unpair_meanwhile(*_args: Any, **_kwargs: Any) -> None:
+        home.store.remove_phone(phone_id)
+
+    home.delivery.app_seen = unpair_meanwhile  # type: ignore[method-assign]
+    home.store.phone_by_token_hash = _always(home.store.phone_by_token_hash(hashed))  # type: ignore[method-assign]
+    try:
+        for method, path, body in (
+            ("GET", "/api/app/notifications", None),
+            ("POST", "/api/app/notifications/ack", {"ids": [due.id]}),
+            ("PUT", "/api/app/delivery/settings", {"speak": False}),
+            ("PUT", "/api/app/delivery/away", {"away": True}),
+            ("PUT", f"/api/app/reminders/{reminder.id}/urgent", {"urgent": True}),
+        ):
+            assert api.wifi.request(method, path, json=body, headers=sara).status_code == 401, path
+    finally:
+        home.delivery.app_seen = original  # type: ignore[method-assign]
+
+    assert book.settings(home.sara.id) == DeliverySettings() and book.urgent() == set()
+    assert home.outbox(home.sara) == ["Fällig"]
+    with pytest.raises(NotPaired):
+        book.serve(hashed)
+    with pytest.raises(NotPaired):
+        book.acknowledge_served(hashed, [due.id])
+
+
+def _always[T](value: T) -> Callable[..., T]:
+    return lambda *_args, **_kwargs: value
 
 
 def test_a_removed_person_takes_their_deliveries_along() -> None:
@@ -911,16 +1477,60 @@ def test_requests_from_the_home_network_say_the_phone_is_home() -> None:
 
     assert api.control.get("/api/app/me", headers=sara).status_code == 200
     assert home.place(home.sara) == "unknown"  # from this computer: says nothing
-    loopback = TestClient(api.app, client=("127.0.0.1", 50000))
-    assert loopback.get("/api/app/me", headers=sara).status_code == 200
-    assert home.place(home.sara) == "unknown"
 
     assert api.wifi.get("/api/app/me", headers=sara).status_code == 200
     assert home.place(home.sara) == "home" and home.place(home.alex) == "unknown"
     # Being home is not being near: the reminder still goes to the phone.
-    home.body("desk")
+    home.desk()
     home.remind(home.sara)
     assert home.run() == [("queued", "not_near")] and home.said == []
+
+
+RELAY = "10.99.0.2"
+
+
+def through_a_relay(request: Request) -> Reach | None:
+    """Stands in for the relay: what arrives over its own connection came from outside."""
+    if request.client is not None and request.client.host == RELAY:
+        return "remote"
+    return local_reach(request)
+
+
+def test_authenticated_requests_through_a_relay_say_the_phone_is_away() -> None:
+    home = Home(reach_of=through_a_relay)
+    api = Phones(home)
+    _, sara = api.pair(home.sara)
+    _, alex = api.pair(home.alex)
+    outside = TestClient(api.app, client=(RELAY, 50000))
+    desk = home.desk()
+
+    # Without a valid token the relay's word counts for nothing.
+    assert outside.get("/api/app/me").status_code == 401
+    assert outside.get("/api/app/me", headers=bearer("falsch")).status_code == 401
+    assert home.place(home.sara) == "unknown" and home.delivery.signals(home.sara.id) == []
+
+    assert outside.get("/api/app/me", headers=sara).status_code == 200
+    assert home.place(home.sara) == "away" and home.place(home.alex) == "unknown"
+    seen = outside.get("/api/app/delivery", headers=sara).json()["presence"]
+    assert seen == {"place": "away", "signals": [{"source": "app_remote", "minutes_ago": 0}]}
+    home.remind(home.sara, "Unterwegs")
+    assert home.run() == [("queued", "away")]
+
+    # A voice like Sara's at the desk contradicts the phone: nothing private is said.
+    home.hear(desk, home.sara)
+    assert home.place(home.sara) == "unknown"
+    home.remind(home.sara, "Widerspruch")
+    assert home.run() == [("queued", "unknown")] and home.said == []
+    assert [n["text"] for n in outside.get("/api/app/notifications", headers=sara).json()] == [
+        "Unterwegs",
+        "Widerspruch",
+    ]
+
+    # Back on the home network, the older word of the relay runs out.
+    home.clock.advance(APP_SECONDS + 1)
+    assert api.wifi.get("/api/app/me", headers=alex).status_code == 200
+    assert api.wifi.get("/api/app/me", headers=sara).status_code == 200
+    assert home.place(home.sara) == "home" and home.place(home.alex) == "home"
 
 
 # The person's own settings -------------------------------------------------------
@@ -1035,7 +1645,7 @@ def test_the_away_switch_in_the_app_keeps_pebbo_silent_until_it_ends() -> None:
     home = Home()
     api = Phones(home)
     _, sara = api.pair(home.sara)
-    desk = home.body("desk")
+    desk = home.desk()
 
     on = api.wifi.put("/api/app/delivery/away", json={"away": True, "minutes": 90}, headers=sara).json()
     assert on["settings"]["away"] is True and on["settings"]["away_until"] == NOON + 90 * MINUTE
@@ -1064,7 +1674,7 @@ def test_a_person_marks_their_own_open_reminder_as_urgent() -> None:
     home = Home(at=moment(1, 13, 22, 59))
     api = Phones(home)
     _, sara = api.pair(home.sara)
-    desk = home.body("desk")
+    desk = home.desk()
     reminder = home.remind(home.sara, "Herd aus", after=MINUTE)
     done = home.remind(home.sara, "Schon vorbei")
     home.run()
@@ -1076,13 +1686,9 @@ def test_a_person_marks_their_own_open_reminder_as_urgent() -> None:
     assert api.wifi.put(path, json={"urgent": False}, headers=sara).json()["urgent"] is False
     assert api.wifi.get("/api/app/delivery", headers=sara).json()["urgent_reminders"] == []
     assert api.wifi.put(path, json={"urgent": True}, headers=sara).status_code == 200
-    assert (
-        api.wifi.put(f"/api/app/reminders/{done.id}/urgent", json={"urgent": True}, headers=sara).status_code
-        == 404
-    )
-    assert (
-        api.wifi.put("/api/app/reminders/999/urgent", json={"urgent": True}, headers=sara).status_code == 404
-    )
+    for other, status in ((done.id, 404), (999, 404), (0, 422), (2**63, 422)):
+        answer = api.wifi.put(f"/api/app/reminders/{other}/urgent", json={"urgent": True}, headers=sara)
+        assert answer.status_code == status, other
 
     home.clock.advance(MINUTE)
     home.hear(desk, home.sara)
@@ -1113,122 +1719,38 @@ def test_the_core_fills_the_outbox_without_a_voice_pipeline() -> None:
     assert [n["id"] for n in listed] == [reminder.id]
 
 
-class Voices:
-    """Stands in for the voice model.
+def test_reminders_a_phone_had_not_acknowledged_before_the_outbox_are_kept(tmp_path: Path) -> None:
+    # A database from before the outbox: a phone was shown every due reminder since its last
+    # acknowledgement, also those Pebbo had said out loud.
+    path = tmp_path / "pebbo.sqlite3"
+    store = Store(path)
+    sara = store.add_person("Sara", "owner")
+    alex = store.add_person("Alex", "adult")
+    code, token = phones.token_hash("123456"), phones.token_hash("geheim")
+    store.create_phone_pairing(sara.id, code, NOON + HOUR, now=NOON - 3 * HOUR)
+    assert store.redeem_phone_pairing(code, "Handy", token, 5, now=NOON - 3 * HOUR) is not None
+    seen = store.add_reminder(sara.id, "Schon gesehen", NOON - 2 * HOUR)
+    said = store.add_reminder(sara.id, "Gesagt, nie bestätigt", NOON - HOUR)
+    nobody = store.add_reminder(alex.id, "Ohne Handy", NOON - HOUR)
+    for reminder in (seen, said, nobody):
+        store.mark_delivered(reminder.id)
+    db, lock = store.extension("")
+    with lock, db:
+        db.execute("UPDATE phones SET notified_until = ?", (NOON - 90 * MINUTE,))
+    store.close()
 
-    The loudness of synthetic audio says who speaks. Audio of several people sounds like the
-    one who spoke first, which is the mistake the real model can make with joined stretches.
-    """
+    home = Home(path)
+    assert home.outbox(home.sara) == ["Gesagt, nie bestätigt"] and home.outbox(home.alex) == []
+    # Pebbo may have said it before, so it is not said again.
+    desk = home.desk()
+    home.hear(desk, home.sara)
+    assert home.run() == [] and home.said == []
+    api = Phones(home)
+    listed = api.notifications(bearer("geheim"))
+    assert [(n["text"], n["spoken"]) for n in listed] == [("Gesagt, nie bestätigt", False)]
+    assert api.acknowledge(bearer("geheim"), [said.id]) == 204
+    home.store.close()
 
-    def identify(self, samples: np.ndarray) -> Identification | None:
-        if len(samples) < SAMPLE_RATE * MIN_SECONDS:
-            return None
-        level = round(float(samples[0]) * 10)
-        embedding = np.zeros(4, dtype=np.float32)
-        return Identification(None if level == 9 else level, 0.2 if level == 9 else 0.9, embedding)
-
-    def learn(self, _person_id: int, _embedding: np.ndarray) -> None:
-        return None
-
-
-def test_voices_from_a_real_conversation_decide_what_is_said() -> None:
-    home = Home()
-    scheduler = ReminderScheduler(home.store)
-    state = ConversationState(home.store, Voices())  # type: ignore[arg-type]
-    tap = SpeakerTap(state)
-    said: list[str] = []
-
-    async def push(_frame: Frame, _direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
-        return None
-
-    async def speak(text: str) -> None:
-        said.append(text)
-
-    tap.push_frame = push  # type: ignore[method-assign,assignment]
-
-    async def hear(who: int, seconds: float = 2.0) -> None:
-        samples = np.full(int(SAMPLE_RATE * seconds), who * 3277, dtype=np.int16)
-        for frame in (
-            VADUserStartedSpeakingFrame(),
-            InputAudioRawFrame(audio=samples.tobytes(), sample_rate=SAMPLE_RATE, num_channels=1),
-            VADUserStoppedSpeakingFrame(),
-        ):
-            await tap.process_frame(frame, FrameDirection.DOWNSTREAM)
-        await state.settled(5)
-        await asyncio.gather(*state._locating)
-
-    async def scene() -> None:
-        scheduler.connect(speak, state.voice_source)
-        home.remind(home.sara, "Erste")
-        assert await scheduler.deliver_due() == 0  # nobody was heard yet
-
-        await hear(home.sara.id)
-        home.remind(home.sara, "Zweite")
-        assert await scheduler.deliver_due() == 2
-
-        # The tap joins the guest's words to Sara's, and together they still sound like Sara.
-        await hear(9)
-        assert state.person is not None and state.person.id == home.sara.id
-        assert home.place(home.sara) == "home"
-        home.remind(home.sara, "Dritte")
-        assert await scheduler.deliver_due() == 0
-        await hear(home.sara.id)
-        assert await scheduler.deliver_due() == 0  # the guest was heard a moment ago
-
-        home.clock.advance(11 * MINUTE)
-        await hear(home.sara.id, 0.5)  # on its own too short to tell whose voice it is
-        assert await scheduler.deliver_due() == 0
-        await hear(home.sara.id)
-        assert await scheduler.deliver_due() == 1
-
-    asyncio.run(scene())
-    assert [text.rsplit(": ", 1)[1] for text in said] == ["Erste.", "Zweite.", "Dritte."]
-    assert home.outbox(home.sara) == ["Erste", "Zweite", "Dritte"]
-
-
-def test_a_voice_that_is_only_uncertain_is_no_guest() -> None:
-    home = Home()
-    state = ConversationState(home.store, None)
-    embedding = np.zeros(4, dtype=np.float32)
-    heard = home.delivery.whereabouts
-
-    def report(person_id: int | None, score: float) -> None:
-        ticket = heard.voice_started(state.voice_source)
-        state._report(ticket, Identification(person_id, score, embedding), fresh=True)
-
-    report(home.sara.id, 0.8)
-    report(None, 0.5)  # perhaps Sara on a weak sample
-    assert home.delivery.assess(home.sara.id).company
-    report(home.sara.id, 0.8)
-    assert home.place(home.sara) == "near"
-
-    report(None, 0.3)  # clearly someone else
-    report(home.sara.id, 0.8)
-    assert home.place(home.sara) == "home"
-
-
-def test_a_failing_identification_blocks_instead_of_staying_open() -> None:
-    home = Home()
-
-    class Broken:
-        def identify(self, _samples: np.ndarray) -> Identification | None:
-            raise RuntimeError("The model is gone.")
-
-    state = ConversationState(home.store, Broken())  # type: ignore[arg-type]
-    home.hear(state.voice_source, home.sara)
-    samples = np.zeros(SAMPLE_RATE * 2, dtype=np.float32)
-
-    async def scene() -> None:
-        tasks: list[asyncio.Task[None]] = []
-        state.identify_in_background(samples)
-        assert state._pending is not None
-        tasks.append(state._pending)
-        state.identify_in_background(samples, stretch=samples)
-        tasks += [state._pending, *state._locating]
-        await asyncio.wait(tasks)
-        assert [type(task.exception()) for task in tasks] == [RuntimeError, RuntimeError, type(None)]
-
-    asyncio.run(scene())
-    assert home.delivery.assess(home.sara.id).company
-    home.hear(state.voice_source, home.sara)
-    assert home.place(home.sara) == "near"
+    # Only once: what was acknowledged since does not come back.
+    again = Home(path, clock=home.clock)
+    assert again.outbox(again.sara) == [] and again.run() == []

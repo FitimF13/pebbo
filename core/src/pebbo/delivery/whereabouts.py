@@ -2,16 +2,20 @@
 
 Three kinds of signals are combined:
 
-- **Voice:** speaker identification recognised the person's own voice in audio that holds
-  nothing from an earlier turn. This is the only signal that can make a person "near", and so
-  the only one that lets Pebbo say something private out loud.
+- **Voice:** speaker identification recognised the person's own voice in one whole stretch
+  of speech, judged on its own. This is the only signal that can make a person "near", and
+  so the only one that lets Pebbo say something private out loud.
 - **Phone app:** an authenticated request of the person's paired phone, from the home
   network ("home") or through a trusted relay ("remote").
 - **Away switch:** the person said in the app that they are away. It is a setting, kept by
   ``pebbo.delivery.book``, and is passed in here.
 
-Every other signal can only stop Pebbo from speaking: a voice Pebbo could not attribute, a
-guest, another household member, a phone seen away from home or the away switch.
+Every other signal can only stop Pebbo from speaking. Speech stops it from its first moment
+until it is known whose it was, and for the whole near window unless it surely was the
+person's own: a guest, another person of the household, a voice too short or too uncertain
+to tell, speech that was cut or dropped, and an identification that failed or never finished
+all count the same. A later clean sentence of the person does not undo that, because the
+other voice may still be in the room.
 
 Only the newest signal of each kind is kept, in memory. Nothing is written to the database
 or the log, so there is no record of where someone was. After a restart everyone is
@@ -23,7 +27,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Hashable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -39,8 +43,11 @@ SignalSource = Literal["voice", "app_home", "app_remote", "away_switch"]
 
 # How long a request of the phone app says where the phone is.
 APP_SECONDS = 10 * 60.0
-# A speaker identification that has not finished after this long counts as an unclear voice.
+# A speaker identification that has not finished this long after the speech ended counts as
+# an unclear voice.
 IDENTIFY_SECONDS = 30.0
+# Speech that has not ended after this long is no longer waited for, and counts as unclear.
+SPEAKING_SECONDS = 120.0
 
 
 def near_seconds() -> float:
@@ -73,9 +80,23 @@ class Signal:
 
 @dataclass(frozen=True)
 class _Confirmed:
-    ticket: int
     at: float
     source: object
+
+
+@dataclass
+class _Speech:
+    """A stretch of speech whose speaker is not known yet."""
+
+    source: object
+    started_at: float
+    # When the speech ended. ``None`` while someone is still speaking.
+    ended_at: float | None = None
+
+    def expires_at(self) -> float:
+        if self.ended_at is None:
+            return self.started_at + SPEAKING_SECONDS
+        return self.ended_at + IDENTIFY_SECONDS
 
 
 class Whereabouts:
@@ -91,95 +112,104 @@ class Whereabouts:
         self.near_after = near_after if near_after is not None else near_seconds()
         self.home_after = max(self.near_after, home_after if home_after is not None else away_after_seconds())
         self._lock = threading.Lock()
-        # Stretches of speech whose speaker is not known yet: ticket -> when it was heard.
-        self._open: dict[int, float] = {}
+        self._open: dict[int, _Speech] = {}
         self._tickets = 0
-        # The newest stretch of speech that nobody could be told from.
-        self._unclear = 0
-        self._guest_at: float | None = None
+        # When speech was last heard that was not surely one person's own.
+        self._other_at: float | None = None
         # When a voice last matched a person at all, and when it last surely was theirs.
         self._matched: dict[int, float] = {}
         self._confirmed: dict[int, _Confirmed] = {}
-        self._sources: dict[int, object] = {}
-        # Person -> phone -> when and how the phone last reached the core.
-        self._app: dict[int, dict[int, tuple[float, Reach]]] = {}
+        # Speech up to this ticket says nothing about the person any more: they were removed
+        # or their voice was reset while it was still being identified.
+        self._void: dict[int, int] = {}
+        # Person -> pairing -> when and how the phone last reached the core.
+        self._app: dict[int, dict[Hashable, tuple[float, Reach]]] = {}
 
     # Voice ----------------------------------------------------------------
 
     def voice_started(self, source: object) -> int:
-        """Someone spoke in a conversation. Until it is known who, Pebbo says nothing private.
+        """Someone began to speak in a conversation. From now on Pebbo says nothing private.
 
-        Returns a ticket for :meth:`voice_recognised`, :meth:`voice_guest` or
+        Returns a ticket for :meth:`voice_ended` and then :meth:`voice_recognised` or
         :meth:`voice_unclear`.
         """
         with self._lock:
             self._tickets += 1
-            self._open[self._tickets] = self._now()
-            self._sources[self._tickets] = source
+            self._open[self._tickets] = _Speech(source, self._now())
             return self._tickets
 
-    def voice_recognised(self, ticket: int, person_id: int, *, fresh: bool = True) -> None:
-        """The speech matched a person. ``fresh`` is false if it may hold an earlier turn."""
+    def voice_ended(self, ticket: int) -> None:
+        """The speech ended. Who it was must be known within ``IDENTIFY_SECONDS``."""
         with self._lock:
-            at, source = self._close(ticket)
-            self._matched[person_id] = max(at, self._matched.get(person_id, at))
-            if not fresh:
-                # Someone else's words may be in it, so it proves nothing about being alone.
-                self._unclear = max(self._unclear, ticket)
-                return
-            known = self._confirmed.get(person_id)
-            if known is None or known.ticket < ticket:
-                self._confirmed[person_id] = _Confirmed(ticket, at, source)
+            speech = self._open.get(ticket)
+            if speech is not None and speech.ended_at is None:
+                speech.ended_at = self._now()
 
-    def voice_guest(self, ticket: int) -> None:
-        """The speech was long enough to tell and matched nobody: a guest, or too uncertain."""
+    def voice_recognised(self, ticket: int, person_id: int, *, clean: bool = True) -> None:
+        """The stretch of speech matched a person.
+
+        ``clean`` is false if it proves nothing about who else spoke: the audio was cut, or
+        it holds more than this one stretch.
+        """
         with self._lock:
-            at, _ = self._close(ticket)
-            self._guest_at = at if self._guest_at is None else max(at, self._guest_at)
+            speech = self._open.pop(ticket, None)
+            if speech is None:
+                # Given up on, and counted as unclear, before the answer came.
+                return
+            at = self._now()
+            if ticket <= self._void.get(person_id, 0):
+                self._other(at)
+                return
+            self._matched[person_id] = at
+            if clean:
+                self._confirmed[person_id] = _Confirmed(at, speech.source)
+            else:
+                self._other(at)
 
     def voice_unclear(self, ticket: int) -> None:
-        """The speech was too short to tell who spoke, or the identification failed."""
-        with self._lock:
-            self._close(ticket)
-            self._unclear = max(self._unclear, ticket)
+        """Nobody knows for sure whose speech it was.
 
-    def _close(self, ticket: int) -> tuple[float, object | None]:
-        return self._open.pop(ticket, self._now()), self._sources.pop(ticket, None)
+        A guest, a voice too short or too uncertain to tell, speech that was dropped, or an
+        identification that failed: someone else may be listening.
+        """
+        with self._lock:
+            if self._open.pop(ticket, None) is not None:
+                self._other(self._now())
+
+    def _other(self, at: float) -> None:
+        self._other_at = at if self._other_at is None else max(at, self._other_at)
 
     def _expire(self, now: float) -> None:
-        for ticket in [t for t, at in self._open.items() if now - at > IDENTIFY_SECONDS]:
-            del self._open[ticket]
-            self._sources.pop(ticket, None)
-            self._unclear = max(self._unclear, ticket)
+        for ticket, speech in list(self._open.items()):
+            if now >= speech.expires_at():
+                del self._open[ticket]
+                self._other(speech.expires_at())
 
-    def _alone(self, person_id: int, confirmed: _Confirmed, now: float) -> bool:
+    def _alone(self, person_id: int, now: float) -> bool:
         """Whether nothing but the person's own voice was heard lately, on any Pebbo."""
-        if self._open or self._unclear > confirmed.ticket:
+        if self._open:
             return False
-        if self._guest_at is not None and now - self._guest_at <= self.near_after:
+        if self._other_at is not None and now - self._other_at <= self.near_after:
             return False
         return not any(
             other != person_id and now - at <= self.near_after for other, at in self._matched.items()
         )
 
-    def answered(self, person_id: int, source: object, after: float, until: float) -> bool:
-        """Whether the person's own voice was recognised in this conversation in ``(after, until]``."""
-        with self._lock:
-            confirmed = self._confirmed.get(person_id)
-        return confirmed is not None and confirmed.source is source and after < confirmed.at <= until
-
     # Phone app ------------------------------------------------------------
 
-    def app_seen(self, person_id: int, phone_id: int, reach: Reach) -> None:
-        """An authenticated request of the person's phone arrived. Only the newest one is kept."""
-        with self._lock:
-            self._app.setdefault(person_id, {})[phone_id] = (self._now(), reach)
+    def app_seen(self, person_id: int, pairing: Hashable, reach: Reach) -> None:
+        """An authenticated request of the person's phone arrived. Only the newest one is kept.
 
-    def _reaches(self, person_id: int, phones: Collection[int] | None, now: float) -> dict[Reach, float]:
+        ``pairing`` names this pairing of the phone and no later one that gets its number.
+        """
+        with self._lock:
+            self._app.setdefault(person_id, {})[pairing] = (self._now(), reach)
+
+    def _reaches(self, person_id: int, phones: Collection[Hashable] | None, now: float) -> dict[Reach, float]:
         """The newest request per kind, from phones that are still paired."""
         newest: dict[Reach, float] = {}
-        for phone_id, (at, reach) in self._app.get(person_id, {}).items():
-            if (phones is None or phone_id in phones) and now - at <= APP_SECONDS:
+        for pairing, (at, reach) in self._app.get(person_id, {}).items():
+            if (phones is None or pairing in phones) and now - at <= APP_SECONDS:
                 newest[reach] = max(at, newest.get(reach, at))
         return newest
 
@@ -190,7 +220,7 @@ class Whereabouts:
         person_id: int,
         *,
         voice: bool = True,
-        phones: Collection[int] | None = None,
+        phones: Collection[Hashable] | None = None,
         away: bool = False,
         now: float | None = None,
     ) -> Assessment:
@@ -200,8 +230,8 @@ class Whereabouts:
             person_id: Whose signals to read.
             voice: False if the person's voice must not be used, for example because they
                 switched voice recognition off.
-            phones: The phones that are paired with the person right now. Requests of any
-                other phone are ignored. ``None`` trusts every phone that was seen.
+            phones: The pairings of the person's phones that stand right now. Requests of
+                any other pairing are ignored. ``None`` trusts every phone that was seen.
             away: Whether the person's away switch is on. It beats every other signal.
             now: The time to judge at.
         """
@@ -218,7 +248,7 @@ class Whereabouts:
                 # The phone is away, yet something says home. Pebbo does not guess.
                 return Assessment("unknown")
             if fresh and confirmed is not None:
-                if self._alone(person_id, confirmed, now):
+                if self._alone(person_id, now):
                     return Assessment("near", confirmed.source)
                 return Assessment("home", company=True)
             if heard or "home" in reaches:
@@ -232,7 +262,7 @@ class Whereabouts:
         person_id: int,
         *,
         voice: bool = True,
-        phones: Collection[int] | None = None,
+        phones: Collection[Hashable] | None = None,
         now: float | None = None,
     ) -> list[Signal]:
         """The recent signals about one person, newest first."""
@@ -246,9 +276,21 @@ class Whereabouts:
                 found.append(Signal("app_home" if reach == "home" else "app_remote", max(0.0, now - at)))
         return sorted(found, key=lambda signal: signal.seconds_ago)
 
-    def forget_person(self, person_id: int) -> None:
-        """Drop every signal about a person, for example when they are removed."""
+    def forget_voice(self, person_id: int) -> None:
+        """Drop what the voice said about a person, for example when their voice is reset.
+
+        Speech that is still being identified can no longer count for them either.
+        """
         with self._lock:
             self._matched.pop(person_id, None)
             self._confirmed.pop(person_id, None)
+            self._void[person_id] = self._tickets
+
+    def forget_person(self, person_id: int) -> None:
+        """Drop every signal about a person, for example when they are removed.
+
+        A later person may get the same number and must not inherit anything.
+        """
+        self.forget_voice(person_id)
+        with self._lock:
             self._app.pop(person_id, None)

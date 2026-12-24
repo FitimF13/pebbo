@@ -1,10 +1,9 @@
 import { describe, expect, test } from 'vitest';
-import { pairingLink, parsePairingLink, type AppNotification } from '@pebbo/contracts';
+import { pairingLink, parsePairingLink } from '@pebbo/contracts';
 import type { Fetch } from './api/client';
 import { appendMessages, markFailed, myMessage, pebboMessage, VISIBLE_MESSAGES, withoutMessage } from './chat';
 import { AppError, errorCode } from './errors';
 import { forgetCredentials, loadCredentials, pairPhone, unpairPhone } from './pairing';
-import { acknowledgedUntil } from './pending';
 import type { ValueStore } from './storage';
 
 function memoryStore(initial: string | null = null): ValueStore & { value: string | null } {
@@ -135,10 +134,4 @@ describe('chat messages', () => {
     expect(shown).toHaveLength(VISIBLE_MESSAGES);
     expect(shown.at(-1)?.text).toBe(`Nachricht ${VISIBLE_MESSAGES + 4}`);
   });
-});
-
-test('acknowledges up to the latest reminder shown', () => {
-  const due = (id: number, at: number): AppNotification => ({ id, kind: 'reminder', text: 'x', due_at: at, due_text: '' });
-  expect(acknowledgedUntil([])).toBeUndefined();
-  expect(acknowledgedUntil([due(1, 20), due(2, 50), due(3, 30)])).toBe(50);
 });

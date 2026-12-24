@@ -15,7 +15,7 @@ from pebbo import clock
 from pebbo.store import Person, Reminder, Store
 
 if TYPE_CHECKING:
-    from pebbo.delivery import Delivery
+    from pebbo.delivery import Announcer, Delivery
 
 Speaker = Callable[[str], Awaitable[None]]
 LATE_AFTER_SECONDS = 120
@@ -38,21 +38,27 @@ class ReminderScheduler:
 
         self._delivery: Delivery = delivery_for(store)
         self._interval = interval
-        self._speakers: set[Speaker] = set()
+        self._speakers: dict[Speaker, Announcer | None] = {}
 
-    def connect(self, speaker: Speaker, source: object | None = None) -> None:
+    def connect(
+        self, speaker: Speaker, source: object | None = None, private: Announcer | None = None
+    ) -> None:
         """A conversation connected.
 
-        ``source`` is what the conversation reports its voices with. Pebbo says a private
-        reminder only in the conversation in which it just recognised the person's voice,
-        so a conversation without a source only hears announcements.
+        ``speaker`` says announcements for everyone, such as those of routines. ``private``
+        says a reminder and reports whether it was played to the end, and ``source`` is what
+        the conversation reports its voices with: Pebbo says a private reminder only in the
+        conversation in which it just recognised the person's voice. A conversation without
+        both only hears announcements.
         """
-        self._speakers.add(speaker)
-        self._delivery.router.connect(speaker, source)
+        self._speakers[speaker] = private
+        if private is not None:
+            self._delivery.router.connect(private, source)
 
     def disconnect(self, speaker: Speaker) -> None:
-        self._speakers.discard(speaker)
-        self._delivery.router.disconnect(speaker)
+        private = self._speakers.pop(speaker, None)
+        if private is not None:
+            self._delivery.router.disconnect(private)
 
     def start(self) -> None:
         self._delivery.router.start(self._interval)
@@ -70,7 +76,6 @@ class ReminderScheduler:
             await speak(text)
         return len(speakers)
 
-    async def deliver_due(self, now: float | None = None) -> int:
-        """Route every due reminder. Returns how many were said out loud."""
-        steps = await self._delivery.router.run(now)
-        return sum(1 for step in steps if step.kind == "spoken")
+    async def deliver_due(self, now: float | None = None) -> None:
+        """Route every due reminder now, without waiting for the next round."""
+        await self._delivery.router.run(now)

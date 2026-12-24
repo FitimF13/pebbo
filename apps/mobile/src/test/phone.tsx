@@ -103,6 +103,8 @@ export class FakePebbo {
   reminders: AppReminder[] = [];
   memories: AppMemory[] = [];
   notifications: AppNotification[] = [];
+  /** What each acknowledgement named. */
+  acknowledged: number[][] = [];
   offline = false;
   /** The token the next pairing gets. */
   token = 'tok';
@@ -142,9 +144,13 @@ export class FakePebbo {
         return done;
       case 'GET /notifications':
         return Response.json(this.notifications);
-      case 'POST /notifications/ack':
-        this.notifications = [];
+      case 'POST /notifications/ack': {
+        // Like the core: only the named entries are closed.
+        const ids = (JSON.parse(String(init?.body)) as { ids: number[] }).ids;
+        this.acknowledged.push(ids);
+        this.notifications = this.notifications.filter((notification) => !ids.includes(notification.id));
         return done;
+      }
       case 'POST /chat': {
         const reply = await this.chat(body.text ?? '');
         return reply instanceof Response ? reply : Response.json(reply);

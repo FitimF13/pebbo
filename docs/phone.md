@@ -30,7 +30,7 @@ How it works:
 - **Erinnerungen:** your open reminders. Swipe down to refresh, tap the bin to cancel one.
 - **Gedächtnis:** what Pebbo knows about you and where it comes from. Summaries Pebbo no longer uses are marked. Deleting a fact also stops the use of earlier summaries. Tap the bin to delete an entry.
 - **Einstellungen:** who this phone belongs to, the Pebbo it talks to and whether it answers, the language, and **Entkoppeln**. If Pebbo cannot be reached while unpairing, the phone still forgets its access, and the app says to remove the phone in the control centre too.
-- **Due reminders:** while the app is open, it asks Pebbo every 15 seconds for its person's outbox: the due reminders Pebbo could not say out loud, or said without getting an answer (see [delivering reminders](delivery.md)). They appear at the top of the chat, the phone vibrates, and **Gesehen** acknowledges them for all phones of the person. They wait in the outbox until then, also while the app is closed, because push notifications are not built yet.
+- **Due reminders:** while the app is open, it asks Pebbo every 15 seconds for its person's outbox: the due reminders Pebbo could not say out loud, and those it said a few minutes ago (see [delivering reminders](delivery.md)). They appear at the top of the chat, the phone vibrates, and **Gesehen** acknowledges the reminders that are shown, for all phones of the person. They wait in the outbox until then, also while the app is closed, because push notifications are not built yet.
 - Light and dark mode follow the phone's setting.
 
 ### Languages
@@ -85,7 +85,7 @@ All routes are under `/api/app/` and, except pairing, need `Authorization: Beare
 | `GET /memories`, `DELETE /memories/{id}` | The person's memories, delete one |
 | `POST /chat` `{text}` | Pebbo's answer `{answer, emotion, actions}`. `actions` are the confirmations of what Pebbo did. |
 | `GET /notifications` | The person's outbox of due reminders |
-| `POST /notifications/ack` `{ids}` or `{until}` | Acknowledge entries this phone was shown, by number or everything due up to `until` (Unix time) |
+| `POST /notifications/ack` `{ids}` | Acknowledge the entries with these numbers, as far as this phone was given them |
 | `GET /delivery`, `PUT /delivery/settings`, `PUT /delivery/away`, `PUT /reminders/{id}/urgent` | The person's delivery settings, place, away switch and urgent reminders, see [delivering reminders](delivery.md#app-api) |
 
 The control centre manages phones with `GET /api/control/phones`, `POST /api/control/phones/pairings` `{person_id}`, `DELETE /api/control/phones/pairings/{id}` and `DELETE /api/control/phones/{id}`. These routes, like the rest of the control centre, answer only on the computer that runs the core.

@@ -1,6 +1,7 @@
 """Reaching the right person on the right channel (decision 108).
 
 - ``whereabouts``: where a person is, from the voice, the phone app and the away switch.
+- ``reach``: how a request of the phone app arrived, on the home network or through a relay.
 - ``book``: each person's delivery settings and the reminders that wait for an answer.
 - ``router``: says a due reminder or hands it to the person's phone outbox.
 - ``api``: the routes of the phone app for the outbox and the person's own settings.
@@ -13,30 +14,43 @@ from __future__ import annotations
 import threading
 import time
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Hashable
 
-from pebbo.delivery.book import DeliveryBook, DeliverySettings, OpenDelivery
-from pebbo.delivery.router import DeliveryRouter, OutboxEvent, OutboxListener, Step
+from starlette.requests import Request
+
+from pebbo.delivery.book import DeliveryBook, DeliverySettings, NotPaired, OpenDelivery
+from pebbo.delivery.reach import ReachOf, local_reach
+from pebbo.delivery.router import Allowed, Announcer, DeliveryRouter, OutboxEvent, OutboxListener, Said, Step
 from pebbo.delivery.whereabouts import Assessment, Place, Reach, Signal, Whereabouts
 from pebbo.store import Phone, Store
 
 __all__ = [
+    "Allowed",
+    "Announcer",
     "Assessment",
     "Delivery",
     "DeliveryBook",
     "DeliveryRouter",
     "DeliverySettings",
+    "NotPaired",
     "OpenDelivery",
     "OutboxEvent",
     "OutboxListener",
     "Place",
     "Reach",
+    "ReachOf",
+    "Said",
     "Signal",
     "Step",
     "Whereabouts",
     "delivery_for",
     "use_delivery",
 ]
+
+
+def _pairing(phone: Phone) -> Hashable:
+    """Names one pairing of a phone, and not a later phone that gets the same number."""
+    return (phone.id, phone.created_at)
 
 
 class Delivery:
@@ -47,13 +61,15 @@ class Delivery:
         store: Store,
         now: Callable[[], float] = time.time,
         whereabouts: Whereabouts | None = None,
+        reach_of: ReachOf = local_reach,
     ) -> None:
         # Weak, so the registry below never keeps a closed database alive.
         self.store: Store = weakref.proxy(store)
         self.now = now
         self.book = DeliveryBook(store)
         self.whereabouts = whereabouts or Whereabouts(now)
-        self.router = DeliveryRouter(self.store, self.book, self.assess, self.whereabouts.answered, now)
+        self.reach_of = reach_of
+        self.router = DeliveryRouter(self.store, self.book, self.assess, now)
 
     def assess(self, person_id: int, now: float | None = None) -> Assessment:
         """Where a person is. People, phones and settings are read fresh on every call.
@@ -68,7 +84,7 @@ class Delivery:
         return self.whereabouts.assess(
             person_id,
             voice=person.voice_enabled,
-            phones=self._phones(person_id),
+            phones=self._pairings(person_id),
             away=self.book.settings(person_id).away_at(now),
             now=now,
         )
@@ -80,34 +96,50 @@ class Delivery:
         if person is None:
             return []
         found = self.whereabouts.signals(
-            person_id, voice=person.voice_enabled, phones=self._phones(person_id), now=now
+            person_id, voice=person.voice_enabled, phones=self._pairings(person_id), now=now
         )
         if self.book.settings(person_id).away_at(now):
             found.insert(0, Signal("away_switch", 0.0))
         return found
 
-    def app_seen(self, phone: Phone, reach: Reach | None) -> None:
-        """An authenticated request of a paired phone arrived."""
+    def app_seen(self, phone: Phone, request: Request) -> None:
+        """An authenticated request of a paired phone arrived.
+
+        Call it only after the phone's token was checked. How the request arrived is asked
+        from ``reach_of``, which a relay replaces with its own answer.
+        """
+        reach = self.reach_of(request)
         if reach is not None:
-            self.whereabouts.app_seen(phone.person_id, phone.id, reach)
+            self.whereabouts.app_seen(phone.person_id, _pairing(phone), reach)
 
     def forget_person(self, person_id: int) -> None:
+        """A person was removed. Whoever gets their number next inherits nothing."""
         self.whereabouts.forget_person(person_id)
 
-    def serve(self, phone: Phone) -> list[OpenDelivery]:
-        """The outbox of the phone's person. The phone may acknowledge what it gets here."""
-        return self.book.serve(phone.id)
+    def forget_voice(self, person_id: int) -> None:
+        """A person's voice was reset or switched off: what Pebbo heard no longer counts."""
+        self.whereabouts.forget_voice(person_id)
 
-    def acknowledge(
-        self, phone: Phone, *, ids: list[int] | None = None, until: float | None = None
-    ) -> list[OpenDelivery]:
-        """A phone acknowledges deliveries it was given. They close for every channel."""
-        closed = self.book.acknowledge_served(phone.id, ids=ids, until=until)
+    def serve(self, token_hash: str) -> list[OpenDelivery]:
+        """The outbox of the pairing's person. The phone may acknowledge what it gets here.
+
+        Raises:
+            NotPaired: The pairing no longer stands.
+        """
+        return self.book.serve(token_hash)
+
+    def acknowledge(self, token_hash: str, ids: Collection[int]) -> list[OpenDelivery]:
+        """A phone acknowledges deliveries it was given. They close for every channel.
+
+        Raises:
+            NotPaired: The pairing no longer stands.
+        """
+        closed = self.book.acknowledge_served(token_hash, ids)
         self.router.closed(closed)
         return closed
 
-    def _phones(self, person_id: int) -> set[int]:
-        return {phone.id for phone in self.store.phones() if phone.person_id == person_id}
+    def _pairings(self, person_id: int) -> set[Hashable]:
+        return {_pairing(phone) for phone in self.store.phones() if phone.person_id == person_id}
 
 
 _instances: weakref.WeakKeyDictionary[Store, Delivery] = weakref.WeakKeyDictionary()

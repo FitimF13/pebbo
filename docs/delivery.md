@@ -4,20 +4,20 @@ When a reminder becomes due, Pebbo decides whether to say it out loud or to hand
 
 ## The rule
 
-A reminder is private. Pebbo says it out loud only when it has just heard the person it is for, was sure about the voice and heard nobody else. Everything else it hands to the person's phone outbox.
+A reminder is private. Pebbo says it out loud only when it has just heard the person it is for, was sure about the voice and heard nothing else. Everything else it hands to the person's phone outbox.
 
-Only a fresh, confirmed voice lets Pebbo speak. Every other signal can only stop it:
+Only a fresh, clean, confirmed voice lets Pebbo speak. Every other signal can only stop it:
 
 | Situation | What Pebbo does |
 | --- | --- |
-| The person was heard and recognised in the last minutes, and nobody else was | Says the reminder in the conversation where it heard them. Without an answer it also goes to the phone after the waiting time. |
-| An unknown voice, another person of the household, or speech Pebbo could not assign was heard | Says nothing personal, on any body. The reminder goes to the phone. |
+| The person was heard and recognised in the last minutes, and no other speech was | Says the reminder in the conversation where it heard them. After the waiting time it also goes to the phone, where the person acknowledges it. |
+| Someone is speaking, or in the last minutes Pebbo heard an unknown voice, another person of the household, or speech it could not assign for sure | Says nothing personal, on any body. The reminder goes to the phone. |
 | The person is at home but was not heard recently | Phone |
 | The person is away, or the place is unknown or contradictory | Phone |
 | Quiet hours | Phone, unless the reminder is urgent and the person is near |
 | The person turned speaking off | Phone |
 
-A reminder that went to the phone because Pebbo could not say it is still said once if the person is recognised later while it is unacknowledged. A reminder is never said twice.
+When in doubt, Pebbo stays silent and uses the phone. A reminder that went to the phone before a word of it was said is still said once if the rule allows it later while it is unacknowledged. A reminder that Pebbo began to say is never started again.
 
 ## Where a person is
 
@@ -32,33 +32,53 @@ Pebbo tells four places apart:
 
 The signals:
 
-- **Voice:** each stretch of speech is checked on its own. From the moment someone starts speaking until Pebbo knows who it was, nothing personal is said. A clear match counts for that person. A voice that matches nobody counts as a guest and blocks personal speech for everyone for the near window. Speech that is too short or uncertain, or whose check failed, blocks the person it might be until their voice is next confirmed cleanly. Another person of the household who was heard blocks it for the near window as well.
-- **Phone app:** every authenticated request of a paired phone counts. From a private address of the home network it means "at home". Requests from the computer itself say nothing. "Away from home" will be reported by the relay (decision 38), which is not built yet. A phone that is asleep sends nothing, so a silent phone never means "away".
+- **Voice:** each stretch of speech is checked on its own, from its first sound to its end. From the moment someone starts speaking until Pebbo knows who it was, nothing personal is said on any body. Only a whole stretch that clearly matches one person counts as that person being near. Every other stretch blocks personal speech for everyone, on every body, for the whole near window: a voice that matches nobody, another person of the household, a stretch too short or too uncertain to tell, one that was longer than Pebbo keeps or ended with the connection, and one whose check failed or did not finish within 30 seconds. A clean sentence of the person afterwards does not lift the block, because the other voice may still be in the room.
+- **Phone app:** every authenticated request of a paired phone counts. From a private address of the home network it means "at home". Requests from the computer itself say nothing. "Away from home" is reported by the relay (decision 38), see [the relay's part](#the-relays-part). A phone that is asleep sends nothing, so a silent phone never means "away".
 - **Away switch:** the person sets it in the app, optionally with a time after which it turns itself off. It beats every other signal.
 
 Signals live in memory only. Pebbo keeps the newest signal of each kind, no history and no locations, writes none of it to the database or the log, and forgets it on restart. After a restart every place is unknown until a new signal arrives. The away switch is a setting and survives a restart.
 
-Turning voice recognition off for a person removes their voice signal, so their reminders go to the phone. Removing a phone removes its signal and what it was shown. Removing a person removes their signals, settings and outbox.
+Turning voice recognition off or on for a person, or resetting their voice, removes their voice signal, so their reminders go to the phone until Pebbo recognises them again. Speech that was still being checked at that moment cannot count for them any more. Removing a phone removes its signal and what it was shown. Removing a person removes their signals, settings and outbox, also for speech whose check finishes afterwards.
 
 This is separate from the presence that routines use for "when I leave" (see [routines](routines.md#presence)), which still follows the voice alone.
 
 ## The phone outbox
 
-Each person has an outbox in the core's database. A due reminder enters it right away when Pebbo may not say it, or after the waiting time when Pebbo said it and nobody answered. It stays there until it is acknowledged, also across restarts and while the phone is offline. Acknowledged entries are deleted, so the outbox is not a history.
+Each person has an outbox in the core's database. A due reminder enters it right away when Pebbo may not say it or could not finish saying it, and after the waiting time when Pebbo said it to the end. It stays there until it is acknowledged, also across restarts and while the phone is offline. Acknowledged entries are deleted, so the outbox is not a history.
 
-Every phone of the person sees the same outbox. A phone can acknowledge only entries the core has shown to it, so a reminder that arrives between reading and acknowledging is not lost. One acknowledgement closes the entry for all phones of the person. A second acknowledgement changes nothing.
+Only a phone acknowledges a reminder, and only by naming the entries it means. Every phone of the person sees the same outbox. A phone can acknowledge only entries the core has given to it, so a reminder that arrives between reading and acknowledging stays open. One acknowledgement closes the entry for all phones of the person. A second acknowledgement changes nothing.
 
-Pebbo also takes a spoken answer as an acknowledgement: the person's own confirmed voice in the same conversation, after Pebbo finished the reminder and within the waiting time. A guest's voice or an unclear one does not count.
+Something the person says is not an acknowledgement. Pebbo cannot tell an answer to the reminder from any other sentence, so every spoken reminder also reaches the phone after the waiting time. An explicit spoken "got it" is not built yet.
 
 The waiting time is 3 minutes by default and can be set per person between 30 seconds and 1 hour.
 
+### From the decision to the loudspeaker
+
+Between the decision to say a reminder and its first word, an answer may still be playing and someone may start to speak. So the conversation holds a reminder while Pebbo is speaking and asks the rule again right before the first word. If it no longer allows speech, not a word is said and the reminder goes to the phone.
+
+A reminder counts as said only when the conversation confirms that all of its audio was handed to the PC app or the body without an interruption. The core never guesses that from the length of the text.
+
+| What happened | What Pebbo does |
+| --- | --- |
+| Played to the end | The reminder follows into the outbox after the waiting time |
+| Held back before the first word | Phone at once. It may still be said once later. |
+| Interrupted, speech synthesis failed, the conversation ended, or no confirmation within 60 seconds | Phone at once. It is not said again. |
+
+"Played" means the core handed over the whole audio. Whether the loudspeaker was on, or anyone listened, the core does not know, which is why the phone still gets the reminder.
+
+A body that does not answer never delays the reminders of other people or bodies.
+
 ### Restarts and failures
 
-The core records each step before it acts on it. A reminder is marked as said before Pebbo speaks, so a crash in between can cost the spoken announcement, but never repeat it: the reminder then reaches the phone after the waiting time. If speaking fails, it goes to the phone at once. Reminders that became due while the core was off are picked up at the next start and handled by the same rules. A reminder that was cancelled before it became due is never delivered.
+The core records each step before it acts on it. A reminder is marked as begun before Pebbo speaks, so a crash in between can cost the spoken announcement, but never repeat it: after the restart it goes to the phone at once. Reminders that became due while the core was off are picked up at the next start and handled by the same rules. A reminder that was cancelled before it became due is never delivered.
+
+### Reminders from before the outbox
+
+Earlier versions showed a phone every due reminder since its last acknowledgement. When the outbox is created, the due reminders a paired phone had not acknowledged by then are moved into the person's outbox, so none is lost with the update. Pebbo does not say them again.
 
 ## Urgent reminders
 
-An urgent reminder is said during quiet hours too, and it reaches the phone after at most one minute without an answer. Urgency never overrides privacy: an urgent reminder is still not said in front of others, when the person is away or when they turned speaking off.
+An urgent reminder is said during quiet hours too, and it reaches the phone at most one minute after it was said. Urgency never overrides privacy: an urgent reminder is still not said in front of others, when the person is away or when they turned speaking off.
 
 For now a reminder is marked urgent through the app API. Marking it by voice is not built yet.
 
@@ -70,10 +90,10 @@ Each person has their own delivery settings:
 | --- | --- | --- |
 | Speak | on | Whether Pebbo may say this person's reminders out loud at all |
 | Quiet hours | the household's | The household's quiet hours (`PEBBO_QUIET_HOURS`), the person's own hours, or none |
-| Waiting time | 180 seconds | How long Pebbo waits for an answer before a spoken reminder also goes to the phone |
+| Waiting time | 180 seconds | How long after a spoken reminder it also goes to the phone |
 | Away | off | The away switch, optionally with an end |
 
-Only the person's own paired phone can read and change them. The control centre has no route for it, because it has no sign-in and whoever sits at the computer must not redirect someone else's reminders. The core checks the token on every request.
+Only the person's own paired phone can read and change them. The control centre has no route for it, because it has no sign-in and whoever sits at the computer must not redirect someone else's reminders. The core checks the token on every request, and looks the pairing up again in the same database step that reads or changes the outbox, the settings or a reminder. A phone that was removed while its request was under way gets `401`, also if another phone was paired in that moment.
 
 ## App API
 
@@ -81,12 +101,18 @@ All routes are below `/api/app` and need the phone's token (see [phone app](phon
 
 | Route | Purpose |
 | --- | --- |
-| `GET /notifications` | The person's outbox: `[{id, kind, text, due_at, due_text, urgent, spoken, queued_at}]` |
-| `POST /notifications/ack` `{ids}` | Acknowledge these entries. Entries this phone was not shown are ignored. `{until}` (Unix time) still works and acknowledges what this phone was shown and was due by then. |
+| `GET /notifications` | The person's outbox: `[{id, kind, text, due_at, due_text, urgent, spoken, queued_at}]`. `spoken` is true only if the reminder was played to the end. |
+| `POST /notifications/ack` `{ids}` | Acknowledge these entries, at most 500 at once. Entries this phone was not given are ignored. |
 | `GET /delivery` | `{settings, presence, urgent_reminders}`: the settings, the place with the kind and age of its signals in minutes, and the open reminders marked urgent |
 | `PUT /delivery/settings` `{speak?, quiet?, escalate_seconds?}` | Change the given settings. `quiet` is `{mode: "household" \| "own" \| "off", start?, end?}` with times as `HH:MM`. |
 | `PUT /delivery/away` `{away, minutes?}` | Turn the away switch on or off. With `minutes` (up to 14 days) it turns itself off. |
 | `PUT /reminders/{id}/urgent` `{urgent}` | Mark an open reminder of the person urgent or not |
+
+The earlier form `{until}`, which acknowledged everything due up to a time, is gone: it could close a reminder the phone had fetched but never shown. A phone app from before this change gets `422` for it and keeps showing its reminders until it is updated.
+
+## The relay's part
+
+No relay exists yet, so every request reaches the core's own listener, and such a request never means "away from home". How a request arrived is answered by one function, `ReachOf` in `core/src/pebbo/delivery/reach.py`, which the delivery service takes when it is built (`Delivery(..., reach_of=...)`). The default, `local_reach`, knows the home network only. The relay (decision 38) will pass its own function, which answers "remote" for the requests it authenticated and carried in. Nothing else in the delivery code changes for it. The tests use a local stand-in for the relay.
 
 ## Contract for push
 
@@ -94,14 +120,16 @@ Push notifications are not built yet. The router reports every change of an outb
 
 ## Limits
 
-- The phone gets due reminders only while the app is open, until push is built. The app shows the outbox and acknowledges it, but has no screens for the settings, the away switch or urgency yet.
+- The phone gets due reminders only while the app is open, until push is built. The app shows the outbox and acknowledges what it shows, but has no screens for the settings, the away switch or urgency yet.
 - No relay exists yet, so nothing reports "away from home" except the away switch.
 - Urgency cannot be set by voice yet, and Pebbo's spoken confirmation of a new reminder does not say how it will be delivered.
-- A very short answer such as "ok" is often too short to recognise the voice. It then does not count as an acknowledgement, and the reminder also goes to the phone.
-- Pebbo's own voice from a loudspeaker, a television or a radio can count as an unknown voice and keep reminders on the phone.
-- A person without a paired phone gets a reminder that could not be said only when Pebbo next recognises them. Outbox entries do not expire, and the control centre does not show them.
-- Checking each stretch of speech on its own costs one more voice comparison in the background when several stretches belong to one sentence. Its effect on a slow computer is not measured yet.
+- A reminder cannot be acknowledged by voice. Every spoken reminder therefore also appears on the phone after the waiting time.
+- Caution costs spoken reminders. The person's own short "ok" or "ja", a cough, or a sentence Pebbo is not sure about silence personal speech for the near window just like a guest does, and so do a television, a radio or Pebbo's own voice from a loudspeaker. In a lively room most reminders arrive on the phone.
+- Pebbo notices speech only when its voice detection does, a fraction of a second after the first sound. A reminder that is already being synthesised when someone starts to speak is stopped only by the interruption that follows, and then goes to the phone.
+- A person without a paired phone gets a reminder that could not be said only when Pebbo next recognises them alone. Outbox entries do not expire, and the control centre does not show them.
+- Checking each stretch of speech on its own costs one more voice comparison in the background when the stretch is not exactly the audio Pebbo collected for the sentence. Its effect on a slow computer is not measured yet.
+- None of this was checked with real voices, bodies or phones yet.
 
 ## Tests
 
-`core/tests/test_delivery.py` runs offline with the network guard, a fake clock and synthetic people: the four places, guests, uncertain voices and another person on every body, results that arrive out of order, contradicting signals, the away switch, quiet hours per household and per person across both daylight saving changes, urgency, the waiting time, spoken and phone acknowledgements, two phones at once, a sleeping phone, removed phones and people, a failing loudspeaker, concurrent runs, a crash between marking and speaking, a core that was off, the settings API and its scoping, and the path from the voice pipeline's speaker check to the router.
+`core/tests/test_delivery.py` runs offline with the network guard, a fake clock and synthetic people. Voices enter through the pipeline's real speaker check and its callbacks, with a stand-in only for the voice model, and announcements pass the real gate and playback confirmation, partly inside a running pipeline with a stand-in for speech synthesis. Covered are: the four places; speech that is still going on, a guest, another person, a short, uncertain, overlong or dropped stretch and a failed, slow or hanging check, each on every body and in both orders with the person's clean sentence; the away switch; contradicting signals; quiet hours per household and per person across both daylight saving changes; urgency and the waiting time; a reminder held back before its first word, interrupted, without audio, on a body that hangs or disconnects; speech that is no acknowledgement; acknowledgement by numbers from two phones at once, a sleeping phone and a phone that was removed or replaced during its request; removed people and reset voices with a check still under way; concurrent runs; a crash between marking and speaking; a core that was off; reminders from before the outbox; the settings API and its scoping; and a stand-in relay that reports "away from home".

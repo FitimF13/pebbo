@@ -231,9 +231,13 @@ describe('reminders', () => {
     expect((await screen.findAllByText('Tee trinken')).length).toBeGreaterThan(0);
     expect(announced).toContain('Erinnerung: Tee trinken');
     expect(within(screen.getByRole('tab', { name: /Erinnerungen/ })).getByText('1')).toBeDefined();
+    // Another one becomes due before the app asks again. Nobody has seen it yet.
+    pebbo.notifications = [...pebbo.notifications, { id: 5, kind: 'reminder', text: 'Blumen giessen', due_at: Date.now() / 1000, due_text: 'jetzt' }];
     fireEvent.click(screen.getAllByRole('button', { name: 'Gesehen' })[0]!);
     await waitFor(() => expect(screen.queryByText('Tee trinken')).toBeNull());
     expect(pebbo.calls).toContain('POST /notifications/ack');
+    expect(pebbo.acknowledged).toEqual([[4]]);
+    expect(pebbo.notifications.map((notification) => notification.id)).toEqual([5]);
   });
 
   test('shows open ones in the phone’s language and cancels one after asking', async () => {

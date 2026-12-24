@@ -184,6 +184,9 @@ def control_router(store: Store) -> APIRouter:
         if body.name is not None:
             check_name(body.name, person_id)
         store.update_person(person_id, name=body.name, voice_enabled=body.voice_enabled)
+        if body.voice_enabled is not None:
+            # What Pebbo heard before the switch says nothing about now.
+            delivery_for(store).forget_voice(person_id)
         return _person(require_person(person_id))
 
     @router.delete("/people/{person_id}", status_code=204)
@@ -198,6 +201,8 @@ def control_router(store: Store) -> APIRouter:
     def reset_voice(person_id: int) -> None:
         require_person(person_id)
         store.reset_voice(person_id)
+        # The voice Pebbo took for this person may have been someone else's.
+        delivery_for(store).forget_voice(person_id)
 
     @router.get("/voice-claims")
     def voice_claims() -> list[VoiceClaimOut]:

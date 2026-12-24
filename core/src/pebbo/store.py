@@ -804,7 +804,8 @@ CREATE TABLE IF NOT EXISTS phones (
     token_hash TEXT NOT NULL UNIQUE,
     created_at REAL NOT NULL,
     last_seen_at REAL,
-    -- No longer used: what a phone was shown is kept per reminder (pebbo.delivery.book).
+    -- Until which due time this phone acknowledged reminders before the outbox existed. Read
+    -- once, to carry what was still unacknowledged over (pebbo.delivery.book).
     notified_until REAL NOT NULL
 );
 """

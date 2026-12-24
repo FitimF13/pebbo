@@ -18,19 +18,19 @@ import os
 import secrets
 import socket
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from loguru import logger
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 from pebbo import __version__
 from pebbo.chat import ChatUnavailable, TextChat
 from pebbo.config import ServerConfig
 from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
-from pebbo.delivery import delivery_for
-from pebbo.delivery.api import OutboxItemOut, delivery_routes, outbox_item, reach_of
+from pebbo.delivery import NotPaired, delivery_for
+from pebbo.delivery.api import OutboxItemOut, ReminderNumber, delivery_routes, outbox_item
 from pebbo.store import Person, Phone, Role, Store
 
 PAIRING_SECONDS = 10 * 60
@@ -195,6 +195,8 @@ class AppSession:
 
     phone: Phone
     person: Person
+    # The hash of the token the request came with. It names this pairing and no later one.
+    token_hash: str = field(repr=False)
 
 
 class PairIn(BaseModel):
@@ -236,16 +238,8 @@ class ChatOut(BaseModel):
 
 
 class AcknowledgeIn(BaseModel):
-    # The entries that were shown. A phone can only acknowledge what it was given.
-    ids: list[int] | None = Field(default=None, max_length=500)
-    # Older apps: everything this phone was given that was due up to this time.
-    until: float | None = None
-
-    @model_validator(mode="after")
-    def names_something(self) -> "AcknowledgeIn":
-        if self.ids is None and self.until is None:
-            raise ValueError("Give the ids that were shown.")
-        return self
+    # The entries the person saw. A phone can only acknowledge what it was given.
+    ids: list[ReminderNumber] = Field(max_length=500)
 
 
 def _person_info(person: Person) -> PersonInfo:
@@ -262,17 +256,22 @@ def app_router(store: Store, chat: TextChat | None = None) -> APIRouter:
     router = APIRouter(prefix="/api/app")
     reach = delivery_for(store)
 
+    def not_paired() -> HTTPException:
+        return HTTPException(401, NOT_PAIRED, headers={"WWW-Authenticate": "Bearer"})
+
     def session(request: Request, authorization: Annotated[str, Header()] = "") -> AppSession:
-        phone = store.phone_by_token_hash(token_hash(_bearer(authorization))) if authorization else None
+        token = _bearer(authorization)
+        hashed = token_hash(token) if token else ""
+        phone = store.phone_by_token_hash(hashed)
         person = store.person(phone.person_id) if phone is not None else None
         if phone is None or person is None:
-            raise HTTPException(401, NOT_PAIRED, headers={"WWW-Authenticate": "Bearer"})
+            raise not_paired()
         now = time.time()
         if phone.last_seen_at is None or now - phone.last_seen_at > _TOUCH_SECONDS:
             store.touch_phone(phone.id, now)
         # A request with a valid token is a sign of where the phone is (pebbo.delivery).
-        reach.app_seen(phone, reach_of(request))
-        return AppSession(phone, person)
+        reach.app_seen(phone, request)
+        return AppSession(phone, person, hashed)
 
     Session = Annotated[AppSession, Depends(session)]
 
@@ -347,14 +346,18 @@ def app_router(store: Store, chat: TextChat | None = None) -> APIRouter:
     @router.get("/notifications")
     def notifications(current: Session) -> list[OutboxItemOut]:
         """The person's phone outbox: due reminders that nobody acknowledged yet."""
-        return [outbox_item(item) for item in reach.serve(current.phone)]
+        try:
+            return [outbox_item(item) for item in reach.serve(current.token_hash)]
+        except NotPaired as error:
+            raise not_paired() from error
 
     @router.post("/notifications/ack", status_code=204)
     def acknowledge(body: AcknowledgeIn, current: Session) -> None:
-        if body.ids is not None:
-            reach.acknowledge(current.phone, ids=body.ids)
-        elif body.until is not None:
-            reach.acknowledge(current.phone, until=body.until)
+        """Close the entries the person saw. Entries this phone was not given stay open."""
+        try:
+            reach.acknowledge(current.token_hash, body.ids)
+        except NotPaired as error:
+            raise not_paired() from error
 
-    router.include_router(delivery_routes(reach, session))
+    router.include_router(delivery_routes(reach, session, not_paired))
     return router

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections import deque
+from typing import Any
 
 import numpy as np
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
+    CancelFrame,
+    EndFrame,
     Frame,
     InputAudioRawFrame,
     VADUserStartedSpeakingFrame,
@@ -30,15 +33,24 @@ class SpeakerTap(FrameProcessor):
     A turn often arrives in several short segments ("Hey Pebbo" ... "ich bin Sara"). Short
     segments give weak voice fingerprints, so all segments since Pebbo last spoke are
     identified together. Audio that was too short to identify is kept for the next turn.
+
+    Whether Pebbo may say something private is decided per stretch of speech instead
+    (``pebbo.delivery``): the conversation learns of a stretch when it begins, and then gets
+    the whole stretch on its own, also when Pebbo started to speak in the middle of it.
     """
 
-    def __init__(self, state: ConversationState) -> None:
-        super().__init__()
+    def __init__(self, state: ConversationState, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
         self._state = state
         self._chunks: list[np.ndarray] = []
-        # The newest stretch of speech alone, and whether earlier ones are collected with it.
+        # The newest stretch of speech alone, from its first sound on.
         self._stretch: list[np.ndarray] = []
-        self._joined = False
+        # What the conversation gave for the stretch that is being spoken.
+        self._ticket: int | None = None
+        # Whether the collected audio is exactly the newest stretch, and whether none of
+        # that stretch had to be dropped.
+        self._exact = True
+        self._whole = True
         self._pre_roll: deque[np.ndarray] = deque()
         self._rate = SAMPLE_RATE
         self._collecting = False
@@ -51,9 +63,13 @@ class SpeakerTap(FrameProcessor):
             if self._collected() >= self._rate * MIN_SECONDS:
                 self._chunks = []
                 self._since = self._state.turn_count
+                # What is collected from here on lacks the beginning of a running stretch.
+                self._exact = False
         elif isinstance(frame, VADUserStartedSpeakingFrame) and not self._collecting:
             self._collecting = True
-            self._joined = bool(self._chunks)
+            self._ticket = self._state.speech_started()
+            self._exact = not self._chunks
+            self._whole = True
             if not self._chunks:
                 self._since = self._state.turn_count
             self._stretch = list(self._pre_roll)
@@ -61,18 +77,36 @@ class SpeakerTap(FrameProcessor):
             self._pre_roll.clear()
         elif isinstance(frame, VADUserStoppedSpeakingFrame) and self._collecting:
             self._collecting = False
+            ticket, self._ticket = self._ticket, None
             samples = self._samples(self._chunks)
             if len(samples):
                 self._state.identify_in_background(
                     samples,
                     fresh=self._since == self._state.turn_count,
-                    stretch=self._samples(self._stretch) if self._joined else None,
+                    ticket=ticket,
+                    stretch=None if self._exact else self._samples(self._stretch),
+                    whole=self._whole,
                 )
+            elif ticket is not None:
+                self._state.speech_dropped(ticket)
             self._stretch = []
+        elif isinstance(frame, (EndFrame, CancelFrame)):
+            self._drop()
         elif isinstance(frame, InputAudioRawFrame):
             self._rate = frame.sample_rate
             self._add(np.frombuffer(frame.audio, dtype=np.int16))
         await self.push_frame(frame, direction)
+
+    async def cleanup(self) -> None:
+        await super().cleanup()
+        self._drop()
+
+    def _drop(self) -> None:
+        """The conversation ends in the middle of a stretch of speech: nobody learns whose it was."""
+        ticket, self._ticket = self._ticket, None
+        self._collecting = False
+        if ticket is not None:
+            self._state.speech_dropped(ticket)
 
     def _add(self, chunk: np.ndarray) -> None:
         if self._collecting:
@@ -82,6 +116,7 @@ class SpeakerTap(FrameProcessor):
                 self._chunks.pop(0)
             while sum(len(part) for part in self._stretch) > self._rate * _MAX_SECONDS:
                 self._stretch.pop(0)
+                self._whole = False
             return
         self._pre_roll.append(chunk)
         while sum(len(c) for c in self._pre_roll) > self._rate * _PRE_ROLL_SECONDS:

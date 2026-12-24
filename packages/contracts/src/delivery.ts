@@ -8,18 +8,20 @@ import type { AppNotification } from './phone';
 /** `GET /api/app/notifications`: a due reminder in the person's phone outbox. */
 export interface OutboxItem extends AppNotification {
   urgent: boolean;
-  /** Pebbo already said it out loud and nobody answered. */
+  /** Pebbo said it out loud to the end. False also when it was cut off or could not be played. */
   spoken: boolean;
   /** Unix time since when it waits in the outbox. */
   queued_at: number;
 }
 
 /**
- * `POST /api/app/notifications/ack`: what the phone showed. A phone can only acknowledge
- * entries it was given, and an acknowledged entry is gone for every phone of the person.
- * `until` is the older form: everything this phone was given that was due up to that time.
+ * `POST /api/app/notifications/ack`: the entries the person saw on this phone, at most 500.
+ * A phone can only acknowledge entries it was given, and an acknowledged entry is gone for
+ * every phone of the person. Nothing else acknowledges a reminder.
  */
-export type AcknowledgeRequest = { ids: number[] } | { until: number };
+export interface AcknowledgeRequest {
+  ids: number[];
+}
 
 export type QuietMode = 'household' | 'own' | 'off';
 
@@ -28,7 +30,7 @@ export interface DeliverySettings {
   speak: boolean;
   /** The quiet hours that apply, as "HH:MM". Both are `null` with mode "off". */
   quiet: { mode: QuietMode; start: string | null; end: string | null };
-  /** Seconds a spoken reminder waits for an answer before it also goes to the phone. */
+  /** Seconds after which a reminder Pebbo said out loud also goes to the phone. */
   escalate_seconds: number;
   away: boolean;
   /** Unix time at which the away switch turns itself off, `null` if it stays on. */

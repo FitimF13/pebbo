@@ -5,6 +5,7 @@
  * tested without a network.
  */
 import type {
+  AcknowledgeRequest,
   AppMemory,
   AppNotification,
   AppReminder,
@@ -109,6 +110,6 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
     deleteMemory: (id: number) => remove(`/memories/${id}`),
     chat: (text: string) => request<ChatResponse>('POST', '/chat', { text }, CHAT_TIMEOUT_MS),
     notifications: () => request<AppNotification[]>('GET', '/notifications'),
-    acknowledge: (until: number) => request<void>('POST', '/notifications/ack', { until }),
+    acknowledge: (ids: number[]) => request<void>('POST', '/notifications/ack', { ids } satisfies AcknowledgeRequest),
   };
 }

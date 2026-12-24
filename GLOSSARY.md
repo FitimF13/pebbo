@@ -65,5 +65,5 @@ A behaviour a person taught Pebbo in plain language, which Pebbo confirms, saves
 _Avoid_: Automation, rule, script
 
 **Outbox**:
-The due reminders of one person that wait for their phone until the person acknowledges them, because Pebbo could not say them out loud or got no answer.
+The due reminders of one person that wait for their phone until the person acknowledges them, because Pebbo could not say them out loud, or said them and waits for the acknowledgement.
 _Avoid_: Queue, inbox, notification list

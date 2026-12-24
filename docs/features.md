@@ -37,7 +37,7 @@ When the reminder is due, Pebbo picks the delivery:
 
 | Situation | Delivery |
 | --- | --- |
-| The person was recently heard near Pebbo, and nobody else was | Spoken out loud. Without an acknowledgement within a few minutes, it also goes to the phone. |
+| The person was recently heard near Pebbo, and nobody else was | Spoken out loud. After a few minutes it also goes to the phone, where the person acknowledges it. |
 | The person is home but not near Pebbo, or someone else may listen | Push to the phone |
 | The person is away | Push only. Pebbo stays silent at home so it does not announce private things to others. |
 | Presence unknown | Push to the phone |

@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from collections.abc import Callable
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -9,7 +10,7 @@ import numpy as np
 import pytest
 
 from pebbo import clock
-from pebbo.delivery import delivery_for
+from pebbo.delivery import Said, delivery_for
 from pebbo.people.speaker import MATCH_THRESHOLD, Identification, best_match, merged, normalise
 from pebbo.reminders import ReminderScheduler, reminder_text
 from pebbo.store import LEGACY_SUMMARY, QUOTED_SUMMARY, Store
@@ -184,20 +185,34 @@ def test_scheduler_says_a_reminder_only_to_a_recognised_voice(
     alex = store.add_person("Alex", "owner")
     store.add_reminder(alex.id, "Paket mitnehmen", time.time() - 1)
     scheduler = ReminderScheduler(store)
-    heard = delivery_for(store).whereabouts
+    delivery = delivery_for(store)
     desk = object()
     spoken: list[str] = []
 
     async def speak(text: str) -> None:
         spoken.append(text)
 
-    assert asyncio.run(scheduler.deliver_due()) == 0
-    scheduler.connect(speak, desk)
-    assert asyncio.run(scheduler.deliver_due()) == 0  # connected, but nobody was recognised
-    heard.voice_recognised(heard.voice_started(desk), alex.id)
-    assert asyncio.run(scheduler.deliver_due()) == 1
+    async def private(text: str, allowed: Callable[[], bool]) -> Said:
+        if not allowed():
+            return "withheld"
+        spoken.append(text)
+        return "played"
+
+    async def play() -> None:
+        await scheduler.deliver_due()
+        scheduler.connect(speak, desk, private)
+        await scheduler.deliver_due()
+        assert spoken == []  # connected, but nobody was recognised
+        ticket = delivery.whereabouts.voice_started(desk)
+        delivery.whereabouts.voice_ended(ticket)
+        delivery.whereabouts.voice_recognised(ticket, alex.id)
+        for _ in range(2):
+            await scheduler.deliver_due()
+            await delivery.router.settled()
+
+    asyncio.run(play())
     assert spoken == ["Alex, ich soll dich erinnern: Paket mitnehmen."]
-    assert asyncio.run(scheduler.deliver_due()) == 0
+    assert [item.played_at is not None for item in delivery.book.outbox(alex.id)] == [True]
 
 
 class LearningRecorder:
