@@ -90,6 +90,16 @@ Pebbo stores routines in its own JSON format. The action agent fills it in; the 
 
 Routines cannot call the routine tools themselves. Sunrise and sunset are computed locally (NOAA approximation) from `PEBBO_LATITUDE` and `PEBBO_LONGITUDE`; without them Pebbo explains that the location is missing. Optional `report: true` makes Pebbo say the results of its tool actions after a run ("Ich habe drei Lichter ausgeschaltet").
 
+### Weekdays in a draft
+
+When teaching or correcting a routine, use `weekdays` on a time, sunrise or sunset trigger. Omit it or send `[]` for every day. A single daily expression such as `["täglich"]` or `["daily"]` also works. A `weekday` condition must narrow the week. Give it a non-empty selection in `days` (or the alias `weekdays`, never both). Leave out the condition for an unrestricted week.
+
+The core accepts whole German and English day names and abbreviations, including `["Mo", "Fr"]` and `["Mondays", "Fri."]`. Groups include `werktags` or `weekdays` (Monday through Friday) and `Wochenende` or `weekend` (Saturday and Sunday). Integers and digit strings use the same numbering. Both `1` and `"1"` mean Monday. Both `7` and `"7"` mean Sunday. The stored format still counts from Monday at 0 to Sunday at 6, with `[]` for all seven days. A draft sent back to the model for a correction uses abbreviations so copying it keeps the same days. Existing routines and approvals stay as stored.
+
+Pebbo asks which days you mean if any item is invalid, including a boolean, a number outside 1 to 7, a blank, `null`, a longer word like `Monster` or an exclusion like `täglich ausser Sonntag`. List the days to include instead. A daily expression must stand alone. Weekday conditions must have a day in common with each other and with any days on the trigger. A sun trigger with an offset is compared only at run time because the offset may cross midnight. An invalid selection creates no draft and replaces none. After a failed correction, a yes only gets the previous draft read back again. Saving still takes a separate yes to that question.
+
+The paired chat tests in `core/tests/test_routine_weekdays.py` compare the read-back and the days stored after confirmation with the days the scheduler switches a simulated lamp over a week. The model responses are scripted. How often a model chooses those inputs is unmeasured.
+
 ## Presence
 
 Presence is local and, for now, comes only from the voice: when speaker identification recognises a person, they are "near Pebbo" and count as at home. After `PEBBO_PRESENCE_AWAY_MINUTES` (60 by default) without hearing them, they count as away. Arriving and leaving are events for `arrive` and `leave` triggers. Presence lives in memory, so after a restart everyone is unknown until Pebbo hears them again. Presence is good enough for a lamp or a greeting, but never for what needs an [approval](approvals.md#routines).

@@ -63,13 +63,29 @@ DEFAULT_DAILY_LIMIT = 6
 MAX_ACTIONS = 10
 
 _SHORT_DAYS = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
-_DAY_PREFIXES = {
-    "mo": 0, "di": 1, "mi": 2, "do": 3, "fr": 4, "sa": 5, "so": 6,
-    "mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6,
-}  # fmt: skip
-_WORKDAYS = ("werktag", "wochentag", "weekday", "workday", "arbeitstag", "mo-fr", "montag bis freitag")
-_WEEKEND = ("wochenende", "weekend", "sa-so")
-_EVERY_DAY = ("täglich", "taeglich", "jeden tag", "daily", "alle tage", "immer")
+_DAY_NAMES = {
+    name: day
+    for day, names in enumerate(
+        (
+            ("mo", "montag", "montags", "mon", "monday", "mondays"),
+            ("di", "dienstag", "dienstags", "tue", "tues", "tuesday", "tuesdays"),
+            ("mi", "mittwoch", "mittwochs", "wed", "weds", "wednesday", "wednesdays"),
+            ("do", "donnerstag", "donnerstags", "thu", "thur", "thurs", "thursday", "thursdays"),
+            ("fr", "freitag", "freitags", "fri", "friday", "fridays"),
+            ("sa", "samstag", "samstags", "sonnabend", "sonnabends", "sat", "saturday", "saturdays"),
+            ("so", "sonntag", "sonntags", "sun", "sunday", "sundays"),
+        )
+    )
+    for name in names
+}
+_WORKDAYS = (
+    "werktag", "werktags", "werktage", "werktagen", "wochentag", "wochentags", "wochentage",
+    "wochentagen", "arbeitstag", "arbeitstags", "arbeitstage", "arbeitstagen", "mo-fr",
+    "montag bis freitag", "weekday", "weekdays", "workday", "workdays", "mon-fri", "monday to friday",
+)  # fmt: skip
+_WEEKEND = ("wochenende", "wochenenden", "wochenends", "am wochenende", "weekend", "weekends", "sa-so")
+_EVERY_DAY = ("täglich", "taeglich", "jeden tag", "daily", "every day", "alle tage", "immer")
+_ASK_DAYS = "An welchen Wochentagen soll die Routine laufen?"
 _SELF = {"", "ich", "mich", "mir", "me", "self", "selbst", "du", "dich"}
 _ANYONE = {"jemand", "irgendwer", "irgendjemand", "anyone", "someone", "egal", "wer auch immer", "alle"}
 _LAST = {"letzte", "der letzte", "die letzte", "letzter", "last", "niemand mehr", "zuletzt"}
@@ -149,42 +165,33 @@ def _clock_text(value: Any) -> str:
 
 
 def parse_weekdays(value: Any) -> list[int]:
-    """Weekdays as numbers (Monday is 0) from names, abbreviations, numbers or "werktags".
+    """Convert teaching input (Monday = 1) to stored days (Monday = 0).
 
-    An empty result means every day.
+    An empty result means every day. Never drop an invalid item to get there.
     """
-    if value in (None, "", []):
-        return []
-    items = value if isinstance(value, list) else re.split(r"[,;/]|\bund\b", str(value))
+    if isinstance(value, str):
+        items = re.split(r"[,;/]|\b(?:und|and)\b", value, flags=re.IGNORECASE)
+    else:
+        items = value if isinstance(value, list) else [value]
     days: set[int] = set()
-    numbers = [item for item in items if isinstance(item, int) and not isinstance(item, bool)]
-    # Models write 0 to 6 or 1 to 7. A zero means the first.
-    one_based = bool(numbers) and 0 not in numbers
     for item in items:
-        if isinstance(item, bool):
-            continue
-        if isinstance(item, int):
-            day = item - 1 if one_based else item
-            if 0 <= day <= 6:
-                days.add(day)
-            continue
-        word = str(item).strip().lower().rstrip(".s")
-        if not word:
-            continue
-        if any(word.startswith(every) for every in _EVERY_DAY):
-            return []
-        if any(word.startswith(workday) for workday in _WORKDAYS):
+        if isinstance(item, str):
+            item = item.strip().lower()
+            item = int(item) if re.fullmatch("[1-7]", item) else item.removesuffix(".")
+        if isinstance(item, int) and not isinstance(item, bool) and 1 <= item <= 7:
+            days.add(item - 1)
+        elif not isinstance(item, str):
+            raise RoutineError(_ASK_DAYS)
+        elif item in _DAY_NAMES:
+            days.add(_DAY_NAMES[item])
+        elif item in _WORKDAYS:
             days.update(range(5))
-        elif any(word.startswith(weekend) for weekend in _WEEKEND):
+        elif item in _WEEKEND:
             days.update((5, 6))
-        elif word.isdigit():
-            days.add(int(word) % 7)
-        elif word[:3] in _DAY_PREFIXES:
-            days.add(_DAY_PREFIXES[word[:3]])
-        elif word[:2] in _DAY_PREFIXES:
-            days.add(_DAY_PREFIXES[word[:2]])
+        elif item in _EVERY_DAY and len(items) == 1:
+            return []
         else:
-            raise RoutineError(f"Den Wochentag «{item}» verstehe ich nicht.")
+            raise RoutineError(_ASK_DAYS)
     return [] if len(days) == 7 else sorted(days)
 
 
@@ -216,6 +223,9 @@ def normalise_trigger(raw: Any, store: Store, person: Person) -> dict[str, Any]:
     kind = _text(raw.get("type")).lower()
     if kind not in TRIGGER_TYPES:
         raise RoutineError("Mir fehlt noch, wann die Routine starten soll.")
+    if kind in CLOCK_TRIGGERS and "days" in raw:
+        # A condition's field on a trigger must not silently turn it into a daily trigger.
+        raise RoutineError(_ASK_DAYS)
     if kind == "time":
         if not raw.get("at"):
             raise RoutineError("Um welche Uhrzeit soll das passieren?")
@@ -223,7 +233,7 @@ def normalise_trigger(raw: Any, store: Store, person: Person) -> dict[str, Any]:
             at = _clock_text(raw["at"])
         except ValueError as error:
             raise RoutineError(str(error)) from error
-        return {"type": "time", "at": at, "weekdays": parse_weekdays(raw.get("weekdays"))}
+        return {"type": "time", "at": at, "weekdays": parse_weekdays(raw.get("weekdays", []))}
     if kind in ("sunrise", "sunset"):
         if not sun_configured():
             raise RoutineError(
@@ -231,7 +241,7 @@ def normalise_trigger(raw: Any, store: Store, person: Person) -> dict[str, Any]:
                 "den Einstellungen mit PEBBO_LATITUDE und PEBBO_LONGITUDE eintragen."
             )
         offset = _int(raw.get("offset_minutes"), 0, -720, 720)
-        return {"type": kind, "offset_minutes": offset, "weekdays": parse_weekdays(raw.get("weekdays"))}
+        return {"type": kind, "offset_minutes": offset, "weekdays": parse_weekdays(raw.get("weekdays", []))}
     if kind in ("arrive", "leave"):
         allowed = ("anyone", "first") if kind == "arrive" else ("anyone", "last")
         return {"type": kind, "who": _who(raw.get("who"), store, person, allowed)}
@@ -251,7 +261,11 @@ def normalise_condition(raw: Any, store: Store, person: Person) -> dict[str, Any
     if not isinstance(raw, dict) or kind not in CONDITION_TYPES:
         raise RoutineError("Eine Bedingung habe ich nicht verstanden.")
     if kind == "weekday":
-        days = parse_weekdays(raw.get("days") or raw.get("weekdays"))
+        if "days" in raw and "weekdays" in raw:
+            raise RoutineError(_ASK_DAYS)
+        days = parse_weekdays(raw.get("days", raw.get("weekdays")))
+        if not days:
+            raise RoutineError(_ASK_DAYS)
         return {"type": kind, "days": days}
     if kind == "time_window":
         try:
@@ -323,6 +337,15 @@ def normalise(
     clean_trigger = normalise_trigger(trigger, store, person)
     raw_conditions = conditions if isinstance(conditions, list) else [conditions] if conditions else []
     clean_conditions = [normalise_condition(c, store, person) for c in raw_conditions]
+    # A sun offset can move the event to another day, when the conditions are checked.
+    possible = set(range(7))
+    if clean_trigger.get("weekdays") and not clean_trigger.get("offset_minutes"):
+        possible.intersection_update(clean_trigger["weekdays"])
+    for condition in clean_conditions:
+        if condition["type"] == "weekday":
+            possible.intersection_update(condition["days"])
+    if not possible:
+        raise RoutineError(_ASK_DAYS)
     raw_actions = actions if isinstance(actions, list) else [actions] if actions else []
     if not raw_actions:
         raise RoutineError("Was soll ich dann tun?")

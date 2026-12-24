@@ -1,0 +1,266 @@
+"""The days Pebbo reads back in the phone chat and acts on after a separate yes."""
+
+import json
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from test_routine_chat import TEACH, YES, Home, home, light, mia, sara, store
+from test_routines import call
+
+from pebbo import clock
+from pebbo.routines.model import RoutineError, parse_weekdays
+from pebbo.routines.storage import routine_book
+from pebbo.routines.structure import RoutineRequest
+from pebbo.routines.sun import sun_times
+from pebbo.routines.tools import NEEDS_OWNER, NOTHING_OPEN, SAVE_QUESTION
+from pebbo.store import Person, Store
+from pebbo.tools import builtin_tools
+
+__all__ = ["home", "mia", "sara", "store"]
+pytestmark = pytest.mark.usefixtures("only_stand_in_models")
+
+
+@pytest.fixture(autouse=True)
+def monday(monkeypatch: pytest.MonkeyPatch) -> None:
+    start = datetime(2027, 2, 1, tzinfo=clock.timezone())
+    monkeypatch.setattr(clock, "now", lambda: start)
+    monkeypatch.setattr("pebbo.routines.storage.time", SimpleNamespace(time=start.timestamp))
+    monkeypatch.setattr("pebbo.routines.engine.time", SimpleNamespace(time=start.timestamp))
+    monkeypatch.setenv("PEBBO_LATITUDE", "47")
+    monkeypatch.setenv("PEBBO_LONGITUDE", "8")
+
+
+def switched_days(home: Home, trigger: str = "time") -> list[int]:
+    days = []
+    for day in range(7):
+        before = len(home.switched)
+        at = "14:00"
+        if trigger in ("sunrise", "sunset"):
+            date = clock.now().date() + timedelta(days=day)
+            rise, setting = sun_times(date, 47, 8, clock.timezone())
+            moment = rise if trigger == "sunrise" else setting
+            assert moment is not None
+            at = moment.strftime("%H:%M")
+        home.at(at, day)
+        for switch in home.switched[before:]:
+            assert switch == ("Küchenlicht", "on")
+            days.append(day)
+    return days
+
+
+@pytest.mark.parametrize(
+    ("days", "readback", "expected"),
+    [
+        ([1], "Am Montag", [0]),
+        (["1"], "Am Montag", [0]),
+        ([7], "Am Sonntag", [6]),
+        (["7"], "Am Sonntag", [6]),
+        (["Mo", "Fr"], "Am Montag und Freitag", [0, 4]),
+        (["werktags"], "Montag bis Freitag", [0, 1, 2, 3, 4]),
+        (["weekends"], "Am Wochenende", [5, 6]),
+        (["täglich"], "Jeden Tag", []),
+        ([], "Jeden Tag", []),
+    ],
+)
+def test_weekdays_in_chat_and_on_the_lamp(
+    home: Home, sara: Person, days: list[int | str], readback: str, expected: list[int]
+) -> None:
+    phone = home.phone(sara)
+    routine = light(trigger={"type": "time", "at": "14:00", "weekdays": days})
+    said = phone.says("Schalte das Küchenlicht um zwei Uhr nachmittags ein", TEACH, routine=routine)
+    assert home.statuses() == ["draft"] and said.endswith(SAVE_QUESTION) and not home.switched
+    phone.says("Ja", YES)
+    assert home.statuses() == ["active"]
+    assert switched_days(home) == (expected or list(range(7)))
+    assert home.only().trigger["weekdays"] == expected
+    assert f"{readback} um 14:00" in said
+
+
+@pytest.mark.parametrize(
+    ("field", "days"),
+    [
+        ("trigger", [8]),
+        ("trigger", ["8"]),
+        ("trigger", [True]),
+        ("trigger", ["Mo", 9]),
+        ("trigger", ["Monster"]),
+        ("trigger", ["täglich ausser Sonntag"]),
+        ("condition", [8]),
+        ("condition", [False]),
+        ("sunrise", ["Mo", 0]),
+        ("sunset", ["daily", "Sun"]),
+    ],
+)
+def test_invalid_weekdays_never_switch_the_lamp(
+    home: Home, sara: Person, field: str, days: list[object]
+) -> None:
+    phone = home.phone(sara)
+    routine = light("14:00")
+    if field == "condition":
+        routine["conditions"] = [{"type": "weekday", "days": days}]
+    elif field == "trigger":
+        routine["trigger"]["weekdays"] = days
+    else:
+        routine["trigger"] = {"type": field, "weekdays": days}
+    said = phone.says("Schalte das Küchenlicht um zwei ein", TEACH, routine=routine)
+    drafts = home.statuses()
+    reply = phone.says("Ja", YES)
+    assert switched_days(home, field) == []
+    assert drafts == home.statuses() == []
+    assert "Wochentagen" in said and said.endswith("?") and SAVE_QUESTION not in said
+    assert reply == NOTHING_OPEN
+
+
+@pytest.mark.parametrize("kind", ["sunrise", "sunset"])
+def test_sun_trigger_and_weekday_condition_both_limit_the_run(home: Home, sara: Person, kind: str) -> None:
+    phone = home.phone(sara)
+    routine = light(
+        trigger={"type": kind, "weekdays": ["5", "Sa"]},
+        conditions=[{"type": "weekday", "days": [6, "7"]}],
+    )
+    said = phone.says("Nur am Wochenende", TEACH, routine=routine)
+    assert "Am Freitag und Samstag" in said and "wenn Wochenende ist" in said
+    assert said.endswith(SAVE_QUESTION)
+    phone.says("Ja", YES)
+    assert home.only().trigger["weekdays"] == [4, 5]
+    assert home.only().conditions == [{"type": "weekday", "days": [5, 6]}]
+    assert switched_days(home, kind) == [5]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"days": []},
+        {"days": ""},
+        {"days": None},
+        {"days": ["daily"]},
+        {"days": False, "weekdays": ["Mo"]},
+        {"days": ["Fr"], "weekdays": ["Mo"]},
+    ],
+)
+def test_a_weekday_condition_needs_unambiguous_days(home: Home, sara: Person, fields: dict[str, Any]) -> None:
+    phone = home.phone(sara)
+    routine = light("14:00", conditions=[{"type": "weekday", **fields}])
+    said = phone.says("Nur an bestimmten Tagen", TEACH, routine=routine)
+    assert "Wochentagen" in said
+    assert not home.statuses()
+
+
+@pytest.mark.parametrize(
+    "routine",
+    [
+        light(trigger={"type": "time", "at": "14:00", "days": ["Mo"]}),
+        light(trigger={"type": "sunset", "weekdays": [], "days": [8]}),
+        light(
+            trigger={"type": "time", "at": "14:00", "weekdays": ["Mo"]},
+            conditions=[{"type": "weekday", "days": ["So"]}],
+        ),
+        light(conditions=[{"type": "weekday", "days": ["Sa"]}, {"type": "weekday", "days": ["So"]}]),
+    ],
+)
+def test_misplaced_or_conflicting_days_need_clarification(
+    home: Home, sara: Person, routine: dict[str, Any]
+) -> None:
+    said = home.phone(sara).says("Nur an bestimmten Tagen", TEACH, routine=routine)
+    assert "Wochentagen" in said and not home.statuses()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        0,
+        "0",
+        -1,
+        8,
+        "8",
+        1.0,
+        True,
+        False,
+        None,
+        "",
+        " ",
+        {},
+        [0, 1],
+        [1, 2, 3, 4, 5, 6, 7, 8],
+        ["Mo", ""],
+        ["1", False],
+        ["Sunshine"],
+        ["werktags ausser Freitag"],
+        ["daily except Sunday"],
+        ["Mo", "täglich"],
+        ["daily", 8],
+        ["Mo", "Tux"],
+        ["Monday", "not Sunday"],
+        ["1.0"],
+        ["1s"],
+        ["²"],
+        ["Mo", ["Di"]],
+    ],
+)
+def test_a_bad_day_invalidates_the_whole_selection(value: object) -> None:
+    with pytest.raises(RoutineError, match="Wochentagen"):
+        parse_weekdays(value)
+
+
+def test_equivalent_weekday_spellings() -> None:
+    for index in range(7):
+        for day in (index + 1, str(index + 1), clock.WEEKDAYS[index]):
+            assert parse_weekdays(day) == parse_weekdays([day]) == [index]
+    assert parse_weekdays("Mo., Mittwochs und Fr.") == [0, 2, 4]
+    assert parse_weekdays("Mon/Tue; WEDS and Thurs.") == [0, 1, 2, 3]
+    assert parse_weekdays(["Sundays", "Sonntag", "SAT", "Fridays"]) == [4, 5, 6]
+    assert parse_weekdays("Mo-Fr") == parse_weekdays("weekdays") == [0, 1, 2, 3, 4]
+    assert parse_weekdays("werktags.") == parse_weekdays("Montag bis Freitag")
+    assert parse_weekdays("weekend") == parse_weekdays("Wochenende") == [5, 6]
+    assert parse_weekdays("jeden Tag") == parse_weekdays("daily") == parse_weekdays("täglich.") == []
+    assert parse_weekdays([1, "2", 3, "4", 5, "6", 7]) == []
+
+
+def test_an_invalid_correction_cannot_activate_either_version(home: Home, sara: Person) -> None:
+    phone = home.phone(sara)
+    phone.says("Jeden Tag um zwei das Licht an", TEACH, routine=light("14:00"))
+    before = home.only()
+    change = light(trigger={"type": "time", "at": "14:00", "weekdays": ["täglich ausser Sonntag"]})
+    said = phone.says("Ja, aber nicht am Sonntag", YES, consent="aenderung", routine=change)
+    assert "Wochentagen" in said and SAVE_QUESTION not in said
+    assert home.only() == before
+    again = phone.says("Ja", YES)
+    assert "Jeden Tag um 14:00" in again and again.endswith(SAVE_QUESTION)
+    assert home.only() == before and not switched_days(home)
+
+
+def test_copying_the_draft_to_change_only_the_time_keeps_the_days(store: Store, sara: Person) -> None:
+    async def change_time(request: RoutineRequest, _schema: dict[str, Any]) -> dict[str, Any]:
+        draft: dict[str, Any] = json.loads(request.draft)
+        draft["trigger"]["at"] = "15:00"
+        return draft
+
+    registry = builtin_tools(change_time)
+    first = call(
+        registry,
+        store,
+        sara,
+        "teach_routine",
+        trigger={"type": "time", "at": "14:00", "weekdays": ["Mo", "Fr", "So"]},
+        conditions=[{"type": "weekday", "weekdays": ["Fr", "So"]}],
+        actions=[{"type": "say", "text": "Hallo"}],
+    )
+    assert first.outcome == "draft"
+    changed = call(registry, store, sara, "teach_routine", text="Lieber um drei")
+    assert changed.outcome == "draft"
+    assert "Am Montag, Freitag und Sonntag um 15:00, wenn es Freitag oder Sonntag ist" in changed.say
+    [saved] = routine_book(store).routines()
+    assert saved.trigger["weekdays"] == [0, 4, 6]
+    assert saved.conditions == [{"type": "weekday", "days": [4, 6]}]
+
+
+def test_valid_days_do_not_replace_owner_approval(home: Home, mia: Person) -> None:
+    routine = light(affects_others=True, trigger={"type": "time", "at": "14:00", "weekdays": ["Mo"]})
+    phone = home.phone(mia)
+    said = phone.says("Montags für alle das Licht an", TEACH, routine=routine)
+    assert NEEDS_OWNER in said
+    phone.says("Ja", YES)
+    assert home.only().waiting_for_owner and not switched_days(home)

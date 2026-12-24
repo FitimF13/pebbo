@@ -43,6 +43,7 @@ from pebbo.routines.model import (
     limits,
     normalise,
     people_referenced,
+    short_days,
 )
 from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, routine_book
 from pebbo.routines.structure import RoutineRequest, Structurer
@@ -273,9 +274,18 @@ def fit_arguments(arguments: dict[str, Any], parameters: dict[str, Any]) -> dict
 
 
 def _parts(routine: Routine) -> dict[str, Any]:
+    """Give the structurer a draft it can copy without reinterpreting stored day indices."""
+    names = short_days()
+    trigger = routine.trigger.copy()
+    if "weekdays" in trigger:
+        trigger["weekdays"] = [names[day] for day in trigger["weekdays"]]
+    conditions = [condition.copy() for condition in routine.conditions]
+    for condition in conditions:
+        if condition["type"] == "weekday":
+            condition["days"] = [names[day] for day in condition["days"]]
     return {
-        "trigger": routine.trigger,
-        "conditions": routine.conditions,
+        "trigger": trigger,
+        "conditions": conditions,
         "actions": routine.actions,
         "report": routine.report,
     }
@@ -893,7 +903,7 @@ TEACH_PARAMETERS: dict[str, Any] = {
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "Wochentage wie Mo, Di, Mi, Do, Fr, Sa, So oder werktags; leer heisst täglich"
+                        "Mo, Di, Mi, Do, Fr, Sa, So (1 bis 7) oder werktags. Für täglich weglassen oder []."
                     ),
                 },
                 "offset_minutes": {
@@ -929,7 +939,11 @@ TEACH_PARAMETERS: dict[str, Any] = {
                             "someone_home: jemand ist da; device_state: ein Gerät hat einen Zustand"
                         ),
                     },
-                    "days": {"type": "array", "items": {"type": "string"}, "description": "Bei weekday"},
+                    "days": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Bei weekday die erlaubten Tage, z. B. Mo, Fr oder Wochenende.",
+                    },
                     "from": {"type": "string", "description": "Bei time_window: HH:MM"},
                     "to": {"type": "string", "description": "Bei time_window: HH:MM"},
                     "who": {
