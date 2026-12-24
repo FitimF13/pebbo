@@ -11,6 +11,7 @@ import sqlite3
 import threading
 import time
 import weakref
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo
@@ -63,6 +64,7 @@ class CalendarEvent:
     time_zone: str | None
     rrule: str | None
     exdates: tuple[float, ...]
+    created_at: float
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,16 @@ class Occurrence:
     @property
     def title(self) -> str:
         return self.event.title
+
+
+@dataclass(frozen=True)
+class CancellationCandidates:
+    """Visible events with the requested title, including subscriptions and series."""
+
+    person_id: int
+    person_created_at: float
+    title: str
+    events: tuple[CalendarEvent, ...]
 
 
 @dataclass(frozen=True)
@@ -158,6 +170,37 @@ class CalendarBook:
         with self._lock, self._db:
             return self._db.execute("DELETE FROM calendar_events WHERE id = ?", (event_id,)).rowcount > 0
 
+    def cancellation_candidates(self, person_id: int, title: str) -> CancellationCandidates | None:
+        with self._lock:
+            return self._candidates(person_id, title)
+
+    def _candidates(self, person_id: int, title: str) -> CancellationCandidates | None:
+        person = self._db.execute("SELECT created_at FROM people WHERE id = ?", (person_id,)).fetchone()
+        if person is None:
+            return None
+        rows = self._db.execute(
+            "SELECT * FROM calendar_events WHERE person_id = ? OR person_id IS NULL ORDER BY id",
+            (person_id,),
+        )
+        key = " ".join(title.split()).casefold()
+        events = tuple(_event(row) for row in rows if " ".join(row["title"].split()).casefold() == key)
+        return CancellationCandidates(person_id, person["created_at"], title, events)
+
+    def cancel_event(self, seen: CancellationCandidates, event: CalendarEvent) -> bool:
+        """Keep the selection valid through the delete, including when SQLite reuses an id."""
+        if event not in seen.events or event.source_id is not None or event.rrule:
+            return False
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            if self._candidates(seen.person_id, seen.title) != seen:
+                return False
+            deleted = self._db.execute(
+                "DELETE FROM calendar_events WHERE id = ? AND uid = ? AND source_id IS NULL "
+                "AND (person_id = ? OR person_id IS NULL)",
+                (event.id, event.uid, seen.person_id),
+            )
+            return deleted.rowcount == 1
+
     def events(self, person_ids: tuple[int | None, ...] | None = None) -> list[CalendarEvent]:
         """All events, or those of some people (``None`` in the tuple means the household)."""
         query = "SELECT * FROM calendar_events"
@@ -177,9 +220,13 @@ class CalendarBook:
         self, start: datetime, end: datetime, person_ids: tuple[int | None, ...] | None = None
     ) -> list[Occurrence]:
         """Appointments overlapping ``[start, end)``, in order."""
+        return self.expand(self.events(person_ids), start, end)
+
+    @staticmethod
+    def expand(events: Iterable[CalendarEvent], start: datetime, end: datetime) -> list[Occurrence]:
         zone = start.tzinfo or clock.timezone()
         found: list[Occurrence] = []
-        for event in self.events(person_ids):
+        for event in events:
             event_zone = _zone(event.time_zone)
             first = datetime.fromtimestamp(event.starts_at, event_zone)
             duration = timedelta(seconds=(event.ends_at - event.starts_at)) if event.ends_at else timedelta(0)
@@ -303,6 +350,7 @@ def _event(row: sqlite3.Row) -> CalendarEvent:
         time_zone=row["time_zone"],
         rrule=row["rrule"],
         exdates=tuple(json.loads(row["exdates"] or "[]")),
+        created_at=row["created_at"],
     )
 
 

@@ -9,7 +9,7 @@ from pebbo import clock
 from pebbo.calendars.ics import day_window
 from pebbo.calendars.storage import Occurrence, calendar_book, spoken_occurrence
 from pebbo.store import Person, Store
-from pebbo.tools.memory import overlap, similarity
+from pebbo.tools.memory import similarity
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, speaker, text_argument
 
 _RELATIVE_DAYS = {"heute": 0, "today": 0, "morgen": 1, "tomorrow": 1, "übermorgen": 2, "uebermorgen": 2}
@@ -120,31 +120,96 @@ async def list_events(context: ToolContext, arguments: dict[str, Any]) -> ToolRe
     return ToolResult(appointments_sentence(items, spoken_day(day, reference)), outcome="listed")
 
 
+def _cancel_day(value: str, reference: datetime) -> date:
+    """Require a whole day name or date. Listing also accepts prefixes and defaults to today."""
+    word = value.strip().lower()
+    english = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+    if word in english:
+        word = clock.WEEKDAYS[english.index(word)].lower()
+    day = parse_day(word, reference)
+    if word not in _RELATIVE_DAYS and word not in (day.isoformat(), clock.WEEKDAYS[day.weekday()].lower()):
+        raise ValueError
+    if day < reference.date():
+        raise ValueError
+    return day
+
+
 async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     person = speaker(context)
-    what = text_argument(arguments, "what")
     reference = clock.now()
+    what = arguments.get("what")
+    household = arguments.get("household")
+    try:
+        if arguments.keys() - {"what", "day", "time", "household"}:
+            raise ValueError
+        if not isinstance(what, str) or not what.strip():
+            raise ValueError
+        if "household" in arguments and not isinstance(household, bool):
+            raise ValueError
+        if any(key in arguments and not isinstance(arguments[key], str) for key in ("day", "time")):
+            raise ValueError
+        day = _cancel_day(arguments["day"], reference) if "day" in arguments else None
+        at = None
+        if "time" in arguments:
+            value = arguments["time"].strip()
+            at = time.fromisoformat(value)
+            if day is None or len(value) != 5 or value != at.isoformat(timespec="minutes"):
+                raise ValueError
+    except ValueError:
+        return ToolResult(
+            "Bitte nenne den genauen Titel und einen Tag ab heute, bei Bedarf auch die Startzeit.",
+            ok=False,
+            outcome="invalid",
+        )
+
     book = calendar_book(context.store)
+    seen = book.cancellation_candidates(person.id, what)
+    if seen is None:
+        return ToolResult(ok=False, outcome="denied")
     start = datetime.combine(reference.date(), time(), reference.tzinfo)
-    items = book.occurrences(start, start + timedelta(days=60), (person.id, None))
-    if arguments.get("day"):
-        try:
-            day = parse_day(text_argument(arguments, "day"), reference)
-        except ValueError:
-            day = None
-        if day is not None:
-            items = [item for item in items if item.start.date() == day] or items
-    best = max(items, key=lambda o: (overlap(o.title, what), similarity(o.title, what)), default=None)
-    if best is None or overlap(best.title, what) == 0:
-        return ToolResult("Diesen Termin habe ich nicht gefunden.", ok=False, outcome="missing")
-    if best.event.source_id is not None:
+    matches = [
+        item
+        for item in book.expand(seen.events, start, start + timedelta(days=60))
+        if item.start >= start
+        and (day is None or item.start.date() == day)
+        and (at is None or (not item.all_day and item.start.time() == at))
+        and (household is None or (item.event.person_id is None) == household)
+    ]
+    if context.still_stands is not None and (stopped := context.still_stands()) is not None:
+        return stopped
+    if not matches:
+        return ToolResult(
+            "In den nächsten 60 Tagen finde ich keinen passenden Termin. Bitte prüfe Titel und Tag.",
+            ok=False,
+            outcome="missing",
+        )
+    if len(matches) > 1:
+        return ToolResult(
+            "Mehrere Termine passen. Nenne bitte Tag, Startzeit und ob der Termin für alle ist. "
+            "Bei gleichen Einträgen wähle ihn im Kontrollzentrum aus.",
+            ok=False,
+            outcome="ambiguous",
+        )
+    item = matches[0]
+    if item.event.source_id is not None:
         return ToolResult(
             "Dieser Termin kommt aus einem abonnierten Kalender. Den kann ich nur lesen.",
             ok=False,
             outcome="read-only",
         )
-    book.delete_event(best.event.id)
-    return ToolResult(f"Termin gelöscht: {best.title}.", outcome="deleted", data={"title": best.title})
+    if item.event.rrule:
+        return ToolResult(
+            "Einzelne Termine einer Serie kann ich nicht löschen.", ok=False, outcome="recurring"
+        )
+    if not item.all_day and item.start.timestamp() < reference.timestamp():
+        return ToolResult("Dieser Termin hat schon begonnen.", ok=False, outcome="invalid")
+    if not book.cancel_event(seen, item.event):
+        return ToolResult(
+            "Ich konnte diesen Termin nicht löschen. Bitte prüfe ihn noch einmal.",
+            ok=False,
+            outcome="changed",
+        )
+    return ToolResult(f"Termin gelöscht: {item.title}.", outcome="deleted", data={"title": item.title})
 
 
 def register_calendar_tools(registry: ToolRegistry) -> None:
@@ -199,14 +264,18 @@ def register_calendar_tools(registry: ToolRegistry) -> None:
         Tool(
             name="delete_event",
             description=(
-                "Löscht einen Termin aus Pebbos Kalender, wenn die Person ihn absagen oder löschen möchte."
+                "Löscht einen einzelnen Termin aus Pebbos Kalender. Alle genannten Angaben übernehmen. "
+                "Fehlende Angaben weglassen, nie raten. Bei einer Uhrzeit ohne Tag nach dem Tag fragen."
             ),
             parameters={
                 "type": "object",
                 "properties": {
-                    "what": {"type": "string", "description": "Worum es beim Termin geht"},
-                    "day": {"type": "string", "description": "Der Tag, falls genannt, sonst leer"},
+                    "what": {"type": "string", "description": "Genauer Titel des Termins"},
+                    "day": {"type": "string", "description": "heute, morgen, Wochentag oder JJJJ-MM-TT"},
+                    "time": {"type": "string", "description": "Lokale Startzeit HH:MM, nur mit Tag"},
+                    "household": {"type": "boolean", "description": "true für alle, false für mich"},
                 },
+                "additionalProperties": False,
                 "required": ["what"],
             },
             run=delete_event,
