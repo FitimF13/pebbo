@@ -35,6 +35,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pebbo import __version__, archive, restored, settings, speech_sources, vault
+from pebbo.models_router import usable_address
 from pebbo.setup import backup, credentials, models, speech
 from pebbo.setup.home import MCP_PATH, SetupError
 from pebbo.setup.install import DATABASE
@@ -605,6 +606,13 @@ def _guarded(work: Callable[[], None], data_dir: Path, report: Report) -> None:
     except settings.SettingsError as error:
         message = f"The settings cannot be used, so they cannot be reviewed: {error} {_NOT_RELEASED}"
         fix = f"Correct {data_dir / settings.FILE_NAME}, or let your user read it. Then repeat the command."
+        if error.unusable:
+            # A value from before. It is not repeated, and setup changes only the setting it names.
+            replace = command("setup --set NAME=VALUE", data_dir)
+            fix = (
+                f"Store a value Pebbo accepts with {replace}, or remove the setting with "
+                f"--unset NAME. Or: {fix}"
+            )
         report.items.append(Item("settings", "failed", message, fix))
     except OSError as error:
         message = f"A file of this instance could not be read ({type(error).__name__}). Nothing was changed."
@@ -836,9 +844,16 @@ def _computers(db: sqlite3.Connection) -> list[_Entry]:
     entries = []
     rows = db.execute("SELECT * FROM compute_devices ORDER BY position, id").fetchall()
     for number, row in enumerate(rows, 1):
-        where, here = _address(row["base_url"])
-        message = f'"{_shown(row["name"])}" at {where} thinks for Pebbo and gets what people say.'
-        message += f" {_LOOPBACK}" if here else ""
+        if usable_address(row["base_url"]) is None:
+            # Pebbo does not use, contact or repeat such an address (decision 147).
+            message = (
+                f'"{_shown(row["name"])}" has an address from before that Pebbo no longer accepts and '
+                "does not show. It gets nothing until you enter its address again in the control centre."
+            )
+        else:
+            where, here = _address(row["base_url"])
+            message = f'"{_shown(row["name"])}" at {where} thinks for Pebbo and gets what people say.'
+            message += f" {_LOOPBACK}" if here else ""
         remove = ("DELETE FROM compute_devices WHERE id = ?", (row["id"],))
         entries.append(_Entry(Item(f"computer-{number}", "warning", message), (remove,)))
     return entries or [_Entry(Item("computers", "ok", "No other computer thinks for Pebbo."))]

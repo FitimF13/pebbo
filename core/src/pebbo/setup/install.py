@@ -84,7 +84,9 @@ def run_setup(
     standing = restored.standing(data_dir / DATABASE)
     if standing != "free" and (options.home_assistant_url or options.managed_home or options.download_models):
         raise SetupError(f"{restored.why_not(standing)} Until then setup only changes its settings.")
-    stored = settings.load(data_dir)
+    # A stored value an earlier version accepted may be replaced or removed here, and only here,
+    # and only the one this call names. Every other stored value still has to be usable.
+    stored = settings.load(data_dir, replacing=[*options.changes, *options.unset])
     target = stored.changed(options.changes, options.unset)
     steps = [
         directory,
@@ -180,13 +182,24 @@ def _settings_step(
             ) from None
 
     names = [name for name in settings.SETTINGS if stored.values.get(name) != target.values.get(name)]
-    names += [name for name in stored.unknown if name not in target.unknown]
+    # Also what Pebbo does not know, and a value it no longer accepts and therefore never read.
+    left = target.document.get("settings", {})
+    names += [name for name in stored.document.get("settings", {}) if name not in left and name not in names]
     if stored.exists and not names:
         return _Step("settings", "unchanged", f"Keep {settings.FILE_NAME}.")
     details = ", ".join(_describe(name, target.values) for name in names) or "defaults only"
     if stored.exists:
         message = f"Change {details}. The previous file stays as {settings.FILE_NAME}.bak."
-        return _Step("settings", "changed", message, save)
+        # Pebbo never read these values, and the copy is the only place that still has them.
+        before = stored.document.get("settings", {})
+        dropped = [name for name in names if name in before and name not in stored.values]
+        dropped = [name for name in dropped if name in settings.SETTINGS]
+        notes = (
+            f"{settings.FILE_NAME}.bak still holds the earlier value of {', '.join(dropped)}, which Pebbo "
+            "no longer accepts and does not read. Pebbo does not delete it. Delete that file yourself once "
+            "you no longer need the value, for example if it contains a password.",
+        )
+        return _Step("settings", "changed", message, save, notes if dropped else ())
     return _Step("settings", "created", f"Create {settings.FILE_NAME}: {details}.", save)
 
 

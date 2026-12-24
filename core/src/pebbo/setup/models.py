@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from pebbo.config import VoiceConfig
-from pebbo.models_router import has_model, listed_models, model_available
+from pebbo.models_router import has_model, listed_models, model_available, usable_address
 from pebbo.setup import home
 from pebbo.setup.home import SetupError
 
@@ -36,18 +36,32 @@ def on_this_computer(base_url: str) -> bool:
     return urlsplit(base_url).hostname in LOOPBACK
 
 
-def compute_devices(database: Path) -> list[tuple[str, str]]:
-    """Address and model of the other computers the owner added. Does not change the database."""
+def _stored_devices(database: Path) -> list[tuple[int, str | None, str]]:
+    """Number, address and model of the stored compute devices. Does not change the database.
+
+    The address is missing when it is one Pebbo no longer accepts: it is not handed on, so no
+    caller can contact or report it.
+    """
     if not database.exists():
         return []
     try:
         with closing(home.read_only(database)) as connection:
             if not home.has_table(connection, "compute_devices"):
                 return []
-            rows = connection.execute("SELECT base_url, model FROM compute_devices ORDER BY position, id")
-            return [(row["base_url"], row["model"]) for row in rows]
+            rows = connection.execute("SELECT id, base_url, model FROM compute_devices ORDER BY position, id")
+            return [(row["id"], usable_address(row["base_url"]), row["model"]) for row in rows]
     except sqlite3.Error:  # Reported by the doctor's database check.
         return []
+
+
+def compute_devices(database: Path) -> list[tuple[str, str]]:
+    """Address and model of the other computers the owner added and Pebbo may ask."""
+    return [(url, model) for _number, url, model in _stored_devices(database) if url is not None]
+
+
+def waiting_devices(database: Path) -> list[int]:
+    """The numbers of stored compute devices whose address the owner must enter again."""
+    return [number for number, url, _model in _stored_devices(database) if url is None]
 
 
 def prepare_language_model(config: VoiceConfig, database: Path) -> str:

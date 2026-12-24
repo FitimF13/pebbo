@@ -1,15 +1,44 @@
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import { useI18n, type Messages } from '../i18n';
 import { computeApi, ollamaUrl, type ComputeDevice } from './computeApi';
 import { ActionButton, Badge, Entry, FaceNote, Field, FormCard, Panel, RemoveButton } from './ui';
-import { useResource } from './useResource';
+import { useResource, type Run } from './useResource';
 
 const REFRESH_MS = 5000;
 
 function statusText(device: ComputeDevice, t: Messages): string {
+  if (device.needs_address) return t.compute.needsAddress;
   if (device.active) return t.compute.thinksHere;
   if (device.reachable === null) return t.compute.checking;
   return device.reachable ? t.compute.standby : t.compute.unreachable;
+}
+
+/** Where the owner enters the address of a computer again, after an update that no longer accepts the stored one. */
+function NewAddress({ device, run }: { device: ComputeDevice; run: Run }) {
+  const { t } = useI18n();
+  const [address, setAddress] = useState('');
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!address.trim()) return;
+    if (await run(() => computeApi.setAddress(device.id, ollamaUrl(address)), t.compute.addressSaved(device.name))) setAddress('');
+  }
+
+  return (
+    <form className="inline-form" onSubmit={(event) => void save(event)}>
+      <input
+        aria-label={t.compute.newAddress(device.name)}
+        value={address}
+        onChange={(event) => setAddress(event.target.value)}
+        inputMode="url"
+        autoComplete="off"
+        placeholder="http://192.168.1.30"
+      />
+      <button type="submit" className="button button-primary" disabled={!address.trim()}>
+        {t.compute.saveAddress}
+      </button>
+    </form>
+  );
 }
 
 /** The computers Pebbo thinks on, in the order Pebbo tries them. */
@@ -56,10 +85,9 @@ export function Compute() {
                     </>
                   }
                 >
-                  <p className={device.reachable === false ? 'entry-problem' : 'entry-meta'}>{statusText(device, t)}</p>
-                  <p className="entry-meta">
-                    {device.model} · {device.base_url}
-                  </p>
+                  <p className={device.reachable === false || device.needs_address ? 'entry-problem' : 'entry-meta'}>{statusText(device, t)}</p>
+                  <p className="entry-meta">{device.needs_address ? device.model : `${device.model} · ${device.base_url}`}</p>
+                  {device.needs_address && <NewAddress device={device} run={resource.run} />}
                 </Entry>
               ))}
             </ol>

@@ -222,10 +222,12 @@ def _doctor(arguments: argparse.Namespace, data_dir: Path) -> int:
     from pebbo.setup.home import managed_home_stack
 
     invalid = settings.invalid_variables(os.environ)
-    for variable in invalid:  # Reported, and set aside so the other checks can still run.
+    for variable in invalid:  # Reported, and set aside so the configuration can be read at all.
         del os.environ[variable]
     if not restored.is_work_directory(data_dir):
-        with contextlib.suppress(settings.SettingsError):  # The doctor reports it and uses the defaults.
+        # The doctor reports unusable settings. It then checks nothing that depends on a setting,
+        # so the defaults that are left here stand in for nothing the owner configured.
+        with contextlib.suppress(settings.SettingsError):
             settings.apply(settings.load(data_dir).values, os.environ)
     report = run_doctor(data_dir, os.environ, list(invalid.values()), managed_home_stack())
     print(report.as_json() if arguments.json else report.as_text())
@@ -455,7 +457,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ) from None
         return _serve() if arguments.command == "serve" else _download_models()
     except (settings.SettingsError, SetupError) as error:
-        problems, code = getattr(error, "problems", [str(error)]), 2
+        problems, code = list(getattr(error, "problems", [str(error)])), 2
+        if getattr(error, "unusable", None):
+            # A value an earlier version stored. It is not repeated, so say how to replace it.
+            problems.append(
+                "Store a value Pebbo accepts with 'pebbo setup --set NAME=VALUE' or remove the "
+                "setting with 'pebbo setup --unset NAME'."
+            )
     except Exception as error:
         if arguments.command not in ("setup", "doctor", "secrets", "backup"):
             raise
