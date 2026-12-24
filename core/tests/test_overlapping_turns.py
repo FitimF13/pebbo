@@ -507,6 +507,81 @@ def test_what_was_lost_is_not_replaced_by_a_fact_that_fits_less(slow: Slow) -> N
     scene(play, slow)
 
 
+@pytest.mark.parametrize(
+    ("fact", "lost", "text", "gone"),
+    [
+        # They name what was lost. The fact only shares a part of that word.
+        (
+            "Spielt Fussball",
+            "Merk dir, dass mein Fussballtraining am Dienstag ist.",
+            "Vergiss das mit dem Fussballtraining.",
+            False,
+        ),
+        (
+            "Hat Angst vor dem Zahnarzt",
+            "Merk dir meinen Zahnarzttermin.",
+            "Vergiss das mit dem Zahnarzttermin.",
+            False,
+        ),
+        (OLD, "Merk dir, dass die Kaffeemaschine kaputt ist.", "Vergiss das mit der Kaffeemaschine.", False),
+        (OLD, "Die Kaffeemaschine geht nicht mehr.", "Vergiss das mit der Kaffeemaschine.", False),
+        # One word fits what was lost, another one the fact, so nobody can tell.
+        (OLD, "Merk dir, dass ich Tee mag.", "Vergiss das mit dem Tee und dem Kaffee.", False),
+        # They name the fact, and what was lost only has a longer word for it.
+        (OLD, "Merk dir, dass die Kaffeemaschine kaputt ist.", ABOUT_COFFEE, True),
+        ("Spielt Fussball", "Merk dir mein Fussballtraining.", "Vergiss das mit dem Fussball.", True),
+        ("Mag Hunde", "Merk dir, dass ich Angst vor Hunden habe.", "Vergiss das mit den Hunden.", True),
+        # A correction that failed repeats the words of the fact. It did not lose another one.
+        ("Trinkt Kaffee", "Ich trinke keinen Kaffee mehr.", "Vergiss, dass ich Kaffee trinke.", True),
+        (OLD, "Ich trinke keinen Kaffee mehr.", ABOUT_COFFEE, True),
+        # A limit: "trinke" is only in what was lost (docs/forgetting.md).
+        (OLD, "Ich trinke keinen Kaffee mehr.", "Vergiss, dass ich Kaffee trinke.", False),
+        # Taking the correction back is not a request to forget the fact.
+        ("Trinkt Kaffee", "Ich trinke keinen Kaffee mehr.", "Vergiss, dass ich keinen Kaffee trinke.", False),
+        # Of a sentence that also asked to forget something, only the rest was lost.
+        (
+            OLD,
+            "Vergiss den Tee und merk dir, dass ich Kaffee mit Milch trinke.",
+            "Vergiss das mit dem Kaffee mit Milch.",
+            False,
+        ),
+        (
+            "Mag Tee",
+            "Vergiss den Tee und merk dir, dass ich Kaffee mit Milch trinke.",
+            "Vergiss den Tee.",
+            True,
+        ),
+    ],
+)
+def test_after_a_failure_the_words_of_the_request_decide_which_one_is_meant(
+    slow: Slow, fact: str, lost: str, text: str, gone: bool
+) -> None:
+    async def play(room: Room) -> None:
+        for known in room.store.facts(room.sara.id):  # The room starts with one about the dentist.
+            room.store.forget_memory(known, epoch=room.sara.voice_epoch)
+        await remember(room, slow, room.sara.id, fact)
+        await fails(room, slow, room.sara.id, lost)
+        for _ in range(1 if gone else 2):  # Repeating it makes nothing clearer.
+            said = await asks(room, slow, text, fact)
+            assert said == [f"Okay, vergessen: {fact}." if gone else f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}"]
+        assert (fact in room.facts(room.sara)) is not gone
+
+    scene(play, slow)
+
+
+def test_what_was_lost_counts_until_something_else_was_stored(slow: Slow) -> None:
+    text = "Vergiss das mit dem Fussballtraining."
+
+    async def play(room: Room) -> None:
+        await remember(room, slow, room.sara.id, "Spielt Fussball")
+        await fails(room, slow, room.sara.id, "Merk dir, dass mein Fussballtraining am Dienstag ist.")
+        assert await asks(room, slow, text, "Spielt Fussball") == [f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}"]
+        await remember(room, slow, room.sara.id, "Mag Tee")
+        assert await asks(room, slow, text, "Spielt Fussball") == ["Okay, vergessen: Spielt Fussball."]
+
+    scene(play, slow)
+
+
 def test_a_request_to_forget_that_failed_can_be_repeated(slow: Slow) -> None:
     text = "Vergiss das mit dem Kaffee und dem Tee."
 

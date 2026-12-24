@@ -1,8 +1,10 @@
 """Whether a sentence asks Pebbo to forget what the person said (decisions 101 and 111).
 
-This decides which quotes from conversations Pebbo keeps using. It never starts or chooses an
-action: that is up to the action agent (``pebbo.voice.actions``). Only the ``forget`` tool, once
-chosen, asks :func:`read_request` whether the sentence itself gives a reason to delete that fact.
+This decides which quotes from conversations Pebbo keeps using, whether the action agent chose a tool
+or not (:func:`gives_up_quotes`, used by ``pebbo.voice.summary``). It never starts or chooses an action:
+that is up to the action agent (``pebbo.voice.actions``). Once the ``forget`` tool is chosen, it asks
+:func:`read_request` whether the sentence itself gives a reason to delete that fact, and
+``pebbo.voice.sentences`` asks that :class:`Request` whether an earlier sentence may be meant instead.
 
 "Lösch die Erinnerung" and "Lösch das wieder" use the same verb, so what matters is what is to be
 forgotten or deleted. A reminder, a light or an entry of a list is an ordinary request. Anything
@@ -249,21 +251,36 @@ _MAY_ASK = re.compile(
 _WANTED_GONE = re.compile(r"\b(?:soll|sollte|muss|kann|should|must|has to|can)\b.*\b(?:weg|raus|gone)\b")
 _WRONG = re.compile(r"\b(?:falsch|gelogen|wrong|a lie)\b")
 _RIGHT = re.compile(r"\b(?:stimmt|wahr|true|right)\b")
-# Who may know something. That is a wish about the quotes, not one to delete a fact.
+# Who may know something. That is a wish about the quotes, not one to delete a fact. "Das ist privat" is
+# one, "Meine private Nummer ist neu" is not. Nor is "Im Bad geht kein Licht an".
+_HIDDEN = r"(?:privat|private[mnrs]?|privatsache|geheim|geheime[mnrs]?|geheimnis|secret)"
 _PRIVATE = re.compile(
-    r"\b(?:privat\w*|private|secret|geheim\w*|none of (?:your|their|his|her) business)\b"
-    r"|\bgeht\b.*\b(?:niemand\w*|kein\w*|nichts)\b.*\ban$"
+    rf"\b(?:das|es|that|this|it)(?:'s| ist| bleibt| war| is| stays| was)\b.*\b{_HIDDEN}\b"
+    rf"|(?:\S (?:ist|sind|bleibt|bleiben|war|is|are|stays|was) (?:\w+ )?|^(?:\w+ )?){_HIDDEN}$"
+    rf"|\b{_HIDDEN} (?:bleib|halt|behalt|behand)\w*"
+    rf"|\b(?:bleib\w*|(?:be)?halt\w*|behand\w*|keep|stay)\b.*\b{_HIDDEN}$"
+    r"|\b(?:none of [\w']+|(?:nobody|no one)(?: else)?'s) business\b"
+    r"|\bgeh(?:t|en)\b.*\b(?:niemand\w*|kein(?:en|em)|\w+ nichts)\b.*\ban$"
 )
-_KNOWS = (
-    r"(?:know\w*|kenn\w*|hear\w*|find out|remember\w*|save\w*|store\w*|wiss\w*|weiss|erfähr\w*|erfahren"
-    r"|hör\w*|\w*speicher\w*|merk\w*)\b"
+# "merk dir das" is not among them: that asks Pebbo to know something.
+_KNOWS = re.compile(
+    r"\b(?:know\w*|kenn\w*|hear\w*|find out|remember\w*|save\w*|store\w*|wiss\w*|weisst?|erfähr\w*|erfahren"
+    r"|hör\w*|\w*speicher(?:n|s?t)|merk(?:en|s?t))\b"
+    # "dass Tom das nicht wissen darf"
+    r"(?: (?:darf\w*|dürf\w*|soll\w*|muss|braucht)\b)?"
 )
-_WHO_KNOWS = re.compile(rf"\b{_KNOWS}")
-_ANYONE = re.compile(
-    r"\b(?:niemand\w*|keiner|jemand\w*|nobody|no one|anyone|anybody|someone|somebody|(?:any|every)one else)\b"
+# That someone wants or allows it. "Tom weiss nicht, wo ..." only tells what is.
+_WANTING = r"\b(?:will|wollen|möchten?|mag|hätten?|want|like)\b"
+_WANTS_KNOWN = re.compile(
+    rf"{_WANTING}.*\bdass (?!(?:ich|wir|man)\b)|\b(?:want|like)\b(?! to\b)"
+    r"|\b(?:darf\w*|dürf\w*|soll\w*|muss|brauch\w*|(?:should|must|may|need)(?:n't)?|needs|ha(?:s|ve) to)\b"
 )
-# "Ich weiss nicht, ob ...", "I can't hear the music" are about the speaker.
-_I_KNOW = re.compile(rf"\b(?:ich|wir|i|we)(?: (?!dass\b|that\b)\S+){{0,3}} {_KNOWS}|\b{_KNOWS} (?:ich|wir)\b")
+# "Ich darf das nicht wissen", "I don't need to know" are about the speaker.
+_I_MAY = re.compile(
+    r"\b(?:ich|wir|man|i|we) (?:(?:don't|never) )?"
+    r"(?:darf|dürfen|sollt?e?n?|muss|müssen|brauch\w*|(?:should|must|may|need|have)(?:n't)?)\b"
+    r"|\b(?:darf|dürfen|sollt?e?n?|muss|müssen|brauch\w*) (?:ich|wir|man)\b"
+)
 # Where the reason starts when nobody wrote a comma: "Cancel the reminder because I ...".
 _SUBJECT = re.compile(r"(?:ich|wir|er)|(?:i|we|he|she|they)(?:'\w+)?")
 _BECAUSE = _words("because since as cause weil denn")
@@ -276,6 +293,7 @@ _PLACES = 6
 _NO_LONGER = re.compile(r"\bmehr\b|\banymore\b|\bany more$|\bno longer\b")
 # Not "keiner": "spielt keiner mehr Tennis" is about other people.
 _NO = re.compile(r"nicht|kein(?:e|en|em|es)?|not|no")
+_DENYING = _words("nichts nothing nie niemals never niemand niemanden niemandem keiner nobody none")
 _CORRECTING = _words("ich wir i we dass that mehr anymore any more longer") | _ARTICLES
 _WE = _words("ich wir i we")
 _HAVE_OR_BE = {
@@ -827,7 +845,8 @@ class Request:
 
     # It asks to forget something the person told Pebbo: "vergiss das", "das mit dem Kaffee soll weg".
     asks: bool
-    # It asks for that, or to keep something secret. Then no quote is used any more.
+    # It asks for that, or to keep something secret. Then no quote is used any more, see
+    # :func:`gives_up_quotes`.
     gives_up_quotes: bool
     # Something is explicitly not to be forgotten or deleted: "Vergiss nicht, dass ...".
     keeps: bool
@@ -849,6 +868,8 @@ class Request:
     statements: tuple[str, ...]
     # The only thing it says besides requests. That may be a correction.
     statement: str
+    # Whether what is to be forgotten is itself negated: "Vergiss, dass ich keinen Kaffee mag".
+    negated: bool
 
     def allows_deleting(self, what: str) -> bool:
         """Whether a fact that the agent describes as ``what`` may be deleted after this sentence.
@@ -885,6 +906,21 @@ class Request:
         """Whether the sentence itself leads to this fact. A bare "Vergiss das" does not."""
         return self.everything or self.states(fact) or (self.names_topic and bool(self.covers(fact)))
 
+    def names_rather(self, lost: str, fact: str) -> bool:
+        """Whether it names what the sentence ``lost`` was about at least in part better than ``fact``.
+
+        "Fussballtraining" is a word of "Mein Fussballtraining ist am Dienstag". "Spielt Fussball" only
+        shares a part of it. What ``lost`` itself asked to forget is no fact that could be meant.
+        """
+        request = read_request(lost)
+        words = content_words(lost) - (request.topic if request.asks else frozenset())
+        known = content_words(fact)
+        if any(_closeness(word, words) > _closeness(word, known) for word in self.topic):
+            return True
+        # "Vergiss, dass ich keinen Kaffee trinke" does not name "Trinkt Kaffee".
+        denied = _is_negative(_tokens(lost)) and not _is_negative(_tokens(fact))
+        return bool(words) and self.negated and denied
+
     def protects(self, fact: str) -> bool:
         """Whether a stored fact must stay, whatever words the agent used for it.
 
@@ -910,7 +946,17 @@ _NOTHING_SAID = Request(
     excludes=False,
     statements=(),
     statement="",
+    negated=False,
 )
+
+
+def gives_up_quotes(text: str) -> bool:
+    """Whether a sentence is a reason to use none of the person's quotes any more.
+
+    The same rule with and without the ``forget`` tool. Only a turn without any words says nothing here,
+    while a tool that is called without a sentence was asked for by its caller.
+    """
+    return bool(text.strip()) and read_request(text).gives_up_quotes
 
 
 def read_request(text: str) -> Request:
@@ -924,9 +970,14 @@ def read_request(text: str) -> Request:
     given_up = asks_to_forget(text)
 
     # On its own a clause may look like a request: "my parents are old and | forget things".
-    others = not whole and any(
-        word in _ENGLISH and _is_about_others(_lead(words[max(0, i - _REACH) : i]), words[i + 1 : i + _REACH])
-        for i, word in enumerate(words)
+    # And "vergiss es" on its own is one, but not in "Vergiss es, ich mach das selbst".
+    others = not whole and (
+        _MYSELF.search(joined) is not None
+        or any(
+            word in _ENGLISH
+            and _is_about_others(_lead(words[max(0, i - _REACH) : i]), words[i + 1 : i + _REACH])
+            for i, word in enumerate(words)
+        )
     )
     forgets = whole or (not others and any(True in _verbs(clause) for clause in clauses))
 
@@ -944,7 +995,8 @@ def read_request(text: str) -> Request:
     wanted: list[list[str]] = []  # The clauses that ask to forget.
     besides: list[list[str]] = []
     for clause in clauses:
-        kept = _KEEP_IT.search(" ".join(clause)) is not None
+        # "Keep that private" is no "keep that".
+        kept = _KEEP_IT.search(" ".join(clause)) is not None and not _PRIVATE.search(" ".join(clause))
         keeps = keeps or kept
         kept = kept or _is_left_out(clause) or (_is_exception(clause) and (forgets or bool(previous)))
         is_spared = kept or _is_spared(clause, previous, forgets)
@@ -1003,6 +1055,7 @@ def read_request(text: str) -> Request:
         excludes=excludes,
         statements=() if asked else tuple(" ".join(clause) for clause in rest),
         statement=" ".join(rest[0]) if certain else "",
+        negated=any(map(_is_negative, wanted)),
     )
 
 
@@ -1061,10 +1114,22 @@ def _shared(words: Iterable[str], others: Iterable[str]) -> frozenset[str]:
     return frozenset(word for word in words if any(_same(word, other) for other in others))
 
 
+def _closeness(word: str, others: Iterable[str]) -> int:
+    """2 if ``word`` is one of ``others``, 1 if it only belongs together with one, 0 if it does not."""
+    others = tuple(others)
+    if any(_equal(word, other) for other in others):
+        return 2
+    return int(any(_same(word, other) for other in others))
+
+
+def _equal(first: str, second: str) -> bool:
+    return first.removesuffix("s") == second.removesuffix("s")
+
+
 def _same(first: str, second: str) -> bool:
     """Whether two words belong together, like "cat" and "cats", "Kaffee" and "Kaffeevorliebe" or
     "Allergie" and "allergisch"."""
-    if first.removesuffix("s") == second.removesuffix("s"):
+    if _equal(first, second):
         return True
     shorter = min(len(first), len(second))
     if shorter < 5:
@@ -1120,18 +1185,34 @@ def _is_taken_back(clause: list[str], asked: bool) -> bool:
 
 
 def _is_negative(words: Sequence[str]) -> bool:
-    return any(_NO.fullmatch(word) or word in ("nichts", "nothing") or word.endswith("n't") for word in words)
+    return any(_NO.fullmatch(word) or word in _DENYING or word.endswith("n't") for word in words)
 
 
 def _is_private(clauses: list[list[str]]) -> bool:
     """Whether it is about who may know something: "das geht niemanden etwas an"."""
-    text = " ".join(word for clause in clauses for word in clause)
-    if _PRIVATE.search(text):
-        return True
-    if not _WHO_KNOWS.search(text):
-        return False
-    negated = _is_negative(text.split())
-    return _ANYONE.search(text) is not None or (negated and not _I_KNOW.search(text))
+    sentences: list[list[str]] = []
+    for clause in clauses:
+        if _PRIVATE.search(" ".join(clause)):
+            return True
+        # "Ich will nicht, | dass jemand davon weiss" is one wish.
+        if sentences and clause[0] in ("dass", "that") and re.search(_WANTING, " ".join(sentences[-1])):
+            sentences[-1] += clause
+        else:
+            sentences.append(list(clause))
+    return any(_may_not_know(" ".join(sentence)) for sentence in sentences)
+
+
+def _may_not_know(text: str) -> bool:
+    """ "Tom darf nichts davon wissen", "I don't want anyone to know", not "Tom weiss nicht, wo ..."."""
+    text = _I_MAY.sub(" ", text)
+    start = 0
+    for known in _KNOWS.finditer(text):
+        wish, start = text[start : known.end()], known.end()
+        # What the kids should not hear is the music, and no secret.
+        heard = known.group().startswith(("hör", "hear")) and any(any(_thing(w)[:2]) for w in wish.split())
+        if _is_negative(wish.split()) and _WANTS_KNOWN.search(wish) and not heard:
+            return True
+    return False
 
 
 def _is_no_longer(statement: str, fact: str) -> bool:

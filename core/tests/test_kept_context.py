@@ -129,6 +129,59 @@ def test_the_chat_honours_a_request_to_forget_only_for_the_person(chat: Chat, tu
     assert FOOTBALL in used(chat.store, chat.alex) and withdrawn(chat.store, chat.alex) == ""
 
 
+NOT_FOR_OTHERS = [
+    "Das geht niemanden etwas an.",
+    "Das mit dem Kaffee soll weg.",
+    "Tom darf nichts vom Zahnarzt wissen.",
+    "That's nobody's business.",
+    "What I said about the coffee is not true.",
+    "I don't want anyone to know about the dentist.",
+]
+
+
+@pytest.mark.parametrize("text", NOT_FOR_OTHERS)
+def test_a_private_wish_counts_without_the_forget_tool(chat: Chat, text: str) -> None:
+    fact = chat.store.add_memory(chat.sara.id, "fact", "Mag Kaffee")
+    assert FOOTBALL in chat.write("Wie spät ist es?")
+    context = chat.write(text)  # The action agent chooses nothing.
+    assert FOOTBALL not in context and SAILING not in context
+    assert used(chat.store, chat.sara) == "" and chat.store.memory_by_id(fact.id) is not None
+    assert FOOTBALL in used(chat.store, chat.alex)
+
+
+@pytest.mark.parametrize("seconds", [2.0, 0.8])
+@pytest.mark.parametrize("text", NOT_FOR_OTHERS)
+def test_a_private_wish_counts_by_voice_without_the_forget_tool(text: str, seconds: float) -> None:
+    async def play(room: Room) -> None:
+        for person in (room.sara, room.alex):
+            quote(room.store, person, SAILING)
+        await room.turn(room.sara.id, FOOTBALL)
+        await room.turn(room.sara.id if seconds > 1 else GUEST, text, seconds)
+        assert used(room.store, room.sara) == ""
+        await room.turn(room.sara.id, COFFEE)
+        room.end()
+
+    room = scene(play)
+    # Neither what was said before it nor the wish itself is quoted later. What follows an unclear voice
+    # is not quoted either.
+    assert room.quotes(room.sara) == ([f"Sara sagte: «{COFFEE}»"] if seconds > 1 else [])
+    assert SAILING in withdrawn(room.store, room.sara) and SAILING in used(room.store, room.alex)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tom weiss nicht, wo der Schlüssel ist.",
+        "Merk dir, dass Tom keine Nüsse essen darf.",
+        "Im Bad geht kein Licht an.",
+        "Tom doesn't know where the key is.",
+    ],
+)
+def test_an_ordinary_sentence_costs_no_context(chat: Chat, text: str) -> None:
+    assert FOOTBALL in chat.write(text) and FOOTBALL in chat.write("Danke")
+    assert withdrawn(chat.store, chat.sara) == ""
+
+
 @pytest.mark.parametrize("text", ["Sag bitte die Erinnerung ab.", "Cancel the reminder, please."])
 def test_a_wrongly_chosen_forget_tool_does_not_cost_the_context(chat: Chat, text: str) -> None:
     forget: Call = ("forget", {"what": "die Erinnerung"})

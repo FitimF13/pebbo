@@ -4,7 +4,13 @@ import time
 
 import pytest
 
-from pebbo.voice.forgetting import asks_to_forget, is_everyday_request, is_outdated, read_request
+from pebbo.voice.forgetting import (
+    asks_to_forget,
+    gives_up_quotes,
+    is_everyday_request,
+    is_outdated,
+    read_request,
+)
 
 GERMAN_FORGET = """
 Vergiss das wieder.
@@ -724,6 +730,102 @@ REQUESTS = [
 ]
 
 
+# About who may know something, or that something should go: no verb for forgetting in it.
+PRIVATE = """
+Das geht niemanden etwas an.
+Das geht niemanden was an, okay?
+Das geht dich nichts an.
+Meine Termine gehen niemanden etwas an.
+Das ist privat.
+Das ist ganz privat, danke.
+Meine Adresse ist geheim.
+Das ist mein Geheimnis.
+Das soll geheim bleiben.
+Ich will, dass das privat bleibt.
+Halt das bitte geheim.
+Behalte das bitte geheim.
+Lösch die Erinnerung und behalte das geheim.
+Das mit dem Kaffee soll weg.
+Nein, das mit dem Kaffee kann weg.
+Das von meinem Bruder soll weg.
+Das mit dem Kaffee war gelogen.
+Das mit dem Kaffee stimmt nicht.
+Mach das Licht aus und das von meinem Bruder soll weg.
+Lösch die Erinnerung, das geht niemanden etwas an.
+Tom darf nichts vom Zahnarzt wissen.
+Tom soll das nicht erfahren.
+Merk dir, dass Tom das nicht wissen darf.
+Das braucht niemand zu wissen.
+Du sollst das mit dem Zahnarzt nicht mehr wissen.
+Ich will nicht, dass jemand davon hört.
+Ich möchte nicht, dass du meine Adresse kennst.
+Ich hätte gern, dass niemand davon erfährt.
+Meine Adresse soll nicht gespeichert bleiben.
+That's nobody's business.
+It's none of your business.
+That's private.
+My address is private.
+It's a secret.
+Keep that private, please.
+This should stay secret.
+What I said about the coffee is not true.
+That thing about the coffee should be gone.
+I don't want anyone to know about the dentist.
+I don't want you to know my address.
+Tom shouldn't know about that.
+Nobody needs to know that.
+Turn off the light. That's nobody's business.
+"""
+# The same words in ordinary sentences. Without a wish about who may know it they cost nothing.
+NOT_PRIVATE = """
+Tom weiss nicht, wo der Schlüssel ist.
+Mein Bruder kennt Bern nicht.
+Ich kenne niemanden in Zürich.
+Niemand weiss, wo die Katze ist.
+Kennst du jemanden, der Klavier spielt?
+Weiss jemand, wie spät es ist?
+Ich will heute keine laute Musik mehr hören.
+Die Kinder sollen abends keine laute Musik hören.
+Ich muss das nicht wissen.
+Man muss nicht alles wissen.
+Tom darf keine Nüsse essen, merk dir das.
+tom darf keine nüsse essen merk dir das
+Merk dir, dass Tom keine Nüsse essen darf.
+Merk dir, dass ich nicht in den Zoo will.
+Ich will, dass du dir merkst, dass Tom keine Nüsse isst.
+Jemand soll Tom sagen, dass ich ihn nicht hören kann.
+Im Bad geht kein Licht an.
+Im Bad geht keine Lampe an.
+Das Licht geht nicht an.
+Hier geht nichts mehr an.
+Leon kann nicht gut hören.
+Du musst wissen, dass ich keine Nüsse essen darf.
+Ich möchte, dass du dir merkst, dass wir nie Fisch essen.
+Speicher bitte, dass Tom nicht kommen soll.
+Ist die Strasse privat?
+Meine private Nummer hat sich geändert.
+Der Müll muss raus.
+Der Hund muss raus.
+Ich trinke keinen Kaffee mehr.
+Das stimmt nicht.
+Ja, lösch sie.
+Tom doesn't know where the key is.
+My kids don't know the way.
+I don't know anyone in Bern.
+Does anyone know what time it is?
+I don't want to know the score.
+I don't want to hear any music.
+Tom must not eat nuts, remember that.
+Remember that I should not eat nuts.
+Someone should know the answer.
+You should know that Tom can't eat nuts.
+I want you to remember that Tom doesn't eat nuts.
+Play the song Secret Garden.
+Is that beach private?
+I don't drink coffee anymore.
+"""
+
+
 def lines(*texts: str) -> list[str]:
     return [line for text in texts for line in text.strip().splitlines()]
 
@@ -738,10 +840,29 @@ def test_other_sentences_are_not_taken_for_one(text: str) -> None:
     assert not asks_to_forget(text)
 
 
+@pytest.mark.parametrize("text", lines(PRIVATE, GERMAN_FORGET, ENGLISH_FORGET, MORE_FORGET))
+def test_what_gives_up_the_quotes_does_so_with_and_without_the_tool(text: str) -> None:
+    # The tool asks the request, everything else the function.
+    for said in (text, f"Hey Pebbo, {text}", text.lower()):
+        assert gives_up_quotes(said) and read_request(said).gives_up_quotes, said
+
+
+@pytest.mark.parametrize("text", lines(NOT_PRIVATE, GERMAN_KEEP, ENGLISH_KEEP, MORE_KEEP, EVERYDAY))
+def test_an_ordinary_sentence_costs_no_quotes(text: str) -> None:
+    for said in (text, f"Hey Pebbo, {text}"):
+        assert not gives_up_quotes(said) and not read_request(said).gives_up_quotes, said
+
+
+@pytest.mark.parametrize("text", ["", " ", "\n", "...", "?", "Hey Pebbo", "Ähm, ja."])
+def test_a_turn_without_any_words_costs_no_quotes(text: str) -> None:
+    """A tool that is called without a sentence was asked for by its caller. An empty turn asks nothing."""
+    assert not gives_up_quotes(text)
+
+
 @pytest.mark.parametrize("text", ["Lösch sie bitte.", "Ja, lösch ihn.", "Kannst du sie löschen?"])
 def test_a_word_for_something_named_before_is_left_to_the_action_agent(text: str) -> None:
     # After "Soll ich die Erinnerung löschen?" it is the reminder. The sentence alone cannot tell.
-    assert not asks_to_forget(text)
+    assert not asks_to_forget(text) and not gives_up_quotes(text)
     assert asks_to_forget(f"Ach, meine Adresse, {text}")
 
 
@@ -880,10 +1001,15 @@ def test_a_quote_is_outdated_only_if_it_is_about_what_was_corrected() -> None:
         "löschen ",
         "meine bitte vergessen ",
         "my kids forget ",
+        "ich will nicht dass ",
+        "das geht ",
+        "niemand weiss ",
+        "das soll nicht ",
     ],
 )
 def test_a_long_text_is_checked_quickly(text: str) -> None:
     started = time.perf_counter()
     asks_to_forget(text * 600)
     read_request(text * 600)
+    gives_up_quotes(text * 600)
     assert time.perf_counter() - started < 5

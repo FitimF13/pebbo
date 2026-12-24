@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from itertools import count
 
 from pebbo.store import Memory
-from pebbo.voice.forgetting import Request, read_request
+from pebbo.voice.forgetting import Request
 
 # How many sentences of a conversation are kept. Whoever says "das" means something said just before.
 _KEPT = 50
@@ -102,13 +102,11 @@ class Sentence:
         return False
 
     def _lost_fits_better(self, failed: Sentence, person_id: int, target: Memory, request: Request) -> bool:
-        """Whether this sentence names more of what ``failed`` could not store than of ``target``.
+        """Whether this sentence may name what ``failed`` could not store rather than ``target``.
 
-        Until something else was stored. A request to forget loses nothing and can be repeated.
+        Until something else was stored for the person.
         """
-        if not request.covers(target.text) < request.covers(failed.text) or read_request(failed.text).asks:
-            return False
-        return not any(
+        return request.names_rather(failed.text, target.text) and not any(
             later.memories
             for later in self._before()
             if later.began > failed.began and later.person_id == person_id

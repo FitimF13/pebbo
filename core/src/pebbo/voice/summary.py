@@ -17,7 +17,7 @@ from loguru import logger
 
 from pebbo.store import QUOTED_SUMMARY, Memory, Person, Store
 from pebbo.voice.brevity import split_sentences
-from pebbo.voice.forgetting import asks_to_forget, is_everyday_request, is_outdated
+from pebbo.voice.forgetting import gives_up_quotes, is_everyday_request, is_outdated
 from pebbo.voice.wake import GREETINGS, KNOWN_SPELLINGS
 
 # Words that make a sentence small talk only, not worth a summary.
@@ -79,7 +79,7 @@ def withdraw_if_asked(store: Store, person: Person | None, text: str) -> None:
     Which of them is meant is not guessed from the words. All of the person's quotes stay in
     the database, but none reaches the language model again.
     """
-    if person is not None and asks_to_forget(text):
+    if person is not None and gives_up_quotes(text):
         try:
             store.withdraw_summaries(person.id, epoch=person.voice_epoch)
         except LookupError:
@@ -141,7 +141,7 @@ def _statements(messages: Sequence[dict[str, Any]]) -> list[_Statement]:
             continue
         text = _without_wake_phrase(content)
         confirmed, after_answer, answered = message.get("confirmed") is True, answered, False
-        if message.get("forgets") or asks_to_forget(text):
+        if message.get("forgets") or gives_up_quotes(text):
             statements = []
             continue
         if _corrects(text):
