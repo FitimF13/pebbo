@@ -17,7 +17,7 @@ import weakref
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Protocol
 
 from loguru import logger
@@ -25,15 +25,14 @@ from loguru import logger
 from pebbo import clock
 from pebbo.presence import PresenceEvent, PresenceService, presence_for
 from pebbo.routines.model import Names, describe_action, describe_condition, describe_trigger
+from pebbo.routines.schedule import next_occurrence
+from pebbo.routines.schedule import scheduled_today as scheduled_today
 from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, RunResult, routine_book
-from pebbo.routines.sun import location, sun_times
 from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolContext, ToolRegistry
 
 # Says a text in every connected conversation and returns in how many.
 Speak = Callable[[str], Awaitable[int]]
-# A time trigger missed by more than this, for example while the computer slept, is skipped.
-CATCH_UP = timedelta(minutes=10)
 # A draft nobody said yes to is removed after this long. Its question is stale much earlier.
 DRAFT_SECONDS = 60 * 60
 NOT_APPROVED = "der Besitzer die Routine freigegeben hat"
@@ -310,45 +309,6 @@ class RoutineEngine:
         return {"ok": heard > 0, "outcome": "spoken" if heard else "no Pebbo connected"}
 
 
-def _scheduled(routine: Routine, day: datetime) -> datetime | None:
-    """When a time or sun routine is due on the day of ``day``, or ``None``."""
-    trigger = routine.trigger
-    weekdays = trigger.get("weekdays") or []
-    if weekdays and day.weekday() not in weekdays:
-        return None
-    if trigger["type"] == "time":
-        hour, minute = (int(part) for part in trigger["at"].split(":"))
-        return day.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    place = location()
-    if place is None or day.tzinfo is None:
-        return None
-    sunrise, sunset = sun_times(day.date(), place[0], place[1], day.tzinfo)
-    moment = sunrise if trigger["type"] == "sunrise" else sunset
-    if moment is None:
-        return None
-    return (moment + timedelta(minutes=int(trigger.get("offset_minutes", 0)))).replace(
-        second=0, microsecond=0
-    )
-
-
-def due_between(routine: Routine, after: datetime, until: datetime) -> datetime | None:
-    """The scheduled moment of a time or sun routine in ``(after, until]``, if any."""
-    day = after
-    while day.date() <= until.date():
-        moment = _scheduled(routine, day)
-        if moment is not None and after < moment <= until:
-            return moment
-        day = (day + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    return None
-
-
-def scheduled_today(routine: Routine, reference: datetime) -> datetime | None:
-    """When an active time or sun routine runs on the day of ``reference``."""
-    if routine.trigger["type"] not in ("time", "sunrise", "sunset"):
-        return None
-    return _scheduled(routine, reference)
-
-
 class RoutineScheduler:
     """Watches the triggers of all active routines and runs them.
 
@@ -427,15 +387,10 @@ class RoutineScheduler:
         previous, self._last_tick = self._last_tick, now
         if previous is not None:
             for routine in active:
-                if routine.trigger["type"] in ("time", "sunrise", "sunset"):
-                    # The last check can be a while ago. What was due before the routine became what
-                    # it is now was not for this version.
-                    changed = datetime.fromtimestamp(routine.changed_at, now.tzinfo)
-                    moment = due_between(routine, max(previous, now - CATCH_UP, changed), now)
-                    if moment is not None:
-                        text = describe_trigger(routine.trigger, Names(self.engine.store, None))[0]
-                        firing = Firing(text[:1].upper() + text[1:], by_clock=True)
-                        runs.append(await self._fire(routine, firing, now))
+                if next_occurrence(routine, self.book, now, previous=previous) is not None:
+                    text = describe_trigger(routine.trigger, Names(self.engine.store, None))[0]
+                    firing = Firing(text[:1].upper() + text[1:], by_clock=True)
+                    runs.append(await self._fire(routine, firing, now))
         return [run for run in runs if run is not None]
 
     async def _fire(self, routine: Routine, firing: Firing, now: datetime) -> RoutineRun | None:

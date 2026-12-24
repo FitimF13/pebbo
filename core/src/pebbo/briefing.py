@@ -17,7 +17,7 @@ from typing import Any
 from pebbo import clock
 from pebbo.calendars.storage import spoken_occurrence
 from pebbo.calendars.tools import appointments_sentence, day_occurrences
-from pebbo.routines.engine import scheduled_today
+from pebbo.routines.schedule import fold_label, next_occurrence
 from pebbo.routines.storage import routine_book
 from pebbo.store import Person, Store
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, speaker
@@ -74,11 +74,12 @@ def today_reminders(store: Store, person: Person, reference: datetime) -> list[t
 def today_routines(store: Store, person: Person, reference: datetime) -> list[tuple[datetime, str]]:
     """The person's active routines that still run today at a fixed time."""
     found = []
-    for routine in routine_book(store).routines(person.id, "active"):
-        moment = scheduled_today(routine, reference)
-        if moment is not None and moment >= reference:
+    book = routine_book(store)
+    for routine in book.routines(person.id, "active"):
+        moment = next_occurrence(routine, book, reference)
+        if moment is not None:
             found.append((moment, routine.name))
-    return sorted(found)
+    return sorted(found, key=lambda item: (item[0].timestamp(), item[1]))
 
 
 def briefing_text(store: Store, person: Person, reference: datetime | None = None) -> str:
@@ -97,7 +98,7 @@ def briefing_text(store: Store, person: Person, reference: datetime | None = Non
         items = [f"um {moment.strftime('%H:%M')} {text}" for moment, text in reminders[:_MAX_ITEMS]]
         parts.append(f"Erinnerungen: {_join(items)}.")
     if routines:
-        items = [f"um {moment.strftime('%H:%M')} «{name}»" for moment, name in routines[:_MAX_ITEMS]]
+        items = [f"um {moment:%H:%M}{fold_label(moment)} «{name}»" for moment, name in routines[:_MAX_ITEMS]]
         parts.append(f"Routinen: {_join(items)}.")
     return " ".join(parts)
 

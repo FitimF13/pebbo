@@ -316,6 +316,22 @@ class RoutineBook:
             rows = self._db.execute(query, values).fetchall()
         return [_run(row) for row in rows]
 
+    def attempted(self, routine: Routine, start: float, end: float) -> bool:
+        """Did the earlier occurrence already get its chance, even if a condition failed?"""
+        # Even if many dry runs have since pushed the run out of the log, effects still count.
+        if routine.last_run_at is not None and start <= routine.last_run_at < end:
+            return True
+        with self._lock:
+            return (
+                self._db.execute(
+                    "SELECT 1 FROM routine_runs JOIN routines ON routines.id = routine_runs.routine_id "
+                    "WHERE routine_id = ? AND uid = ? AND dry_run = 0 AND started_at >= ? AND started_at < ? "
+                    "LIMIT 1",
+                    (routine.id, routine.uid, start, end),
+                ).fetchone()
+                is not None
+            )
+
     def executed_since(self, routine_id: int, since: float) -> int:
         """How often the routine really acted since a point in time."""
         marks = ", ".join("?" for _ in EXECUTED)

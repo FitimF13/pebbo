@@ -44,6 +44,7 @@ from pebbo.routines.model import (
     normalise,
     people_referenced,
 )
+from pebbo.routines.schedule import fold_label, next_occurrence
 from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, routine_book
 from pebbo.routines.structure import RoutineRequest, Structurer
 from pebbo.routines.talk import OPEN_SECONDS, OpenQuestion, RoutineTalk
@@ -828,10 +829,16 @@ async def dry_run(engine: RoutineEngine, routine: Routine) -> tuple[str, Routine
 
     ``None`` if the routine was deleted in the meantime.
     """
-    run = await engine.run(routine, Firing("Probelauf"), clock.now(), dry_run=True)
+    now = clock.now()
+    run = await engine.run(routine, Firing("Probelauf"), now, dry_run=True)
     if run is None:
         return None
-    return _what_it_would_do(routine, run), run
+    text = _what_it_would_do(routine, run)
+    if routine.status == "active":
+        moment = next_occurrence(routine, engine.book, now, days_ahead=366)
+        if moment is not None:
+            text += f" Der nächste Termin ist {clock.spoken_datetime(moment, now)}{fold_label(moment)}."
+    return text, run
 
 
 def _what_it_would_do(routine: Routine, run: RoutineRun) -> str:
