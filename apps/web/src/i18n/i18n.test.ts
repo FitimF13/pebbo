@@ -1,0 +1,232 @@
+import { describe, expect, test } from 'vitest';
+import { CoreError, NotDelivered } from '../control/api';
+import { errorMessage } from './core';
+import { de } from './de';
+import { en } from './en';
+import { createFormat, localeFor } from './format';
+import { SPOKEN } from '../test/speech';
+import { wakesPebbo } from '../test/wake';
+import { detectLanguage, type Messages } from './index';
+
+/** A moment in local time, in seconds as the core sends it. */
+const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime() / 1000;
+
+/** Every text with its path. Texts with values are filled with a marker. */
+function texts(messages: object, marker: string | number = 7, path = ''): [string, string][] {
+  return Object.entries(messages).flatMap(([key, value]: [string, unknown]) => {
+    const name = `${path}${key}`;
+    if (typeof value === 'string') return [[name, value]];
+    if (typeof value === 'function') return [[name, String((value as (...values: unknown[]) => string)(marker, marker))]];
+    return texts(value as object, marker, `${name}.`);
+  });
+}
+
+test('picks the first language of the browser that Pebbo speaks, otherwise English', () => {
+  expect(detectLanguage(['fr-CH', 'de-CH', 'en'])).toBe('de');
+  expect(detectLanguage(['en-US', 'de'])).toBe('en');
+  expect(detectLanguage(['fr', 'it'])).toBe('en');
+  expect(detectLanguage([])).toBe('en');
+});
+
+test('both languages have every text with the same values', () => {
+  const german = texts(de);
+  const english = new Map(texts(en));
+  expect([...english.keys()].sort()).toEqual(german.map(([name]) => name).sort());
+  const values = (text: string) => (text.match(/\{\w+\}|7/g) ?? []).sort();
+  for (const [name, text] of german) {
+    // The German interface needs no note about German texts.
+    if (name !== 'routines.germanNote') expect(text, name).not.toBe('');
+    expect(english.get(name), name).not.toBe('');
+    expect(values(english.get(name)!), name).toEqual(values(text));
+  }
+  // Swiss spelling
+  expect(german.filter(([, text]) => text.includes('ß'))).toEqual([]);
+});
+
+/**
+ * What the page gives screen readers to say on their own while the microphone may be on: notices,
+ * questions, errors, the state and whatever it puts the focus on. Every name in it is `name`. Not in
+ * it: what is in entries, what the core is quoted with and what a screen reader adds beyond the kind
+ * of a title, area or button.
+ */
+function readOut(t: Messages, spoken: { title: string; area: string; button: string }, name: string): [string, string][] {
+  const { claims, people, memories, reminders, routines, calendar, devices, phones, integrations, compute, instances } = t;
+  const { actionOn, ...common } = t.common;
+  const { syncedCount, hint: _, ...calendarTexts } = calendar;
+  const { list: __, hint: ___, voiceKnown: ____, ...peopleTexts } = people;
+  const areas = {
+    claims: claims.label,
+    bodies: devices.title,
+    phones: phones.title,
+    sources: calendar.sources,
+    approvals: instances.approvals,
+    handoffs: instances.handoffs,
+  };
+  return [
+    ...Object.entries(t.control.sections).map(([id, { label }]): [string, string] => [`title.${id}`, `${label}, ${spoken.title}`]),
+    ...Object.entries(areas).map(([id, label]): [string, string] => [`area.${id}`, `${label}, ${spoken.area}`]),
+    ['calendar.synced', syncedCount(7)],
+    // The focus goes back to such a button after "no".
+    ...[common.remove, common.delete, phones.unpair, instances.disconnect].map((action): [string, string] => [
+      `button.${action}`,
+      `${actionOn(action, name)}, ${spoken.button}`,
+    ]),
+    ...texts(
+      {
+        announce: t.face.announce,
+        common,
+        errors: t.errors,
+        claims,
+        people: peopleTexts,
+        memories: { stored: memories.stored, deleted: memories.deleted, question: memories.deleteQuestion, also: memories.withdrawsSummaries },
+        reminders: { question: reminders.deleteQuestion },
+        routines: {
+          approved: routines.approved,
+          paused: routines.paused,
+          resumed: routines.resumed,
+          tested: routines.tested,
+          question: routines.deleteQuestion,
+        },
+        calendar: calendarTexts,
+        devices: { renamed: devices.renamed, paired: devices.paired, waiting: devices.waiting, question: devices.removeQuestion },
+        phones: { unpaired: phones.unpaired, over: phones.codeOver, question: phones.unpairQuestion, code: phones.codeFor },
+        integrations: {
+          added: integrations.added,
+          addedOnly: integrations.addedOnly,
+          nowConnected: integrations.nowConnected,
+          stillNotConnected: integrations.stillNotConnected,
+          question: integrations.removeQuestion,
+        },
+        compute: { added: compute.added, movedUp: compute.movedUp, question: compute.removeQuestion },
+        instances: { ...instances, empty: '', list: '' },
+      },
+      name,
+    ),
+  ];
+}
+
+/** What names a body or another instance. Both are called "Pebbo" until someone names them. */
+function aboutNew(t: Messages, button: string): string[] {
+  const { devices, instances, common } = t;
+  const name = 'Pebbo';
+  const actions: [string, string][] = [
+    [devices.rename, devices.named(name)],
+    [common.cancel, devices.named(name)],
+    [common.remove, devices.named(name)],
+    [instances.disconnect, instances.named(name)],
+  ];
+  return [
+    ...actions.map(([action, item]) => `${common.actionOn(action, item)}, ${button}`),
+    `${devices.deviceName}, ${name}`,
+    common.listGoesOn(name),
+    devices.renamed(name),
+    devices.removeQuestion(name),
+    instances.delivered(name),
+    instances.notDelivered(name),
+    instances.disconnectQuestion(name),
+    instances.disconnected(name),
+  ];
+}
+
+// Each text on its own, and for new bodies and instances two that follow each other. This is not a
+// promise about everything a screen reader says: the core joins short transcripts, recognition can
+// start in the middle of a text, and other names or orders can still wake Pebbo.
+describe('texts that are read out by themselves do not wake Pebbo', () => {
+  test('judged like the core does it', () => {
+    for (const text of ['Hey Pebbo', 'Pebbo, wie spät ist es?', 'Eipepo wie geht es', 'Pei Bo, hör mal zu', 'People, heading level 1']) {
+      expect(wakesPebbo(text), text).toBe(true);
+    }
+    for (const text of ['Pebbo', 'Entfernt: Pebbo.', 'Das hat nichts mit Pebbo zu tun', 'Guten Morgen zusammen', '']) {
+      expect(wakesPebbo(text), text).toBe(false);
+    }
+  });
+
+  test.each([
+    ['de', de],
+    ['en', en],
+  ] as const)('in %s', (language, messages) => {
+    const said = readOut(messages, SPOKEN[language], 'X');
+    expect(said.length).toBeGreaterThan(100);
+    expect(said.filter(([, text]) => /pebbo/i.test(text) || wakesPebbo(text))).toEqual([]);
+  });
+
+  test.each([
+    ['de', de],
+    ['en', en],
+  ] as const)('in %s, each on its own, even about something called "Pebbo"', (language, messages) => {
+    expect(readOut(messages, SPOKEN[language], 'Pebbo').filter(([, text]) => wakesPebbo(text))).toEqual([]);
+  });
+
+  test.each([
+    ['de', de],
+    ['en', en],
+  ] as const)('in %s, about a new body or instance also together with what is said before or after', (language, messages) => {
+    const others = readOut(messages, SPOKEN[language], 'X').map(([, text]) => text);
+    for (const text of aboutNew(messages, SPOKEN[language].button)) {
+      expect(text).toContain('Pebbo');
+      for (const other of [...others, ...aboutNew(messages, SPOKEN[language].button)]) {
+        expect(wakesPebbo(`${text} ${other}`), `${text} ${other}`).toBe(false);
+        expect(wakesPebbo(`${other} ${text}`), `${other} ${text}`).toBe(false);
+      }
+    }
+  });
+});
+
+describe('dates and times', () => {
+  const german = createFormat('de', 'de-CH');
+  const english = createFormat('en', 'en-GB');
+
+  test('follow the language and the region of the browser', () => {
+    expect(localeFor('en', ['de-CH', 'en-US'])).toBe('en-US');
+    expect(localeFor('en', ['de-CH'])).toBe('en-GB');
+    expect(localeFor('de', ['en-US', 'de'])).toBe('de-CH');
+    expect(german.day(at(23, 12))).toBe('Mittwoch, 23. Dezember');
+    expect(english.day(at(23, 12))).toMatch(/^Wednesday,? 23 December$/);
+    expect(german.time(at(23, 7, 5))).toBe('07:05');
+    expect(english.dateTime(at(23, 7, 5))).toContain('23/12/2026');
+  });
+
+  test('name close moments the way people do', () => {
+    const now = at(23, 23, 50);
+    expect(german.moment(at(24, 0, 10), now)).toBe('morgen um 00:10');
+    expect(english.moment(at(23, 23, 55), now)).toBe('today at 23:55');
+    expect(german.moment(at(27, 9), now)).toBe('Sonntag, 27. Dezember um 09:00');
+    expect(german.ago(at(23, 23, 45), now)).toBe('vor 5 Minuten');
+    expect(english.ago(at(23, 20, 50), now)).toBe('3 hours ago');
+    expect(english.ago(at(22, 9), now)).toBe('yesterday');
+    // A clock that runs ahead does not lead to a time in the future.
+    expect(german.ago(at(24, 1), now)).toBe('in dieser Minute');
+  });
+});
+
+describe('errors of the core', () => {
+  test('are translated when they are known', () => {
+    const error = new CoreError(409, 'Es gibt schon jemanden namens Sara.');
+    expect(errorMessage('en', en, error).text).toBe('There is already someone called Sara.');
+    expect(errorMessage('de', de, error).text).toBe('Es gibt schon jemanden namens Sara.');
+    expect(errorMessage('de', de, new CoreError(422, 'A person needs a name.')).text).toBe('Gib einen Namen ein.');
+  });
+
+  test('say who did not confirm a handoff', () => {
+    expect(errorMessage('en', en, new NotDelivered('Office'))).toEqual({
+      kind: 'generic',
+      text: 'The handoff may not have arrived: Office did not confirm it. It cannot be sent again. Ask before you prepare a new one.',
+    });
+  });
+
+  test('are quoted when they are not', () => {
+    const error = new CoreError(400, 'Etwas ganz Neues.');
+    expect(errorMessage('en', en, error)).toEqual({ kind: 'generic', text: en.errors.coreSays, original: 'Etwas ganz Neues.' });
+    expect(errorMessage('de', de, error)).toEqual({ kind: 'generic', text: 'Etwas ganz Neues.' });
+  });
+
+  test('say what kind of problem it is', () => {
+    const kind = (error: unknown) => errorMessage('en', en, error);
+    expect(kind(new TypeError('Failed to fetch'))).toEqual({ kind: 'unreachable', text: en.errors.unreachable });
+    expect(kind(new CoreError(502))).toEqual({ kind: 'unreachable', text: en.errors.unreachable });
+    expect(kind(new CoreError(403))).toEqual({ kind: 'forbidden', text: en.errors.forbidden });
+    expect(kind(new CoreError(404, 'Not Found'))).toEqual({ kind: 'missing', text: en.errors.missing });
+    expect(kind(new CoreError(422))).toEqual({ kind: 'generic', text: en.errors.invalid });
+    expect(kind(new CoreError(500, 'Internal Server Error'))).toEqual({ kind: 'generic', text: en.errors.server });
+  });
+});

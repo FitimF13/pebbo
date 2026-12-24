@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PebboState } from '../face/expressions';
 import { PebboConnection } from './connection';
+import { problemOf, type VoiceProblem } from './problems';
 import type { PebboEvent } from './rtvi';
 
 export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'error';
@@ -18,7 +19,7 @@ export function cleanCaption(text: string): string {
 
 export interface Pebbo {
   status: ConnectionStatus;
-  error?: string | undefined;
+  problem?: VoiceProblem | undefined;
   state: PebboState;
   muted: boolean;
   level: number;
@@ -41,7 +42,7 @@ const initialState: PebboState = {
 /** Connects to the Pebbo core and keeps the conversation state for the face. */
 export function usePebbo(): Pebbo {
   const [status, setStatus] = useState<ConnectionStatus>('idle');
-  const [error, setError] = useState<string>();
+  const [problem, setProblem] = useState<VoiceProblem>();
   const [state, setState] = useState<PebboState>(initialState);
   const [muted, setMuted] = useState(false);
   const [level, setLevel] = useState(0);
@@ -51,6 +52,7 @@ export function usePebbo(): Pebbo {
   const audio = useRef<HTMLAudioElement | undefined>(undefined);
   const meter = useRef<{ context: AudioContext; frame: number } | undefined>(undefined);
   const linger = useRef(0);
+  const mutedRef = useRef(false);
 
   const handleEvent = useCallback((event: PebboEvent) => {
     switch (event.kind) {
@@ -75,7 +77,11 @@ export function usePebbo(): Pebbo {
         setState((current) => ({ ...current, emotion: event.emotion }));
         break;
       case 'wake':
-        setState((current) => ({ ...current, awake: event.awake }));
+        // Nobody is waiting for an answer any more once the conversation is over.
+        setState((current) => ({ ...current, awake: event.awake, thinking: event.awake && current.thinking }));
+        break;
+      case 'ignored':
+        setState((current) => ({ ...current, thinking: false }));
         break;
       case 'heard':
         setHeard(event.text);
@@ -122,23 +128,47 @@ export function usePebbo(): Pebbo {
     [stopMeter],
   );
 
-  const stop = useCallback(() => {
+  const mute = useCallback((next: boolean) => {
+    mutedRef.current = next;
+    connection.current?.setMuted(next);
+    setMuted(next);
+  }, []);
+
+  const disconnect = useCallback(() => {
     connection.current?.disconnect();
     connection.current = undefined;
+    window.clearTimeout(linger.current);
     stopMeter();
     if (audio.current) audio.current.srcObject = null;
     setState(initialState);
-    setStatus('idle');
-    setMuted(false);
+    setHeard('');
+    setSays('');
   }, [stopMeter]);
+
+  const stop = useCallback(() => {
+    disconnect();
+    setStatus('idle');
+    setProblem(undefined);
+    mute(false);
+  }, [disconnect, mute]);
+
+  /** Ends the conversation with a reason. A muted microphone stays muted when Pebbo wakes up again. */
+  const fail = useCallback(
+    (reason: VoiceProblem) => {
+      disconnect();
+      setStatus('error');
+      setProblem(reason);
+    },
+    [disconnect],
+  );
 
   const start = useCallback(async () => {
     setStatus('connecting');
-    setError(undefined);
+    setProblem(undefined);
     const player = audio.current ?? new Audio();
     player.autoplay = true;
     audio.current = player;
-    const next = new PebboConnection({
+    const next: PebboConnection = new PebboConnection({
       onEvent: handleEvent,
       onAudio: (stream) => {
         player.srcObject = stream;
@@ -146,34 +176,28 @@ export function usePebbo(): Pebbo {
         startMeter(stream);
       },
       onClosed: () => {
-        if (connection.current === next) stop();
+        if (connection.current === next) fail('lost');
+      },
+      onMicrophoneLost: () => {
+        if (connection.current === next) fail('microphone-missing');
       },
     });
+    next.setMuted(mutedRef.current);
     connection.current = next;
     try {
       await next.connect();
+      if (connection.current !== next) return;
       setState((current) => ({ ...current, connected: true }));
       setStatus('connected');
     } catch (cause) {
       next.disconnect();
-      connection.current = undefined;
-      setStatus('error');
-      setError(
-        cause instanceof DOMException && cause.name === 'NotAllowedError'
-          ? 'Pebbo darf das Mikrofon nicht benutzen. Erlaube den Zugriff in den Browser-Einstellungen.'
-          : 'Pebbo ist gerade nicht erreichbar. Läuft der Pebbo-Kern?',
-      );
+      if (connection.current === next) fail(problemOf(cause));
     }
-  }, [handleEvent, startMeter, stop]);
+  }, [handleEvent, startMeter, fail]);
 
-  const toggleMute = useCallback(() => {
-    setMuted((current) => {
-      connection.current?.setMuted(!current);
-      return !current;
-    });
-  }, []);
+  const toggleMute = useCallback(() => mute(!mutedRef.current), [mute]);
 
   useEffect(() => () => connection.current?.disconnect(), []);
 
-  return { status, error, state, muted, level, heard, says, start, stop, toggleMute };
+  return { status, problem, state, muted, level, heard, says, start, stop, toggleMute };
 }

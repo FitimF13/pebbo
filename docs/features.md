@@ -159,7 +159,7 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 
 | Group | Examples |
 | --- | --- |
-| Basic states | Sleeping, waking up, listening, thinking, speaking with lip sync |
+| Basic states | Sleeping, waking up, waiting for "Hey Pebbo", ready, listening, thinking, speaking with lip sync, muted, no connection |
 | Feelings | Happy, laughing, surprised, sad, embarrassed, a bit sulky, proud |
 | Idle life | Random blinking, looking around, yawning, a wink or a hum when nothing happens for a while |
 | Touch | Giggles when someone taps its head |
@@ -167,12 +167,24 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 - The mouth moves only while Pebbo speaks and follows its voice.
 - The language model adds an emotion tag to each reply. The tag is never spoken.
 - Pebbo falls asleep after a while without anyone nearby.
+- **Never by colour or motion alone:** on the PC, every state shows in the light, the posture, the face and a text. Sleeping, listening, thinking, muted and no connection also have a sign on the screen. A mute wins over every other state. Failures say what is missing and what to do (decision 105).
+- **Less motion:** all animations stop when the system asks for reduced motion or the switch in the control centre is on. Faces still change, but head, light and mouth no longer follow how loud Pebbo speaks.
+- **Screen readers** hear lasting states (asleep, waking up, connected, muted, failures), not every turn, so they do not talk over Pebbo. The microphone hears a screen reader on loudspeakers, so each of Pebbo's own notices, questions, errors, states and section titles is worded not to wake it when it is spoken on its own. For new bodies and instances, which are called "Pebbo" at first, this also holds for two of these texts in a row. It is no promise for everything a screen reader says or how it strings texts together, so headphones are recommended (see [running Pebbo](running.md)).
+- **Waking up** can be cancelled. Once the microphone is allowed, Pebbo gives up after 15 seconds without a connection and says so.
 
 **LED ring and wings** show status (listening, thinking, muted in red, error), mood (colour and pulse) and waiting notifications (a soft glow). Brightness dims at night.
 
 ## Control centre
 
 The full control centre runs in the browser and is served by the core. It manages people and voices, memories, reminders, routines, devices, compute devices, providers and integrations. The phone apps contain only the daily essentials and link to the web control centre for everything else.
+
+- **Languages:** German and English with a switch that the browser remembers. Dates follow the region of the browser. Texts that Pebbo wrote itself, such as routine descriptions, stay German for now (decision 105).
+- **Every section** has its own address, for example `#/control/calendar`, and says when it is loading, empty, not allowed or shows the last known state because the core does not answer.
+- **Safe to use:** deleting, removing and disconnecting ask first and name what is lost with it. Every error stays in view until it is read, no other error or success message covers it, and what was typed is kept. A double click cannot decide about the next voice or handoff, which nobody has read yet.
+- **Voices need a yes:** for a voice nobody knows, the control centre suggests no one. Turning voice recognition off asks first, because the core deletes the stored voice; turning it on again does not bring it back.
+- **Says what really happened:** a handoff counts as delivered only when the other instance confirmed it, and "Neu verbinden" says whether the connection came about.
+- **Mute everywhere:** while Pebbo is awake, the control centre has a mute button too.
+- **Accessible:** everything works with the keyboard, keeps the focus close by when something disappears, also when the page refreshes by itself, or an error is closed, has a name for screen readers and keeps a contrast of at least 4.5:1 for text, in light and dark colours. On narrow windows the navigation folds into a menu.
 
 ## Settings: compute devices and providers
 

@@ -15,7 +15,9 @@ export type PebboEvent =
   | { kind: 'heard'; text: string }
   | { kind: 'says'; text: string }
   | { kind: 'wake'; awake: boolean }
-  | { kind: 'emotion'; emotion: Emotion };
+  | { kind: 'emotion'; emotion: Emotion }
+  /** Pebbo decided that the sentence was not meant for it and stays silent. */
+  | { kind: 'ignored' };
 
 interface RtviMessage {
   label?: string;
@@ -59,6 +61,7 @@ export function parseMessage(raw: string): PebboEvent | undefined {
 
 function parseServerMessage(data: Record<string, unknown>): PebboEvent | undefined {
   if (data.type === 'wake') return { kind: 'wake', awake: data.state === 'awake' };
+  if (data.type === 'emotion' && data.emotion === 'ignore') return { kind: 'ignored' };
   if (data.type === 'emotion' && isEmotion(data.emotion)) {
     return { kind: 'emotion', emotion: data.emotion };
   }
