@@ -15,8 +15,10 @@ names, the devices its arguments reach in the source's own device overview, and 
   owner.
 - Playing something at the home's Home Assistant needs exactly one available player of a current
   overview. Anything else is refused with the reason, also when the overview cannot be read or
-  the server offers none, so the choice is never left to Home Assistant. A rule that refuses the
-  call comes first, so what the owner withdrew is not answered with the state of a player.
+  the server offers none, so the choice is never left to Home Assistant.
+- A rule that refuses a tool, or the device a call names, is the whole answer. It is the same
+  whether that device is listed, in which room the call looks for it and whether the overview can
+  be read, so what the owner forbade is never answered with something about a device.
 - A rule can make anything stricter. It relaxes only the one thing it was made for: the same
   definition of the tool, and one device of the same source, kind and room that is the only one
   with its name. A lamp's rule never opens a lock that took its name or shares it.
@@ -371,18 +373,41 @@ def classify(
     rules: Sequence[Rule],
 ) -> Verdict:
     """What a call needs before it may run."""
+    if _forbidden(tool, info, arguments, rules):
+        # The devices are for the owner's log only. The answer does not depend on them.
+        noted: list[dict[str, str]] = []
+        if info is not None and by_device(info) and devices is not None:
+            noted = reached(info.intent, arguments, devices)
+        return Verdict("refuse", "rule", noted)
     verdict = _by_tool_and_devices(tool, info, arguments, devices, rules)
     if info is None or not info.home or info.intent not in PLAY_INTENTS:
         return verdict
-    own = next((rule for rule in rules if rule.tool == tool.name and not rule.device), None)
-    if verdict.policy == "refuse" and (
-        verdict.reason == "rule" or (own is not None and own.policy == "refuse")
-    ):
-        # The owner refused it. Whoever asks then learns nothing about the players.
+    if verdict.policy == "refuse" and verdict.reason == "rule":
+        # A rule refuses a device the call reaches through its room or another of its names.
         return verdict
     # An approval could not make such a call work, so nobody is asked for one.
     problem = player_problem(info.intent, arguments, devices if info.judged else None)
     return Verdict("refuse", problem) if problem else verdict
+
+
+def _forbidden(tool: Tool, info: ToolInfo | None, arguments: dict[str, Any], rules: Sequence[Rule]) -> bool:
+    """Whether a rule of the owner refuses the call outright: its tool, or the device it names.
+
+    This needs no overview. A rule for a device is found by the name the call asks for, so it
+    holds as well when that device is not listed, is looked for in another room or cannot be
+    read. A device the call reaches only through its room or another of its names is found in the
+    overview, see :func:`_device_policy`.
+    """
+    asked = ""
+    if info is not None and info.intent in DEVICE_INTENTS:
+        # As a rule stores the name of its device.
+        asked = " ".join(_text(arguments.get("name")).split()).casefold()
+    for rule in rules:
+        if rule.policy != "refuse" or rule.tool not in ("", tool.name):
+            continue
+        if rule.device == asked if rule.device else bool(rule.tool):
+            return True
+    return False
 
 
 def _by_tool_and_devices(

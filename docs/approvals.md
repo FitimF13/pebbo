@@ -34,9 +34,9 @@ Pebbo judges a call by the tool, by the devices its arguments reach in the integ
 - **A call that reaches several devices** needs what its strictest device needs. "Mach im Flur alles aus" reaches the lock in the hall, so it is held. Arguments Pebbo cannot check against the device list are ignored, which can only make a call reach more devices in Pebbo's eyes, never fewer.
 - **Reads, lists and timers** of Home Assistant run at once.
 - **Scripts, and tools Pebbo does not know**, need the owner. This includes every tool of another MCP server, also one the server marks as read-only: Pebbo cannot verify that.
-- **Without a current device list**, every device action except a request to play something needs the owner, even for a lamp and whatever the rules say. A list is current for 30 seconds. If reading it fails, the devices read earlier are not used for this decision.
+- **Without a current device list**, every device action needs the owner, even for a lamp and whatever a rule allows. A request to play something at the home's Home Assistant is refused instead, see below. A list is current for 30 seconds. If reading it fails, the devices read earlier are not used for this decision.
 - **A device that is not in the list** is refused ("Dieses Gerät finde ich nicht.").
-- **A request to play something** at the home's Home Assistant has to reach exactly one available player of the list, otherwise it is refused with the reason and nobody is asked to approve it, also when the list cannot be read or the server offers none. A rule that refuses the call comes first, without a word about the players. See [choosing a player](smart-home.md#choosing-a-player).
+- **A request to play something** at the home's Home Assistant has to reach exactly one available player of the list, otherwise it is refused with the reason and nobody is asked to approve it, also when the list cannot be read or the server offers none. A [rule that refuses](#the-owners-rules) the tool or the player comes first, without a word about the players. See [choosing a player](smart-home.md#choosing-a-player).
 - **Guests** are refused as soon as a call would need an approval. No request is stored for them.
 - **Actions the agent chose on its own**, without the person asking, are dropped quietly instead of opening a request.
 
@@ -50,6 +50,7 @@ Two limits of this judgement are worth knowing:
 The owner can set what a tool, a device, or a tool on one device needs: `allow`, `confirm`, `owner` or `refuse`. A device is named as in the device list. When several rules apply to a device, the strictest counts.
 
 - A rule can always make things stricter, for every device with that name.
+- A `refuse` rule is the whole answer. A call to a refused tool, or one that names a refused device, gets "Das darf ich nicht." and the reason `rule` in the log, whatever else is true of it: whether such a device is listed, in which room the call looks for it, whether it is available and whether the device list can be read. A rule for a device is found by the name the call asks for. A call that reaches the device only through its room or another of its names is refused the same way once the device list shows that; while the list cannot be read, such a call is treated like any other without a list.
 - A rule relaxes only the one thing it was made for: a tool as it was defined then, and one device of the same integration, kind and room that is the only one with its name. When another kind of device takes the name, the device moves to another room, a second device gets the same name, or the name belongs to a device of another integration, the rule stops relaxing anything until the owner sets it again. The rule list marks such a rule as not current.
 - A rule for a name that no device or several devices have when the rule is made relaxes nothing.
 - No rule lets a lock, an alarm, a valve or a cover that does not just shade a room act without an approval. The owner can relax these to `confirm`, so adults confirm on their own phone, but a voice alone never moves them.
@@ -81,14 +82,14 @@ When the approver says yes, Pebbo reads the device list again. That takes a mome
 
 If nothing changed, the approval is used up in one database step and the stored call runs once, at that moment. Two decisions at the same instant cannot both win. Whatever a client sends along with its decision is ignored: a decision names a request, and what runs is what the core stored.
 
-- A request lasts five minutes. After that it has expired.
+- A request lasts five minutes. After that it has expired, also for a call that was approved in time but has not been sent yet.
 - A request does not outlive the core that made it. When the core starts, every request that was still waiting is invalid.
 - A decision names a request by its number, and a client may send it long after it showed the request. So no number is given out twice: numbers are random, not counted, also after a person was removed or a backup was restored. The same holds for rules, and a rule that is replaced gets a new number.
 - A call that fails is not tried again. Its approval is used up.
 - A call that is cut off, or that was running when the core stopped, is marked as failed and never repeated, because nobody knows whether it took effect.
 - Removing a person removes their waiting requests.
 
-A call to an integration first has to connect, which takes a moment again. Right before an approved call is sent, Pebbo works all of this out once more, also who said yes: the phone the yes came from must still be paired for that person, the owner the control centre acted for must still be the owner, and the phone the request came from must still be paired. For a request to play something the device list is read again in that connection and counts. If anything differs, nothing is sent, the request ends as `failed` with the outcome `not sent`, and the log names the reason as a code. A call that was sent is not taken back.
+A call to an integration first has to connect, which takes a moment again. Right before an approved call is sent, Pebbo works all of this out once more, also who said yes: the phone the yes came from must still be paired for that person, the owner the control centre acted for must still be the owner, and the phone the request came from must still be paired. The five minutes of the request count up to this moment as well: a yes that came in time does not send a call once they are over, and at their very end it is too late. For a request to play something the device list is read again in that connection and counts. If anything differs, nothing is sent, the request ends as `failed` with the outcome `not sent`, and the log names the reason as a code. A call that was sent is not taken back.
 
 A call that needs no approval is checked the same way right before it runs: the tool must still be the one that was checked, the phone still paired and the person still allowed. Otherwise Pebbo says "Das hat sich gerade geändert. Sag es bitte noch einmal." or does nothing.
 

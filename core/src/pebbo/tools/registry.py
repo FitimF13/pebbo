@@ -105,8 +105,9 @@ class ToolContext:
     # Pebbo waited for someone's words, and the devices may have changed meanwhile. The approvals
     # then read them once instead of relying on a recent reading, and clear this.
     look_again: bool = False
-    # Set by the registry while it runs a tool: whether the call may still be sent, checked as
-    # right before the run and without waiting. For a tool that takes a moment before it sends.
+    # Set by the registry while it runs a tool, and by the approvals for a call they run after a
+    # yes: whether the call may still be sent, checked as right before the run and without
+    # waiting. For a tool that takes a moment before it sends.
     still_stands: Callable[[], ToolResult | None] | None = None
     # Set by the approvals when they let a call run, with or without an approval: judges it once
     # more by the devices given, for a tool that reads them again right before it sends. ``None``

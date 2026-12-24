@@ -11,7 +11,8 @@ three, where the request came from, the tool's definition and the settings of it
 the approver says yes, all of that is worked out again from the current state. If anything
 differs, the approval is invalid and nothing runs. Otherwise the approval is used up in one
 step and the stored call runs once, at that moment. A call that first has to connect asks once
-more right before it sends, with who said yes, and sends nothing if anything differs by then.
+more right before it sends, with who said yes and whether the time of the request is over, and
+sends nothing if anything differs by then.
 
 When the owner approves a routine, Pebbo remembers each step it spelled out together with the
 devices the step reaches, what they need and the rules that apply at that moment. A run is
@@ -397,7 +398,10 @@ class Approvals:
             # For a call that waits once more before it is sent, for example to connect. The
             # devices are those just read, or those the tool read again meanwhile. Everything else
             # is read again, also who decided: the phone the yes came from must still be paired,
-            # or the owner the control centre acted for still be the owner.
+            # or the owner the control centre acted for still be the owner. The yes came in time,
+            # but the call must leave in time as well: at the end of the request it is too late.
+            if self._now() >= approval.expires_at:
+                return "expired"
             current = self._decider(by, pairing)
             if current is None or current.id != decider.id:
                 return "decider"

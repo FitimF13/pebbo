@@ -19,7 +19,14 @@ from mcp.types import CallToolResult, TextContent
 from test_approvals import give_phone, pairing_of, set_role
 
 from pebbo.approvals.policy import PLAYER_PROBLEMS
-from pebbo.approvals.service import ASK_OWNER, REFUSED, UNKNOWN_DEVICE, ApprovalError, Approvals
+from pebbo.approvals.service import (
+    APPROVAL_SECONDS,
+    ASK_OWNER,
+    REFUSED,
+    UNKNOWN_DEVICE,
+    ApprovalError,
+    Approvals,
+)
 from pebbo.store import McpServer, Person, Store
 from pebbo.tools.mcp import McpTools, set_home
 from pebbo.tools.registry import OWNER_ONLY, TOOL_CHANGED, ToolContext, ToolRegistry, ToolResult
@@ -60,7 +67,11 @@ class Home:
         self.store = store
         self.registry = ToolRegistry()
         self.tools = McpTools(store, self.registry, self.session)
-        self.approvals = self.registry.guard = Approvals(store, self.registry, self.tools)
+        # The time as the approvals see it. A test moves it, nothing waits for it.
+        self.clock = [1_000_000.0]
+        self.approvals = self.registry.guard = Approvals(
+            store, self.registry, self.tools, now=lambda: self.clock[0]
+        )
         self.server = store.add_mcp_server("Home", "http://127.0.0.1:9/mcp", "stand-in-token")
         set_home(store, self.server, named)
         asyncio.run(self.tools.refresh_server(self.server.id))
@@ -454,3 +465,135 @@ def test_the_control_centre_knows_what_is_said_about_players() -> None:
     for sentence in {*PLAYER_PROBLEMS.values(), UNKNOWN_DEVICE}:
         assert f"same(\n    '{sentence}'," in known or f"same('{sentence}'," in known
     assert PLAYER_PROBLEMS["unknown target"] == UNKNOWN_DEVICE
+
+
+# What a request can name, at a home where each of these gets another answer without a rule.
+ASKED: list[dict[str, str]] = [
+    {"name": "Desk Speaker"},
+    {"name": "Portable"},
+    {"name": "Radio"},
+    {},
+    {"area": "Studio"},
+    {"area": "Desk"},
+    {"name": "Network Speaker", "area": "Kitchen"},
+    {"name": "Cellar"},
+    {"area": "Cellar"},
+]
+
+
+def refusal(home: Home, result: ToolResult) -> tuple[str, str, str, str, int]:
+    """What the person hears about a refused call and what the log says, with what was sent."""
+    entry = home.approvals.audit(1)[0]
+    return result.say, result.outcome, entry.event, entry.detail, len(home.sent)
+
+
+@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize("selection", ASKED)
+def test_a_forbidden_request_to_play_gets_one_answer_whatever_it_names(
+    home: Home, adult: Person, selection: dict[str, Any], readable: bool
+) -> None:
+    asyncio.run(home.approvals.set_rule(f"home_{PLAY}", "", "refuse"))
+    home.readable = readable
+    assert refusal(home, home.ask(adult, **selection)) == (REFUSED, "refused", "refused", "rule", 0)
+    assert home.approvals.visible(None) == []
+
+
+@pytest.mark.parametrize("intent", [PAUSE, "HassTurnOn"])
+@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize("selection", [{"name": "Desk Speaker"}, {"name": "Cellar"}, {"area": "Cellar"}])
+def test_any_forbidden_tool_gets_that_answer(
+    home: Home, adult: Person, intent: str, selection: dict[str, Any], readable: bool
+) -> None:
+    asyncio.run(home.approvals.set_rule(f"home_{intent}", "", "refuse"))
+    home.readable = readable
+    answer = refusal(home, home.ask(adult, intent, **selection))
+    assert answer == (REFUSED, "refused", "refused", "rule", 0)
+
+
+@pytest.mark.parametrize("tool", ["", f"home_{PLAY}"])
+@pytest.mark.parametrize(
+    "state",
+    ["as it is", "unavailable", "in another room", "gone", "with a namesake", "unreadable", "never listed"],
+)
+def test_a_forbidden_player_gets_one_answer_whatever_became_of_it(
+    home: Home, adult: Person, tool: str, state: str
+) -> None:
+    asyncio.run(home.approvals.set_rule(tool, "Desk Speaker", "refuse"))
+    selection: dict[str, Any] = {"name": "desk speaker"}
+    if state == "unavailable":
+        home.change("Desk Speaker", state="unavailable")
+    elif state == "in another room":
+        selection["area"] = "Kitchen"
+    elif state == "gone":
+        home.devices.pop(1)
+    elif state == "with a namesake":
+        home.devices.append(player("Desk Speaker", "Hall"))
+    elif state == "unreadable":
+        home.readable = False
+    elif state == "never listed":
+        home.lists_devices = False
+        asyncio.run(home.tools.refresh_server(home.server.id))
+    assert refusal(home, home.ask(adult, **selection)) == (REFUSED, "refused", "refused", "rule", 0)
+
+
+def test_a_rule_for_one_player_forbids_no_other(home: Home, adult: Person) -> None:
+    asyncio.run(home.approvals.set_rule("", "Desk Speaker", "refuse"))
+    asyncio.run(home.approvals.set_rule(f"home_{PLAY}", "Extra", "refuse"))
+    # A room that holds the forbidden player is forbidden while the list shows that.
+    assert (home.ask(adult, area="Desk").say, home.sent) == (REFUSED, [])
+    assert (home.ask(adult, PAUSE, name="Desk Speaker").say, home.sent) == (REFUSED, [])
+    assert (home.ask(adult, name="Portable").say, home.sent) == (UNAVAILABLE, [])
+    assert home.ask(adult, name="Network Speaker").ok
+    assert home.ask(adult, PAUSE, name="Extra").ok and len(home.sent) == 2
+
+
+def test_a_rule_that_forbids_in_the_last_moment_is_the_whole_answer(home: Home, adult: Person) -> None:
+    def forbid() -> None:
+        home.approvals.book.set_rule(f"home_{PLAY}", "", "refuse", "", "", "")
+        home.devices.pop(1)
+
+    home.before_reads = [nothing, forbid]
+    result = home.ask(adult, name="Desk Speaker")
+    assert refusal(home, result) == (REFUSED, "refused", "refused", "rule", 0) and home.before_reads == []
+
+
+@pytest.mark.parametrize(
+    ("left", "status", "sent"),
+    [(0.001, "done", 1), (0.0, "failed", 0), (-30.0, "failed", 0)],
+)
+@pytest.mark.parametrize(
+    ("intent", "passes"),
+    [
+        (PLAY, "connecting"),
+        (PLAY, "reading the devices"),
+        (PAUSE, "connecting"),
+        ("HassTurnOn", "connecting"),
+    ],
+)
+def test_a_yes_given_in_time_sends_nothing_once_the_time_is_up(
+    home: Home, adult: Person, intent: str, passes: str, left: float, status: str, sent: int
+) -> None:
+    asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
+    waiting = home.ask(adult, intent, name="Desk Speaker")
+    assert (waiting.say, home.sent) == (ASK_OWNER, [])
+    ends = home.clock[0] + APPROVAL_SECONDS
+    # The yes arrives a second before the end, and counts.
+    home.clock[0] = ends - 1.0
+
+    def time_passes() -> None:
+        home.clock[0] = ends - left
+
+    # The first session and reading are for the decision, the second ones for the call itself.
+    waits = home.before_connects if passes == "connecting" else home.before_reads
+    waits += [nothing, time_passes]
+    assert (home.decide(waiting), len(home.sent), waits) == (status, sent, [])
+    if not sent:
+        entry = home.approvals.audit(1)[0]
+        assert (entry.event, entry.detail) == ("failed", "expired")
+
+
+def test_a_yes_at_the_very_end_of_the_time_is_too_late(home: Home, adult: Person) -> None:
+    asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
+    waiting = home.ask(adult, name="Desk Speaker")
+    home.clock[0] += APPROVAL_SECONDS
+    assert (home.decide(waiting), home.sent) == ("closed", [])

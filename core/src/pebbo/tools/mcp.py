@@ -702,7 +702,8 @@ class McpTools:
         async def run(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             logger.debug("MCP server {} tool {} with {}", server_id, name, arguments)
             try:
-                # The registry's own checks. An approved call does not come through the registry.
+                # The registry's own checks, or those of the approvals for a call they approved,
+                # which does not come through the registry.
                 withdrawn = context.still_stands or (context.interrupted if acts else None)
                 check = self._player_check(server_id, intent, arguments, context)
                 result = await self.call(server_id, name, arguments, withdrawn, check)
