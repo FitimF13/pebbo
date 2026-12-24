@@ -149,7 +149,7 @@ class Core:
             self._thread.join(15)
             self._server = None
 
-    async def converse(self, transport: Any, _voice: Any, *, events: Any, on_wake_handler: Any) -> None:
+    async def converse(self, transport: Any, *, events: Any, **_handlers: Any) -> None:
         """Takes the place of ``run_conversation``, which needs the models."""
         conversation = Conversation(transport, events)
         runner = WorkerRunner(handle_sigint=False)
@@ -209,7 +209,7 @@ def serve_time(monkeypatch: pytest.MonkeyPatch, clock: str) -> None:
 
 async def converse(transport: Any, voice: Any, **options: Any) -> None:
     """Each core has conversations of its own."""
-    await voice.converse(transport, voice, **options)
+    await voice.converse(transport, **options)
 
 
 @pytest.fixture
