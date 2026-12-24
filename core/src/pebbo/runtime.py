@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-import glob
+import ntpath
 import os
 import sys
+import sysconfig
+from collections.abc import Sequence
 from pathlib import Path
 
 # Hosts that serve model weights. They are allowed only while models are downloaded.
@@ -61,14 +63,53 @@ def disable_onnxruntime_telemetry() -> None:
     onnxruntime.disable_telemetry_events()
 
 
+# The handles of ``os.add_dll_directory``. Windows keeps a second entry when a directory is added again,
+# and refuses any further one once the list is too long. So each directory is added once per process
+# and stays until the process ends, because libraries are loaded at any time.
+_dll_directories: dict[str, object] = {}
+
+
 def _expose_cuda_libraries() -> None:
-    """Make the CUDA libraries installed as Python wheels loadable on Windows."""
+    """Make the CUDA libraries installed as Python wheels loadable on Windows.
+
+    Changes this process and the environment its child processes inherit, nothing on the computer.
+    Repeating it changes nothing. Without the ``gpu`` extra it does nothing.
+    """
     if sys.platform != "win32":
         return
-    site_packages = Path(next(p for p in sys.path if p.endswith("site-packages")))
-    for directory in glob.glob(str(site_packages / "nvidia" / "*" / "bin")):
-        os.add_dll_directory(directory)
-        os.environ["PATH"] = directory + os.pathsep + os.environ.get("PATH", "")
+    # The environment Pebbo runs in, not whatever else is on sys.path (PYTHONPATH, for example).
+    libraries = Path(sysconfig.get_path("platlib")) / "nvidia"
+    directories = [str(path) for path in sorted(libraries.glob("*/bin")) if path.is_dir()]
+    for directory in directories:
+        key = _windows_path_key(directory)
+        if key not in _dll_directories:
+            _dll_directories[key] = os.add_dll_directory(directory)
+    before = os.environ.get("PATH", "")
+    after = _with_directories_first(directories, before)
+    if after != before:
+        os.environ["PATH"] = after
+
+
+def _with_directories_first(directories: Sequence[str], search_path: str) -> str:
+    """The Windows search path with each of ``directories`` once, in front of everything else.
+
+    All other entries keep their order and spelling, including repeated, empty and missing ones.
+    """
+    # A directory with the separator in its name would be read as two other places.
+    directories = [directory for directory in directories if ";" not in directory]
+    if not directories:
+        return search_path
+    own = {_windows_path_key(directory) for directory in directories}
+    others = search_path.split(";") if search_path else []
+    return ";".join([*directories, *(entry for entry in others if _windows_path_key(entry) not in own)])
+
+
+def _windows_path_key(entry: str) -> str:
+    """The same text for every spelling of a directory: case, slashes, a slash at the end, quotes.
+
+    Compares text only. Asking the file system could contact the server of a network path in PATH.
+    """
+    return ntpath.normcase(ntpath.normpath(entry.strip().strip('"')))
 
 
 def download(url: str, target: Path) -> None:
