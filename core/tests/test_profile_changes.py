@@ -804,14 +804,15 @@ async def overtaken(
 
 
 @pytest.mark.parametrize("named", [False, True])
-def test_two_facts_of_one_decision_correct_each_other(decisions: Decisions, named: bool) -> None:
-    """Decision 51 also holds for what the same decision stored a moment ago."""
+def test_two_facts_of_one_decision_correct_each_other_only_by_name(decisions: Decisions, named: bool) -> None:
+    """Said together, both may be true. Only the text of the first says that it no longer holds."""
 
     async def talk(room: Room) -> None:
         both = [fact(SWEET), fact(PLAIN, SWEET if named else "")]
         said = await room.ask(room.alex.id, "Kaffee mit Zucker. Nein, merk es dir ohne Zucker.", both)
-        assert room.facts(room.alex) == [PLAIN]
-        assert said and said[-1].endswith(f"Alles klar, geändert: {PLAIN}.")
+        assert sorted(room.facts(room.alex)) == ([PLAIN] if named else [SWEET, PLAIN])
+        effect = "Alles klar, geändert" if named else "Hab ich mir gemerkt"
+        assert said and said[-1].endswith(f"{effect}: {PLAIN}.")
 
     scene(talk, decisions)
 
@@ -835,8 +836,13 @@ def test_a_fact_the_decision_stored_is_only_its_own_while_nobody_else_changed_it
             assert store.add_memory(room.alex.id, "fact", SWEET).id == own.id
     before = store.facts(room.alex.id)
     result = asyncio.run(registry.call(*fact(PLAIN, SWEET if named else ""), context))
-    assert (result.ok, result.outcome, result.say) == (False, "changed", "")
-    assert store.facts(room.alex.id) == before
+    if named or change == "reused":
+        assert (result.ok, result.outcome, result.say) == (False, "changed", "")
+        assert store.facts(room.alex.id) == before
+    else:
+        # Without a name it does not depend on what the decision stored, and replaces nothing.
+        assert (result.outcome, result.say) == ("stored", f"Hab ich mir gemerkt: {PLAIN}.")
+        assert [memory for memory in store.facts(room.alex.id) if memory.text != PLAIN] == before
 
 
 @pytest.mark.parametrize("named", [False, True])
@@ -951,8 +957,13 @@ def test_a_further_correction_replaces_what_took_the_place_of_the_fact_it_names(
     context, _successor = corrected_once(room)
     tool, arguments = further(names)
     result = asyncio.run(builtin_tools().call(tool, arguments, context))
-    assert (result.outcome, result.say) == ("stored", f"Alles klar, geändert: {arguments['text']}.")
-    assert sorted(room.facts(room.alex)) == sorted([arguments["text"], SWEET_TEA])
+    if names == "nothing":
+        # The same decision stored what took its place, so nothing says that it no longer holds.
+        assert (result.outcome, result.say) == ("stored", f"Hab ich mir gemerkt: {arguments['text']}.")
+        assert sorted(room.facts(room.alex)) == sorted([PLAIN, arguments["text"], SWEET_TEA])
+    else:
+        assert (result.outcome, result.say) == ("stored", f"Alles klar, geändert: {arguments['text']}.")
+        assert sorted(room.facts(room.alex)) == sorted([arguments["text"], SWEET_TEA])
 
 
 @pytest.mark.parametrize("named", [False, True])
@@ -1033,15 +1044,17 @@ def test_sugar_then_none_then_milk_ends_the_same_in_any_order_of_the_decisions(
 
 def test_a_variant_of_both_the_replaced_fact_and_its_successor_replaces_the_successor() -> None:
     """The new fact is closest to the fact that is gone, and what stands in its place is a close
-    variant as well. That is decision 51 for the successor itself."""
+    variant as well. That is decision 51 for the successor itself, stored for the sentence before."""
     much, little = "Trinkt Kaffee mit viel Zucker", "Trinkt Kaffee mit wenig Zucker"
     assert similarity(little, SWEET) > similarity(little, much) >= SAME_TOPIC
     room = Room()
     store, registry = room.store, builtin_tools()
     store.add_memory(room.alex.id, "fact", SWEET)
-    context = ToolContext(store, room.alex, room.state, origin="voice")
-    context.facts_at_decision = store.facts(room.alex.id)
-    for text in (much, little):
+    # Both decisions are begun before the first one stores anything.
+    begun = [ToolContext(store, room.alex, room.state, origin="voice") for _ in range(2)]
+    for context in begun:
+        context.facts_at_decision = store.facts(room.alex.id)
+    for text, context in zip((much, little), begun, strict=True):
         assert asyncio.run(registry.call(*fact(text), context)).say == f"Alles klar, geändert: {text}."
     assert room.facts(room.alex) == [little]
 
@@ -1086,7 +1099,13 @@ def test_a_further_correction_needs_the_successor_as_the_conversation_stored_it(
         if meanwhile == "reused":
             assert store.add_memory(room.alex.id, "fact", PLAIN).id == successor.id
     before = store.facts(room.alex.id)
-    result = asyncio.run(builtin_tools().call(*further(names), context))
+    tool, arguments = further(names)
+    result = asyncio.run(builtin_tools().call(tool, arguments, context))
+    if names == "nothing" and meanwhile in ("edited", "deleted"):
+        # Without a name it does not depend on the successor, which the same decision stored.
+        assert (result.outcome, result.say) == ("stored", f"Hab ich mir gemerkt: {arguments['text']}.")
+        assert [memory for memory in store.facts(room.alex.id) if memory.text != arguments["text"]] == before
+        return
     outcome = "revoked" if meanwhile == "voice reset" else "changed"
     assert (result.ok, result.outcome, result.say) == (False, outcome, "")
     assert store.facts(room.alex.id) == before
@@ -1276,15 +1295,20 @@ def test_a_fact_the_conversation_forgot_has_no_successor() -> None:
 
 
 @pytest.mark.parametrize("names", NAMES)
-def test_three_versions_of_a_fact_in_one_decision_leave_the_last(decisions: Decisions, names: str) -> None:
+def test_three_versions_of_a_fact_in_one_decision_leave_the_last_if_it_is_named(
+    decisions: Decisions, names: str
+) -> None:
     async def talk(room: Room) -> None:
         for text in (SWEET_TEA, SWEET):
             room.store.add_memory(room.alex.id, "fact", text)
         tool, arguments = further(names)
         both = [fact(PLAIN, SWEET), (tool, arguments)]
         said = await room.ask(room.alex.id, "Kaffee jetzt ohne Zucker, genauer gesagt mit Milch.", both)
-        assert sorted(room.facts(room.alex)) == sorted([arguments["text"], SWEET_TEA])
-        assert said and said[-1].endswith(f"Alles klar, geändert: {arguments['text']}.")
+        kept, effect = [arguments["text"], SWEET_TEA], "Alles klar, geändert"
+        if names == "nothing":
+            kept, effect = [*kept, PLAIN], "Hab ich mir gemerkt"
+        assert sorted(room.facts(room.alex)) == sorted(kept)
+        assert said and said[-1].endswith(f"{effect}: {arguments['text']}.")
 
     scene(talk, decisions)
 

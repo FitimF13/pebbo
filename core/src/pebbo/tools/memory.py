@@ -99,12 +99,19 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     # Every fact, not only those a prompt shows: the fact that is meant may be older than these.
     facts = store.facts(person.id)
     old = memory_text(text_argument(arguments, "replaces"))
+    view = context.facts_in_view()
+    if not old:
+        # Two facts of one decision were said together ("um 8 und um 20 Uhr"). Without a name the
+        # second says nothing about the first, unless it is the same text.
+        apart = [m for m in context.stored_for_this() if not same_fact(m.text, fact)]
+        facts = [m for m in facts if m not in apart]
+        if view is not None:
+            view = [m for m in view[0] if m not in apart], view[1]
     stored = settle(facts, fact, old)
     quiet = passive(arguments)
     if stored.known:
         # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
         return ToolResult(outcome="known")
-    view = context.facts_in_view()
     settled = stored if view is None else _in_view(context, view, facts, fact, old, stored)
     if settled is None:
         # Someone else stored, edited or deleted it during the wait, or its number was reused.
@@ -228,9 +235,10 @@ def _in_view(
         if successor not in facts:
             return None
         # A guess (decision 51) may have put a fact about something else in the place of the named
-        # one. It goes only when the new fact is a close variant of it as well.
-        confirmed = all(step.named for step in steps) or _variant([successor], new) is not None
-        return Settled(replaced=successor) if confirmed else Settled()
+        # one. It goes only when the new fact would replace it without a name as well.
+        if all(step.named for step in steps):
+            return Settled(replaced=successor)
+        return Settled(replaced=settle([successor], new).replaced)
     if settle(seen, new, old).replaced != settled.replaced:
         return None
     # A fact the conversation replaced is out of the question, and the rule holds for what

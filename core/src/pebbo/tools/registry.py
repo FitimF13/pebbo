@@ -259,6 +259,14 @@ class ToolContext:
             and (change.person_id, change.epoch) == voice
         ]
 
+    def stored_for_this(self) -> list[Memory]:
+        """The facts the memory tools stored for this very sentence, in earlier calls."""
+        return [
+            change.stored
+            for change in self._own_changes()
+            if change.asked == self._taken_up and change.stored is not None
+        ]
+
     def facts_in_view(self) -> tuple[list[Memory], list[Memory]] | None:
         """The facts this decision may take for known, newest first, and those the conversation
         itself removed since. ``None`` without a decision, such as in a routine.

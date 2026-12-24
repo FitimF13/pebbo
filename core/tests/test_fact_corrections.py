@@ -55,8 +55,8 @@ class Decision:
         self.context = ToolContext(runner.store, runner.state.person, runner.state, origin="voice")
         self.context.facts_at_decision = runner.store.facts(runner.state.person.id)
 
-    def remember(self, text: str, replaces: str = "") -> ToolResult:
-        arguments: dict[str, Any] = {"text": text, "explicit": True}
+    def remember(self, text: str, replaces: str = "", explicit: bool = True) -> ToolResult:
+        arguments: dict[str, Any] = {"text": text, "explicit": explicit}
         if replaces:
             arguments["replaces"] = replaces
         return asyncio.run(self.registry.call("remember", arguments, self.context))
@@ -772,6 +772,98 @@ def test_a_named_correction_does_not_follow_a_guess_to_another_fact(store: Store
         assert decision.remember(MILK).say == stored(MILK)
 
     assert texts(store, alex.id) == sorted([MILK, NO_CINNAMON])
+
+
+@pytest.mark.parametrize(
+    ("old", "guess", "corrected"),
+    [
+        ("Holt am Samstag 6 Eier", "Holt am Samstag 12 Bier", "Holt am Samstag 12 Eier"),
+        ("Buys 6 eggs on Saturday", "Buys 12 kegs on Saturday", "Buys 12 eggs on Saturday"),
+    ],
+)
+@pytest.mark.parametrize("first", ["the guess", "the correction"])
+@pytest.mark.parametrize("decisions", [1, 2])
+def test_a_named_correction_spares_a_guess_that_is_almost_the_same_text(
+    store: Store, old: str, guess: str, corrected: str, first: str, decisions: int
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", old)
+    assert almost_same(guess, corrected) and 0.8 <= similarity(old, guess) < ALMOST_SAME
+
+    # Both decisions are begun before either stores something, as for two sentences in a row.
+    begun = [Decision(runner) for _ in range(decisions)]
+    calls = [(guess, ""), (corrected, old)]
+    for number, (text, replaces) in enumerate(calls if first == "the guess" else calls[::-1]):
+        assert begun[number % decisions].remember(text, replaces=replaces).outcome == "stored"
+
+    assert texts(store, alex.id) == sorted([guess, corrected])
+
+
+TOLD_TOGETHER = [
+    # Another number, almost the same text and a variant.
+    ("Nimmt um 8 Uhr Ibuprofen", "Nimmt um 20 Uhr Ibuprofen"),
+    ("Takes ibuprofen at 8 in the morning", "Takes ibuprofen at 9 in the morning"),
+    ("Tochter Anna mag Pferde", "Tochter Anne mag Pferde"),
+    ("Trinkt Kaffee mit Zimt", "Trinkt Kaffee mit Milch"),
+    ("Drinks coffee with milk", "Drinks coffee with honey"),
+]
+
+
+@pytest.mark.parametrize("pair", TOLD_TOGETHER)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("explicit", [True, False])
+def test_two_facts_of_one_decision_are_both_kept(
+    store: Store, pair: tuple[str, str], reverse: bool, explicit: bool
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    first, second = pair[::-1] if reverse else pair
+
+    decision = Decision(runner)
+    for text in (first, second):
+        result = decision.remember(text, explicit=explicit)
+        assert (result.outcome, result.say) == ("stored", stored(text) if explicit else "")
+    # The same text is still a repetition.
+    assert decision.remember(first, explicit=explicit).outcome == "known"
+
+    assert texts(store, alex.id) == sorted(pair)
+
+
+def test_two_numbers_of_one_decision_replace_the_one_stored_before(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    noon, morning, evening = (f"Nimmt um {hour} Uhr Ibuprofen" for hour in (12, 8, 20))
+    store.add_memory(alex.id, "fact", noon)
+
+    decision = Decision(runner)
+    assert decision.remember(morning).say == changed(morning)
+    assert decision.remember(evening).say == stored(evening)
+
+    assert texts(store, alex.id) == sorted([morning, evening])
+
+
+def test_a_decision_corrects_what_it_stored_only_by_its_text(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    morning, evening = "Nimmt um 8 Uhr Ibuprofen", "Nimmt um 20 Uhr Ibuprofen"
+
+    decision = Decision(runner)
+    assert decision.remember(morning).say == stored(morning)
+    assert decision.remember(evening, replaces=morning).say == changed(evening)
+    assert texts(store, alex.id) == [evening]
+
+
+def test_the_next_decision_corrects_the_number_of_the_one_before(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    morning, evening = "Nimmt um 8 Uhr Ibuprofen", "Nimmt um 20 Uhr Ibuprofen"
+
+    # "No, at 20" was begun before the sentence it corrects was stored.
+    first, second = Decision(runner), Decision(runner)
+    assert first.remember(morning).say == stored(morning)
+    assert second.remember(evening).say == changed(evening)
+    assert texts(store, alex.id) == [evening]
 
 
 def test_a_correction_follows_named_corrections_to_what_took_the_place_of_a_fact(store: Store) -> None:
