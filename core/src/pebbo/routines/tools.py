@@ -903,7 +903,9 @@ TEACH_PARAMETERS: dict[str, Any] = {
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "Mo, Di, Mi, Do, Fr, Sa, So (1 bis 7) oder werktags. Für täglich weglassen oder []."
+                        "Nur bei time, sunrise oder sunset: Mo, Di, Mi, Do, Fr, Sa, So (1 bis 7) oder "
+                        "werktags. Für täglich weglassen oder []. Bei arrive, leave oder device gehören "
+                        "Tage in eine Bedingung weekday."
                     ),
                 },
                 "offset_minutes": {
@@ -942,7 +944,7 @@ TEACH_PARAMETERS: dict[str, Any] = {
                     "days": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Bei weekday die erlaubten Tage, z. B. Mo, Fr oder Wochenende.",
+                        "description": "Nur bei weekday: die erlaubten Tage, z. B. Mo, Fr oder Wochenende.",
                     },
                     "from": {"type": "string", "description": "Bei time_window: HH:MM"},
                     "to": {"type": "string", "description": "Bei time_window: HH:MM"},

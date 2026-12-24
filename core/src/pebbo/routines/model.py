@@ -195,6 +195,13 @@ def parse_weekdays(value: Any) -> list[int]:
     return [] if len(days) == 7 else sorted(days)
 
 
+def _no_lost_days(raw: dict[str, Any]) -> None:
+    """Ask when a part that cannot hold days names some. Dropping them would allow every day."""
+    for field in ("days", "weekdays"):
+        if field in raw and parse_weekdays(raw[field]):
+            raise RoutineError(_ASK_DAYS)
+
+
 def _who(value: Any, store: Store, person: Person, allowed: Sequence[str]) -> int | str:
     """A person reference: a person id, or "anyone", "first" or "last" where allowed."""
     word = _text(value).lower().strip(" .!")
@@ -226,6 +233,8 @@ def normalise_trigger(raw: Any, store: Store, person: Person) -> dict[str, Any]:
     if kind in CLOCK_TRIGGERS and "days" in raw:
         # A condition's field on a trigger must not silently turn it into a daily trigger.
         raise RoutineError(_ASK_DAYS)
+    if kind not in CLOCK_TRIGGERS:
+        _no_lost_days(raw)
     if kind == "time":
         if not raw.get("at"):
             raise RoutineError("Um welche Uhrzeit soll das passieren?")
@@ -267,6 +276,7 @@ def normalise_condition(raw: Any, store: Store, person: Person) -> dict[str, Any
         if not days:
             raise RoutineError(_ASK_DAYS)
         return {"type": kind, "days": days}
+    _no_lost_days(raw)
     if kind == "time_window":
         try:
             start, end = _clock_text(raw.get("from")), _clock_text(raw.get("to"))

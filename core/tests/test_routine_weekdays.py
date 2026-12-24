@@ -1,6 +1,8 @@
 """The days Pebbo reads back in the phone chat and acts on after a separate yes."""
 
+import asyncio
 import json
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -10,6 +12,7 @@ from test_routine_chat import TEACH, YES, Home, home, light, mia, sara, store
 from test_routines import call
 
 from pebbo import clock
+from pebbo.routines.engine import StateChange
 from pebbo.routines.model import RoutineError, parse_weekdays
 from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import RoutineRequest
@@ -264,3 +267,155 @@ def test_valid_days_do_not_replace_owner_approval(home: Home, mia: Person) -> No
     assert NEEDS_OWNER in said
     phone.says("Ja", YES)
     assert home.only().waiting_for_owner and not switched_days(home)
+
+
+EVENTS: list[dict[str, Any]] = [
+    {"type": "arrive", "who": "ich"},
+    {"type": "leave", "who": "ich"},
+    {"type": "device", "entity": "binary_sensor.door", "to": "on"},
+]
+OTHER_CONDITIONS: list[dict[str, Any]] = [
+    {"type": "time_window", "from": "13:00", "to": "15:00"},
+    {"type": "quiet_hours"},
+    {"type": "outside_quiet_hours"},
+    {"type": "person_home", "who": "ich"},
+    {"type": "person_away", "who": "ich"},
+    {"type": "nobody_home"},
+    {"type": "someone_home"},
+    {"type": "device_state", "entity": "binary_sensor.door", "state": "on"},
+]
+MISPLACED: list[dict[str, Any]] = [
+    {"weekdays": ["Mo"]},
+    {"days": ["Mo"]},
+    {"weekdays": "Sa"},
+    {"days": [1]},
+    {"weekdays": [8]},
+    {"days": ["Monster"]},
+    {"weekdays": False},
+    {"days": None},
+    {"weekdays": [], "days": ["Mo"]},
+    {"weekdays": ["Mo"], "days": []},
+]
+
+
+def by_type(part: dict[str, Any]) -> str:
+    return str(part.get("type", part))
+
+
+class Door:
+    """A stand-in door whose state routines can watch."""
+
+    opens: Callable[[], None]
+
+    async def get_state(self, _entity: str) -> str | None:
+        return "on"
+
+    def subscribe(self, listener: Callable[[StateChange], None]) -> None:
+        self.opens = lambda: listener(StateChange("binary_sensor.door", "off", "on"))
+
+
+@pytest.fixture
+def door(home: Home) -> Door:
+    door = Door()
+    home.scheduler.add_state_source(door)
+    return door
+
+
+def event_days(home: Home, door: Door, person: Person) -> list[int]:
+    """The days the lamp switches when the person comes, the door opens and the person goes each day."""
+    presence = home.scheduler.engine.presence
+    days = []
+    for day in range(7):
+        noon = clock.now() + timedelta(days=day, hours=14)
+        before = len(home.switched)
+        presence.heard(person.id, noon.timestamp())
+        door.opens()
+        asyncio.run(home.scheduler.tick(noon))
+        asyncio.run(home.scheduler.tick(noon + timedelta(hours=2)))
+        days += [day] * (len(home.switched) - before)
+    return days
+
+
+@pytest.mark.parametrize("days", MISPLACED, ids=str)
+@pytest.mark.parametrize("trigger", EVENTS, ids=by_type)
+def test_days_on_an_event_trigger_are_never_dropped(
+    home: Home, door: Door, sara: Person, trigger: dict[str, Any], days: dict[str, Any]
+) -> None:
+    phone = home.phone(sara)
+    said = phone.says("Montags das Licht an", TEACH, routine=light(trigger=trigger | days))
+    drafts = home.statuses()
+    reply = phone.says("Ja", YES)
+    assert event_days(home, door, sara) == []
+    assert drafts == home.statuses() == []
+    assert "Wochentagen" in said and said.endswith("?") and SAVE_QUESTION not in said
+    assert reply == NOTHING_OPEN
+
+
+@pytest.mark.parametrize("days", MISPLACED, ids=str)
+@pytest.mark.parametrize("condition", OTHER_CONDITIONS, ids=by_type)
+def test_days_on_another_condition_are_never_dropped(
+    home: Home, door: Door, sara: Person, condition: dict[str, Any], days: dict[str, Any]
+) -> None:
+    phone = home.phone(sara)
+    said = phone.says("Montags um zwei", TEACH, routine=light("14:00", conditions=[condition | days]))
+    drafts = home.statuses()
+    reply = phone.says("Ja", YES)
+    assert switched_days(home) == []
+    assert drafts == home.statuses() == []
+    assert "Wochentagen" in said and said.endswith("?") and SAVE_QUESTION not in said
+    assert reply == NOTHING_OPEN
+
+
+@pytest.mark.parametrize("field", ["days", "weekdays"])
+@pytest.mark.parametrize(
+    ("first", "change"),
+    [
+        *((light(trigger=event), {"trigger": event}) for event in EVENTS),
+        (light("14:00", conditions=[OTHER_CONDITIONS[0]]), {"conditions": [OTHER_CONDITIONS[0]]}),
+    ],
+    ids=["arrive", "leave", "device", "time_window"],
+)
+def test_a_correction_with_misplaced_days_cannot_activate_either_version(
+    home: Home, door: Door, sara: Person, first: dict[str, Any], change: dict[str, Any], field: str
+) -> None:
+    phone = home.phone(sara)
+    assert phone.says("Mach das Licht an", TEACH, routine=first).endswith(SAVE_QUESTION)
+    before = home.only()
+    if "trigger" in change:
+        changed = first | {"trigger": change["trigger"] | {field: ["Mo"]}}
+    else:
+        changed = first | {"conditions": [change["conditions"][0] | {field: ["Mo"]}]}
+    said = phone.says("Ja, aber nur am Montag", YES, consent="aenderung", routine=changed)
+    assert "Wochentagen" in said and SAVE_QUESTION not in said
+    assert home.only() == before
+    again = phone.says("Ja", YES)
+    assert again.endswith(SAVE_QUESTION)
+    assert home.only() == before
+    assert not event_days(home, door, sara) and not switched_days(home)
+
+
+@pytest.mark.parametrize("trigger", EVENTS, ids=by_type)
+def test_a_weekday_condition_limits_an_event_trigger(
+    home: Home, door: Door, sara: Person, trigger: dict[str, Any]
+) -> None:
+    phone = home.phone(sara)
+    routine = light(trigger=trigger, conditions=[{"type": "weekday", "days": ["Mo", "Sa"]}])
+    said = phone.says("Nur montags und samstags", TEACH, routine=routine)
+    assert "und es Montag oder Samstag ist" in said and said.endswith(SAVE_QUESTION)
+    phone.says("Ja", YES)
+    assert event_days(home, door, sara) == [0, 5]
+
+
+@pytest.mark.parametrize("days", [{"weekdays": []}, {"days": []}, {"weekdays": ["täglich"]}], ids=str)
+@pytest.mark.parametrize("trigger", EVENTS, ids=by_type)
+def test_every_day_on_an_event_trigger_restricts_nothing(
+    home: Home, door: Door, sara: Person, trigger: dict[str, Any], days: dict[str, Any]
+) -> None:
+    phone = home.phone(sara)
+    routine = light(
+        trigger=trigger | days, conditions=[{"type": "time_window", "from": "13:00", "to": "17:00"} | days]
+    )
+    assert phone.says("Jeden Tag", TEACH, routine=routine).endswith(SAVE_QUESTION)
+    phone.says("Ja", YES)
+    assert not {"days", "weekdays"} & {*home.only().trigger, *home.only().conditions[0]}
+    assert event_days(home, door, sara) == list(range(7))
