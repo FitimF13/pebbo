@@ -49,9 +49,12 @@ The body firmware is not part of `pnpm check`, because it needs ESP-IDF and down
 
 ```sh
 python hardware/firmware/build_firmware.py --core http://127.0.0.1:8100
+python hardware/firmware/notices.py --build hardware/firmware/build/xiaozhi
 ```
 
-To update a component, change its version in `hardware/firmware/xiaozhi/idf_component.yml`, delete `dependencies.lock` in the build folder, let `idf.py reconfigure` write a new one and copy it back. Take only versions that have been public for at least 7 days, and check licence and network code again.
+The second command checks offline that the [licence notices](../hardware/firmware/notices/README.md) cover everything in the image.
+
+To update a component, change its version in `hardware/firmware/xiaozhi/idf_component.yml`, delete `dependencies.lock` in the build folder, let `idf.py reconfigure` write a new one and copy it back. Take only versions that have been public for at least 7 days, and check licence and network code again. The tests fail until the [notices](../hardware/firmware/notices/README.md) name the new version.
 
 ## Run locally
 

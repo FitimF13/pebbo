@@ -1,0 +1,1095 @@
+{
+  "checked": "2026-12-24",
+  "pins": {
+    "xiaozhi-esp32": "831ffd14188553cc887408b75396ae38618538e0",
+    "esp-idf": "fff9895c82d744c7237be8847347bdd1b07c6643",
+    "compiler": "esp-15.2.0_20251204"
+  },
+  "image": [
+    {
+      "name": "Pebbo's board code",
+      "licence": "Apache-2.0",
+      "copyright": "Pebbo contributors",
+      "source": "https://github.com/FitimF13/pebbo/tree/main/hardware/firmware/pebbo-box-3",
+      "objects": [
+        "libmain.a(pebbo_box3_board.cc.obj)",
+        "libmain.a(core_address.cc.obj)",
+        "libmain.a(core_only_network.cc.obj)"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "This repository."
+    },
+    {
+      "name": "Pebbo's faces",
+      "licence": "CC-BY-4.0",
+      "copyright": "Pebbo contributors",
+      "source": "https://github.com/FitimF13/pebbo/tree/main/hardware/firmware/faces",
+      "assets": [
+        "faces/png/*.png",
+        "index.json"
+      ],
+      "texts": [
+        "docs/LICENSE"
+      ],
+      "evidence": "Drawn by faces/make_faces.py in this repository. They replace the Noto Color Emoji pictures of xiaozhi-fonts, none of which is in the image."
+    },
+    {
+      "name": "xiaozhi-esp32",
+      "licence": "MIT",
+      "copyright": "2025 Shenzhen Xinzhi Future Technology Co., Ltd., 2025 Project Contributors",
+      "source": "https://github.com/78/xiaozhi-esp32/tree/831ffd14188553cc887408b75396ae38618538e0",
+      "objects": [
+        "libmain.a"
+      ],
+      "texts": [
+        "xiaozhi-esp32.txt"
+      ],
+      "evidence": "LICENSE of the pinned commit."
+    },
+    {
+      "name": "xiaozhi-esp32 sounds",
+      "licence": "MIT",
+      "copyright": "2025 Shenzhen Xinzhi Future Technology Co., Ltd., 2025 Project Contributors",
+      "source": "https://github.com/78/xiaozhi-esp32/tree/831ffd14188553cc887408b75396ae38618538e0/main/assets",
+      "objects": [
+        "libmain.a(*.ogg.S.obj)"
+      ],
+      "texts": [
+        "xiaozhi-esp32.txt"
+      ],
+      "evidence": "German spoken prompts and five signals. Only the LICENSE of the whole repository applies, see the open points."
+    },
+    {
+      "name": "xiaozhi-fonts (code)",
+      "package": "78/xiaozhi-fonts",
+      "version": "2.0.0",
+      "licence": "Apache-2.0",
+      "source": "https://components.espressif.com/components/78/xiaozhi-fonts/versions/2.0.0",
+      "objects": [
+        "lib78__xiaozhi-fonts.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Loader and lookup tables of the package. idf_component.yml declares Apache-2.0; the package has no licence file and says nothing about the fonts, which have the entries below."
+    },
+    {
+      "name": "Noto Sans",
+      "licence": "OFL-1.1",
+      "copyright": "2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosans/OFL.txt",
+      "objects": [
+        "lib78__xiaozhi-fonts.a(font_noto_sans_basic_20_4.c.obj)"
+      ],
+      "assets": [
+        "font_noto_sans_common_20_4.bin"
+      ],
+      "texts": [
+        "noto-sans.txt"
+      ],
+      "evidence": "NotoSans-Regular.ttf: manifest.json of the package names the file. Basic (program) and common (assets) character sets are merged from it and the other Noto Sans files, each character from the first file that has it. Licence from Google Fonts, whose download has the same folder and file names."
+    },
+    {
+      "name": "Noto Sans SC, TC, JP and KR",
+      "licence": "OFL-1.1",
+      "copyright": "Adobe (http://www.adobe.com/), with Reserved Font Name 'Source', 2014-2021",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosanssc/OFL.txt",
+      "objects": [
+        "lib78__xiaozhi-fonts.a(font_noto_sans_basic_20_4.c.obj)"
+      ],
+      "assets": [
+        "font_noto_sans_common_20_4.bin"
+      ],
+      "texts": [
+        "noto-sans-cjk.txt"
+      ],
+      "evidence": "NotoSansSC-Regular.ttf, NotoSansTC-Regular.ttf, NotoSansJP-Regular.ttf and NotoSansKR-Regular.ttf: manifest.json of the package names the file. Basic (program) and common (assets) character sets are merged from it and the other Noto Sans files, each character from the first file that has it. Licence from Google Fonts, whose download has the same folder and file names."
+    },
+    {
+      "name": "Noto Sans Thai",
+      "licence": "OFL-1.1",
+      "copyright": "2022 The Noto Project Authors (https://github.com/notofonts/thai)",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosansthai/OFL.txt",
+      "objects": [
+        "lib78__xiaozhi-fonts.a(font_noto_sans_basic_20_4.c.obj)"
+      ],
+      "assets": [
+        "font_noto_sans_common_20_4.bin"
+      ],
+      "texts": [
+        "noto-sans-thai.txt"
+      ],
+      "evidence": "NotoSansThai-Regular.ttf: manifest.json of the package names the file. Basic (program) and common (assets) character sets are merged from it and the other Noto Sans files, each character from the first file that has it. Licence from Google Fonts, whose download has the same folder and file names."
+    },
+    {
+      "name": "Noto Sans Arabic",
+      "licence": "OFL-1.1",
+      "copyright": "2022 The Noto Project Authors (https://github.com/notofonts/arabic)",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosansarabic/OFL.txt",
+      "objects": [
+        "lib78__xiaozhi-fonts.a(font_noto_sans_basic_20_4.c.obj)"
+      ],
+      "assets": [
+        "font_noto_sans_common_20_4.bin"
+      ],
+      "texts": [
+        "noto-sans-arabic.txt"
+      ],
+      "evidence": "NotoSansArabic-Regular.ttf: manifest.json of the package names the file. Basic (program) and common (assets) character sets are merged from it and the other Noto Sans files, each character from the first file that has it. Licence from Google Fonts, whose download has the same folder and file names."
+    },
+    {
+      "name": "Noto Emoji",
+      "licence": "OFL-1.1",
+      "copyright": "2013 Google LLC",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notoemoji/OFL.txt",
+      "objects": [
+        "lib78__xiaozhi-fonts.a(font_noto_emoji_30_4.c.obj)"
+      ],
+      "texts": [
+        "noto-emoji.txt"
+      ],
+      "evidence": "The header of the font file names NotoEmoji-Regular.ttf and 21 characters. This is the one-colour font; Noto Color Emoji is not in the image."
+    },
+    {
+      "name": "Material Symbols Outlined",
+      "licence": "Apache-2.0",
+      "copyright": "Google (no copyright line in the repository)",
+      "source": "https://github.com/google/material-design-icons/blob/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/LICENSE",
+      "objects": [
+        "lib78__xiaozhi-fonts.a(font_material_symbols_20_4.c.obj)",
+        "lib78__xiaozhi-fonts.a(font_material_symbols_30_4.c.obj)"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "The headers of both font files name MaterialSymbolsOutlined[FILL,GRAD,opsz,wght]. The LICENSE there is the plain Apache-2.0 text without a copyright line."
+    },
+    {
+      "name": "LVGL",
+      "package": "lvgl/lvgl",
+      "version": "9.5.0",
+      "licence": "MIT",
+      "copyright": "2025 LVGL Kft",
+      "source": "https://components.espressif.com/components/lvgl/lvgl/versions/9.5.0",
+      "objects": [
+        "liblvgl__lvgl.a"
+      ],
+      "texts": [
+        "lvgl.txt"
+      ],
+      "evidence": "LICENCE.txt of the package."
+    },
+    {
+      "name": "Montserrat Medium",
+      "licence": "OFL-1.1",
+      "copyright": "2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat)",
+      "source": "https://github.com/lvgl/lvgl/tree/v9.5.0/scripts/built_in_font",
+      "objects": [
+        "liblvgl__lvgl.a(lv_font_montserrat_14.c.obj)"
+      ],
+      "texts": [
+        "montserrat.txt"
+      ],
+      "evidence": "LVGL's built-in 14 px font. The header of the font file names Montserrat-Medium.ttf; OFL.txt comes with the package."
+    },
+    {
+      "name": "Font Awesome 5 Free",
+      "licence": "OFL-1.1",
+      "copyright": "2022 Fonticons, Inc. (https://fontawesome.com), with Reserved Font Name \"Font Awesome\"",
+      "source": "https://github.com/lvgl/lvgl/tree/v9.5.0/scripts/built_in_font",
+      "objects": [
+        "liblvgl__lvgl.a(lv_font_montserrat_14.c.obj)"
+      ],
+      "texts": [
+        "font-awesome-5.txt"
+      ],
+      "evidence": "LVGL's symbols inside the same 14 px font. The header names FontAwesome5-Solid+Brands+Regular.woff; LICENSE.txt comes with the package and puts font files under the OFL. Brand icons stay trademarks of their owners."
+    },
+    {
+      "name": "LodePNG",
+      "version": "20230410",
+      "licence": "Zlib",
+      "copyright": "2005-2023 Lode Vandevenne",
+      "source": "https://github.com/lvgl/lvgl/blob/v9.5.0/src/libs/lodepng/lodepng.c",
+      "objects": [
+        "liblvgl__lvgl.a(lodepng.c.obj)"
+      ],
+      "texts": [
+        "lodepng.txt"
+      ],
+      "evidence": "Header of the file in LVGL. Changed by LVGL."
+    },
+    {
+      "name": "TLSF allocator in LVGL",
+      "version": "3.1",
+      "licence": "BSD-3-Clause",
+      "copyright": "2006-2016 Matthew Conte",
+      "source": "https://github.com/lvgl/lvgl/blob/v9.5.0/src/stdlib/builtin/lv_tlsf.h",
+      "objects": [
+        "liblvgl__lvgl.a(lv_tlsf.c.obj)"
+      ],
+      "texts": [
+        "lvgl-tlsf.txt"
+      ],
+      "evidence": "Header of the file in LVGL."
+    },
+    {
+      "name": "bezier-easing in LVGL",
+      "licence": "MIT",
+      "copyright": "2014 Gaëtan Renaudeau",
+      "source": "https://github.com/lvgl/lvgl/blob/v9.5.0/src/misc/lv_math.c",
+      "objects": [
+        "liblvgl__lvgl.a(lv_math.c.obj)"
+      ],
+      "texts": [
+        "bezier-easing.txt"
+      ],
+      "evidence": "Notice inside the file in LVGL."
+    },
+    {
+      "name": "78/esp-wifi-connect",
+      "package": "78/esp-wifi-connect",
+      "version": "3.3.3",
+      "licence": "MIT",
+      "copyright": "2024 Terrence",
+      "source": "https://components.espressif.com/components/78/esp-wifi-connect/versions/3.3.3",
+      "objects": [
+        "lib78__esp-wifi-connect.a",
+        "lib78__esp-wifi-connect.a(wifi_configuration*.html.S.obj)"
+      ],
+      "texts": [
+        "esp-wifi-connect.txt"
+      ],
+      "evidence": "LICENSE of the package."
+    },
+    {
+      "name": "Feather icons in the Wi-Fi setup page",
+      "licence": "MIT",
+      "copyright": "2013-2023 Cole Bemis",
+      "source": "https://github.com/feathericons/feather/tree/v4.29.2",
+      "objects": [
+        "lib78__esp-wifi-connect.a(wifi_configuration.html.S.obj)"
+      ],
+      "texts": [
+        "feather.txt"
+      ],
+      "evidence": "The page's four icons have the same drawing commands as Feather's wifi, globe, x and chevron-down. The package does not name their origin."
+    },
+    {
+      "name": "78/esp-ml307",
+      "package": "78/esp-ml307",
+      "version": "3.8.3",
+      "licence": "Apache-2.0",
+      "source": "https://components.espressif.com/components/78/esp-ml307/versions/3.8.3",
+      "objects": [
+        "lib78__esp-ml307.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "LICENSE of the package, without a copyright line."
+    },
+    {
+      "name": "cJSON",
+      "package": "espressif/cjson",
+      "version": "1.7.19~2",
+      "licence": "MIT",
+      "copyright": "2009-2017 Dave Gamble and cJSON contributors",
+      "source": "https://components.espressif.com/components/espressif/cjson/versions/1.7.19~2",
+      "objects": [
+        "libespressif__cjson.a"
+      ],
+      "texts": [
+        "cjson.txt"
+      ],
+      "evidence": "LICENSE of the package."
+    },
+    {
+      "name": "espressif/mqtt",
+      "package": "espressif/mqtt",
+      "version": "1.1.0",
+      "licence": "Apache-2.0",
+      "copyright": "2016 Tuan PM, Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/mqtt/versions/1.1.0",
+      "objects": [
+        "libespressif__mqtt.a",
+        "libmqtt_outbox_lib.a",
+        "libmqtt_utils_lib.a"
+      ],
+      "texts": [
+        "esp-mqtt.txt"
+      ],
+      "evidence": "LICENSE of the package. Linked although Pebbo refuses MQTT connections."
+    },
+    {
+      "name": "MQTT message code in espressif/mqtt",
+      "licence": "BSD-3-Clause",
+      "copyright": "2014 Stephen Robinson",
+      "source": "https://github.com/espressif/esp-mqtt/blob/master/lib/mqtt_msg.c",
+      "objects": [
+        "libespressif__mqtt.a"
+      ],
+      "texts": [
+        "mqtt-msg.txt"
+      ],
+      "evidence": "The header of lib/mqtt_msg.c gives only holder and SPDX name. Full notice from the file it comes from, mqtt/mqtt_msg.c in github.com/tuanpmt/esp_mqtt."
+    },
+    {
+      "name": "espressif/esp-sr",
+      "package": "espressif/esp-sr",
+      "version": "2.4.7",
+      "licence": "LicenseRef-Espressif-MIT",
+      "copyright": "2018 Espressif Systems (Shanghai) PTE LTD",
+      "source": "https://components.espressif.com/components/espressif/esp-sr/versions/2.4.7",
+      "objects": [
+        "libespressif__esp-sr.a",
+        "libdl_lib.a",
+        "libesp_audio_front_end.a",
+        "libesp_audio_processor.a",
+        "libc_speech_features.a",
+        "libfst.a",
+        "libhufzip.a",
+        "libmultinet.a",
+        "libnsnet.a",
+        "libvadnet.a",
+        "libwakenet.a"
+      ],
+      "texts": [
+        "esp-sr.txt"
+      ],
+      "evidence": "LICENSE of the package. Mostly compiled libraries. No speech model is in the image."
+    },
+    {
+      "name": "WebRTC audio processing in esp-sr",
+      "licence": "BSD-3-Clause",
+      "copyright": "2011 The WebRTC project authors",
+      "source": "https://webrtc.googlesource.com/src/+/refs/heads/main/LICENSE",
+      "objects": [
+        "libesp_audio_processor.a(webrtc_*.c.obj)"
+      ],
+      "texts": [
+        "webrtc.txt"
+      ],
+      "evidence": "Noise suppression, level control and voice detection. The package's settings name WebRTC, its files carry no notice."
+    },
+    {
+      "name": "espressif/esp_audio_codec",
+      "package": "espressif/esp_audio_codec",
+      "version": "2.5.0",
+      "licence": "LicenseRef-Espressif-Modified-MIT",
+      "copyright": "2025 Espressif Systems (Shanghai) CO., LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_audio_codec/versions/2.5.0",
+      "objects": [
+        "libesp_audio_codec.a"
+      ],
+      "texts": [
+        "esp-audio.txt"
+      ],
+      "evidence": "LICENSE of the package. Of its codecs only Opus is in the image."
+    },
+    {
+      "name": "Opus in esp_audio_codec",
+      "licence": "BSD-3-Clause",
+      "copyright": "2001-2011 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo",
+      "source": "https://github.com/xiph/opus/blob/v1.4/COPYING",
+      "objects": [
+        "libesp_audio_codec.a(opus_encoder.c.obj)",
+        "libesp_audio_codec.a(opus_decoder.c.obj)"
+      ],
+      "texts": [
+        "opus.txt"
+      ],
+      "evidence": "Espressif's list of copyrights (ESP-ADF docs/en/COPYRIGHT.rst) names xiph/opus with these holders, and the library calls itself libopus."
+    },
+    {
+      "name": "espressif/esp_audio_effects",
+      "package": "espressif/esp_audio_effects",
+      "version": "1.3.0~1",
+      "licence": "LicenseRef-Espressif-Modified-MIT",
+      "copyright": "2025 Espressif Systems (Shanghai) CO., LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_audio_effects/versions/1.3.0~1",
+      "objects": [
+        "libesp_audio_effects.a"
+      ],
+      "texts": [
+        "esp-audio.txt"
+      ],
+      "evidence": "LICENSE of the package, the same text as that of esp_audio_codec."
+    },
+    {
+      "name": "espressif/esp_image_effects",
+      "package": "espressif/esp_image_effects",
+      "version": "1.1.0",
+      "licence": "LicenseRef-Espressif-MIT",
+      "copyright": "2025 Espressif Systems (Shanghai) CO., LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_image_effects/versions/1.1.0",
+      "objects": [
+        "libesp_image_effects.a"
+      ],
+      "texts": [
+        "esp-image-effects.txt"
+      ],
+      "evidence": "LICENSE of the package."
+    },
+    {
+      "name": "espressif/esp_new_jpeg",
+      "package": "espressif/esp_new_jpeg",
+      "version": "1.0.2",
+      "licence": "LicenseRef-Espressif-MIT",
+      "copyright": "2024 Espressif Systems (Shanghai) CO., LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_new_jpeg/versions/1.0.2",
+      "objects": [
+        "libesp_new_jpeg.a"
+      ],
+      "texts": [
+        "esp-new-jpeg.txt"
+      ],
+      "evidence": "LICENSE of the package. Only the encoder is in the image."
+    },
+    {
+      "name": "espressif/dl_fft",
+      "package": "espressif/dl_fft",
+      "version": "0.8.0",
+      "licence": "MIT AND Apache-2.0",
+      "copyright": "2021 Espressif Systems (Shanghai) Co., Ltd.",
+      "source": "https://components.espressif.com/components/espressif/dl_fft/versions/0.8.0",
+      "objects": [
+        "libespressif__dl_fft.a"
+      ],
+      "texts": [
+        "esp-dl.txt",
+        "apache-2.0.txt"
+      ],
+      "evidence": "idf_component.yml declares MIT and the package has no licence file; the text is the LICENSE of esp-dl at the commit it names."
+    },
+    {
+      "name": "espressif/esp-dsp",
+      "package": "espressif/esp-dsp",
+      "version": "1.8.0",
+      "licence": "Apache-2.0",
+      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/esp-dsp/versions/1.8.0",
+      "objects": [
+        "libespressif__esp-dsp.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Licence file and file headers of the package."
+    },
+    {
+      "name": "espressif/esp_codec_dev",
+      "package": "espressif/esp_codec_dev",
+      "version": "1.6.2",
+      "licence": "Apache-2.0",
+      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_codec_dev/versions/1.6.2",
+      "objects": [
+        "libespressif__esp_codec_dev.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Licence file and file headers of the package."
+    },
+    {
+      "name": "espressif/esp_lvgl_port",
+      "package": "espressif/esp_lvgl_port",
+      "version": "2.9.3",
+      "licence": "Apache-2.0",
+      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_lvgl_port/versions/2.9.3",
+      "objects": [
+        "liblvgl_port_lib.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Licence file and file headers of the package."
+    },
+    {
+      "name": "espressif/esp_lcd_ili9341",
+      "package": "espressif/esp_lcd_ili9341",
+      "version": "2.1.0",
+      "licence": "Apache-2.0",
+      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/esp_lcd_ili9341/versions/2.1.0",
+      "objects": [
+        "libespressif__esp_lcd_ili9341.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Licence file and file headers of the package."
+    },
+    {
+      "name": "espressif/button",
+      "package": "espressif/button",
+      "version": "4.2.3",
+      "licence": "Apache-2.0",
+      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/button/versions/4.2.3",
+      "objects": [
+        "libespressif__button.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Licence file and file headers of the package."
+    },
+    {
+      "name": "espressif/led_strip",
+      "package": "espressif/led_strip",
+      "version": "3.0.3",
+      "licence": "Apache-2.0",
+      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "source": "https://components.espressif.com/components/espressif/led_strip/versions/3.0.3",
+      "objects": [
+        "libespressif__led_strip.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Licence file and file headers of the package."
+    },
+    {
+      "name": "ESP-IDF",
+      "version": "6.1",
+      "licence": "Apache-2.0",
+      "copyright": "2015-2026 Espressif Systems (Shanghai) CO LTD",
+      "source": "https://github.com/espressif/esp-idf/tree/fff9895c82d744c7237be8847347bdd1b07c6643",
+      "objects": [
+        "libapp_update.a",
+        "libbootloader_support.a",
+        "libcxx.a",
+        "libefuse.a",
+        "libesp-tls.a",
+        "libesp_adc.a",
+        "libesp_app_format.a",
+        "libesp_bootloader_format.a",
+        "libesp_common.a",
+        "libesp_driver_dma.a",
+        "libesp_driver_gpio.a",
+        "libesp_driver_i2c.a",
+        "libesp_driver_i2s.a",
+        "libesp_driver_ledc.a",
+        "libesp_driver_rmt.a",
+        "libesp_driver_spi.a",
+        "libesp_driver_uart.a",
+        "libesp_driver_usb_serial_jtag.a",
+        "libesp_event.a",
+        "libesp_hal_ana_conv.a",
+        "libesp_hal_clock.a",
+        "libesp_hal_dma.a",
+        "libesp_hal_gpio.a",
+        "libesp_hal_gpspi.a",
+        "libesp_hal_i2c.a",
+        "libesp_hal_i2s.a",
+        "libesp_hal_ledc.a",
+        "libesp_hal_mspi.a",
+        "libesp_hal_pmu.a",
+        "libesp_hal_rmt.a",
+        "libesp_hal_security.a",
+        "libesp_hal_systimer.a",
+        "libesp_hal_uart.a",
+        "libesp_http_server.a",
+        "libesp_hw_support.a",
+        "libesp_lcd.a",
+        "libesp_libc.a",
+        "libesp_mm.a",
+        "libesp_netif.a",
+        "libesp_partition.a",
+        "libesp_phy.a",
+        "libesp_pm.a",
+        "libesp_psram.a",
+        "libesp_ringbuf.a",
+        "libesp_rom.a",
+        "libesp_security.a",
+        "libesp_stdio.a",
+        "libesp_system.a",
+        "libesp_timer.a",
+        "libesp_wifi.a",
+        "libhal.a",
+        "libheap.a",
+        "liblog.a",
+        "libnvs_flash.a",
+        "libnvs_sec_provider.a",
+        "libpthread.a",
+        "libsoc.a",
+        "libspi_flash.a",
+        "libtcp_transport.a",
+        "libvfs.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "LICENSE and docs/en/COPYRIGHT.rst of the pinned commit, and the headers of the linked source files. Includes the bootloader."
+    },
+    {
+      "name": "Wi-Fi, radio and coexistence libraries of ESP-IDF",
+      "licence": "Apache-2.0",
+      "copyright": "Espressif Systems (Shanghai) CO LTD",
+      "source": "https://github.com/espressif/esp32-wifi-lib/tree/7cd4d7b2b4acc38aead43b029ac9409c3eba9c54",
+      "objects": [
+        "libcore.a",
+        "libespnow.a",
+        "libnet80211.a",
+        "libpp.a",
+        "libsmartconfig.a",
+        "libphy.a",
+        "libesp_coex.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Compiled libraries. LICENSE of esp32-wifi-lib, esp-phy-lib and esp-coex-lib at the commits ESP-IDF pins."
+    },
+    {
+      "name": "FreeBSD net80211 in the Wi-Fi library",
+      "licence": "BSD-2-Clause",
+      "copyright": "2001 Atsushi Onoe, 2002-2009 Sam Leffler, Errno Consulting",
+      "source": "https://github.com/freebsd/freebsd-src/blob/0f76e1c4408fcbcc397e38ffe2dc53133f4ae8ba/sys/net80211/ieee80211.c",
+      "objects": [
+        "libnet80211.a"
+      ],
+      "texts": [
+        "freebsd-net80211.txt"
+      ],
+      "evidence": "ESP-IDF's list of copyrights names it, with Sam Leffler, Errno Consulting, 2004-2008. Full notice from FreeBSD."
+    },
+    {
+      "name": "wpa_supplicant",
+      "licence": "BSD-3-Clause",
+      "copyright": "2002-2022 Jouni Malinen and contributors, 2013 Cozybit, Inc., 2019-2020 The Linux Foundation",
+      "source": "https://github.com/espressif/esp-idf/tree/fff9895c82d744c7237be8847347bdd1b07c6643/components/wpa_supplicant",
+      "objects": [
+        "libwpa_supplicant.a"
+      ],
+      "texts": [
+        "wpa-supplicant.txt"
+      ],
+      "evidence": "README and headers of the linked files. COPYING there says that the earlier choice of GPL-2.0 no longer applies."
+    },
+    {
+      "name": "FreeRTOS kernel",
+      "licence": "MIT",
+      "copyright": "2021 Amazon.com, Inc. or its affiliates, 2015-2019 Cadence Design Systems, Inc.",
+      "source": "https://github.com/espressif/esp-idf/tree/fff9895c82d744c7237be8847347bdd1b07c6643/components/freertos/FreeRTOS-Kernel",
+      "objects": [
+        "libfreertos.a"
+      ],
+      "texts": [
+        "freertos.txt",
+        "xtensa.txt"
+      ],
+      "evidence": "LICENSE.md and headers of the linked files; the processor's part is by Cadence."
+    },
+    {
+      "name": "Xtensa processor code",
+      "licence": "MIT",
+      "copyright": "2015-2019 Cadence Design Systems, Inc., 2003, 2006, 2010 Tensilica Inc.",
+      "source": "https://github.com/espressif/esp-idf/tree/fff9895c82d744c7237be8847347bdd1b07c6643/components/xtensa",
+      "objects": [
+        "libxtensa.a",
+        "libxt_hal.a"
+      ],
+      "texts": [
+        "xtensa.txt"
+      ],
+      "evidence": "Headers of the linked files, and ESP-IDF's list of copyrights for libhal."
+    },
+    {
+      "name": "lwIP",
+      "licence": "BSD-3-Clause",
+      "copyright": "2001-2004 Swedish Institute of Computer Science and the holders named in the text",
+      "source": "https://github.com/espressif/esp-lwip/tree/c6f2f878e7b0f86033214b85547d579be43351e3",
+      "objects": [
+        "liblwip.a",
+        "libesp_netif.a(wlanif.c.obj)"
+      ],
+      "texts": [
+        "lwip.txt"
+      ],
+      "evidence": "COPYING and every different notice in the linked files."
+    },
+    {
+      "name": "Mbed TLS and TF-PSA-Crypto",
+      "licence": "Apache-2.0",
+      "copyright": "The Mbed TLS Contributors",
+      "source": "https://github.com/espressif/mbedtls/tree/a2b32072ea898afc1ed5b6caf6931e36028c91d6",
+      "objects": [
+        "libmbedtls.a",
+        "libmbedx509.a",
+        "libtfpsacrypto.a"
+      ],
+      "texts": [
+        "apache-2.0.txt"
+      ],
+      "evidence": "Offered under Apache-2.0 or GPL-2.0-or-later. Used under Apache-2.0."
+    },
+    {
+      "name": "Mozilla's certificate authorities",
+      "licence": "MPL-2.0",
+      "copyright": "Mozilla and contributors",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/mbedtls/esp_crt_bundle/cacrt_all.pem",
+      "objects": [
+        "libmbedtls.a(x509_crt_bundle.S.obj)"
+      ],
+      "texts": [
+        "mpl-2.0.txt"
+      ],
+      "evidence": "Names and public keys from Mozilla's certdata.txt of 2026-02-11, as the file's header says; certdata.txt is under MPL-2.0. The source form is the linked file. Pebbo's firmware opens no TLS connection."
+    },
+    {
+      "name": "TLSF allocator in ESP-IDF",
+      "licence": "BSD-3-Clause",
+      "copyright": "2006-2016 Matthew Conte",
+      "source": "https://github.com/espressif/tlsf/tree/2867f6883a12920b1969ff9624c0ab0e4185c2ce",
+      "objects": [
+        "libheap.a(tlsf.c.obj)"
+      ],
+      "texts": [
+        "lvgl-tlsf.txt"
+      ],
+      "evidence": "The header gives holder and SPDX name. Same holder, years and licence as the full notice in LVGL."
+    },
+    {
+      "name": "Undefined behaviour checks in ESP-IDF",
+      "licence": "BSD-2-Clause",
+      "copyright": "2016 Linaro Limited, Jiří Zárevúcky",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/esp_system/ubsan.c",
+      "objects": [
+        "libesp_system.a(ubsan.c.obj)"
+      ],
+      "texts": [
+        "ubsan.txt"
+      ],
+      "evidence": "Header of the file."
+    },
+    {
+      "name": "HTTP parser",
+      "licence": "MIT",
+      "copyright": "Igor Sysoev, Joyent, Inc. and other Node contributors",
+      "source": "https://github.com/espressif/esp-idf/tree/fff9895c82d744c7237be8847347bdd1b07c6643/components/http_parser",
+      "objects": [
+        "libhttp_parser.a"
+      ],
+      "texts": [
+        "http-parser.txt"
+      ],
+      "evidence": "LICENSE.txt in ESP-IDF."
+    },
+    {
+      "name": "Picolibc",
+      "licence": "LicenseRef-Picolibc",
+      "copyright": "Keith Packard, The Newlib Project and the holders named in the text",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/esp_libc/COPYING.picolibc",
+      "objects": [
+        "libc.a"
+      ],
+      "texts": [
+        "picolibc.txt"
+      ],
+      "evidence": "The C library of the compiler. The text covers the whole project and also names a build script under AGPL and tests under GPL; none of the 125 linked files is among those (121 are listed by name, four fall under its general entry)."
+    },
+    {
+      "name": "GCC runtime (libstdc++, libgcc)",
+      "version": "15.2.0",
+      "licence": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "copyright": "Free Software Foundation, Inc.",
+      "source": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/COPYING.RUNTIME",
+      "objects": [
+        "libstdc++.a",
+        "libgcc.a"
+      ],
+      "texts": [
+        "gcc-runtime-exception-3.1.txt"
+      ],
+      "evidence": "Headers of the source files. The exception allows passing on programs compiled with GCC under other terms, so the GPL does not extend to the firmware."
+    },
+    {
+      "name": "Standard template library in libstdc++",
+      "licence": "HPND-sell-variant",
+      "copyright": "1994 Hewlett-Packard Company, 1996-1997 Silicon Graphics Computer Systems, Inc.",
+      "source": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/libstdc%2B%2B-v3/src/c%2B%2B98/tree.cc",
+      "objects": [
+        "libstdc++.a(tree.o)"
+      ],
+      "texts": [
+        "libstdcxx-stl.txt"
+      ],
+      "evidence": "Header of the file."
+    }
+  ],
+  "not_in_image": [
+    {
+      "name": "uart-uhci",
+      "package": "78/uart-uhci",
+      "version": "0.4.1",
+      "why": "For mobile network modules. Built, but the linker takes nothing from it."
+    },
+    {
+      "name": "cmake_utilities",
+      "package": "espressif/cmake_utilities",
+      "version": "0.5.3",
+      "why": "Build scripts only."
+    },
+    {
+      "name": "gmf_fft",
+      "package": "espressif/gmf_fft",
+      "version": "1.0.0",
+      "why": "Needed by esp_audio_effects to build. The linker takes nothing from it."
+    },
+    {
+      "name": "Noto Color Emoji and the other sizes in xiaozhi-fonts",
+      "why": "Not linked. Pebbo's own faces take the place of the pictures."
+    },
+    {
+      "name": "Speech models of esp-sr",
+      "why": "No wake word or command model is selected or packed."
+    },
+    {
+      "name": "ESP-IDF tools, GCC itself, CMake, Ninja, Python and esptool",
+      "why": "Build tools that run on the computer. Only the runtime libraries of the compiler are in the image."
+    },
+    {
+      "name": "Pebbo core, Home Assistant, Music Assistant",
+      "why": "Separate programs on the computer, see docs/third-party.md."
+    },
+    {
+      "name": "Programs in the chip's own ROM",
+      "why": "Part of the chip, not of the image."
+    }
+  ],
+  "gaps": [
+    {
+      "about": "Noto fonts",
+      "known": "File names and layout match the download of Google Fonts.",
+      "missing": "The versions of the font files. xiaozhi-fonts leaves its source folder out and its repository 78/noto-fonts could not be opened on the day of the check. The copyright lines are those of Google Fonts at commit ba5b6e57f9ba, not read from the files used."
+    },
+    {
+      "about": "Material Symbols",
+      "known": "File name and licence.",
+      "missing": "The version of the font file, and a copyright line from Google."
+    },
+    {
+      "about": "Sounds of xiaozhi-esp32",
+      "known": "They lie in a repository under MIT.",
+      "missing": "Who recorded or generated the spoken prompts and signals, and under which terms."
+    },
+    {
+      "about": "GIF decoder in xiaozhi-esp32 (gifdec.c)",
+      "known": "lvgl_gif.h calls it the gifdec library; github.com/lecram/gifdec is public domain.",
+      "missing": "A notice in the file or a named origin of this changed copy."
+    },
+    {
+      "about": "Compiled libraries of esp-sr",
+      "known": "Object names show WebRTC, and names as in athena-signal (dios_ssp_*) and c_speech_features.",
+      "missing": "A list of third-party code from Espressif for esp-sr. No origin was assigned from names alone, except WebRTC, which the settings name. Its version is unknown."
+    },
+    {
+      "about": "Opus in esp_audio_codec",
+      "known": "Holders and licence from Espressif.",
+      "missing": "The version; the library only says \"libopus unknown-fixed\"."
+    },
+    {
+      "about": "FreeBSD code in the Wi-Fi library",
+      "known": "Named in ESP-IDF's list of copyrights.",
+      "missing": "Which files and versions were used."
+    },
+    {
+      "about": "Packages without a copyright line",
+      "known": "xiaozhi-fonts and esp-ml307 declare Apache-2.0.",
+      "missing": "The name of the copyright holder."
+    },
+    {
+      "about": "Header files",
+      "known": "The notices of all linked source files that are public were read.",
+      "missing": "Notices that stand only in included header files were not collected."
+    },
+    {
+      "about": "Compiler libraries",
+      "known": "Texts of GCC 15.2.0 and of the Picolibc copy in ESP-IDF.",
+      "missing": "A comparison with the exact sources of Espressif's compiler package esp-15.2.0_20251204."
+    }
+  ],
+  "texts": {
+    "apache-2.0.txt": {
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/LICENSE",
+      "package_files": [
+        "managed_components/espressif__button/license.txt",
+        "managed_components/espressif__esp-dsp/LICENSE",
+        "managed_components/espressif__esp_codec_dev/LICENSE",
+        "managed_components/espressif__esp_lcd_ili9341/license.txt",
+        "managed_components/espressif__esp_lvgl_port/license.txt",
+        "managed_components/espressif__led_strip/LICENSE"
+      ]
+    },
+    "bezier-easing.txt": {
+      "sha256": "32bfd1097d45b41ca6792bf07b389b26ee4045e7f7db28349f4199eef889c516",
+      "source": "Notice in src/misc/lv_math.c in lvgl/lvgl 9.5.0"
+    },
+    "cjson.txt": {
+      "sha256": "a36dda207c36db5818729c54e7ad4e8b0c6fba847491ba64f372c1a2037b6d5c",
+      "package_files": [
+        "managed_components/espressif__cjson/LICENSE"
+      ]
+    },
+    "esp-audio.txt": {
+      "sha256": "f9af95d73bd683a810ed8dc655b2af91258852934ba8e687ddcfaaf54ff2d755",
+      "package_files": [
+        "managed_components/espressif__esp_audio_codec/LICENSE",
+        "managed_components/espressif__esp_audio_effects/LICENSE"
+      ]
+    },
+    "esp-dl.txt": {
+      "sha256": "3513f1605ebcc227f7364956f6c30a303412597e232648cb3090e76697ca5aa3",
+      "source": "https://github.com/espressif/esp-dl/blob/1ab1e264d4270bfad6a45760ea19273dca0cedfc/LICENSE"
+    },
+    "esp-image-effects.txt": {
+      "sha256": "18f5b91101b93b6140ae0cc23bd420d0c6f9279b7266b72e60e7c380a44e1222",
+      "package_files": [
+        "managed_components/espressif__esp_image_effects/LICENSE"
+      ]
+    },
+    "esp-mqtt.txt": {
+      "sha256": "20ed622a5f1a273258b415097609f6a236fb2f23f8c593c63e29e6cc77de0032",
+      "package_files": [
+        "managed_components/espressif__mqtt/LICENSE"
+      ]
+    },
+    "esp-new-jpeg.txt": {
+      "sha256": "0bf7f2018fffa1caff5ecbf10d79707b218eea4e26b8c705d744de4556552815",
+      "package_files": [
+        "managed_components/espressif__esp_new_jpeg/LICENSE"
+      ]
+    },
+    "esp-sr.txt": {
+      "sha256": "7d916fb00bc0742c47cafb0d0144b67f826d76779730b1cb8796045ea6ba1b9a",
+      "package_files": [
+        "managed_components/espressif__esp-sr/LICENSE"
+      ]
+    },
+    "esp-wifi-connect.txt": {
+      "sha256": "35a84cad890590c2aa8421fa48db5d2fb7e5fc938f8f31ca00dc349eb5a3d5b7",
+      "package_files": [
+        "managed_components/78__esp-wifi-connect/LICENSE"
+      ]
+    },
+    "feather.txt": {
+      "sha256": "308028e93fcf84972523cdf6e616f73168546b4953895f516d01287f16fe7bee",
+      "source": "https://github.com/feathericons/feather/blob/v4.29.2/LICENSE"
+    },
+    "font-awesome-5.txt": {
+      "sha256": "de784a808496d49f5f80dd9d1d6e9a51cff712cfbc339e7c25155631ae3cdb5d",
+      "package_files": [
+        "managed_components/lvgl__lvgl/scripts/built_in_font/font_license/FontAwesome5/LICENSE.txt"
+      ]
+    },
+    "freebsd-net80211.txt": {
+      "sha256": "0cba5a068f884de39ac2fb86d79ea414d08c22f7d3d7e3d527ca1355c3d2b51b",
+      "source": "Header of https://github.com/freebsd/freebsd-src/blob/0f76e1c4408fcbcc397e38ffe2dc53133f4ae8ba/sys/net80211/ieee80211.c"
+    },
+    "freertos.txt": {
+      "sha256": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/freertos/FreeRTOS-Kernel/LICENSE.md"
+    },
+    "gcc-runtime-exception-3.1.txt": {
+      "sha256": "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74",
+      "source": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/COPYING.RUNTIME"
+    },
+    "http-parser.txt": {
+      "sha256": "3aced2d086d3f59cafb6589770c30c1e45a5bdf50c1d4375060b81a615db604c",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/http_parser/LICENSE.txt"
+    },
+    "libstdcxx-stl.txt": {
+      "sha256": "cffa6c50a80e53ce0078d90fb5a91cf39c65df5db73894825130649650553498",
+      "source": "Second header of https://github.com/gcc-mirror/gcc/blob/releases/gcc-15.2.0/libstdc%2B%2B-v3/src/c%2B%2B98/tree.cc"
+    },
+    "lodepng.txt": {
+      "sha256": "7ee8b820dc4ada3edb33a3067b2ede6762aa72c6729bf5c9451f660ad55b7f40",
+      "source": "Header of src/libs/lodepng/lodepng.c in lvgl/lvgl 9.5.0"
+    },
+    "lvgl-tlsf.txt": {
+      "sha256": "d0310f84caee320366641154ffdf68e8ff9dec0225dd963d7c4daabf83aa576b",
+      "source": "Header of src/stdlib/builtin/lv_tlsf.h in lvgl/lvgl 9.5.0"
+    },
+    "lvgl.txt": {
+      "sha256": "27a80bd36832ab42d35ad60c08b2b230a807a9bc0d58e94ec1531543dc49cbe8",
+      "package_files": [
+        "managed_components/lvgl__lvgl/LICENCE.txt"
+      ]
+    },
+    "lwip.txt": {
+      "sha256": "07b18a364c50d268978dcc22f1fa36e9a9106534064027ffce4bc5dfbdc21734",
+      "source": "COPYING of espressif/esp-lwip at c6f2f878e7b0, and the different notices in the headers of the linked files"
+    },
+    "montserrat.txt": {
+      "sha256": "41f82bb4d24b304f30f7136bc47abdd083782e4265c984160f5649d1e78ea49c",
+      "package_files": [
+        "managed_components/lvgl__lvgl/scripts/built_in_font/font_license/Montserrat/OFL.txt"
+      ]
+    },
+    "mpl-2.0.txt": {
+      "sha256": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
+      "source": "https://www.mozilla.org/media/MPL/2.0/index.txt"
+    },
+    "mqtt-msg.txt": {
+      "sha256": "1c3f0ac6fd7242b2e170d8305d0e718cc6852be695763987c53002a0e8a1d4dd",
+      "source": "Header of https://github.com/tuanpmt/esp_mqtt/blob/master/mqtt/mqtt_msg.c"
+    },
+    "noto-emoji.txt": {
+      "sha256": "500bb1ccf43df7bbb522112f9133a52b16e1c35e809632f5d8609b179152de5b",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notoemoji/OFL.txt"
+    },
+    "noto-sans-arabic.txt": {
+      "sha256": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosansarabic/OFL.txt"
+    },
+    "noto-sans-cjk.txt": {
+      "sha256": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosanssc/OFL.txt (the same file for TC, JP and KR)"
+    },
+    "noto-sans-thai.txt": {
+      "sha256": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosansthai/OFL.txt"
+    },
+    "noto-sans.txt": {
+      "sha256": "cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a",
+      "source": "https://github.com/google/fonts/blob/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/notosans/OFL.txt"
+    },
+    "opus.txt": {
+      "sha256": "8338ce8d922bb4416ce3dd1e5680173332435e3f0755007ac7801ccd674fe682",
+      "source": "https://github.com/xiph/opus/blob/v1.4/COPYING"
+    },
+    "picolibc.txt": {
+      "sha256": "fa72ebf6e3c9b3d674f89da06648b0c17d3bcb1ce05ed5956cc102fba1e6964d",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/esp_libc/COPYING.picolibc"
+    },
+    "ubsan.txt": {
+      "sha256": "55ac1c1fc2255097dc0d9b90c7be36a74b4d2aae02658b6b0c7d086b100deed6",
+      "source": "Header of https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/esp_system/ubsan.c"
+    },
+    "webrtc.txt": {
+      "sha256": "ab00a482b6a3902e40211b43c5d0441962ea99b6cc7c25c0f243fa270b78d482",
+      "source": "https://github.com/webrtc-sdk/webrtc/blob/m125_release/LICENSE"
+    },
+    "wpa-supplicant.txt": {
+      "sha256": "1aec24da0dfbd7e557892e52f8b35a5256d839cd98f9f605d970befad97395f2",
+      "source": "https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/wpa_supplicant/README, and the copyright lines of the linked files"
+    },
+    "xiaozhi-esp32.txt": {
+      "sha256": "0a5a839033bfe18fe75d32b50d9d028912cf876f69ef59c2791aeb2971335d05",
+      "package_files": [
+        "LICENSE"
+      ]
+    },
+    "xtensa.txt": {
+      "sha256": "2149c98b1ccd74aa56ea48d0eb79e63bc380cdd74c9fcd34cfd8706e777549f4",
+      "source": "Header of https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/components/xtensa/xtensa_context.S, and the libhal section of https://github.com/espressif/esp-idf/blob/fff9895c82d744c7237be8847347bdd1b07c6643/docs/en/COPYRIGHT.rst"
+    }
+  }
+}
