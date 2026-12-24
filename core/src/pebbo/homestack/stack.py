@@ -630,7 +630,14 @@ class HomeStack:
             self._up(docker)
 
     def status(self, data_dir: Path) -> list[engine.Service]:
-        """Include a running helper, and refuse to give the all-clear for an unseen one."""
+        """Include a running helper, and refuse to give the all-clear for an unseen one.
+
+        Empty where no stack was ever installed, without asking Docker and without leaving a
+        file. Whatever is left of a stack is not that: then Docker is asked, or the reason why
+        it cannot be asked is raised.
+        """
+        if not self._is_there(layout.stack_directory(data_dir)):
+            return []
         docker = self._docker(data_dir)
         try:
             found = self._original_services(docker)
@@ -714,6 +721,8 @@ class HomeStack:
         try:
             yield held.keep
         except engine.Unidentified as error:
+            if not self._is_there(directory):
+                raise HomeStackError(str(error)) from None  # Nothing was installed or started here.
             # The engine may be the original one, with the two services running on it.
             raise HomeStackError(f"{error} {_NOT_CONFIRMED}") from None
         except (engine.StateUnknown, engine.WrongEngine) as error:

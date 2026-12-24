@@ -311,7 +311,10 @@ class Docker:
             )
             raise self._lost
         if self.identifier is not None and self.identifier != current:
-            self._lost = WrongEngine("The Docker engine has changed. Return to the original Docker engine.")
+            self._lost = WrongEngine(
+                "The Docker engine has changed. Return to the original Docker engine. Pebbo does not take "
+                "a home stack over to another engine by itself."
+            )
             raise self._lost
         self.identifier = current
         return current

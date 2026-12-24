@@ -552,6 +552,7 @@ def test_reading_neither_waits_nor_changes_anything(home: Home) -> None:
 def test_a_missing_stack_is_read_without_leaving_a_file(tmp_path: Path) -> None:
     stack = home_stack(tmp_path / "engine", "synthetic")
     assert stack.at_work(tmp_path) == "" and stack.check(tmp_path) == []
+    assert stack.status(tmp_path) == []
     assert stack.plan(tmp_path) and stack.snapshots(tmp_path) == []
     assert list(tmp_path.iterdir()) == []
 

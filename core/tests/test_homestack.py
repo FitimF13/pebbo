@@ -824,6 +824,157 @@ def test_another_local_engine_cannot_use_installed_data(
     stack.stop(tmp_path)
 
 
+PERMIT_FILE = ".helper-20270101T000000Z-0123456789abcdef"
+
+
+def test_status_of_a_folder_that_never_held_a_stack_is_empty_and_asks_nothing(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    # Whatever Docker is set to: nothing is there to ask about.
+    for stack in (make(docker, home), make(docker, home, endpoint=remote)):
+        assert stack.status(tmp_path) == [] and stack.status(tmp_path / "missing") == []
+    assert docker.calls == [] and list(tmp_path.iterdir()) == []
+
+    # A folder alone, or the private copy of a record that a killed first install left, is no stack.
+    (tmp_path / "home-stack").mkdir()
+    (tmp_path / "home-stack" / ".pebbo-pending-synthetic").write_bytes(b"")
+    before = tree(tmp_path)
+    assert make(docker, home).status(tmp_path) == []
+    assert docker.calls == [] and tree(tmp_path) == before
+
+
+def test_a_first_install_without_a_usable_engine_id_says_nothing_about_services(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    docker.engine_id = ""
+    with pytest.raises(HomeStackError, match="did not provide a usable ID") as raised:
+        make(docker, home).install(tmp_path)
+    assert BOTH not in str(raised.value)
+    assert docker.changes() == [] and tree(tmp_path) == LOCK_ONLY
+
+
+@pytest.mark.parametrize(
+    "left",
+    [
+        "compose.yaml",
+        ".pebbo-project",
+        "homeassistant/",
+        "music-assistant/",
+        "secrets/",
+        "backups/",
+        "replaced/",
+        ".restore-synthetic/",
+        PERMIT_FILE,
+    ],
+)
+def test_status_gives_no_all_clear_for_what_is_left_of_a_stack_without_its_engine_record(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, left: str
+) -> None:
+    directory = tmp_path / "home-stack"
+    directory.mkdir()
+    if left.endswith("/"):
+        (directory / left).mkdir()
+    elif left == PERMIT_FILE:
+        note = {"work": "restore", "endpoint": ENDPOINT, "project": PROJECT}
+        (directory / left).write_text(json.dumps(note), encoding="utf-8")
+    else:
+        (directory / left).write_text(f"{PROJECT}\n" if left == ".pebbo-project" else "", encoding="utf-8")
+    before = tree(tmp_path), folders(tmp_path)
+    stack = make(docker, home)
+
+    # Without a record of its project nothing is asked, and without one of its engine nothing is
+    # taken over. Either way the answer is not an empty list.
+    refusal = "The original Docker engine is not recorded|project name cannot be read"
+    with pytest.raises(HomeStackError, match=refusal):
+        stack.status(tmp_path)
+
+    assert docker.changes() == [] and (tree(tmp_path), folders(tmp_path)) == before
+
+
+def test_status_asks_docker_about_a_first_install_that_stopped_after_its_engine_record(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    directory = tmp_path / "home-stack"
+    directory.mkdir()
+    layout.bind_engine(directory, PROJECT, ENDPOINT, docker.engine_id)
+    before = tree(tmp_path)
+
+    assert make(docker, home).status(tmp_path) == []
+    assert [line[1] for line in docker.calls] == ["info", "ps", "info"]
+
+    docker.engine_id = "replacement"
+    with pytest.raises(HomeStackError, match="Docker engine has changed"):
+        make(docker, home).status(tmp_path)
+    assert docker.changes() == [] and tree(tmp_path) == before
+
+
+def test_status_reports_a_lost_engine_record_and_an_interrupted_restore_that_docker_does_not_answer_for(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    stack.stop(tmp_path)
+    directory = tmp_path / "home-stack"
+
+    # A restore that was cut off: one folder moved aside, its marker and its permit still there.
+    (directory / ".restore-synthetic").mkdir()
+    (directory / HOME_ASSISTANT).rename(directory / ".restore-synthetic" / HOME_ASSISTANT)
+    note = {"work": "restore", "endpoint": ENDPOINT, "project": PROJECT}
+    (directory / PERMIT_FILE).write_text(json.dumps(note), encoding="utf-8")
+    (directory / f"{PERMIT_FILE}.taken").mkdir()
+    before, changes = (tree(tmp_path), folders(tmp_path)), docker.changes()
+
+    with pytest.raises(HomeStackError, match=r"may be running or was interrupted.*Do not move or delete"):
+        stack.status(tmp_path)
+
+    # Docker does not answer: nothing says that the helper has ended.
+    docker.engine = False
+    asked = len(docker.calls)
+    with pytest.raises(HomeStackError, match="did not provide a usable ID"):
+        stack.status(tmp_path)
+    assert docker.calls[asked:] == [ENGINE_ID] * (1 + engine.IDENTITY_RETRIES)
+    found = {check.id: check for check in stack.check(tmp_path)}
+    work = found["home_stack_work"]
+    assert work.status == "error" and "Do not move or delete" in work.fix
+    assert found["home_stack_data"].status == "error"
+
+    # The engine record is gone: the stack is still there, and nothing is taken over.
+    docker.engine = True
+    (directory / ".pebbo-engine").unlink()
+    with pytest.raises(HomeStackError, match="The original Docker engine is not recorded"):
+        stack.status(tmp_path)
+    assert docker.changes() == changes
+    (directory / ".pebbo-engine").write_bytes(before[0]["home-stack/.pebbo-engine"])
+    assert (tree(tmp_path), folders(tmp_path)) == before
+
+
+def test_a_damaged_permit_is_never_removed_and_blocks_until_the_owner_moves_it_out(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    stack.stop(tmp_path)
+    permit = tmp_path / "home-stack" / PERMIT_FILE
+    permit.write_bytes(b"synthetic: not a permit")
+
+    for action in ("start", "restart", "install", "snapshot"):
+        with pytest.raises(HomeStackError, match=r"permit cannot be read.*Do not move or delete"):
+            getattr(stack, action)(tmp_path)
+    with pytest.raises(HomeStackError, match="may be running or was interrupted"):
+        stack.status(tmp_path)
+    assert permit.read_bytes() == b"synthetic: not a permit" and states(docker) == ["exited"] * 2
+
+    # Moved out by the owner: a container that still works is seen in Docker all the same.
+    permit.rename(tmp_path / "kept-permit")
+    docker.containers["snapshot"] = {"State": "running", "Health": "", "StartedAt": "synthetic"}
+    with pytest.raises(HomeStackError, match="still runs in Docker"):
+        stack.start(tmp_path)
+    assert states(docker) == ["exited"] * 2
+    docker.containers["snapshot"].update(State="exited")
+    stack.start(tmp_path)
+    assert states(docker) == ["running"] * 2
+
+
 def test_an_unbound_installation_needs_both_original_containers(
     tmp_path: Path, docker: Docker, home: HomeAssistant
 ) -> None:
@@ -3240,6 +3391,8 @@ def test_the_command_line_walks_through_the_whole_life_of_a_stack(
 ) -> None:
     assert command("check") == 0
     assert capsys.readouterr().out == "The home stack is not installed here.\n"
+    assert command("status") == 0
+    assert capsys.readouterr().out == ""
     assert command("plan") == 0
     assert "Download Home Assistant" in capsys.readouterr().out
 
