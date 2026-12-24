@@ -285,13 +285,167 @@ def test_a_guest_corrects_nothing(store: Store) -> None:
     assert store.all_memories() == [old]
 
 
+# The words are the same and so are the digits in their order. What stands between and before the
+# digits is all that differs.
+CHANGED_WRITING_OF_NUMBERS = [
+    ("Trinkt am Tag 1.05 Liter Wasser", "Trinkt am Tag 1.5 Liter Wasser"),
+    ("Nimmt 2,09 Liter Wasser mit auf die Tour", "Nimmt 2,9 Liter Wasser mit auf die Tour"),
+    ("Takes 5.002 grams of the powder", "Takes 5.02 grams of the powder"),
+    ("Lagert die Vorräte bei -5 Grad", "Lagert die Vorräte bei 5 Grad"),
+    ("Keeps the cellar at -12 degrees", "Keeps the cellar at +12 degrees"),
+    ("Kocht den Reis mit 1/2 Liter Wasser", "Kocht den Reis mit 1,2 Liter Wasser"),
+    ("Uses 1/5 litre of milk for the dough", "Uses 1.5 litre of milk for the dough"),
+    ("Mischt Sirup und Wasser im Verhältnis 1:2", "Mischt Sirup und Wasser im Verhältnis 1,2"),
+    ("Arbeitet in der Woche 5-7 Stunden im Garten", "Arbeitet in der Woche 57 Stunden im Garten"),
+]
+
+
+@pytest.mark.parametrize(("old", "new"), CHANGED_WRITING_OF_NUMBERS)
+@pytest.mark.parametrize("named", [True, False])
+def test_a_sign_a_fraction_or_a_decimal_place_is_a_changed_number(
+    store: Store, old: str, new: str, named: bool
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", old)
+    store.add_memory(alex.id, "fact", UNRELATED)
+    assert as_good_as_identical(old, new)
+
+    result = runner.remember(new, replaces=old if named else "")
+
+    assert (result.outcome, result.say) == ("stored", changed(new))
+    assert texts(store, alex.id) == sorted([new, UNRELATED])
+    # Said again with the old fact still named, it is known. The new fact is not removed.
+    assert runner.remember(new, replaces=old).outcome == "known"
+    assert texts(store, alex.id) == sorted([new, UNRELATED])
+
+
+CHANGED_SIGNS = [
+    ("Blood group is A+", "Blood group is A-"),
+    ("Hat einen Rabatt von 5 % im Laden", "Hat einen Rabatt von 5 ‰ im Laden"),
+    ("Schläft unter der Woche < 6 Stunden", "Schläft unter der Woche > 6 Stunden"),
+    ("Pays 5 € for the bus ticket", "Pays 5 $ for the bus ticket"),
+]
+
+
+@pytest.mark.parametrize(("old", "new"), CHANGED_SIGNS)
+def test_another_sign_beside_the_same_words_is_a_change_when_the_old_fact_is_named(
+    store: Store, old: str, new: str
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    kept = store.add_memory(alex.id, "fact", old)
+    assert as_good_as_identical(old, new)
+
+    # Like other words, a sign alone is no change as long as nothing says which fact was meant.
+    assert runner.remember(new).outcome == "known"
+    assert store.facts(alex.id) == [kept]
+
+    assert runner.remember(new, replaces=old).say == changed(new)
+    assert texts(store, alex.id) == [new]
+
+
+def test_a_very_long_number_is_compared_as_it_is_written(store: Store) -> None:
+    # Nothing is converted: a number of any length costs no more than reading it.
+    digits = "9" * 5_000
+    assert same_text(f"Code 000{digits}", f"code {digits}.")
+    assert not same_text(f"Code {digits}", f"Code {digits}0")
+
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", f"Der Code ist {digits}1")
+
+    result = runner.remember(f"Der Code ist {digits}2")
+
+    assert result.outcome == "stored" and len(store.facts(alex.id)) == 1
+
+
+def test_a_number_changes_nothing_when_the_reference_fits_two_facts_alike(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    anna = "Tochter Anna hat am 12. Mai Geburtstag"
+    anne = "Tochter Anne hat am 12. Mai Geburtstag"
+    store.add_memory(alex.id, "fact", anna)
+    store.add_memory(alex.id, "fact", anne)
+    reference = "Tochter Ann hat am 12. Mai Geburtstag"
+    assert similarity(reference, anna) == similarity(reference, anne)
+
+    # Without the reference this would be a new date for Anna. With it, either daughter may be meant.
+    new = "Tochter Anna hat am 13. Mai Geburtstag"
+    result = runner.remember(new, replaces=reference)
+
+    assert (result.outcome, result.say) == ("stored", stored(new))
+    assert texts(store, alex.id) == [anna, new, anne]
+
+
+def test_a_number_changes_nothing_when_another_fact_is_named(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    dentist = "Hat am 12. Mai einen Termin beim Zahnarzt in Bern"
+    doctor = "Hat am 14. Mai einen Termin beim Hausarzt in Biel"
+    store.add_memory(alex.id, "fact", dentist)
+    store.add_memory(alex.id, "fact", doctor)
+
+    new = "Hat am 19. Mai einen Termin beim Zahnarzt in Bern"
+    assert as_good_as_identical(dentist, new) and not as_good_as_identical(doctor, new)
+    result = runner.remember(new, replaces=doctor)
+
+    assert (result.outcome, result.say) == ("stored", stored(new))
+    assert texts(store, alex.id) == [dentist, doctor, new]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "replaces"),
+    [
+        ("Drinks coffee with sugar", "Drinks coffee without sugar", "Drinks coffee with sugar"),
+        ("Tochter Mia hat am 12. Mai Geburtstag", "Tochter Mia hat am 13. Mai Geburtstag", ""),
+        ("Trinkt Kaffee mit Zucker", "Trinkt Kaffee ohne Zucker", "Trinkt Kaffee mit Zucker"),
+    ],
+)
+def test_a_fact_that_is_stored_twice_is_one_fact(store: Store, old: str, new: str, replaces: str) -> None:
+    # The control centre stores what it is given. The same text twice is no doubt about what is meant.
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", old)
+    store.add_memory(alex.id, "fact", old.lower() + ".")
+
+    result = runner.remember(new, replaces=replaces)
+
+    assert (result.outcome, result.say) == ("stored", changed(new))
+    assert texts(store, alex.id) == sorted([new, old])
+
+
+def test_a_less_alike_fact_is_not_replaced_either_when_the_reference_fits_two(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    anna, anne = "Tochter Anna mag Pferde", "Tochter Anne mag Pferde"
+    store.add_memory(alex.id, "fact", anna)
+    store.add_memory(alex.id, "fact", anne)
+    reference = "Tochter Ann mag Pferde"
+    assert similarity(reference, anna) == similarity(reference, anne)
+
+    new = "Tochter Ann reitet lieber auf einem Esel"
+    assert not as_good_as_identical(anna, new) and not as_good_as_identical(anne, new)
+    result = runner.remember(new, replaces=reference)
+
+    assert (result.outcome, result.say) == ("stored", stored(new))
+    assert texts(store, alex.id) == sorted([anna, anne, new])
+
+
 SAME_TEXTS = [
     ("Drinks coffee with sugar", "drinks coffee, with sugar."),
+    ("(Mag) Tee!", "mag tee"),
+    ("Schreibt gern E-Mails", "Schreibt gern E Mails"),
     ("Wohnt an der Hauptstraße 5", "Wohnt an der Hauptstrasse 5"),
     ("Um 07:30 Uhr", "um 7.30 Uhr"),
+    ("Um 07:30 Uhr", "um 7,30 Uhr"),
+    ("Am 05. Mai um 07 Uhr", "am 5. Mai um 7 Uhr"),
+    ("Nimmt 2,5 Liter mit", "Nimmt 2.5 Liter mit"),
     ("Verdient 5'200 Franken", "Verdient 5200 Franken"),
     ("Verdient 5’200 Franken", "Verdient 5200 Franken"),
     ("Nimmt 20 mg", "Nimmt 20mg"),
+    ("Arbeitet 5–7 Stunden", "Arbeitet 5-7 Stunden"),
+    ("Lagert bei −5 Grad", "Lagert bei -5 Grad"),
 ]
 OTHER_TEXTS = [
     ("Hat 2 Katzen", "Hat 3 Katzen"),
@@ -302,6 +456,26 @@ OTHER_TEXTS = [
     ("Misst 5 m²", "Misst 5 m³"),
     ("Tochter Anna", "Tochter Anne"),
     ("Anna mag Tom", "Tom mag Anna"),
+    # Digits after a separator keep their zeros, and a separator its meaning.
+    ("Trinkt 1.05 Liter", "Trinkt 1.5 Liter"),
+    ("Trinkt 2,09 Liter", "Trinkt 2,9 Liter"),
+    ("Nimmt 5.002 Gramm", "Nimmt 5.02 Gramm"),
+    ("Nimmt 1/2 Liter", "Nimmt 1,2 Liter"),
+    ("Mischt 1:2", "Mischt 1,2"),
+    ("Arbeitet 5-7 Stunden", "Arbeitet 57 Stunden"),
+    ("Arbeitet 5–7 Stunden", "Arbeitet 5,7 Stunden"),
+    ("Lagert bei -5 Grad", "Lagert bei 5 Grad"),
+    ("Lagert bei -12 Grad", "Lagert bei +12 Grad"),
+    ("Fährt mit der Linie 010", "Fährt mit der Linie 011"),
+    # Writings that may or may not mean the same are taken for different, so the newer one is kept.
+    ("Kommt am 12.05. zurück", "Kommt am 12.5. zurück"),
+    ("Zahlt 1.000 Franken", "Zahlt 1000 Franken"),
+    ("Lagert bei +5 Grad", "Lagert bei 5 Grad"),
+    # Signs that are not part of a sentence's punctuation.
+    ("Blutgruppe A+", "Blutgruppe A-"),
+    ("Rabatt von 5 %", "Rabatt von 5 ‰"),
+    ("Schläft < 6 Stunden", "Schläft > 6 Stunden"),
+    ("Zahlt 5 €", "Zahlt 5 $"),
 ]
 
 
@@ -324,19 +498,19 @@ def test_settling_names_what_is_corrected_or_that_nothing_is() -> None:
     new = "Drinks coffee without sugar"
 
     assert settle(new, [sugar]) == (True, None)
-    assert settle(new, [sugar], named=sugar, old="coffee with sugar") == (False, sugar)
+    assert settle(new, [sugar], named=[sugar], old="coffee with sugar") == (False, sugar)
     # The reference must hold what the correction changes, and nothing of the new fact.
-    assert settle(new, [sugar], named=sugar, old="Drinks coffee") == (True, None)
-    assert settle(new, [sugar], named=sugar, old=new) == (True, None)
+    assert settle(new, [sugar], named=[sugar], old="Drinks coffee") == (True, None)
+    assert settle(new, [sugar], named=[sugar], old=new) == (True, None)
     # A fact that is stored in the very same words is known, whatever else is named.
     twice = fact(2, "drinks coffee without sugar")
-    assert settle(new, [sugar, twice], named=sugar, old=sugar.text) == (True, None)
+    assert settle(new, [sugar, twice], named=[sugar], old=sugar.text) == (True, None)
 
     # The same words in another order tell nothing apart. Only the exact old fact names it then.
     bern = fact(3, "Fährt montags nach Bern und dienstags nach Basel")
     swapped = "Fährt dienstags nach Bern und montags nach Basel"
-    assert settle(swapped, [bern], named=bern, old="montags nach Bern") == (True, None)
-    assert settle(swapped, [bern], named=bern, old=bern.text + ".") == (False, bern)
+    assert settle(swapped, [bern], named=[bern], old="montags nach Bern") == (True, None)
+    assert settle(swapped, [bern], named=[bern], old=bern.text + ".") == (False, bern)
 
     # Numbers: one fact with the same words is corrected, two are not, and other words neither.
     cats = fact(4, "Hat 2 Katzen")
@@ -346,6 +520,11 @@ def test_settling_names_what_is_corrected_or_that_nothing_is() -> None:
     # A stored fact with these numbers makes the new one known, unless one differs in a number only.
     assert settle("Hat 3 Kater", [cats, fact(6, "Hat 3 Katern")]) == (True, None)
     assert settle("Hat 3 Katzen", [cats, fact(6, "Hat 3 Katzern")]) == (False, cats)
+    # A reference decides what a changed number belongs to: this fact, or nothing that is known.
+    dogs = fact(7, "Hat 2 Hunde")
+    assert settle("Hat 3 Katzen", [cats], named=[cats], old="Hat 3 Katzen") == (False, cats)
+    assert settle("Hat 3 Katzen", [cats], named=[dogs], old=dogs.text) == (False, None)
+    assert settle("Hat 3 Katzen", [cats], named=[cats, dogs], old="Hat 2") == (False, None)
 
 
 class FakeModel:

@@ -9,7 +9,7 @@ from typing import Any
 from loguru import logger
 
 from pebbo.store import Memory, Store
-from pebbo.tools.corrections import settle
+from pebbo.tools.corrections import same_text, settle
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, passive, speaker, text_argument
 
 # How alike two facts must be to count as the same (0 to 1).
@@ -90,12 +90,17 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     near = [m for m in facts if similarity(m.text, fact) >= SAME_FACT]
     # As alike as a repetition. A changed number or a correction of a named fact is none (decision 148).
     given = memory_text(old)
-    settled = settle(fact, near, _named(facts, given), given) if near else None
+    named = _named(facts, given)
+    settled = settle(fact, near, named, given) if near else None
     quiet = passive(arguments)
     if settled is not None and settled.duplicate:
         # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
         return ToolResult(outcome="known")
-    replaced = settled.corrected if settled is not None else _replaced(store, person.id, old, fact)
+    if settled is not None:
+        replaced = settled.corrected
+    else:
+        # Words for the old fact that fit two facts equally well name neither. Nothing is removed.
+        replaced = None if len(named) > 1 else _replaced(store, person.id, old, fact)
     if replaced is not None:
         store.delete_memory(replaced.id)
     memory = store.add_memory(person.id, "fact", fact, source="learned" if quiet else "said")
@@ -108,15 +113,16 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     )
 
 
-def _named(facts: list[Memory], old: str) -> Memory | None:
-    """The one stored fact that the agent's words for the old fact fit best, if any does."""
-    if not old:
-        return None
-    alike = sorted(((similarity(m.text, old), m) for m in facts), key=lambda pair: pair[0], reverse=True)
-    if not alike or alike[0][0] < NAMED_FACT:
-        return None
-    # Two facts that fit equally well: which one was meant is anyone's guess.
-    return None if len(alike) > 1 and alike[1][0] == alike[0][0] else alike[0][1]
+def _named(facts: list[Memory], old: str) -> list[Memory]:
+    """The stored facts that the agent's words for the old fact fit best.
+
+    One fact is named. Several fit equally well, and which one was meant is anyone's guess. None
+    when no words were given or they fit nothing. The same text stored twice is one fact.
+    """
+    alike = [(similarity(m.text, old), m) for m in facts] if old else []
+    best = max((score for score, _ in alike), default=0.0)
+    fitting = [m for score, m in alike if score == best] if best >= NAMED_FACT else []
+    return fitting[:1] if all(same_text(m.text, fitting[0].text) for m in fitting) else fitting
 
 
 def _replaced(store: Store, person_id: int, old: str, new: str) -> Memory | None:
