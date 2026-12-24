@@ -285,6 +285,8 @@ export const de = {
     emptyTitle: 'Freie Bahn',
     empty: 'Keine Termine in den nächsten zwei Wochen.',
     allDay: 'Ganztägig',
+    offset: (offset: string) => `UTC${offset}`,
+    zone: (zone: string) => `Tage und Zeiten gelten in der Zeitzone des Haushalts: ${zone}.`,
     recurring: 'wiederholt sich',
     subscribed: 'abonniert',
     deleteQuestion: (title: string) => `Diesen Termin wirklich löschen: «${title}»?`,
