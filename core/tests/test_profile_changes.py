@@ -7,7 +7,6 @@ voices are synthetic, and the models are stand-ins.
 
 import asyncio
 import threading
-import time
 from collections.abc import Callable, Coroutine, Iterator
 from typing import Any
 
@@ -19,7 +18,6 @@ from test_routine_voice import VoiceRoom, play
 from test_turn_speakers import (
     ANSWERED,
     COFFEE,
-    DENTIST,
     LIGHT,
     REMEMBER,
     SAID,
@@ -32,7 +30,6 @@ from test_turn_speakers import (
 
 from pebbo.app import create_app
 from pebbo.people.speaker import SpeakerRecognizer
-from pebbo.reminders import ReminderScheduler
 from pebbo.routines.tools import NOTHING_OPEN
 from pebbo.store import Person, Store
 from pebbo.tools.registry import GUEST_UNKNOWN, ContextSource, Tool, ToolContext, ToolRegistry, ToolResult
@@ -86,6 +83,23 @@ def test_the_next_turn_knows_nothing_of_whoever_had_the_number(decisions: Decisi
 
     room = scene(talk, decisions)
     assert not any("Quarzlibelle" in memory.text for memory in room.store.all_memories())
+
+
+@pytest.mark.parametrize("how", WAYS)
+def test_nothing_in_the_conversation_stays_tied_to_the_number(how: str) -> None:
+    async def talk(room: Room) -> None:
+        await room.turn(room.alex.id, COFFEE)
+        state = room.state
+        assert state.history_owner == room.alex.id and state.surely(room.alex.id)
+        question = state.routines
+        end(room.store, room.alex, how)
+        state.drop_ended()
+        assert state.history_owner is None and state.history_person() is None
+        assert state.person is None and state.people_in_conversation == set()
+        assert not state.surely(room.alex.id) and state.routines is not question
+        assert [voice.own_person_id for turn in state.turns for voice in turn.voices] == [None]
+
+    scene(talk)
 
 
 @pytest.mark.parametrize("how", WAYS)
@@ -333,26 +347,6 @@ def test_confirming_a_voice_for_a_person_who_is_removed_at_that_moment(
     url = f"/api/control/voice-claims/{claim.id}/confirm"
     assert client.post(url, json={"person_id": alex.id}).status_code == 404
     assert store.voiceprints() == {}
-
-
-def test_a_due_reminder_is_not_said_once_its_person_was_removed(store: Store) -> None:
-    alex = store.add_person("Alex", "adult")
-    now = time.time()
-    store.add_reminder(1, "Tee kaufen", now - 2)
-    store.add_reminder(alex.id, DENTIST, now - 1)
-    spoken: list[str] = []
-
-    async def speak(text: str) -> None:
-        spoken.append(text)
-        if len(spoken) == 1:
-            end(store, alex, "replaced")
-            store.add_reminder(alex.id, "Blumen giessen", now + 3600)
-
-    scheduler = ReminderScheduler(store)
-    scheduler.connect(speak)
-    assert asyncio.run(scheduler.deliver_due(now)) == 1
-    assert spoken == ["Sara, ich soll dich erinnern: Tee kaufen."]
-    assert [r.text for r in store.reminders(alex.id)] == ["Blumen giessen"]
 
 
 INTRODUCED = "Ich bin Tom und wohne auch hier"

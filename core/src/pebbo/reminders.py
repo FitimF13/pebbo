@@ -1,21 +1,21 @@
-"""Deliver due reminders.
+"""Reminders in connected conversations.
 
-Pebbo speaks a due reminder in every connected conversation. Without a connected PC app the
-reminder stays pending and is spoken as soon as one connects. Push to the phone and
-presence-based delivery follow in phase 4.
+Whether a due reminder is said out loud or goes to the person's phone is decided by the
+delivery router (``pebbo.delivery``, decision 108). The scheduler connects the conversations
+of the PC app and the bodies to it and runs it every second.
 """
 
 from __future__ import annotations
 
-import asyncio
-import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-
-from loguru import logger
+from typing import TYPE_CHECKING
 
 from pebbo import clock
 from pebbo.store import Person, Reminder, Store
+
+if TYPE_CHECKING:
+    from pebbo.delivery import Announcer, Delivery
 
 Speaker = Callable[[str], Awaitable[None]]
 LATE_AFTER_SECONDS = 120
@@ -31,28 +31,40 @@ def reminder_text(reminder: Reminder, person: Person | None, now: float) -> str:
 
 
 class ReminderScheduler:
-    """Checks for due reminders every second and hands them to connected conversations."""
+    """Hands due reminders to the delivery router and speaks announcements of routines."""
 
     def __init__(self, store: Store, interval: float = 1.0) -> None:
-        self._store = store
-        self._interval = interval
-        self._speakers: set[Speaker] = set()
-        self._task: asyncio.Task[None] | None = None
+        from pebbo.delivery import delivery_for
 
-    def connect(self, speaker: Speaker) -> None:
-        self._speakers.add(speaker)
+        self._delivery: Delivery = delivery_for(store)
+        self._interval = interval
+        self._speakers: dict[Speaker, Announcer | None] = {}
+
+    def connect(
+        self, speaker: Speaker, source: object | None = None, private: Announcer | None = None
+    ) -> None:
+        """A conversation connected.
+
+        ``speaker`` says announcements for everyone, such as those of routines. ``private``
+        says a reminder and reports whether it was played to the end, and ``source`` is what
+        the conversation reports its voices with: Pebbo says a private reminder only in the
+        conversation in which it just recognised the person's voice. A conversation without
+        both only hears announcements.
+        """
+        self._speakers[speaker] = private
+        if private is not None:
+            self._delivery.router.connect(private, source)
 
     def disconnect(self, speaker: Speaker) -> None:
-        self._speakers.discard(speaker)
+        private = self._speakers.pop(speaker, None)
+        if private is not None:
+            self._delivery.router.disconnect(private)
 
     def start(self) -> None:
-        if self._task is None:
-            self._task = asyncio.create_task(self._run())
+        self._delivery.router.start(self._interval)
 
     async def stop(self) -> None:
-        if self._task:
-            self._task.cancel()
-            self._task = None
+        await self._delivery.router.stop()
 
     async def announce(self, text: str) -> int:
         """Say something in every connected conversation, for example for a routine.
@@ -64,29 +76,6 @@ class ReminderScheduler:
             await speak(text)
         return len(speakers)
 
-    async def deliver_due(self, now: float | None = None) -> int:
-        """Speak every due reminder in the connected conversations. Returns how many were delivered."""
-        if not self._speakers:
-            return 0
-        now = now or time.time()
-        delivered = 0
-        for reminder in self._store.due_reminders(now):
-            # Saying the one before took a moment. Its person may be gone and their number, or
-            # the reminder's, given to someone else.
-            if self._store.reminder_by_id(reminder.id) != reminder:
-                continue
-            text = reminder_text(reminder, self._store.person(reminder.person_id), now)
-            for speak in list(self._speakers):
-                await speak(text)
-            self._store.mark_delivered(reminder.id)
-            delivered += 1
-            logger.info("Delivered reminder {}", reminder.id)
-        return delivered
-
-    async def _run(self) -> None:
-        while True:
-            try:
-                await self.deliver_due()
-            except Exception:
-                logger.exception("Reminder delivery failed")
-            await asyncio.sleep(self._interval)
+    async def deliver_due(self, now: float | None = None) -> None:
+        """Route every due reminder now, without waiting for the next round."""
+        await self._delivery.router.run(now)

@@ -8,7 +8,8 @@ from collections.abc import Iterator
 import pytest
 from loguru import logger
 
-from pebbo.logs import configure_logging, describe_error
+from pebbo import logs
+from pebbo.logs import configure_logging, describe_error, keep_out_of_logs
 
 # Synthetic stand-ins for something a person said and for a credential.
 SPOKEN = "synthetic-sentence-4f1c"
@@ -97,3 +98,89 @@ def test_debug_adds_the_message_of_an_error_but_never_variables(lines: list[str]
     text = "".join(lines)
     assert f"ValueError: cannot read {SPOKEN}" in text
     assert CREDENTIAL not in text
+
+
+class Letters:
+    """Stands in for the tokenizer of the voice model: every letter is one token."""
+
+    class Tokens(list[int]):
+        def tolist(self) -> list[int]:
+            return list(self)
+
+    def __init__(self) -> None:
+        self.sp = self
+
+    def __call__(self, text: str) -> "Letters":
+        encoded = Letters()
+        encoded.tokens = [Letters.Tokens(map(ord, text))]
+        return encoded
+
+    tokens: list[Tokens]
+
+    def decode(self, tokens: list[int]) -> str:
+        return "".join(map(chr, tokens))
+
+
+@pytest.mark.parametrize("level", ["INFO", "TRACE"])
+def test_a_warning_about_a_long_text_keeps_its_numbers_but_no_piece_of_the_text(
+    level: str, lines: list[str]
+) -> None:
+    from pocket_tts.models.tts_model import split_into_best_sentences
+
+    configure_logging(level, sink=lines.append)
+    words = "Zebrafink Quittenmus Wolkenkuckuck Bernsteinzimmer Kieselalge Trommelwirbel"
+    # The library's own code: it finds no place to split the text and warns with its beginning.
+    split_into_best_sentences(Letters(), f"Alex, ich soll dich erinnern: {words}", 50, False, False)
+
+    text = "".join(lines)
+    assert "WARNING" in text and f"Chunk has {len(words) + 1} tokens (max 50)" in text
+    assert not [word for word in words.split() if word[:5] in text]
+
+
+@pytest.mark.parametrize("level", ["INFO", "TRACE"])
+@pytest.mark.parametrize("name", ["pocket_tts.models.tts_model", "pipecat.services.pocket_tts.tts"])
+def test_an_error_of_speech_synthesis_shows_its_type_and_place_at_every_level(
+    name: str, level: str, lines: list[str]
+) -> None:
+    configure_logging(level, sink=lines.append)
+    try:
+        fail(SPOKEN, CREDENTIAL)
+    except ValueError as error:
+        if name.startswith("pocket_tts"):
+            logging.getLogger(name).error(f"Error in autoregressive generation: {error}")
+            logging.getLogger(name).exception("Failed on %s", SPOKEN[:9])
+        else:
+            # The name of a line is the module it is written in, so write it in such a module.
+            code = "logger.opt(exception=error).error(f'{0} exception: {error}')"
+            exec(code, {"__name__": name, "logger": logger, "error": error})  # noqa: S102
+
+    text = "".join(lines)
+    assert "Speech synthesis failed" in text and "ValueError" in text and "in fail" in text
+    assert SPOKEN not in text and SPOKEN[:9] not in text
+
+
+def test_a_private_text_in_an_attached_error_is_hidden_when_details_are_logged(lines: list[str]) -> None:
+    configure_logging("DEBUG", sink=lines.append)
+    keep_out_of_logs(SPOKEN)
+    try:
+        fail(SPOKEN, CREDENTIAL)
+    except ValueError:
+        logger.exception("Reading failed")
+    text = "".join(lines)
+    assert "Reading failed" in text and "builtins.ValueError" in text and "in fail" in text
+    assert SPOKEN not in text
+
+
+def test_a_private_text_leaves_memory_with_the_first_line_after_its_time(
+    lines: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure_logging("INFO", sink=lines.append)
+    now = [1000.0]
+    monkeypatch.setattr("pebbo.logs.time.monotonic", lambda: now[0])
+    keep_out_of_logs(SPOKEN)
+    now[0] += 15 * 60
+    logger.info("Still {}", SPOKEN)
+    assert SPOKEN in logs._private and SPOKEN not in "".join(lines)
+    now[0] += 1
+    logger.info("Something else")
+    assert SPOKEN not in logs._private

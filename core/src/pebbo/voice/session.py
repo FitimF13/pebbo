@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 from loguru import logger
 
+from pebbo.delivery import delivery_for
 from pebbo.people.speaker import (
     LEARN_THRESHOLD,
     MATCH_THRESHOLD,
@@ -226,6 +227,9 @@ class ConversationState:
     turn_count: int = 0
     # Grows when a conversation ends, so what is still running for it leaves the next one alone.
     conversation: int = 0
+    # What this conversation's voices are reported with, so Pebbo says a private reminder only
+    # in the conversation in which it recognised the person (pebbo.delivery).
+    voice_source: object = field(default_factory=object, repr=False, compare=False)
     _voices: list[Voice] = field(default_factory=list)
     _heard: int = 0
     _applied: int = 0
@@ -315,9 +319,14 @@ class ConversationState:
         # Once the turn was handled, a voice identified later no longer makes it the person's.
         return turn.surely_from == person_id if turn.settled else turn.spoken_by(person_id)
 
-    def speech_began(self) -> None:
-        """Someone started to speak. Until their audio is in, nobody knows who it is."""
+    def speech_began(self) -> int:
+        """Someone started to speak. Until their audio is in, nobody knows who it is.
+
+        Until then Pebbo also says nothing private anywhere (``pebbo.delivery``). Returns a
+        ticket for :meth:`identify_in_background` or :meth:`speech_dropped`.
+        """
         self._speaking = self._behind = True
+        return delivery_for(self.store).whereabouts.voice_started(self.voice_source)
 
     def words_arrived(self, text: str, latest: bool) -> None:
         """Speech was transcribed. ``latest`` is false if someone has spoken again since then.
@@ -391,6 +400,10 @@ class ConversationState:
             marked.append(copy)
         return marked
 
+    def speech_dropped(self, ticket: int) -> None:
+        """Nobody will learn whose speech it was: the conversation ended in the middle of it."""
+        delivery_for(self.store).whereabouts.voice_unclear(ticket)
+
     def identify_in_background(
         self,
         samples: np.ndarray,
@@ -400,6 +413,7 @@ class ConversationState:
         whole: bool = True,
         seconds: float | None = None,
         after_silence: bool = False,
+        ticket: int | None = None,
     ) -> None:
         """Identify the speaker of an utterance without blocking the audio pipeline.
 
@@ -409,10 +423,16 @@ class ConversationState:
         well, so that a second voice does not pass as the first. ``whole`` is false when the
         newest stretch was not heard completely or lies in more than one turn. ``seconds`` is
         how long it was, if its audio also holds the silence before it, and ``after_silence``
-        whether a long silence lies before it.
+        whether a long silence lies before it. ``ticket`` is what :meth:`speech_began` returned
+        for the newest stretch.
         """
         self._speaking = False
+        heard = delivery_for(self.store).whereabouts
+        if ticket is not None:
+            heard.voice_ended(ticket)
         if self.recognizer is None:
+            if ticket is not None:
+                heard.voice_unclear(ticket)
             return
         self._heard += 1
         if seconds is None:
@@ -428,7 +448,7 @@ class ConversationState:
             either = {oldest.worded, following.worded}
             following.worded = True if True in either else None if None in either else False
             self._mixed_up = self._mixed_up or None in either
-        task = self._pending = asyncio.create_task(self._identify(samples, voice, alone))
+        task = self._pending = asyncio.create_task(self._identify(samples, voice, alone, ticket))
         self._identifying.add(task)
         task.add_done_callback(self._identifying.discard)
 
@@ -445,7 +465,30 @@ class ConversationState:
         if late:
             logger.debug("Speaker identification is still running")
 
-    async def _identify(self, samples: np.ndarray, voice: Voice, alone: np.ndarray | None = None) -> None:
+    def _report(
+        self, ticket: int | None, own: Identification | None, *, whole: bool = False, epoch: int = 0
+    ) -> None:
+        """Tell the delivery service whose voice a stretch of speech was, judged on its own.
+
+        Only a match counts for a person, and only while the voice it matched is stored
+        (``epoch``). A guest, a voice too short or too uncertain to tell and a failed
+        identification all mean that someone else may be listening.
+        """
+        if ticket is None:
+            return
+        heard = delivery_for(self.store).whereabouts
+        if own is not None and own.person_id is not None:
+            heard.voice_recognised(ticket, own.person_id, clean=whole, epoch=epoch)
+        else:
+            heard.voice_unclear(ticket)
+
+    async def _identify(
+        self,
+        samples: np.ndarray,
+        voice: Voice,
+        alone: np.ndarray | None = None,
+        ticket: int | None = None,
+    ) -> None:
         recognizer = self.recognizer
         if recognizer is None:
             return
@@ -457,10 +500,14 @@ class ConversationState:
             result = recognizer.identify(samples) if len(samples) else None
             if alone is None:
                 return result, result
+            # The only check besides the joint one: the newest stretch on its own.
             return result, recognizer.identify(alone) if len(alone) else None
 
         try:
             result, own = await asyncio.to_thread(identify)
+        except BaseException:
+            self._report(ticket, None)
+            raise
         finally:
             # Also after a failure: an open identification would otherwise look like a running one.
             voice.done = True
@@ -469,8 +516,12 @@ class ConversationState:
         if any((person_id, before.get(person_id)) not in valid for person_id in matched):
             # It matched a voice that was deleted meanwhile. The number may be someone else's now.
             voice.whole = False
+            self._report(ticket, None)
             return
         self._epochs.update((person_id, before[person_id]) for person_id in matched)
+        # Whether Pebbo may say something private depends on the newest stretch alone.
+        epoch = before.get(own.person_id, 0) if own is not None and own.person_id is not None else 0
+        self._report(ticket, own, whole=voice.whole, epoch=epoch)
         if own is not None:
             voice.own_person_id = own.person_id
             voice.own_guest = own.person_id is None and not _unclear(
@@ -500,7 +551,9 @@ class ConversationState:
         self.person, self.score = self.store.person(result.person_id), result.score
         if self.person:
             self.people_in_conversation.add(self.person.id)
-            presence_for(self.store).heard(self.person.id)
+            # If the voice was deleted since, this says nothing about who has the number now.
+            epoch = self._epochs.get(self.person.id, self.person.voice_epoch)
+            presence_for(self.store).heard(self.person.id, epoch=epoch)
 
     def _learn(self, own: Identification) -> None:
         """Strengthen the person's fingerprint with one complete stretch of speech.
