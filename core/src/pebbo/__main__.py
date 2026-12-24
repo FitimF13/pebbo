@@ -349,7 +349,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         _check_configuration()
         return _serve() if arguments.command == "serve" else _download_models()
     except (settings.SettingsError, SetupError) as error:
-        problems, code = getattr(error, "problems", [str(error)]), 2
+        problems, code = list(getattr(error, "problems", [str(error)])), 2
+        if getattr(error, "unusable", None):
+            # A value an earlier version stored. It is not repeated, so say how to replace it.
+            problems.append(
+                "Store a value Pebbo accepts with 'pebbo setup --set NAME=VALUE' or remove the "
+                "setting with 'pebbo setup --unset NAME'."
+            )
     except Exception as error:
         if arguments.command not in ("setup", "doctor", "secrets", "backup"):
             raise

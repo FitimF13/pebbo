@@ -17,6 +17,14 @@ Computers must be on the home network or a private VPN. Ollama has no sign-in, s
 
 The address of a compute device is `localhost` or an IP address at home: `127.x.x.x`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `192.168.x.x`, `169.254.x.x`, the VPN range `100.64.0.0/10`, or IPv6 `::1`, `fc00::/7` and `fe80::/10`. It starts with `http://` or `https://` and has no user name, password, `?` or `#`. Pebbo sends what people say straight to that address: it uses no proxy and follows no redirect, for the spoken answers, the app chat and the decisions alike.
 
+## After an update: an address Pebbo no longer accepts
+
+Earlier versions stored addresses that this rule excludes, for example one with a user name and password, with `?` or `#`, with a host name, or `0.0.0.0`. Pebbo checks every stored address again each time it reads it. A computer with such an address stays in the list with its name, model and place, but Pebbo does not use it, does not contact it and does not show or log its address. The control centre marks it as not used, `pebbo doctor` reports it as `compute_device_<number>`, and the log of `pebbo serve` mentions it once. Pebbo keeps thinking on the other computers.
+
+Nothing is changed for you. To use the computer again, open the control centre on the computer the core runs on, go to **Rechner**, type its address into the field of that entry and choose **Adresse speichern**. This needs no internet connection and the computer does not have to be switched on. Or remove the entry. Both overwrite the address that was stored. If Ollama on that computer asked for a user name and password through a proxy of your own, Pebbo cannot use it this way: let Ollama answer on the home network as described above.
+
+The address of **Dieser Rechner** is the setting `llm_base_url`. If the stored value is no longer accepted, every `pebbo` command stops and names the setting, without repeating its value. Replace it with `uv run pebbo setup --set llm_base_url=http://127.0.0.1:11434/v1`, or remove it with `uv run pebbo setup --unset llm_base_url` to use the default. The previous file stays as `settings.json.bak`.
+
 ## What changes on the box alone
 
 - Answers come from the small model: shorter and less nuanced. Memory, reminders, routines, devices and the app work the same, because they run in the core.

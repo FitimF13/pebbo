@@ -54,6 +54,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 - `pebbo setup` prepares an instance and can be repeated safely, `pebbo doctor` explains what is missing. Both have JSON output for agents. Nothing is downloaded without `--download-models`. See the [guide for the owner's agent](owner-agent.md).
 - `pebbo serve` reads the stored settings and serves the built PC app without environment variables.
+- After an update, a computer or setting with an address Pebbo no longer accepts is not used or contacted. You enter the address again in the control centre or with `pebbo setup --set`. `pebbo doctor` says separately whether Pebbo runs and whether its control centre can be opened. See [compute devices](compute.md#after-an-update-an-address-pebbo-no-longer-accepts).
 
 ### Security and privacy
 

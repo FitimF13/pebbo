@@ -30,10 +30,15 @@ VERSION = 1
 
 
 class SettingsError(ValueError):
-    """The settings cannot be used. ``problems`` are safe to show and to share."""
+    """The settings cannot be used. ``problems`` are safe to show and to share.
 
-    def __init__(self, problems: Iterable[str]) -> None:
+    ``unusable`` names the stored settings whose value is not accepted, by an earlier version's
+    rules perhaps. ``pebbo setup`` can replace or remove exactly those.
+    """
+
+    def __init__(self, problems: Iterable[str], unusable: Iterable[str] = ()) -> None:
         self.problems = list(problems)
+        self.unusable = list(unusable)
         super().__init__(" ".join(self.problems))
 
 
@@ -251,8 +256,13 @@ class SettingsFile:
             raise
 
 
-def load(data_dir: Path) -> SettingsFile:
-    """Read and check the settings file. A missing file is an empty one."""
+def load(data_dir: Path, replacing: Iterable[str] = ()) -> SettingsFile:
+    """Read and check the settings file. A missing file is an empty one.
+
+    ``replacing`` names settings the caller is about to replace or remove. A stored text or
+    number of theirs that is not accepted does not stop the file from being read: it is left out
+    of ``values``, so nothing uses it, and stays in ``document`` until the change is made.
+    """
     path = data_dir / FILE_NAME
     try:
         content = path.read_bytes()
@@ -260,10 +270,10 @@ def load(data_dir: Path) -> SettingsFile:
         return SettingsFile(path)
     except OSError as error:
         raise SettingsError([f"{FILE_NAME} cannot be read ({type(error).__name__})."]) from None
-    return parse(path, content)
+    return parse(path, content, replacing)
 
 
-def parse(path: Path, content: bytes) -> SettingsFile:
+def parse(path: Path, content: bytes, replacing: Iterable[str] = ()) -> SettingsFile:
     """Check the content of a settings file that is, or will be, at ``path``."""
     try:
         # utf-8-sig: Windows editors may add a byte order mark.
@@ -272,10 +282,12 @@ def parse(path: Path, content: bytes) -> SettingsFile:
         raise SettingsError([f"{FILE_NAME} is not valid JSON (line {error.lineno})."]) from None
     except UnicodeDecodeError:
         raise SettingsError([f"{FILE_NAME} is not UTF-8 text."]) from None
-    return _parsed(path, document, True)
+    return _parsed(
+        path, document, True, {name for given in replacing for name in (given, _normalised(given))}
+    )
 
 
-def _parsed(path: Path, document: Any, exists: bool) -> SettingsFile:
+def _parsed(path: Path, document: Any, exists: bool, replacing: Iterable[str] = ()) -> SettingsFile:
     stored = document.get("settings", {}) if isinstance(document, dict) else None
     if not isinstance(stored, dict):
         raise SettingsError([f"{FILE_NAME} must be a JSON object with an object named settings."])
@@ -284,21 +296,25 @@ def _parsed(path: Path, document: Any, exists: bool) -> SettingsFile:
         raise SettingsError([f"{FILE_NAME} was written by a newer Pebbo. Update Pebbo first."])
     values: dict[str, str] = {}
     problems: list[str] = []
+    unusable: list[str] = []
     for name, setting in SETTINGS.items():
         if name not in stored:
             continue
         raw = stored[name]
         if not isinstance(raw, str | int | float):
+            # No version stored this, so the file was changed by hand and is corrected by hand.
             problems.append(f"{name} must be a text or a number.")
             continue
         try:
             values[name] = setting.check(str(raw))
         except ValueError as error:
-            problems.append(f"{name} {error}.")
+            if name not in replacing:
+                problems.append(f"{name} {error}.")
+                unusable.append(name)
     if ("latitude" in values) != ("longitude" in values):
         problems.append("latitude and longitude must be set together.")
     if problems:
-        raise SettingsError(problems)
+        raise SettingsError(problems, unusable)
     return SettingsFile(path, exists, document, values, [name for name in stored if name not in SETTINGS])
 
 

@@ -194,7 +194,9 @@ def test_unusable_settings_are_refused_before_any_change(setup: Run, data_dir: P
         "[]",
         '{"settings": []}',
         '{"version": 2}',
-        '{"settings": {"port": "x"}}',
+        # A value that is not accepted stops setup unless this very setting is replaced or removed,
+        # see test_stored_addresses.py.
+        '{"settings": {"timezone": "x"}}',
         '{"settings": {"port": []}}',
     ],
 )

@@ -2,7 +2,8 @@
 
 The doctor changes nothing. It contacts only what this instance already uses: Pebbo itself and
 Ollama at their configured addresses, and the MCP servers the owner added. A server with an
-allowed public address is reported but not contacted.
+allowed public address is reported but not contacted, and neither is a compute device whose
+stored address Pebbo no longer accepts.
 """
 
 from __future__ import annotations
@@ -64,6 +65,7 @@ def run_doctor(
         ("speech_models", lambda: _speech_models(voice, data_dir)),
         ("speaker_model", lambda: _speaker_model(data_dir)),
         ("language_model", lambda: _language_model(voice, database, data_dir)),
+        ("compute_devices", lambda: _compute_devices(database)),
         ("port", lambda: _port(server, data_dir)),
         ("web_app", lambda: _web_app(server)),
         ("home_assistant", lambda: _servers(database, report)),
@@ -90,6 +92,13 @@ def _settings(data_dir: Path, environ: Mapping[str, str], invalid: Sequence[str]
         stored = settings.load(data_dir)
     except settings.SettingsError as error:
         fix = f"Correct {data_dir / settings.FILE_NAME}. An earlier version may be in the .bak file."
+        if error.unusable:
+            # The value itself is not repeated, so the owner names a new one or removes the setting.
+            replace = command("setup --set NAME=VALUE", data_dir)
+            fix = (
+                f"Store a value Pebbo accepts with {replace}, or remove the setting with "
+                f"--unset NAME. Or: {fix}"
+            )
         return [*items, *(Item("settings", "error", problem, fix) for problem in error.problems)]
     if not stored.exists:
         fix = command("setup", data_dir)
@@ -309,37 +318,97 @@ def _language_model(voice: VoiceConfig, database: Path, data_dir: Path) -> list[
     return [Item("language_model", "error", message, fix)]
 
 
+def _compute_devices(database: Path) -> list[Item]:
+    """Stored compute devices Pebbo does not use until the owner entered their address again."""
+    message = "The stored address of this compute device is no longer accepted, so Pebbo does not use it."
+    fix = (
+        "Open the control centre on this computer, section Rechner (Computers), and enter the "
+        "address again or remove the entry, see docs/compute.md."
+    )
+    # The owner chose the name, so the report uses the number.
+    return [
+        Item(f"compute_device_{number}", "warning", message, fix)
+        for number in models.waiting_devices(database)
+    ]
+
+
+# Under these hosts a core answers the control centre and the PC app, which have no sign-in and
+# so are only for this computer (pebbo.access). The second entry is where a browser opens them.
+_OPENS_AT = {
+    "127.0.0.1": "127.0.0.1",
+    "localhost": "localhost",
+    "::1": "[::1]",
+    "0.0.0.0": "127.0.0.1",  # noqa: S104 - comparing, not binding
+    "::": "[::1]",
+}
+
+
 def _port(server: ServerConfig, data_dir: Path) -> list[Item]:
+    """Whether the core can listen or is running, and whether its control centre can be opened.
+
+    These are two findings. A core that listens only on one address of the home network runs and
+    serves bodies and phones, but nobody can open the control centre or the PC app.
+    """
     host = server.host.strip("[]")
-    everywhere = host in ("0.0.0.0", "::")  # noqa: S104 - comparing, not binding
-    target = "127.0.0.1" if everywhere else host
+    opens_at = _OPENS_AT.get(host)
     reach = "from the home network" if host not in ("127.0.0.1", "localhost", "::1") else "on this computer"
     problem = _bind_problem(host, server.port)
-    if problem is None:
-        return [Item("port", "ok", f"Port {server.port} is free. Pebbo will answer {reach}.")]
     if problem == errno.EADDRNOTAVAIL:
         fix = command("setup --set host=127.0.0.1", data_dir)
         return [Item("port", "error", "The host setting is not an address of this computer.", fix)]
-    authority = f"[{target}]" if ":" in target else target
+    if problem is None:
+        port = Item("port", "ok", f"Port {server.port} is free. Pebbo will answer {reach}.")
+        return [port, _control_centre(opens_at, server.port, data_dir)]
+    # Only the configured address is asked: the one a browser opens, or the chosen network address.
+    target = opens_at or (f"[{host}]" if ":" in host else host)
     try:
-        running = _is_pebbo(*request(f"http://{authority}:{server.port}/health", timeout=_TIMEOUT))
+        found = _answer(*request(f"http://{target}:{server.port}/health", timeout=_TIMEOUT))
     except (OSError, ValueError):
-        running = False
-    if running:
-        return [Item("port", "ok", f"Pebbo is running on port {server.port}.")]
-    fix = f"Stop the other program or run {command('setup --set port=8101', data_dir)}"
-    message = f"Another program uses port {server.port}, or the system reserves it."
-    return [Item("port", "error", message, fix)]
+        found = None
+    if found is None:
+        fix = f"Stop the other program or run {command('setup --set port=8101', data_dir)}"
+        message = f"Another program uses port {server.port}, or the system reserves it."
+        return [Item("port", "error", message, fix)]
+    port = Item("port", "ok", f"Pebbo is running on port {server.port}.")
+    return [port, _control_centre(opens_at, server.port, data_dir, refused=found == "refused")]
 
 
-def _is_pebbo(status: int, answer: bytes) -> bool:
-    """Whether a Pebbo core gave this answer to a request for ``/health``."""
+def _control_centre(opens_at: str | None, port: int, data_dir: Path, *, refused: bool = False) -> Item:
+    """Where the control centre and the PC app open, or why they cannot and what to do."""
+    if opens_at is not None and not refused:
+        message = (
+            f"The control centre and the PC app are opened at http://{opens_at}:{port}, on this computer."
+        )
+        return Item("control_centre", "ok", message)
+    if opens_at is not None:
+        # The core runs where a browser would open it and still refuses this computer.
+        message = "Pebbo refuses requests from this computer, so the control centre cannot be opened."
+        fix = "Run Pebbo without a proxy or port forwarding in front of it, see docs/running.md."
+        return Item("control_centre", "error", message, fix)
+    message = (
+        "Pebbo listens only on the address in the host setting. The control centre and the PC app "
+        "have no sign-in and answer only at 127.0.0.1 or localhost on this computer, so they cannot "
+        "be opened."
+    )
+    fix = (
+        f"{command('setup --set host=127.0.0.1', data_dir)} and restart Pebbo, then open "
+        f"http://127.0.0.1:{port}. If phones, bodies or another instance must reach Pebbo, use "
+        "host=0.0.0.0 instead, see docs/running.md."
+    )
+    return Item("control_centre", "error", message, fix)
+
+
+def _answer(status: int, answer: bytes) -> str | None:
+    """What a Pebbo core said to a request for ``/health``: ``open``, ``refused``, or nothing if
+    the answer is not a core's."""
     if status == 403:
         # A core that listens on a network address sees doctor's request come from that address
         # and refuses it, like every request to the control centre from the home network.
-        return answer == REFUSAL
+        return "refused" if answer == REFUSAL else None
     health = json.loads(answer) if status == 200 else None
-    return isinstance(health, dict) and health.get("status") == "ok" and "version" in health
+    if isinstance(health, dict) and health.get("status") == "ok" and "version" in health:
+        return "open"
+    return None
 
 
 def _bind_problem(host: str, port: int) -> int | None:

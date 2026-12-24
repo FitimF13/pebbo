@@ -75,7 +75,8 @@ def run_setup(
     report = Report("setup", data_dir, dry_run=options.dry_run)
     if data_dir.exists() and not data_dir.is_dir():
         raise SetupError("The data directory path is a file.")
-    stored = settings.load(data_dir)
+    # A stored value an earlier version accepted may be replaced or removed here, and only here.
+    stored = settings.load(data_dir, replacing=[*options.changes, *options.unset])
     target = stored.changed(options.changes, options.unset)
     steps = [
         _directory_step(data_dir),
@@ -145,7 +146,9 @@ def _directory_step(data_dir: Path) -> _Step:
 
 def _settings_step(stored: settings.SettingsFile, target: settings.SettingsFile) -> _Step:
     names = [name for name in settings.SETTINGS if stored.values.get(name) != target.values.get(name)]
-    names += [name for name in stored.unknown if name not in target.unknown]
+    # Also what Pebbo does not know, and a value it no longer accepts and therefore never read.
+    left = target.document.get("settings", {})
+    names += [name for name in stored.document.get("settings", {}) if name not in left and name not in names]
     if stored.exists and not names:
         return _Step("settings", "unchanged", f"Keep {settings.FILE_NAME}.")
     details = ", ".join(_describe(name, target.values) for name in names) or "defaults only"
