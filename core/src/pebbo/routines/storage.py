@@ -5,7 +5,8 @@ does not say which one that was: SQLite gives the number of a deleted routine ou
 routine also has a ``version``, a random value that is drawn again with every change and whenever
 the core starts. Its ``uid`` is drawn once and says which routine it is, also after a change.
 Every change names the version it was decided for and happens in one statement that expects it, so
-it reaches exactly that routine in exactly that state, or nothing.
+it reaches exactly that routine in exactly that state, or nothing. The same statement stores when it
+happened, ``changed_at``, so a time that had passed by then does not start the changed routine.
 """
 
 from __future__ import annotations
@@ -50,7 +51,9 @@ CREATE TABLE IF NOT EXISTS routines (
     -- Drawn again with every change, see RoutineBook. A run is no change.
     version TEXT NOT NULL DEFAULT '',
     -- Drawn once. Unlike the number, no other routine ever gets it.
-    uid TEXT NOT NULL DEFAULT ''
+    uid TEXT NOT NULL DEFAULT '',
+    -- When someone last changed it. 0 in a database from before this was stored.
+    changed_at REAL NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS routine_runs (
     id INTEGER PRIMARY KEY,
@@ -95,6 +98,8 @@ class Routine:
     version: str
     # Names this routine, whatever changes about it.
     uid: str
+    # When it became what it is now. No time up to then starts it.
+    changed_at: float
 
     @property
     def waiting_for_owner(self) -> bool:
@@ -126,10 +131,14 @@ class RoutineBook:
         self._db, self._lock = store.extension(SCHEMA)
         with self._lock, self._db:
             columns = [row["name"] for row in self._db.execute("PRAGMA table_info(routines)")]
-            for column in ("version", "uid"):
+            for column, kind in (
+                ("version", "TEXT NOT NULL DEFAULT ''"),
+                ("uid", "TEXT NOT NULL DEFAULT ''"),
+                ("changed_at", "REAL NOT NULL DEFAULT 0"),
+            ):
                 if column not in columns:
                     # A database from before versions existed.
-                    self._db.execute(f"ALTER TABLE routines ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+                    self._db.execute(f"ALTER TABLE routines ADD COLUMN {column} {kind}")
             # The core just started, perhaps with a restored backup. Nothing shown before counts.
             numbers = [row["id"] for row in self._db.execute("SELECT id FROM routines")]
             self._db.executemany(
@@ -157,10 +166,11 @@ class RoutineBook:
         status: RoutineStatus = "draft",
     ) -> Routine:
         with self._lock, self._db:
+            now = time.time()
             cursor = self._db.execute(
                 "INSERT INTO routines (person_id, name, text, trigger, conditions, actions, report, status, "
-                "needs_owner, cooldown_minutes, daily_limit, created_at, version, uid) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "needs_owner, cooldown_minutes, daily_limit, created_at, version, uid, changed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     person_id,
                     name.strip() or "Routine",
@@ -173,9 +183,10 @@ class RoutineBook:
                     int(needs_owner),
                     cooldown_minutes,
                     daily_limit,
-                    time.time(),
+                    now,
                     _random(),
                     _random(),
+                    now,
                 ),
             )
         routine = self.routine(int(cursor.lastrowid or 0))
@@ -200,6 +211,22 @@ class RoutineBook:
         with self._lock:
             rows = self._db.execute(query + " ORDER BY id", values).fetchall()
         return [_routine(row) for row in rows]
+
+    def active_versions(self) -> frozenset[str]:
+        """The versions of the routines that are active at this moment."""
+        with self._lock:
+            rows = self._db.execute("SELECT version FROM routines WHERE status = 'active'").fetchall()
+        return frozenset(str(row["version"]) for row in rows)
+
+    def follow_clock(self) -> None:
+        """Bring changes that lie in the future back to now.
+
+        That happens when the clock of the computer was ahead and was set back. Such a routine
+        would otherwise wait until the clock gets there again.
+        """
+        with self._lock, self._db:
+            now = time.time()
+            self._db.execute("UPDATE routines SET changed_at = ? WHERE changed_at > ?", (now, now))
 
     def expire_drafts(self, before: float) -> int:
         """Remove drafts from before a point in time that never got their person's yes."""
@@ -304,8 +331,9 @@ class RoutineBook:
 def _change(db: sqlite3.Connection, shown: Routine, assignments: str, *values: object) -> Routine | None:
     """Change exactly the version ``shown`` and return the routine as it is then."""
     rows = db.execute(
-        f"UPDATE routines SET {assignments}, version = ? WHERE id = ? AND version = ? RETURNING *",  # noqa: S608
-        (*values, _random(), shown.id, shown.version),
+        f"UPDATE routines SET {assignments}, version = ?, changed_at = ? "  # noqa: S608
+        "WHERE id = ? AND version = ? RETURNING *",
+        (*values, _random(), time.time(), shown.id, shown.version),
     ).fetchall()
     return _routine(rows[0]) if rows else None
 
@@ -341,6 +369,7 @@ def _routine(row: sqlite3.Row) -> Routine:
         last_run_at=row["last_run_at"],
         version=row["version"],
         uid=row["uid"],
+        changed_at=float(row["changed_at"]),
     )
 
 

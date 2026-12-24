@@ -13,7 +13,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1299,12 +1299,17 @@ class Sensors:
         self.listener(StateChange(entity, old, state))
 
 
+def tomorrow_evening() -> datetime:
+    # Tomorrow, because a time before the routine was approved does not start it.
+    return clock.now().replace(hour=18, minute=0, second=0, microsecond=0) + timedelta(days=1)
+
+
 def live(world: World, happens: Callable[[PresenceService, Sensors], object]) -> list[RoutineRun]:
-    """Let the real scheduler see an evening from 17:59 to 18:00, in which something happens."""
+    """Let the real scheduler see tomorrow evening from 17:59 to 18:00, in which something happens."""
     presence, sensors = PresenceService(away_after=60), Sensors()
     scheduler = RoutineScheduler(world.store, world.registry, presence=presence)
     scheduler.add_state_source(sensors)
-    evening = clock.now().replace(hour=18, minute=0, second=0, microsecond=0)
+    evening = tomorrow_evening()
 
     async def pass_by() -> list[RoutineRun]:
         await scheduler.tick(evening - timedelta(minutes=1))
@@ -1322,7 +1327,7 @@ def nothing(_presence: PresenceService, _sensors: Sensors) -> None:
 
 
 def heard(person_id: int, ago: float = 0) -> Callable[[PresenceService, Sensors], None]:
-    evening = clock.now().replace(hour=18, minute=0, second=0, microsecond=0)
+    evening = tomorrow_evening()
     return lambda presence, _sensors: presence.heard(person_id, evening.timestamp() - ago)
 
 

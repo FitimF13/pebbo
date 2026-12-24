@@ -11,22 +11,27 @@ import asyncio
 import shutil
 import sqlite3
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from clients import local_client
 from fake_ollama import Call, Kind, tool_calls, verdict
+from loguru import logger
 from routine_probe import TURN_OFF
 from test_routine_chat import TEACH, YES, Home, Phone, Script, home, light, mia, sara, store, unlocking
 
+from pebbo import clock
 from pebbo.app import create_app
-from pebbo.routines.engine import Firing
+from pebbo.presence import PresenceService
+from pebbo.routines.engine import Firing, RoutineScheduler, StateChange, scheduled_today
 from pebbo.routines.storage import Routine, RoutineStatus, routine_book
 from pebbo.routines.tools import NOTHING_OPEN
 from pebbo.store import Person, Store
-from pebbo.tools.registry import ToolContext
+from pebbo.tools.registry import ToolContext, ToolRegistry
 
 __all__ = ["home", "mia", "sara", "store"]  # The fixtures of the chat tests.
 
@@ -604,7 +609,7 @@ async def approve_again(home: Home, owner: Person, routine: Routine) -> Routine:
     return active
 
 
-Change = Callable[[Home, Person, Routine], Awaitable[None]]
+Change = Callable[[Home, Person, Routine], Coroutine[Any, Any, None]]
 
 
 async def replaced(home: Home, owner: Person, old: Routine) -> None:
@@ -766,3 +771,332 @@ def test_a_dry_run_of_a_routine_that_is_gone_is_not_shown(home: Home, sara: Pers
 
     assert home.client.post(f"/api/control/routines/{old.id}/test").status_code == 404
     assert not waiting and home.book.runs() == []
+
+
+# Times and events from before a change ----------------------------------------------------
+
+
+class Wall:
+    """The clock of the computer as the routine tables see it, and the checks of the scheduler."""
+
+    def __init__(self, scheduler: RoutineScheduler, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.scheduler, self.stamp = scheduler, 0.0
+        monkeypatch.setattr("pebbo.routines.storage.time", SimpleNamespace(time=lambda: self.stamp))
+
+    def set(self, moment: datetime) -> None:
+        self.stamp = moment.timestamp()
+
+    def tick(self, moment: datetime) -> list[str]:
+        self.set(moment)
+        return [run.result for run in asyncio.run(self.scheduler.tick(moment))]
+
+
+def tomorrow(text: str) -> datetime:
+    hour, minute, second = (int(part) for part in text.split(":"))
+    day = clock.now() + timedelta(days=1)
+    return day.replace(hour=hour, minute=minute, second=second, microsecond=0)
+
+
+@pytest.fixture
+def wall(home: Home, monkeypatch: pytest.MonkeyPatch) -> Wall:
+    wall = Wall(home.scheduler, monkeypatch)
+    wall.set(tomorrow("12:00:00"))
+    return wall
+
+
+async def approved_first(home: Home, owner: Person, old: Routine) -> None:
+    """The routine before was only a draft."""
+    await approve_again(home, owner, old)
+
+
+def before_change(home: Home, owner: Person, change: Change) -> Routine:
+    routine = asyncio.run(approved_unlock(home, owner, "Alt"))
+    if change is approved_first:
+        sql(home.store, "UPDATE routines SET status = 'draft', approved_by = NULL WHERE id = ?", routine.id)
+        return home.only()
+    return routine
+
+
+CHANGES = [approved_first, approved_anew, replaced]
+
+
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize(
+    ("changed", "checked"),
+    [("16:00:00", "16:00:02"), ("16:00:01", "16:00:02"), ("16:04:00", "16:05:00")],
+)
+def test_a_time_that_had_passed_does_not_start_what_was_approved_after_it(
+    home: Home, sara: Person, wall: Wall, change: Change, changed: str, checked: str
+) -> None:
+    old = before_change(home, sara, change)
+    wall.tick(tomorrow("15:59:57"))
+    wall.set(tomorrow(changed))
+    asyncio.run(change(home, sara, old))
+
+    assert wall.tick(tomorrow(checked)) == [] and wall.tick(tomorrow("16:05:05")) == []
+    assert not home.switched and home.book.runs() == []
+
+    # The next date is the first one after the approval.
+    wall.tick(tomorrow("15:59:57") + timedelta(days=1))
+    assert wall.tick(tomorrow("16:00:02") + timedelta(days=1)) == ["done"]
+    assert home.switched == [("Haustür", "unlocked")]
+
+
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize("checked", ["16:00:00", "16:00:02", "16:05:00"])
+def test_an_approval_right_before_the_time_counts(
+    home: Home, sara: Person, wall: Wall, change: Change, checked: str
+) -> None:
+    old = before_change(home, sara, change)
+    wall.tick(tomorrow("15:59:57"))
+    wall.set(tomorrow("15:59:58"))
+    asyncio.run(change(home, sara, old))
+
+    assert wall.tick(tomorrow(checked)) == ["done"] and home.switched == [("Haustür", "unlocked")]
+    assert wall.tick(tomorrow("16:05:05")) == []
+
+
+def test_a_routine_approved_while_an_earlier_one_runs_waits_for_its_next_time(
+    home: Home, sara: Person, wall: Wall
+) -> None:
+    old = before_change(home, sara, approved_first)
+    put(home.store, sara, "active", "Vorher", trigger={**FOUR, "at": "15:59"})
+    wall.tick(tomorrow("15:58:57"))
+
+    async def later() -> None:
+        wall.set(tomorrow("16:03:00"))
+        await approve_again(home, sara, old)
+
+    while_speaking(home, later)
+    assert wall.tick(tomorrow("15:59:02")) == ["done"]
+
+    # The check before this one began at 15:59:02 and took four minutes.
+    assert wall.tick(tomorrow("16:03:05")) == [] and not home.switched
+
+
+@pytest.mark.parametrize("kind", ["sunrise", "sunset"])
+@pytest.mark.parametrize(("seconds", "expected"), [(-1, ["done"]), (0, []), (1, [])])
+def test_the_sun_starts_only_what_was_active_before(
+    home: Home,
+    sara: Person,
+    wall: Wall,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    seconds: int,
+    expected: list[str],
+) -> None:
+    monkeypatch.setenv("PEBBO_LATITUDE", "47")
+    monkeypatch.setenv("PEBBO_LONGITUDE", "8")
+    routine = put(home.store, sara, "paused", trigger={"type": kind, "offset_minutes": 10, "weekdays": []})
+    due = scheduled_today(routine, tomorrow("12:00:00"))
+    assert due is not None
+    wall.tick(due - timedelta(seconds=3))
+    wall.set(due + timedelta(seconds=seconds))
+    assert home.book.set_status(routine, "active")
+
+    assert wall.tick(due + timedelta(seconds=2)) == expected
+
+
+@pytest.mark.parametrize(
+    ("at", "before", "changed", "checked", "expected"),
+    [
+        # In March 02:55 does not exist: the clock goes from 02:00 to 03:00.
+        ("02:55", "2027-03-28T00:59:57Z", "2027-03-28T01:00:01Z", "2027-03-28T01:00:02Z", []),
+        ("02:55", "2027-03-28T00:59:57Z", "2027-03-28T00:59:58Z", "2027-03-28T01:00:02Z", ["done"]),
+        # In October it comes twice, here for the second time.
+        ("02:30", "2027-10-31T01:29:57Z", "2027-10-31T01:30:01Z", "2027-10-31T01:30:02Z", []),
+        ("02:30", "2027-10-31T01:29:57Z", "2027-10-31T01:29:58Z", "2027-10-31T01:30:02Z", ["done"]),
+    ],
+)
+def test_the_nights_in_which_the_clock_changes(
+    home: Home,
+    sara: Person,
+    wall: Wall,
+    at: str,
+    before: str,
+    changed: str,
+    checked: str,
+    expected: list[str],
+) -> None:
+    def local(text: str) -> datetime:
+        return datetime.fromisoformat(text).astimezone(clock.timezone())
+
+    routine = put(home.store, sara, "paused", trigger={**FOUR, "at": at})
+    wall.tick(local(before))
+    wall.set(local(changed))
+    assert home.book.set_status(routine, "active")
+
+    assert wall.tick(local(checked)) == expected
+
+
+def test_a_change_from_a_clock_that_was_ahead_does_not_silence_the_routine(
+    home: Home, sara: Person, wall: Wall
+) -> None:
+    routine = put(home.store, sara, "paused", trigger=FOUR)
+    wall.tick(tomorrow("15:59:57"))
+    wall.set(tomorrow("12:00:00") + timedelta(days=400))
+    assert home.book.set_status(routine, "active")
+
+    # The clock is right again. The time that had passed is still not made up for.
+    assert wall.tick(tomorrow("16:00:02")) == []
+    wall.tick(tomorrow("15:59:57") + timedelta(days=1))
+    assert wall.tick(tomorrow("16:00:02") + timedelta(days=1)) == ["done"]
+
+
+def test_when_a_routine_was_changed_outlives_the_core(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "pebbo.sqlite3"
+    store = Store(file)
+    sara = store.add_person("Sara", "owner")
+    wall = Wall(RoutineScheduler(store, ToolRegistry()), monkeypatch)
+    wall.set(tomorrow("15:59:50"))
+    early = put(store, sara, "active", "Früh", trigger=FOUR)
+    wall.set(tomorrow("16:00:01"))
+    late = put(store, sara, "active", "Spät", trigger=FOUR)
+    store.close()
+
+    store = Store(file)
+    [first, second] = routine_book(store).routines()
+    assert first.version != early.version and second.version != late.version
+    assert (first.changed_at, second.changed_at) == (early.changed_at, late.changed_at)
+    # The first check of a core starts nothing, however long the core was away.
+    wall = Wall(RoutineScheduler(store, ToolRegistry()), monkeypatch)
+    assert wall.tick(tomorrow("16:00:03")) == [] and wall.tick(tomorrow("16:00:08")) == []
+    store.close()
+
+
+def test_a_routine_from_before_changes_had_a_time_still_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "pebbo.sqlite3"
+    store = Store(file)
+    put(store, store.add_person("Sara", "owner"), "active", trigger=FOUR)
+    sql(store, "ALTER TABLE routines DROP COLUMN changed_at")
+    store.close()
+
+    store = Store(file)
+    wall = Wall(RoutineScheduler(store, ToolRegistry(), presence=PresenceService()), monkeypatch)
+    wall.tick(tomorrow("15:59:57"))
+    # Without a Pebbo that could say it, the run itself fails.
+    assert wall.tick(tomorrow("16:00:02")) == ["failed"]
+
+    [routine] = routine_book(store).routines()
+    paused = routine_book(store).set_status(routine, "paused")
+    assert paused is not None and paused.changed_at == wall.stamp
+    store.close()
+
+
+class Door:
+    """A source of device states with one door."""
+
+    opens: Callable[[], None]
+
+    async def get_state(self, entity: str) -> str | None:
+        return None
+
+    def subscribe(self, listener: Callable[[StateChange], None]) -> None:
+        self.opens = lambda: listener(StateChange("binary_sensor.door", "off", "on"))
+
+
+@pytest.mark.parametrize("trigger", ["arrive", "device"])
+@pytest.mark.parametrize("change", ["approved", "again", "replaced", "none"])
+def test_an_event_starts_only_what_was_active_when_it_happened(
+    home: Home, sara: Person, trigger: str, change: str
+) -> None:
+    door = Door()
+    home.scheduler.add_state_source(door)
+    what = {"type": "arrive", "who": "anyone"}
+    if trigger == "device":
+        what = {"type": "device", "entity": "binary_sensor.door", "to": "on"}
+    routine = put(home.store, sara, "paused" if change == "approved" else "active", trigger=what)
+
+    def happens() -> None:
+        if trigger == "device":
+            door.opens()
+        else:
+            home.scheduler.engine.presence.heard(sara.id)
+
+    happens()
+    if change == "again":
+        paused = home.book.set_status(routine, "paused")
+        assert paused is not None and home.book.set_status(paused, "active")
+    elif change == "approved":
+        assert home.book.set_status(routine, "active")
+    elif change == "replaced":
+        drop(home.store, routine.id)
+        assert put(home.store, sara, "active", "Neu", trigger=what).id == routine.id
+
+    runs = asyncio.run(home.scheduler.tick())
+    assert len(runs) == (1 if change == "none" else 0)
+
+    # The next event is for the routine as it is now.
+    if change != "none":
+        home.scheduler.engine.presence.update(clock.now().timestamp() + 7200)
+        asyncio.run(home.scheduler.tick())
+        happens()
+        assert len(asyncio.run(home.scheduler.tick())) == 1
+
+
+def test_an_event_that_cannot_be_matched_to_versions_starts_nothing(
+    home: Home, sara: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    put(home.store, sara, "active", trigger={"type": "arrive", "who": "anyone"})
+
+    def fails() -> frozenset[str]:
+        raise sqlite3.OperationalError("synthetic failure")
+
+    monkeypatch.setattr(home.book, "active_versions", fails)
+    home.scheduler.engine.presence.heard(sara.id)
+
+    assert home.scheduler.engine.presence.is_near(sara.id)
+    assert asyncio.run(home.scheduler.tick()) == []
+
+
+# Failures during a run ------------------------------------------------------------------
+
+
+def test_a_reminder_for_someone_who_was_removed_during_the_run_is_not_planned(
+    home: Home, sara: Person, mia: Person
+) -> None:
+    # Mia's routine runs with the permissions of the owner who approved it.
+    steps = [{"type": "say", "text": "Hallo"}, {"type": "remind", "text": "Geheim"}]
+    routine = home.book.add(
+        mia.id, "Alt", "", FOUR, [], steps, needs_owner=True, cooldown_minutes=15, daily_limit=6
+    )
+    assert home.book.activate(routine, sara.id)
+    put(home.store, mia, "active", "Danach", trigger=FOUR)
+
+    async def removed() -> None:
+        sql(home.store, "DELETE FROM people WHERE id = ?", sara.id)
+
+    while_speaking(home, removed)
+    home.at("16:00")
+
+    assert home.spoken == ["Hallo", "Danach"] and home.store.reminders() == []
+    [run] = home.book.runs(routine.id)
+    assert run.result == "partial" and run.actions[1]["outcome"] == "no person"
+
+
+def test_a_routine_that_fails_does_not_stop_the_others_or_tell_the_log_its_words(
+    home: Home, sara: Person
+) -> None:
+    put(home.store, sara, "active", "Geheim", trigger=FOUR)
+    put(home.store, sara, "active", "Danach", trigger=FOUR)
+
+    async def speak(text: str) -> int:
+        if text == "Geheim":
+            raise RuntimeError(f"could not say {text}")
+        home.spoken.append(text)
+        return 1
+
+    home.scheduler.engine.speak = speak
+    lines: list[str] = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="DEBUG")
+    try:
+        home.at("16:00")
+    finally:
+        logger.remove(sink)
+
+    assert home.spoken == ["Danach"]
+    assert any("RuntimeError" in line for line in lines) and "Geheim" not in "".join(lines)

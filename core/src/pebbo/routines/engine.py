@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sqlite3
 import threading
 import time
 import weakref
@@ -220,7 +221,9 @@ class RoutineEngine:
             ]
             result = "test"
         elif self._unchanged(routine) is None:
-            # Checking devices took a moment. Nothing is awaited between this and the first action.
+            # Checking devices took a moment. From here until the first action is called nothing is
+            # awaited. The action itself may wait, for example a tool call for the approvals: they
+            # compare the version again for a step that rests on the owner's approval.
             return None
         elif not met:
             result = "skipped"
@@ -270,8 +273,12 @@ class RoutineEngine:
                     entry.update(ok=False, outcome="no person")
                 else:
                     due = moment.timestamp() + int(action.get("in_minutes", 0)) * 60
-                    self.store.add_reminder(person.id, action["text"], due)
-                    entry.update(ok=True, outcome="planned")
+                    try:
+                        self.store.add_reminder(person.id, action["text"], due)
+                        entry.update(ok=True, outcome="planned")
+                    except sqlite3.IntegrityError:
+                        # The person was removed while an earlier action of this run took its time.
+                        entry.update(ok=False, outcome="no person")
             else:
                 # The call uses the runner's permissions, but it stays the request of the person who
                 # taught the routine. A call that needs an approval is held like any other.
@@ -359,7 +366,8 @@ class RoutineScheduler:
     ) -> None:
         self.engine = RoutineEngine(store, registry, speak, presence)
         self._interval = interval
-        self._events: deque[PresenceEvent | StateChange] = deque(maxlen=200)
+        # Each event with the versions of the routines that were active when it happened.
+        self._events: deque[tuple[PresenceEvent | StateChange, frozenset[str]]] = deque(maxlen=200)
         self._events_lock = threading.Lock()
         self._last_tick: datetime | None = None
         self._task: asyncio.Task[None] | None = None
@@ -375,8 +383,18 @@ class RoutineScheduler:
         source.subscribe(self._queue)
 
     def _queue(self, event: PresenceEvent | StateChange) -> None:
+        """Keep an event for the next check, for the routines that are active now.
+
+        One that is changed, approved or resumed before that check does not get it.
+        """
+        try:
+            versions = self.book.active_versions()
+        except sqlite3.Error as error:
+            # Whoever reports the event, such as a conversation, must not fail because of this.
+            logger.error("An event for routines was dropped: {}", type(error).__name__)
+            return
         with self._events_lock:
-            self._events.append(event)
+            self._events.append((event, versions))
 
     def start(self) -> None:
         if self._task is None:
@@ -398,24 +416,36 @@ class RoutineScheduler:
             events = list(self._events)
             self._events.clear()
         self.book.expire_drafts(time.time() - DRAFT_SECONDS)
+        self.book.follow_clock()
         active = self.book.routines(status="active")
         runs: list[RoutineRun | None] = []
-        for event in events:
+        for event, versions in events:
             for routine in active:
-                firing = self._matches(routine, event)
+                firing = self._matches(routine, event) if routine.version in versions else None
                 if firing is not None:
-                    runs.append(await self.engine.fire(routine, firing, now))
+                    runs.append(await self._fire(routine, firing, now))
         previous, self._last_tick = self._last_tick, now
         if previous is not None:
-            after = max(previous, now - CATCH_UP)
             for routine in active:
                 if routine.trigger["type"] in ("time", "sunrise", "sunset"):
-                    moment = due_between(routine, after, now)
+                    # The last check can be a while ago. What was due before the routine became what
+                    # it is now was not for this version.
+                    changed = datetime.fromtimestamp(routine.changed_at, now.tzinfo)
+                    moment = due_between(routine, max(previous, now - CATCH_UP, changed), now)
                     if moment is not None:
                         text = describe_trigger(routine.trigger, Names(self.engine.store, None))[0]
                         firing = Firing(text[:1].upper() + text[1:], by_clock=True)
-                        runs.append(await self.engine.fire(routine, firing, now))
+                        runs.append(await self._fire(routine, firing, now))
         return [run for run in runs if run is not None]
+
+    async def _fire(self, routine: Routine, firing: Firing, now: datetime) -> RoutineRun | None:
+        """Start a routine. One that fails unexpectedly does not keep the others from running."""
+        try:
+            return await self.engine.fire(routine, firing, now)
+        except Exception as error:
+            # Only the kind of error: its text can contain what the routine says or does.
+            logger.error("Routine {} failed: {}", routine.id, type(error).__name__)
+            return None
 
     def _matches(self, routine: Routine, event: PresenceEvent | StateChange) -> Firing | None:
         trigger = routine.trigger

@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -127,7 +128,7 @@ def active_routine(store: Store, person: Person, **overrides: Any) -> Routine:
     }
     fields.update(overrides)
     book = routine_book(store)
-    return book.add(
+    routine = book.add(
         person.id,
         fields.pop("name", "Test"),
         "",
@@ -136,6 +137,11 @@ def active_routine(store: Store, person: Person, **overrides: Any) -> Routine:
         fields.pop("actions"),
         **fields,
     )
+    # It is older than the simulated days here. A time before its last change would not start it.
+    db, lock = store.extension("")
+    with lock, db:
+        db.execute("UPDATE routines SET changed_at = 0 WHERE id = ?", (routine.id,))
+    return replace(routine, changed_at=0)
 
 
 def test_teaching_creates_a_draft_that_needs_a_yes(store: Store) -> None:
