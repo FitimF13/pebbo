@@ -22,7 +22,7 @@ export function Devices() {
   return (
     <section className="group" aria-label={t.devices.title}>
       <h2>{t.devices.title}</h2>
-      <Panel resource={devices}>
+      <Panel area={t.devices.title} resource={devices}>
         {(items) => {
           const paired = items.filter((device) => device.status === 'paired');
           const waiting = items.some((device) => device.status === 'pending');

@@ -4,6 +4,26 @@
   grid-template-columns: 17.5rem minmax(0, 1fr);
   min-height: 100dvh;
 }
+/* Names, addresses and quoted messages can be long and without a space. */
+.control,
+.tray,
+.dialog {
+  /* Room at the sides. With large text in a narrow window, the text needs it more. */
+  --edge: min(1rem, 5vw);
+  --inset: min(1.15rem, 5.5vw);
+  overflow-wrap: anywhere;
+}
+/* One column that never grows with what is in it, such as a list of long names to choose from. */
+.control-main,
+.group,
+.requests,
+.request,
+.card,
+.field,
+.pairing-info,
+.face-note-text {
+  grid-template-columns: minmax(0, 1fr);
+}
 
 .skip-link {
   position: fixed;
@@ -201,7 +221,7 @@
   gap: 1.75rem;
   width: 100%;
   max-width: 64rem;
-  padding: 2.75rem clamp(1rem, 4vw, 3.5rem) 6rem;
+  padding: 2.75rem clamp(var(--edge), 4vw, 3.5rem) 6rem;
 }
 .control-title h1 {
   font-size: clamp(1.8rem, 1.5rem + 1.2vw, 2.4rem);
@@ -238,8 +258,6 @@
   max-width: 44rem;
   font-size: 0.92rem;
   text-wrap: pretty;
-  /* Some hints contain long addresses, which must not widen narrow windows. */
-  overflow-wrap: anywhere;
 }
 
 /* Lists ------------------------------------------------------------------ */
@@ -258,7 +276,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.75rem 1rem;
-  padding: 0.9rem 1.1rem;
+  padding: 0.9rem var(--inset);
 }
 .entry + .entry {
   border-top: 1px solid var(--line);
@@ -266,7 +284,6 @@
 .entry-main {
   flex: 1 1 11rem;
   min-width: 0;
-  overflow-wrap: anywhere;
 }
 .entry-title {
   font-weight: 650;
@@ -288,6 +305,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
+  min-width: 0;
 }
 
 .pebble,
@@ -352,7 +370,7 @@
 .request {
   display: grid;
   gap: 0.75rem;
-  padding: 1.1rem 1.25rem;
+  padding: 1.1rem var(--inset);
   border: 1.5px solid light-dark(#e3a04f, #b9813f);
   border-radius: var(--radius);
   background: var(--notice-soft);
@@ -362,7 +380,6 @@
   margin: 0;
   font-weight: 600;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 /* Forms ------------------------------------------------------------------ */
@@ -370,7 +387,7 @@
 .card {
   display: grid;
   gap: 0.9rem;
-  padding: 1.25rem;
+  padding: 1.25rem var(--inset);
   border-radius: var(--radius);
   background: var(--surface-sunk);
 }
@@ -413,7 +430,7 @@
   opacity: 1;
 }
 .control .code-input {
-  min-width: 11rem;
+  min-width: min(11rem, 100%);
   font-size: 1.25rem;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.25em;
@@ -512,7 +529,7 @@
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  padding: 0.8rem 1.1rem;
+  padding: 0.8rem var(--inset);
   border-radius: var(--radius-small);
 }
 .message > :nth-child(2) {
@@ -532,7 +549,7 @@
   flex: none;
   width: 2.75rem;
   height: 2.75rem;
-  margin: -0.4rem -0.6rem -0.4rem 0;
+  margin: -0.4rem calc(-1 * min(0.6rem, 3vw)) -0.4rem 0;
   border: 0;
   border-radius: 50%;
   background: transparent;
@@ -558,6 +575,7 @@
   flex-direction: column;
   align-items: flex-end;
   gap: 0.75rem;
+  max-height: calc(100dvh - 3rem);
   pointer-events: none;
 }
 .tray-errors {
@@ -566,14 +584,13 @@
   gap: 0.75rem;
   align-self: flex-start;
   width: min(44rem, 100%);
-  max-height: 60dvh;
+  max-height: var(--tray-room);
   overflow-y: auto;
   border-radius: var(--radius-small);
   pointer-events: auto;
 }
 .tray-errors > .message {
   flex-wrap: wrap;
-  overflow-wrap: anywhere;
   border: 1.5px solid color-mix(in srgb, var(--danger) 35%, transparent);
 }
 /* With large text, the words get a row of their own. */
@@ -585,16 +602,21 @@
   margin-left: auto;
 }
 /* What lies below an error can still be scrolled into view, also by the keyboard. */
+:root {
+  --tray-room: min(18rem, 45dvh);
+}
 :root:has(.tray-errors > .message) {
-  scroll-padding-bottom: min(14rem, 45dvh);
+  scroll-padding-bottom: calc(var(--tray-room) + 2rem);
 }
 .control:has(~ .tray .message) .control-main {
-  padding-bottom: 16rem;
+  padding-bottom: calc(var(--tray-room) + 4rem);
 }
 .notice {
+  /* Only for a moment, so the errors make room and not the notice. */
+  flex: none;
   max-width: min(26rem, 100%);
   padding: 0.8rem 1.2rem;
-  border-radius: 99px;
+  border-radius: 1.6rem;
   background: var(--screen);
   color: var(--screen-text);
   font-weight: 600;
@@ -612,8 +634,8 @@
 }
 
 .dialog {
-  width: min(30rem, calc(100vw - 2rem));
-  padding: 1.5rem;
+  width: min(30rem, calc(100% - 2 * var(--edge)));
+  padding: 1.5rem min(1.5rem, 7.5vw);
   border: 0;
   border-radius: var(--radius);
   background: var(--surface);
@@ -638,6 +660,7 @@
 .mini-screen {
   flex: none;
   width: 9.5rem;
+  max-width: 100%;
   padding: 0.6rem 0.7rem;
   border: 5px solid light-dark(#dccabb, #5d5060);
   border-radius: 38% / 46%;
@@ -724,8 +747,8 @@
 }
 .qr {
   flex: none;
-  width: 12rem;
-  height: 12rem;
+  width: min(12rem, 100%);
+  aspect-ratio: 1;
   border: 0.5rem solid #fff;
   border-radius: 0.9rem;
 }
@@ -733,9 +756,6 @@
   display: grid;
   flex: 1 1 16rem;
   gap: 0.7rem;
-}
-.address {
-  overflow-wrap: anywhere;
 }
 
 /* Narrow windows and strong zoom: the rail becomes a bar with a menu. ------ */
@@ -745,23 +765,41 @@
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 1fr;
   }
+  /*
+   * With large text or in a low window, a bar that stays would leave no room for what it leads to.
+   * Media queries do not notice text that a style enlarges, so this is a sum: nothing while the
+   * window has 30rem in height, otherwise far too much for the bar to stay.
+   */
   .rail {
+    --low: max(0px, (30rem - 100dvh) * 999);
+    top: calc(-1 * var(--low));
     z-index: 4;
     flex-flow: row wrap;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
     height: auto;
-    max-height: 100dvh;
-    padding: 0.5rem 0.75rem;
+    max-height: calc(100dvh + var(--low));
+    padding: 0.5rem min(0.75rem, 4vw);
   }
   .rail-pebbo {
-    grid-template-columns: 4.2rem minmax(0, 1fr);
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
     flex: 1 1 12rem;
     min-width: 0;
     padding: 0.35rem;
     background: none;
+  }
+  .rail-pebbo .face {
+    flex: none;
+    width: 4.2rem;
+    margin: 0;
+  }
+  /* Below the face if there is not enough room beside it. */
+  .rail-pebbo > span {
+    flex: 1 1 7rem;
+    min-width: 0;
   }
   .rail-menu {
     display: inline-flex;
@@ -786,7 +824,7 @@
     display: none;
   }
   .rail nav {
-    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
     align-items: start;
   }
   .display-settings {
@@ -795,22 +833,60 @@
   .control-main {
     padding-top: 1.75rem;
   }
+  /* The words go below the switch before they would have to break. */
+  .switch {
+    display: inline-flex;
+    flex-wrap: wrap;
+  }
+  .switch-label {
+    flex: 1 1 8rem;
+    min-width: 0;
+  }
+  .switch-hint {
+    flex: 1 1 100%;
+  }
   .entry-actions {
     flex: 1 1 100%;
     justify-content: flex-start;
     margin-left: 0;
   }
+  /* Going back with the keyboard, nothing stops behind the bar. */
+  :root:has(.control) {
+    scroll-padding-top: min(10rem, 25dvh);
+  }
+  /* The open menu ends above the errors. */
+  .control:has(~ .tray .message) .rail {
+    max-height: calc(100dvh + var(--low) - var(--tray-room) - 2rem);
+  }
   .tray {
-    inset-inline: 1rem;
-    bottom: 1rem;
+    inset-inline: var(--edge);
+    bottom: var(--edge);
+    max-height: calc(100dvh - 2 * var(--edge));
   }
 }
 
-/* With large text or a low window, a bar that stays would leave no room for what it leads to. */
-@media (max-width: 56rem) and (max-height: 30rem) {
-  .rail {
-    position: static;
-    max-height: none;
+/* A native list cuts off a choice that is wider than the window. Browsers that can, wrap it. */
+@supports (appearance: base-select) {
+  @media (max-width: 56rem) {
+    .control select,
+    .control ::picker(select) {
+      appearance: base-select;
+    }
+    .control select {
+      white-space: normal;
+    }
+    .control ::picker(select) {
+      max-width: calc(100vw - 2rem);
+      border: 1.5px solid var(--field-line);
+      border-radius: var(--radius-small);
+      background: var(--surface);
+      color: var(--text);
+    }
+    .control option {
+      min-height: 2.75rem;
+      padding-inline: 0.8rem;
+      white-space: normal;
+    }
   }
 }
 

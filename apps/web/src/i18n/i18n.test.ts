@@ -65,6 +65,12 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
   return [
     ...Object.entries(t.control.sections).map(([id, { label }]): [string, string] => [`title.${id}`, `${label}, ${spoken.title}`]),
     ...Object.entries(areas).map(([id, label]): [string, string] => [`area.${id}`, `${label}, ${spoken.area}`]),
+    // Errors name the area they come from, and so do the buttons that belong to them.
+    ...[...Object.values(areas), ...Object.values(t.control.sections).map(({ label }) => label)].flatMap((label): [string, string][] => [
+      [`dismiss.${label}`, `${actionOn(common.dismiss, label)}, ${spoken.button}`],
+      [`retry.${label}`, `${actionOn(common.retry, label)}, ${spoken.button}`],
+      ...texts(t.errors, name).map(([key, text]): [string, string] => [`error.${label}.${key}`, `${label}: ${text}`]),
+    ]),
     ['calendar.synced', syncedCount(7)],
     // The focus goes back to such a button after "no".
     ...[common.remove, common.delete, phones.unpair, instances.disconnect].map((action): [string, string] => [
@@ -122,7 +128,7 @@ function aboutNew(t: Messages, button: string): string[] {
     devices.renamed(name),
     devices.removeQuestion(name),
     instances.delivered(name),
-    instances.notDelivered(name),
+    `${t.control.sections.instances.label}: ${instances.notDelivered(name)}`,
     instances.disconnectQuestion(name),
     instances.disconnected(name),
   ];
