@@ -119,6 +119,10 @@ PARTLY_UNDONE = (
     "Was du davor wolltest, habe ich nur zum Teil gemacht, weil du weitergesprochen hast. Sag mir, was "
     "noch fehlt."
 )
+# Tools that do something without a second look. What one of them did is not undone with the rest.
+_DONE_AT_ONCE = frozenset(
+    {"start_timer", "cancel_timer", "set_reminder", "cancel_reminder", "remember", "forget"}
+)
 # Pebbo stops waiting for the end of its confirmation after this long, if nobody heard of it.
 _SPOKEN_AT_MOST_SECONDS = 60.0
 # Pebbo answers without the tool sources' context (such as device states) rather than wait longer.
@@ -611,6 +615,15 @@ class ActionAgent:
         """Whether a tool that acts on the home or a routine ran."""
         done = [(name, self._registry.get(name)) for name, result in results if result.ok]
         return any(name in ROUTINE_TOOLS or (tool is not None and tool.consent) for name, tool in done)
+
+    def did_a_part(self, results: list[tuple[str, ToolResult]]) -> bool:
+        """Whether something the person asked for was done, also a timer, a reminder or a memory.
+
+        A tool that says nothing about it, such as a fact picked up in passing, does not count.
+        """
+        return self.acted(results) or any(
+            result.ok and result.say and name in _DONE_AT_ONCE for name, result in results
+        )
 
     async def _decide_and_act(
         self,
@@ -1184,7 +1197,7 @@ class PersonalContext(FrameProcessor):
             return
         if turn <= self._stopped or turn < self._alone_since:
             return
-        note = PARTLY_UNDONE if self._agent.acted(results) else LEFT_UNDONE
+        note = PARTLY_UNDONE if self._agent.did_a_part(results) else LEFT_UNDONE
         if self._number == turn or (self._acting is not None and not self._acting.done()):
             self._left_undone = note  # The next turn says it with its own.
         elif not self._acted:

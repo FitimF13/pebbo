@@ -93,6 +93,17 @@ class Floor:
         self.lost_by_then = self.lost
         self._changed.set()
 
+    @property
+    def being_sorted(self) -> int:
+        """The number of the transcript that is being sorted. The floor counts it only after that."""
+        return self.transcripts + 1
+
+    async def nothing_after(self, transcript: int) -> bool:
+        """Wait for words that were begun. Whether nothing was said after ``transcript``, which must
+        have been sorted by now, or may have been: speech that was never understood counts, but only
+        if it was lost after that transcript."""
+        return await self.understood(self.lost_by_then) and self.transcripts == transcript
+
     def _give_up(self) -> None:
         """No transcript came. Whoever else waits for it has to know as well."""
         self.lost += 1

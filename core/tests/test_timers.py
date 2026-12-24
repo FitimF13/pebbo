@@ -38,7 +38,7 @@ from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext, ToolRegistry, ToolResult
 from pebbo.tools.timers import NOT_HERE, NOT_IN_A_ROUTINE
 from pebbo.voice import floor as floor_rules
-from pebbo.voice import pipeline, timer_stop
+from pebbo.voice import pipeline, timer_stop, wake
 from pebbo.voice.assistant import LEFT_UNDONE
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech, claims_action
@@ -146,7 +146,7 @@ def home() -> Home:
 
 
 def said(rounds: list[Any]) -> list[tuple[int, str]]:
-    return [(rang.seconds, rang.said) for rang in rounds]
+    return [(ended.seconds, ended.said) for ended in rounds]
 
 
 # Start, remaining time and end -------------------------------------------------------------
@@ -1725,6 +1725,7 @@ def test_every_other_stop_ends_the_conversation_in_silence_and_leaves_the_timer(
             stage.does(("cancel_timer", {}))
             before = model_calls(stage)
             await stage.say(GUEST, heard)
+            await local.decided()
             await stage.silence()
             assert stage.played == [] and model_calls(stage) == before, heard
             assert local.status() == [(300, 300.0)] and local.told == [] and stage.announced == 0, heard
@@ -1740,6 +1741,7 @@ def test_stop_the_timer_said_where_no_timer_runs_stops_pebbo_and_nothing_else(pl
         stage.does(START)
         before = model_calls(stage)
         await stage.say(GUEST, "Stopp den Timer")
+        await local.decided()
         await stage.silence()
         assert stage.played == [] and model_calls(stage) == before
         assert local.status() == [] and local.told == [] and stage.announced == 0
@@ -1752,18 +1754,21 @@ def test_a_sleeping_pebbo_is_not_woken_by_a_stop_and_cancels_nothing(play_with_w
     async def scene(stage: Stage, local: Noted, time: Time) -> None:
         assert local.start(300)[0] == "started"
         await stage.say(GUEST, "Stopp")
+        await local.decided()
         await stage.silence()
         # Asleep: neither the timer nor the conversation takes anything from what is said now.
         stage.does(("cancel_timer", {}))
         before = model_calls(stage)
         for heard in ("Stopp den Timer", "Stopp alle Timer", "Brich den Timer ab"):
             await stage.say(GUEST, heard)
+            await local.decided()
             await stage.silence()
         assert stage.played == [] and model_calls(stage) == before
         assert local.status() == [(300, 300.0)] and local.told == [] and stage.announced == 0
         # With its name in the same breath the sentence wakes Pebbo, as before, and is a stop: the
         # conversation that the stop is said in was not awake yet.
         await stage.say(GUEST, "Hey Pebbo, stopp den Timer")
+        await local.decided()
         await stage.silence()
         assert stage.played == [] and model_calls(stage) == before
         assert local.status() == [(300, 300.0)] and local.told == [] and stage.announced == 0
@@ -1786,6 +1791,7 @@ def test_pebbos_own_words_in_the_microphone_do_not_stop_the_timer(play: Play) ->
         await stage.silence()
         # The microphone hears the end of Pebbo's own sentence.
         await stage.say(GUEST, "Stopp den Timer")
+        await local.decided()
         await stage.silence()
         assert local.status() == [(300, 300.0)] and local.told == [] and stage.announced == 0
 
@@ -1805,6 +1811,7 @@ def test_stop_the_timer_said_over_the_end_of_one_timer_does_not_cancel_another(p
         await stage.stop_speaking(GUEST)
         stage.sentence_seconds = 0.12
         await stage.transcript("Stopp den Timer")
+        await local.decided()
         await stage.silence()
         assert [seconds for seconds, _left in local.status()] == [600]
         assert [said for _text, said in local.told] == ["lost"] and stage.announced == 1
@@ -2183,3 +2190,97 @@ def test_a_core_that_speaks_english_sets_stops_and_ends_a_timer_in_english(play_
         assert local.heard[2] == ("The timer for 10 seconds is done.", "played")
 
     play_in_english(scene)
+
+
+# With a goodbye in the same sentence ------------------------------------------------------
+
+BYE = "Stell einen Timer auf fünf Minuten, tschüss"
+
+
+async def goodbye_said(stage: Stage) -> Callable[[], None]:
+    """Someone asks for a timer and says goodbye. Pebbo has said goodbye and still decides."""
+    stage.does(START)
+    stage.answer = "Tschüss!"
+    decide = stage.hold("decide")
+    await stage.say(GUEST, BYE)
+    await stage.while_thinking("decide")
+    await stage.until(lambda: "Tschüss!" in stage.played and not stage.speaking)
+    await stage.handled()
+    return decide.set
+
+
+async def sleeps(stage: Stage) -> None:
+    """Whatever is said now without the wake phrase reaches no model."""
+    before = model_calls(stage)
+    await faded()
+    await stage.say(GUEST, "Wie wird morgen eigentlich das Wetter?")
+    await stage.silence()
+    assert model_calls(stage) == before
+
+
+@pipeline_tests
+def test_a_timer_asked_for_with_a_goodbye_is_set_before_pebbo_sleeps(play_with_wake_phrase: Play) -> None:
+    async def scene(stage: Stage, local: Noted, time: Time) -> None:
+        release = await goodbye_said(stage)
+        conversation = stage.state.conversation
+        release()
+        await acted(stage)
+        # The conversation has ended by itself, without another word.
+        await stage.until(lambda: stage.state.conversation == conversation + 1)
+        assert local.status() == [(300, 300.0)] and spoken(stage) == "Tschüss! Timer gestellt: 5 Minuten."
+        await sleeps(stage)
+        time.passes(300)
+        await stage.until(lambda: stage.announced == 1 and not local.status())
+
+    play_with_wake_phrase(scene)
+
+
+@pipeline_tests
+@pytest.mark.parametrize("more", ["Stopp", "Stopp den Timer", "Nein, lieber doch nicht"])
+def test_words_after_the_goodbye_still_leave_the_timer_undone(play_with_wake_phrase: Play, more: str) -> None:
+    async def scene(stage: Stage, local: Noted, time: Time) -> None:
+        release = await goodbye_said(stage)
+        before = model_calls(stage)
+        await stage.say(GUEST, more)
+        release()
+        await local.decided()
+        await acted(stage)
+        # The conversation is over at once, as after every goodbye, and the words reach nobody.
+        assert local.status() == [] and spoken(stage) == "Tschüss!" and local.told == []
+        assert model_calls(stage) == before
+        await sleeps(stage)
+
+    play_with_wake_phrase(scene)
+
+
+@pipeline_tests
+def test_a_new_call_after_the_goodbye_is_a_new_conversation(play_with_wake_phrase: Play) -> None:
+    async def scene(stage: Stage, local: Noted, time: Time) -> None:
+        release = await goodbye_said(stage)
+        stage.quiet()
+        stage.answer = "Morgen wird es schön."
+        await stage.say(GUEST, "Hey Pebbo, wie wird morgen eigentlich das Wetter?")
+        release()
+        await acted(stage)
+        assert local.status() == [] and stage.played == ["Tschüss!", "Morgen wird es schön."]
+
+    play_with_wake_phrase(scene)
+
+
+@pipeline_tests
+def test_pebbo_does_not_stay_awake_for_long_after_the_goodbye(
+    play_with_wake_phrase: Play, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def scene(stage: Stage, local: Noted, time: Time) -> None:
+        release = await goodbye_said(stage)
+        conversation = stage.state.conversation
+        await stage.handled()
+        assert stage.state.conversation == conversation, "it still decides"
+        monkeypatch.setattr(wake, "_FAREWELL_REPLY_SECONDS", -1.0)  # The time is up.
+        await stage.handled()
+        await stage.until(lambda: stage.state.conversation == conversation + 1)
+        release()
+        await acted(stage)
+        assert local.status() == [] and spoken(stage) == "Tschüss!"
+
+    play_with_wake_phrase(scene)

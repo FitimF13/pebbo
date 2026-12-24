@@ -206,6 +206,10 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
     While awake, "Stopp" or "Ruhe" ends the conversation at once without an answer, and a
     goodbye ends it after Pebbo has said goodbye.
 
+    ``owes`` tells whether Pebbo still does what the sentence with the goodbye asked for ("Stell einen
+    Timer, tschüss") or has not said so yet. Then the conversation ends right after that. Words that
+    come meanwhile end it at once, so nothing is done after them for a sentence from before them.
+
     ``own_voice`` tells whether a transcript is only Pebbo's own voice, whose words count for
     nothing of this. ``on_stop`` is told the sentence that ended the conversation, after it
     ended. Nothing said to a sleeping Pebbo gets there. A stop word said to a sleeping Pebbo goes
@@ -225,19 +229,24 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         on_stop: Callable[[str], object] = lambda _text: None,
         on_stop_again: Callable[[str], object] = lambda _text: None,
         on_dropped: Callable[[bool], None] | None = None,
+        owes: Callable[[], bool] = lambda: False,
     ) -> None:
         super().__init__(phrases=["hey pebbo"], timeout=timeout)
         self._own_voice = own_voice
         self._on_stop, self._on_stop_again = on_stop, on_stop_again
         self._on_dropped = on_dropped
+        self._owes = owes
         self._fragment = ""
         self._fragment_at = 0.0
         self._fragment_seconds = fragment_seconds
-        # A goodbye is heard first, then Pebbo answers it, then the conversation ends.
-        self._farewell: str | None = None  # None, "heard" or "replying"
+        # A goodbye is heard first, then Pebbo answers it, then the conversation ends, once Pebbo
+        # owes nothing more.
+        self._farewell: str | None = None  # None, "heard", "replying" or "answered"
         self._farewell_at = 0.0
 
     async def process_frame(self, frame: Frame) -> ProcessFrameResult | None:
+        if self._farewell == "answered" and self._farewell_over(frame):
+            self.go_to_sleep()
         if self.state == _WakeState.AWAKE:
             said = frame.text if isinstance(frame, TranscriptionFrame) else ""
             if self._own_voice(said):
@@ -254,7 +263,9 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
             elif isinstance(frame, BotStartedSpeakingFrame) and self._farewell == "heard":
                 self._farewell = "replying"
             elif isinstance(frame, BotStoppedSpeakingFrame) and self._farewell == "replying":
-                self.go_to_sleep()
+                self._farewell, self._farewell_at = "answered", time.monotonic()
+                if not self._owes():
+                    self.go_to_sleep()
                 return None
             elif self._farewell == "heard" and time.monotonic() - self._farewell_at > _FAREWELL_REPLY_SECONDS:
                 self.go_to_sleep()  # No goodbye came, end the conversation anyway.
@@ -265,6 +276,15 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         if isinstance(frame, TranscriptionFrame) and self.asleep and self._on_dropped is not None:
             self._on_dropped(frame.finalized)
         return result
+
+    def _farewell_over(self, frame: Frame) -> bool:
+        """Whether the conversation ends with this frame, after Pebbo has answered a goodbye.
+
+        A stop word ends it by itself.
+        """
+        if isinstance(frame, TranscriptionFrame):
+            return not is_sleep_command(frame.text)
+        return not self._owes() or time.monotonic() - self._farewell_at > _FAREWELL_REPLY_SECONDS
 
     @property
     def asleep(self) -> bool:

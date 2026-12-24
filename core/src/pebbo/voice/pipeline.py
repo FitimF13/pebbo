@@ -289,6 +289,7 @@ async def run_conversation(
             on_stop=timer_stop.heard,
             on_stop_again=timer_stop.again,
             on_dropped=state.words_dropped,
+            owes=lambda: floor.owes(),
         )
         stt.asleep = lambda: wake.asleep
 

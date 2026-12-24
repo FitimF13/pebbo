@@ -33,7 +33,7 @@ from typing import Any
 from loguru import logger
 
 from pebbo.store import Store
-from pebbo.timers import LocalTimers, Stopped, stop_asked
+from pebbo.timers import LocalTimers, StopWish, stop_asked
 from pebbo.tools.registry import ToolContext, ToolRegistry
 from pebbo.tools.timers import VOICE, kept_sentence
 from pebbo.voice.floor import Floor
@@ -48,7 +48,7 @@ GO_ON_SECONDS = UNFINISHED_PAUSE_SECONDS
 class _Request:
     """A stop of timers as one sentence asked for it."""
 
-    wanted: Stopped
+    wanted: StopWish
     # The newest timer that ran when it was asked for first. A later one is not meant.
     until: int
 
@@ -124,28 +124,24 @@ class TimerStop:
 
     def _wait(self, asked: _Request) -> None:
         """Carry ``asked`` out once the sentence that was just heard has stayed all that was said."""
-        # The transcripts so far. The sentence itself is still to be counted.
-        before = self._floor.transcripts if self._floor is not None else 0
+        sentence = self._floor.being_sorted if self._floor is not None else 0
         self._open = asked
-        task = asyncio.create_task(self._cancel(asked, before))
+        task = asyncio.create_task(self._cancel(asked, sentence))
         self._work.add(task)
         task.add_done_callback(self._work.discard)
 
-    async def _whole(self, before: int) -> bool:
+    async def _whole(self, sentence: int) -> bool:
         """Wait for what the person may add. Whether the stop sentence stayed all they said."""
         if self._floor is None:
             return True
         await asyncio.sleep(GO_ON_SECONDS)
-        # Words that were begun are waited for. Words that were never understood may have been
-        # "nicht", but only words after the sentence: what was lost before it is counted by now.
-        if not await self._floor.understood(self._floor.lost_by_then):
-            return False
-        return self._floor.transcripts == before + 1
+        # Words that were never understood may have been "nicht".
+        return await self._floor.nothing_after(sentence)
 
-    async def _cancel(self, asked: _Request, before: int) -> None:
+    async def _cancel(self, asked: _Request, sentence: int) -> None:
         try:
             try:
-                whole = await self._whole(before)
+                whole = await self._whole(sentence)
             finally:
                 # Whatever is said from here on is no repetition any more.
                 if self._open is asked:

@@ -69,8 +69,8 @@ Cancelled = Literal["cancelled", "none", "missing", "which", "ended"]
 # What became of the end of a timer: as the announcer reports it, or expired when the time to
 # say it had passed before Pebbo got to it.
 Fate = Literal["played", "withheld", "lost", "expired"]
-# What a spoken stop means for the timers: the one that runs, or all of them.
-Stopped = Literal["one", "all"]
+# Which timers a spoken stop asks to cancel: the one that runs, or all of them.
+StopWish = Literal["one", "all"]
 
 # The only sentences in which a stop word means a timer, without the words that are only polite.
 # Each is a whole request with nothing else in it. Anything longer, shorter or different stays what
@@ -100,7 +100,7 @@ _POLITE = frozenset({"bitte", "please"})
 _WORD = re.compile(r"[^\W_]+")
 
 
-def stop_asked(text: str) -> Stopped | None:
+def stop_asked(text: str) -> StopWish | None:
     """Whether a transcript is a whole, explicit request to stop the timer, or all timers.
 
     "Stopp den Timer" and "Stop the timer" are, with or without "bitte" or "please". A sentence
