@@ -921,11 +921,11 @@ def test_a_database_and_its_keyring_can_be_moved_to_a_clean_directory(database: 
     shutil.copyfile(database, restored)
 
     assert not vault.inspect(restored).usable  # Without its keyring the copy is incomplete.
-    vault.install_keyring(restored.parent / "keys", document)
+    assert vault.install_keyring(restored.parent / "keys", document)
 
     assert vault.inspect(restored) == vault.Protection("ready", current=3)
     assert usable(restored) == (TOKEN, FEED, PEER_TOKEN)
-    vault.install_keyring(restored.parent / "keys", document)  # The same keyring again is fine.
+    assert not vault.install_keyring(restored.parent / "keys", document)  # Already there, not ours.
     other = vault.Keyring.generate().document()
     with pytest.raises(vault.VaultError):
         vault.install_keyring(restored.parent / "keys", other)

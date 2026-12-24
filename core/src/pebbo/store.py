@@ -18,6 +18,7 @@ from typing import Literal
 
 import numpy as np
 
+from pebbo import restored
 from pebbo.vault import Vault, default_key_dir
 
 # How alike a misheard name must be to a household member's name (0 to 1).
@@ -158,15 +159,42 @@ def _vector(blob: bytes) -> np.ndarray:
     return np.frombuffer(blob, dtype=np.float32)
 
 
+def forget_voices_in(db: sqlite3.Connection) -> tuple[int, int]:
+    """Switch voice recognition off for everyone and remove every voice, within the caller's transaction.
+
+    For the copy a restore makes (decision 120). Returns how many fingerprints and open questions
+    about a voice there were.
+    """
+    db.execute("UPDATE people SET voice_enabled = 0")
+    voices = db.execute("DELETE FROM voiceprints").rowcount
+    return voices, db.execute("DELETE FROM voice_claims").rowcount
+
+
 class Store:
     """Thread-safe access to the instance database."""
 
     def __init__(self, path: Path | str, key_dir: Path | None = None) -> None:
-        """Open or create the database. Its keys live in ``key_dir``, by default ``keys`` next to it."""
+        """Open or create the database. Its keys live in ``key_dir``, by default ``keys`` next to it.
+
+        Raises:
+            NotReleased: The database was restored and waits for its review (``pebbo.restored``).
+                Nothing was changed.
+        """
         memory = str(path) == ":memory:"
         if not memory:
+            if restored.is_work_directory(Path(path).absolute().parent):
+                raise restored.NotReleased
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), check_same_thread=False)
+        try:
+            found = restored.found_in(self._db)
+            if found is not None and found.state != "released":
+                raise restored.NotReleased
+        except BaseException:
+            self._db.close()
+            raise
+        # Names the restore this database comes from, "" if it never was restored.
+        self.restored_mark = found.mark if found is not None else ""
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         with self._lock:
