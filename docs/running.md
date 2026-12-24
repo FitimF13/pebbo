@@ -100,7 +100,7 @@ Pebbo encrypts the credentials it has to use again: access tokens of integration
 
 With `--data-dir` or `PEBBO_DATA_DIR` the `keys` directory is inside that directory. `pebbo doctor` checks the stored credentials and warns when the access rights of the key let other users of the computer read it. On Linux it looks at the rights for the group and for everyone, not at extended access lists. On Windows it recognises access for groups that stand for many accounts, such as Everyone or Users, but not access that was given to one other named account. A `keys` directory you copy or restore yourself keeps the access rights you give it. On Linux the data directory must be on a file system with hard links, otherwise no key can be created and Pebbo refuses to store credentials.
 
-- **Back up the `keys` directory together with the database.** The database alone does not reveal the encrypted credentials, and without the key nobody can read them, including you. Keep a copy of the key as safe as a password.
+- **Back up with `pebbo backup create`.** It puts the database, the key and the settings into one encrypted file, see [encrypted backups](backup.md). If you copy files yourself instead, copy the `keys` directory together with the database. The database alone does not reveal the encrypted credentials, and without the key nobody can read them, including you. Keep a copy of the key as safe as a password.
 - **The key is protected by the access rights of its file only,** not by a passphrase. Whoever can read your data directory as your user can read both the key and the database.
 - **If the key is missing, damaged or from another instance,** Pebbo still starts and talks. The integrations, calendars and handoffs that need a stored credential are off, new credentials are refused, and nothing is overwritten. `pebbo doctor` says what is wrong. Restore the `keys` directory from your backup. If the key is lost for good, remove the affected integrations, calendar subscriptions and the other instance in the control centre and add them again. Pebbo makes a new key only when no stored credential needs the old one.
 
@@ -122,7 +122,7 @@ The command works in this order:
 
 With a small database all of this takes a moment. With a large one, a running Pebbo waits a few seconds in steps 2 and 4, and something you do in that moment can fail and has to be repeated. Stop Pebbo first to avoid that.
 
-The copy in `backups` still contains the credentials, and earlier calendar error messages, unencrypted. Delete it once Pebbo works. `pebbo doctor` reminds you of such copies as long as they exist.
+The copy in `backups` is not an [encrypted backup](backup.md#not-the-same-as-the-copies-in-backups). It still contains the credentials, and earlier calendar error messages, unencrypted. Delete it once Pebbo works. `pebbo doctor` reminds you of such copies as long as they exist.
 
 #### If the command was interrupted
 
@@ -156,7 +156,7 @@ If someone else may have had access to the computer, the disk or such a copy, re
 uv run pebbo secrets rotate
 ```
 
-This adds a new key and encrypts every stored credential with it, again all or none and with the database taken for itself as above. Two such commands at the same time run one after the other, and each keeps the keys of the other. Earlier keys stay in `keyring.json`, so a backup of the database from before the change can still be read. If the command is interrupted, no credential is lost and running it again finishes the change, see [if the command was interrupted](#if-the-command-was-interrupted). Back up the `keys` directory afterwards. If someone may have copied the key and the database, also replace the tokens where they were issued, for example in Home Assistant.
+This adds a new key and encrypts every stored credential with it, again all or none and with the database taken for itself as above. Two such commands at the same time run one after the other, and each keeps the keys of the other. Earlier keys stay in `keyring.json`, so a backup of the database from before the change can still be read. If the command is interrupted, no credential is lost and running it again finishes the change, see [if the command was interrupted](#if-the-command-was-interrupted). Make a new [backup](backup.md) afterwards. If someone may have copied the key and the database, also replace the tokens where they were issued, for example in Home Assistant.
 
 Both commands accept `--json` and `--data-dir`, contact nothing and never print a credential or a key. A new key and a new copy are written to the disk before anything depends on them. On Linux this includes the directory entry. Windows offers no such step for a directory, so there a power failure in that moment is covered by the file system's own journal only.
 
@@ -186,7 +186,7 @@ uv run pebbo setup --set port=8200 --set timezone=Europe/Berlin
 uv run pebbo setup --unset port
 ```
 
-They are kept in `settings.json` in the data directory, with the previous version in `settings.json.bak`. An environment variable wins over the file, and `serve` refuses to start with a value it cannot use. `PEBBO_DATA_DIR` and `PEBBO_LOG_TRANSCRIPTS` exist only as variables. Use `--data-dir` to choose the data directory for one command.
+They are kept in `settings.json` in the data directory, with the previous version in `settings.json.bak`. An environment variable wins over the file, and `serve` refuses to start with a value it cannot use. `PEBBO_DATA_DIR`, `PEBBO_LOG_TRANSCRIPTS` and `PEBBO_PRESENCE_NEAR_MINUTES` exist only as variables. Use `--data-dir` to choose the data directory for one command.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
