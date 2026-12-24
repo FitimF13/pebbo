@@ -23,7 +23,7 @@ A voice never approves anything, not even the owner's. Voice recognition tells P
 
 Pebbo judges device actions one by one only for a server the owner named as the home's Home Assistant: with the switch "Das ist das Home Assistant dieses Haushalts" when adding an integration, with "Als Home Assistant führen" on an existing one, or by connecting it with `pebbo setup --home-assistant-url`. Offering Home Assistant's tool names and a device list is not enough, because any MCP server can do both.
 
-The owner's word is for that entry at that address. After the address changes it has to be given again. Every call to a server without it waits for the owner, whatever the tool is called. An integration that was added before this existed has to be named once, otherwise all its actions wait.
+The owner's word is for that entry at that address. After the address changes it has to be given again, also when the earlier address comes back. It is not accepted for Home Assistant's address that reaches every entity, `/api/mcp`: devices are judged by what is exposed to Assist, see [the address of the home's Home Assistant](smart-home.md#the-address-of-the-homes-home-assistant). Every call to a server without it waits for the owner, whatever the tool is called. An integration that was added before this existed has to be named once, otherwise all its actions wait.
 
 ## What needs an approval
 
@@ -111,19 +111,19 @@ Every request, decision, refusal, expiry, run, rule change and routine approval 
 
 ## After restoring a backup
 
-A backup holds the approvals as they were when it was made. Whatever was denied, withdrawn, used or tightened since is missing in it. A restore therefore has to meet these conditions:
+A backup holds the approvals as they were when it was made. Whatever was denied, withdrawn, used or tightened since is missing in it. So [`pebbo backup restore`](backup.md#restore-a-backup) takes out what must not count any more, and the owner reviews the rest before the instance can start (decision 120):
 
 | What the backup holds | After the restore |
 | --- | --- |
-| Waiting requests | Invalid. The core does this itself when it starts, so a restore must replace the database only while the core is stopped, and start it afterwards. |
-| Calls that were running | Failed and never repeated, also done when the core starts. |
-| Numbers of requests and rules | Never reused. A yes from a screen that was open before the restore finds no request. |
-| Approved routines (`approval_grants`) | Must not count on their own, because the owner may have paused or changed a routine since. The restore has to delete them, and the owner approves the routines again. This is not built yet. |
-| Versions of routines | Drawn again when the core starts, so no page or question from before the restore can decide about a routine. This also needs the core to be stopped while the database is replaced. |
-| Rules, and which server is Home Assistant | Come back as they were in the backup. The restore has to show them to the owner to check, because a stricter rule made since is lost. This is not built yet. |
-| Paired phones | A phone that was removed since is paired again. The restore has to let the owner check or end the pairings. This is not built yet. |
+| Waiting requests | Invalid and logged, without their arguments. The core does the same when it starts. |
+| Calls that were running | Failed and never repeated. |
+| Numbers of requests and rules | Never reused, and rules get new ones. A yes from a screen that was open before the restore finds no request. |
+| Approved routines (`approval_grants`) | Deleted, and every routine is paused, because the owner may have paused or changed one since. Resuming a routine in the control centre approves it again. |
+| Versions of routines | Drawn again, so no page or question from before the restore can decide about a routine. |
+| Rules, and which server is Home Assistant | Come back as they were in the backup. The review shows each of them, because a stricter rule made since is lost, and the owner can leave out what is not right. |
+| Paired phones | Ended, because a phone that was removed since would be back. Every phone is paired again. |
 
-[Encrypted backups](backup.md) can be made and checked, but there is no command for restoring one until these conditions are met. The parts that are not built belong to backup and restore ([issue 48](https://github.com/FitimF13/pebbo/issues/48)).
+This holds for `pebbo backup restore`. Whoever puts a copy of the database in place by hand gets back everything in it, except open requests and running calls, which the core ends when it starts.
 
 ## API
 

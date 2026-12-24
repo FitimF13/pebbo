@@ -12,6 +12,7 @@ import type { ValueStore } from '../storage';
 const native = vi.hoisted(() => ({
   locales: [{ languageTag: 'de-CH', languageCode: 'de' }] as { languageTag: string; languageCode: string }[],
   localeListeners: new Set<() => void>(),
+  vibrations: [] as string[],
 }));
 
 vi.mock('expo-localization', async () => {
@@ -29,7 +30,7 @@ vi.mock('expo-localization', async () => {
 });
 vi.mock('expo-haptics', () => ({
   impactAsync: async () => undefined,
-  notificationAsync: async () => undefined,
+  notificationAsync: async (type: string) => void native.vibrations.push(type),
   ImpactFeedbackStyle: { Light: 'light' },
   NotificationFeedbackType: { Success: 'success', Warning: 'warning', Error: 'error' },
 }));
@@ -78,6 +79,12 @@ export function setPhoneLanguage(...tags: string[]): void {
   });
 }
 
+/** Put the app into the background, or bring it back. */
+export function setInBackground(hidden: boolean): void {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+  act(() => void document.dispatchEvent(new Event('visibilitychange')));
+}
+
 export type MemoryStore = ValueStore & { value: string | null };
 
 export function memoryStore(value: string | null = null): MemoryStore {
@@ -118,15 +125,20 @@ export class FakePebbo {
   /** Answer every request with this status. */
   status: number | undefined;
   calls: string[] = [];
+  /** The tokens of phones that were unpaired. Like the core, it refuses them from then on. */
+  private readonly revoked = new Set<string>();
   chat: (text: string) => object | Promise<object> = (text) => ({ answer: `Echo: ${text}`, emotion: 'happy', actions: [] });
 
   fetch: Services['fetch'] = async (url, init) => {
     const method = init?.method ?? 'GET';
     const path = url.replace(`${ADDRESS}/api/app`, '');
     this.calls.push(`${method} ${path}`);
+    const token = new Headers(init?.headers).get('Authorization') ?? '';
+    const refused = this.revoked.has(token);
     await (this.gate && Promise.race([this.gate, givenUp(init?.signal)]));
     if (this.offline) throw new TypeError('Network request failed');
     if (this.status) return Response.json({ detail: 'Eine Meldung vom Core.' }, { status: this.status });
+    if (refused) return Response.json({ detail: 'Dieses Handy ist nicht gekoppelt.' }, { status: 401 });
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, string>) : {};
     const done = new Response(null, { status: 204 });
     const id = Number(path.split('/')[2]);
@@ -135,6 +147,9 @@ export class FakePebbo {
         return body.code === '042817'
           ? Response.json({ token: this.token, phone: { id: 7, name: body.name }, person: PERSON })
           : Response.json({ detail: 'Falscher Code.' }, { status: 404 });
+      case 'DELETE /me':
+        this.revoked.add(token);
+        return done;
       case 'GET /me':
         return Response.json({ person: PERSON, phone: { id: 7, name: 'Testhandy' }, version: '9.8.7' });
       case 'GET /reminders':
@@ -188,6 +203,8 @@ export function onceShown(label: string, action: () => void): void {
 
 /** What the screen reader was asked to say. */
 export const announced: string[] = [];
+/** How the phone vibrated for a success, a warning or an error. */
+export const vibrations = native.vibrations;
 /** The last native dialog. */
 export const dialog: { title: string; text: string; buttons: AlertButton[] } = { title: '', text: '', buttons: [] };
 let openLink: ((event: { url: string }) => void) | undefined;
@@ -237,6 +254,8 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   announced.length = 0;
+  vibrations.length = 0;
+  Reflect.deleteProperty(document, 'visibilityState');
   Object.assign(dialog, { title: '', text: '', buttons: [] });
   native.locales = [{ languageTag: 'de-CH', languageCode: 'de' }];
 });

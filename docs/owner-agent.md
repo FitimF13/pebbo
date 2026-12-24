@@ -22,7 +22,7 @@ Ask what the owner has before you recommend buying anything. On Windows and Linu
 | Only a small PC without an NVIDIA card | Possible for trying it out, but slow. Speech recognition uses a small model on the CPU. |
 | A Mac | Not supported yet. |
 
-Allow about 20 GB of free disk space. The models take about 8 GB: Ministral 3 8B 6.0 GB, Whisper large-v3-turbo 1.6 GB and the German voice 0.3 GB. The computer must be on whenever Pebbo should listen. For the desk robot itself, see the [shopping list](../hardware/README.md), and suggest it only after Pebbo works on the PC.
+Allow about 20 GB of free disk space. The models take about 8 GB: Ministral 3 8B 6.0 GB, Whisper large-v3-turbo 1.6 GB and the German voice 0.3 GB. The English voice takes another 0.23 GB if the owner wants to prepare it. The computer must be on whenever Pebbo should listen. For the desk robot itself, see the [shopping list](../hardware/README.md), and suggest it only after Pebbo works on the PC.
 
 ## 2. Install the programs
 
@@ -52,6 +52,8 @@ uv run pebbo setup --set instance_name=Home --set timezone=Europe/Zurich
 ```
 
 Every setting is listed in [running Pebbo](running.md#settings). Leave the rest at its default, so it can improve with updates. Repeating setup is safe: it changes only what you name and keeps everything else.
+
+Pebbo listens and speaks in German. `--set language=en` prepares the English speech models, but Pebbo still answers in German, so do not choose it for daily use yet. See [speech language](running.md#speech-language).
 
 Only if phones, a Pebbo body or a second instance should connect, and after asking the owner: `--set host=0.0.0.0`. The operating system may ask whether to allow connections. Allow private networks only.
 
@@ -98,7 +100,7 @@ Repeat `doctor` and follow each **Fix** line until no error is left. Warnings do
 
 ## Reading the results
 
-`setup`, `doctor`, `secrets` and `backup` accept `--json` and print one JSON object to standard output.
+`setup`, `doctor`, `secrets` and `backup` accept `--json` and print one JSON object to standard output. Leave `backup review` and `backup release` to the owner.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -110,19 +112,20 @@ Each entry in `items` has an `id`, a `status`, a `message` and a `fix`. A check 
 
 Options must be written in full, abbreviations are refused.
 
-Reports hide tokens, credentials in addresses, the location and the home directory. They still contain local addresses and the name of the graphics card, so ask the owner before you share one.
+Reports hide tokens, credentials in addresses, the location and the home directory. They can still contain local addresses and the name of the graphics card, so ask the owner before you share one. The private backup review also lists people, roles, rules, devices and services and gives the release code. Never run it, read it or ask the owner to share any part of it.
 
 ## What the reports cannot tell
 
 - `doctor` looks for model files and lists Ollama's models. It does not load a model, so a damaged file or too little free GPU memory only shows when Pebbo starts.
-- It does not contact an MCP server with an allowed public address.
+- It does not contact an MCP server with an allowed public address. It does not contact one the core refuses either, and reports that as an error with the correction: the home's Home Assistant with the address for every entity (`/api/mcp`), and an address that can be read as more than one server, see [smart home](smart-home.md#addresses-have-to-be-clear).
 - The network guard covers Pebbo's own Python code. Other programs such as Ollama, and native code inside libraries, open their own connections. Pebbo switches off the known ones, including the native Xet downloader of Hugging Face.
 
 ## Several instances and updates
 
 - `--data-dir <directory>` selects another instance for every command. Each instance has its own settings, see [two Pebbos](office.md).
 - To update: stop Pebbo, let the owner make a backup, run `git pull`, repeat step 2, then run `pebbo setup` and `pebbo doctor`.
-- For a backup, ask the owner for a place outside the data directory and let them run `uv run pebbo backup create <file>` in their own terminal, so the password is typed where you do not see it. If they prefer a password file, they create and delete it, and you pass its path with `--password-file`. Never ask for the password or open that file. `pebbo backup verify <file>` checks a backup. There is no restore command yet, so tell the owner, and before an update let them also copy the whole data directory while Pebbo is stopped. That copy is not encrypted and belongs on this computer only. See [encrypted backups](backup.md).
+- For a backup, ask the owner for a place outside the data directory and let them run `uv run pebbo backup create <file>` in their own terminal, so the password is typed where you do not see it. If they prefer a password file, they create and delete it, and you pass its path with `--password-file`. Never ask for the password or open that file. `pebbo backup verify <file>` checks a backup. See [encrypted backups](backup.md).
+- To restore, explain [the three steps](backup.md#restore-a-backup) and let the owner run all three in their own private local terminal. They read every entry of `pebbo backup review`, decide what to omit with `--without` and run `release` with the code themselves. Keep the report and code out of chats, logs and agent tools. Never edit the database to bypass the review. If a database change was cut off or the database cannot be read, point the owner to [these steps](backup.md#if-the-review-cannot-read-the-instance) and never delete the journal. Make sure the earlier instance is stopped and stays stopped. Turn voice recognition back on for a person only after they themselves agree.
 - A copy of the data directory must include its `keys` directory. It holds the key for the stored access tokens, see [stored credentials](running.md#stored-credentials-and-their-key). Never open, print or copy `keys/keyring.json` into a chat or a report.
 - If `doctor` reports credentials that are not encrypted yet, they come from an earlier version. Ask the owner, then run `uv run pebbo secrets migrate --dry-run` and `uv run pebbo secrets migrate`. The command makes a copy of the database in `backups` first. That copy still holds the credentials unencrypted, so ask the owner to delete it once Pebbo works. If the report contains a failed `cleanup` item, the credentials are encrypted but the database file was not rewritten yet: free disk space, stop Pebbo and run the command again. If `doctor` or a preview says that a change to the database was interrupted, run the interrupted command again or start Pebbo. Never delete, move or replace `pebbo.sqlite3-journal` or `pebbo.sqlite3` alone. To go back to the copy, follow [going back](running.md#going-back) exactly. If `doctor` names copies that hold credentials or an unfinished copy, tell the owner and delete them only when the owner agrees. Tell the owner what the command cannot clean up, see [after updating](running.md#after-updating-from-an-earlier-version).
 - If `doctor` reports credentials that cannot be read, do not delete or replace anything in `keys`. Let the owner restore that directory from their backup, or remove and add the affected entries in the control centre.

@@ -44,6 +44,7 @@ from pebbo.routines.model import (
     normalise,
     people_referenced,
 )
+from pebbo.routines.schedule import fold_label, next_occurrence
 from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, routine_book
 from pebbo.routines.structure import RoutineRequest, Structurer
 from pebbo.routines.talk import OPEN_SECONDS, OpenQuestion, RoutineTalk
@@ -299,7 +300,7 @@ async def _agreed(context: ToolContext, action: str) -> Consent | Literal["unsur
     talk, person_id = _talk(context), speaker(context).id
     cuts = talk.cuts
     consent = await context.consent(action)
-    if talk.cuts != cuts:
+    if talk.cuts != cuts or not context.stands():
         return "cut off"
     if consent != "given":
         return consent
@@ -423,7 +424,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if arguments.get("trigger") or structure is None:
             return arguments
         person = speaker(context)
-        said = (context.utterance or "").strip()
+        said = context.utterance.strip()
         text = text_argument(arguments, "text") or said
         if not text:
             return None
@@ -433,9 +434,16 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             for tool in registry.tools()
             if tool.name not in ROUTINE_TOOLS and registry.denial(tool, context) is None
         ]
+        talk = _talk(context)
+
+        def allowed() -> bool:
+            return not talk.ended and context.stands()
+
         devices = await registry.context(context)
+        if not allowed():
+            return None
         filled = await structure(
-            RoutineRequest(text, person.name, said, fields, tools, devices), TEACH_SCHEMA
+            RoutineRequest(text, person.name, said, fields, tools, devices, allowed=allowed), TEACH_SCHEMA
         )
         if filled is None:
             return None
@@ -467,6 +475,8 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         talk.moved_on(talk.question)
         try:
             filled = await structured(context, arguments, draft)
+            if talk.ended or not context.stands():
+                return ToolResult(ok=False, outcome="cut off")
             if filled is None:
                 return ToolResult(NOT_UNDERSTOOD, ok=False, outcome="incomplete")
             arguments = filled
@@ -481,25 +491,29 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             await check_devices(context, [trigger, *conditions])
         except RoutineError as error:
             return ToolResult(f"{error}", ok=False, outcome="incomplete")
-        if talk.ended:
+        if talk.ended or not context.stands():
             return ToolResult(ok=False, outcome="cut off")
         book = routine_book(store)
         cooldown, daily = limits(arguments.get("cooldown_minutes"), arguments.get("daily_limit"))
         needs_owner = _needs_owner(
             registry, person, trigger, conditions, actions, flag(arguments, "affects_others")
         )
-        routine = book.add(
-            person.id,
-            " ".join(text_argument(arguments, "name").replace("_", " ").split()) or "Routine",
-            text_argument(arguments, "text"),
-            trigger,
-            conditions,
-            actions,
-            report=flag(arguments, "report"),
-            needs_owner=needs_owner,
-            cooldown_minutes=cooldown,
-            daily_limit=daily,
-        )
+        try:
+            routine = book.add(
+                person.id,
+                " ".join(text_argument(arguments, "name").replace("_", " ").split()) or "Routine",
+                text_argument(arguments, "text"),
+                trigger,
+                conditions,
+                actions,
+                report=flag(arguments, "report"),
+                needs_owner=needs_owner,
+                cooldown_minutes=cooldown,
+                daily_limit=daily,
+                epoch=context.voice_epoch if context.voice_epoch is not None else person.voice_epoch,
+            )
+        except LookupError:
+            return ToolResult(ok=False, outcome="revoked")
         # A new version replaces the open draft of this conversation, never one of another phone.
         if draft is not None:
             book.delete(draft)
@@ -570,12 +584,12 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 f"{UNSURE} Sag bitte im ganzen Satz: Ja, {whole} die Routine.", ok=False, outcome="unsure"
             )
         if consent == "change" and question.kind == "save":
-            return await teach(context, {"text": context.utterance or ""})
+            return await teach(context, {"text": context.utterance})
         if consent == "failed":
             return ask_again(context, question, ANSWER_NOT_CHECKED)
         # An approval takes a yes without any doubt, so one that also asks something is none, whatever
         # the second look made of it. This only ever withholds an approval.
-        doubtful = question.approves and "?" in (context.utterance or "")
+        doubtful = question.approves and "?" in context.utterance
         if consent != "given" or doubtful:
             return ask_again(context, question, NOT_CLEAR)
         # Look again: the routine or the person's role may have changed while the model thought.
@@ -828,10 +842,16 @@ async def dry_run(engine: RoutineEngine, routine: Routine) -> tuple[str, Routine
 
     ``None`` if the routine was deleted in the meantime.
     """
-    run = await engine.run(routine, Firing("Probelauf"), clock.now(), dry_run=True)
+    now = clock.now()
+    run = await engine.run(routine, Firing("Probelauf"), now, dry_run=True)
     if run is None:
         return None
-    return _what_it_would_do(routine, run), run
+    text = _what_it_would_do(routine, run)
+    if routine.status == "active":
+        moment = next_occurrence(routine, now, days_ahead=366, backup_at=engine.book.backup_at)
+        if moment is not None:
+            text += f" Der nächste Termin ist {clock.spoken_datetime(moment, now)}{fold_label(moment)}."
+    return text, run
 
 
 def _what_it_would_do(routine: Routine, run: RoutineRun) -> str:

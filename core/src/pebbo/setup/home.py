@@ -24,6 +24,7 @@ from pebbo.setup.report import Item
 from pebbo.store import McpServer, Store, mcp_server
 
 NAME = "Home Assistant"
+# The same path as ``pebbo.tools.mcp.ASSIST_PATH``.
 MCP_PATH = "/api/mcp/assist"
 
 
@@ -66,15 +67,25 @@ def managed_home_stack() -> HomeStack | None:
 
 
 def assist_url(url: str) -> str:
-    """The MCP address for the devices exposed to Assist, from an address the owner knows."""
+    """The MCP address for the devices exposed to Assist, from an address the owner knows.
+
+    Whoever runs setup names the address as the home's Home Assistant, so the address that
+    reaches every entity is refused here by the same rule as in the control centre.
+    """
+    from pebbo.tools.mcp import CLEAR_FORM, clear_address, every_entity
+
     try:
         url = local_url(url)
     except ValueError as error:
         raise SetupError(f"The Home Assistant address {error}.") from None
+    if not clear_address(url):
+        raise SetupError(
+            f"The Home Assistant address can be read as more than one server. Write it as {CLEAR_FORM}."
+        )
     path = urlsplit(url).path
     if not path:
         return url + MCP_PATH
-    if path == "/api/mcp":
+    if every_entity(url):
         raise SetupError(f"/api/mcp reaches every entity. Use {MCP_PATH}, the devices exposed to Assist.")
     return url
 
@@ -134,7 +145,10 @@ def saved_homes(database: Path) -> dict[int, str]:
 
 
 def _origin(url: str) -> tuple[str, str]:
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "", ""  # An entry from earlier that cannot be read is no host a token goes on to.
     return parts.scheme, parts.netloc.lower()
 
 

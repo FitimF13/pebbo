@@ -15,7 +15,7 @@ from typing import Any
 
 from loguru import logger
 
-from pebbo.store import QUOTED_SUMMARY, Person, Store
+from pebbo.store import QUOTED_SUMMARY, Memory, Person, Store
 from pebbo.voice.brevity import split_sentences
 from pebbo.voice.forgetting import asks_to_forget, is_everyday_request, is_outdated
 from pebbo.voice.wake import GREETINGS, KNOWN_SPELLINGS
@@ -80,15 +80,35 @@ def withdraw_if_asked(store: Store, person: Person | None, text: str) -> None:
     the database, but none reaches the language model again.
     """
     if person is not None and asks_to_forget(text):
-        store.withdraw_summaries(person.id)
+        try:
+            store.withdraw_summaries(person.id, epoch=person.voice_epoch)
+        except LookupError:
+            return  # The request no longer belongs to whoever has this number.
 
 
-def withdraw_outdated(store: Store, person_id: int, old: str, new: str) -> None:
-    """Stop using the quotes that repeat a fact as it was before a correction. The others stay in use."""
-    quotes = store.memories(person_id, kind="summary", source=QUOTED_SUMMARY, limit=1000)
-    outdated = [quote.id for quote in quotes if is_outdated(_quoted(quote.text), old, new)]
+def quotes_of(store: Store, person_id: int) -> list[Memory]:
+    """The summaries of a person's conversations that are in use."""
+    return store.memories(person_id, kind="summary", source=QUOTED_SUMMARY, limit=1000)
+
+
+def withdraw_outdated(
+    store: Store,
+    person_id: int,
+    old: str,
+    new: str,
+    *,
+    among: Sequence[Memory] | None = None,
+    epoch: int | None = None,
+) -> None:
+    """Stop using the quotes that repeat a fact as it was before a correction. The others stay in use.
+
+    With ``among`` only those are looked at. With ``epoch``, raises ``LookupError`` if this number's
+    voice was deleted since.
+    """
+    quotes = quotes_of(store, person_id) if among is None else among
+    outdated = [quote for quote in quotes if is_outdated(_quoted(quote.text), old, new)]
     if outdated:
-        store.withdraw_summaries(person_id, outdated)
+        store.withdraw_summaries(person_id, outdated, epoch=epoch)
 
 
 def _quoted(summary: str) -> str:
@@ -181,8 +201,11 @@ def keep_summary(store: Store, person: Person, messages: Sequence[dict[str, Any]
                 withdraw_if_asked(store, person, str(message.get("content")))
         if text is None:
             return
-        store.add_memory(person.id, "summary", text, source=QUOTED_SUMMARY)
-        store.prune_summaries(person.id)
+        store.add_memory(person.id, "summary", text, source=QUOTED_SUMMARY, epoch=person.voice_epoch)
+        store.prune_summaries(person.id, epoch=person.voice_epoch)
+    except LookupError:
+        logger.info("No conversation summary: the person or their voice was removed")
+        return
     except Exception:  # The next conversation starts either way.
         logger.exception("Could not store the conversation summary")
         return

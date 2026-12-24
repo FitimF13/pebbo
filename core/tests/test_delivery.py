@@ -142,7 +142,7 @@ class Voices:
             return Identification(None, 0.5, embedding)
         return Identification(level, 0.9, embedding)
 
-    def learn(self, _person_id: int, _embedding: np.ndarray) -> None:
+    def learn(self, _person: Person, _embedding: np.ndarray) -> None:
         return None
 
 
@@ -330,6 +330,12 @@ class Home:
         people = {person.name: person for person in self.store.people()}
         self.sara = people.get("Sara") or self.store.add_person("Sara", "owner")
         self.alex = people.get("Alex") or self.store.add_person("Alex", "adult")
+        for person in (self.sara, self.alex):
+            if not person.voice_samples:
+                self.enrol(person)
+
+    def enrol(self, person: Person) -> None:
+        self.store.save_voiceprint(person.id, np.eye(4, dtype=np.float32)[person.id], 1)
 
     def desk(self, name: str = "desk") -> Desk:
         return Desk(self, name)
@@ -2532,6 +2538,7 @@ def replace_alex(home: Home, api: Phones | None) -> Person:
         home.delivery.whereabouts.forget_person(home.alex.id)
     kim = home.store.add_person("Kim", "adult")
     assert kim.id == home.alex.id
+    home.enrol(kim)
     return kim
 
 
@@ -2550,7 +2557,9 @@ def test_a_reminder_that_gets_the_number_of_a_removed_one_inherits_nothing(told:
         kim = replace_alex(home, api if told else None)
         new = home.remind(kim, "Neues für Kim")
         assert new.id == old.id
-        # Kim is recognised at the same desk, so a check by number alone would allow both.
+        # Kim is recognised at the same desk, so a check by number alone would allow both. By
+        # then Alex's voice, which is another one in the room, was heard long enough ago.
+        home.clock.advance(home.delivery.whereabouts.near_after + 1)
         await desk.say(kim)
         assert await home.round() == []
         await desk.pebbo_speaks(False)
@@ -2583,6 +2592,8 @@ def test_a_late_report_about_a_removed_reminder_changes_nothing_for_the_next_one
         await asyncio.sleep(0)
         kim = replace_alex(home, None)
         home.remind(kim, "Neues für Kim")
+        # Alex's voice no longer counts as another one in the room.
+        home.clock.advance(home.delivery.whereabouts.near_after + 1)
         await desk.say(kim)
         assert await home.round() == []
         (delivery,) = home.delivery.book.open()

@@ -8,7 +8,7 @@ from typing import Any
 
 from loguru import logger
 
-from pebbo.store import Memory, Store
+from pebbo.store import Memory, MemoryChanged, Person, Store
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, passive, speaker, text_argument
 from pebbo.voice.forgetting import Request, content_words, read_request, subject_words
 from pebbo.voice.summary import withdraw_outdated
@@ -88,43 +88,92 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     if not fact:
         return ToolResult(ok=False, outcome="empty")
     store = context.store
-    known = next(
-        (m for m in store.facts(person.id) if similarity(m.text, fact) >= SAME_FACT),
-        None,
-    )
+    facts = store.facts(person.id)
+    known = next((m for m in facts if similarity(m.text, fact) >= SAME_FACT), None)
     quiet = passive(arguments)
     if known is not None:
         # Pebbo's answer already shows that it knows. Saying "I know" again sounds odd.
         context.sentence.note(known)
         return ToolResult(outcome="known")
-    replaced = _replaced(store, person.id, text_argument(arguments, "replaces"), fact)
+    old = text_argument(arguments, "replaces")
+    replaced = _replaced(facts, old, fact)
+    view = context.facts_in_view()
+    if view is not None:
+        # What the decision knew to stand, and what the conversation removed itself since.
+        seen, gone = view
+        named = _named([*seen, *gone], old, fact)
+        if named is not None and named in gone:
+            if replaced is not None and replaced not in seen:
+                # The same words now find a fact of someone else.
+                return ToolResult(ok=False, outcome="changed")
+            # Only a name leads from a fact the conversation replaced to what took its place,
+            # exactly as the conversation stored it. A fact it only forgot has no successor.
+            replaced = context.successor(named)
+            if replaced is not None and replaced not in facts:
+                return ToolResult(ok=False, outcome="changed")
+        else:
+            # The model often leaves out "replaces". Then only a fact that stands can be meant.
+            meant = named or _variant(seen, fact)
+            if meant != replaced:
+                # Someone else stored, edited or deleted it during the wait, or its number was reused.
+                return ToolResult(ok=False, outcome="changed")
+            # A fact the conversation replaced is out of the question, and decision 51 holds for
+            # what stands. One it forgot still counts: if the new fact is closest to that one, it
+            # is about it ("Vergiss den Honig, ich trinke Kaffee mit Milch"), and no similar fact
+            # is replaced in its place.
+            forgotten = [m for m in gone if context.successor(m) is None]
+            if named is None and _variant([*seen, *forgotten], fact) in forgotten:
+                replaced = None
+    try:
+        # The control centre may remove the person at any moment, and their number may be given away.
+        memory = store.add_memory(
+            person.id,
+            "fact",
+            fact,
+            source="learned" if quiet else "said",
+            epoch=person.voice_epoch,
+            replaces=replaced,
+        )
+        context.note_change(stored=memory, removed=replaced)
+        if replaced is not None:
+            if context.turn is not None:
+                context.turn.corrected.append((replaced.text, fact))
+            # An old quote must not bring back what was just corrected.
+            among = context.sentence.quotes
+            withdraw_outdated(store, person.id, replaced.text, fact, among=among, epoch=person.voice_epoch)
+    except MemoryChanged:
+        return ToolResult(ok=False, outcome="changed")
+    except LookupError:
+        return ToolResult(ok=False, outcome="revoked")
     if replaced is not None:
-        store.delete_memory(replaced.id)
-        # An old quote must not bring back what was just corrected.
-        withdraw_outdated(store, person.id, replaced.text, fact)
-        if context.turn is not None:
-            context.turn.corrected.append((replaced.text, fact))
-    memory = store.add_memory(person.id, "fact", fact, source="learned" if quiet else "said")
-    context.sentence.note(memory)
-    if replaced is not None:
-        return ToolResult(f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact})
+        return ToolResult(
+            f"Alles klar, geändert: {fact}.", outcome="stored", data={"text": fact, "replaced": replaced.text}
+        )
     return ToolResult(
         "" if quiet else f"Hab ich mir gemerkt: {memory.text}.", outcome="stored", data={"text": fact}
     )
 
 
-def _replaced(store: Store, person_id: int, old: str, new: str) -> Memory | None:
+def _replaced(facts: list[Memory], old: str, new: str) -> Memory | None:
     """The stored fact that a changed fact replaces.
 
     Either the agent names it, or the new fact is a variant of a stored one about the same
     thing ("Trinkt Kaffee mit Zucker" and "Trinkt Kaffee ohne Zucker"), which small models
     often do not mark as a change.
     """
-    facts = store.facts(person_id)
-    if old:
-        named = max(facts, key=lambda m: similarity(m.text, old), default=None)
-        if named is not None and similarity(named.text, old) >= 0.6 and overlap(named.text, new) > 0:
-            return named
+    return _named(facts, old, new) or _variant(facts, new)
+
+
+def _named(facts: list[Memory], old: str, new: str) -> Memory | None:
+    """The fact the agent names as replaced, if the new fact is about the same thing."""
+    named = max(facts, key=lambda m: similarity(m.text, old), default=None) if old else None
+    if named is not None and similarity(named.text, old) >= 0.6 and overlap(named.text, new) > 0:
+        return named
+    return None
+
+
+def _variant(facts: list[Memory], new: str) -> Memory | None:
+    """The fact a new fact is the closest variant of (decision 51). Of two equally close, the first."""
     first = _WORD.findall(new.lower())[:1]
     variants = [
         m
@@ -166,57 +215,74 @@ def _to_delete(request: Request, what: str, facts: list[Memory], last: Memory | 
     return best
 
 
-def _withdraw_quotes(context: ToolContext, person_id: int) -> None:
-    """A quote from a conversation could still hold what is to be forgotten, in any wording."""
-    context.store.withdraw_summaries(person_id)
+def _withdraw_quotes(context: ToolContext, person: Person) -> None:
+    """A quote from a conversation could still hold what is to be forgotten, in any wording.
+
+    A decision that outlasts its conversation leaves the quotes of the next ones alone.
+    """
+    context.store.withdraw_summaries(person.id, context.sentence.quotes, epoch=person.voice_epoch)
     if context.turn is not None:
         context.turn.forgets = True
+
+
+def _nothing_forgotten(what: str, *more: str) -> ToolResult:
+    return ToolResult(" ".join([NOTHING_FORGOTTEN, *more]), ok=False, outcome="missing", data={"what": what})
 
 
 async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     person = speaker(context)
     what = text_argument(arguments, "what")
     store = context.store
-    request = read_request(context.utterance or "")
-    if request.gives_up_quotes:
-        _withdraw_quotes(context, person.id)
-    if not request.allows_deleting(what):
-        # The agent took "Sag die Erinnerung ab" or "Danke" for this tool. A deleted fact is gone, so
-        # the sentence itself has the last word.
-        return ToolResult(
-            f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}" if request.asks or request.unclear else NOTHING_FORGOTTEN,
-            ok=False,
-            outcome="missing",
-        )
-    facts = store.facts(person.id)
-    last, certain = context.sentence.last_memory(person.id)
-    bare = what.lower() in _LAST or not subject_words(what)
-    if bare:
-        # Without a memory before it there is nothing "das gerade" could mean, whatever facts contain.
-        target = _to_delete(request, what, facts, last) if last is not None else None
-    else:
-        target = _to_delete(request, what, facts)
-        if target is not None and not request.means(target.text):
-            # The sentence only says "das". The agent may have picked any fact for it.
-            certain = certain and target == last
+    request = read_request(context.utterance)
+    try:
+        if request.gives_up_quotes:
+            _withdraw_quotes(context, person)
+        if not request.allows_deleting(what):
+            # The agent took "Sag die Erinnerung ab" or "Danke" for this tool. A deleted fact is gone, so
+            # the sentence itself has the last word.
+            unclear = request.asks or request.unclear
+            return _nothing_forgotten(what, *([ONE_AT_A_TIME] if unclear else []))
+        # A newer fact may also match the words. Only what this decision was made about counts. A
+        # fact someone else changed since stays in view, so that no other one is taken in its place.
+        view = context.facts_in_view()
+        facts = view[0] if view is not None else store.facts(person.id)
+        last, certain = context.last_stored()
+        bare = what.lower() in _LAST or not subject_words(what)
+        if bare:
+            # Without a memory before it there is nothing "das gerade" could mean, whatever facts contain.
+            target = _to_delete(request, what, facts, last) if last is not None else None
         else:
-            certain = target is None or not context.sentence.may_mean_newer(person.id, target, request)
-    if target is None or not certain:
-        if not certain or any(bare or content_words(m.text) & subject_words(what) for m in facts):
-            return ToolResult(f"{NOTHING_FORGOTTEN} {ONE_AT_A_TIME}", ok=False, outcome="missing")
-        return ToolResult("Dazu hatte ich nichts gespeichert.", ok=False, outcome="missing")
-    store.delete_memory(target.id)
-    _withdraw_quotes(context, person.id)
+            target = _to_delete(request, what, facts)
+            if target is not None and not request.means(target.text):
+                # The sentence only says "das". The agent may have picked any fact for it.
+                certain = certain and target == last
+            else:
+                certain = target is None or not context.sentence.may_mean_newer(person.id, target, request)
+        if target is None or not certain:
+            if not certain or any(bare or content_words(m.text) & subject_words(what) for m in facts):
+                return _nothing_forgotten(what, ONE_AT_A_TIME)
+            return ToolResult("Dazu hatte ich nichts gespeichert.", ok=False, outcome="missing")
+        if not store.forget_memory(target, epoch=person.voice_epoch):
+            return ToolResult("Der Eintrag hat sich inzwischen geändert.", ok=False, outcome="changed")
+        _withdraw_quotes(context, person)
+    except LookupError:
+        return ToolResult(ok=False, outcome="revoked")
+    # A following remember may correct the very fact that was just removed. Only a deletion of
+    # the conversation's own changes what a decision takes for known.
+    context.note_change(removed=target)
     return ToolResult(f"Okay, vergessen: {target.text}.", outcome="deleted", data={"text": target.text})
 
 
 def claim_voice(context: ToolContext, name: str) -> ToolResult:
-    """Link the unknown voice to a name once the person or the owner confirms it."""
+    """Link the voice of this turn to the name once the person or the owner confirms it."""
     state = context.state
     store = context.store
-    claim = store.add_voice_claim(name, state.unknown_embedding)
+    try:
+        claim = store.add_voice_claim(name, context.voice, revision=context.people_revision)
+    except LookupError:
+        return _repeat_introduction(name)
+    name = claim.claimed_name
     state.claimed_names.add(name)
-    state.pending_name = None
     logger.info("Voice claim {} created", claim.id)
     if claim.person_id is None:
         return ToolResult(
@@ -230,28 +296,37 @@ def claim_voice(context: ToolContext, name: str) -> ToolResult:
     )
 
 
+def _repeat_introduction(name: str) -> ToolResult:
+    return ToolResult(
+        f"Sag mir bitte noch einmal in einem ganzen Satz, dass du {name} bist, damit ich mir "
+        "deine Stimme merken kann.",
+        outcome="waiting",
+    )
+
+
 async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     state = context.state
     name = clean_name(text_argument(arguments, "name"))
     # "Gast" is how the action agent sees an unknown voice, not a name.
     if state is None or context.person is not None or not name or name.lower() in ("pebbo", "gast"):
         return ToolResult(outcome="ignored")
+    if not context.same_turn():
+        # Someone has spoken since, or the conversation ended. Whose name this is is not sure any more.
+        return ToolResult(outcome="ignored")
     # The action agent sometimes takes a guest who talks about Sara for Sara introducing herself.
     if context.utterance and not introduces_self(context.utterance, name):
         logger.info("A name was mentioned, but nobody introduced themselves")
         return ToolResult(outcome="ignored")
-    known = context.store.find_similar_person(name)
-    name = known.name if known else name
+    heard = name
+    known = context.store.find_similar_person(heard)
+    name = known.name if known else heard
     if name in state.claimed_names:
         return ToolResult(outcome="pending")
-    if state.unknown_embedding is None:
-        state.pending_name = name
-        logger.info("Introduction heard, waiting for enough speech to learn the voice")
-        return ToolResult(
-            f"Sag mir bitte noch einen Satz, {name}, damit ich mir deine Stimme merken kann.",
-            outcome="waiting",
-        )
-    return claim_voice(context, name)
+    if context.voice is None or context.people_revision is None:
+        # The name does not wait for the next sentence, which may be someone else's.
+        logger.info("Introduction heard, but the voice was too short, mixed or not sure")
+        return _repeat_introduction(name)
+    return claim_voice(context, heard)
 
 
 def register_memory_tools(registry: ToolRegistry) -> None:

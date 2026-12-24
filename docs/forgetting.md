@@ -42,7 +42,7 @@ All quotes of a person up to then are withdrawn when
 - it asks to keep something secret or is about who may know it: "Behalt das für dich", "Das geht niemanden etwas an". That deletes no fact,
 - a fact is deleted, by voice or in the control centre.
 
-An ordinary request keeps them, also if the action agent picks the `forget` tool for it. When a fact is corrected, only the quotes that repeat the old version are withdrawn. Withdrawn quotes stay visible and marked. Requests to forget count for the person Pebbo assumes is speaking, also when the voice is short or unclear, because they only reduce what Pebbo uses. A guest withdraws nothing, and an unclear or mixed turn is never quoted.
+An ordinary request keeps them, also if the action agent picks the `forget` tool for it. When a fact is corrected, only the quotes that repeat the old version are withdrawn. Withdrawn quotes stay visible and marked. Requests to forget count for the person Pebbo assumes is speaking, also when the voice is short or unclear, because they only reduce what Pebbo uses. Words left over from the conversation before are the exception: they withdraw nothing, whoever speaks now ([whose words count](voices.md)). A guest withdraws nothing, and an unclear or mixed turn is never quoted. A decision that is only in after the conversation ended leaves the quotes of later conversations alone.
 
 ## What "das" means
 
@@ -51,6 +51,8 @@ Deciding takes a moment, and a later decision may be in before an earlier one. S
 - an earlier sentence of the person is still being decided, or failed and nothing was stored since. A sentence that asked to remember or forget something, but was not acted on because a word before it was missing (decision 100), counts as failed,
 - someone else spoke in between,
 - or the open sentence belongs to the conversation before.
+
+Removing a person or deleting their voice also ends what "das" refers to. Their sentences then count as someone else's, also for the same person once their voice is known again. A fact they name can still be forgotten.
 
 Pebbo never waits for another decision.
 

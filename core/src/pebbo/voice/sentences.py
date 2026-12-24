@@ -40,6 +40,9 @@ class Sentence:
     failed: bool = False
     # Its conversation is over.
     over: bool = False
+    # The person's quotes when that conversation ended, if it was still open then. What is decided
+    # about it later leaves the quotes of the next conversations alone.
+    quotes: list[Memory] | None = None
 
     def settle(self, *, failed: bool = False) -> None:
         """Nothing more is stored because of this sentence."""

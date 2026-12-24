@@ -89,11 +89,13 @@ async def say(room: Room, who: int, text: str, seconds: float = 2.0) -> None:
     await room.handle()
 
 
-async def begin(room: Room, slow: Slow, who: int, text: str, actions: Actions) -> threading.Event:
+async def begin(
+    room: Room, slow: Slow, who: int, text: str, actions: Actions, seconds: float = 2.0
+) -> threading.Event:
     """A turn whose decision waits until the event is set."""
     deciding = threading.Event()
     slow.scripts[text] = (actions, deciding)
-    await say(room, who, text)
+    await say(room, who, text, seconds)
     async with asyncio.timeout(10):
         while text not in slow.asked:
             await asyncio.sleep(0.001)
@@ -499,7 +501,10 @@ def test_the_log_stays_short_and_forgets_what_never_finished() -> None:
     ("text", "then", "claimed"),
     [
         ("Mein Freund Tom kommt heute noch vorbei.", "Hallo zusammen, ich bin Tom.", False),
-        ("Hallo zusammen, ich bin Tom.", "Mein Freund kommt heute noch vorbei.", True),
+        # Its own sentence would do, but not once someone goes on speaking (decision 160).
+        ("Hallo zusammen, ich bin Tom.", "Mein Freund kommt heute noch vorbei.", False),
+        ("Hallo zusammen, ich bin Tom.", "", True),
+        ("Mein Freund Tom kommt heute noch vorbei.", "", False),
     ],
 )
 def test_a_name_counts_only_if_its_own_sentence_introduces_the_speaker(
@@ -507,8 +512,10 @@ def test_a_name_counts_only_if_its_own_sentence_introduces_the_speaker(
 ) -> None:
     async def play(room: Room) -> None:
         room.store.add_person("Tom", "adult")
-        deciding = await begin(room, slow, GUEST, text, [("introduce", {"name": "Tom"})])
-        await say(room, GUEST, then)
+        introduce: Actions = [("introduce", {"name": "Tom"})]
+        deciding = await begin(room, slow, GUEST, text, introduce, seconds=4.0)
+        if then:
+            await say(room, GUEST, then)
         deciding.set()
         await room.personal.wait_for_decisions()
 

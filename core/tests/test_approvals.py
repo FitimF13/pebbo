@@ -12,6 +12,7 @@ import json
 import sqlite3
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -306,6 +307,26 @@ def held(result: ToolResult) -> int:
 
 
 LOCK = {"name": "Haustür"}
+
+
+def test_a_voice_reset_just_before_writing_leaves_no_request(
+    world: World, sara: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add = world.approvals.book.add
+
+    def reset_then_add(**kwargs: Any) -> tuple[Approval | None, bool]:
+        # Like a synchronous control endpoint running in a worker thread.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(world.store.reset_voice, sara.id).result(timeout=5)
+        return add(**kwargs)
+
+    monkeypatch.setattr(world.approvals.book, "add", reset_then_add)
+    result = world.call(
+        ON, LOCK, person=sara, allowed=lambda: world.store.voice_epoch(sara.id) == sara.voice_epoch
+    )
+    assert world.store.voice_epoch(sara.id) != sara.voice_epoch
+    assert world.waiting() == [] and world.home.calls == []
+    assert result.outcome == "revoked"
 
 
 # What needs an approval -------------------------------------------------------
@@ -1305,12 +1326,17 @@ def tomorrow_evening() -> datetime:
     return clock.now().replace(hour=18, minute=0, second=0, microsecond=0) + timedelta(days=1)
 
 
-def live(world: World, happens: Callable[[PresenceService, Sensors], object]) -> list[RoutineRun]:
-    """Let the real scheduler see tomorrow evening from 17:59 to 18:00, in which something happens."""
+def live(
+    world: World, happens: Callable[[PresenceService, Sensors], object], days: int = 0
+) -> list[RoutineRun]:
+    """Let the real scheduler see tomorrow evening from 17:59 to 18:00, in which something happens.
+
+    Or a later evening: the clock starts a routine once for a planned time.
+    """
     presence, sensors = PresenceService(away_after=60), Sensors()
     scheduler = RoutineScheduler(world.store, world.registry, presence=presence)
     scheduler.add_state_source(sensors)
-    evening = tomorrow_evening()
+    evening = tomorrow_evening() + timedelta(days=days)
 
     async def pass_by() -> list[RoutineRun]:
         await scheduler.tick(evening - timedelta(minutes=1))
@@ -1447,10 +1473,11 @@ def test_an_approval_for_a_routine_a_voice_starts_is_none_for_one_the_clock_star
     assert world.home.calls == [] and len(world.waiting()) == 1
     assert world.decide(world.waiting()[0].id, approve=False, by=sara).status == "denied"
 
-    # Approved again as it is now, it runs.
+    # Approved again as it is now, it runs: not once more for that evening, but on the next.
     assert world.approve_routine(routine, sara)
-    routine_book(world.store).record_run(world.routine(routine), "", [], [], "done", started_at=0)
     live(world, nothing)
+    assert world.home.calls == []
+    live(world, nothing, days=1)
     assert world.home.calls == [(ON, LOCK)]
 
 
