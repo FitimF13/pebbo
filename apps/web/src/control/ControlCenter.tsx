@@ -120,6 +120,7 @@ function SectionContent({ section, people, run }: { section: Section; people: Pe
 function Rail({ section, pebbo, reachable, locked }: { section: Section; pebbo: Pebbo; reachable: boolean; locked: boolean }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const bar = useRef<HTMLDivElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const home = useRef<HTMLAnchorElement>(null);
   const connected = pebbo.status === 'connected';
@@ -127,6 +128,27 @@ function Rail({ section, pebbo, reachable, locked }: { section: Section; pebbo: 
   const close = useCallback(() => setOpen(false), []);
 
   useEffect(close, [section, close]);
+
+  // The open menu would cover what the Tab key moves on to. It stays open for a mouse or a finger:
+  // what is pressed next to it would move away before the click.
+  useEffect(() => {
+    if (!open) return undefined;
+    let tabbed = false;
+    const onInput = (event: Event) => {
+      tabbed = event instanceof KeyboardEvent && event.key === 'Tab';
+    };
+    const onFocus = ({ target }: FocusEvent) => {
+      if (tabbed && target instanceof Node && !bar.current?.contains(target)) close();
+    };
+    document.addEventListener('keydown', onInput, true);
+    document.addEventListener('pointerdown', onInput, true);
+    document.addEventListener('focusin', onFocus);
+    return () => {
+      document.removeEventListener('keydown', onInput, true);
+      document.removeEventListener('pointerdown', onInput, true);
+      document.removeEventListener('focusin', onFocus);
+    };
+  }, [open, close]);
 
   // The button to mute is gone when the conversation ends. The way to wake Pebbo again is next to it.
   useEffect(() => {
@@ -136,16 +158,13 @@ function Rail({ section, pebbo, reachable, locked }: { section: Section; pebbo: 
 
   return (
     <div
+      ref={bar}
       className="rail on-screen"
       data-open={open}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || !open) return;
         setOpen(false);
         menuButton.current?.focus();
-      }}
-      // The open menu would cover what the keyboard moves on to.
-      onBlur={({ currentTarget, relatedTarget }) => {
-        if (relatedTarget && !currentTarget.contains(relatedTarget)) setOpen(false);
       }}
     >
       <a ref={home} className="rail-pebbo" href={HOME}>

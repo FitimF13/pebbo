@@ -2,16 +2,18 @@
  * Checks the layout of the built control centre in a real, headless Chromium: jsdom has none. It
  * looks at every section with very long names, open menus, questions and errors, in both languages,
  * and reports whatever leaves the page sideways, is cut off or cannot be reached with the Tab key.
+ * It also presses what is next to the open menu with a mouse and a finger.
  *
  *   pnpm --filter @pebbo/web build
  *   node apps/web/tools/layout-check.mjs --browser <path to a Chromium> [--screenshots <folder>]
  *
- * Everything stays on this computer. The page and a synthetic core come from a random port on
- * 127.0.0.1, the browser gets an empty profile that is deleted afterwards, and its proxy refuses and
- * reports every request to anywhere else. Microphone and connection are stand-ins inside the page.
+ * Everything stays inside this script. The browser gets an empty profile that is deleted afterwards
+ * and sends every request, also those to this computer, to one server on a random port of 127.0.0.1.
+ * That server is the page and a synthetic core. It passes nothing on, and refuses and reports every
+ * request for another address or port. Microphone and connection are stand-ins inside the page.
  */
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
@@ -21,6 +23,7 @@ import { parseArgs } from 'node:util';
 const DIST = fileURLToPath(new URL('../dist/', import.meta.url));
 const { values: options } = parseArgs({ options: { browser: { type: 'string' }, screenshots: { type: 'string' } } });
 if (!options.browser) throw new Error('Pass --browser with the path of a Chromium.');
+if (!existsSync(join(DIST, 'index.html'))) throw new Error('Build the web app first.');
 if (options.screenshots) mkdirSync(options.screenshots, { recursive: true });
 
 const SECTIONS = ['people', 'memories', 'reminders', 'routines', 'calendar', 'devices', 'integrations', 'compute', 'instances'];
@@ -34,6 +37,11 @@ const RUNS = ['de', 'en'].flatMap((language) => [
   { name: `${language} 1280px light`, language, scheme: 'light', width: 1280, height: 900, font: 16, walk: true },
   { name: `${language} 1280px dark`, language, scheme: 'dark', width: 1280, height: 900, font: 16 },
 ]);
+/** Wide enough to see something below the open menu. */
+const POINTER_RUNS = [
+  { name: 'de 700px pointer', language: 'de', scheme: 'light', width: 700, height: 1000, font: 16 },
+  { name: 'en 840px pointer', language: 'en', scheme: 'light', width: 840, height: 1000, font: 16 },
+];
 
 // A synthetic core ---------------------------------------------------------
 
@@ -154,7 +162,8 @@ function answer(request, response) {
 
 // The browser --------------------------------------------------------------
 
-const listen = (server) => new Promise((done) => server.listen(0, '127.0.0.1', () => done(server.address().port)));
+const listen = (server) =>
+  new Promise((done, failed) => server.once('error', failed).listen(0, '127.0.0.1', () => done(server.address().port)));
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 async function until(what, check, ms = 10_000) {
@@ -165,26 +174,44 @@ async function until(what, check, ms = 10_000) {
   throw new Error(`Waited too long: ${what}`);
 }
 
-/** Refuses everything. The browser does not ask a proxy for 127.0.0.1. */
+function within(ms, what, promise) {
+  let timer;
+  const late = new Promise((_, failed) => {
+    timer = setTimeout(() => failed(new Error(`No answer within ${ms / 1000} s: ${what}`)), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * The page, the synthetic core and the proxy of the browser in one. The browser asks for everything
+ * with its full address, and only the one of this server gets an answer. Nothing is passed on.
+ */
+let origin;
 const refused = new Set();
-const proxy = http.createServer((request, response) => {
+const server = http.createServer((request, response) => {
+  if (request.url.startsWith(`${origin}/`)) return answer(request, response);
   refused.add(request.url);
   response.writeHead(403).end();
 });
-proxy.on('connect', (request, socket) => {
+// Tunnels, for encrypted connections and WebSockets.
+server.on('connect', (request, socket) => {
   refused.add(request.url);
   socket.on('error', () => undefined);
   socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
 });
 
-function launch(profile, proxyServer) {
+/** Without the last rule, the browser would ask services on this computer directly. */
+const PROXY = () => ({ proxyServer: origin, proxyBypassList: '<-loopback>' });
+
+function launch(profile) {
   return spawn(
     options.browser,
     [
       '--headless',
       '--remote-debugging-port=0',
       `--user-data-dir=${profile}`,
-      `--proxy-server=${proxyServer}`,
+      `--proxy-server=${PROXY().proxyServer}`,
+      `--proxy-bypass-list=${PROXY().proxyBypassList}`,
       '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
       '--disable-background-networking',
@@ -209,17 +236,29 @@ function launch(profile, proxyServer) {
   );
 }
 
-async function connect(profile) {
+/** `lost` is told once when the connection ends. Every open and later call fails then. */
+async function connect(profile, lost) {
   const port = await until('the browser starts', () => {
     try {
-      return readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
+      const lines = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n');
+      return lines.length > 1 && lines;
     } catch {
       return undefined;
     }
   }, 30_000);
   const socket = new WebSocket(`ws://127.0.0.1:${port[0]}${port[1]}`);
-  await new Promise((done, failed) => Object.assign(socket, { onopen: done, onerror: failed }));
   const waiting = new Map();
+  let ended;
+  const end = (why) => {
+    if (ended) return;
+    ended = new Error(why);
+    for (const { failed } of waiting.values()) failed(ended);
+    waiting.clear();
+    lost(ended);
+  };
+  socket.onclose = () => end('The connection to the browser ended.');
+  socket.onerror = () => end('The connection to the browser failed.');
+  await within(10_000, 'the connection to the browser', new Promise((done) => (socket.onopen = done)));
   let last = 0;
   socket.onmessage = ({ data }) => {
     const { id, result, error } = JSON.parse(data);
@@ -228,11 +267,15 @@ async function connect(profile) {
     if (error) call?.failed(new Error(error.message));
     else call?.done(result);
   };
-  return (method, params = {}, sessionId = undefined) =>
-    new Promise((done, failed) => {
-      waiting.set(++last, { done, failed });
-      socket.send(JSON.stringify({ id: last, method, params, sessionId }));
+  return (method, params = {}, sessionId = undefined) => {
+    if (ended) return Promise.reject(ended);
+    const id = ++last;
+    const result = new Promise((done, failed) => {
+      waiting.set(id, { done, failed });
+      socket.send(JSON.stringify({ id, method, params, sessionId }));
     });
+    return within(30_000, method, result).finally(() => waiting.delete(id));
+  };
 }
 
 // Inside the page ----------------------------------------------------------
@@ -305,12 +348,32 @@ function focused() {
   return { index: all.indexOf(control), name, problem: hidden ? `is covered or outside, from ${Math.round(box.top)} to ${Math.round(box.bottom)}` : '' };
 }
 
+/** The first button below the open menu that can be seen, and from now on a note of every click. */
+function nextToMenu() {
+  const middle = (element) => {
+    const box = element.getBoundingClientRect();
+    return [box.left + box.width / 2, box.top + box.height / 2];
+  };
+  const target = [...document.querySelectorAll('.control-main button:enabled')].find((element) => element.contains(document.elementFromPoint(...middle(element))));
+  if (!target) return null;
+  window.pressed = { target, clicks: [] };
+  const note = (event) => {
+    window.pressed.clicks.push(event.target);
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  window.addEventListener('click', note, true);
+  const [x, y] = middle(target);
+  return { x, y, name: target.getAttribute('aria-label') ?? target.innerText };
+}
+
 // The checks ---------------------------------------------------------------
 
-async function check(call, origin, run) {
+/** Opens a page of its own for a run, with what the checks need to work with it. */
+async function prepare(call, run) {
   const problems = [];
   // A context of its own, because the page remembers its language.
-  const { browserContextId } = await call('Target.createBrowserContext', { proxyServer: refusing });
+  const { browserContextId } = await call('Target.createBrowserContext', PROXY());
   const { targetId } = await call('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
   const page = (method, params) => call(method, params, sessionId);
@@ -378,12 +441,7 @@ async function check(call, origin, run) {
     await until(`${run.name} ${section}`, () => evaluate(loaded).catch(() => false));
     await evaluate(() => document.fonts.ready.then(() => undefined));
   };
-  const errors = (count) => until(`${count} errors`, () => evaluate((wanted) => document.querySelectorAll('.tray [role=alert]').length === wanted, count));
-  const refuse = async (index, count) => {
-    await click('.entries .button-danger', index);
-    await click('.dialog .button-danger-solid');
-    await errors(count);
-  };
+  const close = () => call('Target.disposeBrowserContext', { browserContextId });
 
   await page('Page.enable');
   await page('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -392,6 +450,17 @@ async function check(call, origin, run) {
   await page('Page.setFontSizes', { fontSizes: { standard: run.font } });
   const style = `addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = ${JSON.stringify(run.zoom ?? '')}; });`;
   await page('Page.addScriptToEvaluateOnNewDocument', { source: `(${standIns})(${JSON.stringify(run.language)}); ${style}` });
+  return { problems, page, evaluate, click, key, look, walk, open, close };
+}
+
+async function check(call, run) {
+  const { problems, evaluate, click, key, look, walk, open, close } = await prepare(call, run);
+  const errors = (count) => until(`${count} errors`, () => evaluate((wanted) => document.querySelectorAll('.tray [role=alert]').length === wanted, count));
+  const refuse = async (index, count) => {
+    await click('.entries .button-danger', index);
+    await click('.dialog .button-danger-solid');
+    await errors(count);
+  };
 
   for (const section of SECTIONS) {
     await open(section);
@@ -466,33 +535,140 @@ async function check(call, origin, run) {
   await key('Escape', 27);
   const place = () => evaluate(() => document.activeElement.matches('.entry') && document.activeElement.querySelector('.entry-title').innerText);
   await until(`${run.name}: the focus on the next entry`, async () => String(await place()).startsWith('Test'));
-  await call('Target.disposeBrowserContext', { browserContextId });
+  await close();
   return problems;
 }
 
-const profile = mkdtempSync(join(tmpdir(), 'pebbo-layout-'));
-const server = http.createServer(answer);
-const origin = `http://127.0.0.1:${await listen(server)}`;
-const refusing = `http://127.0.0.1:${await listen(proxy)}`;
-const browser = launch(profile, refusing);
-const exited = new Promise((done) => browser.once('exit', done));
+/**
+ * Presses the first button below the open menu, with a mouse and with a finger.
+ * Whatever moves between pressing and letting go takes the click away from it. The Tab key then
+ * closes the menu as soon as it leaves the bar.
+ */
+async function checkPointer(call, run) {
+  const { problems, page, evaluate, key, open, close } = await prepare(call, run);
+  await page('Emulation.setTouchEmulationEnabled', { enabled: true });
+  const press = async (kind, { x, y }) => {
+    const mouse = (type, buttons) => page('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: 1, pointerType: 'mouse' });
+    if (kind === 'mouse') {
+      await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+      await mouse('mousePressed', 1);
+    } else await page('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await sleep(80);
+    if (kind === 'mouse') await mouse('mouseReleased', 0);
+    else await page('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  const expanded = () => evaluate(() => document.querySelector('.rail-menu').ariaExpanded === 'true');
+  for (const section of ['people', 'devices']) {
+    // Another case for each, so that the page is loaded again.
+    for (const kind of ['mouse', 'touch']) {
+      const say = (problem) => problems.push(`${run.name}, ${section}, ${kind}: ${problem}`);
+      await open(section, kind);
+      await press(kind, await evaluate(() => {
+        const box = document.querySelector('.rail-menu').getBoundingClientRect();
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      }));
+      await until('the menu opens', expanded);
+      const target = await evaluate(nextToMenu);
+      if (!target) {
+        say('nothing can be seen below the open menu');
+        continue;
+      }
+      await press(kind, target);
+      const hit = await until('a click', () => evaluate(() => window.pressed.clicks.length > 0), 1000).catch(() => false);
+      const { right, top } = await evaluate(() => {
+        const { target: wanted, clicks } = window.pressed;
+        const box = wanted.getBoundingClientRect();
+        return { right: clicks.length === 1 && wanted.contains(clicks[0]), top: box.top + box.height / 2 };
+      });
+      if (!right) say(`“${target.name}” ${hit ? 'lost the click to something else' : 'got no click'}, it moved from ${Math.round(target.y)} to ${Math.round(top)} px`);
+      // A finger goes on forwards, a mouse backwards, which may lead into the menu.
+      await key('Tab', 9, kind === 'mouse' ? 8 : 0);
+      const { index, name, problem } = await evaluate(focused);
+      if (problem) say(`after Tab, ${name} ${problem}`);
+      const inBar = await evaluate(() => document.activeElement.closest('.rail') !== null);
+      if (index !== undefined && (await expanded()) !== inBar) say(`after Tab to ${name}, the menu is ${inBar ? 'closed' : 'still open'}`);
+    }
+  }
+  await close();
+  return problems;
+}
+
+/** The browser reaches nothing else on this computer, not even a service that is there. */
+async function checkIsolation(call) {
+  let reached = 0;
+  const other = http.createServer((_, response) => {
+    reached++;
+    response.end();
+  });
+  other.on('upgrade', (_, socket) => {
+    reached++;
+    socket.destroy();
+  });
+  const host = `127.0.0.1:${await listen(other)}`;
+  const { evaluate, open, close } = await prepare(call, RUNS[0]);
+  try {
+    await open('people');
+    await evaluate(async (address) => {
+      await fetch(`http://${address}/`, { mode: 'no-cors' }).catch(() => undefined);
+      await new Promise((done) => (new WebSocket(`ws://${address}/`).onclose = done));
+    }, host);
+  } finally {
+    other.close();
+    other.closeAllConnections();
+  }
+  await close();
+  const asked = [`http://${host}/`, host].filter((url) => refused.delete(url)).length;
+  if (reached || asked !== 2) throw new Error(`The browser is not isolated: ${reached} requests got through, ${asked} of 2 were refused.`);
+}
+
+let profile;
+let browser;
+let exited;
 let call;
-try {
-  call = await connect(resolve(profile));
+let stop;
+const stopped = new Promise((_, failed) => (stop = failed));
+stopped.catch(() => undefined);
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop(new Error(`Stopped by ${signal}.`)));
+
+async function main() {
+  origin = `http://127.0.0.1:${await listen(server)}`;
+  profile = mkdtempSync(join(tmpdir(), 'pebbo-layout-'));
+  browser = launch(resolve(profile));
+  exited = new Promise((done) => {
+    browser.once('error', (error) => done(`could not start: ${error.message}`));
+    browser.once('exit', (code, signal) => done(`ended with ${signal ?? code}`));
+  });
+  void exited.then((how) => stop(new Error(`The browser ${how}.`)));
+  call = await connect(profile, stop);
   const { product } = await call('Browser.getVersion');
-  const results = await Promise.all(RUNS.map((run) => check(call, origin, run)));
+  await checkIsolation(call);
+  const results = await Promise.all([...RUNS.map((run) => check(call, run)), ...POINTER_RUNS.map((run) => checkPointer(call, run))]);
   const problems = [...results.flat(), ...[...refused].map((url) => `The browser asked for ${url}`)];
   for (const problem of problems) console.log(problem);
-  console.log(`${product}: ${RUNS.length} runs, ${problems.length} problems`);
+  console.log(`${product}: ${results.length} runs, ${problems.length} problems`);
   process.exitCode = problems.length ? 1 : 0;
-} finally {
+}
+
+try {
+  await Promise.race([main(), stopped]);
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+}
+// Whatever happened, nothing of it stays: first the browser, then the server and the profile.
+if (browser) {
   await Promise.race([call?.('Browser.close').catch(() => undefined), sleep(2000)]);
   browser.kill();
   await Promise.race([exited, sleep(5000)]);
-  server.close();
-  server.closeAllConnections();
-  proxy.close();
-  proxy.closeAllConnections();
-  rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+server.close();
+server.closeAllConnections();
+if (profile) {
+  try {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (error) {
+    console.error(`The profile ${profile} is still there: ${error.message}`);
+    process.exitCode = 1;
+  }
 }
 process.exit();

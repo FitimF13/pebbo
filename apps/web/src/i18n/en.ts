@@ -260,12 +260,15 @@ export const en: Messages = {
       denied: 'not allowed',
       held: 'not carried out, needs an approval',
       refused: 'refused',
+      changed: 'not carried out, the tool has just changed',
+      unknown: 'not carried out, the tool is not there at the moment',
+      answered: 'answered',
       'no person': 'person not found',
       'quiet hours': 'quiet hours, nothing said',
       'no Pebbo connected': 'no Pebbo connected',
     },
     germanNote: 'Pebbo reads routines back in German for now, so their descriptions and history appear in German.',
-    hint: 'You teach Pebbo routines in conversation, for example “Wenn ich gehe und niemand mehr da ist, sag mir tschüss” (when I leave and nobody else is here, say goodbye). Pebbo reads them back and saves them only after your yes. A routine that affects others or, for example, a door lock applies only with the owner’s approval: here with “Approve”, or in the chat on the owner’s paired phone, if they teach it there and Pebbo asks for the approval. The owner’s voice alone is not enough. If the approval is missing later, Pebbo skips the routine. “Pause” and then “Resume” approves it again here. “Test” only shows what the routine would do.',
+    hint: 'You teach Pebbo routines in conversation, for example “Wenn ich gehe und niemand mehr da ist, sag mir tschüss” (when I leave and nobody else is here, say goodbye). Pebbo reads them back and saves them only after your yes. A routine that affects others or, for example, a door lock applies only with the owner’s approval: here with “Approve”, or in the chat on the owner’s paired phone, if they teach it there and Pebbo asks for the approval. The owner’s voice alone is not enough. If the approval no longer holds, for example after a change of owner, Pebbo skips the whole routine until you approve it again here with “Pause” and then “Resume”. The approval covers a protected step, such as a door lock, only if nothing but the time, sunrise or sunset starts the routine. If presence or a device plays a part, that step needs an approval of its own every time, also after resuming. The other steps run anyway. “Test” only shows what the routine would do.',
   },
 
   calendar: {

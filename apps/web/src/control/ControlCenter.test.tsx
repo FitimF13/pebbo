@@ -294,18 +294,46 @@ describe('navigation', () => {
     expect(document.activeElement).toBe(menu);
   });
 
-  test('the menu closes when the keyboard moves on, so it covers nothing', async () => {
+  /** The browser moves the focus after the key goes down. */
+  const tabTo = (target: HTMLElement) => {
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
+    act(() => target.focus());
+  };
+
+  test('the menu closes when the Tab key leaves it in either direction, so it covers nothing', async () => {
     mockCore(household);
     open();
     const menu = await screen.findByRole('button', { name: 'Bereiche' });
+    for (const target of [screen.getByLabelText('Vorname'), screen.getByRole('button', { name: 'Zum Inhalt' })]) {
+      menu.focus();
+      fireEvent.click(menu);
+      tabTo(screen.getByRole('link', { name: 'Kalender' }));
+      expect(menu.getAttribute('aria-expanded')).toBe('true');
+      tabTo(target);
+      expect(menu.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(target);
+    }
+  });
+
+  // Closing it would move what is pressed away before the click. The layout check measures that.
+  test('the menu stays open while a mouse or a finger presses something next to it', async () => {
+    mockCore(household);
+    open();
+    const menu = await screen.findByRole('button', { name: 'Bereiche' });
+    const field = screen.getByLabelText('Vorname');
     menu.focus();
     fireEvent.click(menu);
-    act(() => screen.getByRole('link', { name: 'Kalender' }).focus());
-    expect(menu.getAttribute('aria-expanded')).toBe('true');
-    const field = screen.getByLabelText('Vorname');
+    // The Tab key was the last one, but it is not what moves the focus now.
+    tabTo(screen.getByRole('link', { name: 'Kalender' }));
+    fireEvent.pointerDown(field);
     act(() => field.focus());
+    expect(menu.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.pointerUp(field);
+    fireEvent.click(field);
+    expect(menu.getAttribute('aria-expanded')).toBe('true');
+    // From there, the Tab key moves on under the open menu.
+    tabTo(screen.getByRole('heading', { level: 1 }));
     expect(menu.getAttribute('aria-expanded')).toBe('false');
-    expect(document.activeElement).toBe(field);
   });
 
   test('every control has a name', async () => {

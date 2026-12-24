@@ -121,16 +121,15 @@ test('pausing, resuming and approving keep the keyboard focus', async () => {
 });
 
 test.each([
-  ['de', 'Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.', 'nicht ausgeführt, braucht eine Freigabe', /gekoppelten Handy/],
-  ['en', 'Only an owner can approve this routine, and there is none.', 'not carried out, needs an approval', /paired phone/],
-] as const)('says in %s what a missing approval means and where to give it', async (language, noOwner, held, phone) => {
+  ['de', 'Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.', /gekoppelten Handy/],
+  ['en', 'Only an owner can approve this routine, and there is none.', /paired phone/],
+] as const)('says in %s what a missing approval means and where to give it', async (language, noOwner, phone) => {
   const { common, control, routines: texts } = MESSAGES[language];
   const run = (responses['/routine-runs'] as object[])[0]!;
   mockCore({
     ...responses,
     '/routine-runs': [
-      { ...run, result: 'failed', actions: [{ text: 'schliesse ich die Haustür auf', ok: false, outcome: 'held' }] },
-      { ...run, id: 6, result: 'skipped', conditions: [{ text: 'der Besitzer die Routine freigegeben hat', ok: false }], actions: [] },
+      { ...run, result: 'skipped', conditions: [{ text: 'der Besitzer die Routine freigegeben hat', ok: false }], actions: [] },
     ],
     'POST /routines/2/status': refuse(409, 'Diese Routine kann nur ein Besitzer freigeben, und es gibt keinen.'),
   });
@@ -143,11 +142,56 @@ test.each([
 
   fireEvent.click(button(common.actionOn(texts.log, 'Guten Morgen')));
   const log = screen.getByRole('list', { name: texts.log }).textContent;
-  expect(log).toContain(`(${held})`);
+  expect(log).toContain(texts.results.skipped);
   expect(log).toContain(`${texts.notOk}, ${texts.condition}: der Besitzer die Routine freigegeben hat`);
 
   press(common.actionOn(texts.approve, 'Alex kommt'));
   expect((await screen.findByRole('alert')).textContent).toBe(`${control.sections.routines.label}: ${noOwner}`);
+});
+
+test.each([
+  [
+    'de',
+    [
+      'schliesse ich die Haustür auf (nicht ausgeführt, braucht eine Freigabe)',
+      'schalte ich das Licht im Flur ein (erledigt)',
+      'spiele ich Radio (nicht ausgeführt, das Werkzeug hat sich gerade geändert)',
+      'schalte ich die Kaffeemaschine ein (nicht ausgeführt, das Werkzeug gibt es gerade nicht)',
+    ],
+    /überspringt Pebbo die ganze Routine, bis du sie hier mit «Pausieren» und dann «Fortsetzen» neu freigibst\./,
+    /nur ab, wenn allein Uhrzeit, Sonnenaufgang oder Sonnenuntergang die Routine startet\. Spielt Anwesenheit oder ein Gerät mit, braucht dieser Schritt jedes Mal eine eigene Freigabe, auch nach dem Fortsetzen\. Die anderen Schritte laufen trotzdem\./,
+  ],
+  [
+    'en',
+    [
+      'schliesse ich die Haustür auf (not carried out, needs an approval)',
+      'schalte ich das Licht im Flur ein (done)',
+      'spiele ich Radio (not carried out, the tool has just changed)',
+      'schalte ich die Kaffeemaschine ein (not carried out, the tool is not there at the moment)',
+    ],
+    /Pebbo skips the whole routine until you approve it again here with “Pause” and then “Resume”\./,
+    /only if nothing but the time, sunrise or sunset starts the routine\. If presence or a device plays a part, that step needs an approval of its own every time, also after resuming\. The other steps run anyway\./,
+  ],
+] as const)('tells in %s a skipped routine from a single step that was held', async (language, steps, skipped, held) => {
+  const { common, routines: texts } = MESSAGES[language];
+  const run = (responses['/routine-runs'] as object[])[0]!;
+  const actions = [
+    { text: 'schliesse ich die Haustür auf', ok: false, outcome: 'held' },
+    { text: 'schalte ich das Licht im Flur ein', ok: true, outcome: 'done' },
+    { text: 'spiele ich Radio', ok: false, outcome: 'changed' },
+    { text: 'schalte ich die Kaffeemaschine ein', ok: false, outcome: 'unknown' },
+  ];
+  mockCore({ ...responses, '/routine-runs': [{ ...run, trigger: 'wenn Alex kommt', conditions: [], result: 'partial', actions }] });
+  renderPanel(<Routines people={people} />, language);
+  const hint = (await screen.findByText(texts.hint)).textContent;
+  expect(hint).toMatch(skipped);
+  expect(hint).toMatch(held);
+
+  fireEvent.click(button(common.actionOn(texts.log, 'Guten Morgen')));
+  const log = screen.getByRole('list', { name: texts.log }).textContent;
+  expect(log).toContain(texts.results.partial);
+  expect(log).not.toContain(texts.results.skipped);
+  for (const step of steps) expect(log).toContain(step);
 });
 
 test('explains in English why a calendar could not be read', async () => {

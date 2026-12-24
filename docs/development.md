@@ -91,7 +91,9 @@ pnpm --filter @pebbo/web build
 node apps/web/tools/layout-check.mjs --browser <path to a Chromium> --screenshots <folder>
 ```
 
-It fills every section with synthetic names of 60 characters without a space, long addresses and long errors, and reports everything that leaves the page sideways, scrolls sideways or does not fit into its own box. It then goes through the controls with the Tab key and and back, and reports each one that is covered or outside the window when it gets the focus. The states are: loaded, a question, an error, two errors with a notice, nothing loaded, empty, a pairing code, an open list to choose from, the open menu, and the bar with the mute button. At the end it removes an entry behind an open question and checks where the focus goes.
+It fills every section with synthetic names of 60 characters without a space, long addresses and long errors, and reports everything that leaves the page sideways, scrolls sideways or does not fit into its own box. It then goes through the controls with the Tab key and back again, and reports each one that is covered or outside the window when it gets the focus. The states are: loaded, a question, an error, two errors with a notice, nothing loaded, empty, a pairing code, an open list to choose from, the open menu, and the bar with the mute button. At the end it removes an entry behind an open question and checks where the focus goes.
+
+Two more runs, 700 and 840 pixels wide, press the first button below the open menu with a real mouse and touch sequence and check that this button gets the click. Then the Tab key must close the menu exactly when it leaves it. If the menu closed as soon as the focus moved, the button would jump up by more than 400 pixels between pressing and letting go, and something else would get the click.
 
 Measured on 2026-12-24 with Chromium 159 on Windows, in German and English, without a finding:
 
@@ -102,6 +104,7 @@ Measured on 2026-12-24 with Chromium 159 on Windows, in German and English, with
 | 320 × 640 | 200 %, set by a style on the page, which media queries do not notice | Light |
 | 320 × 640 | 100 % (16 px) | Light |
 | 1280 × 900 | 100 % (16 px) | Light, and dark without the Tab key |
+| 700 × 1000 in German, 840 × 1000 in English, only mouse and touch next to the open menu | 100 % (16 px) | Light |
 
 Before, the page was up to 1105 pixels wide at the first setting. What this does not show:
 
@@ -110,7 +113,7 @@ Before, the page was up to 1105 pixels wide at the first setting. What this does
 - Text fields scroll their own text sideways, as everywhere. The closed list to choose from wraps a long name only in browsers that know `appearance: base-select`. Others cut it off there and show it in the open list.
 - Errors take up to 45 % of the height and scroll up and down in their place. A notice covers what is behind it for five seconds.
 
-The page and the synthetic core come from a random port on 127.0.0.1. The browser gets an empty profile that is deleted afterwards, its background services are switched off, and its proxy refuses every other address and makes the check fail if one was asked for. The microphone and the connection are stand-ins inside the page. Never point it at a running core or at your own browser profile.
+The page and the synthetic core come from the script itself, on a random port of 127.0.0.1. The browser gets an empty profile that is deleted afterwards, and its background services are switched off. The same port is its proxy, also for addresses on this computer: it answers only for itself, passes nothing on, and makes the check fail if anything else was asked for, such as another service on this computer. The script first proves that with a second port of its own. If the browser does not start, stops or gives no answer in time, the check fails with the reason and still removes the browser and its profile. The microphone and the connection are stand-ins inside the page. Never point it at a running core or at your own browser profile.
 
 ## Network guard
 
