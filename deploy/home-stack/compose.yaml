@@ -22,6 +22,16 @@ services:
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUNBUFFERED: "1"
+      HTTP_PROXY: ""
+      http_proxy: ""
+      HTTPS_PROXY: ""
+      https_proxy: ""
+      NO_PROXY: ""
+      no_proxy: ""
+      FTP_PROXY: ""
+      ftp_proxy: ""
+      ALL_PROXY: ""
+      all_proxy: ""
     dns:
       - "127.0.0.1"
     entrypoint:
@@ -62,6 +72,16 @@ services:
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUNBUFFERED: "1"
+      HTTP_PROXY: ""
+      http_proxy: ""
+      HTTPS_PROXY: ""
+      https_proxy: ""
+      NO_PROXY: ""
+      no_proxy: ""
+      FTP_PROXY: ""
+      ftp_proxy: ""
+      ALL_PROXY: ""
+      all_proxy: ""
     dns:
       - "127.0.0.1"
     entrypoint:
@@ -119,6 +139,16 @@ services:
         condition: "service_healthy"
     environment:
       TZ: "Europe/Zurich"
+      HTTP_PROXY: ""
+      http_proxy: ""
+      HTTPS_PROXY: ""
+      https_proxy: ""
+      NO_PROXY: ""
+      no_proxy: ""
+      FTP_PROXY: ""
+      ftp_proxy: ""
+      ALL_PROXY: ""
+      all_proxy: ""
     volumes:
       - "./homeassistant:/config"
     stop_grace_period: "5m"
@@ -127,7 +157,7 @@ services:
         - "CMD"
         - "python3"
         - "-c"
-        - "import urllib.request as r; r.urlopen('http://127.0.0.1:8123/manifest.json', timeout=5)"
+        - "import urllib.request as r; r.build_opener(r.ProxyHandler({})).open('http://127.0.0.1:8123/manifest.json', timeout=5)"
       interval: "30s"
       timeout: "10s"
       retries: 5
@@ -155,6 +185,16 @@ services:
         condition: "service_healthy"
     environment:
       TZ: "Europe/Zurich"
+      HTTP_PROXY: ""
+      http_proxy: ""
+      HTTPS_PROXY: ""
+      https_proxy: ""
+      NO_PROXY: ""
+      no_proxy: ""
+      FTP_PROXY: ""
+      ftp_proxy: ""
+      ALL_PROXY: ""
+      all_proxy: ""
     volumes:
       - "./music-assistant:/data"
     stop_grace_period: "1m"
@@ -163,7 +203,7 @@ services:
         - "CMD"
         - "python"
         - "-c"
-        - "import urllib.request as r; r.urlopen('http://127.0.0.1:8095/info', timeout=5)"
+        - "import urllib.request as r; r.build_opener(r.ProxyHandler({})).open('http://127.0.0.1:8095/info', timeout=5)"
       interval: "30s"
       timeout: "10s"
       retries: 5
@@ -193,6 +233,16 @@ services:
       - "/stack/tools/snapshot.py"
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
+      HTTP_PROXY: ""
+      http_proxy: ""
+      HTTPS_PROXY: ""
+      https_proxy: ""
+      NO_PROXY: ""
+      no_proxy: ""
+      FTP_PROXY: ""
+      ftp_proxy: ""
+      ALL_PROXY: ""
+      all_proxy: ""
     volumes:
       - "./:/stack"
 networks:

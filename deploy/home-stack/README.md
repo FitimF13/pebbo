@@ -17,7 +17,7 @@ Audit, design, first sign-in, restart and recovery are described in
 | File | Purpose |
 | --- | --- |
 | `compose.yaml` | The five containers and the two networks |
-| `tools/netcheck.py` | Runs in `sandbox`: proves that the shared network has no route out and holds it |
+| `tools/netcheck.py` | Runs in `sandbox`: checks that the shared network has no route out, holds it, and ends when a later check fails |
 | `tools/forward.py` | Runs in `gateway`: passes the two loopback ports on to the sealed network |
 | `tools/snapshot.py` | Runs in `snapshot`, without any network: archives and restores the data |
 | `homeassistant/` | What a new Home Assistant starts with. The owner's from the first start on |

@@ -1,6 +1,7 @@
 """The home stack's files: pinned images, the compose project and the scripts in its containers."""
 
 import asyncio
+import errno
 import hashlib
 import io
 import json
@@ -117,6 +118,23 @@ def test_every_container_runs_with_the_least_it_needs() -> None:
     rendered = layout.to_yaml(layout.compose(Settings()))
     assert "docker.sock" not in rendered
     assert "${" not in rendered  # nothing is resolved from the environment at start
+
+
+def test_no_container_takes_a_proxy_from_docker() -> None:
+    # Docker's client adds the proxy settings of its own configuration to a container, unless
+    # the service names the variable itself. Every service names all of them, empty.
+    names = {"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "FTP_PROXY", "ALL_PROXY"}
+    assert set(layout.PROXY_VARIABLES) == names
+    for name, service in services().items():
+        environment = service["environment"]
+        for variable in names | {variable.lower() for variable in names}:
+            assert environment[variable] == "", (name, variable)
+    assert services()[HOME_ASSISTANT]["environment"]["TZ"] == "Europe/Zurich"
+    # The two services ask themselves whether they answer, and never through a proxy.
+    for name in (HOME_ASSISTANT, MUSIC_ASSISTANT):
+        script = services()[name]["healthcheck"]["test"][-1]
+        assert "ProxyHandler({})" in script and "http://127.0.0.1:" in script
+        compile(script, name, "exec")
 
 
 def test_only_the_stack_directory_is_mounted() -> None:
@@ -238,6 +256,78 @@ def test_write_keeps_what_the_owner_changed_and_what_it_replaces(tmp_path: Path)
     assert (directory / "compose.yaml").read_text(encoding="utf-8") == layout.managed_files(Settings())[
         "compose.yaml"
     ]
+
+
+def _changed_stack(directory: Path) -> dict[str, bytes]:
+    """A stack whose managed files all differ from this version, and what is in it."""
+    layout.write(directory, Settings(), "20270101T000000Z")
+    for name in layout.managed_files(Settings()):
+        (directory / name).write_text(f"# an earlier {name}\n", encoding="utf-8")
+    return _files(directory)
+
+
+@pytest.mark.parametrize("failing", ["tools/forward.py", "tools/snapshot.py", "compose.yaml"])
+def test_a_write_that_cannot_complete_a_new_file_changes_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    directory = tmp_path / "home-stack"
+    before = _changed_stack(directory)
+    real = Path.write_bytes
+
+    def write_bytes(path: Path, data: Any) -> int:
+        if path.name == Path(failing).name + ".partial":
+            real(path, data[: len(data) // 2])  # the disk is full half way through
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    with pytest.raises(OSError, match="No space left"):
+        layout.write(directory, Settings(), "20270101T000001Z")
+    monkeypatch.setattr(Path, "write_bytes", real)
+
+    # Every file is there as it was, nothing half written is left, and nothing was moved away.
+    assert _files(directory) == before
+    assert layout.write(directory, Settings(), "20270101T000002Z") == list(layout.managed_files(Settings()))
+    assert layout.pending(directory, Settings()) == ([], [])
+
+
+def test_a_file_in_use_is_never_missing_while_it_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = tmp_path / "home-stack"
+    before = _changed_stack(directory)
+    managed = layout.managed_files(Settings())
+    real, swaps = os.replace, [0]
+
+    def replace(source: Any, target: Any) -> None:
+        # At every swap all files exist, each one complete: as it was or as it will be.
+        for name, text in managed.items():
+            assert (directory / name).read_bytes() in (before[name], text.encode()), name
+        assert Path(source).read_bytes() == managed[Path(target).relative_to(directory).as_posix()].encode()
+        # The scripts are in place before the compose file that names them.
+        assert Path(target).name != "compose.yaml" or swaps[0] == len(managed) - 1
+        swaps[0] += 1
+        if swaps[0] == 3:
+            raise PermissionError("synthetic")
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(PermissionError):
+        layout.write(directory, Settings(), "20270101T000001Z")
+    monkeypatch.setattr(os, "replace", real)
+
+    # Two files are new, two are as they were, and the earlier version of each new one is kept.
+    after = _files(directory)
+    new = [name for name, text in managed.items() if after[name] == text.encode()]
+    assert len(new) == 2 and "compose.yaml" not in new
+    for name in managed:
+        assert after[name] == (managed[name].encode() if name in new else before[name])
+    kept = _files(directory / "replaced" / "20270101T000001Z")
+    assert {name: kept[name] for name in new} == {name: before[name] for name in new}
+    assert not [name for name in after if name.endswith(".partial")]
+
+    assert sorted(layout.write(directory, Settings(), "20270101T000002Z")) == sorted(set(managed) - set(new))
+    assert layout.pending(directory, Settings()) == ([], [])
 
 
 def test_a_home_assistant_that_ran_is_never_seeded_again(tmp_path: Path) -> None:
@@ -376,6 +466,49 @@ def test_the_probe_exits_with_its_verdict(tmp_path: Path, capsys: pytest.Capture
     assert netcheck.main([], tmp_path / "missing", lambda address: False) == 1
 
 
+def test_the_probe_keeps_checking_while_it_holds_the_network(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    resolv_conf = tmp_path / "resolv.conf"
+    resolv_conf.write_text(DOCKER_RESOLVER, encoding="utf-8")
+    waits: list[float] = []
+    routed: list[str] = []
+
+    def wait(seconds: float) -> bool:
+        waits.append(seconds)
+        if len(waits) == 3:
+            routed.append("203.0.113.1")  # the network gets a way out while it is held
+        return False
+
+    # It ends by itself, with an error, at the first check after the seal is lost.
+    assert netcheck.main(["--hold"], resolv_conf, lambda address: address in routed, wait) == 1
+    assert waits == [netcheck.HOLD_INTERVAL] * 3 and 0 < netcheck.HOLD_INTERVAL <= 10
+    first, last = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert first["sealed"] is True
+    assert last["sealed"] is False and last["problems"] == ["There is a route to 203.0.113.1."]
+
+    # A resolver that changes under it counts as well.
+    def rewrite(seconds: float) -> bool:
+        resolv_conf.write_text("nameserver 192.0.2.53\n", encoding="utf-8")
+        return False
+
+    assert netcheck.main(["--hold"], resolv_conf, lambda address: False, rewrite) == 1
+    assert "192.0.2.53" in capsys.readouterr().out
+
+    # While it stays sealed it holds, checking each time, until it is told to end.
+    resolv_conf.write_text(DOCKER_RESOLVER, encoding="utf-8")
+    asked: list[str] = []
+
+    def route(address: str) -> bool:
+        asked.append(address)
+        return False
+
+    rounds = iter([False] * 20 + [True])
+    assert netcheck.main(["--hold"], resolv_conf, route, lambda seconds: next(rounds)) == 0
+    assert len(asked) == 21 * len(netcheck.PROBES)
+    assert len(capsys.readouterr().out.splitlines()) == 1
+
+
 # --- snapshots ---
 
 
@@ -508,6 +641,54 @@ def test_a_restore_that_cannot_be_undone_says_where_the_data_is(
     # Nothing was deleted: every file of before is in the folder of what was replaced.
     kept = _files(tmp_path / "replaced" / "20270102T000000Z")
     assert {name: data for name, data in before.items() if not name.startswith("secrets/")} == kept
+
+
+def test_the_snapshot_tool_says_whether_the_data_is_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stack(tmp_path)
+    assert snapshot.main(["create", "before"], tmp_path) == 0
+    capsys.readouterr()
+
+    def restore(stamp: str, fails: set[int]) -> dict[str, Any]:
+        _failing_replace(monkeypatch, fails)
+        assert snapshot.main(["restore", "before", "--stamp", stamp], tmp_path) == 1
+        monkeypatch.undo()
+        printed: dict[str, Any] = json.loads(capsys.readouterr().out)
+        return printed
+
+    assert restore("20270102T000000Z", {4}) == {
+        "error": "The snapshot could not be put in place (PermissionError). The data is as it was.",
+        "intact": True,
+    }
+    assert not list(tmp_path.glob(".restore-*"))
+
+    # Neither put in place nor put back: the tool says so, and its folder stays as the sign of it.
+    printed = restore("20270102T000001Z", {4, 5})
+    assert printed["intact"] is False and ".restore-20270102T000001Z" in printed["error"]
+    assert (tmp_path / ".restore-20270102T000001Z").is_dir()
+
+    assert snapshot.main(["restore", "missing"], tmp_path) == 1
+    assert json.loads(capsys.readouterr().out)["intact"] is True
+
+    # A failure nobody foresaw: making a snapshot only reads, a restore may have moved data.
+    def broken(*arguments: Any) -> Any:
+        raise OSError("synthetic")
+
+    monkeypatch.setattr(snapshot, "create", broken)
+    monkeypatch.setattr(snapshot, "restore", broken)
+    assert snapshot.main(["create", "second"], tmp_path) == 1
+    assert json.loads(capsys.readouterr().out) == {"error": "OSError", "intact": True}
+    assert snapshot.main(["restore", "before"], tmp_path) == 1
+    assert json.loads(capsys.readouterr().out) == {"error": "OSError", "intact": False}
+    monkeypatch.undo()
+
+    # A restore that finishes keeps what the unfinished one left, out of the way.
+    assert snapshot.restore(tmp_path, "before", "20270102T000002Z") == ["homeassistant", "music-assistant"]
+    assert not list(tmp_path.glob(".restore-*"))
+    assert (tmp_path / "replaced" / "20270102T000002Z" / "restore-20270102T000001Z").is_dir()
+    assert (tmp_path / "homeassistant" / "configuration.yaml").read_text(encoding="utf-8") == "frontend:\n"
+    assert (tmp_path / "music-assistant" / "settings.json").is_file()
 
 
 def _archive(target: Path, member: str) -> None:

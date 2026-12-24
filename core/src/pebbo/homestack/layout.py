@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -45,6 +46,10 @@ REPLACED = "replaced"
 DIRECTORIES = (HOME_ASSISTANT, MUSIC_ASSISTANT, "tools")
 # Hold sign-ins or copies of Home Assistant's accounts: for the owner's account only.
 PRIVATE_DIRECTORIES = (SECRETS, BACKUPS, REPLACED)
+# Docker's client hands the proxy settings of its own configuration to every container it
+# creates, in both spellings, unless the service sets the variable itself. Empty means none.
+PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "FTP_PROXY", "ALL_PROXY")
+_NO_PROXY = {name: "" for variable in PROXY_VARIABLES for name in (variable, variable.lower())}
 
 _HEADER = """\
 # Pebbo's home stack: Home Assistant and Music Assistant without a way to the internet.
@@ -94,7 +99,8 @@ def music_assistant_url() -> str:
 
 
 def _python_check(interpreter: str, url: str) -> list[str]:
-    script = f"import urllib.request as r; r.urlopen('{url}', timeout=5)"
+    # Straight to the service in the same container, whatever proxy the environment names.
+    script = f"import urllib.request as r; r.build_opener(r.ProxyHandler({{}})).open('{url}', timeout=5)"
     return ["CMD", interpreter, "-c", script]
 
 
@@ -116,7 +122,7 @@ def compose(settings: Settings) -> dict[str, Any]:
         "user": "65534:65534",
         "read_only": True,
         "init": True,
-        "environment": {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"},
+        "environment": {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", **_NO_PROXY},
         # Names outside the stack are not passed on to a resolver.
         "dns": [LOOPBACK],
     }
@@ -124,7 +130,7 @@ def compose(settings: Settings) -> dict[str, Any]:
     service: dict[str, Any] = {
         "network_mode": f"service:{SANDBOX}",
         "depends_on": sealed,
-        "environment": {"TZ": settings.timezone},
+        "environment": {"TZ": settings.timezone, **_NO_PROXY},
     }
     return {
         "name": settings.project,
@@ -218,7 +224,7 @@ def compose(settings: Settings) -> dict[str, Any]:
                 "read_only": True,
                 "network_mode": "none",
                 "entrypoint": ["python3", "-P", "/stack/tools/snapshot.py"],
-                "environment": {"PYTHONDONTWRITEBYTECODE": "1"},
+                "environment": {"PYTHONDONTWRITEBYTECODE": "1", **_NO_PROXY},
                 "volumes": ["./:/stack"],
             },
         },
@@ -315,19 +321,30 @@ def pending(directory: Path, settings: Settings) -> tuple[list[str], list[str]]:
     return managed, seeded
 
 
-def _write(path: Path, text: str, mode: int) -> None:
+def _prepare(path: Path, text: str, mode: int) -> Path:
+    """Write a file completely next to the place it is meant for and return where it is."""
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(path.name + ".partial")
-    partial.write_bytes(text.encode("utf-8"))
-    os.chmod(partial, mode)
-    os.replace(partial, path)
+    try:
+        partial.write_bytes(text.encode("utf-8"))
+        os.chmod(partial, mode)
+    except OSError:
+        partial.unlink(missing_ok=True)  # Only the half-written copy made a moment ago.
+        raise
+    return partial
+
+
+def _write(path: Path, text: str, mode: int) -> None:
+    os.replace(_prepare(path, text, mode), path)
 
 
 def write(directory: Path, settings: Settings, stamp: str) -> list[str]:
     """Create the stack directory and bring its files up to date. Returns what changed.
 
-    A managed file that differs is moved to ``replaced/<stamp>/`` before the new one is
-    written. Nothing is deleted. The stack's folder is kept to the owner's account.
+    A managed file that differs is copied to ``replaced/<stamp>/`` and then replaced in one
+    step by its new version, which is complete on disk before any file in use is touched. A
+    failure, a full disk for example, therefore leaves no file missing or half written.
+    Nothing is deleted. The stack's folder is kept to the owner's account.
     """
     managed, seeded = pending(directory, settings)
     # Other accounts on this computer get no way into the stack's folder. The containers do
@@ -338,14 +355,23 @@ def write(directory: Path, settings: Settings, stamp: str) -> list[str]:
     for name in DIRECTORIES:
         (directory / name).mkdir(parents=True, exist_ok=True)
     texts = managed_files(settings)
-    for name in managed:
-        target = directory / name
-        if target.exists():
-            kept = directory / REPLACED / stamp / name
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(target, kept)
-        # Read by the containers' unprivileged user.
-        _write(target, texts[name], 0o644)
+    prepared: dict[str, Path] = {}
+    try:
+        for name in managed:
+            # Read by the containers' unprivileged user.
+            prepared[name] = _prepare(directory / name, texts[name], 0o644)
+        # The compose file last: it names the scripts, so they are there before it changes.
+        for name in sorted(managed, key=lambda name: name == COMPOSE_FILE):
+            target = directory / name
+            if target.exists():
+                kept = directory / REPLACED / stamp / name
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(target, kept)
+            os.replace(prepared[name], target)
+            del prepared[name]
+    finally:
+        for partial in prepared.values():
+            partial.unlink(missing_ok=True)
     for name in seeded:
         _write(directory / name, seeded_files()[name], 0o644)
     return [*managed, *seeded]

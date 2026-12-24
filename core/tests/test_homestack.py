@@ -5,6 +5,7 @@ Nothing here starts a container or leaves this computer. People, passwords and t
 
 import base64
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -34,6 +35,11 @@ SANDBOX, GATEWAY, HOME_ASSISTANT, MUSIC_ASSISTANT = layout.SERVICES
 SEALED = f"{PROJECT}_sealed"
 REFERENCES = [image.reference for image in images.IMAGES]
 ROUTE = "There is a route to 203.0.113.1."
+BOTH = "Home Assistant and Music Assistant"
+UNSEALED = "The home stack's network is not shown to be sealed off from the internet."
+LOGS = "See: docker compose logs sandbox"
+STOP_NOW = "Stop the stack now: uv run python -m pebbo.homestack stop"
+URGENT = ["--timeout", "30", "homeassistant", "music-assistant"]
 ENDPOINT = "unix:///run/synthetic/docker.sock"
 REQUIREMENTS = "Docker Engine 28.3.3 or newer with Docker Compose 2.20 or newer"
 OWN_NAME = re.compile(r"Pebbo [0-9a-f]{8}")
@@ -303,6 +309,14 @@ class Docker:
         self.images: set[str] = set()
         self.containers: dict[str, dict[str, str]] = {}
         self.unhealthy: set[str] = set()
+        # The sandbox ends as soon as it starts, and Docker keeps starting it again.
+        self.ending = False
+        # Docker cannot stop a container.
+        self.stuck = False
+        # What Docker itself added to the environment of a container.
+        self.environment: dict[str, list[str]] = {}
+        # Instead of running the snapshot tool: what it printed before it ended with an error.
+        self.tool_printed: str | None = None
         self.internal = True
         self.shared = True
         self.host_ip = "127.0.0.1"
@@ -387,9 +401,12 @@ class Docker:
         }
         joined = name in (HOME_ASSISTANT, MUSIC_ASSISTANT)
         networks = {SANDBOX: [SEALED], GATEWAY: [f"{PROJECT}_edge", SEALED]}.get(name, [])
+        both = [name for variable in layout.PROXY_VARIABLES for name in (variable, variable.lower())]
         described = {
             "Id": f"full-{name}",
             "State": {"StartedAt": self.containers[name]["StartedAt"]},
+            # As the compose file sets them: every proxy variable is there and empty.
+            "Config": {"Env": ["PATH=/usr/local/bin", *(f"{entry}=" for entry in both)]},
             "HostConfig": {
                 "NetworkMode": "container:full-sandbox" if joined and self.shared else "bridge",
                 "Privileged": False,
@@ -398,6 +415,7 @@ class Docker:
             },
             "NetworkSettings": {"Networks": {network: {} for network in networks}},
         }
+        described["Config"]["Env"] += self.environment.get(name, [])  # type: ignore[index]
         return Completed(0, json.dumps([described]))
 
     def _compose(self, rest: list[str], cwd: Path) -> Completed:
@@ -415,18 +433,29 @@ class Docker:
             return Completed(0, "\n".join(json.dumps(item) for item in listed))
         if command == "up":
             assert names[names.index("--pull") + 1] == "never"
-            if not set(REFERENCES) <= self.images:
+            # Pebbo's own containers run in the image of Home Assistant.
+            if images.HOME_ASSISTANT.reference not in self.images:
                 return Completed(1, "", "No such image")
+            if self.ending:
+                self.containers[SANDBOX] = {"State": "restarting", "Health": "", "StartedAt": self._started()}
+                return Completed(1, "", "dependency failed to start")
             self._run(SANDBOX)
             if SANDBOX in self.unhealthy:
+                # What ran before keeps running: Docker stops nothing because of a failed check.
                 return Completed(1, "", "dependency failed to start")
-            for name in (GATEWAY, HOME_ASSISTANT, MUSIC_ASSISTANT):
+            wanted = [GATEWAY, HOME_ASSISTANT, MUSIC_ASSISTANT]
+            if images.MUSIC_ASSISTANT.reference not in self.images:
+                wanted.remove(MUSIC_ASSISTANT)
+            for name in wanted:
                 self._run(name)
             (cwd / "homeassistant" / ".HA_VERSION").write_text(
                 images.HOME_ASSISTANT.version, encoding="utf-8"
             )
-            return Completed(1 if self.unhealthy else 0, "")
+            return Completed(1 if self.unhealthy or len(wanted) < 3 else 0, "")
         if command == "stop":
+            names = names[2:] if names[:1] == ["--timeout"] else names
+            if self.stuck:
+                return Completed(1, "", "cannot stop container")
             for name in names or list(self.containers):
                 self.containers[name].update(State="exited", Health="")
             return Completed(0, "")
@@ -452,6 +481,8 @@ class Docker:
                 if self.containers.get(name, {}).get("State") == "running"
             ]
         )
+        if self.tool_printed is not None:
+            return Completed(1, self.tool_printed)
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             code = snapshot.main(rest[7:], cwd)
@@ -846,14 +877,49 @@ def test_an_update_whose_snapshot_fails_changes_nothing_and_starts_the_services_
     assert len(docker.compose("up")) == 1
 
 
+def test_an_update_whose_files_cannot_be_written_leaves_the_stack_as_it_ran(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = make(docker, home).install(tmp_path)
+    directory = tmp_path / "home-stack"
+    earlier = outdated(directory, docker)
+    prepare = layout._prepare
+
+    def full(path: Path, text: str, mode: int) -> Path:
+        if path.name == "compose.yaml":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return prepare(path, text, mode)
+
+    # The disk fills up after the snapshot, while the new compose file is written.
+    monkeypatch.setattr(layout, "_prepare", full)
+    stack = make(docker, home)
+    with pytest.raises(HomeStackError, match=r"files cannot be written to .* \(OSError\)\.$"):
+        stack.install(tmp_path)
+
+    assert (directory / "compose.yaml").read_text(encoding="utf-8") == earlier
+    assert not list(directory.rglob("*.partial"))
+    assert not (directory / "replaced" / "20270101T000001Z").exists()
+    assert snapshot.names(directory) == ["20270101T000001Z-before-update"]
+    assert docker.compose("start") == [[HOME_ASSISTANT, MUSIC_ASSISTANT]] and len(docker.compose("up")) == 1
+    assert all(container["State"] == "running" for container in docker.containers.values())
+    found = {check.id: check.status for check in stack.check(tmp_path)}  # still an installed stack
+    assert found["home_stack_files"] == "warning" and found["home_stack_services"] == "ok"
+
+    monkeypatch.setattr(layout, "_prepare", prepare)
+    assert stack.install(tmp_path) == first
+    assert images.HOME_ASSISTANT.digest in (directory / "compose.yaml").read_text(encoding="utf-8")
+
+
 def test_the_services_never_start_on_a_network_that_is_not_sealed(
     tmp_path: Path, docker: Docker, home: HomeAssistant
 ) -> None:
     docker.unhealthy = {SANDBOX}
-    with pytest.raises(HomeStackError, match="not sealed off from the internet"):
+    with pytest.raises(HomeStackError) as raised:
         make(docker, home).install(tmp_path)
+    inside = "The check inside the sealed network did not pass."
+    assert str(raised.value) == f"{UNSEALED} {BOTH} were not started. {inside} {LOGS}"
     assert HOME_ASSISTANT not in docker.containers and MUSIC_ASSISTANT not in docker.containers
-    assert home.account == {}
+    assert docker.compose("stop") == [] and home.account == {}
 
 
 @pytest.mark.parametrize(
@@ -863,6 +929,7 @@ def test_the_services_never_start_on_a_network_that_is_not_sealed(
         ("external", "Docker does not report the stack's network as internal."),
         ("unshared", "Home Assistant does not use the sealed network."),
         ("published", "Port 8123/tcp is reachable from other computers."),
+        ("proxy", "Docker handed a proxy setting on to Music Assistant."),
     ],
 )
 def test_a_stack_that_is_not_sealed_is_stopped_before_it_gets_an_account(
@@ -872,15 +939,154 @@ def test_a_stack_that_is_not_sealed_is_stopped_before_it_gets_an_account(
     docker.internal = fault != "external"
     docker.shared = fault != "unshared"
     docker.host_ip = "0.0.0.0" if fault == "published" else docker.host_ip  # noqa: S104
+    if fault == "proxy":
+        # A setting that leads nowhere is none: only one that names a proxy counts.
+        docker.environment = {
+            HOME_ASSISTANT: ["NO_PROXY=localhost", "no_proxy=localhost"],
+            MUSIC_ASSISTANT: ["https_proxy=http://192.0.2.7:3128"],
+        }
 
     with pytest.raises(HomeStackError) as raised:
         make(docker, home).install(tmp_path)
 
-    assert "were stopped again" in str(raised.value) and message in str(raised.value)
-    assert docker.compose("stop") == [[HOME_ASSISTANT, MUSIC_ASSISTANT]]
+    shown = str(raised.value)
+    assert shown.startswith(f"The home stack is not sealed. {BOTH} were stopped. ") and message in shown
+    assert "192.0.2.7" not in shown
+    assert docker.compose("stop") == [URGENT]
     assert docker.containers[HOME_ASSISTANT]["State"] == "exited"
+    assert docker.containers[MUSIC_ASSISTANT]["State"] == "exited"
     assert home.account == {}
     assert not (tmp_path / "home-stack" / "secrets" / "home-assistant-token").exists()
+
+
+@pytest.mark.parametrize("action", ["start", "install", "restart"])
+def test_a_stack_that_loses_its_seal_while_it_runs_is_stopped(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, action: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    token = set(home.long_lived)
+    # Something gave the running sandbox a way out. Its repeated check fails from then on.
+    docker.unhealthy = {SANDBOX}
+    docker.containers[SANDBOX]["Health"] = "unhealthy"
+    docker.report = {"sealed": False, "problems": [ROUTE]}
+
+    found = {check.id: check for check in stack.check(tmp_path)}
+    assert found["home_stack_services"].message == "Not running or not ready: the sealed network."
+    assert found["home_stack_services"].fix == ""  # starting is not what helps here
+    assert (found["home_stack_network"].status, found["home_stack_network"].fix) == ("error", STOP_NOW)
+    assert found["home_stack_network"].message == (
+        f"{BOTH} run although the network is not shown to be sealed. {ROUTE}"
+    )
+    assert docker.compose("stop") == []  # a check changes nothing
+
+    with pytest.raises(HomeStackError) as raised:
+        getattr(stack, action)(tmp_path)
+
+    assert str(raised.value) == f"{UNSEALED} {BOTH} were stopped. {ROUTE} {LOGS}"
+    assert docker.compose("stop") == [URGENT]
+    assert docker.compose("restart") == []  # nothing is restarted on such a network either
+    assert [docker.containers[name]["State"] for name in (HOME_ASSISTANT, MUSIC_ASSISTANT)] == ["exited"] * 2
+    assert set(home.long_lived) == token and len(home.revoked) == 1  # nobody signed in again
+
+    found = {check.id: check for check in stack.check(tmp_path)}
+    assert found["home_stack_network"].message == ROUTE
+    assert found["home_stack_network"].fix == "Run setup with the managed home stack again."
+
+    # Sealed again: the same command brings everything back.
+    docker.unhealthy = set()
+    docker.report = {"sealed": True, "problems": []}
+    getattr(stack, action)(tmp_path)
+    assert all(container["State"] == "running" for container in docker.containers.values())
+    assert {check.status for check in stack.check(tmp_path)} == {"ok", privacy()}
+
+
+def test_a_sandbox_that_ended_because_it_lost_its_seal_is_no_reason_to_keep_running(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    # The sandbox ends by itself when its network is no longer sealed, and again on every start.
+    docker.ending = True
+    docker.containers[SANDBOX].update(State="restarting", Health="")
+    inside = "The check inside the sealed network did not pass."
+
+    found = {check.id: check for check in stack.check(tmp_path)}
+    assert found["home_stack_network"].message == (
+        f"{BOTH} run although the network is not shown to be sealed. {inside}"
+    )
+    assert found["home_stack_network"].fix == STOP_NOW
+
+    with pytest.raises(HomeStackError) as raised:
+        stack.start(tmp_path)
+    assert str(raised.value) == f"{UNSEALED} {BOTH} were stopped. {inside} {LOGS}"
+    assert docker.compose("stop") == [URGENT]
+
+
+def test_services_that_cannot_be_stopped_are_not_reported_as_stopped(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    docker.unhealthy = {SANDBOX}
+    docker.containers[SANDBOX]["Health"] = "unhealthy"
+    docker.stuck = True
+
+    with pytest.raises(HomeStackError) as raised:
+        stack.start(tmp_path)
+
+    shown = str(raised.value)
+    assert f"{BOTH} could not be stopped and may still run with a way out." in shown
+    assert "Stop them in Docker yourself, or stop Docker." in shown
+    assert "were stopped" not in shown and "were not started" not in shown
+    assert docker.containers[HOME_ASSISTANT]["State"] == "running"
+
+    # The same for a stack that started and then turned out not to be sealed.
+    docker.unhealthy = set()
+    docker.containers[SANDBOX]["Health"] = "healthy"
+    docker.internal = False
+    with pytest.raises(HomeStackError, match="could not be stopped and may still run with a way out"):
+        stack.start(tmp_path)
+
+
+def test_starting_names_an_image_that_is_gone_and_downloads_nothing(
+    tmp_path: Path, docker: Docker, home: HomeAssistant
+) -> None:
+    stack = make(docker, home)
+    first = stack.install(tmp_path)
+    stack.stop(tmp_path)
+    repeat = "Run setup with the managed home stack again."
+    advice = (
+        "Starting never downloads anything: run setup with the managed home stack again, which "
+        "downloads what is missing."
+    )
+
+    # Without the image of Home Assistant, in which Pebbo's own containers run too, nothing starts.
+    docker.images.discard(images.HOME_ASSISTANT.reference)
+    with pytest.raises(HomeStackError) as raised:
+        stack.start(tmp_path)
+    assert str(raised.value) == (
+        "The image of Home Assistant is not on this computer any more, so the stack cannot start "
+        f"completely. {BOTH} were not started. {advice}"
+    )
+    (check,) = [check for check in stack.check(tmp_path) if check.id == "home_stack_services"]
+    assert check.message.endswith("The image of Home Assistant is not on this computer any more.")
+    assert check.fix == repeat
+    assert [check.id for check in stack.check(tmp_path)].count("home_stack_network") == 0
+
+    # Without the image of Music Assistant, the rest starts on its sealed network.
+    docker.images = {images.HOME_ASSISTANT.reference}
+    with pytest.raises(HomeStackError) as raised:
+        stack.start(tmp_path)
+    assert str(raised.value) == (
+        "The image of Music Assistant is not on this computer any more, so the stack cannot start "
+        f"completely. {advice}"
+    )
+    assert docker.containers[HOME_ASSISTANT]["State"] == "running" and docker.compose("stop") == [[]]
+
+    assert len([line for line in docker.calls if line[1] == "pull"]) == 2  # those of the installation
+    assert stack.install(tmp_path) == first
+    assert all(container["State"] == "running" for container in docker.containers.values())
 
 
 # --- the first run of Home Assistant ---
@@ -1241,6 +1447,15 @@ def test_start_reconnects_services_that_outlived_their_network(
     stack.start(tmp_path)
     assert len(docker.compose("restart")) == 1
 
+    # A sandbox that ended and only comes back with this start: the same, and install as well.
+    for action in (stack.start, stack.install):
+        docker.containers[SANDBOX].update(State="exited", Health="")
+        ups, restarts = len(docker.compose("up")), len(docker.compose("restart"))
+        action(tmp_path)
+        assert docker.compose("restart")[restarts:] == [[HOME_ASSISTANT, MUSIC_ASSISTANT]]
+        assert len(docker.compose("up")) == ups + 2  # the second waits for the restarted services
+        assert all(service.ready for service in stack.status(tmp_path))
+
 
 def test_restart_refuses_a_configuration_with_errors(
     tmp_path: Path, docker: Docker, home: HomeAssistant
@@ -1322,6 +1537,77 @@ def test_a_restore_that_fails_leaves_the_data_and_starts_the_services_again(
     assert all(container["State"] == "running" for container in docker.containers.values())
 
 
+@pytest.mark.parametrize(
+    "printed",
+    [
+        '{"error": "The snapshot could not be put in place (PermissionError).", "intact": false}',
+        '{"error": "A tool that does not say whether the data is as it was."}',
+        "",  # the tool ended without a word
+    ],
+)
+def test_a_restore_that_may_have_left_half_the_data_starts_nothing(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, printed: str
+) -> None:
+    stack = make(docker, home)
+    stack.install(tmp_path)
+    name = stack.snapshot(tmp_path)
+    starts, ups = len(docker.compose("start")), len(docker.compose("up"))
+    docker.tool_printed = printed
+
+    with pytest.raises(HomeStackError) as raised:
+        stack.restore(tmp_path, name)
+
+    shown = str(raised.value)
+    assert f"{BOTH} stay stopped, because it is not certain that their data is complete." in shown
+    assert "move every folder whose name starts with .restore- out of the home stack's folder" in shown
+    assert (len(docker.compose("start")), len(docker.compose("up"))) == (starts, ups)
+    assert [docker.containers[name]["State"] for name in (HOME_ASSISTANT, MUSIC_ASSISTANT)] == ["exited"] * 2
+
+
+def test_nothing_starts_while_a_restore_is_unfinished(
+    tmp_path: Path, docker: Docker, home: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stack = make(docker, home)
+    first = stack.install(tmp_path)
+    directory = tmp_path / "home-stack"
+    name = stack.snapshot(tmp_path)
+    real, count = os.replace, [0]
+
+    def replace(source: Any, target: Any) -> None:
+        count[0] += 1
+        if count[0] in (4, 5):  # the second folder cannot be put in place, nor the first taken back
+            raise PermissionError("synthetic")
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(HomeStackError, match="stay stopped"):
+        stack.restore(tmp_path, name)
+    monkeypatch.setattr(os, "replace", real)
+    ups = len(docker.compose("up"))
+    left = ".restore-20270101T000003Z"
+    assert (directory / left).is_dir() and not (directory / "music-assistant").exists()
+
+    said = f"A restore did not finish ({left} is still there), so the data of {BOTH} may be incomplete."
+    for action in ("start", "install", "restart"):
+        with pytest.raises(HomeStackError) as raised:
+            getattr(stack, action)(tmp_path)
+        assert str(raised.value).startswith(f"{said} Nothing was started. Restore a snapshot, or ")
+    assert len(docker.compose("up")) == ups and docker.compose("restart") == []
+    (check,) = [check for check in stack.check(tmp_path) if check.id == "home_stack_data"]
+    assert (check.status, check.message) == ("error", said)
+    assert check.fix.endswith("Then start the stack.")
+
+    # Restoring a snapshot completes the data, keeps what the unfinished attempt left, and starts.
+    stack.restore(tmp_path, name)
+    assert not list(directory.glob(".restore-*"))
+    (kept,) = (directory / "replaced").glob("*/restore-20270101T000003Z")
+    assert kept.is_dir() and kept.parent.name > "20270101T000003Z"
+    assert (directory / "music-assistant").is_dir()
+    assert all(container["State"] == "running" for container in docker.containers.values())
+    assert "home_stack_data" not in [check.id for check in stack.check(tmp_path)]
+    assert stack.install(tmp_path) == first
+
+
 @contextlib.contextmanager
 def tarfile_names(path: Path) -> Iterator[list[str]]:
     import tarfile
@@ -1331,6 +1617,66 @@ def tarfile_names(path: Path) -> Iterator[list[str]]:
 
 
 # --- Home Assistant's local API ---
+
+
+class Listener:
+    """A program on a loopback port that is not Home Assistant, and everything that reached it."""
+
+    def __init__(self) -> None:
+        self.port = 0
+        # Each request as its method, its path, its Authorization header and its body.
+        self.requests: list[tuple[str, str, str | None, bytes]] = []
+        # Answers with this status and points to ``location``, except for the paths in ``served``.
+        self.status = 200
+        self.location = ""
+        self.served: set[str] = set()
+
+    def paths(self) -> set[str]:
+        return {path for _, path, _, _ in self.requests}
+
+
+def _listening(stack: contextlib.ExitStack) -> Listener:
+    state = Listener()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+        def _answer(self) -> None:
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            state.requests.append((self.command, self.path, self.headers.get("Authorization"), body))
+            onward = bool(state.location) and self.path not in state.served
+            self.send_response(state.status if onward else 200)
+            if onward:
+                self.send_header("Location", state.location + self.path)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "2")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"{}")
+            self.close_connection = True
+
+        do_GET = _answer
+        do_POST = _answer
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    state.port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+    stack.callback(server.server_close)
+    stack.callback(server.shutdown)
+    return state
+
+
+@pytest.fixture
+def elsewhere() -> Iterator[tuple[Listener, Listener]]:
+    """A listener that sends every request on, and the one it points to. Both on loopback."""
+    with contextlib.ExitStack() as stack:
+        target, first = _listening(stack), _listening(stack)
+        first.status, first.location = 307, f"http://127.0.0.1:{target.port}"
+        yield first, target
 
 
 def test_the_client_never_uses_a_proxy(home: HomeAssistant, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1347,6 +1693,79 @@ def test_the_client_never_uses_a_proxy(home: HomeAssistant, monkeypatch: pytest.
         "integration": False,
     }
     assert responds(home.port, "/manifest.json") and not responds(home.port, "/missing")
+    # A request with JSON, one with a form and one with a token.
+    access, refresh = client.tokens(client.create_owner("Owner", "owner", "a synthetic password", "en"))
+    client.finish_onboarding(access)
+    client.revoke(refresh)
+    assert home.onboarded and home.revoked == [refresh]
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_no_request_follows_a_redirect_so_no_secret_reaches_another_target(
+    elsewhere: tuple[Listener, Listener], status: int
+) -> None:
+    first, target = elsewhere
+    first.status = status
+    client = Client(first.port, timeout=5.0)
+    token = "synthetic-token-" + "t" * 40
+
+    assert not responds(first.port, "/manifest.json") and not client.ready()
+    assert not client.token_valid(token)
+    assert client.configuration(token) == {}
+    assert client.set_region(token, "Europe/Zurich", "en") is False
+    client.revoke("synthetic-refresh-token")
+    refused: list[Callable[[], object]] = [
+        client.onboarding,
+        lambda: client.create_owner("Owner", "owner", "a synthetic password", "en"),
+        lambda: client.sign_in("owner", "a synthetic password"),
+        lambda: client.tokens("synthetic-code"),
+        lambda: client.finish_onboarding(token),
+        lambda: client.enable_mcp(token),
+        lambda: client.long_lived_tokens(token),
+        lambda: client.long_lived_token(token, "Pebbo 0a1b2c3d"),
+        lambda: client.delete_token(token, "synthetic-id"),
+    ]
+    for call in refused:
+        with pytest.raises(HomeAssistantError):
+            call()
+
+    # Everything went to the loopback port that was asked, and ended there.
+    assert target.requests == []
+    asked = {"/manifest.json", "/api/", "/api/config", "/api/onboarding", "/api/onboarding/users"}
+    asked |= {"/auth/login_flow", "/auth/token", "/auth/revoke", "/api/onboarding/integration"}
+    asked |= {"/api/config/config_entries/flow", "/api/websocket"}
+    assert first.paths() == asked
+    assert f"Bearer {token}" in {authorization for _, _, authorization, _ in first.requests}
+
+
+def test_plan_follows_no_redirect_with_pebbos_token(
+    tmp_path: Path, docker: Docker, elsewhere: tuple[Listener, Listener], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, target = elsewhere
+    first.served = {"/manifest.json"}  # looks like Home Assistant until it is asked for more
+    settings = Settings(port=first.port)
+    directory = tmp_path / "home-stack"
+    layout.write(directory, settings, "20270101T000001Z")
+    token = "synthetic-token-" + "t" * 40
+    (directory / "secrets" / "home-assistant-token").write_text(token + "\n", encoding="utf-8")
+    # Music Assistant's port is fixed, so nothing here asks it. Home Assistant's is asked for real.
+    monkeypatch.setattr(
+        stack_module,
+        "responds",
+        lambda port, path, timeout=5.0: port == 8095 or responds(port, path, timeout),
+    )
+    stack = HomeStack(settings, runner=docker, endpoint=lambda: ENDPOINT, has_docker=lambda: True)
+    before = tree(tmp_path)
+
+    # A redirect is not a yes: the token counts as not accepted, and nothing is followed.
+    assert stack.plan(tmp_path) == [
+        "Give Pebbo a new access token for Home Assistant, because it has no valid one."
+    ]
+    assert [(path, authorization) for _, path, authorization, _ in first.requests] == [
+        ("/manifest.json", None),
+        ("/api/", f"Bearer {token}"),
+    ]
+    assert target.requests == [] and docker.calls == [] and tree(tmp_path) == before
 
 
 def test_the_client_reports_a_home_assistant_that_is_not_there(home: HomeAssistant) -> None:

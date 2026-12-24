@@ -5,7 +5,11 @@ sending a single packet, that this network has no route to the internet and that
 outside the stack are not handed to a resolver. The services start only after it passed.
 
     netcheck.py           print the report as JSON, exit 0 if the network is sealed, else 1
-    netcheck.py --hold    the same, then keep the network alive until the container stops
+    netcheck.py --hold    the same, then keep the network alive and keep checking it
+
+While it holds the network, the probe repeats its check every few seconds and ends with exit
+code 1 as soon as the network is no longer sealed. The network belongs to this container, so
+it is meant to go away with it rather than stay open.
 """
 
 from __future__ import annotations
@@ -25,6 +29,8 @@ from typing import Any
 PROBES = ("192.0.2.1", "198.51.100.1", "203.0.113.1", "2001:db8::1")
 EMBEDDED_RESOLVER = "127.0.0.11"
 RESOLV_CONF = Path("/etc/resolv.conf")
+# Seconds between two checks while the network is held.
+HOLD_INTERVAL = 5.0
 
 
 def has_route(address: str) -> bool:
@@ -88,18 +94,35 @@ def report(resolv_conf: str, route: Callable[[str], bool] = has_route) -> dict[s
 
 
 def main(
-    arguments: Sequence[str], resolv_conf: Path = RESOLV_CONF, route: Callable[[str], bool] = has_route
+    arguments: Sequence[str],
+    resolv_conf: Path = RESOLV_CONF,
+    route: Callable[[str], bool] = has_route,
+    wait: Callable[[float], bool] | None = None,
 ) -> int:
-    try:
-        text = resolv_conf.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        text = ""
-    result = report(text, route)
+    """Print the verdict and return the exit code.
+
+    ``wait`` pauses between two checks of ``--hold`` and returns true to end holding. By
+    default nothing ends it but the end of the container.
+    """
+
+    def verdict() -> dict[str, Any]:
+        try:
+            text = resolv_conf.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        return report(text, route)
+
+    result = verdict()
     print(json.dumps(result), flush=True)
     if not result["sealed"]:
         return 1
     if "--hold" in arguments:
-        threading.Event().wait()
+        wait = wait or threading.Event().wait
+        while not wait(HOLD_INTERVAL):
+            result = verdict()
+            if not result["sealed"]:
+                print(json.dumps(result), flush=True)
+                return 1
     return 0
 
 

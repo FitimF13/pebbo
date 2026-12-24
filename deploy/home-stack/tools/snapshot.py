@@ -38,7 +38,14 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 
 
 class SnapshotError(Exception):
-    """A snapshot cannot be made or restored. The message is safe to show."""
+    """A snapshot cannot be made or restored. The message is safe to show.
+
+    ``intact`` says whether the data is exactly as it was before the attempt.
+    """
+
+    def __init__(self, message: str, intact: bool = True) -> None:
+        super().__init__(message)
+        self.intact = intact
 
 
 def _checked(name: str) -> str:
@@ -93,9 +100,11 @@ def _top_level(archive: tarfile.TarFile) -> set[str]:
 def restore(root: Path, name: str, stamp: str) -> list[str]:
     """Put a snapshot in place of the current data.
 
-    The archive is unpacked next to the data first. Only then is each current directory
-    moved to ``replaced/<stamp>/`` and the unpacked one moved in. Returns the restored
-    directories.
+    The archive is unpacked next to the data first, in ``.restore-<stamp>``. Only then is each
+    current directory moved to ``replaced/<stamp>/`` and the unpacked one moved in. Returns the
+    restored directories. ``.restore-<stamp>`` is gone afterwards, unless the restore neither
+    finished nor could put everything back: as long as such a folder exists, the data may be
+    incomplete.
     """
     source = archive_path(root, name)
     if not source.is_file():
@@ -135,18 +144,25 @@ def restore(root: Path, name: str, stamp: str) -> list[str]:
                 os.replace(root / directory, staging / directory)
             for directory in moved:
                 os.replace(kept / directory, root / directory)
-            outcome = "The data is as it was."
+            outcome, intact = "The data is as it was.", True
         except OSError:
             outcome = f"Parts of the data are in {REPLACED}/{stamp} and .restore-{stamp}."
+            intact = False
         else:
             shutil.rmtree(staging, ignore_errors=True)
             with contextlib.suppress(OSError):
                 kept.rmdir()
         raise SnapshotError(
-            f"The snapshot could not be put in place ({type(error).__name__}). {outcome}"
+            f"The snapshot could not be put in place ({type(error).__name__}). {outcome}", intact
         ) from None
     with contextlib.suppress(OSError):
         staging.rmdir()
+    # What an earlier restore that did not finish left behind is kept as well, out of the way:
+    # the data is complete again, and such a folder says that it may not be.
+    for leftover in sorted(root.glob(".restore-*")):
+        with contextlib.suppress(OSError):
+            kept.mkdir(mode=0o700, exist_ok=True)
+            os.replace(leftover, kept / leftover.name.lstrip("."))
     return directories
 
 
@@ -176,8 +192,12 @@ def main(arguments: Sequence[str], root: Path = Path("/stack")) -> int:
         else:
             result = {"snapshots": names(root)}
     except (SnapshotError, OSError) as error:
-        message = str(error) if isinstance(error, SnapshotError) else type(error).__name__
-        print(json.dumps({"error": message}), flush=True)
+        if isinstance(error, SnapshotError):
+            message, intact = str(error), error.intact
+        else:
+            # Unexpected. Making a snapshot only reads the data; a restore may have moved it.
+            message, intact = type(error).__name__, options.command != "restore"
+        print(json.dumps({"error": message, "intact": intact}), flush=True)
         return 1
     print(json.dumps(result), flush=True)
     return 0

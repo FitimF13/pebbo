@@ -2,7 +2,8 @@
 
 Everything here talks to Home Assistant on this computer's loopback address, the way its own
 web page does: create the first account, fetch an access token for Pebbo and switch on the MCP
-server. Proxies from the environment are never used, and no password or token is ever logged.
+server. No request uses a proxy or follows a redirect: whatever answers on the port, a token
+or password is only ever sent to that loopback address. None of them is ever logged.
 """
 
 from __future__ import annotations
@@ -14,11 +15,10 @@ import json
 import os
 import socket
 import struct
-import urllib.error
 import urllib.parse
-import urllib.request
 from typing import Any
 
+from pebbo import local_http
 from pebbo.homestack.layout import LOOPBACK
 
 _WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -110,13 +110,15 @@ class _WebSocket:
 
 
 def responds(port: int, path: str, timeout: float = 5.0) -> bool:
-    """Whether a service on this computer's loopback address answers a page with 200."""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    """Whether a service on this computer's loopback address answers a page with 200.
+
+    A redirect is not followed and counts as no answer.
+    """
     try:
-        with opener.open(f"http://{LOOPBACK}:{port}{path}", timeout=timeout) as response:
-            return bool(response.status == 200)
-    except (OSError, ValueError, http.client.HTTPException):
+        status, _ = local_http.request(f"http://{LOOPBACK}:{port}{path}", timeout=timeout)
+    except (OSError, ValueError):
         return False
+    return status == 200
 
 
 class Client:
@@ -126,8 +128,6 @@ class Client:
         self.port = port
         self.url = f"http://{LOOPBACK}:{port}"
         self._timeout = timeout
-        # Never through a proxy, whatever the environment says.
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     @property
     def _client_id(self) -> str:
@@ -142,29 +142,45 @@ class Client:
         form: dict[str, str] | None = None,
         token: str | None = None,
     ) -> tuple[int, Any]:
-        """Send one request. Returns the status and the decoded JSON, if there is any."""
+        """Send one request. Returns the status and the decoded JSON, if there is any.
+
+        The address is always ``http://127.0.0.1:<port>``. No proxy is used, and a redirect is
+        an answer like any other: it is never followed, so nothing sent here, a token least of
+        all, can reach another target.
+        """
+        if (method == "GET") != (body is None and form is None):
+            raise ValueError("A GET has no body, and a POST needs one.")
         headers = {"Accept": "application/json"}
-        data = None
-        if body is not None:
-            data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
-        elif form is not None:
-            data = urllib.parse.urlencode(form).encode()
-            headers["Content-Type"] = "application/x-www-form-urlencoded"
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"
-        # The address is always http://127.0.0.1:<port>, built above.
-        request = urllib.request.Request(self.url + path, data, headers, method=method)  # noqa: S310
         try:
-            with self._opener.open(request, timeout=self._timeout) as response:
-                status, raw = response.status, response.read(_MAX_MESSAGE)
-        except urllib.error.HTTPError as error:
-            status, raw = error.code, error.read(_MAX_MESSAGE)
+            if form is not None:
+                status, raw = self._post_form(path, form, headers)
+            else:
+                status, raw = local_http.request(
+                    self.url + path, body, timeout=self._timeout, headers=headers
+                )
         except (OSError, ValueError, http.client.HTTPException):
             raise HomeAssistantError("Home Assistant does not answer on this computer.") from None
         try:
             return status, json.loads(raw) if raw else None
         except ValueError:
             return status, None
+
+    def _post_form(self, path: str, form: dict[str, str], headers: dict[str, str]) -> tuple[int, bytes]:
+        """POST a form, which Home Assistant's token endpoint insists on.
+
+        ``pebbo.local_http`` sends JSON only. This follows the same rules with a plain
+        connection to the loopback address: no proxy, and no redirect is followed.
+        """
+        connection = http.client.HTTPConnection(LOOPBACK, self.port, timeout=self._timeout)
+        try:
+            sent = {**headers, "Content-Type": "application/x-www-form-urlencoded"}
+            connection.request("POST", path, urllib.parse.urlencode(form).encode(), sent)
+            response = connection.getresponse()
+            return response.status, response.read(_MAX_MESSAGE)
+        finally:
+            connection.close()
 
     def ready(self) -> bool:
         """Whether the web page is served, which needs no sign-in."""

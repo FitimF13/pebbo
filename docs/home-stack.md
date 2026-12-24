@@ -10,7 +10,7 @@ An owner who already runs Home Assistant or Music Assistant keeps using it: conn
 
 | Container | Image | Task | Network |
 | --- | --- | --- | --- |
-| `sandbox` | Home Assistant image, Pebbo's `netcheck.py` | Owns the network the two services share. Proves on every start, and every 10 seconds after, that this network has no route out | `sealed` |
+| `sandbox` | Home Assistant image, Pebbo's `netcheck.py` | Owns the network the two services share. Checks on every start, and every few seconds while it runs, that this network has no route out, and ends when it has one | `sealed` |
 | `homeassistant` | Home Assistant | Smart home hub with its MCP server | Shares `sandbox` |
 | `music-assistant` | Music Assistant | Music server | Shares `sandbox` |
 | `gateway` | Home Assistant image, Pebbo's `forward.py` | Passes `127.0.0.1:8123` and `127.0.0.1:8095` of the computer on to the two services, byte for byte | `edge` and `sealed` |
@@ -65,7 +65,7 @@ Music Assistant's dependencies contain no telemetry library. Home Assistant's er
 
 Blocked calls show up as errors in the logs of both services. That is expected.
 
-**Not covered.** Docker itself is the owner's program. Docker Desktop has its own usage statistics and update checks, which Pebbo neither reads nor changes. Pebbo never changes Docker's settings, the firewall, the router or the host.
+**Not covered.** Docker itself is the owner's program. Docker Desktop has its own usage statistics and update checks, which Pebbo neither reads nor changes. If the owner gave the Docker engine a proxy, the image downloads of `install` go through it. Pebbo never changes Docker's settings, the firewall, the router or the host.
 
 ### The browser is outside the sealed stack
 
@@ -86,11 +86,33 @@ To learn what a page would ask, keep the computer offline, open the browser's de
 
 1. **No route.** `homeassistant` and `music-assistant` have no network of their own. They join the network of `sandbox`, which is attached to a single Docker network marked `internal`: it has no gateway to the outside.
 2. **No resolver.** `sandbox` runs with `dns: 127.0.0.1`. Docker's own resolver still answers the names of the stack's containers, but has nowhere to pass other names on to, so a name cannot leave through the computer's DNS either.
-3. **Proven before anything starts.** `sandbox` runs `netcheck.py`, which asks the kernel for a route to four addresses reserved for documentation (RFC 5737 and RFC 3849) and reads Docker's resolver file. Asking for a route sends no packet. If a route or an outside resolver exists, `sandbox` exits, never becomes healthy, and Compose does not start the two services (`depends_on: service_healthy`).
-4. **Checked again from outside.** After every start, and in every `check`, Pebbo asks Docker itself: the network must be `Internal`, `sandbox` must be attached to it alone with the loopback resolver, both services must share exactly that container's network, run unprivileged and publish no port, and `gateway` must publish on `127.0.0.1` only. If anything differs after a start, Pebbo stops both services again and reports what it found.
-5. **Local-only access.** `gateway` is the only container with published ports. It is the only one on a network with a way out, runs Pebbo's forwarder as an unprivileged user on a read-only file system, and connects to nothing but the two services.
-6. **Least privileges.** Every container drops all capabilities and forbids new privileges. Home Assistant gets back `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID` and `SETUID` for its init system, Music Assistant `CHOWN`, `DAC_OVERRIDE` and `FOWNER`, the snapshot tool `DAC_OVERRIDE`. Nothing is privileged, nothing uses the host's network, no device and no Docker socket is passed in.
-7. **No silent download.** Every service has `pull_policy: never` and Pebbo starts with `--pull never`. Images are downloaded only by `install`, one explicit `docker pull` per pinned digest, from `ghcr.io` and `pkg-containers.githubusercontent.com`.
+3. **Checked before anything starts.** `sandbox` runs `netcheck.py`, which asks the kernel for a route to four addresses reserved for documentation (RFC 5737 and RFC 3849) and reads Docker's resolver file. Asking for a route sends no packet. If a route or an outside resolver exists, `sandbox` exits, never becomes healthy, and Compose does not start the two services (`depends_on: service_healthy`).
+4. **Checked again while it runs.** `sandbox` repeats the same check every 5 seconds and ends with an error at the first one that fails. See [When the seal is checked](#when-the-seal-is-checked) for what that does and does not achieve.
+5. **Checked from outside, and stopped.** In `install`, `start`, `restart` and `restore`, and in every `check`, Pebbo asks Docker itself: the network must be `Internal`, `sandbox` must have passed its check and be attached to that network alone with the loopback resolver, both services must share exactly that container's network, run unprivileged, publish no port and have no proxy in their environment, and `gateway` must publish on `127.0.0.1` only. If any of this is not shown, the four commands first stop both services, whether they were started a moment ago or ran before, and only then look for the reason and report it.
+6. **No proxy handed on.** Docker's client copies the proxy settings of its own configuration (`proxies` in `config.json`) into the environment of every container it creates, unless the service sets the variable itself (read in Compose 2.39.1, `pkg/compose/create.go`, and Docker CLI 28.3.2, `ParseProxyConfig`). Every service of the stack therefore sets `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `FTP_PROXY` and `ALL_PROXY`, in both spellings, to nothing, and the two services' health checks ask their own port without any proxy.
+7. **Local-only access.** `gateway` is the only container with published ports. It is the only one on a network with a way out, runs Pebbo's forwarder as an unprivileged user on a read-only file system, and connects to nothing but the two services.
+8. **Least privileges.** Every container drops all capabilities and forbids new privileges. Home Assistant gets back `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID` and `SETUID` for its init system, Music Assistant `CHOWN`, `DAC_OVERRIDE` and `FOWNER`, the snapshot tool `DAC_OVERRIDE`. Nothing is privileged, nothing uses the host's network, no device and no Docker socket is passed in.
+9. **No silent download.** Every service has `pull_policy: never` and Pebbo starts with `--pull never`. Images are downloaded only by `install`, one explicit `docker pull` per pinned digest, from `ghcr.io` and `pkg-containers.githubusercontent.com`.
+
+### When the seal is checked
+
+A seal that held at the start can be lost later, for example when someone attaches `sandbox` to a second network by hand. This is what looks at it, when, and what follows. The last column says what stands behind each line today.
+
+| When | Who checks | If the network is not shown to be sealed | Shown by |
+| --- | --- | --- | --- |
+| Every start of `sandbox` | `netcheck.py` inside | `sandbox` ends. Compose does not start the two services | Tests of the script with routes and resolver files the test supplies. On a real engine: trial run |
+| Every 5 seconds while `sandbox` runs | `netcheck.py` inside | `sandbox` ends with an error. Docker starts it again, and it ends again as long as the fault remains | The same tests. **Not shown: what this does to the two services**, see below |
+| Every 10 seconds | Docker's health check, the same script | After three failures Docker marks `sandbox` unhealthy. Docker stops nothing because of that | Read in the compose file |
+| `install`, `start`, `restart`, `restore` | Pebbo, from outside | Both services are stopped with 30 seconds to end instead of their usual minutes. Then the reason is reported. `restart` restarts nothing on such a network | Tests with a recorded Docker |
+| `check`, which `pebbo doctor` will show | Pebbo, from outside | Changes nothing. Reports `home_stack_network`; if the two services run, it says so and names `stop` as the next step | Tests with a recorded Docker |
+
+What is and is not promised:
+
+- **Between two of its own commands, nothing of Pebbo watches the stack.** Pebbo has no process that follows a running stack. Whether a fault is noticed in between rests on `sandbox` alone.
+- **What the end of `sandbox` does to the two services is expected, not shown.** The shared network belongs to `sandbox`. When that container ends, Docker takes its network connections away, and containers that joined it keep running without any connection until they are restarted; `start` does that once the network is sealed again. This follows from how Docker shares a container's network, but no test here runs a real engine, so it is part of the [trial run](#trial-run-with-the-real-images). Until it is recorded, count on a seal lost while the stack runs being ended for certain only by Pebbo's next `install`, `start`, `restart` or `restore`.
+- **Up to the next check, a lost seal is open.** That is about 5 seconds plus the time the check takes inside the container, and until the next command when only Pebbo's outside check applies.
+- **If stopping fails,** the message says that the services could not be stopped and may still run with a way out. It never says "stopped" without having asked Docker again.
+- **Who may use Docker on this computer can undo all of it.** The stack defends against services that call out, not against an account with access to Docker.
 
 ### Only this computer's own Docker
 
@@ -120,6 +142,8 @@ The compose file is written from code with every value in place, so nothing is r
 
 Pebbo deletes nothing. It never runs `docker compose down`, removes no volume, image or container, and keeps the previous version of everything it replaces.
 
+**Replacing Pebbo's files.** Each new file is first written completely next to the one in use. Only then is the earlier version copied to `replaced/<time>/` and the new one put in its place in one step, the compose file last. A file in use is never missing or half written, also when the disk fills up on the way.
+
 **Access rights.** The stack's folder and `secrets/`, `backups/` and `replaced/` are created for the owner's account only (mode 0700), every file in `secrets/` and every snapshot with mode 0600. `install` closes these folders again if they were opened, and `check` reports `home_stack_privacy` when another account could enter one. The containers are not affected, because Docker mounts each folder and file by itself.
 
 - With Docker Engine on Linux, what a container writes belongs to root: Home Assistant's data, the snapshots and what a restore moved aside. Copying a snapshot elsewhere needs `sudo`.
@@ -148,7 +172,7 @@ uv run python -m pebbo.homestack restore <name>
 
 `--data-dir` chooses another data directory, `--port` another port for Home Assistant, `--timezone` and `--language` the region of a new Home Assistant. No command prints a password or a token.
 
-`plan` reads the stack's files and Docker's client settings, and asks the stack on this computer's loopback address whether it answers and still accepts Pebbo's token. It runs no Docker command. Because it does not ask the engine which images it has, it names a download whenever one is possible, with the words "unless Docker has it already".
+`plan` reads the stack's files and Docker's client settings, and asks the stack on this computer's loopback address whether it answers and still accepts Pebbo's token. It runs no Docker command. Like every request of Pebbo to the stack, these use no proxy and follow no redirect: a redirect counts as no answer, and the token is not sent anywhere else. Because it does not ask the engine which images it has, it names a download whenever one is possible, with the words "unless Docker has it already".
 
 `install` is safe to repeat: it completes what is missing, keeps data and changes, and returns the same connection. It works in this order and stops at the first step that fails:
 
@@ -156,12 +180,12 @@ uv run python -m pebbo.homestack restore <name>
 2. Download the pinned images Docker does not have. Up to here nothing is written, stopped or started, so a failed download leaves a running stack exactly as it is.
 3. For an update only: a snapshot, see [Restart, update and recovery](#restart-update-and-recovery).
 4. Write Pebbo's files and start the stack.
-5. Ask Docker whether the stack is sealed, and stop the two services again if it is not.
+5. Ask Docker whether the stack is sealed, and stop the two services if that is not shown.
 6. Prepare Home Assistant.
 
 ### What install does in Home Assistant
 
-A new Home Assistant normally asks its first questions in the browser. Pebbo answers them through Home Assistant's own local API, on the loopback address only:
+A new Home Assistant normally asks its first questions in the browser. Pebbo answers them through Home Assistant's own local API. Every request goes to `127.0.0.1` and the stack's port, uses no proxy, whatever the environment names, and follows no redirect: a password or token is sent to that address and to no other. Pebbo:
 
 1. checks that the first run is the one its files prepare: exactly the steps `user`, `core_config`, `analytics` and `integration`, with `core_config` (location) and `analytics` already done. If Home Assistant reports anything else, Pebbo creates no account and says so, because going on would lead to the steps that call out,
 2. creates the first account, `owner`, with a random password, written to `secrets/home-assistant-first-login.txt` before the account exists,
@@ -187,7 +211,7 @@ Pebbo's token belongs to this account and can be revoked on its own under profil
 
 ## Connecting Pebbo
 
-`pebbo setup` will store the connection that `install` returns. Until then, add it by hand in the control centre, tab **Integrationen**: name "Home Assistant", address `http://127.0.0.1:8123/api/mcp/assist`, and the token from `secrets/home-assistant-token`. The other steps and what Pebbo does with the tools are in [smart home and music](smart-home.md#4-add-it-in-pebbo).
+`pebbo setup` will store the connection that `install` returns. Until then, add it by hand in the control centre, section **Integrationen**: name "Home Assistant", address `http://127.0.0.1:8123/api/mcp/assist`, and the token from `secrets/home-assistant-token`. The other steps and what Pebbo does with the tools are in [smart home and music](smart-home.md#4-add-it-in-pebbo).
 
 `/api/mcp/assist` offers only the devices exposed to Assist. Do not give Pebbo `/api/mcp`, which reaches every entity.
 
@@ -209,7 +233,9 @@ In the sealed stack Music Assistant finds no speakers and reaches no music servi
 | --- | --- |
 | The computer or Docker restarted | `start`. Docker brings containers back by itself where it can; `start` completes the rest and reconnects a service that still holds on to a network that is gone |
 | Home Assistant does not come up after a change to `configuration.yaml` | `restart` checks the configuration first and names the problem. Correct the file, or `restore` a snapshot |
-| `check` reports `home_stack_network` or `home_stack_access` | The stack is not sealed. Run `install` again; it rewrites Pebbo's files and stops the services if the fault remains |
+| `check` reports `home_stack_network` or `home_stack_access` | The stack is not shown to be sealed. If the message says that the services run, `stop` the stack first. Then remove the cause, for example a network that was attached to `sandbox` by hand, and run `install` again; it rewrites Pebbo's files and leaves the two services stopped while the fault remains |
+| `check` reports `home_stack_data` | A restore did not finish, see below. `restore` a snapshot, or put the data in order and move the `.restore-<time>` folder away |
+| `start` says an image is not on this computer any more | Someone removed it in Docker. `start` never downloads; `install` downloads what is missing |
 | `check` reports `home_stack_files` | A file of Pebbo's was changed. `install` writes it again and keeps the changed one in `replaced/` |
 | `check` reports `home_stack_privacy` | Another account can enter a folder with sign-ins or snapshots. `install` closes it again |
 | `check` reports `home_stack_docker` | Docker is not running, is older than required, or is set to an engine on another computer. The message says which |
@@ -222,7 +248,10 @@ What a failure leaves behind:
 - **A download fails:** nothing was changed. A stack that ran keeps running with the versions it had.
 - **The snapshot before an update fails:** the two services start again, the files stay as they were, and nothing is updated.
 - **The new versions do not come up:** `install` names the service that is not ready and changes nothing further. The snapshot and the previous `compose.yaml` in `replaced/<time>/` are there; going back is the manual step named in the table.
+- **Pebbo's new files cannot be written,** for example because the disk is full after the snapshot: every file stays as it was, the two services start again with the versions they had, and `install` reports it.
+- **The stack is not shown to be sealed after a start:** both services are stopped, see [When the seal is checked](#when-the-seal-is-checked).
 - **A restore fails:** an archive that cannot be read or holds anything but the two data folders is refused before the data is touched. If putting the folders in place fails halfway, the restore puts back what it moved, and the services that ran before start again.
+- **A restore fails and cannot put the data back either,** or its tool ends without saying that the data is as it was: the two services **stay stopped**, because one of their folders may be missing or half in place. Nothing was deleted: the parts are in `replaced/<time>/` and in `.restore-<time>` in the stack's folder. As long as a `.restore-<time>` folder exists and a service is stopped, `start`, `restart` and `install` start nothing and say why, and `check` reports `home_stack_data`. A later restore that finishes moves such a folder to `replaced/`.
 
 A snapshot is a `tar.gz` of `homeassistant/` and `music-assistant/` without Music Assistant's cache, taken while both services are stopped, in a container without any network. Snapshots are never overwritten and never contain `secrets/`; what they do contain is described under [Files](#files). A restore unpacks next to the data first and only then swaps the folders.
 
@@ -250,16 +279,20 @@ Messages never contain a password or a token, and `Connection` hides the token i
 **What they show**
 
 - the compose project: pinned digests, loopback-only ports, the internal network, capabilities, no download on start, and that the YAML Pebbo writes reads back as the same data,
-- the three container scripts on loopback and temporary folders: relaying, the isolation verdicts, snapshots and restores, including archives that reach outside or end early and a restore that fails halfway,
+- the three container scripts on loopback and temporary folders: relaying, the isolation verdicts, a probe that ends when the network it holds gets a route or another resolver, snapshots and restores, including archives that reach outside or end early, a restore that fails halfway and one that cannot be undone,
+- writing the stack's files: a write that fails for any file, and a swap that fails in the middle, leave every file present and complete,
 - the choice of engine: every form of `DOCKER_HOST`, `DOCKER_CONTEXT` and client configuration that is accepted or refused, that every command line carries `--host`, that a command inherits no setting for another engine, and that with a remote engine set not a single Docker command runs,
-- the lifecycle of `HomeStack`: plan without any Docker command, install, repeat, an engine that is too old, a first run that is not the prepared one, an interrupted install, a lost or revoked token next to tokens with similar names, an unsealed network, an update with a failing download or a failing snapshot, stop, start, restart, snapshot, restore and the command line,
-- access rights of folders, sign-ins and snapshots, on systems with POSIX rights.
+- the lifecycle of `HomeStack`: plan without any Docker command, install, repeat, an engine that is too old, a first run that is not the prepared one, an interrupted install, a lost or revoked token next to tokens with similar names, an unsealed network, a seal that is lost while the stack runs (stopped by `start`, `install` and `restart`, reported by `check`), services that cannot be stopped, an image that is gone, a proxy setting handed on by Docker, an update with a failing download, a failing snapshot or files that cannot be written, a restore that may have left half the data, stop, start, restart, snapshot, restore and the command line,
+- Home Assistant's local API: against a listener on loopback that answers every request with a redirect to a second one, no request arrives at the second, for every call Pebbo makes and for `plan` with a stored token; and proxy variables in the environment are ignored,
+- access rights of folders, sign-ins and snapshots, on systems with POSIX rights. These three tests are skipped on Windows.
 
 **What they cannot show**
 
 - that the real containers start with the reduced capabilities, and that Music Assistant's health check finds `python` and `/info` in its image,
 - that the network is sealed on a real engine. The route probe is tested with routes that the test supplies and against the loopback address; only the trial run proves it inside the sealed network,
 - that Docker reports a shared network in the form Pebbo compares (`container:<id>`),
+- that the two services lose their network when `sandbox` ends, and how fast Docker stops them when Pebbo asks,
+- that Compose leaves the empty proxy variables in place. That was read in its source, not run,
 - that Home Assistant accepts the prepared first run and adds its MCP server with the empty form Pebbo sends. The stand-in follows the audited source of Home Assistant 2026.12.2, including its refusal of a second token with the same name, but it is not Home Assistant,
 - that a pin is old enough at any later time. That test compares the dates recorded at the audit,
 - anything about a browser.
@@ -290,23 +323,33 @@ Record, with the Docker and Compose versions and the platform:
 6. that the stack comes back after Docker restarts, with `start` at the latest,
 7. on a Linux host with SELinux, whether the folders mount without a label option,
 8. from another computer on the same network, that neither port answers,
-9. from inside `sandbox`, whether a test listener of the computer on every address answers on the address of the stack's own network.
+9. from inside `sandbox`, whether a test listener of the computer on every address answers on the address of the stack's own network,
+10. with a Docker client configuration in a temporary `DOCKER_CONFIG` folder that names a proxy at a documentation address: that `docker inspect` shows the proxy variables of all four containers empty and that every check is still `ok`.
 
-Then the browser steps, **with the computer offline** as described under [The browser is outside the sealed stack](#the-browser-is-outside-the-sealed-stack):
+Then, **with the computer offline** (cable unplugged, Wi-Fi off), the loss of the seal while the stack runs. Attach `sandbox` to Docker's default network by hand (`docker network connect bridge <container of sandbox>`) and record:
 
-10. that signing in works with the first password, and that linking Music Assistant in Home Assistant works with `http://127.0.0.1:8095`,
-11. the list of requests to other hosts that the network panel shows as failed, for each page that was opened.
+11. how long it takes until `sandbox` ends, and whether the two services then have no network connection left: neither port answers on `127.0.0.1`,
+12. what `check` reports, and that `start` stops both services and names the route,
+13. after `docker network disconnect bridge <container of sandbox>`, that `start` brings the stack back and every check is `ok`.
+
+Then the browser steps, also **with the computer offline**, as described under [The browser is outside the sealed stack](#the-browser-is-outside-the-sealed-stack):
+
+14. that signing in works with the first password, and that linking Music Assistant in Home Assistant works with `http://127.0.0.1:8095`,
+15. the list of requests to other hosts that the network panel shows as failed, for each page that was opened.
 
 ## Limits
 
 Not started and not measured yet:
 
-- **The real start.** See the trial run and "What they cannot show" above. If Docker behaved differently from its documentation, the stack would refuse to start; it would not start unsealed.
+- **The real start.** See the trial run and "What they cannot show" above. If Docker behaved differently from its documentation at a start, the stack would refuse to start; it would not start unsealed.
+- **A seal lost while the stack runs.** What is checked when, and what is only expected of Docker, is under [When the seal is checked](#when-the-seal-is-checked).
 
 By design, for now:
 
 - **No protection of the browser.** The stack seals containers. What a browser requests while it shows the two pages is outside it, see [The browser is outside the sealed stack](#the-browser-is-outside-the-sealed-stack).
+- **Nothing of Pebbo watches a running stack.** Pebbo checks the seal when one of its commands runs, not in between.
 - **Everything on this computer reaches the two ports.** Loopback keeps other computers out, not other accounts or programs on the same one. Home Assistant asks for a sign-in; Music Assistant is open until its first account exists.
+- **Pebbo cannot tell who answers on the port.** A program on this computer that took Home Assistant's port while the stack was stopped would receive what Pebbo sends there, its token included. It goes to that loopback port and no further.
 - **The computer itself may be reachable from the containers.** An internal Docker network has no route out, but its containers can still address the computer on that network's own bridge. A service of the computer that listens on every address may answer there. Pebbo does not change the firewall to prevent it.
 - **A local socket that leads elsewhere.** Pebbo accepts a local socket or pipe as this computer's Docker. It cannot see whether another program passes that socket on to another computer.
 - **No devices and speakers on the home network yet.** A sealed Home Assistant reaches no lamp, bridge or speaker, and Music Assistant no streaming service. Letting the stack reach chosen addresses of the home network, and USB radios for Zigbee or Z-Wave, is a separate decision with its own audit.

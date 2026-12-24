@@ -62,6 +62,14 @@ _LABELS = {
 # Top-level entries of Home Assistant's configuration that make it call out by itself.
 OUTBOUND_ENTRIES = ("default_config", "cloud", "homeassistant_alerts", "my")
 _REQUIREMENTS = "Docker Engine 28.3.3 or newer with Docker Compose 2.20 or newer"
+_BOTH = "Home Assistant and Music Assistant"
+# Seconds the two services get to end when the stack is not sealed, instead of their usual time.
+URGENT_STOP_SECONDS = 30
+_STOP_NOW = "Stop the stack now: uv run python -m pebbo.homestack stop"
+_FINISH = (
+    "Restore a snapshot, or put the data in order yourself and move every folder whose name starts "
+    "with .restore- out of the home stack's folder. Then start the stack."
+)
 _RECONNECT = (
     "Home Assistant has an account already, but Pebbo has no valid access token for it. Create a "
     "long-lived access token in Home Assistant under your profile > Security and connect it as an "
@@ -153,10 +161,40 @@ def _write_secret(path: Path, text: str) -> None:
     os.replace(partial, path)
 
 
+def _proxies(described: dict[str, Any]) -> list[str]:
+    """Proxy variables with a value in what Docker reports as a container's environment."""
+    directing = {name for name in layout.PROXY_VARIABLES if name != "NO_PROXY"}
+    found = []
+    for entry in _dig(described, "Config", "Env") or []:
+        name, _, value = str(entry).partition("=")
+        if name.upper() in directing and value:
+            found.append(name)
+    return found
+
+
+def unfinished_restores(directory: Path) -> list[str]:
+    """The folders that a restore leaves behind only when it did not finish."""
+    try:
+        return sorted(path.name for path in directory.glob(".restore-*"))
+    except OSError:
+        return []
+
+
+def _unfinished(left: list[str]) -> str:
+    return (
+        f"A restore did not finish ({', '.join(left)} is still there), so the data of {_BOTH} may be "
+        "incomplete."
+    )
+
+
 def outbound_entries(configuration: str) -> list[str]:
     """Entries in a Home Assistant configuration that load parts which call out by themselves."""
     top_level = set(re.findall(r"^([a-z0-9_]+):", configuration, re.MULTILINE))
     return [entry for entry in OUTBOUND_ENTRIES if entry in top_level]
+
+
+# Stands for a container that Docker does not list.
+_GONE = engine.Service("", "", "", "")
 
 
 class HomeStack:
@@ -322,6 +360,8 @@ class HomeStack:
                 )
             )
         items.append(self._privacy_check(directory, repeat))
+        if left := unfinished_restores(directory):
+            items.append(Check("home_stack_data", "error", _unfinished(left), _FINISH))
         try:
             docker = self._docker(data_dir)
         except HomeStackError as error:
@@ -332,15 +372,16 @@ class HomeStack:
             return [*items, Check("home_stack_docker", "error", message, fix)]
         if problem is not None:
             return [*items, Check("home_stack_docker", "error", problem, f"Install {_REQUIREMENTS}.")]
-        waiting = self._not_ready(docker)
+        found = {service.name: service for service in docker.services()}
+        waiting = [name for name in SERVICES if name not in found or not found[name].ready]
         if waiting:
-            names = ", ".join(_LABELS[name] for name in waiting)
-            return [
-                *items,
-                Check(
-                    "home_stack_services", "error", f"Not running or not ready: {names}.", self._start_fix()
-                ),
-            ]
+            message = f"Not running or not ready: {', '.join(_LABELS[name] for name in waiting)}."
+            doubts = self._doubts(docker, found) if SANDBOX in waiting else []
+            fix = "" if doubts else self._start_fix()
+            if missing := self._missing_images(docker):
+                message += f" The image of {' and of '.join(missing)} is not on this computer any more."
+                fix = "" if doubts else repeat
+            return [*items, Check("home_stack_services", "error", message, fix), *doubts]
         items.append(Check("home_stack_services", "ok", "Home Assistant and Music Assistant are running."))
         network, access = self._problems(docker)
         items.append(
@@ -359,9 +400,7 @@ class HomeStack:
 
     def start(self, data_dir: Path) -> None:
         """Start an installed stack, for example after the computer restarted."""
-        docker = self._installed(data_dir)
-        self._rejoin(docker)
-        self._up(docker)
+        self._up(self._installed(data_dir))
 
     def stop(self, data_dir: Path) -> None:
         """Stop the stack. Containers, data and images stay."""
@@ -372,7 +411,9 @@ class HomeStack:
     def restart(self, data_dir: Path) -> None:
         """Restart both services, unless Home Assistant's configuration has errors."""
         docker = self._installed(data_dir)
-        if HOME_ASSISTANT not in self._not_ready(docker):
+        self._require_complete_data(docker)
+        waiting = self._not_ready(docker)
+        if HOME_ASSISTANT not in waiting:
             verdict = docker.exec(
                 HOME_ASSISTANT,
                 *("python3", "-P", "-m", "homeassistant", "--script", "check_config", "--config", "/config"),
@@ -383,7 +424,12 @@ class HomeStack:
                     "Home Assistant's configuration has errors, so it was not restarted. Correct "
                     "configuration.yaml, or restore a snapshot, and try again."
                 )
-        if not docker.compose("restart", HOME_ASSISTANT, MUSIC_ASSISTANT, timeout=900).ok:
+        # Without a sandbox that passed its check, nothing is restarted: starting the stack
+        # below then either brings up all of it or stops the two services.
+        if (
+            SANDBOX not in waiting
+            and not docker.compose("restart", HOME_ASSISTANT, MUSIC_ASSISTANT, timeout=900).ok
+        ):
             raise HomeStackError("The home stack could not be restarted.")
         self._up(docker)
 
@@ -411,10 +457,17 @@ class HomeStack:
         done = docker.tool(SNAPSHOT, "restore", name, "--stamp", self._stamp())
         result = _last_json(done.output)
         if not done.ok or "restored" not in result:
+            message = str(result.get("error") or "The snapshot could not be restored.")
+            if result.get("intact") is not True:
+                # Nothing starts on data that may be half in place.
+                raise HomeStackError(
+                    f"{message} {_BOTH} stay stopped, because it is not certain that their data is "
+                    f"complete. What was replaced is in replaced/. {_FINISH}"
+                )
             # The data is as it was, so what ran before runs again.
             if stopped:
                 docker.compose("start", *stopped, timeout=300)
-            raise HomeStackError(str(result.get("error") or "The snapshot could not be restored."))
+            raise HomeStackError(message)
         self._up(docker)
 
     # --- parts ---
@@ -469,18 +522,87 @@ class HomeStack:
         started = (directory / HOME_ASSISTANT / ".HA_VERSION").exists()
         return started and any(image.reference not in deployed for image in images.IMAGES)
 
-    def _stop_services(self, docker: engine.Docker) -> list[str]:
-        running = [
+    def _running(self, docker: engine.Docker) -> list[str]:
+        return [
             service.name
             for service in docker.services()
             if service.name in (HOME_ASSISTANT, MUSIC_ASSISTANT) and service.state == "running"
         ]
-        if running and not docker.compose("stop", *running, timeout=600).ok:
-            raise HomeStackError("Home Assistant and Music Assistant could not be stopped.")
+
+    def _stop_services(self, docker: engine.Docker, *, urgent: bool = False) -> list[str]:
+        """Stop the two services that run and return their names.
+
+        ``urgent`` gives them seconds instead of their usual minutes: on a network that is not
+        sealed, ending quickly matters more than ending gently.
+        """
+        running = self._running(docker)
+        limit = ["--timeout", str(URGENT_STOP_SECONDS)] if urgent else []
+        if running and not docker.compose("stop", *limit, *running, timeout=600).ok:
+            raise HomeStackError(f"{_BOTH} could not be stopped.")
         return running
 
-    def _rejoin(self, docker: engine.Docker) -> None:
-        """Restart a service that still holds on to the network of a sandbox that restarted since.
+    def _contain(self, docker: engine.Docker) -> str:
+        """Stop the two services because the stack is not sealed, and say what became of them."""
+        try:
+            stopped: list[str] | None = self._stop_services(docker, urgent=True)
+        except HomeStackError:
+            stopped = None
+        if stopped is None or self._running(docker):
+            return (
+                f"{_BOTH} could not be stopped and may still run with a way out. Stop them in Docker "
+                "yourself, or stop Docker."
+            )
+        return f"{_BOTH} were stopped." if stopped else f"{_BOTH} were not started."
+
+    def _missing_images(self, docker: engine.Docker) -> list[str]:
+        """The images the installed compose file names that this computer no longer has."""
+        text = _read_text(docker.directory / layout.COMPOSE_FILE) or ""
+        wanted = dict.fromkeys(re.findall(r'^\s+image: "([^"\s]+)"$', text, re.MULTILINE))
+        names = {image.reference: image.name for image in images.IMAGES}
+        return [
+            names.get(reference, reference.split("@")[0])
+            for reference in wanted
+            if not docker.has_image(reference)
+        ]
+
+    def _doubts(self, docker: engine.Docker, found: dict[str, engine.Service]) -> list[Check]:
+        """What ``check`` says about the network while the sandbox is not ready.
+
+        Nothing, if the whole stack is stopped. Otherwise the same questions as for a running
+        stack, and plainly whether the two services run without a network that is shown to be
+        sealed.
+        """
+        running = [
+            name for name in (HOME_ASSISTANT, MUSIC_ASSISTANT) if found.get(name, _GONE).state == "running"
+        ]
+        sandbox = found.get(SANDBOX, _GONE)
+        if not running and sandbox.state != "running":
+            return []
+        network, access = self._problems(docker)
+        if not network and sandbox.health != "unhealthy":
+            return []  # Still starting, and nothing is wrong so far.
+        details = " ".join(network) or "The check inside the sealed network did not pass."
+        repeat = "Run setup with the managed home stack again."
+        if running:
+            names = " and ".join(_LABELS[name] for name in running)
+            verb = "run" if len(running) > 1 else "runs"
+            message = f"{names} {verb} although the network is not shown to be sealed. {details}"
+            items = [Check("home_stack_network", "error", message, _STOP_NOW)]
+        else:
+            items = [Check("home_stack_network", "error", details, repeat)]
+        if access:
+            items.append(Check("home_stack_access", "error", " ".join(access), repeat))
+        return items
+
+    def _require_complete_data(self, docker: engine.Docker) -> None:
+        """Refuse to start a service while a restore is unfinished: its data may be half in place."""
+        left = unfinished_restores(docker.directory)
+        if left and len(self._running(docker)) < 2:
+            raise HomeStackError(f"{_unfinished(left)} Nothing was started. {_FINISH}")
+
+    def _rejoin(self, docker: engine.Docker) -> bool:
+        """Restart a service that still holds on to the network of a sandbox that restarted since,
+        and say whether there was one.
 
         Such a service runs, but is cut off from everything, the gateway included.
         """
@@ -495,7 +617,7 @@ class HomeStack:
 
         sandbox = started(SANDBOX) if SANDBOX in found and found[SANDBOX].state == "running" else None
         if sandbox is None:
-            return
+            return False
         cut_off = []
         for name in (HOME_ASSISTANT, MUSIC_ASSISTANT):
             if name in found and found[name].state == "running":
@@ -503,7 +625,8 @@ class HomeStack:
                 if since is not None and since < sandbox:
                     cut_off.append(name)
         if cut_off and not docker.compose("restart", *cut_off, timeout=900).ok:
-            raise HomeStackError("Home Assistant and Music Assistant could not be restarted.")
+            raise HomeStackError(f"{_BOTH} could not be restarted.")
+        return bool(cut_off)
 
     def _snapshot(self, docker: engine.Docker, name: str, *, resume: bool) -> list[str]:
         """Archive the data while both services are stopped. Returns the services it stopped.
@@ -522,24 +645,46 @@ class HomeStack:
         return stopped
 
     def _up(self, docker: engine.Docker) -> None:
-        """Start the stack and confirm from the outside that it is sealed."""
+        """Start the stack and confirm from the outside that it is sealed.
+
+        The two services never keep running on a network that is not shown to be sealed,
+        whether they were started a moment ago or ran before: they are stopped first, and only
+        then is the reason looked for. Nothing starts while a restore is unfinished.
+        """
+        self._require_complete_data(docker)
         started = docker.up()
         waiting = self._not_ready(docker)
+        if SANDBOX not in waiting and self._rejoin(docker):
+            # They were restarted, so this waits for them once more.
+            started = docker.up()
+            waiting = self._not_ready(docker)
+        # Without a sandbox that passed its check, nothing shows that the network is sealed.
+        outcome = [self._contain(docker)] if SANDBOX in waiting else []
+        if (waiting or not started.ok) and (missing := self._missing_images(docker)):
+            sentences = [
+                f"The image of {' and of '.join(missing)} is not on this computer any more, so the "
+                "stack cannot start completely.",
+                *outcome,
+                "Starting never downloads anything: run setup with the managed home stack again, "
+                "which downloads what is missing.",
+            ]
+            raise HomeStackError(" ".join(sentences))
         if SANDBOX in waiting:
-            raise HomeStackError(
-                "The home stack's network is not sealed off from the internet, so Home Assistant and "
-                "Music Assistant were not started. See: docker compose logs sandbox"
-            )
+            network, _ = self._problems(docker)
+            sentences = [
+                "The home stack's network is not shown to be sealed off from the internet.",
+                *outcome,
+                *(network or ["The check inside the sealed network did not pass."]),
+                "See: docker compose logs sandbox",
+            ]
+            raise HomeStackError(" ".join(sentences))
         if waiting or not started.ok:
             names = ", ".join(_LABELS[name] for name in waiting) or "the stack"
             raise HomeStackError(f"Not ready after starting: {names}. Run pebbo doctor for details.")
         network, access = self._problems(docker)
         if network or access:
-            self._stop_services(docker)
-            raise HomeStackError(
-                "Home Assistant and Music Assistant were stopped again, because the stack is not "
-                "sealed: " + " ".join([*network, *access])
-            )
+            sentences = ["The home stack is not sealed.", self._contain(docker), *network, *access]
+            raise HomeStackError(" ".join(sentences))
 
     def _problems(self, docker: engine.Docker) -> tuple[list[str], list[str]]:
         """What Docker itself reports against the sealed network and the loopback-only access."""
@@ -558,6 +703,8 @@ class HomeStack:
         if _dig(sandbox, "HostConfig", "Dns") != [LOOPBACK]:
             network.append("Names from outside the stack would be passed on to a resolver.")
         for name in (HOME_ASSISTANT, MUSIC_ASSISTANT):
+            if name not in found:
+                continue  # Not created, so there is nothing that could be open.
             described = container(name)
             if (
                 not sandbox.get("Id")
@@ -568,8 +715,10 @@ class HomeStack:
                 access.append(f"{_LABELS[name]} does not run without privileges.")
             if _dig(described, "HostConfig", "PortBindings"):
                 access.append(f"{_LABELS[name]} publishes a port of its own.")
+            if _proxies(described):
+                network.append(f"Docker handed a proxy setting on to {_LABELS[name]}.")
         bindings = _dig(container(GATEWAY), "HostConfig", "PortBindings") or {}
-        if not bindings:
+        if GATEWAY in found and not bindings:
             access.append("The gateway publishes no port.")
         for port, targets in bindings.items():
             if any(_dig(target, "HostIp") != LOOPBACK for target in targets or [{}]):
