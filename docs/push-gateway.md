@@ -85,6 +85,8 @@ Before queueing and again before reading, `submit` chooses the earliest deadline
 
 Readers must cooperate with asyncio cancellation. A reader can supply a request or report `invalid_request`, `too_large` or `timeout`. Only the gateway can report a provider outcome. If the gateway timer cancels a read, an exception during cleanup leaves the original deadline result intact. Other reader exceptions follow the internal error path. A caller's cancellation propagates even if the reader fails during cleanup or returns a request instead.
 
+`Task.cancel()` requests a `CancelledError` on the next event loop turn. Acquiring a free place can complete without yielding. When `Task.cancelling()` is positive, `submit` yields once before admission so a pending cancellation reaches the caller before the reader runs. Catching an earlier cancellation can leave the count positive. In that case the yield completes normally and the same task can submit again. The gateway never clears the caller's cancellation count.
+
 ## Answers
 
 Every answer is `{"outcome": "<name>"}`, with `retry_after` in seconds where it helps. No answer repeats anything a client sent.

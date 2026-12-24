@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Awaitable, Callable, Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -660,6 +661,29 @@ def test_a_reader_exception_is_not_the_gateway_timer() -> None:
     reply = run(call(bench.app, credential=bench.a.credential, on_read=failed))
     assert (reply.status, reply.json) == (500, {"outcome": "internal_error"})
     assert bench.calls == 0
+
+
+def test_pending_cancellation_stops_only_the_current_submission() -> None:
+    bench = Bench(max_in_flight=1, max_in_flight_per_grant=1)
+
+    async def read() -> PushRequest:
+        with suppress(asyncio.CancelledError):
+            await asyncio.sleep(0)
+        return push()
+
+    async def scene() -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        with pytest.raises(asyncio.CancelledError):
+            task.cancel()
+            await bench.gateway.submit(bench.a.credential, read)
+        assert bench.calls == 0
+        # The caller handled the exception without clearing the cancellation count.
+        assert task.cancelling() == 1
+        assert (await bench.gateway.submit(bench.a.credential, read)).outcome is Outcome.ACCEPTED
+        assert bench.calls == 1
+
+    run(scene())
 
 
 def test_a_reader_cannot_turn_a_caller_cancellation_into_a_send() -> None:

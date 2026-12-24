@@ -162,6 +162,11 @@ class PushGateway:
 
     async def submit(self, credential: str, request: PushRequest | BodyReader) -> SendResult:
         """Reserve one place for the entire request, including reading a streamed body."""
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            # Deliver a pending cancellation before a reader can catch it. The count
+            # alone can also reflect a cancellation the caller has already handled.
+            await asyncio.sleep(0)
         if len(credential) > self.limits.max_credential_chars:
             return self._refuse(Outcome.UNAUTHORIZED)
         grant = self.grants.lookup(credential)
