@@ -3,6 +3,10 @@
 ``run_conversation`` puts the pipeline together as in the running core. The tests send what the
 voice detection and speech recognition would report, in any order and with any delay, and read
 what was played. The model is a scripted stand-in on 127.0.0.1, the audio is synthetic.
+
+What the person says reaches the pipeline step by step: each step waits until the one before was
+handled, however busy the machine is. A test about how long someone may take stops ``Stage.clock``,
+so that only the test itself lets time pass.
 """
 
 from __future__ import annotations
@@ -12,7 +16,7 @@ import contextlib
 import threading
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -23,6 +27,7 @@ from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
+    ControlFrame,
     Frame,
     InputAudioRawFrame,
     LLMContextFrame,
@@ -45,6 +50,8 @@ from pipecat.services.stt_latency import WHISPER_TTFS_P99
 from pipecat.services.tts_service import TTSService
 from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import TransportParams
+from pipecat.turns import user_turn_controller
+from pipecat.turns.user_stop import turn_analyzer_user_turn_stop_strategy
 from routine_probe import TURN_ON, SimulatedHome
 from test_turn_speakers import Voices
 
@@ -57,16 +64,86 @@ from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
-from pebbo.voice import assistant, pipeline
+from pebbo.voice import assistant, backchannel, elsewhere, floor, pipeline, turn_end
 from pebbo.voice.announce import Announcements, AnnouncementStartFrame, DiscreetTTSService
 from pebbo.voice.backchannel import SpokenTextMemory
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.models import HeardFrame
+from pebbo.voice.turn_end import TranscriptTurnStopStrategy
 
 Announcer = Callable[[str, Callable[[], bool]], Awaitable[Said]]
 LIGHT: Call = (TURN_ON, {"name": "Küchenlicht"})
 _RATE = 16_000
+
+
+class Clock:
+    """The time by which the pipeline decides that a turn is over. It runs until a test stops it."""
+
+    def __init__(self) -> None:
+        self._stopped: float | None = None
+        self._changed = asyncio.Event()
+
+    def now(self) -> float:
+        return time.monotonic() if self._stopped is None else self._stopped
+
+    # Voice detection stamps its frames with the wall clock. Here both are the same clock.
+    monotonic = time = now
+
+    def stop(self) -> None:
+        self._stopped = self.now()
+
+    async def advance(self, seconds: float) -> None:
+        """Let time pass on the stopped clock. Everything that was due by then happens."""
+        assert self._stopped is not None, "only a stopped clock can be advanced"
+        self._stopped += seconds
+        self._changed.set()
+        self._changed = asyncio.Event()
+        await asyncio.sleep(0.03)
+
+    async def sleep(self, seconds: float) -> None:
+        due = self.now() + seconds
+        while (left := due - self.now()) > 0:
+            changed = self._changed.wait()
+            if self._stopped is not None:
+                await changed
+            else:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(changed, left)
+
+    async def wait_for(self, awaitable: Awaitable[Any], timeout: float) -> Any:
+        waiting, late = asyncio.ensure_future(awaitable), asyncio.ensure_future(self.sleep(timeout))
+        try:
+            await asyncio.wait({waiting, late}, return_when=asyncio.FIRST_COMPLETED)
+            if waiting.done():
+                return waiting.result()
+            raise TimeoutError
+        finally:
+            waiting.cancel()
+            late.cancel()
+
+    def rules(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Put this clock where the pipeline measures and waits for the end of a turn."""
+
+        class Waits:
+            sleep, wait_for = self.sleep, self.wait_for
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(asyncio, name)
+
+        # Also how long speech can be the echo of a private announcement, in every conversation.
+        for module in (turn_end, turn_analyzer_user_turn_stop_strategy, floor, backchannel, elsewhere):
+            monkeypatch.setattr(module, "time", self)
+        # Pebbo's own safety window at the end of a turn waits in ``turn_end``.
+        for module in (turn_end, turn_analyzer_user_turn_stop_strategy, user_turn_controller):
+            monkeypatch.setattr(module, "asyncio", Waits())
+
+
+@dataclass
+class _Marker(ControlFrame):
+    """Follows everything sent before it through the pipeline, also through an interruption."""
+
+    interruptible: bool = field(default=False, init=False)
 
 
 class _SmartTurn:
@@ -166,10 +243,12 @@ class _Loudspeaker(BaseOutputTransport):
         super().__init__(params)
         # Every data message the pipeline hands to the connection, as the PC app would get it.
         self.sent: list[dict[str, Any]] = []
+        self.sent_at: list[float] = []
 
     async def send_message(
         self, frame: OutputTransportMessageFrame | OutputTransportMessageUrgentFrame
     ) -> None:
+        self.sent_at.append(time.perf_counter())
         self.sent.append(frame.message)
 
     async def start(self, frame: StartFrame) -> None:
@@ -254,8 +333,14 @@ class Stage:
         self.announced = 0
         self.played: list[str] = []
         self.speaking = False
+        # The time used by the pipeline is shared by every conversation of this instance.
+        self.clock: Clock = beside.clock if beside else Clock()
         self.floor = Floor()
         self.spoken = SpokenTextMemory()
+        # The frames of the person that the pipeline has handled, up to the end of the turn.
+        self._handled: set[int] = set()
+        # The markers that are on their way to the end of the pipeline.
+        self._markers: dict[int, asyncio.Event] = {}
         self.home = SlowHome()
         # What the model answers, and what a request of one kind waits for.
         self.script: dict[Kind, dict[str, Any]] = {}
@@ -310,34 +395,39 @@ class Stage:
     # The person ------------------------------------------------------------
 
     async def _hears(self, frame: Frame) -> None:
+        """Send a frame and wait until it was handled.
+
+        Voice detection overtakes a transcript that is still on its way, so on a busy machine
+        a fixed wait would let them arrive in another order than the test sent them.
+        """
         await self._microphone.queue_frame(frame)
+        await self.until(lambda: frame.id in self._handled)
+        await self.settle()
 
     async def records(self, *sounds: np.ndarray) -> None:
-        """The microphone records these sounds one after the other, at the speed they are made."""
+        """The microphone records these sounds one after the other, at the speed they are made.
+
+        Nothing is waited for, as with a real microphone: where speech begins and ends is for the
+        voice detection to find, and how long that takes is part of what such a test shows.
+        """
         samples, piece = np.concatenate(sounds), _RATE // 50
         began = time.monotonic()
         for at in range(0, len(samples), piece):
-            await self._hears(InputAudioRawFrame(samples[at : at + piece].tobytes(), _RATE, 1))
+            frame = InputAudioRawFrame(samples[at : at + piece].tobytes(), _RATE, 1)
+            await self._microphone.queue_frame(frame)
             await asyncio.sleep(max(0.0, began + (at + piece) / _RATE - time.monotonic()))
 
     async def start_speaking(self) -> None:
-        await self._hears(VADUserStartedSpeakingFrame())
-        # On a busy machine the frame can take longer to arrive than a fixed wait.
-        await self.until(lambda: self.floor._speaking)
-        await self.settle()
+        await self._hears(VADUserStartedSpeakingFrame(timestamp=self.clock.now()))
 
     async def stop_speaking(self, who: int, seconds: float = 2.0) -> None:
         samples = np.full(int(SAMPLE_RATE * seconds), who * 3277, dtype=np.int16)
         await self._hears(InputAudioRawFrame(samples.tobytes(), SAMPLE_RATE, 1))
-        await self.settle()
-        await self._hears(VADUserStoppedSpeakingFrame())
-        await self.until(lambda: not self.floor._speaking)
-        await self.settle()
+        await self._hears(VADUserStoppedSpeakingFrame(timestamp=self.clock.now()))
 
     async def transcript(self, text: str, *, last: bool = True) -> None:
         """What speech recognition made of the speech. Not ``last`` if there is more speech by now."""
         await self._hears(HeardFrame(text, "", "now", finalized=last))
-        await self.settle()
 
     async def say(self, who: int, text: str, seconds: float = 2.0) -> None:
         await self.start_speaking()
@@ -370,13 +460,23 @@ class Stage:
             assert time.monotonic() < deadline, f"did not happen, played: {self.played}"
             await asyncio.sleep(0.01)
 
+    async def handled(self, seconds: float = 15.0) -> None:
+        """Wait until the whole pipeline has handled what was sent so far, and played it."""
+        marker, arrived = _Marker(), asyncio.Event()
+        self._markers[marker.id] = arrived
+        await self._microphone.queue_frame(marker)
+        await asyncio.wait_for(arrived.wait(), seconds)
+
     async def silence(self, looks: int = 20) -> None:
         """Wait until Pebbo neither thinks, acts nor speaks, and stays like that for a while.
 
         Counts looks instead of seconds: a busy machine can hold up the whole pipeline meanwhile.
+        A look counts only after everything before it was handled. Pebbo owes nothing yet while a
+        voice is still being recognised, and on a busy event loop the short waits take no time.
         """
         quiet, deadline = 0, time.monotonic() + 15
         while quiet < looks:
+            await self.handled(max(0.0, deadline - time.monotonic()))
             quiet = 0 if self.speaking or self.floor.owes() else quiet + 1
             assert time.monotonic() < deadline, "Pebbo never came to rest"
             await asyncio.sleep(0.015)
@@ -398,6 +498,11 @@ class Stage:
     def sent(self) -> list[dict[str, Any]]:
         """The data messages the connected client was sent, in order."""
         return self._output.sent
+
+    @property
+    def sent_at(self) -> list[float]:
+        """When each data message reached the transport, before the test waited for the pipeline."""
+        return self._output.sent_at
 
     def requests(self) -> list[dict[str, Any]]:
         """Everything a model was asked."""
@@ -425,6 +530,16 @@ class Stage:
         monkeypatch.setattr(pipeline, "Floor", lambda: self.floor)
         monkeypatch.setattr(pipeline, "SpokenTextMemory", lambda: self.spoken)
         monkeypatch.setattr(assistant, "_CONFIRMATION_PAUSE_SECONDS", 0.05)
+        self.clock.rules(monkeypatch)
+
+        class Ends(TranscriptTurnStopStrategy):  # type: ignore[no-untyped-call]
+            """The real one, the last to see a frame. Also notes which frames were handled."""
+
+            async def process_frame(inner, frame: Frame) -> None:
+                await super().process_frame(frame)
+                self._handled.add(frame.id)
+
+        monkeypatch.setattr(pipeline, "TranscriptTurnStopStrategy", Ends)
         heard = assistant.HeardConfirmation
 
         class Heard(heard):  # type: ignore[valid-type,misc]
@@ -494,7 +609,9 @@ class Stage:
     def _note(self, frame: Frame, direction: FrameDirection) -> None:
         if direction != FrameDirection.DOWNSTREAM:
             return
-        if isinstance(frame, AnnouncementStartFrame):
+        if isinstance(frame, _Marker):
+            self._markers.pop(frame.id).set()
+        elif isinstance(frame, AnnouncementStartFrame):
             self.announced += 1
         elif isinstance(frame, TTSTextFrame):
             self.played.append(frame.text)

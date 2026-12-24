@@ -11,6 +11,10 @@ A sentence Smart Turn found unfinished still gets a pause to go on, so a short p
 middle of a sentence does not cut it. That pause is counted from the end of the speech, not
 from the transcript: the time speech recognition takes is silence the person has already
 left, so it must not be added to the wait.
+
+Speech recognition calls a transcript final when it knows of no newer speech. The person can go on
+while that transcript is still on its way. It then covers only the words before, so the turn waits
+for the transcript of the last words too.
 """
 
 from __future__ import annotations
@@ -96,6 +100,10 @@ class TranscriptTurnStopStrategy(TurnAnalyzerUserTurnStopStrategy):
             await super()._handle_transcription(frame)
         finally:
             self._window_until = None
+            if self._vad_user_speaking:
+                # The person went on while this transcript was on its way. Also when a stop
+                # arrives while it is worked on.
+                self._transcript_finalized = False
 
     def _timeout_handler(self, timeout: float) -> Coroutine[Any, Any, None]:
         """Pipecat's safety window, counted from the end of the speech where that is known.

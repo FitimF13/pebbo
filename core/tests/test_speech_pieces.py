@@ -170,6 +170,13 @@ class Ear:
 
     def __init__(self, stage: Stage, whisper: Whisper, heard: Heard) -> None:
         self.stage, self.whisper, self.heard = stage, whisper, heard
+        self.service = SharedWhisperSTTService(
+            device="cpu",
+            compute_type="int8",
+            settings=SharedWhisperSTTService.Settings(model="stand-in", language="de", hotwords="Pebbo"),
+        )
+        stage.detection = _LoudIsSpeech
+        stage.recognition = lambda: self.service
 
     async def says(self, who: int, text: str, seconds: float = 0.5) -> None:
         """Someone says the text and pauses."""
@@ -186,17 +193,6 @@ class Ear:
 Scene = Any
 
 
-def _by_ear(stage: Stage) -> Stage:
-    """The conversation hears with the real speech recognition service and voice detection."""
-    stage.detection = _LoudIsSpeech
-    stage.recognition = lambda: SharedWhisperSTTService(
-        device="cpu",
-        compute_type="int8",
-        settings=SharedWhisperSTTService.Settings(model="stand-in", language="de", hotwords="Pebbo"),
-    )
-    return stage
-
-
 def _hearing(monkeypatch: pytest.MonkeyPatch, *, wake: bool, beside: bool = False) -> Iterator[Any]:
     whisper, heard = Whisper(), Heard()
     monkeypatch.setattr(models, "whisper_model", lambda *_options: whisper)
@@ -211,13 +207,14 @@ def _hearing(monkeypatch: pytest.MonkeyPatch, *, wake: bool, beside: bool = Fals
     monkeypatch.setattr(BackchannelAwareTurnStartStrategy, "process_frame", sort_and_note)
 
     async def listen(stage: Stage, scene: Scene, *others: Stage) -> None:
+        ear = Ear(stage, whisper, heard)
         try:
             async with stage.running(monkeypatch, awake=False):
                 # A microphone is on all the time. The detection measures how loud it is over
                 # the last moments, and takes nothing for speech before it has those.
                 await stage.records(silence(0.5))
                 heard.order.clear()
-                await scene(Ear(stage, whisper, heard), *others)
+                await scene(ear, *others)
                 only_what_a_client_may_know(stage)
         finally:
             whisper.let_go()
@@ -229,11 +226,11 @@ def _hearing(monkeypatch: pytest.MonkeyPatch, *, wake: bool, beside: bool = Fals
                     # The desk is told what it hears. The second PC app hears the desk by ear.
                     desk = Stage(ollama, wake=wake)
                     async with desk.running(monkeypatch):
-                        stage = _by_ear(Stage(ollama, wake=wake, beside=desk))
+                        stage = Stage(ollama, wake=wake, beside=desk)
                         await listen(stage, scene, desk)
                     assert private_anywhere(desk) == []
                 else:
-                    stage = _by_ear(Stage(ollama, wake=wake))
+                    stage = Stage(ollama, wake=wake)
                     await listen(stage, scene)
                 assert private_anywhere(stage) == []
                 assert LOG and private_in_the_log() == []
@@ -311,6 +308,42 @@ def test_a_transcript_that_comes_while_the_next_piece_is_spoken_is_not_called_th
         await stage.silence()
         assert not stage.spoken.private_awaited
         assert captions_of(stage, since) == [] and len(stage.seen) == answered
+
+    awake(scene)
+
+
+def test_a_transcript_marked_final_before_the_next_piece_starts_arrives_during_it(awake: Any) -> None:
+    """Delay delivery after the pinned service has decided whether the transcript is final."""
+
+    async def scene(ear: Ear) -> None:
+        stage = ear.stage
+        marked, release = asyncio.Event(), asyncio.Event()
+        flags: list[bool] = []
+
+        async def hold_first(_service: SharedWhisperSTTService, frame: Frame) -> None:
+            if isinstance(frame, TranscriptionFrame):
+                flags.append(frame.finalized)
+                if len(flags) == 1:
+                    marked.set()
+                    await asyncio.wait_for(release.wait(), 8)
+
+        ear.service.add_event_handler("on_before_push_frame", hold_first)
+        said = await reminded(stage, 1.5)
+        await ear.says(GUEST, OPENING)
+        assert await said == "lost"
+        await asyncio.wait_for(marked.wait(), 5)
+        assert flags == [True]
+        await stage.records(ear.whisper.sound(GUEST, TOLD))
+        await ear.got("begins", "ends", "begins")
+        release.set()
+        await stage.until(lambda: len(ear.heard.transcripts()) == 1)
+        assert stage.spoken.private_awaited
+        await stage.records(silence())
+        await stage.until(lambda: len(ear.heard.transcripts()) == 2)
+        await stage.silence()
+        assert flags == [True, True]
+        assert not stage.spoken.private_awaited
+        assert captions_of(stage) == [] and stage.seen == []
 
     awake(scene)
 

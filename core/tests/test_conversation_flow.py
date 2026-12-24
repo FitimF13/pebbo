@@ -252,6 +252,45 @@ def test_going_on_to_speak_while_a_stop_arrives_leaves_no_window_behind() -> Non
     asyncio.run(run())
 
 
+def test_an_overtaken_final_transcript_stays_overtaken_even_if_interrupted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    strategy, stopped = stop_strategy()
+
+    async def complete() -> tuple[EndOfTurnState, None]:
+        return EndOfTurnState.COMPLETE, None
+
+    async def run() -> None:
+        strategy._task_manager = TaskManager(loop=asyncio.get_running_loop())
+        strategy._stt_timeout = 4.0
+        await strategy.process_frame(VADUserStartedSpeakingFrame())
+        await strategy.process_frame(VADUserStoppedSpeakingFrame())
+        await strategy.process_frame(VADUserStartedSpeakingFrame())
+        await strategy.handle_user_turn_started()
+
+        # Interrupt handling exactly after Pipecat set the flag for the first piece.
+        reached = asyncio.Event()
+
+        async def pause() -> None:
+            assert strategy._transcript_finalized
+            reached.set()
+            await asyncio.Event().wait()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(strategy, "_maybe_report_user_turn_stopped", pause)
+            first = TranscriptionFrame("Wie viele Monde", "user", "now", finalized=True)
+            await cut_off(strategy, first)
+            assert reached.is_set()
+
+        monkeypatch.setattr(strategy._turn_analyzer, "analyze_end_of_turn", complete)
+        await strategy.process_frame(VADUserStoppedSpeakingFrame())
+        assert stopped == [] and len(windows(strategy)) == 1
+        await strategy.process_frame(TranscriptionFrame("hat Saturn?", "user", "now", finalized=True))
+        await ends_once(strategy, stopped)
+
+    asyncio.run(run())
+
+
 def test_an_interrupted_answer_stays_in_the_conversation() -> None:
     state = ConversationState(Store(":memory:"), recognizer=None)
     answer = SpokenAnswer()

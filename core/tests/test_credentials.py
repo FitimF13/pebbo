@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 from clients import local_client
+from folders import move_folder
 from loguru import logger
 
 from pebbo import netguard, vault
@@ -558,7 +559,7 @@ def test_without_its_key_an_instance_runs_but_uses_and_stores_no_credential(
     database: Path, data_dir: Path, tmp_path: Path, run: Run
 ) -> None:
     protected_instance(database)
-    (data_dir / "keys").rename(tmp_path / "keys elsewhere")
+    move_folder(data_dir / "keys", tmp_path / "keys elsewhere")
     before = database.read_bytes()
     messages: list[str] = []
     sink = logger.add(messages.append, level="DEBUG")
@@ -609,7 +610,7 @@ def test_without_its_key_an_instance_runs_but_uses_and_stores_no_credential(
         assert code == 1 and report["items"][0]["status"] == "failed"
     assert not (data_dir / "keys").exists()
 
-    (tmp_path / "keys elsewhere").rename(data_dir / "keys")
+    move_folder(tmp_path / "keys elsewhere", data_dir / "keys")
     assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
 
 
@@ -622,7 +623,7 @@ def test_without_its_key_nothing_is_named_the_homes_home_assistant_by_halves(
     named, plain = store.mcp_servers()
     set_home(store, named, True)
     store.close()
-    (data_dir / "keys").rename(tmp_path / "keys elsewhere")
+    move_folder(data_dir / "keys", tmp_path / "keys elsewhere")
     messages: list[str] = []
     sink = logger.add(messages.append, level="DEBUG")
     store = Store(database)
@@ -664,7 +665,7 @@ def test_without_its_key_nothing_is_named_the_homes_home_assistant_by_halves(
     assert not [secret for secret in SECRETS if secret in shown]
     assert not (data_dir / "keys").exists()
 
-    (tmp_path / "keys elsewhere").rename(data_dir / "keys")
+    move_folder(tmp_path / "keys elsewhere", data_dir / "keys")
     [found, _plain] = home.saved_servers(database)
     assert (found.token, found.locked) == (TOKEN, False)
 
@@ -673,7 +674,7 @@ def test_setup_names_no_home_assistant_whose_token_it_cannot_store(
     database: Path, data_dir: Path, tmp_path: Path, run: Run
 ) -> None:
     protected_instance(database)
-    (data_dir / "keys").rename(tmp_path / "keys elsewhere")
+    move_folder(data_dir / "keys", tmp_path / "keys elsewhere")
     token_file = tmp_path / "token.txt"
     token_file.write_text(OTHER_TOKEN, encoding="utf-8")
     url = SERVER_URL.removesuffix("/api/mcp/assist")
@@ -722,7 +723,7 @@ def test_the_key_of_another_instance_opens_nothing_and_is_not_used(tmp_path: Pat
     protected_instance(home_db)
     protected_instance(office_db)
     own_keys = tmp_path / "office keys"
-    (office_db.parent / "keys").rename(own_keys)
+    move_folder(office_db.parent / "keys", own_keys)
     shutil.copytree(home_db.parent / "keys", office_db.parent / "keys")
     before, foreign = stored(office_db), (office_db.parent / "keys" / "keyring.json").read_bytes()
 
@@ -742,7 +743,7 @@ def test_the_key_of_another_instance_opens_nothing_and_is_not_used(tmp_path: Pat
 
     # A value copied from the other instance's database is as useless as its key.
     shutil.rmtree(office_db.parent / "keys")
-    own_keys.rename(office_db.parent / "keys")
+    move_folder(own_keys, office_db.parent / "keys")
     with closing(sqlite3.connect(office_db)) as db, db:
         db.execute("UPDATE mcp_servers SET token = ? WHERE name = 'Home Assistant'", (stored(home_db)[0],))
     store = Store(office_db)

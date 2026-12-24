@@ -583,6 +583,7 @@ def sleeping_room(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
 def test_a_second_device_that_hears_the_announcement_shows_and_answers_none_of_it(rooms: Any) -> None:
     async def scene(desk: Stage, kitchen: Stage) -> None:
         since, answered = len(kitchen.sent), len(kitchen.seen)
+        desk.clock.stop()
         said = await reminded(desk)
         # The kitchen's microphone hears the desk's loudspeaker, which stops the announcement.
         await kitchen.start_speaking()
@@ -590,6 +591,9 @@ def test_a_second_device_that_hears_the_announcement_shows_and_answers_none_of_i
         await kitchen.stop_speaking(GUEST, 0.6)
         await kitchen.start_speaking()
         await kitchen.stop_speaking(GUEST, 0.4)
+        # Both transcripts arrive after the echo window at both devices.
+        await desk.clock.advance(PRIVATE_GONE_SECONDS + 0.01)
+        assert not desk.spoken.private and not kitchen.spoken.private
         await kitchen.transcript("Sara ich soll dich erinnern", last=False)
         await kitchen.transcript("Zimtstern Vor")
         await kitchen.settle()
@@ -1106,18 +1110,20 @@ def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPat
             await stage.until(lambda: not stage.speaking)
             since, started = len(stage.sent), time.perf_counter()
             first = first or started
-            await stage._hears(HeardFrame(text, "", "now", finalized=True))
+            await stage.transcript(text)
             shown = spoke = None
-            while time.perf_counter() - started < patience and spoke is None:
-                for message in stage.sent[since:]:
+            while True:
+                for index, message in enumerate(stage.sent[since:], since):
                     if shown is None and message.get("data", {}).get("type") == "heard":
-                        shown = time.perf_counter() - started
-                    if message.get("type") == "bot-started-speaking":
-                        spoke = time.perf_counter() - started
+                        shown = stage.sent_at[index] - started
+                    if spoke is None and message.get("type") == "bot-started-speaking":
+                        spoke = stage.sent_at[index] - started
+                if spoke is not None or time.perf_counter() - started >= patience:
+                    break
                 await asyncio.sleep(0.001)
             if shown is not None and spoke is not None:
                 await stage.silence()
-                return said, shown, spoke, time.perf_counter() - first
+                return said, shown, spoke, started - first + spoke
             assert shown is None and spoke is None and said < 12, "the request was never taken up"
 
     async def run() -> dict[str, list[tuple[int, float, float, float]]]:
@@ -1172,6 +1178,7 @@ def test_a_request_for_an_action_with_a_word_of_the_announcement_costs_one_more_
 
     async def scene(stage: Stage) -> None:
         since = len(stage.sent)
+        stage.clock.stop()
         said = await reminded(stage)
         await stage.start_speaking()
         assert await said == "lost"
@@ -1181,11 +1188,10 @@ def test_a_request_for_an_action_with_a_word_of_the_announcement_costs_one_more_
         await stage.silence()
         # It holds a word of the announcement, so it is dropped: no caption, and nothing is done.
         assert captions_of(stage, since) == [] and stage.lit() == 0 and stage.turns()[1:] == []
-        await stage.faded()
+        await stage.clock.advance(JOIN_SECONDS + 0.01 if pause else PRIVATE_GONE_SECONDS)
+        assert not stage.spoken.private
         nothing_private_so_far(stage, theirs=("Vorrat",))
-        if pause:
-            await asyncio.sleep(JOIN_SECONDS)
-        else:
+        if not pause:
             # Said again, it is shown and answered. But a part of it may have gone with the first
             # saying, so Pebbo does nothing and asks for the whole sentence.
             stage.played.clear()
@@ -1198,7 +1204,7 @@ def test_a_request_for_an_action_with_a_word_of_the_announcement_costs_one_more_
         await stage.say(stage.sara.id, LIGHT_BY_ITS_WORD)
         await stage.until(lambda: stage.lit() == 1)
         await stage.silence()
-        assert WORD_MISSING.say not in stage.played
+        assert stage.lit() == 1 and WORD_MISSING.say not in stage.played
         heard = [text for kind, text in captions_of(stage, since) if kind == "heard"]
         assert heard == [LIGHT_BY_ITS_WORD] * (1 if pause else 2)
 
