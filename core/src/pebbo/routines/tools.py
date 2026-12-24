@@ -43,6 +43,7 @@ from pebbo.routines.model import (
     limits,
     normalise,
     people_referenced,
+    refuse_lost_limits,
     short_days,
 )
 from pebbo.routines.schedule import fold_label, next_occurrence
@@ -457,14 +458,15 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         )
         if filled is None:
             return None
-        actions = filled.get("actions")
+        return {**filled, "text": said or text}
+
+    def fit_actions(actions: Any) -> None:
         for action in actions if isinstance(actions, list) else [actions]:
             if not isinstance(action, dict) or not isinstance(action.get("arguments"), dict):
                 continue
             tool = registry.get(str(action.get("tool", "")))
             if tool is not None:
                 action["arguments"] = fit_arguments(action["arguments"], tool.parameters)
-        return {**filled, "text": said or text}
 
     def tool_fields(name: str) -> Collection[str]:
         tool = registry.get(name)
@@ -493,8 +495,12 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
                 return ToolResult(ok=False, outcome="cut off")
             if filled is None:
                 return ToolResult(NOT_UNDERSTOOD, ok=False, outcome="incomplete")
+            # Before anything the model sent is left out.
+            refuse_lost_limits(filled, tool_fields)
+            if filled is not arguments:
+                fit_actions(filled.get("actions"))
             arguments = filled
-            trigger, conditions, actions = normalise(arguments, store, person, registry.preview, tool_fields)
+            trigger, conditions, actions = normalise(arguments, store, person, registry.preview)
             await check_devices(context, [trigger, *conditions])
         except RoutineError as error:
             return ToolResult(f"{error}", ok=False, outcome="incomplete")
