@@ -64,6 +64,8 @@ CREATE TABLE IF NOT EXISTS approvals (
     origin TEXT NOT NULL,
     -- The hash of the token of the phone the request came from, or ''. Never the token.
     pairing TEXT NOT NULL DEFAULT '',
+    -- The version of the routine whose run asked, or ''. See Approval.routine.
+    routine TEXT NOT NULL DEFAULT '',
     actor_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     requester_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     approver_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
@@ -154,6 +156,11 @@ class Approval:
     # The hash of the token of the phone the request came from, or "". It names that one
     # pairing: when it ends, the request ends with it.
     pairing: str
+    # The version of the routine whose run asked, or "" (``Routine.version``). The number in
+    # ``origin`` can be another routine's by now, and the same routine can have been paused or
+    # changed since. Only a run of exactly this version, while it is active, stands behind the
+    # request. A request of a routine without it is from before this was stored and is void.
+    routine: str
     # Whose permissions the call uses, who asked for it and who is meant to approve it.
     actor_id: int
     requester_id: int
@@ -189,6 +196,8 @@ class ApprovalBook:
 
     def __init__(self, store: Store) -> None:
         self._db, self._lock = store.extension(SCHEMA)
+        with self._lock, self._db:
+            add_missing_columns(self._db)
 
     # Rules ----------------------------------------------------------------
 
@@ -289,6 +298,7 @@ class ApprovalBook:
         reason: str,
         origin: str,
         pairing: str,
+        routine: str = "",
         actor_id: int,
         requester_id: int,
         approver_id: int,
@@ -319,8 +329,8 @@ class ApprovalBook:
             number = new_id()
             self._db.execute(
                 "INSERT INTO approvals (id, tool, source, arguments, targets, policy, reason, origin, "
-                "pairing, actor_id, requester_id, approver_id, digest, status, created_at, expires_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+                "pairing, routine, actor_id, requester_id, approver_id, digest, status, created_at, "
+                "expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
                 (
                     number,
                     tool,
@@ -331,6 +341,7 @@ class ApprovalBook:
                     reason,
                     origin,
                     pairing,
+                    routine,
                     actor_id,
                     requester_id,
                     approver_id,
@@ -384,8 +395,17 @@ class ApprovalBook:
                 > 0
             )
 
+    def pending_of_routines(self) -> list[Approval]:
+        """The waiting requests that a routine asked for."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM approvals WHERE status = 'pending' AND origin LIKE 'routine:%' ORDER BY seq"
+            ).fetchall()
+        return [_approval(row) for row in rows]
+
     def finish(self, approval_id: int, status: Status, outcome: str) -> None:
-        """Record how an approved call went. Its arguments are no longer needed."""
+        """Record how an approved call went, or that it was not sent after all (``invalid``).
+        Its arguments are no longer needed."""
         with self._lock, self._db:
             self._db.execute(
                 "UPDATE approvals SET status = ?, outcome = ?, arguments = '{}' "
@@ -519,6 +539,17 @@ class ApprovalBook:
         ]
 
 
+def add_missing_columns(db: sqlite3.Connection) -> None:
+    """Bring the table of a database from before a request named its routine's version up to date.
+
+    Within the caller's transaction. What waits in such a database names no version, so a request
+    of a routine in it stays void.
+    """
+    columns = [row["name"] for row in db.execute("PRAGMA table_info(approvals)")]
+    if "routine" not in columns:
+        db.execute("ALTER TABLE approvals ADD COLUMN routine TEXT NOT NULL DEFAULT ''")
+
+
 def _rule(row: sqlite3.Row) -> Rule:
     return Rule(
         row["id"],
@@ -543,6 +574,8 @@ def _approval(row: sqlite3.Row) -> Approval:
         reason=row["reason"],
         origin=row["origin"],
         pairing=row["pairing"],
+        # A row read from a database that was not brought up to date yet names no version.
+        routine=row["routine"] if "routine" in row.keys() else "",  # noqa: SIM118 - a Row lists values
         actor_id=row["actor_id"],
         requester_id=row["requester_id"],
         approver_id=row["approver_id"],

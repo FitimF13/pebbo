@@ -822,7 +822,8 @@ def test_a_request_made_for_someone_else_is_not_confirmed_by_the_one_who_runs_it
     give_phone(world.store, jonas)
 
     # A routine a child taught runs with an adult's permissions.
-    result = world.call(ON, {"name": "Küchenlicht"}, person=jonas, origin="routine:1", requester=mia)
+    routine = routine_with(world, mia, None, arguments={"name": "Küchenlicht"})
+    result = world.call(ON, {"name": "Küchenlicht"}, person=jonas, origin=f"routine:{routine}", requester=mia)
 
     approval = world.approvals.book.approval(held(result))
     assert approval is not None
@@ -1107,7 +1108,6 @@ def uncovered_without_overview(world: World, sara: Person, mia: Person) -> int:
         uncovered_by_wording,
         uncovered_unguarded,
         uncovered_unapproved,
-        uncovered_paused,
         uncovered_without_overview,
     ],
 )
@@ -1120,6 +1120,19 @@ def test_a_routine_step_that_is_not_what_the_owner_approved_is_held(
 
     held(result)
     assert world.home.calls == [] and ("covered", "guarded device") not in world.log()
+
+
+def test_a_step_of_a_routine_that_is_no_longer_active_asks_for_nothing(
+    world: World, sara: Person, mia: Person
+) -> None:
+    # A run that began before the routine was paused reaches its guarded step.
+    routine = uncovered_paused(world, sara, mia)
+
+    result = world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia)
+
+    assert (result.say, result.ok, result.outcome) == ("", False, "refused")
+    assert world.home.calls == [] and world.waiting() == []
+    assert world.log()[-1] == ("refused", "routine")
 
 
 def test_a_routine_loses_its_cover_with_the_owner_who_approved_it(
@@ -1138,10 +1151,13 @@ def test_a_routine_loses_its_cover_with_the_owner_who_approved_it(
 def test_a_conversation_cannot_borrow_a_routines_cover(world: World, sara: Person, mia: Person) -> None:
     lock_routine(world, mia, sara)
 
-    for origin in ("voice", "phone:1", "routine:", "routine:99", "routine:1x"):
+    for origin in ("voice", "phone:1"):
         held(world.call(ON, LOCK, person=sara, origin=origin))
+    # Nobody can tell which routine these would be, so nothing is asked for in its name.
+    for origin in ("routine:", "routine:99", "routine:1x"):
+        assert world.call(ON, LOCK, person=sara, origin=origin).outcome == "refused"
 
-    assert world.home.calls == []
+    assert world.home.calls == [] and len(world.waiting()) == 2
 
 
 def test_a_routines_read_back_alone_covers_nothing(world: World, sara: Person, mia: Person) -> None:
@@ -1485,6 +1501,66 @@ def test_a_tool_registered_again_while_the_devices_are_read_does_not_run(
 
     assert after.status == "invalid" and world.log()[-1] == ("invalid", "tool")
     assert world.home.calls == []
+
+
+def asks_before_sending(world: World, meanwhile: Callable[[], object], *, sends_first: bool) -> list[Any]:
+    """Make the tool one that takes a moment before it sends, like one that has to connect.
+
+    It asks whether the call still stands, as the MCP tools do. With ``sends_first`` it had been
+    told so once and sent a part before something happened. Returns what it was told.
+    """
+    told: list[Any] = []
+
+    async def run(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+        assert context.still_stands is not None
+        if sends_first:
+            told.append(context.still_stands())
+            world.home.calls.append((ON, arguments))
+        meanwhile()
+        told.append(context.still_stands())
+        return told[-1] or ToolResult("Erledigt.")
+
+    tool = world.registry.get(ON)
+    assert tool is not None
+    tool.run = run
+    return told
+
+
+@pytest.mark.parametrize("change", ["routine", "tool"])
+def test_an_approved_call_is_checked_again_right_before_it_is_sent(
+    world: World, sara: Person, mia: Person, change: str
+) -> None:
+    routine = routine_with(world, mia, None)
+    happens: dict[str, Callable[[], object]] = {
+        "routine": lambda: pause(world, routine, sara),
+        "tool": lambda: world.home.offer(ON),
+    }
+    approval = held(world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia))
+    told = asks_before_sending(world, happens[change], sends_first=False)
+
+    after = world.decide(approval, by=sara)
+
+    assert told[0] is not None and world.home.calls == []
+    # Nothing was sent, which is not the same as a call that failed.
+    assert (after.status, after.outcome) == ("invalid", "not sent")
+    assert world.log()[-2:] == [("approved", ""), ("invalid", change)]
+    assert world.refused(approval, by=sara) == "closed" and world.home.calls == []
+
+
+def test_a_call_that_sent_something_is_never_recorded_as_not_sent(
+    world: World, sara: Person, mia: Person
+) -> None:
+    routine = routine_with(world, mia, None)
+    approval = held(world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia))
+    told = asks_before_sending(world, lambda: pause(world, routine, sara), sends_first=True)
+
+    after = world.decide(approval, by=sara)
+
+    assert told[0] is None and told[1] is not None and world.home.calls == [(ON, LOCK)]
+    # Nobody knows how far it got, so it counts like a call that was cut off.
+    assert (after.status, after.outcome) == ("failed", "interrupted")
+    assert world.log()[-1] == ("failed", "interrupted")
+    assert world.refused(approval, by=sara) == "closed" and world.home.calls == [(ON, LOCK)]
 
 
 class Meanwhile:

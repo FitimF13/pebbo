@@ -20,6 +20,13 @@ the clock alone starts is covered: presence comes from recognised voices and a d
 switched by one, and a voice never approves anything. Approving a routine never hands out the
 owner's rights.
 
+A step of a routine that is held belongs to the run that asked for it. Its request names the
+version of the routine that ran, and counts only while the routine with that number is active in
+exactly that version: not after it was paused, resumed, approved again, changed, deleted or
+replaced by one that got its number. That is checked when the request is made, when a decision
+arrives and, with everything else an approval is bound to, once more right before a call that
+first has to connect is sent. A call that was sent stays sent, whatever changes afterwards.
+
 An open request ends when the core stops, so a restored backup never brings one back.
 
 The log keeps who asked, who decided and what happened, with the tool and the names of the
@@ -159,7 +166,15 @@ class Approvals:
         if actor is None or requester is None:
             self._refused(tool, verdict, None, context.origin, "guest")
             return ToolResult(GUEST, ok=False, outcome="refused")
-        binding = self._bind(tool, arguments, verdict, actor, requester, context.origin, context.pairing)
+        version = context.routine_version if _of_routine(context.origin) else ""
+        if not self._routine_stands(context.origin, version):
+            # The run belongs to a routine that was paused, changed, deleted or replaced since it
+            # started. Nobody could say yes to a request in its name, so none is made.
+            self._refused(tool, verdict, requester.id, context.origin, "routine")
+            return ToolResult(ok=False, outcome="refused")
+        binding = self._bind(
+            tool, arguments, verdict, actor, requester, context.origin, context.pairing, version
+        )
         if binding.approver is None:
             self._refused(tool, verdict, requester.id, context.origin, "no approver")
             return ToolResult(NO_APPROVER, ok=False, outcome="refused")
@@ -174,6 +189,7 @@ class Approvals:
             reason=verdict.reason,
             origin=context.origin,
             pairing=context.pairing,
+            routine=version,
             actor_id=actor.id,
             requester_id=requester.id,
             approver_id=binding.approver.id,
@@ -353,7 +369,15 @@ class Approvals:
             raise ApprovalError("closed")
         self._log("approved", approval, person_id=decider.id, via=via)
         logger.info("Approval {} given, running {}", approval.id, tool.name)
-        await self._run(tool, approval, actor, requester)
+
+        def changed() -> str:
+            # For a call that waits once more before it is sent, for example to connect. The
+            # devices are those just read, everything else is read again.
+            now = self.registry.get(approval.tool)
+            people = self.store.person(approval.actor_id), self.store.person(approval.requester_id)
+            return self._changed(approval, now, listed, devices, decider, *people)
+
+        await self._run(tool, approval, actor, requester, changed, decider, via)
         return self._closed(approval.id)
 
     def _changed(
@@ -382,9 +406,19 @@ class Approvals:
             phone = self.store.phone_by_token_hash(approval.pairing)
             if phone is None or phone.person_id != requester.id:
                 return "pairing"
+        if not self._routine_stands(approval.origin, approval.routine):
+            # Asked for by a run of a routine: that routine must still be active as it ran.
+            return "routine"
         verdict = self._verdict(tool, approval.arguments, devices)
         binding = self._bind(
-            tool, approval.arguments, verdict, actor, requester, approval.origin, approval.pairing
+            tool,
+            approval.arguments,
+            verdict,
+            actor,
+            requester,
+            approval.origin,
+            approval.pairing,
+            approval.routine,
         )
         if binding.approver is None or binding.approver.id != decider.id:
             return "approver"
@@ -394,9 +428,41 @@ class Approvals:
             return "permission"
         return ""
 
-    async def _run(self, tool: Tool, approval: Approval, actor: Person, requester: Person) -> None:
-        """Run the approved call once. A failure is final: the approval is used up either way."""
+    async def _run(
+        self,
+        tool: Tool,
+        approval: Approval,
+        actor: Person,
+        requester: Person,
+        changed: Callable[[], str],
+        decider: Person,
+        via: str,
+    ) -> None:
+        """Run the approved call once. A failure is final: the approval is used up either way.
+
+        A tool that takes a moment before it sends anything, such as one that connects to an
+        integration first, asks ``context.still_stands`` right before it sends. ``changed`` then
+        says why the approval no longer covers the call, or "" if it still does. With a reason the
+        tool is told to send nothing, and only a call stopped like that is recorded as not sent.
+        """
+        not_sent = ToolResult(ok=False, outcome="changed")
+        problems: list[str] = []
+        cleared = False
+
+        def still_stands() -> ToolResult | None:
+            nonlocal cleared
+            problem = changed()
+            if not problem and context.allowed is not None and not context.allowed():
+                # Whatever else the context of an approved call is made to depend on counts too.
+                problem = "revoked"
+            if problem:
+                problems.append(problem)
+                return not_sent
+            cleared = True
+            return None
+
         context = ToolContext(self.store, actor, origin=f"approval:{approval.id}", requester=requester)
+        context.still_stands = still_stands
         try:
             result = await tool.run(context, dict(approval.arguments))
         except asyncio.CancelledError:
@@ -408,6 +474,16 @@ class Approvals:
             # No traceback and no message: either could repeat the arguments.
             logger.warning("Approved call {} failed: {}", approval.id, type(error).__name__)
             result = ToolResult(ok=False, outcome="failed")
+        if result is not_sent and not cleared:
+            # The tool was told to send nothing and handed that answer back, and it was never
+            # told that it may send. Only this is known not to have happened.
+            logger.info("Approved call {} was not sent: {}", approval.id, problems[0])
+            self.book.finish(approval.id, "invalid", "not sent")
+            self._log("invalid", approval, person_id=decider.id, via=via, detail=problems[0])
+            return
+        if result is not_sent:
+            # It had been told that it may send before. What it sent by then is not known.
+            result = ToolResult(ok=False, outcome="interrupted")
         outcome = result.outcome or ("done" if result.ok else "failed")
         self.book.finish(approval.id, "done" if result.ok else "failed", outcome)
         self._log("executed" if result.ok else "failed", approval, person_id=actor.id, detail=outcome)
@@ -560,6 +636,22 @@ class Approvals:
     def _person(self, person: Person | None) -> Person | None:
         return self.store.person(person.id) if person is not None else None
 
+    def _routine_stands(self, origin: str, version: str) -> bool:
+        """Whether a request from ``origin`` still has behind it what asked for it.
+
+        Always, unless a routine asked. Then the routine with that number must be active and be
+        the version whose run asked. Its number alone could be another routine's by now, and the
+        same routine can have been paused, resumed, approved again or changed since. Without a
+        version nobody can tell, which counts as no.
+        """
+        if not _of_routine(origin):
+            return True
+        number = origin.partition(":")[2]
+        if not version or not number.isdigit():
+            return False
+        routine = routine_book(self.store).routine(int(number))
+        return routine is not None and routine.status == "active" and routine.version == version
+
     def _approver(self, policy: Policy, actor: Person, requester: Person) -> Person | None:
         """Who is meant to approve: the person who asked, if a rule allows that, otherwise the owner.
 
@@ -582,9 +674,10 @@ class Approvals:
         requester: Person,
         origin: str,
         pairing: str,
+        routine: str = "",
     ) -> _Binding:
         approver = self._approver(verdict.policy, actor, requester)
-        bound = {
+        bound: dict[str, Any] = {
             "tool": tool.name,
             "source": tool.source,
             "definition": definition(tool, self._info(tool)),
@@ -597,14 +690,23 @@ class Approvals:
             "requester": [requester.id, requester.role],
             "approver": [approver.id, approver.role] if approver is not None else None,
         }
+        if routine:
+            # Only for a routine's request, so every other request is bound to what it always was.
+            bound["routine"] = routine
         text = json.dumps(bound, sort_keys=True, ensure_ascii=False, default=str)
         return _Binding(verdict, actor, requester, approver, hashlib.sha256(text.encode()).hexdigest())
 
     # Log ------------------------------------------------------------------
 
     def _expire(self, now: float) -> None:
+        """Close what nobody can approve any more: requests whose time is up, and those of a
+        routine that is no longer active as it ran."""
         for approval in self.book.expire(now):
             self._log("expired", approval)
+        for approval in self.book.pending_of_routines():
+            stands = self._routine_stands(approval.origin, approval.routine)
+            if not stands and self.book.close(approval.id, "invalid", now):
+                self._log("invalid", approval, detail="routine")
 
     def _refused(self, tool: Tool, verdict: Verdict, person_id: int | None, origin: str, detail: str) -> None:
         self.book.log(
@@ -630,6 +732,11 @@ class Approvals:
             detail=detail,
             now=self._now(),
         )
+
+
+def _of_routine(origin: str) -> bool:
+    """Whether a call comes from a routine, going by where the code that carried it out says."""
+    return origin.partition(":")[0] == "routine"
 
 
 def _only_by_clock(routine: Routine) -> bool:
