@@ -38,11 +38,13 @@ from pipecat.processors.frameworks.rtvi import models as rtvi
 from pydantic import BaseModel
 from test_floor import Play, Scene, ask_for_light
 from test_turn_speakers import GUEST
-from voice_stage import Stage
+from voice_stage import LIGHT, Stage
 
+from pebbo.delivery import delivery_for
 from pebbo.devices.gateway import XiaozhiSerializer
 from pebbo.tools.mcp import DONE
 from pebbo.voice import backchannel, captions, models
+from pebbo.voice.assistant import WORD_MISSING
 from pebbo.voice.backchannel import PRIVATE_GONE_SECONDS, Overheard, SpokenTextMemory
 from pebbo.voice.captions import (
     CONVERSATION_FAILED,
@@ -55,6 +57,7 @@ from pebbo.voice.captions import (
 )
 from pebbo.voice.elsewhere import PrivateSpeech, private_speech_for
 from pebbo.voice.models import HeardFrame, SharedWhisperSTTService
+from pebbo.voice.speaker_tap import JOIN_SECONDS
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
@@ -69,6 +72,8 @@ ASKED = "Wie viele Saturnringe gibt es eigentlich?"
 ANSWER = "Sieben Hauptringe, soweit ich weiss!"
 # The same request with a telling word of the announcement in it.
 WITH_ITS_WORD = "Wie viel Vorrat an Saturnringen gibt es?"
+# A request Pebbo has to do something for, with that word in it.
+LIGHT_BY_ITS_WORD = "Mach das Küchenlicht beim Vorrat an"
 # What Pebbo's own messages may be about.
 OWN_MESSAGES = {"wake", "emotion", "heard", "says", "phase"}
 # The log of the scene that is being played, from the lowest level of every module.
@@ -719,6 +724,38 @@ def test_an_announcement_that_ends_with_its_conversation_fades_for_the_other_one
     asyncio.run(run())
 
 
+def test_an_announcement_fades_for_the_other_conversation_even_if_ending_its_own_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        with fake_ollama(lambda _kind, _body: {}) as ollama:
+            kitchen = Stage(ollama, wake=False)
+            async with kitchen.running(monkeypatch):
+                whereabouts = delivery_for(kitchen.store).whereabouts
+                subscribe = whereabouts.subscribe
+
+                def failing(listener: Any) -> Any:
+                    unsubscribe = subscribe(listener)
+
+                    def fail() -> None:
+                        unsubscribe()
+                        raise RuntimeError("a synthetic failure")
+
+                    return fail
+
+                # What the desk's conversation does first when it ends fails.
+                monkeypatch.setattr(whereabouts, "subscribe", failing)
+                desk = Stage(ollama, wake=False, beside=kitchen)
+                async with desk.running(monkeypatch):
+                    monkeypatch.setattr(whereabouts, "subscribe", subscribe)
+                    await reminded(desk, 6.0)
+                    assert kitchen.spoken._private_until == math.inf
+                assert kitchen.spoken._private_until < math.inf
+                await kitchen.faded()
+
+    asyncio.run(run())
+
+
 def test_a_stop_at_a_second_device_over_the_announcement_still_gives_up_its_action(rooms: Any) -> None:
     async def scene(desk: Stage, kitchen: Stage) -> None:
         release = await ask_for_light(kitchen)
@@ -1013,6 +1050,8 @@ def test_speech_recognition_writes_no_transcript_into_any_log(
     assert [type(frame) for frame in frames] == [HeardFrame]
     heard = frames[0]
     assert isinstance(heard, TranscriptionFrame) and "Zimtstern Vorrat auffüllen" in heard.text
+    # Which transcript is that of the newest speech is said where the frame is passed on, not here.
+    assert not heard.finalized
     written = "\n".join(lines)
     assert "Pushing HeardFrame" in written and ("Second look" in written) == asleep
     assert not any(mark in written for mark in PRIVATE_MARKS)
@@ -1122,3 +1161,45 @@ def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPat
         # echo can last, one more wait and the answer.
         assert all(2 <= run[0] <= 6 for run in with_its_word)
         assert all(run[3] < PRIVATE_GONE_SECONDS + patience + 1.5 for run in with_its_word)
+
+
+@pytest.mark.parametrize("pause", [False, True], ids=["said again at once", "said again after a pause"])
+def test_a_request_for_an_action_with_a_word_of_the_announcement_costs_one_more_saying(
+    play: Play, pause: bool
+) -> None:
+    """The table above counts until the request is shown and answered. A request Pebbo has to do
+    something for takes one more saying, or a pause after which speech is a new utterance."""
+
+    async def scene(stage: Stage) -> None:
+        since = len(stage.sent)
+        said = await reminded(stage)
+        await stage.start_speaking()
+        assert await said == "lost"
+        stage.does(LIGHT)
+        await stage.stop_speaking(stage.sara.id)
+        await stage.transcript(LIGHT_BY_ITS_WORD)
+        await stage.silence()
+        # It holds a word of the announcement, so it is dropped: no caption, and nothing is done.
+        assert captions_of(stage, since) == [] and stage.lit() == 0 and stage.turns()[1:] == []
+        await stage.faded()
+        nothing_private_so_far(stage, theirs=("Vorrat",))
+        if pause:
+            await asyncio.sleep(JOIN_SECONDS)
+        else:
+            # Said again, it is shown and answered. But a part of it may have gone with the first
+            # saying, so Pebbo does nothing and asks for the whole sentence.
+            stage.played.clear()
+            await stage.say(stage.sara.id, LIGHT_BY_ITS_WORD)
+            await stage.until(lambda: WORD_MISSING.say in stage.played)
+            await stage.silence()
+            assert captions_of(stage, since)[0] == ("heard", LIGHT_BY_ITS_WORD)
+            assert stage.lit() == 0
+        stage.played.clear()
+        await stage.say(stage.sara.id, LIGHT_BY_ITS_WORD)
+        await stage.until(lambda: stage.lit() == 1)
+        await stage.silence()
+        assert WORD_MISSING.say not in stage.played
+        heard = [text for kind, text in captions_of(stage, since) if kind == "heard"]
+        assert heard == [LIGHT_BY_ITS_WORD] * (1 if pause else 2)
+
+    play(scene)

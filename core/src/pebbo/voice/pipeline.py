@@ -377,5 +377,8 @@ async def run_conversation(
     try:
         await runner.run()
     finally:
-        unsubscribe()
-        leave()
+        try:
+            unsubscribe()
+        finally:
+            # Whatever else fails: the other conversations must not wait for this one's announcement.
+            leave()

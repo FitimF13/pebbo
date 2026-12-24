@@ -41,6 +41,7 @@ from pebbo.voice.backchannel import (
 )
 from pebbo.voice.elsewhere import PrivateSpeech
 from pebbo.voice.models import SharedWhisperSTTService
+from pebbo.voice.speaker_tap import JOIN_SECONDS
 
 # Said to one person, and another one said to someone else.
 PRIVATE = "Sara, ich soll dich erinnern: Zimtstern Vorrat auffüllen."
@@ -124,6 +125,14 @@ class Room:
             if outcome in self._did:
                 return outcome
         raise AssertionError(f"nothing became of it: {self._did}")
+
+    def takes_up(self) -> bool:
+        """Pebbo takes up the turn that began and ends it. Whether a word before it may be missing,
+        in which case Pebbo answers and does nothing."""
+        asyncio.run(self.strategy.handle_user_turn_started())
+        missing = self.strategy._floor.word_missing
+        asyncio.run(self.strategy.handle_user_turn_stopped())
+        return missing
 
     def says(self, text: str, begins: float, seconds: float = 0.3, wait: float = 0.1) -> str:
         """Someone speaks for ``seconds``, and is understood ``wait`` later."""
@@ -264,6 +273,26 @@ def test_a_request_with_a_word_of_the_announcement_is_heard_after_a_bounded_time
     # However short the pause: whatever begins three seconds after the announcement is heard,
     # so the time that is heard begins less than one sentence and one pause after that.
     assert begins < GONE + seconds + pause
+    # That time it is shown and answered, but a part of it may have gone with what was dropped:
+    # Pebbo does nothing for it. Said once more, it is whole.
+    assert room.takes_up()
+    assert room.says(WITH_ITS_WORD, OVER + begins + seconds + pause, seconds, wait=0.3) == TURN
+    assert not room.takes_up()
+
+
+def test_after_a_pause_a_request_with_a_word_of_the_announcement_is_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _when, room = announced(monkeypatch)
+    assert room.says(WITH_ITS_WORD, OVER + 0.1) == GIVEN_UP
+    # Speech after such a silence is a new utterance, which nothing dropped before belongs to.
+    assert room.says(WITH_ITS_WORD, OVER + 0.4 + JOIN_SECONDS + 0.01) == TURN
+    assert not room.takes_up()
+    # A moment sooner it may still lack its beginning.
+    _when, room = announced(monkeypatch)
+    assert room.says(WITH_ITS_WORD, OVER + 0.1) == GIVEN_UP
+    assert room.says(WITH_ITS_WORD, OVER + 0.4 + JOIN_SECONDS - 0.01) == TURN
+    assert room.takes_up()
 
 
 def said_until_heard_again(room: Room, seconds: float, pause: float) -> tuple[int, float]:
@@ -344,6 +373,23 @@ def test_the_echo_behind_a_request_that_is_understood_late_is_no_turn(
     assert room.understood(ASKED, OVER + FADES + 2.0, last=False) == TURN
     assert room.understood(PIECE, OVER + FADES + 2.2, last=False) == ECHO
     assert room.understood(REST, OVER + FADES + 2.4) == ECHO
+
+
+def test_a_transcript_called_the_last_while_someone_speaks_again_does_not_end_the_comparison(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Speech recognition learns of new speech a moment after the sorting does. A transcript that
+    crosses the beginning of the next piece is still called the last one."""
+    _when, room = announced(monkeypatch)
+    room.begins(OVER + 0.2)
+    room.ends(OVER + 0.8)
+    # The next piece begins after the announcement's time, and the first transcript crosses it.
+    room.begins(OVER + FADES + 1.0)
+    assert room.understood("Sara ich soll dich erinnern", OVER + FADES + 1.1, last=True) == ECHO
+    room.ends(OVER + FADES + 1.5)
+    assert room.spoken.private_awaited
+    assert room.understood(PIECE, OVER + FADES + 2.0) == ECHO
+    assert not room.spoken.private_awaited
 
 
 # A second announcement ----------------------------------------------------------------

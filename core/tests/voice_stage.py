@@ -269,6 +269,11 @@ class Stage:
         else:
             ollama.brain = self._think
             self.quiet()
+        # What stands in for speech recognition and for the model of the voice detection. Without
+        # one the test says itself when speech begins and ends. A test of the way from audio to
+        # transcripts puts the real service and a detection that needs no model here.
+        self.recognition: Callable[[], FrameProcessor] = _Recognition
+        self.detection: Callable[..., Any] = lambda **_options: None
         self._microphone = _Passes()
         self._output = _Loudspeaker(TransportParams(audio_out_enabled=True, audio_out_sample_rate=_RATE))
         self._transport = _Transport(self._microphone, self._output)
@@ -306,6 +311,14 @@ class Stage:
 
     async def _hears(self, frame: Frame) -> None:
         await self._microphone.queue_frame(frame)
+
+    async def records(self, *sounds: np.ndarray) -> None:
+        """The microphone records these sounds one after the other, at the speed they are made."""
+        samples, piece = np.concatenate(sounds), _RATE // 50
+        began = time.monotonic()
+        for at in range(0, len(samples), piece):
+            await self._hears(InputAudioRawFrame(samples[at : at + piece].tobytes(), _RATE, 1))
+            await asyncio.sleep(max(0.0, began + (at + piece) / _RATE - time.monotonic()))
 
     async def start_speaking(self) -> None:
         await self._hears(VADUserStartedSpeakingFrame())
@@ -407,7 +420,7 @@ class Stage:
     @contextlib.asynccontextmanager
     async def running(self, monkeypatch: pytest.MonkeyPatch, *, awake: bool = True) -> AsyncIterator[Stage]:
         """Run the conversation. Not ``awake``: nobody has woken Pebbo yet."""
-        monkeypatch.setattr(pipeline, "SileroVADAnalyzer", lambda **_options: None)
+        monkeypatch.setattr(pipeline, "SileroVADAnalyzer", self.detection)
         monkeypatch.setattr(pipeline, "LocalSmartTurnAnalyzerV3", lambda **_options: _SmartTurn(self))
         monkeypatch.setattr(pipeline, "Floor", lambda: self.floor)
         monkeypatch.setattr(pipeline, "SpokenTextMemory", lambda: self.spoken)
@@ -448,7 +461,7 @@ class Stage:
                 connect=connect, disconnect=lambda _speak: None, deliver_due=nothing_due
             ),
             device=lambda: ComputeDevice(0, "Test", self._url, "test", 0),
-            stt=_Recognition,
+            stt=self.recognition,
             llm=lambda _device: _Answers(self),
             tts=lambda honest, announcements: _Voice(self, honest, announcements),
         )

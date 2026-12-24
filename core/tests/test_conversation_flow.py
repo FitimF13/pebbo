@@ -187,9 +187,9 @@ def windows(strategy: TranscriptTurnStopStrategy) -> list[str]:
     ]
 
 
-async def ends_once(strategy: TranscriptTurnStopStrategy, stopped: list[str]) -> None:
+async def ends_once(strategy: TranscriptTurnStopStrategy, stopped: list[str], within: float = 3.0) -> None:
     """The turn ends, once, and no window is left behind that could end another one."""
-    async with asyncio.timeout(3.0):
+    async with asyncio.timeout(within):
         while not stopped or windows(strategy):
             await asyncio.sleep(0.01)
     assert stopped == ["stopped"] and strategy._timeout_task is None
@@ -200,7 +200,8 @@ def test_an_unfinished_question_that_cuts_pebbo_off_still_ends_its_turn_once() -
 
     async def run() -> None:
         strategy._task_manager = TaskManager(loop=asyncio.get_running_loop())
-        strategy._stt_timeout = 1.0
+        # Far longer than the pause: a window counted from the transcript would end the turn too late.
+        strategy._stt_timeout = 4.0
         # The question into Pebbo's answer ended 1.1 s ago, so 0.1 s of its pause is left.
         await strategy.process_frame(VADUserStoppedSpeakingFrame(stop_secs=0.2, timestamp=time.time() - 0.9))
         await strategy.handle_user_turn_started()
@@ -208,7 +209,7 @@ def test_an_unfinished_question_that_cuts_pebbo_off_still_ends_its_turn_once() -
         # Its transcript starts the turn, and the turn stops Pebbo while the transcript is worked on.
         await cut_off(strategy, said)
         assert stopped == [] and len(windows(strategy)) == 1
-        await ends_once(strategy, stopped)
+        await ends_once(strategy, stopped, within=2.0)
 
     asyncio.run(run())
 

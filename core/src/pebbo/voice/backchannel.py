@@ -320,9 +320,9 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         self._awaiting_reply_until = 0.0
         # Whether a turn is open, and whether something the person said in it is kept.
         self._turn_open = self._turn_has_words = False
-        # Whether a single word was dropped that may belong to what is said next, and when the
-        # last speech began and ended.
-        self._word_dropped = False
+        # Whether a single word was dropped that may belong to what is said next, whether someone
+        # is speaking, and when the last speech began and ended.
+        self._word_dropped = self._speaking = False
         self._speech_began = self._speech_ended = 0.0
 
     @property
@@ -363,8 +363,10 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
                 self._word_dropped = self._over_private = False
             self._over_private = self._over_private or self._spoken.private
             self._spoken.forget_private()
+            self._speaking = True
             self._floor.speech_started()
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            self._speaking = False
             self._speech_ended = time.monotonic()
             # An announcement can also have begun while the person was already speaking.
             self._over_private = self._over_private or self._spoken.private_since(self._speech_began)
@@ -373,9 +375,13 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             try:
                 await self._handle_transcription(frame.text)
             finally:
+                # Speech recognition marks the transcript of the newest piece of speech. It learns
+                # of a new piece a moment after this strategy does, so a transcript that crosses
+                # the beginning of one can still carry the mark.
+                last = frame.finalized and not self._speaking
                 # Only now: whoever waits for these words goes on as soon as they are understood.
-                self._floor.transcribed(last=frame.finalized)
-                if frame.finalized:
+                self._floor.transcribed(last=last)
+                if last:
                     self._over_private = False
 
     def overheard(self, text: str) -> Overheard | None:

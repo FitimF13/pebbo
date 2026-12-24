@@ -166,9 +166,11 @@ class SharedWhisperSTTService(WhisperSTTService):
                     frames.append(TranscriptionFrame(plain, self._user_id, time_now_iso8601(), None))
         for frame in frames:
             if isinstance(frame, TranscriptionFrame):
-                # Whisper transcribes a whole segment at once, so each transcript is final. Saying
-                # so lets the turn end right away instead of after the STT safety timeout (1 s).
-                frame.finalized = True
+                # Whether this is the transcript of the newest speech is not said here. The speech
+                # library marks it where it passes the frame on, and only if no speech began since
+                # (``SegmentedSTTService.push_frame``). Such a transcript ends the turn right away
+                # instead of after the STT safety timeout (1 s), and ends the comparison with a
+                # private announcement (decision 123). Left unmarked, both only take longer.
                 frame = HeardFrame.of(frame)
             yield frame
 
