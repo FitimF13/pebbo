@@ -48,7 +48,9 @@ from pebbo.routines.talk import OPEN_SECONDS, OpenQuestion, RoutineTalk
 from pebbo.store import Person, Store
 from pebbo.tools.memory import similarity
 from pebbo.tools.registry import (
+    CUT_OFF,
     NOT_CHECKED,
+    NOT_HEARD,
     VOICE_UNSURE,
     Consent,
     Tool,
@@ -242,11 +244,12 @@ def _talk(context: ToolContext) -> RoutineTalk:
     return context.talk if isinstance(context.talk, RoutineTalk) else RoutineTalk()
 
 
-async def _agreed(context: ToolContext, action: str) -> Consent | Literal["unsure", "cut off"]:
+async def _agreed(context: ToolContext, action: str) -> Consent | Literal["unsure", "cut off", "not heard"]:
     """The second look at the person's sentence. Without one, nothing counts as agreed.
 
     Even a clear yes does not count if nobody knows for sure who said it, or if someone spoke
-    again while Pebbo was still thinking. Afterwards ``context.person`` is up to date, because
+    again while Pebbo was still thinking. Someone who is speaking right now is heard out first.
+    Afterwards ``context.person`` is up to date, because
     their role may have changed since they were asked.
     """
     if context.consent is None:
@@ -258,6 +261,9 @@ async def _agreed(context: ToolContext, action: str) -> Consent | Literal["unsur
         return "cut off"
     if consent != "given":
         return consent
+    halted = await context.halted()
+    if halted is not None:
+        return "not heard" if halted.say else "cut off"
     person = context.store.person(person_id)
     if person is None:
         return "cut off"
@@ -480,7 +486,11 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
             consent = await _agreed(context, f"die Routine genau so {doing}: {question.text}")
         else:
             consent = await _agreed(context, f"die Routine «{question.name}» für immer löschen")
-        if consent == "cut off" or talk.question is not question:
+        if consent == "cut off":
+            return ToolResult(ok=False, outcome=CUT_OFF)
+        if consent == "not heard":
+            return ToolResult(NOT_HEARD, ok=False, outcome="not heard")
+        if talk.question is not question:
             return ToolResult(ok=False, outcome="unconfirmed")
         if consent == "question":
             # The conversation model answers it. The routine stays as it is.
@@ -588,8 +598,10 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         consent = await _agreed(
             context, f"die Routine {name} {'wieder laufen lassen' if resume else 'pausieren'}"
         )
+        if consent == "cut off":
+            return ToolResult(ok=False, outcome=CUT_OFF)
         if consent != "given":
-            say = {"question": "", "cut off": "", "unsure": UNSURE, "failed": NOT_CHECKED}.get(
+            say = {"question": "", "not heard": NOT_HEARD, "unsure": UNSURE, "failed": NOT_CHECKED}.get(
                 consent, NOT_CHANGED
             )
             return ToolResult(say, ok=False, outcome="unwanted")

@@ -74,6 +74,13 @@ _EATS = re.compile(
     r"(?![^.!?]{0,12}\b(?:nichts|nie|kein\w*)\b)",
     re.IGNORECASE,
 )
+# "Mach ich!", "Wird erledigt", and a bare "Gern!" or "Alles klar!", with which Pebbo answers a request.
+_PROMISE = re.compile(
+    r"\b(?:mach|mache|erledige|erledig)(?:['’]?s)?\s+ich\b|\bwird\s+(?:gemacht|erledigt)\b|"
+    r"^\W*(?:(?:ja|sehr|alles|aber|klar|okay)\W+)*(?:gern|gerne|klar)\W*$",
+    re.IGNORECASE,
+)
+_TAG = re.compile(r"[\[(<*][^\])>*]*[\])>*]")
 _SPACES = re.compile(r"\s+")
 # A clause that was handed over ahead of the rest of its sentence ends like this.
 _CLAUSE_END = re.compile(r"(?:[,:]|\s[–—-])\s*$")
@@ -82,6 +89,11 @@ _CLAUSE_END = re.compile(r"(?:[,:]|\s[–—-])\s*$")
 def claims_action(sentence: str) -> bool:
     """Whether a sentence claims that Pebbo remembered, forgot or planned something."""
     return bool(_CLAIM.search(sentence))
+
+
+def promises(answer: str) -> bool:
+    """Whether an answer as the model wrote it promises to do what the person asked for."""
+    return bool(_PROMISE.search(_TAG.sub(" ", answer)))
 
 
 def claims_to_eat(sentence: str) -> bool:

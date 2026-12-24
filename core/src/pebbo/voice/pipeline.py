@@ -37,6 +37,7 @@ from pebbo.tools.registry import ToolRegistry
 from pebbo.voice.assistant import (
     TRANSCRIPT_LEVEL,
     ActionGate,
+    HeardConfirmation,
     PersonalContext,
     SpokenAnswer,
 )
@@ -44,6 +45,7 @@ from pebbo.voice.backchannel import BackchannelAwareTurnStartStrategy, SpokenTex
 from pebbo.voice.brevity import ShortAnswerFilter
 from pebbo.voice.emotion import EmotionTagProcessor
 from pebbo.voice.first_words import FirstClauseAggregator
+from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.local_llm import LocalOllamaLLMService
 from pebbo.voice.models import SharedWhisperSTTService, speech_model
@@ -178,7 +180,8 @@ async def run_conversation(
     spoken = SpokenTextMemory()
     answer = SpokenAnswer()
     honest = HonestSpeech()
-    gate = ActionGate()
+    floor = Floor()
+    gate = ActionGate(floor)
     state = ConversationState(services.store, services.recognizer)
     worker: PipelineWorker | None = None
 
@@ -207,7 +210,11 @@ async def run_conversation(
         personal.end_conversation(context)
 
     stt = services.stt()
-    start_strategies: list[object] = [BackchannelAwareTurnStartStrategy(spoken=spoken)]
+    start_strategies: list[object] = [
+        BackchannelAwareTurnStartStrategy(
+            spoken=spoken, floor=floor, ends_speech=not config.require_wake_phrase
+        )
+    ]
     if config.require_wake_phrase:
         wake = PebboWakeStrategy(timeout=config.conversation_timeout)
         stt.asleep = lambda: wake.asleep
@@ -255,6 +262,7 @@ async def run_conversation(
         gate=gate,
         on_history_dropped=summarise,
         answer=answer,
+        floor=floor,
     )
     pipeline = Pipeline(
         [
@@ -272,6 +280,7 @@ async def run_conversation(
             PitchShifter(config.tts_pitch),
             SpokenTextRecorder(spoken, answer),
             transport.output(),
+            HeardConfirmation(gate),
             assistant_aggregator,
         ]
     )

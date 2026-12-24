@@ -12,7 +12,8 @@ Tools that act on the home set ``consent``: before one runs in a conversation, t
 sentence is read a second time to check that they want exactly this now. A question about a
 lamp is no wish to switch it, whatever the action agent picked. If in doubt, nothing happens.
 Such a tool is also not started once the person has spoken again or the conversation has ended
-since their sentence. What was already sent to a device stays done.
+since their sentence, and if someone is speaking right then, Pebbo first waits for what they say
+(:meth:`ToolContext.halted`). What was already sent to a device stays done.
 """
 
 from __future__ import annotations
@@ -45,6 +46,9 @@ NOT_CHECKED = (
     "Getan habe ich nichts, weil ich gerade nicht prüfen konnte, ob du das möchtest. Versuch es bitte noch "
     "einmal."
 )
+NOT_HEARD = "Getan habe ich nichts, weil ich dich gerade nicht verstanden habe. Sag es mir bitte noch einmal."
+# The outcome of a tool that was not started because the person spoke again or left.
+CUT_OFF = "cut off"
 
 # What a person's sentence means for something Pebbo is about to do. Only "given" lets it happen.
 # question: they want to know something. change: they want it differently. refused: they do not
@@ -71,6 +75,9 @@ class ToolContext:
     # Asked right before a tool runs. ``False`` once whoever asked lost the right to, for
     # example a phone that was unpaired while the model decided. Then nothing runs.
     allowed: Callable[[], bool] | None = None
+    # In a voice conversation: waits until everything someone began to say is understood, and is
+    # false if that took too long. Returns at once when nobody is speaking.
+    listen: Callable[[], Awaitable[bool]] | None = None
     # What the conversation is saying about routines (pebbo.routines.talk). Kept from the start of the
     # turn: it may end while a tool still runs, and its question must not reach the next conversation.
     talk: Any = field(init=False)
@@ -89,6 +96,25 @@ class ToolContext:
     def cut_off(self) -> bool:
         """Whether someone spoke again, or the conversation ended, since this turn began."""
         return self._cuts_now() != self.cuts
+
+    async def halted(self) -> ToolResult | None:
+        """The last look before something the person agreed to is sent or saved: why it must not
+        be, or ``None``.
+
+        Someone who is speaking right now may be saying stop. Nobody knows before their words
+        are understood, so Pebbo waits for that, and does nothing if they never are.
+        """
+        if self.cut_off():
+            return ToolResult(ok=False, outcome=CUT_OFF)
+        if self.listen is not None and not await self.listen() and not self.cut_off():
+            if self.talk is not None:
+                self.talk.cut_off()  # Nothing else this turn wanted is started either.
+            return ToolResult(NOT_HEARD, ok=False, outcome="not heard")
+        if self.cut_off():
+            return ToolResult(ok=False, outcome=CUT_OFF)
+        if self.allowed is not None and not self.allowed():
+            return ToolResult(ok=False, outcome="revoked")
+        return None
 
 
 @dataclass
@@ -235,22 +261,22 @@ class ToolRegistry:
 
         The person also does not want it any more if they spoke again, said stop or left before
         the tool started: then it is not started. A call that is already on its way cannot be
-        taken back, so this is checked last, right before the tool runs.
+        taken back, so this is checked last, right before the tool runs. A tool that takes time
+        before it sends anything asks :meth:`ToolContext.halted` once more itself.
         """
         if not tool.consent or context.consent is None:
             return None
-        stopped = ToolResult(ok=False, outcome="cut off")
         if context.cut_off():
-            return stopped
+            return ToolResult(ok=False, outcome=CUT_OFF)
         plan = self.preview(tool.name, arguments).text
         if not plan:
             details = "".join(f", {key}: {value}" for key, value in arguments.items())
             plan = f"das Werkzeug «{tool.description.split('. ', 1)[0]}» benutzen{details}"
         consent = await context.consent(plan)
         if context.cut_off():
-            return stopped
+            return ToolResult(ok=False, outcome=CUT_OFF)
         if consent == "given":
-            return None
+            return await context.halted()
         if consent == "failed":
             return ToolResult(NOT_CHECKED, ok=False, outcome="unchecked")
         # A question gets its answer from the conversation model, so there is nothing to add.

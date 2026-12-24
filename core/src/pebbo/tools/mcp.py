@@ -562,7 +562,7 @@ class McpTools:
                     name=name,
                     description=f"{server.name}: {description}",
                     parameters=parameters(tool.input_schema),
-                    run=self._runner(server.id, tool.name),
+                    run=self._runner(server.id, tool.name, acts=not only_reads),
                     permission=server.permission,
                     source=source,
                     consent=not only_reads,
@@ -597,26 +597,42 @@ class McpTools:
     def public_hosts(self) -> set[str]:
         return set(self._public_hosts)
 
-    async def call(self, server_id: int, name: str, arguments: dict[str, Any]) -> CallToolResult:
-        """Call a tool on a server. Raises if the server is gone or does not answer."""
+    async def call(
+        self,
+        server_id: int,
+        name: str,
+        arguments: dict[str, Any],
+        halted: Callable[[], Awaitable[ToolResult | None]] | None = None,
+    ) -> CallToolResult | ToolResult:
+        """Call a tool on a server. Raises if the server is gone or does not answer.
+
+        Connecting takes a moment. ``halted`` is asked after that, right before the call is
+        sent. If it returns a result, nothing is sent and that is the result.
+        """
         server = self._store.mcp_server(server_id)
         if server is None or not server.enabled:
             raise LookupError("The integration is no longer enabled.")
         async with asyncio.timeout(CALL_TIMEOUT), self._session(server) as client:
+            if halted is not None and (stopped := await halted()) is not None:
+                return stopped
             result: CallToolResult = await client.call_tool(name, arguments)
             return result
 
     def _runner(
-        self, server_id: int, name: str
+        self, server_id: int, name: str, *, acts: bool = True
     ) -> Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]:
-        async def run(_context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+        async def run(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             logger.debug("MCP server {} tool {} with {}", server_id, name, arguments)
             try:
-                result = await self.call(server_id, name, arguments)
+                # A routine runs without a second look, and nobody's words stop it.
+                asks = acts and context.consent is not None
+                result = await self.call(server_id, name, arguments, context.halted if asks else None)
             except Exception as error:
                 # No traceback: it could carry the arguments or the request headers.
                 logger.warning("MCP tool {} on server {} failed: {}", name, server_id, type(error).__name__)
                 return ToolResult(FAILED, ok=False, outcome="failed")
+            if isinstance(result, ToolResult):
+                return result
             live = self._live.get(server_id)
             if live is not None:
                 live.fetched_at = -LIVE_SECONDS  # The devices just changed.
@@ -656,7 +672,7 @@ class McpTools:
         try:
             if server is not None:
                 result = await self.call(server_id, live.tool, {})
-                raw = "" if result.is_error else _text(result)
+                raw = "" if isinstance(result, ToolResult) or result.is_error else _text(result)
                 text = live_summary(server.name, raw) if raw else ""
                 devices = live_devices(raw) or devices
         except Exception as error:

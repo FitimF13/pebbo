@@ -1,9 +1,13 @@
-"""Tell interruptions from backchannels while Pebbo is speaking.
+"""Tell interruptions from backchannels while Pebbo is speaking or still acting.
 
 People say "mhm", "ja" or "genau" while listening. Those must not stop Pebbo. A stop word
 or real content must stop it at once. Pebbo's own voice leaking into the microphone must be
 ignored as well. "Warte mal" or "Moment" on its own stops Pebbo and lets the person go on,
 without an answer.
+
+Pebbo can have finished its answer while its tools still run or their confirmation is still to
+come (decision 100). A "mhm" or "danke" then must not cancel what the person just asked for, so
+until that is done it is told apart in the same way.
 """
 
 from __future__ import annotations
@@ -21,9 +25,12 @@ from pipecat.frames.frames import (
     InterimTranscriptionFrame,
     InterruptionFrame,
     TranscriptionFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnStartStrategy
 
+from pebbo.voice.floor import Floor
 from pebbo.voice.wake import is_sleep_command
 
 BACKCHANNELS = frozenset(
@@ -65,11 +72,16 @@ BACKCHANNELS = frozenset(
         "ähm",
         "hmhm",
         "na",
+        "danke",
+        "dankeschön",
+        "dank",
     }
 )
 STOP_WORDS = frozenset(
     {"stopp", "stop", "halt", "warte", "moment", "ruhe", "still", "aufhören", "pause", "nein"}
 )
+# These stop Pebbo when nothing else is said: "Falsch!" is a stop, "Das ist nicht schlecht" is not.
+LONE_STOP_WORDS = frozenset({"nicht", "falsch", "abbrechen", "abbruch", "nee", "nö", "lass"})
 # "Warte mal", "Moment bitte": Pebbo stops and listens. "Nein" is an answer, not a hold.
 HOLD_WORDS = frozenset({"warte", "wart", "moment", "momentchen", "sekunde"})
 _HOLD_FILLERS = frozenset({"mal", "bitte", "kurz", "eine", "einen", "ganz", "doch", "noch", "pebbo"})
@@ -117,6 +129,8 @@ def classify(text: str, recent_bot_words: set[str] | None = None) -> Utterance:
     content = [token for token in tokens if token not in BACKCHANNELS]
     if not content:
         return Utterance.BACKCHANNEL
+    if all(token in LONE_STOP_WORDS for token in content):
+        return Utterance.STOP
     if recent_bot_words and len(content) >= 2:
         overlap = sum(token in recent_bot_words for token in content) / len(content)
         if overlap >= 0.7:
@@ -151,22 +165,40 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
     """Start a user turn from transcripts, ignoring backchannels and echo while Pebbo is busy.
 
     Pebbo counts as busy while it speaks and while it prepares a reply, which ends when it
-    starts speaking or after ``reply_wait_seconds``. A plain "ja" outside that window is a
-    real answer, for example to a question Pebbo asked.
+    starts speaking or after ``reply_wait_seconds``. It also is while the last turn's tools
+    still run or their confirmation was not spoken yet (``Floor.owes``). A plain "ja" outside
+    that window is a real answer, for example to a question Pebbo asked.
+
+    The strategy is the first to see speech and to know what was said, so it keeps the
+    :class:`Floor` up to date. ``ends_speech`` is for a conversation without the wake phrase:
+    the wake strategy, which otherwise interrupts Pebbo on "Stopp", is not there.
     """
 
     def __init__(
-        self, *, spoken: SpokenTextMemory, reply_wait_seconds: float = 8.0, **kwargs: object
+        self,
+        *,
+        spoken: SpokenTextMemory,
+        reply_wait_seconds: float = 8.0,
+        floor: Floor | None = None,
+        ends_speech: bool = False,
+        **kwargs: object,
     ) -> None:
         super().__init__(**kwargs)  # type: ignore[arg-type]
         self._spoken = spoken
+        self._floor = floor or Floor()
+        self._ends_speech = ends_speech
         self._reply_wait = reply_wait_seconds
         self._bot_speaking = False
         self._awaiting_reply_until = 0.0
 
     @property
     def busy(self) -> bool:
-        return self._bot_speaking or time.monotonic() < self._awaiting_reply_until
+        return (
+            self._bot_speaking
+            or time.monotonic() < self._awaiting_reply_until
+            or self._floor.owes()
+            or self._floor.late
+        )
 
     async def handle_user_turn_started(self) -> None:
         self._bot_speaking = False
@@ -179,16 +211,28 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             self._bot_speaking, self._awaiting_reply_until = True, 0.0
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
+        elif isinstance(frame, VADUserStartedSpeakingFrame):
+            self._floor.speech_started()
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            self._floor.speech_stopped()
         elif isinstance(frame, TranscriptionFrame) and not isinstance(frame, InterimTranscriptionFrame):
-            await self._handle_transcription(frame.text)
+            try:
+                await self._handle_transcription(frame.text)
+            finally:
+                # Only now: whoever waits for these words goes on as soon as they are understood.
+                self._floor.transcribed(last=frame.finalized)
 
     async def _handle_transcription(self, text: str) -> None:
         if is_sleep_command(text):
+            self._floor.cut(stop=True)
+            if self._ends_speech:
+                await self.broadcast_frame(InterruptionFrame)
             await self.trigger_reset_aggregation()  # PebboWakeStrategy ends the conversation.
             return
         if is_hold_command(text):
             # Pebbo stops talking or thinking and listens. Answering "Ich warte" would be odd.
             logger.debug("Hold on: Pebbo stops and listens")
+            self._floor.cut(stop=True)
             await self.broadcast_frame(InterruptionFrame)
             await self.trigger_reset_aggregation()
             return
@@ -199,6 +243,7 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         kind = classify(text, self._spoken.recent_words())
         logger.debug("Heard while busy: {}", kind.value)
         if kind in (Utterance.STOP, Utterance.CONTENT):
+            self._floor.cut(stop=kind is Utterance.STOP)
             await self.report_user_turn_started()
         else:
             await self.trigger_reset_aggregation()
