@@ -29,7 +29,7 @@ Pebbo is a local-first desk companion that talks German, remembers each person i
 
 ### Body
 
-- A Pebbo body built from an ESP32-S3-BOX-3 with open xiaozhi-esp32 firmware and Pebbo's board code, a printable case with glowing wings, and a shopping list. See [hardware](../hardware/README.md) and [Pebbo bodies](devices.md).
+- A Pebbo body built from an ESP32-S3-BOX-3 with open xiaozhi-esp32 firmware and Pebbo's board code, a printable case with glowing wings, and a shopping list. The firmware is built from pinned sources and can reach only the core. See [hardware](../hardware/README.md) and [Pebbo bodies](devices.md).
 
 ### Phone
 

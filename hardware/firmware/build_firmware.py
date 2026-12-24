@@ -6,125 +6,274 @@ ESP-IDF installation manager creates, or `. $IDF_PATH/export.sh`):
     python build_firmware.py --core http://192.168.1.50:8100
 
 What it does:
-1. Checks out xiaozhi-esp32 at the pinned commit next to this repository (build/xiaozhi).
-2. Puts Pebbo's board code (pebbo-box-3/) over the BOX-3 board.
-3. Sets the core's address as the default OTA address, so the body only ever talks to the
-   local Pebbo core (also when its settings are erased), German as the language and no
-   on-device wake word (the core recognises "Hey Pebbo" itself).
-4. Builds it, then replaces the firmware's emoji with Pebbo's face (faces/png, drawn by
-   faces/make_faces.py): black background, no subtitles, a font with German umlauts.
-5. Writes the flashable image to out/pebbo-box-3.bin.
+1. Checks the address of the core and that ESP-IDF is exactly the pinned revision.
+2. Fetches xiaozhi-esp32 at the pinned commit, applies xiaozhi/pebbo.patch and puts Pebbo's
+   board code (pebbo-box-3/) in place of the BOX-3 board.
+3. Builds it with the components of xiaozhi/idf_component.yml, whose checksums are pinned in
+   xiaozhi/dependencies.lock.
+4. Checks the settings that took effect and every web address inside the program.
+5. Adds Pebbo's faces and writes out/pebbo-box-3.bin and a record of the build next to it.
 
-The network is only needed here, at build time: GitHub for the firmware sources and the
-ESP component registry for its components, PyPI for two packages of the assets packer.
-The firmware itself contacts only the core.
+It never writes to a device. The network is needed only here, at build time: GitHub for the
+firmware sources and the ESP component registry for the components. The firmware itself can
+reach only the core.
+
+With a core on 127.0.0.1 the build is for checking only: such a body can reach nothing at all,
+and the image is named pebbo-box-3-check.bin so that nobody flashes it by mistake.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import ipaddress
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
+
+import face_assets
 
 HERE = Path(__file__).resolve().parent
+OVERLAY = HERE / "xiaozhi"
+BOARD_CODE = HERE / "pebbo-box-3"
+
 REPOSITORY = "https://github.com/78/xiaozhi-esp32.git"
-COMMIT = "831ffd1"  # v2.6.0, 2026-11-19; checked for outbound hosts, see README.md
-BOARD = "espressif/esp32-s3-box-3"
+COMMIT = "831ffd14188553cc887408b75396ae38618538e0"  # 2.6.0 and 13 commits, 2026-11-19
+BOARD = "main/boards/espressif/esp32-s3-box-3"
+IDF_COMMIT = "fff9895c82d744c7237be8847347bdd1b07c6643"  # ESP-IDF v6.1, 2026-08-25
+COMPILER = "esp-15.2.0_20251204"
 
-
-def run(command: list[str], cwd: Path) -> None:
-    print("$", " ".join(command))
-    subprocess.run(command, cwd=cwd, check=True)
-
-
-def checkout(work: Path) -> Path:
-    source = work / "xiaozhi"
-    if not (source / ".git").exists():
-        work.mkdir(parents=True, exist_ok=True)
-        run(["git", "clone", "--filter=blob:none", REPOSITORY, str(source)], work)
-    run(["git", "fetch", "--quiet", "origin"], source)
-    run(["git", "checkout", "--quiet", "--force", COMMIT], source)
-    run(["git", "clean", "-fdq", "main/boards"], source)
-    return source
-
-
-def install_board(source: Path, ota_url: str) -> None:
-    board = source / "main" / "boards" / BOARD
-    (board / "esp_box3_board.cc").unlink(missing_ok=True)
-    for file in (HERE / "pebbo-box-3").iterdir():
-        if file.name != "config.json":
-            shutil.copy(file, board / file.name)
-    config = json.loads((board / "config.json").read_text(encoding="utf-8"))
-    config["builds"] = [
-        {
-            "name": "pebbo-box-3",
-            "sdkconfig_append": [
-                "CONFIG_USE_DEVICE_AEC=y",
-                f'CONFIG_OTA_URL="{ota_url}"',
-            ],
-        }
-    ]
-    (board / "config.json").write_text(json.dumps(config, indent=4) + "\n", encoding="utf-8")
-
-
-ASSETS_OFFSET = 0x800000  # the "assets" partition in partitions/v2/16m.csv
+ASSETS_OFFSET = 0x800000  # the "assets" partition in partitions/v2/16m.csv, the last one
+ASSETS_SIZE = 0x800000
 FONT = "managed_components/78__xiaozhi-fonts/cbin/font_noto_sans_common_20_4.bin"
-SKIN = {"text_color": "#FFE9CC", "background_color": "#000000"}
+
+HOME_NETWORKS = tuple(
+    ipaddress.ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")
+)
+# Servers that the program may name although it never connects to them.
+HARMLESS_ADDRESSES = {
+    "http://192.168.4.1": "the body's own Wi-Fi setup page",
+    "http://www.w3.org": "the name of the SVG format in the setup page",
+}
+WEB_ADDRESS = re.compile(rb"\b(?:https?|wss?|mqtts?|ftp)://[^\s\"'<>\\)\x00-\x1f\x7f-\xff]*")
 
 
-def build_faces(source: Path) -> bytes:
-    """Pack Pebbo's faces and the font into the firmware's assets format."""
-    tool = source / "scripts" / "spiffs_assets"
-    run([sys.executable, "-m", "pip", "install", "--quiet", "numpy", "pillow"], tool)  # the packer needs them
-    faces = str(HERE / "faces" / "png")
-    run([sys.executable, "build.py", "--text_font", str(source / FONT), "--emoji_collection", faces], tool)
-    index_path = tool / "build" / "assets" / "index.json"
-    index = json.loads(index_path.read_text(encoding="utf-8"))
-    index["hide_subtitle"] = True
-    index["skin"] = {"light": SKIN, "dark": SKIN}
-    index_path.write_text(json.dumps(index, indent=4) + "\n", encoding="utf-8")
-    run([sys.executable, "spiffs_assets_gen.py", "--config", str(tool / "build" / "config.json")], tool)
-    return (tool / "build" / "output" / "assets.bin").read_bytes()
+def run(command: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
+    print("$", " ".join(command), flush=True)
+    subprocess.run(command, cwd=cwd, env=env, check=True)
 
 
-def with_faces(image: bytes, assets: bytes) -> bytes:
-    """Put Pebbo's assets into the merged flash image, in place of the default ones.
+def output(command: list[str], cwd: Path | None = None) -> str:
+    return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
-    The assets partition is the last one, so everything after its start is replaced.
-    """
-    return image[:ASSETS_OFFSET].ljust(ASSETS_OFFSET, bytes([0xFF])) + assets
+
+# -- the address of the core -------------------------------------------------------------
 
 
 def ota_address(core: str) -> str:
-    parsed = urlparse(core if "://" in core else f"http://{core}")
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise SystemExit(f"Not a core address: {core}")
-    port = f":{parsed.port}" if parsed.port else ":8100"
-    return f"{parsed.scheme}://{parsed.hostname}{port}/xiaozhi/ota/"
+    """The address the body asks for its settings, or an error if it is not a core at home.
+
+    Only the numeric IPv4 address of a private network is accepted, over plain HTTP. A name
+    would make the body ask a name server, and the firmware refuses everything else anyway
+    (pebbo-box-3/core_address.cc has the same rules).
+    """
+    parts = urlsplit(core if "://" in core else f"http://{core}")
+    try:
+        address = ipaddress.IPv4Address(parts.hostname or "")
+        port = 8100 if parts.port is None else parts.port
+    except ValueError:
+        raise SystemExit(f"Not the numeric address of a core: {core}. Example: http://192.168.1.50:8100") from None
+    if parts.scheme != "http" or parts.username is not None or parts.password is not None:
+        raise SystemExit(f"The core is reached over plain http without a login: {core}")
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise SystemExit(f"Only the address and port of the core, nothing after them: {core}")
+    if not port or not any(address in network for network in HOME_NETWORKS):
+        raise SystemExit(f"Not an address on the home network: {core}")
+    return f"http://{address}:{port}/xiaozhi/ota/"
+
+
+# -- sources and tools -------------------------------------------------------------------
+
+
+def check_idf() -> Path:
+    """ESP-IDF must be the pinned revision without changes, and its compiler the pinned one."""
+    if not os.environ.get("IDF_PATH"):
+        raise SystemExit("Run this inside an ESP-IDF 6.1 environment (IDF_PATH is not set).")
+    idf = Path(os.environ["IDF_PATH"])
+    if output(["git", "rev-parse", "HEAD"], idf) != IDF_COMMIT:
+        raise SystemExit(f"ESP-IDF must be v6.1 at commit {IDF_COMMIT}.")
+    if output(["git", "status", "--porcelain", "--untracked-files=no"], idf):
+        raise SystemExit("ESP-IDF has local changes; build with an unchanged copy.")
+    if COMPILER not in output(["xtensa-esp32s3-elf-gcc", "--version"]):
+        raise SystemExit(f"The compiler must be {COMPILER}, as installed by ESP-IDF v6.1.")
+    return idf
+
+
+def checkout(work: Path) -> Path:
+    """xiaozhi-esp32 at exactly the pinned commit, with nothing left from an earlier build."""
+    source = work / "xiaozhi"
+    if not (source / ".git").exists():
+        source.mkdir(parents=True, exist_ok=True)
+        run(["git", "init", "--quiet"], source)
+    # The same bytes on every system, and no scripts from outside.
+    git = ["git", "-c", "core.autocrlf=false", "-c", f"core.hooksPath={os.devnull}"]
+    run([*git, "fetch", "--quiet", "--depth=1", REPOSITORY, COMMIT], source)
+    run([*git, "checkout", "--quiet", "--force", "--detach", COMMIT], source)
+    run([*git, "clean", "-ffdxq"], source)
+    if output(["git", "rev-parse", "HEAD"], source) != COMMIT:
+        raise SystemExit("The firmware sources are not the pinned commit.")
+    return source
+
+
+def install_overlay(source: Path, ota_url: str) -> None:
+    """Pebbo's changes: the patch, the components, the settings and the board code."""
+    run(["git", "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn", str(OVERLAY / "pebbo.patch")], source)
+    shutil.copy(OVERLAY / "idf_component.yml", source / "main" / "idf_component.yml")
+    shutil.copy(OVERLAY / "dependencies.lock", source / "dependencies.lock")
+    settings = (OVERLAY / "sdkconfig.pebbo").read_text(encoding="utf-8")
+    (source / "sdkconfig.pebbo").write_text(
+        f'{settings}CONFIG_OTA_URL="{ota_url}"\n', encoding="utf-8", newline="\n"
+    )
+    board = source / BOARD
+    shutil.rmtree(board)
+    shutil.copytree(BOARD_CODE, board)
+
+
+def build_environment(work: Path) -> dict[str, str]:
+    """The environment of the build: the public registry, own caches, nothing personal."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("IDF_COMPONENT_")}
+    env.pop("MSYSTEM", None)  # idf.py does nothing in Git Bash, and reports success
+    return env | {
+        "IDF_COMPONENT_REGISTRY_URL": "https://components.espressif.com/",
+        "IDF_COMPONENT_STORAGE_URL": "https://components-file.espressif.com/",
+        "IDF_COMPONENT_CACHE_PATH": str(work / "component-cache"),
+        "IDF_COMPONENT_STRICT_CHECKSUM": "1",
+        "IDF_COMPONENT_CHECK_NEW_VERSION": "0",
+        "IDF_CCACHE_ENABLE": "0",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+
+def compile_firmware(source: Path, idf: Path, env: dict[str, str], jobs: int) -> None:
+    idf_py = [sys.executable, str(idf / "tools" / "idf.py")]
+    run(
+        [
+            *idf_py,
+            "-DIDF_TARGET=esp32s3",
+            "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.pebbo",
+            "-DBOARD_NAME=pebbo-box-3",
+            # Compiler options in files: on one line they are too long for Windows.
+            "-DCMAKE_NINJA_FORCE_RESPONSE_FILE=1",
+            "reconfigure",
+        ],
+        source,
+        env,
+    )
+    check_lock(source)
+    check_settings(source)
+    run(["ninja", "-C", "build", "-j", str(jobs), "all"], source, env)
+    run([*idf_py, "merge-bin"], source, env)
+
+
+# -- checks of the result ----------------------------------------------------------------
+
+
+def check_lock(source: Path) -> None:
+    built = (source / "dependencies.lock").read_text(encoding="utf-8")
+    if built != (OVERLAY / "dependencies.lock").read_text(encoding="utf-8"):
+        raise SystemExit(f"The components differ from dependencies.lock; compare {source / 'dependencies.lock'}.")
+
+
+def ineffective_settings(wanted: str, sdkconfig: str) -> list[str]:
+    """The lines of ``wanted`` that did not take effect. ``=n`` also holds for an unknown name."""
+    active = {line for line in sdkconfig.splitlines() if line.startswith("CONFIG_")}
+    names = {line.split("=", 1)[0] for line in active}
+    missing = []
+    for line in wanted.splitlines():
+        if line.startswith("CONFIG_"):
+            name, value = line.split("=", 1)
+            if (name in names) if value == "n" else (line not in active):
+                missing.append(line)
+    return missing
+
+
+def check_settings(source: Path) -> None:
+    missing = ineffective_settings(
+        (source / "sdkconfig.pebbo").read_text(encoding="utf-8"), (source / "sdkconfig").read_text(encoding="utf-8")
+    )
+    if missing:
+        raise SystemExit("Settings without effect: " + ", ".join(missing))
+
+
+def unexpected_addresses(program: bytes, ota_url: str) -> list[str]:
+    """Web addresses inside the program that are neither the core's nor known to be harmless."""
+    found = {match.group().decode("ascii") for match in WEB_ADDRESS.finditer(program)}
+    allowed = (ota_url, *HARMLESS_ADDRESSES)
+    return sorted(
+        address
+        for address in found
+        if urlsplit(address).netloc and not any(address == known or address.startswith(f"{known}/") for known in allowed)
+    )
+
+
+def with_faces(image: bytes, assets: bytes) -> bytes:
+    """The flash image with Pebbo's assets in the last partition."""
+    if len(image) > ASSETS_OFFSET:
+        raise SystemExit("The program reaches into the assets partition.")
+    if len(assets) > ASSETS_SIZE:
+        raise SystemExit("The faces and the font do not fit into the assets partition.")
+    return image.ljust(ASSETS_OFFSET, b"\xff") + assets
+
+
+def sha256(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--core", required=True, help="address of the Pebbo core on the home network")
     parser.add_argument("--work", type=Path, default=HERE / "build", help="where the firmware sources go")
+    parser.add_argument("--jobs", type=int, default=max(1, min(6, (os.cpu_count() or 2) // 2)))
     arguments = parser.parse_args()
 
     ota_url = ota_address(arguments.core)
-    source = checkout(arguments.work)
-    install_board(source, ota_url)
-    run(
-        [sys.executable, "scripts/build.py", BOARD, "--language", "de-DE", "--wake-word", "disabled"],
-        source,
-    )
+    idf = check_idf()
+    work = arguments.work.resolve()
+    source = checkout(work)
+    install_overlay(source, ota_url)
+    compile_firmware(source, idf, build_environment(work), arguments.jobs)
+
+    program = (source / "build" / "xiaozhi.bin").read_bytes()
+    if addresses := unexpected_addresses(program, ota_url):
+        raise SystemExit("Unexpected web addresses in the firmware: " + ", ".join(addresses))
+    assets = face_assets.build(HERE / "faces" / "png", source / FONT)
+    image = with_faces((source / "build" / "merged-binary.bin").read_bytes(), assets)
+
+    checking = ipaddress.ip_address(urlsplit(ota_url).hostname or "").is_loopback
+    name = "pebbo-box-3-check" if checking else "pebbo-box-3"
     out = HERE / "out"
     out.mkdir(exist_ok=True)
-    image = (source / "build" / "merged-binary.bin").read_bytes()
-    (out / "pebbo-box-3.bin").write_bytes(with_faces(image, build_faces(source)))
-    print(f"Firmware for {ota_url}: {out / 'pebbo-box-3.bin'}")
+    (out / f"{name}.bin").write_bytes(image)
+    record = {
+        "core": ota_url,
+        "xiaozhi-esp32": COMMIT,
+        "esp-idf": IDF_COMMIT,
+        "compiler": COMPILER,
+        "components": sha256((OVERLAY / "dependencies.lock").read_bytes()),
+        "program": {"bytes": len(program), "sha256": sha256(program)},
+        "assets": {"bytes": len(assets), "sha256": sha256(assets)},
+        "image": {"bytes": len(image), "sha256": sha256(image)},
+    }
+    (out / f"{name}.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(record, indent=2))
+    print(f"Firmware for {ota_url}: {out / f'{name}.bin'}")
+    if checking:
+        print("This image is for checking the build only. A body with it cannot reach a core.")
 
 
 if __name__ == "__main__":

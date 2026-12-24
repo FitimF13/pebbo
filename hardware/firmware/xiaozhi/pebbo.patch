@@ -1,0 +1,110 @@
+diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
+index 8577324..5fa43fb 100644
+--- a/main/CMakeLists.txt
++++ b/main/CMakeLists.txt
+@@ -4,22 +4,12 @@ set(SOURCES "audio/audio_codec.cc"
+             "audio/audio_service.cc"
+             "audio/demuxer/ogg_demuxer.cc"
+             "notify/notify_player.cc"
+-            "audio/codecs/no_audio_codec.cc"
+             "audio/codecs/box_audio_codec.cc"
+-            "audio/codecs/es8311_audio_codec.cc"
+-            "audio/codecs/es8374_audio_codec.cc"
+-            "audio/codecs/es8388_audio_codec.cc"
+-            "audio/codecs/es8389_audio_codec.cc"
+-            "audio/codecs/dummy_audio_codec.cc"
+-            "led/single_led.cc"
+             "led/circular_strip.cc"
+-            "led/gpio_led.cc"
+             "display/display.cc"
+             "display/text_glyph.cc"
+             "display/lcd_display.cc"
+-            "display/oled_display.cc"
+             "display/lvgl_display/lvgl_display.cc"
+-            "display/emote_display.cc"
+             "display/lvgl_display/emoji_collection.cc"
+             "display/lvgl_display/lvgl_theme.cc"
+             "display/lvgl_display/lvgl_font.cc"
+@@ -31,7 +21,6 @@ set(SOURCES "audio/audio_codec.cc"
+             "display/lvgl_display/jpg/jpeg_to_image.c"
+             "protocols/protocol.cc"
+             "protocols/text_glyph_payload.cc"
+-            "protocols/mqtt_protocol.cc"
+             "protocols/websocket_protocol.cc"
+             "mcp_server.cc"
+             "system_info.cc"
+@@ -49,19 +38,12 @@ set(INCLUDE_DIRS "." "display" "display/lvgl_display" "display/lvgl_display/jpg"
+ list(APPEND SOURCES
+     "boards/common/board.cc"
+     "boards/common/wifi_board.cc"
+-    "boards/common/ml307_board.cc"
+-    "boards/common/nt26_board.cc"
+-    "boards/common/dual_network_board.cc"
+-    "boards/common/adc_battery_monitor.cc"
+-    "boards/common/axp2101.cc"
+     "boards/common/backlight.cc"
+     "boards/common/button.cc"
+     "boards/common/i2c_device.cc"
+-    "boards/common/knob.cc"
+     "boards/common/power_save_timer.cc"
+     "boards/common/press_to_talk_mcp_tool.cc"
+     "boards/common/sleep_timer.cc"
+-    "boards/common/sy6970.cc"
+     "boards/common/system_reset.cc"
+ )
+ if(CONFIG_XIAOZHI_NETWORK_ETHERNET)
+@@ -1150,13 +1132,6 @@ if(CONFIG_IDF_TARGET_ESP32)
+                              )
+ endif()
+ 
+-# Include EspVideo if target is ESP32S3 or ESP32P4
+-if(CONFIG_IDF_TARGET_ESP32S3 OR CONFIG_IDF_TARGET_ESP32P4)
+-    list(APPEND SOURCES "boards/common/esp_video.cc"
+-                        "boards/common/rndis_board.cc"
+-                        )
+-endif()
+-
+ # Include EspVideo if target is ESP32S31
+ if(CONFIG_IDF_TARGET_ESP32S31)
+     list(APPEND SOURCES "boards/common/esp_video.cc")
+@@ -1166,11 +1141,6 @@ if(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_C5_TOUCH_LCD_3_5)
+     list(APPEND SOURCES "boards/common/esp_video.cc")
+ endif()
+ 
+-# Include Esp32Camera if target is ESP32S3
+-if(CONFIG_IDF_TARGET_ESP32S3)
+-    list(APPEND SOURCES "boards/common/esp32_camera.cc")
+-endif()
+-
+ set(MAIN_PRIV_REQUIRES_EXTRA "")
+ if(CONFIG_XIAOZHI_NETWORK_ETHERNET AND CONFIG_XIAOZHI_ETH_PHY_IP101)
+     list(APPEND MAIN_PRIV_REQUIRES_EXTRA espressif__ip101)
+diff --git a/main/application.cc b/main/application.cc
+index 300a36c..9c0f5a8 100644
+--- a/main/application.cc
++++ b/main/application.cc
+@@ -6,7 +6,6 @@
+ #include "cjson_utils.h"
+ #include "display.h"
+ #include "mcp_server.h"
+-#include "mqtt_protocol.h"
+ #include "settings.h"
+ #include "system_info.h"
+ #include "text_glyph_payload.h"
+@@ -574,14 +573,8 @@ void Application::InitializeProtocol() {
+ 
+     display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
+ 
+-    if (ota_->HasMqttConfig()) {
+-        protocol_ = std::make_unique<MqttProtocol>();
+-    } else if (ota_->HasWebsocketConfig()) {
+-        protocol_ = std::make_unique<WebsocketProtocol>();
+-    } else {
+-        ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
+-        protocol_ = std::make_unique<MqttProtocol>();
+-    }
++    // Pebbo: the core speaks WebSocket only, and there is no other server to fall back to.
++    protocol_ = std::make_unique<WebsocketProtocol>();
+ 
+     protocol_->OnConnected([this]() { DismissAlert(); });
+ 
