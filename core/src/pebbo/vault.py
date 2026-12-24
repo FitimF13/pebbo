@@ -344,8 +344,22 @@ def sync_directory(path: Path) -> None:
 
 
 def read_only(database: Path) -> sqlite3.Connection:
-    """Open a database without being able to change or create it. The path may be relative."""
+    """Open a database without being able to change or create it. The path may be relative.
+
+    If a process died while it was writing to the database, reading fails until a connection that
+    may write has undone the unfinished change, see :func:`was_interrupted`.
+    """
     return sqlite3.connect(f"{database.absolute().as_uri()}?mode=ro", uri=True)
+
+
+def was_interrupted(error: sqlite3.Error) -> bool:
+    """Whether reading failed only because an earlier change to the database was cut off.
+
+    SQLite then finds the journal of that change next to the database. The first connection that may
+    write uses it to restore the state from before. Without the journal the database is damaged.
+    """
+    code = getattr(error, "sqlite_errorcode", None)
+    return code in (sqlite3.SQLITE_READONLY_ROLLBACK, sqlite3.SQLITE_READONLY_RECOVERY)
 
 
 def others_have_access(path: Path) -> bool:
@@ -454,7 +468,7 @@ if sys.platform == "win32":
 # The secrets in a database ----------------------------------------------------
 
 
-def _has_table(db: sqlite3.Connection, name: str) -> bool:
+def has_table(db: sqlite3.Connection, name: str) -> bool:
     known = db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,))
     return known.fetchone() is not None
 
@@ -462,7 +476,7 @@ def _has_table(db: sqlite3.Connection, name: str) -> bool:
 def stored_secrets(db: sqlite3.Connection) -> Iterator[tuple[str, str, int, str]]:
     """Every stored secret as (table, column, row id, stored value). Empty values are skipped."""
     for table, column in SECRET_COLUMNS:
-        if not _has_table(db, table):
+        if not has_table(db, table):
             continue
         query = f"SELECT rowid, {column} FROM {table} WHERE {column} != '' ORDER BY rowid"  # noqa: S608
         for row_id, value in db.execute(query).fetchall():
@@ -502,7 +516,8 @@ def inspect(database: Path, key_dir: Path | None = None) -> Protection:
     The path of the database may be relative.
 
     Raises:
-        sqlite3.Error: The database cannot be read.
+        sqlite3.Error: The database cannot be read, or not before an interrupted change to it was
+            undone (:func:`was_interrupted`).
     """
     key_dir = key_dir or default_key_dir(database)
     if not database.exists():
@@ -528,7 +543,7 @@ def survey(db: sqlite3.Connection | None, key_dir: Path) -> Protection:
     if db is not None:
         for _table, _column, _row, stored in stored_secrets(db):
             counts[_state(stored, keyring)] += 1
-        residue = _has_table(db, RESIDUE_TABLE)
+        residue = has_table(db, RESIDUE_TABLE)
     exposed = False
     with contextlib.suppress(OSError):
         exposed = any(others_have_access(path) for path in (key_dir, key_dir / KEY_FILE) if path.exists())

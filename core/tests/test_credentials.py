@@ -31,7 +31,7 @@ from pebbo.app import create_app
 from pebbo.calendars.storage import calendar_book
 from pebbo.calendars.sync import LOCKED, FeedError, sync_source
 from pebbo.instances.peers import Peers
-from pebbo.setup import credentials, home
+from pebbo.setup import credentials, doctor, home
 from pebbo.setup.report import Report
 from pebbo.store import Store
 from pebbo.tools.mcp import TOKEN_LOCKED
@@ -174,6 +174,78 @@ def usable(database: Path) -> tuple[str, str, str | None]:
 
 def check(database: Path) -> dict[str, tuple[str, str]]:
     return {item.id: (item.status, item.fix) for item in credentials.check(database, database.parent)}
+
+
+COPIES = "credential_copies"
+
+# Runs a command as its own process, which dies like after a power failure: no handler, no rollback.
+# With a tiny cache SQLite writes changed pages into the database file before the commit.
+KILLED = """
+import os, sqlite3, sys
+from pathlib import Path
+from pebbo.setup import credentials
+
+connect, reseal = sqlite3.connect, credentials._reseal
+
+def small_cache(*arguments, **options):
+    db = connect(*arguments, **options)
+    db.execute("PRAGMA cache_size = 1")
+    return db
+
+def die_after_writing(*arguments):
+    reseal(*arguments)
+    os._exit(9)
+
+def die_while_rewriting(database, _report):
+    db = sqlite3.connect(database, isolation_level=None)
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("UPDATE mcp_servers SET url = url || 'x'")
+    os._exit(9)
+
+sqlite3.connect = small_cache
+action, data_dir, moment = sys.argv[1:]
+if moment == "values":
+    credentials._reseal = die_after_writing
+elif moment == "cleanup":
+    credentials._clean_up = die_while_rewriting
+elif moment == "copy":
+    os.rename = lambda *_: os._exit(9)
+credentials.run(action, Path(data_dir))
+"""
+
+
+def killed(action: str, data_dir: Path, moment: str) -> None:
+    done = subprocess.run([sys.executable, "-c", KILLED, action, str(data_dir), moment], timeout=60)  # noqa: S603
+    assert done.returncode == 9
+
+
+def add_many(database: Path) -> None:
+    """So many earlier credentials that they do not fit into the tiny cache."""
+    with closing(sqlite3.connect(database)) as db, db:
+        db.executemany(
+            "INSERT INTO mcp_servers (name, url, token, created_at) "
+            "VALUES (?, 'http://127.0.0.1:9/bulk', ?, 0)",
+            [(f"Dienst {number}", f"{BULK_MARK}{number:04d}" + "-" * 300) for number in range(100)],
+        )
+
+
+def cut_off(action: str, database: Path, moment: str = "values") -> list[str]:
+    """An instance whose last command was killed with a hot journal. Returns the values from before."""
+    legacy_instance(database)
+    add_many(database)
+    if action == "rotate":
+        assert credentials.run("migrate", database.parent).ok
+    before = stored(database)
+    killed(action, database.parent, moment)
+    assert database.with_name("pebbo.sqlite3-journal").stat().st_size > 0
+    with pytest.raises(sqlite3.OperationalError) as error:
+        vault.inspect(database)
+    assert vault.was_interrupted(error.value)
+    return before
+
+
+def files(data_dir: Path) -> dict[str, bytes]:
+    return {str(path): path.read_bytes() for path in sorted(data_dir.rglob("*")) if path.is_file()}
 
 
 def instance_bytes(data_dir: Path) -> bytes:
@@ -353,6 +425,9 @@ def test_migration_makes_a_backup_first_and_then_encrypts_everything(
     [backup] = (data_dir / "backups").iterdir()
     assert stored(backup) == [TOKEN, FEED, PEER_TOKEN]
     assert any(str(backup.name) in note for note in report["notes"])
+    # The doctor points out the copy until the owner deletes it.
+    assert check(database)["credentials"] == ("ok", "") and check(database)[COPIES][0] == "warning"
+    backup.unlink()
     assert check(database) == {"credentials": ("ok", "")}
 
 
@@ -875,6 +950,14 @@ def test_a_database_file_that_could_not_be_rewritten_is_remembered_and_finished_
             "VALUES (?, 'http://127.0.0.1:9/bulk', ?, 0)",
             [(f"Dienst {number}", f"{BULK_MARK}{number:04d}") for number in range(60)],
         )
+    with closing(sqlite3.connect(database)) as db:
+        # An earlier version removed this credential without overwriting it.
+        db.execute("PRAGMA secure_delete = OFF")
+        row = ("Weg", "http://127.0.0.1:9/gone", f"{GONE_MARK}-" * 5000)
+        db.execute("INSERT INTO mcp_servers (name, url, token, created_at) VALUES (?, ?, ?, 0)", row)
+        db.commit()
+        db.execute("DELETE FROM mcp_servers WHERE name = 'Weg'")
+        db.commit()
     clean_up = credentials._clean_up
     busy = sqlite3.connect(database, isolation_level=None)
 
@@ -894,6 +977,7 @@ def test_a_database_file_that_could_not_be_rewritten_is_remembered_and_finished_
         ("cleanup", "failed"),
     ]
     assert vault.inspect(database) == vault.Protection("ready", current=63, residue=True)
+    assert GONE_MARK.encode() in instance_bytes(data_dir)  # What the rewrite is for.
     assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
     status, fix = check(database)["credentials"]
     assert status == "warning" and "secrets migrate" in fix
@@ -911,9 +995,9 @@ def test_a_database_file_that_could_not_be_rewritten_is_remembered_and_finished_
     ]
     assert vault.inspect(database) == vault.Protection("ready", current=63)
     assert len(list((data_dir / "backups").iterdir())) == 1  # No second copy: no value was changed.
-    marks = [mark.encode() for mark in (TOKEN, FEED, PEER_TOKEN, BULK_MARK)]
+    marks = [mark.encode() for mark in (TOKEN, FEED, PEER_TOKEN, BULK_MARK, GONE_MARK)]
     assert not [mark for mark in marks if mark in instance_bytes(data_dir)]
-    assert usable(database) == (TOKEN, FEED, PEER_TOKEN) and check(database) == {"credentials": ("ok", "")}
+    assert usable(database) == (TOKEN, FEED, PEER_TOKEN) and check(database)["credentials"] == ("ok", "")
 
 
 def test_a_changed_or_removed_credential_does_not_stay_in_the_database_file(
@@ -1093,9 +1177,13 @@ def test_a_command_that_is_stopped_halfway_leaves_everything_readable(
         return seal(self, value)
 
     monkeypatch.setattr(vault.Keyring, "seal", stopped)
-    with pytest.raises(KeyboardInterrupt):
-        credentials.run(action, data_dir)
+    report = credentials.run(action, data_dir)
     monkeypatch.setattr(vault.Keyring, "seal", seal)
+
+    assert not report.ok and report.items[-1].id == "stopped" and action in report.items[-1].fix
+    backups = list((data_dir / "backups").glob("*"))
+    assert len(backups) == (1 if action == "migrate" else 0)
+    assert all(any(copy.name in note for note in report.notes) for copy in backups)
 
     assert stored(database) == before and usable(database) == (TOKEN, FEED, PEER_TOKEN)
     halfway = (
@@ -1134,6 +1222,178 @@ def test_a_change_that_fails_while_storing_is_undone_completely(database: Path) 
 
 
 # Power failures and backups ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("action", ["migrate", "rotate"])
+def test_a_command_that_was_killed_while_writing_is_finished_by_repeating_it(
+    database: Path, data_dir: Path, run: Run, action: str
+) -> None:
+    before = cut_off(action, database)
+    keys = key_material(data_dir)
+
+    code, report = run("secrets", action)
+
+    assert code == 0 and report["ok"]
+    assert vault.inspect(database) == vault.Protection("ready", current=103)
+    assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
+    assert key_material(data_dir) == keys  # The key from the first attempt is used, none was lost.
+    assert not database.with_name("pebbo.sqlite3-journal").exists()
+    if action == "migrate":
+        # Both copies hold the complete state from before, not the half written one.
+        copies = list((data_dir / "backups").iterdir())
+        assert len(copies) == 2 and all(stored(copy) == before for copy in copies)
+        assert BULK_MARK.encode() not in instance_bytes(data_dir)
+    assert run("secrets", action)[0] == 0
+
+
+def test_a_migration_that_was_killed_while_rewriting_the_file_is_finished_by_repeating_it(
+    database: Path, data_dir: Path, run: Run
+) -> None:
+    cut_off("migrate", database, "cleanup")
+
+    code, report = run("secrets", "migrate")
+
+    # The values were already encrypted and stay so. Only the rewrite is done again.
+    assert code == 0 and [(item["id"], item["status"]) for item in report["items"]] == [
+        ("cleanup", "changed")
+    ]
+    assert vault.inspect(database) == vault.Protection("ready", current=103)
+    assert usable(database) == (TOKEN, FEED, PEER_TOKEN)
+    with closing(sqlite3.connect(database)) as db:
+        assert not db.execute("SELECT 1 FROM mcp_servers WHERE url LIKE '%x'").fetchall()
+
+
+@pytest.mark.parametrize("action", ["migrate", "rotate"])
+def test_after_a_kill_the_doctor_and_a_preview_only_read_and_say_what_to_do(
+    database: Path, data_dir: Path, run: Run, action: str
+) -> None:
+    before = cut_off(action, database)
+    on_disk = files(data_dir)
+
+    code, preview = run("secrets", action, "--dry-run")
+    assert code == 1 and [item["id"] for item in preview["items"]] == ["database"]
+    assert "interrupted" in preview["items"][0]["message"] and "-journal" in preview["items"][0]["fix"]
+    [item] = doctor._database(database, data_dir)
+    assert item.status == "warning" and "interrupted" in item.message
+    assert "Start Pebbo" in item.fix and "-journal" in item.fix
+    assert check(database)["credentials"] == ("skipped", "")
+    assert files(data_dir) == on_disk
+
+    Store(database).close()  # What starting Pebbo does first.
+
+    assert stored(database) == before and usable(database) == (TOKEN, FEED, PEER_TOKEN)
+    assert doctor._database(database, data_dir)[0].status == "ok"
+
+
+def test_going_back_after_a_kill_takes_the_journal_away_with_its_database(
+    database: Path, data_dir: Path, tmp_path: Path
+) -> None:
+    before = cut_off("migrate", database)
+    [backup] = (data_dir / "backups").iterdir()
+    copy, aside = backup.read_bytes(), tmp_path / "aside"
+    aside.mkdir()
+
+    # The steps of the report and of the documentation.
+    for path in [database, *data_dir.glob("pebbo.sqlite3-*")]:
+        path.rename(aside / path.name)
+    shutil.copyfile(backup, database)
+
+    assert usable(database) == (TOKEN, FEED, PEER_TOKEN) and stored(database) == before
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert backup.read_bytes() == copy
+    Store(aside / "pebbo.sqlite3").close()  # Kept together, the earlier files can still be recovered.
+    assert stored(aside / "pebbo.sqlite3") == before
+
+
+def test_a_copy_that_was_cut_off_is_no_backup_and_is_reported(
+    database: Path, data_dir: Path, run: Run
+) -> None:
+    legacy_instance(database)
+    killed("migrate", data_dir, "copy")
+
+    [unfinished] = (data_dir / "backups").iterdir()
+    assert unfinished.name.endswith(".sqlite3.unfinished") and not vault.others_have_access(unfinished)
+    assert stored(database) == [TOKEN, FEED, PEER_TOKEN] and not (data_dir / "keys").exists()
+    status, fix = check(database)["unfinished_copies"]
+    assert status == "warning" and "Delete" in fix and COPIES not in check(database)
+
+    code, _report = run("secrets", "migrate")
+
+    assert code == 0 and unfinished.exists()  # Another command could still be writing it.
+    [backup] = (data_dir / "backups").glob("*.sqlite3")
+    assert stored(backup) == [TOKEN, FEED, PEER_TOKEN]
+    assert {"unfinished_copies", COPIES} <= set(check(database))
+
+
+@pytest.mark.parametrize("removable", [True, False])
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), sqlite3.OperationalError("disk full")])
+def test_a_copy_that_fails_or_is_stopped_is_removed_or_named(
+    database: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException, removable: bool
+) -> None:
+    legacy_instance(database)
+    before = database.read_bytes()
+    unlink = Path.unlink
+
+    def fail(*_arguments: Any) -> None:
+        raise error
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        if self.name.endswith(".unfinished"):
+            raise PermissionError
+        unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(os, "rename", fail)
+    if not removable:
+        monkeypatch.setattr(Path, "unlink", refuse)
+    report = credentials.run("migrate", data_dir)
+    monkeypatch.undo()
+
+    assert not report.ok and database.read_bytes() == before and not (data_dir / "keys").exists()
+    left = list((data_dir / "backups").iterdir())
+    assert len(left) == (0 if removable else 1)
+    named = any("unfinished" in item.message for item in report.items)
+    assert named == (not removable and isinstance(error, sqlite3.Error))
+    assert ("unfinished_copies" in check(database)) == (not removable)
+
+
+def test_the_migration_clears_earlier_calendar_errors_only_with_a_copy(
+    database: Path, data_dir: Path, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy_instance(database)
+    quoted = f"unknown url type: {FEED}"
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("UPDATE calendar_sources SET last_error = ?", (quoted,))
+
+    def errors(path: Path) -> list[str | None]:
+        with closing(sqlite3.connect(path)) as db:
+            return [row[0] for row in db.execute("SELECT last_error FROM calendar_sources")]
+
+    code, preview = run("secrets", "migrate", "--dry-run")
+    assert code == 0 and "calendar_errors" in [item["id"] for item in preview["items"]]
+    with monkeypatch.context() as broken:
+        broken.setattr(os, "rename", lambda *_: (_ for _ in ()).throw(OSError()))
+        assert run("secrets", "migrate")[0] == 1
+    assert errors(database) == [quoted]
+
+    code, report = run("secrets", "migrate")
+
+    assert code == 0 and ("calendar_errors", "changed") in [(i["id"], i["status"]) for i in report["items"]]
+    assert errors(database) == [None] and b"synthetic-feed" not in instance_bytes(data_dir)
+    [backup] = (data_dir / "backups").iterdir()
+    assert errors(backup) == [quoted]
+
+
+def test_without_a_stored_credential_the_migration_does_not_claim_to_have_cleaned_up(
+    database: Path, run: Run
+) -> None:
+    Store(database).close()
+    before = database.read_bytes()
+
+    code, report = run("secrets", "migrate")
+
+    assert code == 0 and "not rewritten" in report["items"][0]["message"]
+    assert database.read_bytes() == before
 
 
 def test_the_key_and_the_copy_are_written_to_the_disk_before_they_are_needed(
@@ -1202,4 +1462,4 @@ def test_the_command_reports_what_it_cannot_do(
     database.write_bytes(b"damaged " * 200)
     code, report = run("secrets", "migrate")
     assert code == 1 and report["items"][0]["status"] == "failed"
-    assert check(database) == {"credentials": ("skipped", "")}
+    assert check(database)["credentials"] == ("skipped", "")

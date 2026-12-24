@@ -5,7 +5,9 @@ credential that is still stored as it was entered, in one database transaction: 
 them are encrypted afterwards or none. The copy keeps the earlier state, including the
 credentials as they were, until the owner deletes it. Last it rewrites the database file, because
 SQLite keeps what a row held before in places of the file that are no longer in use. If that step
-fails, the database remembers it and the next run does it.
+fails, the database remembers it and the next run does it. In the same transaction as the values it
+clears what calendar subscriptions last reported, because earlier versions stored error texts that
+can quote the address.
 
 ``rotate`` adds a new key and moves every credential to it, again in one transaction. Earlier
 keys stay in the keyring, so a backup of the database made before the change can still be read,
@@ -17,8 +19,12 @@ made under it, and the key file is changed under it. A running Pebbo stores its 
 the same lock (``Vault.writing``), so it waits for a command and a command waits for it, and two
 commands at once run one after the other with the key file the first one left.
 
-Both commands can be repeated, contact nothing and never print a credential or a key. The doctor
-uses :func:`check`.
+Both commands can be repeated, also after the process was killed or the power failed. SQLite then
+leaves the journal of the unfinished change next to the database, and the first connection that may
+write uses it to restore the state from before. So a command opens the database for writing right
+away. A dry run and the doctor only read: they cannot do that and say so instead.
+
+The commands contact nothing and never print a credential or a key. The doctor uses :func:`check`.
 """
 
 from __future__ import annotations
@@ -37,15 +43,62 @@ from pebbo.setup.install import DATABASE
 from pebbo.setup.report import Item, Report, command, shell_path
 
 BACKUP_DIR = "backups"
+# The name of a copy from before the migration contains this. Such a copy holds credentials as entered.
+BEFORE_ENCRYPTION = "before-encryption"
+# A copy has this ending until it is complete and checked.
+UNFINISHED = ".unfinished"
 # How long a command waits for a running Pebbo, or another command, to finish its change.
 WAIT_SECONDS = 10.0
 # What is still true after a command failed.
 _KEPT = {"migrate": "Nothing was encrypted.", "rotate": "Every credential can still be read."}
 _CLEANUP = "Rewrite the database file, so that places no longer in use hold no credential as it was entered."
+_CALENDAR_ERRORS = "earlier error message(s) of calendar subscriptions, which can quote an address."
+
+
+def interrupted(database: Path) -> tuple[str, str]:
+    """What it means that a change to the database was cut off, and what the owner can do."""
+    return (
+        "An earlier change to the database was interrupted. Its journal is still there, and the "
+        "database can be read again once that change was undone.",
+        "Start Pebbo once or repeat the interrupted command: either undoes the unfinished change first. "
+        f"Until then keep {database.name} and {database.name}-journal together, and do not delete, "
+        "replace or copy only one of them.",
+    )
+
+
+def going_back(database: Path) -> str:
+    """How to put a copy in the place of the database without mixing it with the journal of another."""
+    return (
+        f"stop Pebbo, move {database} and every file next to it whose name starts with "
+        f"{database.name}- into another directory together, and copy the copy to {database}. A "
+        "journal that is left behind would damage the copy."
+    )
 
 
 def check(database: Path, data_dir: Path) -> list[Item]:
-    """The doctor's view of the stored credentials. Read-only."""
+    """The doctor's view of the stored credentials and of copies that hold them. Read-only."""
+    return [*_check_stored(database, data_dir), *_check_copies(database.parent / BACKUP_DIR)]
+
+
+def _check_copies(backups: Path) -> list[Item]:
+    items = []
+    if complete := sorted(backups.glob(f"*-{BEFORE_ENCRYPTION}*.sqlite3")):
+        names = ", ".join(path.name for path in complete)
+        message = f"Copies of the database from before the encryption hold credentials as entered: {names}."
+        fix = f"Delete them in {backups} when Pebbo works and you do not want to go back."
+        items.append(Item("credential_copies", "warning", message, fix))
+    if unfinished := sorted(backups.glob(f"*{UNFINISHED}*")):
+        names = ", ".join(path.name for path in unfinished)
+        message = (
+            "An interrupted command left an unfinished copy of the database. It is no backup and can "
+            f"hold credentials as they were entered: {names}."
+        )
+        fix = f"Delete it in {backups} when no pebbo command is running."
+        items.append(Item("unfinished_copies", "warning", message, fix))
+    return items
+
+
+def _check_stored(database: Path, data_dir: Path) -> list[Item]:
     if not database.exists():
         return []
     try:
@@ -92,19 +145,26 @@ def run(action: str, data_dir: Path, *, dry_run: bool = False) -> Report:
         )
         return report
     try:
-        vault.inspect(database)
-    except sqlite3.Error:
-        fix = command("doctor", data_dir)
-        report.items.append(Item("database", "failed", "The database cannot be read.", fix))
-        return report
-    try:
         (_migrate if action == "migrate" else _rotate)(database, report)
     except vault.VaultError as error:
         report.items.append(Item("credentials", "failed", f"{error} {_KEPT[action]}"))
+    except sqlite3.OperationalError as error:
+        if vault.was_interrupted(error):  # Only in a dry run: otherwise SQLite has undone the change.
+            message, fix = interrupted(database)
+            report.items.append(Item("database", "failed", f"{message} A preview cannot do that.", fix))
+        else:
+            message = f"The database could not be {'read' if dry_run else 'changed'}. {_KEPT[action]}"
+            fix = "Stop Pebbo and run the command again."
+            report.items.append(Item("credentials", "failed", message, fix))
     except sqlite3.Error:
-        message = f"The database could not be changed. {_KEPT[action]}"
-        fix = "Stop Pebbo and run the command again."
-        report.items.append(Item("credentials", "failed", message, fix))
+        message = "The database cannot be read. No credential was changed."
+        report.items.append(Item("database", "failed", message, command("doctor", data_dir)))
+        return report
+    except KeyboardInterrupt:
+        # Reported instead of raised, so it is not lost where a copy with credentials is.
+        message = "The command was stopped before it was done. No credential was lost."
+        fix = f"Run it again to finish: {command(f'secrets {action}', data_dir)}"
+        report.items.append(Item("stopped", "failed", message, fix))
     if dry_run:
         report.next.append("Run the same command without --dry-run to apply it.")
     else:
@@ -146,9 +206,8 @@ def _session(database: Path, dry_run: bool) -> Iterator[sqlite3.Connection]:
         with closing(vault.read_only(database)) as db:
             yield db
         return
-    with closing(sqlite3.connect(database, timeout=WAIT_SECONDS, isolation_level=None)) as db:
-        # Overwrite what a change releases in the file, so a credential does not stay in it as entered.
-        db.execute("PRAGMA secure_delete = ON")
+    with closing(_open(database)) as db:
+        # Also undoes a change that an earlier process did not finish, before anything is read.
         db.execute("BEGIN IMMEDIATE")
         try:
             yield db
@@ -157,6 +216,27 @@ def _session(database: Path, dry_run: bool) -> Iterator[sqlite3.Connection]:
             with contextlib.suppress(sqlite3.Error):
                 db.execute("ROLLBACK")
             raise
+
+
+def _open(database: Path) -> sqlite3.Connection:
+    """The database for writing. It is never created."""
+    uri = f"{database.absolute().as_uri()}?mode=rw"
+    db = sqlite3.connect(uri, uri=True, timeout=WAIT_SECONDS, isolation_level=None)
+    try:
+        # Overwrite what a change releases in the file, so a credential does not stay in it as entered.
+        db.execute("PRAGMA secure_delete = ON")
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+def _calendar_errors(db: sqlite3.Connection) -> int:
+    """How many calendar subscriptions have a stored error message."""
+    if not vault.has_table(db, "calendar_sources"):
+        return 0
+    query = "SELECT count(*) FROM calendar_sources WHERE last_error IS NOT NULL"
+    return int(db.execute(query).fetchone()[0])
 
 
 def _refused(state: vault.Protection, key_dir: Path, report: Report) -> bool:
@@ -175,8 +255,10 @@ def _migrate(database: Path, report: Report) -> None:
         if _refused(state, key_dir, report):
             return
         if not state.plain and not state.residue:
-            report.items.append(Item("credentials", "unchanged", "No stored credential needs encrypting."))
+            message = "No stored credential needs encrypting. The database file was not rewritten."
+            report.items.append(Item("credentials", "unchanged", message))
             return
+        errors = _calendar_errors(db) if state.plain else 0
         if report.dry_run:
             backups = database.parent / BACKUP_DIR
             plan = f"Encrypt {state.plain} stored credential(s) with this instance's key."
@@ -185,11 +267,13 @@ def _migrate(database: Path, report: Report) -> None:
                     Item("backup", "planned", f"Copy the database to {backups} and check the copy."),
                     Item("credentials", "planned", plan),
                 ]
+            if errors:
+                report.items.append(Item("calendar_errors", "planned", f"Clear {errors} {_CALENDAR_ERRORS}"))
             report.items.append(Item("cleanup", "planned", _CLEANUP))
             return
         if state.plain:
             try:
-                backup = snapshot(database, "before-encryption", db)
+                backup = snapshot(database, BEFORE_ENCRYPTION, db)
             except vault.VaultError as error:
                 report.items.append(Item("backup", "failed", str(error)))
                 return
@@ -202,12 +286,16 @@ def _migrate(database: Path, report: Report) -> None:
             # In the same transaction: from now on the file is known to need rewriting.
             db.execute(f"CREATE TABLE IF NOT EXISTS {vault.RESIDUE_TABLE} (since REAL)")
             count = _reseal(db, keyring, lambda stored: not vault.is_sealed(stored))
+            if errors:  # The next sync reports anew what is wrong, in words without the address.
+                db.execute("UPDATE calendar_sources SET last_error = NULL WHERE last_error IS NOT NULL")
     if state.plain:
         report.items.append(Item("credentials", "changed", f"Encrypted {count} stored credential(s)."))
+        if errors:
+            report.items.append(Item("calendar_errors", "changed", f"Cleared {errors} {_CALENDAR_ERRORS}"))
         report.notes += [
             f"From now on, back up {key_dir} together with the database. "
             "Without it the stored credentials cannot be read.",
-            f"To go back, stop Pebbo and put the copy in the place of {database}.",
+            f"To go back, {going_back(database)}",
         ]
     _clean_up(database, report)
 
@@ -219,8 +307,7 @@ def _clean_up(database: Path, report: Report) -> None:
     builds the file again from what is in use only. It changes no data and fails as a whole.
     """
     try:
-        with closing(sqlite3.connect(database, timeout=WAIT_SECONDS, isolation_level=None)) as db:
-            db.execute("PRAGMA secure_delete = ON")
+        with closing(_open(database)) as db:
             db.execute("VACUUM")
             db.execute(f"DROP TABLE IF EXISTS {vault.RESIDUE_TABLE}")
     except sqlite3.Error:
@@ -300,42 +387,63 @@ def snapshot(database: Path, label: str, source: sqlite3.Connection | None = Non
     The copy holds what the database holds, so credentials that are not encrypted in the database
     are not encrypted in the copy. The path of the database may be relative.
 
+    While it is written the copy has the ending ``.unfinished``, so a file without that ending is
+    always complete and checked. A process that is killed can leave an unfinished one behind, which
+    the doctor reports.
+
     ``source`` is a connection that holds the write lock of the database. The copy is then exactly
-    the state under that lock, before the connection's own changes.
+    the state under that lock, before the connection's own changes. Without it, a database with an
+    interrupted change (``vault.was_interrupted``) must be opened for writing first.
 
     Raises:
-        VaultError: The copy could not be made or does not match. No copy is left then.
+        VaultError: The copy could not be made or does not match. It says so if a part of it is left.
     """
     directory = database.parent / BACKUP_DIR
     vault.private_directory(directory)
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    target = None
-    for attempt in range(1, 100):
-        number = "" if attempt == 1 else f"-{attempt}"
-        candidate = directory / f"{database.stem}-{stamp}-{label}{number}{database.suffix}"
-        try:
-            os.close(os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        except FileExistsError:
-            continue
-        except OSError:
-            break
-        target = candidate
-        break
-    failed = vault.VaultError("The database could not be copied. Nothing was changed.")
-    if target is None:
-        raise failed
     try:
-        with closing(vault.read_only(database)) as original, closing(sqlite3.connect(target)) as copy:
+        target, unfinished = _reserve(directory, database, label)
+    except OSError:
+        raise vault.VaultError("The database could not be copied. Nothing was changed.") from None
+    try:
+        with closing(vault.read_only(database)) as original, closing(sqlite3.connect(unfinished)) as copy:
+            # No journal: a copy that is not finished is thrown away, and nothing else may be left of it.
+            copy.execute("PRAGMA journal_mode = OFF")
             original.backup(copy)
             expected = list(vault.stored_secrets(source or original))
         # Checked as it is on the disk, not as the connection that wrote it remembers it.
-        with closing(vault.read_only(target)) as written:
+        with closing(vault.read_only(unfinished)) as written:
             healthy = written.execute("PRAGMA quick_check").fetchone()[0] == "ok"
             same = list(vault.stored_secrets(written)) == expected
         if not (healthy and same):
             raise sqlite3.DatabaseError
+        os.rename(unfinished, target)
         vault.sync_directory(directory)
-    except (sqlite3.Error, OSError):
-        target.unlink(missing_ok=True)
-        raise failed from None
+    except BaseException as error:
+        failed = "The database could not be copied. Nothing was changed."
+        try:
+            unfinished.unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
+        except OSError:
+            failed += f" Delete what is left of the copy, it can hold credentials: {unfinished}"
+        if isinstance(error, sqlite3.Error | OSError):
+            raise vault.VaultError(failed) from None
+        raise
     return target
+
+
+def _reserve(directory: Path, database: Path, label: str) -> tuple[Path, Path]:
+    """A free name for a copy, and the empty file for this user only in which it is written."""
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    for attempt in range(1, 100):
+        number = "" if attempt == 1 else f"-{attempt}"
+        target = directory / f"{database.stem}-{stamp}-{label}{number}{database.suffix}"
+        unfinished = target.with_name(target.name + UNFINISHED)
+        try:
+            os.close(os.open(unfinished, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            continue
+        # Looked up after the name was reserved, so no other process can still take it.
+        if not target.exists():
+            return target, unfinished
+        unfinished.unlink()
+    raise FileExistsError

@@ -22,7 +22,7 @@ from contextlib import closing
 from importlib import metadata, util
 from pathlib import Path
 
-from pebbo import settings
+from pebbo import settings, vault
 from pebbo.access import REFUSAL
 from pebbo.config import ServerConfig, VoiceConfig
 from pebbo.local_http import NotLocalError, request
@@ -124,13 +124,15 @@ def _database(database: Path, data_dir: Path) -> list[Item]:
                 home.has_table(connection, "people")
                 and connection.execute("SELECT 1 FROM people WHERE role = 'owner'").fetchone()
             )
-    except sqlite3.OperationalError:
+    except sqlite3.OperationalError as error:
+        if vault.was_interrupted(error):  # Not damaged: starting Pebbo is all it needs.
+            return [Item("database", "warning", *credentials.interrupted(database))]
         fix = "Close other programs that use the database and check its file permissions."
         return [Item("database", "error", "The database cannot be opened.", fix)]
     except sqlite3.DatabaseError:
         healthy, owner = False, None
     if not healthy:
-        fix = "Stop Pebbo, keep a copy of the damaged file and restore your last backup."
+        fix = f"To restore your last backup, {credentials.going_back(database)} Keep the damaged files."
         return [Item("database", "error", "The database is damaged.", fix)]
     items = [Item("database", "ok", "The database is healthy.")]
     if sys.platform != "win32" and database.stat().st_mode & 0o077:

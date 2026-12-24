@@ -112,19 +112,37 @@ uv run pebbo secrets migrate
 The command works in this order:
 
 1. It takes the database for itself. A running Pebbo keeps working and reading. If it wants to store a credential in that moment, it waits for the command and then stores it encrypted. If Pebbo or a second command holds the database for longer than ten seconds, the command stops without changing anything.
-2. It copies the database to `backups` in the data directory and checks the copy as it is on the disk.
-3. It encrypts all credentials in one step. If anything fails, or the command is stopped, none is changed and the command can be repeated.
+2. It copies the database to `backups` in the data directory and checks the copy as it is on the disk. Until then the name of the copy ends in `.unfinished`.
+3. It encrypts all credentials in one step. In the same step it clears the last error message of each calendar subscription, because earlier versions stored messages that can quote the address. The next sync reports a problem again, without the address. If anything fails, or the command is stopped, none is changed and the command can be repeated.
 4. It rewrites the database file. SQLite keeps what a row held before in places of the file that are no longer in use, so until this step the file can still contain credentials as they were entered. If the step fails, for example because the disk is full, the command and `pebbo doctor` say so, and running `pebbo secrets migrate` again does it.
 
 With a small database all of this takes a moment. With a large one, a running Pebbo waits a few seconds in steps 2 and 4, and something you do in that moment can fail and has to be repeated. Stop Pebbo first to avoid that.
 
-The copy in `backups` still contains the credentials unencrypted, so delete it once Pebbo works. To go back instead, stop Pebbo and put the copy in the place of `pebbo.sqlite3`.
+The copy in `backups` still contains the credentials, and earlier calendar error messages, unencrypted. Delete it once Pebbo works. `pebbo doctor` reminds you of such copies as long as they exist.
+
+#### If the command was interrupted
+
+If the process was killed or the power failed, run the same command again. It first undoes what was not finished and then starts over. Starting Pebbo undoes it as well. Until then:
+
+- **Keep `pebbo.sqlite3` and `pebbo.sqlite3-journal` together.** The second file is the journal of the unfinished change, and SQLite needs it to restore the state from before. Do not delete it, and do not copy, move or replace only one of the two.
+- `pebbo doctor` and `--dry-run` only read, so they cannot undo the change. They say that it was interrupted and change nothing.
+- An interrupted copy keeps the ending `.unfinished`. It is no backup, and it can contain credentials unencrypted. `pebbo doctor` names it, and no command deletes it, because another one could still be writing it. Delete it yourself when no `pebbo` command is running.
+- Every further attempt to encrypt makes another copy in `backups`.
+
+#### Going back
+
+1. Stop Pebbo.
+2. Move `pebbo.sqlite3` and every file next to it whose name starts with `pebbo.sqlite3-` (`-journal`, `-wal`, `-shm`) into another directory, all together. A journal that is left behind belongs to the old file, and SQLite would write its contents into the copy and damage it.
+3. Copy the copy from `backups` to `pebbo.sqlite3`, on Linux with `cp -p` so it stays readable for your user only. Copy it instead of moving it, so you still have it if something goes wrong. Never use a file that ends in `.unfinished`.
+4. Leave the `keys` directory as it is.
+
+What you changed in Pebbo after the copy was made is not in it.
 
 What the command cannot clean up:
 
 - **Other copies:** the copy in `backups`, and every backup, synced folder or snapshot that holds the database from before.
 - **The disk itself:** while SQLite changes the database it writes the earlier contents into a journal file next to it, or into a write-ahead log if someone switched that on, and deletes that file afterwards without overwriting it. The places the database file used before are released the same way. A solid-state drive, a file system that copies on write and a virtual disk keep earlier contents for an unknown time. Pebbo cannot erase any of that.
-- **Before the migration** a credential you change or remove is overwritten in its row, but an earlier copy of it can remain elsewhere in the file until the migration rewrites it.
+- **Credentials removed before the migration:** a credential you change or remove is overwritten in its row, but an earlier copy of it can remain elsewhere in the file until the migration rewrites it. Versions before this one did not overwrite it at all. If you removed all of them before you ran the command, it finds nothing to encrypt, says that the database file was not rewritten, and leaves such remains in it. Neither it nor `pebbo doctor` can recognise them.
 
 If someone else may have had access to the computer, the disk or such a copy, replace the credentials where they were issued, for example in Home Assistant.
 
@@ -134,7 +152,7 @@ If someone else may have had access to the computer, the disk or such a copy, re
 uv run pebbo secrets rotate
 ```
 
-This adds a new key and encrypts every stored credential with it, again all or none and with the database taken for itself as above. Two such commands at the same time run one after the other, and each keeps the keys of the other. Earlier keys stay in `keyring.json`, so a backup of the database from before the change can still be read. If the command is interrupted, every credential stays readable and running it again finishes the change. Back up the `keys` directory afterwards. If someone may have copied the key and the database, also replace the tokens where they were issued, for example in Home Assistant.
+This adds a new key and encrypts every stored credential with it, again all or none and with the database taken for itself as above. Two such commands at the same time run one after the other, and each keeps the keys of the other. Earlier keys stay in `keyring.json`, so a backup of the database from before the change can still be read. If the command is interrupted, no credential is lost and running it again finishes the change, see [if the command was interrupted](#if-the-command-was-interrupted). Back up the `keys` directory afterwards. If someone may have copied the key and the database, also replace the tokens where they were issued, for example in Home Assistant.
 
 Both commands accept `--json` and `--data-dir`, contact nothing and never print a credential or a key. A new key and a new copy are written to the disk before anything depends on them. On Linux this includes the directory entry. Windows offers no such step for a directory, so there a power failure in that moment is covered by the file system's own journal only.
 
