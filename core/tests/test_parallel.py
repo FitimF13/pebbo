@@ -62,6 +62,16 @@ from parallel import pytest_configure, pytest_report_header
 """
 ENDS = "os.environ.get('PYTEST_XDIST_WORKER') == 'gw0' and os._exit(3)"
 LOST = "if os.environ.get('PYTEST_XDIST_WORKER') == 'gw0': os._exit(3)"
+# The Python process can exit cleanly even though pytest in it reported failure.
+FAILED_SESSION = """
+import pytest
+@pytest.hookimpl(wrapper=True)
+def pytest_runtestloop(session):
+    result = yield
+    if os.environ.get("PYTEST_XDIST_WORKER") == "gw0":
+        pytest.exit("failed at the end", returncode=1)
+    return result
+"""
 # Stand-ins for a report that never arrives and for one that arrives twice.
 UNREPORTED = """
 import pytest
@@ -124,6 +134,7 @@ def test_every_worker_has_the_guard(tmp_path: Path) -> None:
         (LOST, "pass", "incomplete run, worker lost: gw0"),
         (f"def pytest_sessionfinish():\n    {LOST}", "pass", "incomplete run, worker lost: gw0"),
         (f"import atexit\natexit.register(lambda: {ENDS})", "pass", "incomplete run, worker lost: gw0"),
+        (FAILED_SESSION, "pass", "worker gw0 reported exit status 1"),
         (UNREPORTED, "pass", "incomplete run, 1 collected tests did not finish"),
         (REPEATED, "pass", "incomplete run, 1 tests finished more often than collected"),
     ],
@@ -134,6 +145,7 @@ def test_every_worker_has_the_guard(tmp_path: Path) -> None:
         "lost before the tests",
         "lost after the tests",
         "lost at the very end",
+        "failed session",
         "no result",
         "two results",
     ],

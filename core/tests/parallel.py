@@ -22,10 +22,11 @@ class Completeness:
         self._finished: Counter[str] = Counter()
         self._lost: list[str] = []
         self._workers: list[Any] = []
+        self._failure: str | None = None
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodeready(self, node: Any) -> None:
-        self._workers.append(node.gateway)
+        self._workers.append(node)
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_xdist_node_collection_finished(self, node: Any, ids: list[str]) -> None:
@@ -33,7 +34,7 @@ class Completeness:
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node: Any, error: object | None) -> None:
-        if error:
+        if error is not None:
             self._lost.append(node.gateway.id)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
@@ -51,14 +52,21 @@ class Completeness:
             return f"{missing.total()} collected tests did not finish"
         if repeated := self._finished - collected:
             return f"{repeated.total()} tests finished more often than collected"
-        return None
+        return self._failure
 
     # After pytest-xdist has ended its workers.
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
-        for gateway in self._workers:
-            if gateway.id not in self._lost and gateway._io.popen.poll() != 0:
+        for node in self._workers:
+            gateway = node.gateway
+            if gateway.id in self._lost:
+                continue
+            # execnet's process can succeed even when pytest inside it failed, and a process
+            # can crash after reporting success. Check both results before accepting a pass.
+            if gateway._io.popen.poll() != 0:
                 self._lost.append(gateway.id)
+            elif session.exitstatus == pytest.ExitCode.OK and (status := node.workeroutput["exitstatus"]):
+                self._failure = f"worker {gateway.id} reported exit status {status}"
         if self.problem() and session.exitstatus in (
             pytest.ExitCode.OK,
             pytest.ExitCode.NO_TESTS_COLLECTED,

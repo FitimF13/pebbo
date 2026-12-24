@@ -56,9 +56,9 @@ $env:PYTEST_ADDOPTS = "-n 2"; pnpm check         # PowerShell, until Remove-Item
 
 It is the same complete check, with the same tests and the same limits, and nothing is repeated:
 
-- Each process loads `core/tests/conftest.py` itself, so the [network guard](#network-guard) and the refused model port apply in each. Each has temporary folders of its own. The processes talk through pipes, not through the network.
-- `core/tests/parallel.py` refuses more than three processes, processes on other computers and `--dist` modes that run a test more than once. The run fails if a process was lost, or if a collected test did not finish exactly once. pytest-xdist alone lets a lost process pass in some cases.
-- A stand-in listens on port 0 and keeps its socket. `silent_port()` in `core/tests/ports.py` gives a port on which nothing answers until the test ends. The gateway's stand-ins and some doctor tests need the number of a free port before something listens there. If another program takes it in between, the test fails.
+- Each process loads `core/tests/conftest.py` and runs each test with the [network guard](#network-guard). Keep imports and shutdown code offline. In both modes pytest-socket applies its TCP host restrictions during tests and removes them at teardown. The model port restriction stays in place. Each worker has its own pytest temporary folders. Workers communicate with pytest through pipes.
+- `core/tests/parallel.py` allows only local workers and load scheduling. It checks both the pytest result each worker reports and the exit code of the process, since either can fail after the last test. The run also fails if a worker is lost or a collected test does not finish exactly once.
+- Stand-ins ask the operating system for a port by binding to port 0 and keep the socket. For an unreachable service, `silent_port()` in `core/tests/ports.py` holds a port without listening until the test ends. The gateway and some doctor tests still need a free port number before binding it again. Another program could take that port in between.
 
 If a test fails only this way, do not repeat the run until it passes. Look for something the tests share, such as a fixed port or folder, or for a time limit that a busy computer misses. Do not start two checks at once.
 
