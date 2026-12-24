@@ -744,32 +744,6 @@ class Store:
         with self._lock, self._db:
             return self._db.execute("DELETE FROM phones WHERE id = ?", (phone_id,)).rowcount > 0
 
-    def phone_notifications(self, phone: Phone, now: float | None = None) -> list[Reminder]:
-        """The person's reminders that became due since the phone last acknowledged them."""
-        now = time.time() if now is None else now
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM reminders WHERE person_id = ? AND status != 'cancelled' "
-                "AND due_at > ? AND due_at <= ? ORDER BY due_at",
-                (phone.person_id, phone.notified_until, now),
-            ).fetchall()
-        return [self._reminder(row) for row in rows]
-
-    def acknowledge_phone_notifications(self, phone_id: int, until: float) -> None:
-        """Mark the person's due reminders up to ``until`` as seen on this phone and as delivered."""
-        with self._lock, self._db:
-            row = self._db.execute("SELECT person_id FROM phones WHERE id = ?", (phone_id,)).fetchone()
-            if row is None:
-                return
-            self._db.execute(
-                "UPDATE phones SET notified_until = MAX(notified_until, ?) WHERE id = ?", (until, phone_id)
-            )
-            self._db.execute(
-                "UPDATE reminders SET status = 'delivered', delivered_at = ? "
-                "WHERE person_id = ? AND status = 'pending' AND due_at <= ?",
-                (time.time(), row["person_id"], until),
-            )
-
     def memory_by_id(self, memory_id: int) -> Memory | None:
         with self._lock:
             row = self._db.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
@@ -860,7 +834,8 @@ CREATE TABLE IF NOT EXISTS phones (
     token_hash TEXT NOT NULL UNIQUE,
     created_at REAL NOT NULL,
     last_seen_at REAL,
-    -- Due reminders up to this time were shown on the phone already.
+    -- Until which due time this phone acknowledged reminders before the outbox existed. Read
+    -- once, to carry what was still unacknowledged over (pebbo.delivery.book).
     notified_until REAL NOT NULL
 );
 """
