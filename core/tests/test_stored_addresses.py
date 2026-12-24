@@ -6,6 +6,7 @@ one in a fresh directory, and the core is the real application behind its access
 
 from __future__ import annotations
 
+import builtins
 import contextlib
 import errno
 import io
@@ -334,6 +335,47 @@ def instance(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> Path:
     assert main(["setup", "--data-dir", str(data_dir), "--set", f"port={silent_port()}", *arguments]) == 0
     capsys.readouterr()
     return data_dir
+
+
+# Paths that belong to another computer. They are text in these tests, and nothing looks at them.
+ELSEWHERE = "synthetic.invalid"
+NETWORK_MODEL = f"//{ELSEWHERE}/share/whisper"
+NETWORK_VOICE = rf"\\{ELSEWHERE}\share\voice.safetensors"
+# Part of a path that stands for a folder of the computer a backup came from.
+EARLIER = "synthetic-earlier-computer"
+
+
+@pytest.fixture
+def looked_at(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Every look at a path of another computer, answered here as if nothing were there.
+
+    That is a path with ``ELSEWHERE`` in it, which nothing may ever follow, and one with
+    ``EARLIER`` in it, which a test may allow once the instance is released. Only the names these
+    tests made up count, so no path of the computer the tests run on is taken for one.
+    """
+    seen: list[str] = []
+
+    def guard(original: Callable[..., Any], missing: Any) -> Callable[..., Any]:
+        def look(path: Any = "", *arguments: Any, **options: Any) -> Any:
+            text = str(path) if isinstance(path, str | os.PathLike) else ""
+            if ELSEWHERE in text or EARLIER in text:
+                seen.append(text)
+                if isinstance(missing, Exception):
+                    raise missing
+                return missing
+            return original(path, *arguments, **options)
+
+        return look
+
+    gone = FileNotFoundError("No test looks at another computer.")
+    for module in (io, builtins):
+        monkeypatch.setattr(module, "open", guard(module.open, gone))
+    for name in ("stat", "lstat", "open", "listdir", "scandir"):
+        monkeypatch.setattr(os, name, guard(getattr(os, name), gone))
+    for name in ("isdir", "isfile", "exists"):
+        monkeypatch.setattr(os.path, name, guard(getattr(os.path, name), False))
+    yield seen
+    assert not [path for path in seen if EARLIER not in path], "The code followed a network path."
 
 
 @pytest.fixture

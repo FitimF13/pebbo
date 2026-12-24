@@ -9,18 +9,33 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from test_stored_addresses import EVERYWHERE, MODEL, SECRET, clean_process, probes, run_doctor
+from test_stored_addresses import (
+    EARLIER,
+    ELSEWHERE,
+    EVERYWHERE,
+    MODEL,
+    NETWORK_MODEL,
+    NETWORK_VOICE,
+    SECRET,
+    clean_process,
+    looked_at,
+    probes,
+    run_doctor,
+)
 
-from pebbo import settings
+from pebbo import restored, settings
 from pebbo.__main__ import main
+from pebbo.setup import doctor
+from pebbo.setup.home import HomeStack
+from pebbo.setup.report import Item, Report
 
 # The fixtures of the stored address tests.
-__all__ = ["clean_process", "probes"]
+__all__ = ["clean_process", "looked_at", "probes"]
 
 Output = pytest.CaptureFixture[str]
 Probes = list[tuple[Any, ...]]
@@ -35,6 +50,7 @@ CONFIGURED = {
 }
 # Checks that depend on the configuration. Without one they must not appear, not even as fine.
 DEPENDENT = {
+    "language",
     "graphics_card",
     "language_model",
     "port",
@@ -45,6 +61,13 @@ DEPENDENT = {
     "web_app",
     "managed_home",
 }
+
+
+@pytest.fixture(autouse=True)
+def nothing_elsewhere(looked_at: list[str]) -> Iterator[None]:
+    """No test here looks at a path of another computer, whatever the settings name."""
+    yield
+    assert looked_at == []
 
 
 @pytest.fixture
@@ -108,6 +131,18 @@ UNUSABLE_FILES = {
     "half a pair": json.dumps({"settings": CONFIGURED | {"latitude": "47"}}),
     "an unusable half": json.dumps({"settings": CONFIGURED | {"latitude": SECRET, "longitude": "8"}}),
     "changed by hand": json.dumps({"settings": CONFIGURED | {"port": [PORT]}}),
+    # The speech language and where its models come from. German and the usual models are defaults too.
+    "a language Pebbo does not speak": json.dumps({"settings": CONFIGURED | {"language": SECRET}}),
+    "a model on another computer": json.dumps(
+        {"settings": CONFIGURED | {"whisper_cpu_model": NETWORK_MODEL}}
+    ),
+    "a voice on another computer": json.dumps({"settings": CONFIGURED | {"tts_voice": NETWORK_VOICE}}),
+    "a folder of an earlier computer next to an unusable language": json.dumps(
+        {"settings": CONFIGURED | {"whisper_cpu_model": f"/srv/{EARLIER}/whisper", "language": SECRET}}
+    ),
+    "a usable language next to another unusable setting": json.dumps(
+        {"settings": CONFIGURED | {"language": "en", "timezone": f"Nowhere/{SECRET}"}}
+    ),
     "damaged": "{ damaged",
     "of a newer version": json.dumps({"version": 99, "settings": CONFIGURED}),
 }
@@ -116,6 +151,9 @@ UNUSABLE_VARIABLES = {
     "PEBBO_HOST": f"{SECRET} {SECRET}",
     "PEBBO_LLM_BASE_URL": f"http://user:{SECRET}@127.0.0.1:9/v1",
     "PEBBO_LOG_LEVEL": SECRET,
+    "PEBBO_LANGUAGE": SECRET,
+    "PEBBO_WHISPER_CPU_MODEL": NETWORK_MODEL,
+    "PEBBO_TTS_VOICE": NETWORK_VOICE,
 }
 
 
@@ -126,7 +164,7 @@ def nothing_was_checked(code: int, items: dict[str, dict[str, str]], printed: st
         "doctor" in items["not_checked"]["fix"] and "nothing was contacted" in items["not_checked"]["message"]
     )
     # Neither a value from before nor an address it could have fallen back to, and no next step.
-    for part in (SECRET, "127.0.0.1", " serve"):
+    for part in (SECRET, "127.0.0.1", " serve", ELSEWHERE, EARLIER, "German", "English"):
         assert part not in printed
 
 
@@ -177,6 +215,122 @@ def test_the_doctor_checks_again_once_the_owner_replaced_the_setting(
     code, items, _printed = run_doctor(instance, capsys)
     assert ("models", LANGUAGE_MODEL) in probes and ("bind", HOST, PORT) in probes
     assert "not_checked" not in items and items["settings"]["status"] == "ok"
+
+
+# Which checks run ---------------------------------------------------------------
+
+# Every check of the doctor and the group that decides when it runs. A new check has to be added
+# here, and that is the moment to decide whether it may run in an instance that is held back, or
+# with a configuration nobody can read. Left out of the doctor's two short lists, it runs in neither.
+OWN_FILES = "reads the instance's own files"
+FROM_CONFIGURATION = "says what the configuration means"
+RELEASED_AND_CONFIGURED = "contacts, probes, looks at a path or advises a command"
+GROUPS = {
+    "settings": OWN_FILES,
+    "data_dir": OWN_FILES,
+    "database": OWN_FILES,
+    "credentials": OWN_FILES,
+    "language": FROM_CONFIGURATION,
+    "graphics_card": RELEASED_AND_CONFIGURED,
+    "speech_models": RELEASED_AND_CONFIGURED,
+    "speaker_model": RELEASED_AND_CONFIGURED,
+    "language_model": RELEASED_AND_CONFIGURED,
+    "compute_devices": RELEASED_AND_CONFIGURED,
+    "port": RELEASED_AND_CONFIGURED,
+    "web_app": RELEASED_AND_CONFIGURED,
+    "home_assistant": RELEASED_AND_CONFIGURED,
+    "managed_home": RELEASED_AND_CONFIGURED,
+}
+STANDINGS = ["free", "held", "interrupted", "unreadable"]
+# Why the configuration is not known, if it is not.
+UNKNOWN = [None, "a setting", "a variable"]
+STACK = cast(HomeStack, object())  # Only its presence counts: no check is run through it here.
+
+
+def test_every_check_of_the_doctor_belongs_to_a_group(tmp_path: Path) -> None:
+    checks = doctor._checks(tmp_path, {}, (), STACK, Report("doctor", tmp_path))
+
+    assert sorted(name for name, _check in checks) == sorted(GROUPS)
+    assert sorted(doctor._OWN_FILES) == sorted(name for name in GROUPS if GROUPS[name] == OWN_FILES)
+    assert sorted(doctor._FROM_CONFIGURATION) == sorted(
+        name for name in GROUPS if GROUPS[name] == FROM_CONFIGURATION
+    )
+
+
+@pytest.mark.parametrize("unknown", UNKNOWN)
+@pytest.mark.parametrize("standing", STANDINGS)
+def test_only_the_checks_of_a_group_that_may_run_do(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, standing: str, unknown: str | None
+) -> None:
+    ran: list[str] = []
+
+    def recorder(name: str) -> Callable[[], list[Item]]:
+        def check() -> list[Item]:
+            ran.append(name)
+            return []
+
+        return check
+
+    monkeypatch.setattr(doctor, "_checks", lambda *_: [(name, recorder(name)) for name in GROUPS])
+    monkeypatch.setattr(restored, "standing", lambda _database: standing)
+    monkeypatch.setattr(doctor, "_readable", lambda _data_dir: unknown != "a setting")
+    invalid = ["PEBBO_SYNTHETIC is not usable."] if unknown == "a variable" else []
+
+    report = doctor.run_doctor(tmp_path, {}, invalid, STACK)
+
+    allowed = {OWN_FILES}
+    if unknown is None:
+        allowed |= {FROM_CONFIGURATION} | ({RELEASED_AND_CONFIGURED} if standing == "free" else set())
+    assert ran == [name for name in GROUPS if GROUPS[name] in allowed]
+    # Each state has one finding of its own, and only a released, configured instance is sent on.
+    found = [item.id for item in report.items]
+    assert found == ([] if standing == "free" else ["restore"]) + (
+        ["not_checked"] if standing == "free" and unknown else []
+    )
+    assert bool(report.next) == (standing == "free" and unknown is None)
+
+
+def test_a_held_instance_without_an_owner_is_not_told_to_start(
+    instance: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = instance / "pebbo.sqlite3"
+    owner = doctor._database(database, instance)[-1]
+    assert owner.id == "owner" and owner.fix.startswith("Start Pebbo")
+
+    monkeypatch.setattr(restored, "standing", lambda _database: "held")
+    owner = doctor._database(database, instance)[-1]
+    assert owner.id == "owner" and owner.fix.startswith("Once this instance is released")
+
+
+# The speech language and its models ---------------------------------------------
+
+SPEECH = {"language": SECRET, "whisper_cpu_model": NETWORK_MODEL, "tts_voice": NETWORK_VOICE}
+
+
+@pytest.mark.parametrize("name", SPEECH)
+def test_an_unusable_speech_setting_is_removed_by_naming_it(
+    instance: Path, capsys: Output, probes: Probes, reached: list[str], name: str
+) -> None:
+    content = store(instance, **CONFIGURED | {name: SPEECH[name]})
+
+    # Nothing reports German, the usual model or the usual voice in its place, and nothing starts.
+    code, items, printed = run_doctor(instance, capsys)
+    nothing_was_checked(code, items, printed, probes)
+    assert name in items["settings"]["message"] and "setup --set NAME=VALUE" in items["settings"]["fix"]
+    for words in (["serve"], ["download-models"], ["setup"], ["setup", "--set", "port=8124"]):
+        code, printed = run(capsys, *words, "--data-dir", instance)
+        assert code == 2 and name in printed and SECRET not in printed and ELSEWHERE not in printed
+    assert reached == [] and (instance / settings.FILE_NAME).read_bytes() == content
+
+    code, _report, printed = setup(instance, capsys, "--unset", name)
+    assert code == 0 and SECRET not in printed and ELSEWHERE not in printed and probes == []
+    assert stored(instance) == CONFIGURED
+    assert (instance / f"{settings.FILE_NAME}.bak").read_bytes() == content
+
+    # Now the default is what this instance uses, so the doctor may name it and look for its models.
+    code, items, _printed = run_doctor(instance, capsys)
+    assert "not_checked" not in items and items["language"]["status"] == "ok"
+    assert items["speech_models"]["status"] == "ok" and ("speech_model", "small") in probes
 
 
 # Latitude and longitude ---------------------------------------------------------
@@ -352,10 +506,16 @@ REFUSED_BEFORE_THE_START = [
     ("PEBBO_PORT", "8100.5"),
     ("PEBBO_TTS_PITCH", SECRET),
     ("PEBBO_CONVERSATION_TIMEOUT", SECRET),
+    ("PEBBO_LANGUAGE", SECRET),
+    ("PEBBO_WHISPER_MODEL", NETWORK_MODEL),
+    ("PEBBO_WHISPER_CPU_MODEL", NETWORK_MODEL),
+    ("PEBBO_TTS_VOICE", NETWORK_VOICE),
 ]
-# Values the doctor reports that this check does not look at. What Pebbo does with them later, from
-# reading them another way to failing at its port, is not recorded here.
-NOT_LOOKED_AT_BEFORE_THE_START = [
+# Values the doctor reports and this check lets pass. It reads PEBBO_PORT and PEBBO_TTS_PITCH as
+# numbers and accepts any number, so only their range gets through; the other variables it does not
+# look at. What Pebbo does with a value later, from reading it another way to failing at its port,
+# is not recorded here.
+PASSED_BEFORE_THE_START = [
     ("PEBBO_QUIET_HOURS", "21-6"),
     ("PEBBO_QUIET_HOURS", "abc"),
     ("PEBBO_KEEP_GPU_AWAKE", "yes"),
@@ -375,7 +535,7 @@ def test_the_check_before_the_start_and_the_doctor_both_refuse_these_variables(
 
     for command in ("serve", "download-models"):
         code, printed = run(capsys, command, "--data-dir", instance)
-        assert code == 2 and variable in printed and SECRET not in printed
+        assert code == 2 and variable in printed and SECRET not in printed and ELSEWHERE not in printed
         assert variable != "PEBBO_PORT" or "whole number" in printed
     code, items, printed = run_doctor(instance, capsys)
 
@@ -384,8 +544,8 @@ def test_the_check_before_the_start_and_the_doctor_both_refuse_these_variables(
     assert variable in items["environment"]["message"]
 
 
-@pytest.mark.parametrize(("variable", "value"), NOT_LOOKED_AT_BEFORE_THE_START)
-def test_the_doctor_reports_variables_the_check_before_the_start_does_not_look_at(
+@pytest.mark.parametrize(("variable", "value"), PASSED_BEFORE_THE_START)
+def test_the_doctor_reports_variables_the_check_before_the_start_lets_pass(
     instance: Path, capsys: Output, probes: Probes, reached: list[str], variable: str, value: str
 ) -> None:
     os.environ[variable] = value
@@ -412,7 +572,7 @@ def test_the_check_before_the_start_refuses_a_web_app_directory_that_is_not_ther
     assert reached == []
 
 
-def test_only_serve_the_download_and_setup_stop_at_unusable_settings(
+def test_serve_the_download_and_setup_stop_at_unusable_settings(
     instance: Path, capsys: Output, probes: Probes, reached: list[str]
 ) -> None:
     content = store(instance, **CONFIGURED | {"llm_base_url": f"http://user:{SECRET}@192.168.1.30:11500/v1"})

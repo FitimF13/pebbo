@@ -8,6 +8,7 @@ only service is a stand-in on 127.0.0.1 with a port of its own that must stay un
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
@@ -18,10 +19,14 @@ from test_backup import clean_process, data_dir, database, items, password_file,
 from test_credentials import cut_off
 from test_restore import Cli, cli, home_network, inside, into, message, release, sql
 from test_stored_addresses import (
+    EARLIER,
     EVERYWHERE,
     MODEL,
+    NETWORK_MODEL,
+    NETWORK_VOICE,
     SECRET,
     Worker,
+    looked_at,
     lookups,
     probes,
     store_as_before,
@@ -38,7 +43,7 @@ from pebbo.store import Store
 
 # The fixtures of the backup, restore and stored address tests.
 __all__ = ["clean_process", "cli", "data_dir", "database", "home_network", "into", "lookups"]
-__all__ += ["password_file", "probes", "target", "worker"]
+__all__ += ["looked_at", "password_file", "probes", "target", "worker"]
 
 Output = pytest.CaptureFixture[str]
 Held = Callable[[dict[str, Any]], Path]
@@ -86,11 +91,16 @@ def held(hold: Held, worker: Worker) -> Path:
 
 def unseen(shown: str) -> bool:
     """Whether nothing of the stored addresses and values was repeated."""
-    return not [part for part in (SECRET, "worker.test", EVERYWHERE, "Nowhere") if part in shown]
+    values = (SECRET, "worker.test", EVERYWHERE, "Nowhere", "synthetic.invalid", EARLIER)
+    return not [part for part in values if part in shown]
 
 
 def command(capsys: Output, *words: str | Path) -> tuple[int, str]:
+    """A command in a process of its own, as far as the environment goes."""
+    before = dict(os.environ)
     code = main([*map(str, words)])
+    os.environ.clear()  # The doctor applies the stored settings, and a real process ends here.
+    os.environ.update(before)
     captured = capsys.readouterr()
     return code, captured.out + captured.err
 
@@ -121,7 +131,7 @@ def test_a_restore_with_addresses_from_before_stays_held_and_contacts_nothing(
     assert "llm_base_url" in message(report, "settings") and "timezone" in message(report, "settings")
     assert "setup --set NAME=VALUE" in report["items"][0]["fix"]
     code, report = cli("release", "--data-dir", held, "--reviewed", "0000-0000-0000")
-    assert code == 1 and unseen(text(report))
+    assert code == 1 and items(report) == {"settings": "failed"} and unseen(text(report))
 
     assert inside(held) == before and restored.standing(held / "pebbo.sqlite3") == "held"
     assert worker.requests == [] and lookups == []
@@ -263,3 +273,104 @@ def test_a_broken_pair_of_coordinates_is_corrected_in_a_held_instance(
     assert ("models", worker.url) in probes and ("bind", "127.0.0.1", 8200) in probes
     assert items(report)["language_model"] == "ok" and items(report)["compute_device_1"] == "warning"
     assert "not_checked" not in items(report) and worker.requests == [] and lookups == []
+
+
+# The speech language and its models ---------------------------------------------
+
+SPEECH_CHECKS = {"graphics_card", "speech_models", "speaker_model", "language_model", "port", "web_app"}
+
+
+def advice(report: dict[str, Any]) -> str:
+    """Every fix of a report. A held instance refuses the start and the download."""
+    return " ".join(item.get("fix") or "" for item in report["items"])
+
+
+def test_speech_settings_of_another_computer_keep_a_restore_held_until_each_is_named(
+    hold: Held,
+    cli: Cli,
+    worker: Worker,
+    lookups: list[str],
+    probes: list[tuple[Any, ...]],
+    looked_at: list[str],
+    capsys: Output,
+) -> None:
+    configured = {"llm_base_url": worker.url, "llm_model": MODEL, "port": 8200, "whisper_device": "cpu"}
+    unusable = {"language": SECRET, "whisper_cpu_model": NETWORK_MODEL, "tts_voice": NETWORK_VOICE}
+    held = hold(configured | unusable)
+    before = inside(held)
+
+    # Nothing stands in for them: not German, not the usual model, and no path is followed.
+    code, report = doctor(capsys, held)
+    assert code == 1 and items(report)["restore"] == "error" and items(report)["settings"] == "error"
+    assert "language" not in items(report) and not SPEECH_CHECKS & set(items(report))
+    assert "German" not in text(report) and "download" not in advice(report)
+    code, report = cli("review", "--data-dir", held)
+    assert code == 1 and items(report) == {"settings": "failed"} and unseen(text(report))
+    assert not [name for name in unusable if name not in message(report, "settings")]
+    assert "setup --set NAME=VALUE" in report["items"][0]["fix"]
+
+    # A call that leaves one of them out changes nothing.
+    some = ["--set", "language=en", "--unset", "tts_voice"]
+    code, shown = command(capsys, "setup", "--json", "--data-dir", held, *some)
+    assert code == 2 and unseen(shown) and inside(held) == before
+    code, shown = command(
+        capsys, "setup", "--json", "--data-dir", held, *some, "--unset", "whisper_cpu_model"
+    )
+    assert code == 0 and unseen(shown)
+    saved = json.loads((held / "settings.json").read_text(encoding="utf-8"))["settings"]
+    assert saved == configured | {"language": "en"}
+    assert (held / "settings.json.bak").read_bytes() == before["settings.json"]
+    assert restored.standing(held / "pebbo.sqlite3") == "held"
+
+    # Now the language is the owner's choice, so the doctor names it. Its advice is a command the
+    # held instance accepts, and the models wait for the release.
+    code, report = doctor(capsys, held)
+    assert code == 1 and items(report)["restore"] == "error" and items(report)["settings"] == "ok"
+    assert items(report)["language"] == "warning" and not SPEECH_CHECKS & set(items(report))
+    assert "download" not in advice(report) and " serve" not in advice(report)
+    [language] = [item["fix"] for item in report["items"] if item["id"] == "language"]
+    assert "setup --set language=de" in language
+    code, shown = command(capsys, "setup", "--json", "--data-dir", held, "--set", "language=de")
+    assert code == 0 and restored.standing(held / "pebbo.sqlite3") == "held"
+    code, report = doctor(capsys, held)
+    assert code == 1 and items(report)["language"] == "ok"
+    assert cli("review", "--data-dir", held)[0] == 0
+    assert probes == [] and worker.requests == [] and lookups == [] and looked_at == []
+
+
+def test_a_folder_of_the_earlier_computer_is_looked_for_only_after_the_release(
+    hold: Held,
+    cli: Cli,
+    worker: Worker,
+    lookups: list[str],
+    probes: list[tuple[Any, ...]],
+    looked_at: list[str],
+    capsys: Output,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = str(tmp_path / EARLIER / "whisper")
+    configured = {"llm_base_url": worker.url, "llm_model": MODEL, "port": 8200, "whisper_device": "cpu"}
+    configured |= {"whisper_cpu_model": folder, "language": "en"}
+    held = hold(configured | {"timezone": f"Nowhere/{SECRET}"})
+
+    # The folder is a usable setting. Next to one that is not, the doctor names no language either.
+    code, report = doctor(capsys, held)
+    assert code == 1 and items(report)["settings"] == "error" and "language" not in items(report)
+    assert not SPEECH_CHECKS & set(items(report))
+    assert command(capsys, "setup", "--json", "--data-dir", held, "--unset", "timezone")[0] == 0
+
+    # Held back with settings that can be read: the language is named, the folder is not looked for.
+    code, report = doctor(capsys, held)
+    assert code == 1 and items(report)["restore"] == "error" and items(report)["settings"] == "ok"
+    assert items(report)["language"] == "warning" and not SPEECH_CHECKS & set(items(report))
+    assert "download" not in advice(report) and " serve" not in advice(report)
+    assert probes == [] and looked_at == [] and worker.requests == [] and lookups == []
+
+    # Released, the doctor asks where the model is, and here only the recorder hears it.
+    assert release(cli, held)[0] == 0
+    seen_by_the_review = list(looked_at)
+    monkeypatch.setattr(checks, "_graphics_card", lambda *_: [])
+    code, report = doctor(capsys, held)
+    assert ("speech_model", folder) in probes and "speech_models" in items(report)
+    assert looked_at == seen_by_the_review and worker.requests == [] and lookups == []

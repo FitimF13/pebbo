@@ -46,18 +46,15 @@ from pebbo.store import McpServer
 # Ministral 3 8B and Whisper large-v3-turbo together need a card sold as 8 GB (decision 33).
 GPU_MEMORY_MIB = 7500
 _TIMEOUT = 3.0
-# Checks that contact something, start a helper program, advise a download or a control centre, or
-# look at a path. They run only for a released instance whose whole configuration can be read.
-_LATER = (
-    "graphics_card",
-    "language_model",
-    "compute_devices",
-    "port",
-    "home_assistant",
-    "speech_models",
-    "speaker_model",
-    "web_app",
-)
+# A check runs for a released instance whose whole configuration can be read. Only the two groups
+# below also run otherwise, so a new check stays away from an instance that is held back, and from
+# defaults nobody configured, until someone puts it into a group. A test names every check.
+#
+# These read the instance's own files, contact nothing and report on no value of the configuration.
+_OWN_FILES = ("settings", "data_dir", "database", "credentials")
+# These only say what the configuration means. They look at no path, advise no command a held
+# instance refuses, and need settings that can be used, because a default is not the owner's choice.
+_FROM_CONFIGURATION = ("language",)
 
 
 def run_doctor(
@@ -89,6 +86,52 @@ def run_doctor(
             Item("database", "error", "There is no database yet.", fix),
         ]
         return report
+    database = data_dir / DATABASE
+    standing = restored.standing(database)
+    settled = not invalid and _readable(data_dir)
+    if standing != "free":
+        report.items.append(_not_free(standing, database, data_dir))
+    for name, check in _checks(data_dir, environ, invalid, stack, report):
+        if not _runs(name, standing, settled):
+            # Held back, a download and the control centre are refused, and paths and addresses were
+            # written for the earlier computer. Without usable settings, the defaults are not what
+            # this instance was set up with: checking them would ask addresses nobody configured and
+            # report on a port, a language and a model Pebbo may not use.
+            continue
+        try:
+            report.items += check()
+        except Exception as error:
+            # The message could quote data, so only name the kind of error.
+            report.items.append(Item(name, "error", f"This check failed: {type(error).__name__}."))
+    if standing == "free" and not settled:
+        message = (
+            "Models, services, the port and the web app were not checked and nothing was contacted: "
+            "the settings or variables above decide which addresses and files this instance uses."
+        )
+        fix = f"Correct what is reported above, then repeat {command('doctor', data_dir)}"
+        report.items.append(Item("not_checked", "error", message, fix))
+    if report.ok:
+        report.next.append(command("serve", data_dir))
+    return report
+
+
+def _runs(name: str, standing: restored.Standing, settled: bool) -> bool:
+    """Whether this check may run for an instance in this state."""
+    if name in _OWN_FILES:
+        return True
+    if name in _FROM_CONFIGURATION:
+        return settled
+    return standing == "free" and settled
+
+
+def _checks(
+    data_dir: Path,
+    environ: Mapping[str, str],
+    invalid: Sequence[str],
+    stack: HomeStack | None,
+    report: Report,
+) -> list[tuple[str, Callable[[], list[Item]]]]:
+    """Every check of the doctor, in the order of the report. None of them has run yet."""
     voice, server = VoiceConfig(), ServerConfig()
     database = data_dir / DATABASE
     checks: list[tuple[str, Callable[[], list[Item]]]] = [
@@ -106,34 +149,9 @@ def run_doctor(
         ("web_app", lambda: _web_app(server)),
         ("home_assistant", lambda: _servers(database, report)),
     ]
-    standing = restored.standing(database)
-    settled = not invalid and _readable(data_dir)
-    if standing != "free" or not settled:
-        # Held back, a download and the control centre are refused, and paths and addresses were
-        # written for the earlier computer. Without usable settings, the defaults are not what this
-        # instance was set up with: checking them would ask addresses nobody configured and report
-        # on a port and a model Pebbo may not use.
-        checks = [check for check in checks if check[0] not in _LATER]
-    if standing != "free":
-        report.items.append(_not_free(standing, database, data_dir))
-    if stack is not None and standing == "free" and settled:
+    if stack is not None:
         checks.append(("managed_home", lambda: stack.check(data_dir)))
-    for name, check in checks:
-        try:
-            report.items += check()
-        except Exception as error:
-            # The message could quote data, so only name the kind of error.
-            report.items.append(Item(name, "error", f"This check failed: {type(error).__name__}."))
-    if standing == "free" and not settled:
-        message = (
-            "Models, services, the port and the web app were not checked and nothing was contacted: "
-            "the settings or variables above decide which addresses and files this instance uses."
-        )
-        fix = f"Correct what is reported above, then repeat {command('doctor', data_dir)}"
-        report.items.append(Item("not_checked", "error", message, fix))
-    if report.ok:
-        report.next.append(command("serve", data_dir))
-    return report
+    return checks
 
 
 def _not_free(standing: restored.Standing, database: Path, data_dir: Path) -> Item:
@@ -235,6 +253,8 @@ def _database(database: Path, data_dir: Path) -> list[Item]:
         items.append(Item("owner", "ok", "This Pebbo has an owner."))
     else:
         fix = "Start Pebbo and enter your first name in the control centre."
+        if restored.standing(database) != "free":  # The start is refused until then.
+            fix = f"Once this instance is released: {fix}"
         items.append(Item("owner", "warning", "This Pebbo has no owner yet.", fix))
     return items
 
