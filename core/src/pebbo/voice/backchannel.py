@@ -31,6 +31,7 @@ from pipecat.frames.frames import (
 from pipecat.turns.user_start.base_user_turn_start_strategy import BaseUserTurnStartStrategy
 
 from pebbo.voice.floor import Floor
+from pebbo.voice.speaker_tap import JOIN_SECONDS
 from pebbo.voice.wake import is_sleep_command
 
 BACKCHANNELS = frozenset(
@@ -86,10 +87,6 @@ LONE_STOP_WORDS = frozenset({"nicht", "falsch", "abbrechen", "abbruch", "nee", "
 HOLD_WORDS = frozenset({"warte", "wart", "moment", "momentchen", "sekunde"})
 _HOLD_FILLERS = frozenset({"mal", "bitte", "kurz", "eine", "einen", "ganz", "doch", "noch", "pebbo"})
 _HOLD_MAX_WORDS = 4
-
-# A single word said while Pebbo is busy, such as "Morgen", starts no turn. It is kept this long for
-# what the person says next, because it can change it: "Morgen ... mach das Küchenlicht an".
-LOOSE_WORD_SECONDS = 5.0
 
 _WORD = re.compile(r"[\wäöüß]+", re.IGNORECASE)
 
@@ -179,8 +176,12 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
     A person's turn can have several parts, each with its own transcript. Once it holds something
     they said, a short word or echo after it no longer clears it: what was said before belongs to
     it, also while the turn before is still being worked on. "Stopp" and "Warte mal" still do.
-    A single word that is no short word, said while Pebbo is busy, starts no turn and does not cut
-    Pebbo off, but the turn that follows within ``LOOSE_WORD_SECONDS`` begins with it.
+
+    A single other word such as "Morgen", said while Pebbo is busy, starts no turn and does not cut
+    Pebbo off. Its text is dropped: it may be someone else's, or about something Pebbo had not asked
+    yet. But it may also change what comes next ("Morgen ... mach das Küchenlicht an"). So the turn
+    after it is marked as missing a word (``Floor.word_missing``), and nothing is done for it. The mark
+    ends with a stop, or with a silence after which speech is a new utterance (``JOIN_SECONDS``).
 
     ``ends_speech`` is for a conversation without the wake phrase:
     the wake strategy, which otherwise interrupts Pebbo on "Stopp", is not there.
@@ -204,8 +205,10 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         self._awaiting_reply_until = 0.0
         # Whether a turn is open, and whether something the person said in it is kept.
         self._turn_open = self._turn_has_words = False
-        # When a single word was last kept for a turn that has not begun.
-        self._loose_since: float | None = None
+        # Whether a single word was dropped that may belong to what is said next, and when the
+        # last speech ended.
+        self._word_dropped = False
+        self._speech_ended = 0.0
 
     @property
     def busy(self) -> bool:
@@ -218,6 +221,7 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
 
     async def handle_user_turn_started(self) -> None:
         self._bot_speaking, self._turn_open = False, True
+        self._floor.word_missing, self._word_dropped = self._word_dropped, False
 
     async def handle_user_turn_stopped(self) -> None:
         self._turn_open = self._turn_has_words = False
@@ -229,11 +233,11 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
         elif isinstance(frame, VADUserStartedSpeakingFrame):
-            loose = self._loose_since
-            if loose is not None and time.monotonic() - loose > LOOSE_WORD_SECONDS:
-                await self._forget_words()
+            if time.monotonic() - self._speech_ended > JOIN_SECONDS:
+                self._word_dropped = False
             self._floor.speech_started()
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            self._speech_ended = time.monotonic()
             self._floor.speech_stopped()
         elif isinstance(frame, TranscriptionFrame) and not isinstance(frame, InterimTranscriptionFrame):
             try:
@@ -247,36 +251,41 @@ class BackchannelAwareTurnStartStrategy(BaseUserTurnStartStrategy):
             self._floor.cut(stop=True)
             if self._ends_speech:
                 await self.broadcast_frame(InterruptionFrame)
-            await self._forget_words()  # PebboWakeStrategy ends the conversation.
+            await self._start_afresh()  # PebboWakeStrategy ends the conversation.
             return
         if is_hold_command(text):
             # Pebbo stops talking or thinking and listens. Answering "Ich warte" would be odd.
             logger.debug("Hold on: Pebbo stops and listens")
             self._floor.cut(stop=True)
             await self.broadcast_frame(InterruptionFrame)
-            await self._forget_words()
+            await self._start_afresh()
             return
         if not self.busy:
             if words(text):
                 await self._keep_words()
             return
-        kind = classify(text, self._spoken.recent_words())
+        spoken = self._spoken.recent_words()
+        kind = classify(text, spoken)
         logger.debug("Heard while busy: {}", kind.value)
         if kind in (Utterance.STOP, Utterance.CONTENT):
             self._floor.cut(stop=kind is Utterance.STOP)
             await self._keep_words()
-        elif self._turn_has_words:
-            pass
-        elif kind is Utterance.BACKCHANNEL and any(word not in BACKCHANNELS for word in words(text)):
-            self._loose_since = time.monotonic()
-        elif self._loose_since is None:
-            await self._forget_words()
+        elif not self._turn_has_words:
+            if kind is Utterance.BACKCHANNEL and not BACKCHANNELS.union(spoken).issuperset(words(text)):
+                self._word_dropped = True
+            await self.trigger_reset_aggregation()
 
     async def _keep_words(self) -> None:
         """Start a turn with what was said, or go on with the one that is open."""
         await self.report_user_turn_started()
-        self._turn_has_words, self._loose_since = self._turn_open, None
+        self._turn_has_words = self._turn_open
+        if self._turn_open and self._word_dropped:
+            # Dropped after a stop had emptied the turn that is still open.
+            self._floor.word_missing, self._word_dropped = True, False
 
-    async def _forget_words(self) -> None:
-        self._turn_has_words, self._loose_since = False, None
+    async def _start_afresh(self) -> None:
+        """The person wants Pebbo to stop, so nothing said before belongs to what comes next."""
+        self._turn_has_words = self._word_dropped = False
+        if self._turn_open:
+            self._floor.word_missing = False
         await self.trigger_reset_aggregation()

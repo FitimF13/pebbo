@@ -264,6 +264,8 @@ class Stage:
 
     async def start_speaking(self) -> None:
         await self._hears(VADUserStartedSpeakingFrame())
+        # On a busy machine the frame can take longer to arrive than a fixed wait.
+        await self.until(lambda: self.floor._speaking)
         await self.settle()
 
     async def stop_speaking(self, who: int, seconds: float = 2.0) -> None:
@@ -271,6 +273,7 @@ class Stage:
         await self._hears(InputAudioRawFrame(samples.tobytes(), SAMPLE_RATE, 1))
         await self.settle()
         await self._hears(VADUserStoppedSpeakingFrame())
+        await self.until(lambda: not self.floor._speaking)
         await self.settle()
 
     async def transcript(self, text: str, *, last: bool = True) -> None:

@@ -26,7 +26,7 @@ from pebbo.store import Store
 from pebbo.tools.mcp import DONE
 from pebbo.tools.registry import LISTEN_FIRST, NOT_HEARD, ToolContext
 from pebbo.voice import assistant, backchannel, floor
-from pebbo.voice.assistant import LEFT_UNDONE
+from pebbo.voice.assistant import LEFT_UNDONE, WORD_MISSING
 from pebbo.voice.backchannel import Utterance, classify
 from pebbo.voice.floor import Floor
 from pebbo.voice.session import ConversationState
@@ -248,44 +248,201 @@ def test_a_short_end_does_not_lose_the_request_it_belongs_to(play: Play, end: st
     play(scene)
 
 
-@pytest.mark.parametrize("between", ["", "Ähm"], ids=["a pause", "a filler"])
-def test_a_single_word_before_a_request_is_not_lost(play: Play, between: str) -> None:
+# A single word before a request ---------------------------------------------------
+
+
+async def asks_again_then_acts(stage: Stage, before: int) -> None:
+    """Sara asks for the light. Pebbo wants to hear the whole sentence first, and then does it."""
+    request = "mach das Küchenlicht an"
+    stage.does(LIGHT)
+    await stage.say(stage.sara.id, request)
+    await stage.until(lambda: WORD_MISSING.say in stage.played)
+    await stage.silence()
+    assert stage.turns()[before:] == [request], "the word itself never reaches a model"
+    assert stage.lit() == 0
+    await stage.say(stage.sara.id, f"Morgen, {request}")
+    await stage.silence()
+    assert stage.lit() == 1 and stage.played.count(WORD_MISSING.say) == 1
+
+
+@pytest.mark.parametrize("between", ["", "Ähm", "Mach ich!"], ids=["nothing", "short word", "echo"])
+def test_a_request_after_a_single_word_is_not_carried_out_without_it(play: Play, between: str) -> None:
     async def scene(stage: Stage) -> None:
         release = await teach(stage)
         before = len(stage.turns())
-        await stage.say(stage.sara.id, "Morgen")
+        await stage.say(stage.sara.id, "Später")
         if between:
             await stage.say(stage.sara.id, between)
         assert len(stage.turns()) == before, "a single word alone starts no turn"
-        stage.quiet()
-        await stage.say(stage.sara.id, "mach das Küchenlicht an")
-        await stage.until(lambda: len(stage.turns()) > before)
         release()
-        await stage.silence()
-        words = " ".join(part for part in ("Morgen", between, "mach das Küchenlicht an") if part)
-        assert stage.turns()[before:] == [words]
+        await asks_again_then_acts(stage, before)
 
     play(scene)
 
 
-@pytest.mark.parametrize("why", ["long ago", "Stopp", "only a short word"])
-def test_a_word_that_belongs_to_nothing_is_not_put_before_a_request(
+def test_a_word_of_someone_else_before_pebbo_spoke_does_not_become_part_of_a_request(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        before = len(stage.turns())
+        await stage.say(stage.alex.id, "Schlafzimmer")
+        release()
+        await stage.silence()
+        assert question(stage), "Pebbo spoke in between"
+        await asks_again_then_acts(stage, before)
+
+    play(scene)
+
+
+def test_a_word_understood_only_after_the_request_began_counts_as_well(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        before = len(stage.turns())
+        await stage.start_speaking()
+        await stage.stop_speaking(stage.sara.id)
+        await stage.start_speaking()
+        release()
+        await stage.transcript("Später", last=False)
+        stage.does(LIGHT)
+        await stage.stop_speaking(stage.sara.id)
+        await stage.transcript("mach das Küchenlicht an")
+        await stage.silence()
+        assert stage.turns()[before:] == ["mach das Küchenlicht an"]
+        assert stage.lit() == 0 and WORD_MISSING.say in stage.played
+
+    play(scene)
+
+
+@pytest.mark.parametrize("said", [["Gern"], ["Passt", "ja"]], ids=["one word", "two words"])
+def test_what_was_said_into_a_question_is_no_part_of_the_turn_after_it(play: Play, said: list[str]) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        before = len(stage.turns())
+        stage.sentence_seconds = 0.8
+        release()
+        await stage.until(lambda: stage.speaking)
+        for word in said:
+            await stage.say(stage.sara.id, word)
+        assert not question(stage), "all of it was said before the end of the question"
+        await stage.silence()
+        assert question(stage)
+        stage.sentence_seconds = 0.12
+        stage.quiet()
+        stage.answer = "Es ist drei Uhr."
+        await stage.say(stage.sara.id, "Wie spät ist es?")
+        await stage.silence()
+        assert stage.turns()[before:] == ["Wie spät ist es?"]
+        assert stage.played[-1] == "Es ist drei Uhr." and stage.routines() == ["draft"]
+
+    play(scene)
+
+
+def test_a_yes_after_a_word_into_the_question_is_asked_for_again(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        stage.sentence_seconds = 0.8
+        release()
+        await stage.until(lambda: stage.speaking)
+        await stage.say(stage.sara.id, "Später")
+        await stage.silence()
+        stage.sentence_seconds = 0.12
+        assert question(stage)
+        stage.does(YES)
+        await stage.say(stage.sara.id, "Ja")
+        await stage.silence()
+        assert stage.routines() == ["draft"] and "Zur Sicherheit noch einmal" in " ".join(stage.played)
+        await stage.say(stage.sara.id, "Ja")
+        await stage.silence()
+        assert stage.routines() == ["active"]
+
+    play(scene)
+
+
+def test_the_echo_of_a_single_word_is_no_part_of_the_next_request(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        stage.sentence_seconds = 0.8
+        before = len(stage.turns())
+        release()
+        await stage.until(lambda: stage.speaking)
+        await stage.say(stage.sara.id, DONE)
+        stage.sentence_seconds = 0.12
+        assert stage.floor.owes() or stage.speaking
+        await stage.silence()
+        stage.does(LIGHT)
+        await stage.say(stage.sara.id, "Mach das Küchenlicht an")
+        await stage.silence()
+        assert stage.turns()[before:] == ["Mach das Küchenlicht an"]
+        assert stage.lit() == 2 and WORD_MISSING.say not in stage.played
+
+    play(scene)
+
+
+@pytest.mark.parametrize("why", ["long silence", "Stopp", "Warte mal", "only a short word"])
+def test_a_word_that_belongs_to_nothing_does_not_hold_up_a_request(
     play: Play, monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
     async def scene(stage: Stage) -> None:
         release = await teach(stage)
         before = len(stage.turns())
-        await stage.say(stage.sara.id, "Mhm" if why == "only a short word" else "Morgen")
-        if why == "long ago":
-            monkeypatch.setattr(backchannel, "LOOSE_WORD_SECONDS", 0.0)
-        elif why == "Stopp":
-            await stage.say(stage.sara.id, "Stopp")
-        release()
-        await stage.silence()
-        stage.quiet()
+        if why == "long silence":
+            # Counted from the end of the speech, however late its transcript comes.
+            monkeypatch.setattr(backchannel, "JOIN_SECONDS", 0.4)
+            await stage.start_speaking()
+            await stage.stop_speaking(stage.sara.id)
+            await asyncio.sleep(0.5)
+            await stage.transcript("Später")
+        else:
+            await stage.say(stage.sara.id, "Mhm" if why == "only a short word" else "Später")
+        if why in ("Stopp", "Warte mal"):
+            await stage.say(stage.sara.id, why)
+        stage.does(LIGHT)
         await stage.say(stage.sara.id, "Hey Pebbo, mach das Küchenlicht an")
+        release()
+        await stage.until(lambda: stage.lit() == 1 or WORD_MISSING.say in stage.played)
         await stage.silence()
         assert stage.turns()[before:] == ["Hey Pebbo, mach das Küchenlicht an"]
+        assert stage.lit() == 1 and WORD_MISSING.say not in stage.played
+
+    play(scene)
+
+
+@pytest.mark.parametrize("before_it", ["", "Später"], ids=["nothing before", "a word before"])
+@pytest.mark.parametrize("word", ["Später", "Mhm"])
+def test_only_a_single_word_after_the_stop_counts_in_an_open_turn(
+    play: Play, word: str, before_it: str
+) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        before = len(stage.turns())
+        if before_it:
+            await stage.say(stage.sara.id, before_it)
+        await go_on(stage, "Und am Wochenende erst um acht", paused=False)
+        for text in ("Warte mal", word):
+            await stage.stop_speaking(stage.sara.id)
+            await stage.start_speaking()
+            await stage.transcript(text, last=False)
+        stage.does(LIGHT)
+        await stage.stop_speaking(stage.sara.id)
+        await stage.transcript("mach das Küchenlicht an")
+        release()
+        await stage.silence()
+        assert stage.turns()[before:] == ["mach das Küchenlicht an"]
+        assert stage.lit() == int(word == "Mhm")
+        assert (WORD_MISSING.say in stage.played) == (word == "Später")
+
+    play(scene)
+
+
+def test_what_pebbo_would_do_on_its_own_is_left_out_quietly_after_a_single_word(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await teach(stage)
+        await stage.say(stage.sara.id, "Später")
+        release()
+        await stage.silence()
+        stage.does(("remember", {"text": "Sara mag Tee", "explicit": False}))
+        await stage.say(stage.sara.id, "Ich trinke jeden Tag Tee")
+        await stage.silence()
+        assert WORD_MISSING.say not in stage.played and not stage.store.facts(stage.sara.id)
 
     play(scene)
 
@@ -642,6 +799,29 @@ def test_a_later_transcript_does_not_stand_for_lost_words() -> None:
     ground.transcribed(last=False)
     ground.transcribed(last=True)
     assert ground.lost == 1 and not ground.open
+
+
+def test_words_are_waited_for_when_an_earlier_transcript_comes_after_giving_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(floor, "TRANSCRIPT_SECONDS", 0.05)
+
+    async def scene() -> None:
+        ground = Floor()
+        for _piece in range(2):
+            ground.speech_started()
+            ground.speech_stopped()
+        assert not await ground.understood() and not ground.open
+        monkeypatch.setattr(floor, "TRANSCRIPT_SECONDS", 5.0)
+        ground.transcribed(last=False)
+        assert ground.open, "the second piece may still be a stop"
+        waiting = asyncio.create_task(ground.understood())
+        await asyncio.sleep(0.02)
+        assert not waiting.done()
+        ground.transcribed(last=True)
+        assert await waiting and not ground.open
+
+    asyncio.run(scene())
 
 
 def test_a_tool_that_comes_after_lost_words_is_not_started(monkeypatch: pytest.MonkeyPatch) -> None:

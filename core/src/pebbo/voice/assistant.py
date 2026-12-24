@@ -45,7 +45,7 @@ from pebbo.store import QUOTED_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import claim_voice, known_facts
 from pebbo.tools.registry import CUT_OFF as CUT_OFF_OUTCOME
-from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult
+from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult, passive
 from pebbo.voice.actions import GUEST, check_consent, choose_actions
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech, promises
@@ -94,6 +94,13 @@ _CONSENT_TIMEOUT_SECONDS = 5.0
 UNDECIDED = ToolResult(ok=False, outcome="undecided")
 LEFT_OUT = ToolResult(ok=False, outcome="left_out")
 CUT_OFF = ToolResult(ok=False, outcome=CUT_OFF_OUTCOME)
+# A single word right before the turn was dropped and may have changed what it means.
+WORD_MISSING = ToolResult(
+    "Getan habe ich nichts, weil ich ein Wort davor nicht zuordnen konnte. Sag es mir bitte noch einmal "
+    "in einem ganzen Satz.",
+    ok=False,
+    outcome="word missing",
+)
 # Said after an answer that promised something when the decision about it failed.
 NOT_DONE = "Das hat gerade nicht geklappt. Getan habe ich nichts, sag es mir bitte noch einmal."
 # Said after the next answer when the same person went on speaking before a tool had started.
@@ -503,6 +510,7 @@ class ActionAgent:
         unsure: bool = False,
         cuts: int | None = None,
         lost: int | None = None,
+        word_missing: bool = False,
     ) -> list[tuple[str, ToolResult]]:
         """Decide what to do after a sentence and do it.
 
@@ -515,6 +523,8 @@ class ActionAgent:
         asks for consent is not started if the person has spoken again since (see
         :meth:`ToolContext.cut_off`). ``lost`` is how often speech had not been understood by then.
         If more was lost since, it may have been a stop, so such a tool is not started either.
+        With ``word_missing`` the sentence may lack its beginning (``Floor.word_missing``). Then no
+        tool runs, and if the person asked for one, Pebbo asks for the whole sentence.
 
         When the decision fails, nothing is done and the results hold :data:`UNDECIDED`. A
         sentence about a routine only does that (see :func:`pebbo.routines.tools.one_step`);
@@ -540,7 +550,7 @@ class ActionAgent:
         if pending is not None:
             results.append(("introduce", pending))
         if all(self._decider):
-            results += await self._decide_and_act(person, messages, tool_context)
+            results += await self._decide_and_act(person, messages, tool_context, word_missing)
         if results:
             logger.info("Actions: {}", ", ".join(f"{name} ({result.outcome})" for name, result in results))
         return results
@@ -551,24 +561,40 @@ class ActionAgent:
         return any(name in ROUTINE_TOOLS or (tool is not None and tool.consent) for name, tool in done)
 
     async def _decide_and_act(
-        self, person: Person | None, messages: list[dict[str, Any]], context: ToolContext
+        self,
+        person: Person | None,
+        messages: list[dict[str, Any]],
+        context: ToolContext,
+        word_missing: bool,
     ) -> list[tuple[str, ToolResult]]:
         talk: RoutineTalk = context.talk
         # Whoever speaks and whatever fails: after this turn, a yes no longer answers what was asked
         # before it.
         asked = talk.question
         try:
-            return await self._decided(person, messages, context)
+            return await self._decided(person, messages, context, word_missing)
         finally:
             talk.moved_on(asked)
 
     async def _decided(
-        self, person: Person | None, messages: list[dict[str, Any]], context: ToolContext
+        self,
+        person: Person | None,
+        messages: list[dict[str, Any]],
+        context: ToolContext,
+        word_missing: bool,
     ) -> list[tuple[str, ToolResult]]:
         talk: RoutineTalk = context.talk
         calls = await self._decide(person, messages, talk, unsure=context.unsure)
         if calls is None:
             return [("decision", UNDECIDED)]
+        if word_missing:
+            yes = [call for call in calls if call[0] == "confirm_routine"]
+            if not yes:
+                asked = any(not passive(arguments) for _name, arguments in calls)
+                return [("decision", WORD_MISSING)] if asked else []
+            # Pebbo reads its question out again, and the answer to that one counts.
+            talk.unheard()
+            calls = yes
         if person is not None:
             # Deciding takes a moment. The person's role or phone may have changed since.
             context.person = self._state.store.person(person.id)
@@ -773,8 +799,9 @@ class PersonalContext(FrameProcessor):
         if self._turn is not None:
             if self._unfinished() and self._turn is not self._handled:
                 self._state.routines.cut_off()
-            # Before waiting: a voice heard from now on belongs to the next turn.
+            # Before waiting: a voice or word heard from now on belongs to the next turn.
             spoken = self._state.begin_turn(self._turn)
+        word_missing = self._floor is not None and self._floor.word_missing
         await self._state.settled()
         if self._gone(context):
             return
@@ -813,7 +840,15 @@ class PersonalContext(FrameProcessor):
             cuts = self._state.routines.cuts
             lost = self._floor.lost if self._floor is not None else None
             task = asyncio.create_task(
-                self._act_and_confirm(turn, self._speaker, said, unsure=self._unsure, cuts=cuts, lost=lost)
+                self._act_and_confirm(
+                    turn,
+                    self._speaker,
+                    said,
+                    unsure=self._unsure,
+                    cuts=cuts,
+                    lost=lost,
+                    word_missing=word_missing,
+                )
             )
             self._acting = task
             self._background.add(task)
@@ -1006,11 +1041,14 @@ class PersonalContext(FrameProcessor):
         unsure: bool,
         cuts: int,
         lost: int | None,
+        word_missing: bool,
     ) -> None:
         results: list[tuple[str, ToolResult]] = []
         talk = self._state.routines
         try:
-            results = await self._agent.act(speaker, messages, unsure=unsure, cuts=cuts, lost=lost)
+            results = await self._agent.act(
+                speaker, messages, unsure=unsure, cuts=cuts, lost=lost, word_missing=word_missing
+            )
         finally:
             say = confirmation(results)
             if turn == self._number:
