@@ -212,7 +212,7 @@ def _password(file: Path | None, *, new: bool) -> str:
         if len(lines) != 1:
             raise SetupError("The password file must contain the password as its only line.")
         password = lines[0]
-    elif sys.stdin is None or not sys.stdin.isatty():
+    elif not _at_terminal():
         raise SetupError("Run this command in a terminal to type the password, or use --password-file.")
     else:
         password = getpass.getpass("Password for the new backup: " if new else "Password of the backup: ")
@@ -224,6 +224,22 @@ def _password(file: Path | None, *, new: bool) -> str:
         if file is None and getpass.getpass("Repeat the password: ") != password:
             raise SetupError("The two passwords are not the same.")
     return password
+
+
+def _at_terminal() -> bool:
+    """Whether someone can type a password. Otherwise asking for it would wait forever."""
+    if sys.stdin is None or not sys.stdin.isatty():
+        return False
+    if sys.platform != "win32":
+        return True
+    # Windows calls every character device a terminal, also NUL. Only a console has a mode.
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    read = ctypes.WinDLL("kernel32").GetConsoleMode
+    read.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    return bool(read(msvcrt.get_osfhandle(sys.stdin.fileno()), ctypes.byref(wintypes.DWORD())))
 
 
 def _write(

@@ -808,9 +808,7 @@ def test_the_password_is_typed_twice_or_read_from_a_file_and_never_an_argument(
     monkeypatch.setattr(sys, "stdin", io.StringIO(PASSWORD))
     assert main(command) == 2 and "--password-file" in capsys.readouterr().err
 
-    terminal = io.StringIO()
-    monkeypatch.setattr(terminal, "isatty", lambda: True)
-    monkeypatch.setattr(sys, "stdin", terminal)
+    monkeypatch.setattr(backup, "_at_terminal", lambda: True)
     for answers in (["short"], [PASSWORD, PASSWORD + "x"]):
         typed[:] = answers
         assert main(command) == 2 and not target.exists()
@@ -824,6 +822,18 @@ def test_the_password_is_typed_twice_or_read_from_a_file_and_never_an_argument(
     assert stopped.value.code == 2
     shown = capsys.readouterr()
     assert PASSWORD not in shown.out + shown.err and "[created] backup" in shown.out
+
+
+def test_without_a_terminal_the_command_stops_instead_of_waiting_for_a_password(
+    database: Path, data_dir: Path, target: Path
+) -> None:
+    protected_instance(database)
+    arguments = [sys.executable, "-m", "pebbo", "backup", "create", str(target), "--data-dir", str(data_dir)]
+
+    # On Windows the null device calls itself a terminal.
+    done = subprocess.run(arguments, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)  # noqa: S603
+
+    assert done.returncode == 2 and b"--password-file" in done.stderr and not target.exists()
 
 
 @pytest.mark.parametrize("content", [b"", b"short\n", b"two lines\nof a password\n", b"\xff\xfe\x00"])
