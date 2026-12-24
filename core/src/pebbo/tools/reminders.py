@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
+from math import isnan
 from typing import Any
 
 from pebbo import clock
@@ -14,6 +15,8 @@ from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, sp
 SAME_TASK = 0.75
 # Two reminders for the same task closer than this are the same reminder said twice.
 SAME_REMINDER_SECONDS = 10 * 60
+_MAX_DELAY_MESSAGE = "Erinnerungen gehen höchstens ein Jahr im Voraus."
+_INVALID_MINUTES_MESSAGE = "Die Anzahl Minuten ist keine Zahl."
 _LEAD = re.compile(
     r"^\s*(?:(?:bitte\s+)?erinnere?\s+(?:mich|dich|[A-ZÄÖÜ][\wäöüß-]*)\s+(?:bitte\s+)?(?:daran,?\s*|an\s+|ans\s+)?"
     r"|denk\s+dran:?\s*|nicht\s+vergessen:?\s*)",
@@ -47,17 +50,19 @@ def due_moment(arguments: dict[str, Any]) -> datetime:
     """
     minutes = arguments.get("in_minutes")
     if minutes not in (None, ""):
-        if isinstance(minutes, bool):
-            raise ValueError("Die Anzahl Minuten ist keine Zahl.")
         try:
-            elapsed = timedelta(minutes=float(minutes))
+            value = float(minutes)
         except OverflowError as error:
-            raise ValueError("Erinnerungen gehen höchstens ein Jahr im Voraus.") from error
+            raise ValueError(_MAX_DELAY_MESSAGE) from error
         except (TypeError, ValueError) as error:
-            raise ValueError("Die Anzahl Minuten ist keine Zahl.") from error
-        if not timedelta(0) < elapsed <= clock.MAX_REMINDER_AHEAD:
-            raise ValueError("Erinnerungen gehen höchstens ein Jahr im Voraus.")
-        return clock.after(clock.now(), elapsed)
+            raise ValueError(_INVALID_MINUTES_MESSAGE) from error
+        if isinstance(minutes, bool) or isnan(value):
+            raise ValueError(_INVALID_MINUTES_MESSAGE)
+        if 0 < value <= clock.MAX_REMINDER_AHEAD / timedelta(minutes=1):
+            elapsed = timedelta(minutes=value)
+            if elapsed:
+                return clock.after(clock.now(), elapsed)
+        raise ValueError(_MAX_DELAY_MESSAGE)
     return clock.parse_due(text_argument(arguments, "due"))
 
 

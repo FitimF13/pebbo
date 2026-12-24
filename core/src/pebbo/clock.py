@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from datetime import UTC, datetime, time, timedelta
+from datetime import timezone as fixed_timezone
 from zoneinfo import ZoneInfo
 
 WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
@@ -13,7 +14,10 @@ MONTHS = (
     "Juli", "August", "September", "Oktober", "November", "Dezember",
 )  # fmt: skip
 MAX_REMINDER_AHEAD = timedelta(days=366)
-_OFFSET_WITH_MINUTES = re.compile(r"[+-][0-9]{2}:?([0-9]{2})(?::?([0-9]{2}))?(?:[.,][0-9]+)?\Z")
+_NUMERIC_OFFSET = re.compile(
+    r"(?P<sign>[+-])[0-9]{2}(?::?(?P<minutes>[0-9]{2})(?::?(?P<seconds>[0-9]{2}))?)?"
+    r"(?:[.,](?P<fraction>[0-9]+))?\Z"
+)
 _ASK_FOR_ANOTHER_TIME = "Nenn mir eine andere Uhrzeit oder sag, in wie vielen Stunden."
 
 
@@ -67,8 +71,8 @@ def parse_due(value: str, reference: datetime | None = None) -> datetime:
     reference = reference or now()
     value = value.strip()
     # fromisoformat carries excess offset minutes and seconds into the next unit.
-    offset = _OFFSET_WITH_MINUTES.search(value)
-    if offset and any(int(part) >= 60 for part in offset.groups(default="0")):
+    offset = _NUMERIC_OFFSET.search(value)
+    if offset and any(int(offset[part] or "0") >= 60 for part in ("minutes", "seconds")):
         raise ValueError(f"Der Zeitversatz hat ungültige Minuten oder Sekunden. {_ASK_FOR_ANOTHER_TIME}")
     try:
         if "\0" in value:
@@ -78,6 +82,8 @@ def parse_due(value: str, reference: datetime | None = None) -> datetime:
         raise ValueError("Die Zeit muss im Format JJJJ-MM-TTTHH:MM angegeben werden.") from error
     if moment.tzinfo is None:
         moment = _only_instant(moment.replace(tzinfo=reference.tzinfo))
+    elif offset and offset["fraction"]:
+        moment = _preserve_offset_fraction(moment, offset)
     # Times in the same zone are subtracted as the clock shows them, so one side is in UTC.
     ahead = moment - reference.astimezone(UTC)
     if ahead <= timedelta(0):
@@ -85,6 +91,17 @@ def parse_due(value: str, reference: datetime | None = None) -> datetime:
     if ahead > MAX_REMINDER_AHEAD:
         raise ValueError("Erinnerungen gehen höchstens ein Jahr im Voraus.")
     return moment.astimezone(reference.tzinfo)
+
+
+def _preserve_offset_fraction(moment: datetime, offset: re.Match[str]) -> datetime:
+    fraction = offset["fraction"]
+    if len(fraction.rstrip("0")) > 6:
+        raise ValueError(f"Der Zeitversatz ist feiner als eine Mikrosekunde. {_ASK_FOR_ANOTHER_TIME}")
+    if moment.utcoffset():
+        return moment
+    # fromisoformat treats an offset with zero whole seconds as UTC, even with a fraction.
+    elapsed = timedelta(microseconds=int(fraction[:6].ljust(6, "0")))
+    return moment.replace(tzinfo=fixed_timezone(-elapsed if offset["sign"] == "-" else elapsed))
 
 
 def _only_instant(local: datetime) -> datetime:

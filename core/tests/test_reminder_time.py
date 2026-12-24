@@ -197,12 +197,28 @@ def test_a_local_time_that_names_no_single_instant_is_not_planned(
         ("2027-10-31T02:30+01:00", "2027-10-31T02:30+01:00", "morgen um 02:30 nach der Zeitumstellung"),
         ("2027-10-31T01:30Z", "2027-10-31T02:30+01:00", "morgen um 02:30 nach der Zeitumstellung"),
         ("2027-10-31T01:30:12Z", "2027-10-31T02:30:12+01:00", "morgen um 02:30 nach der Zeitumstellung"),
+        ("2027-10-31T01:00:00Z", "2027-10-31T02:00+01:00", "morgen um 02:00 nach der Zeitumstellung"),
         ("2027-10-31T02:30+01", "2027-10-31T02:30+01:00", "morgen um 02:30 nach der Zeitumstellung"),
         ("20271031T071545+054515", "2027-10-31T02:30:30+01:00", "morgen um 02:30 nach der Zeitumstellung"),
         (
             "2027-10-31T07:15:15.25+05:45:15.25",
             "2027-10-31T02:30+01:00",
             "morgen um 02:30 nach der Zeitumstellung",
+        ),
+        (
+            "2027-10-31T01:00:00+00:00:00.5",
+            "2027-10-31T02:59:59.500000+02:00",
+            "morgen um 02:59 vor der Zeitumstellung",
+        ),
+        (
+            "2027-10-31T01:00:00-00:00:00.5",
+            "2027-10-31T02:00:00.500000+01:00",
+            "morgen um 02:00 nach der Zeitumstellung",
+        ),
+        (
+            "2027-10-31T01:00:00+000000,0000010",
+            "2027-10-31T02:59:59.999999+02:00",
+            "morgen um 02:59 vor der Zeitumstellung",
         ),
         # Another offset names an instant too. It is shown and confirmed in the household's time.
         ("2027-10-31T07:15+05:45", "2027-10-31T02:30+01:00", "morgen um 02:30 nach der Zeitumstellung"),
@@ -235,6 +251,19 @@ def test_out_of_range_offset_components_are_refused_before_storing(
     assert not refused.ok and refused.outcome == "invalid"
     assert "Zeitversatz" in refused.say and "Nenn mir eine andere Uhrzeit" in refused.say
     assert "02:30" not in refused.say and offset not in refused.say
+    assert house.due() == []
+
+
+@pytest.mark.parametrize("offset", ["+00:00:00.0000001", "-05:45:15.1234567"])
+def test_offset_precision_beyond_microseconds_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offset: str
+) -> None:
+    house = Household(tmp_path, monkeypatch, "2027-10-30T12:00+02:00")
+
+    refused = house.remind(due=f"2027-10-31T12:30:00{offset}")
+
+    assert not refused.ok and refused.outcome == "invalid"
+    assert "feiner als eine Mikrosekunde" in refused.say and offset not in refused.say
     assert house.due() == []
 
 
@@ -302,7 +331,9 @@ def test_the_longest_delay_is_accepted_and_nothing_beyond(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     house = Household(tmp_path, monkeypatch, "2027-03-28T01:30+01:00")
-    assert "Jahr" in house.remind(in_minutes=YEAR_MINUTES + 0.01).say
+    for beyond in (YEAR_MINUTES + 0.01, YEAR_MINUTES + 0.000000001):
+        refused = house.remind(in_minutes=beyond)
+        assert refused.outcome == "invalid" and "Jahr" in refused.say
     assert house.due() == []
     longest = house.remind(in_minutes=YEAR_MINUTES)
     assert longest.data["due"] == "2028-03-28T02:30:00+02:00"
