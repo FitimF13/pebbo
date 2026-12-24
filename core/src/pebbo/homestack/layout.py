@@ -15,7 +15,7 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -47,6 +47,7 @@ BACKUPS = "backups"
 # the files of the local page, which are the same on every computer.
 PAGE_DIRECTORY = "tools/browser"
 REPLACED = "replaced"
+SNAPSHOT_TOOL = "tools/snapshot.py"
 # What the gateway serves to a browser itself.
 BROWSER_FILES = ("guard.js", "page.css", "page.html", "page.js")
 # Created empty, so that neither Docker nor a container creates them as root.
@@ -316,7 +317,7 @@ def managed_files(settings: Settings) -> dict[str, str]:
         **{f"{PAGE_DIRECTORY}/{name}": _script(f"browser/{name}") for name in BROWSER_FILES},
         "tools/gateway.py": _script("gateway.py"),
         "tools/netcheck.py": _script("netcheck.py"),
-        "tools/snapshot.py": _script("snapshot.py"),
+        SNAPSHOT_TOOL: _script("snapshot.py"),
     }
 
 
@@ -366,6 +367,26 @@ def _write(path: Path, text: str, mode: int) -> None:
     os.replace(_prepare(path, text, mode), path)
 
 
+def _put(directory: Path, name: str, prepared: Path, stamp: str) -> None:
+    """Put a prepared file in its place and keep the one it replaces."""
+    target = directory / name
+    if target.exists():
+        kept = directory / REPLACED / stamp / name
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(target, kept)
+    os.replace(prepared, target)
+
+
+def renew_snapshot_tool(directory: Path, stamp: Callable[[], str]) -> None:
+    """Bring the snapshot tool, and nothing else, up to date. An earlier one knows no permits.
+
+    Unlike the other scripts it is read anew by every container, so this takes effect at once.
+    """
+    text = _script("snapshot.py")
+    if _content(directory / SNAPSHOT_TOOL) != text:
+        _put(directory, SNAPSHOT_TOOL, _prepare(directory / SNAPSHOT_TOOL, text, 0o644), f"{stamp()}-tool")
+
+
 def write(directory: Path, settings: Settings, stamp: str, *, data: bool = True) -> list[str]:
     """Create the stack directory and bring its files up to date. Returns what changed.
 
@@ -398,12 +419,7 @@ def write(directory: Path, settings: Settings, stamp: str, *, data: bool = True)
             prepared[name] = _prepare(directory / name, texts[name], 0o644)
         # The compose file last: it names the scripts, so they are there before it changes.
         for name in sorted(managed, key=lambda name: name == COMPOSE_FILE):
-            target = directory / name
-            if target.exists():
-                kept = directory / REPLACED / stamp / name
-                kept.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(target, kept)
-            os.replace(prepared[name], target)
+            _put(directory, name, prepared[name], stamp)
             del prepared[name]
     finally:
         for partial in prepared.values():

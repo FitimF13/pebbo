@@ -25,7 +25,7 @@ from urllib.parse import parse_qs
 import pytest
 
 from pebbo import netguard
-from pebbo.homestack import HomeStack, HomeStackError, Settings, images, layout
+from pebbo.homestack import HomeStack, HomeStackError, Settings, images, layout, lock
 from pebbo.homestack import __main__ as cli
 from pebbo.homestack import docker as engine
 from pebbo.homestack import stack as stack_module
@@ -401,12 +401,16 @@ class Docker:
     def restart_alone(self, name: str) -> None:
         self.containers[name]["StartedAt"] = self._started()
 
-    def __call__(self, arguments: Sequence[str], cwd: Path | None, timeout: float) -> Completed:
+    def __call__(
+        self, arguments: Sequence[str], cwd: Path | None, timeout: float, keep: int | None = None
+    ) -> Completed:
         # No command goes to the engine that the client's own settings would choose.
         assert list(arguments[:2]) == ["docker", "--host"] and timeout > 0
         self.hosts.append(arguments[2])
         line = ["docker", *arguments[3:]]
         self.calls.append(line)
+        # Whatever changes something holds the lock of the stack too.
+        assert keep is not None or self.changes()[-1:] != [line]
         if self.compose_version is None:
             return Completed(127, "", "not installed")
         if line[1:3] == ["compose", "version"]:
@@ -612,6 +616,7 @@ def make(
         port_free=free if callable(free) else lambda port: free,
         stamp=stamps(),
         sleep=lambda seconds: None,
+        patience=0.0,
         posix=posix,
     )
 
@@ -624,6 +629,10 @@ def tree(root: Path) -> dict[str, bytes]:
     return {
         path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()
     }
+
+
+# What a command that did nothing leaves in a data directory: the lock file, empty.
+LOCK_ONLY = {"home-stack.lock": b""}
 
 
 def secret(directory: Path, name: str) -> str:
@@ -766,7 +775,7 @@ def test_an_old_docker_compose_is_refused(
     docker.compose_version = version
     with pytest.raises(HomeStackError, match="Docker Compose"):
         make(docker, home).install(tmp_path)
-    assert list(tmp_path.iterdir()) == []
+    assert tree(tmp_path) == LOCK_ONLY
     assert docker.changes() == []
 
 
@@ -780,7 +789,7 @@ def test_an_engine_that_may_open_local_ports_to_the_network_is_refused(
         make(docker, home).install(tmp_path)
 
     assert "Pebbo started nothing" in str(raised.value) and REQUIREMENTS in str(raised.value)
-    assert list(tmp_path.iterdir()) == []
+    assert tree(tmp_path) == LOCK_ONLY
     assert docker.changes() == []
     assert home.account == {}
 
@@ -885,7 +894,7 @@ def test_install_writes_nothing_when_it_cannot_start(
     }
     with pytest.raises(HomeStackError, match=expected[problem]):
         make(docker, home, free=problem != "port in use").install(tmp_path)
-    assert list(tmp_path.iterdir()) == []
+    assert tree(tmp_path) == LOCK_ONLY
     assert docker.changes() == []
     assert home.account == {}
 
@@ -932,7 +941,7 @@ def test_install_stops_when_an_image_cannot_be_downloaded(
     docker.registry = False
     with pytest.raises(HomeStackError, match=r"could not be downloaded from ghcr\.io\. Nothing was updated"):
         make(docker, home).install(tmp_path)
-    assert list(tmp_path.iterdir()) == []
+    assert tree(tmp_path) == LOCK_ONLY
     assert docker.compose("up") == []
     assert home.account == {}
 
@@ -1547,7 +1556,7 @@ def test_containers_of_another_folder_are_never_touched(
     stack = make(docker, home)
     with pytest.raises(HomeStackError, match="containers of another folder under the project name"):
         stack.install(tmp_path / "own")
-    assert not (tmp_path / "own").exists()
+    assert tree(tmp_path / "own") == LOCK_ONLY
 
     layout.write(tmp_path / "own" / "home-stack", stack.settings, "20270101T000001Z")
     (tmp_path / "own" / "home-stack" / "backups" / "any.tar.gz").write_bytes(b"")
@@ -2723,13 +2732,24 @@ def test_the_command_line_walks_through_the_whole_life_of_a_stack(
     assert home.account["language"] == "en"
     (token,) = home.long_lived
     assert token not in shown and home.account["password"] not in shown
+    # Whoever follows the output, or the file it names, is offline before a browser asks for anything.
+    note = secret(tmp_path / "home-stack", "home-assistant-first-login.txt")
+    for text in (shown, note):
+        assert 0 < text.index("Take this computer offline before you open a browser") < text.index(":8124")
+        assert text.count(":8124") == 1
 
     assert command("plan") == 0
     assert capsys.readouterr().out == "Nothing to do.\n"
     assert command("check", "--json") == 0
     assert {item["status"] for item in json.loads(capsys.readouterr().out)} == {"ok", privacy()}
     assert command("status") == 0
-    assert "homeassistant: running healthy" in capsys.readouterr().out
+    assert capsys.readouterr().out.splitlines()[2:3] == ["homeassistant: running healthy"]
+    held = lock.acquire(tmp_path / "home-stack.lock", "restart", 0)
+    assert command("status") == 0 and command("stop") == 1
+    held.release()
+    busy = capsys.readouterr()
+    assert busy.out.startswith("The command restart has been at work on this home stack since ")
+    assert "homeassistant: running healthy" in busy.out and "Nothing was done for stop." in busy.err
 
     assert command("snapshot") == 0
     name = capsys.readouterr().out.strip()

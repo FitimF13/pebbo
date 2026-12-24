@@ -120,7 +120,7 @@ On 2026-12-24, on Windows with `chrome-headless-shell` 159.0.8154.6, an empty pr
 
 - **Stand-in pages** (`core/tests/test_homestack_browser.py`, repeatable): 35 ways to contact another host. All 35 reached the stand-in without the gateway. With it none did and no connection was opened, in frames of both services, with and without `guard.js`. Sign-in links between the two services, WebSockets, uploads, modules, workers, covers of the other service, sound and stored sign-ins worked.
 - **The real web pages** of both versions behind the real gateway, with invented answers of the services: Home Assistant's sign-in, overview, a dashboard with map, player, picture, webpage, Cast and Markdown cards, settings, general settings, integrations and security page; Music Assistant's first account, sign-in, start page and library. All of them loaded and could be used as far as the invented answers went, both services signed in over their own API and WebSocket, and no connection to another host was opened. The local page listed exactly the hosts of the cards, `www.gstatic.com`, `unpkg.com` and, while the invented answers still made the page fail, `raw.githubusercontent.com`. Without the gateway the same dashboard asked for all of the cards' hosts and `www.gstatic.com`, and Music Assistant's `/api-docs/swagger` for `unpkg.com`. For the rest of Music Assistant, its first account, sign-in, start page and library, there was **no control**: that no request was seen there does not show that the gateway stopped one. The script for this run is not part of the repository. It ran before the gateway began to remove report addresses and to refuse other names; the stand-in pages were measured again afterwards.
-- **Not measured:** the real services and containers, linking the two for real, playing music from Music Assistant in the browser, Firefox, Safari, Edge and other versions of Chromium.
+- **Not measured:** the real services and containers, linking the two for real, playing music from Music Assistant in the browser, Firefox, Safari, Edge and other versions of Chromium. Nor what a browser's developer tools request by themselves: they can load the source maps that a script names, and whether the policies apply to that was not checked.
 
 ### What it does not cover
 
@@ -134,7 +134,7 @@ On 2026-12-24, on Windows with `chrome-headless-shell` 159.0.8154.6, an empty pr
 ### Verify it
 
 1. `uv run python -m pebbo.homestack check` asks the three ports the way a browser would and compares the policies. `home_stack_browser` must be `ok`. This shows that the policies arrive, not that a browser follows them.
-2. For a browser on this computer, open its developer tools on the network panel and use the local page. Requests to other hosts show up as blocked (`csp`) and in the list **Verhinderte Abrufe** ("Stopped requests"), once per host and page. Do it the first time with the computer offline, as in the [trial run](#trial-run-with-the-real-images).
+2. For a browser on this computer, open its developer tools on the network panel and use the local page. Requests to other hosts show up as blocked (`csp`) and in the list **Verhinderte Abrufe** ("Stopped requests"), once per host and page. Do it the first time with the computer offline, as in the [trial run](#trial-run-with-the-real-images). What you see holds for this browser in this version. The developer tools may fetch source maps by themselves, which was not checked, so stay offline while they are open.
 3. The tests with a real browser run when `PEBBO_TEST_BROWSER` names a Chromium program, see [development](development.md#browser-tests-of-the-home-stack).
 
 ### When something fails
@@ -210,6 +210,9 @@ Everything lives in `<data directory>/home-stack/`, in plain folders:
 | `backups/` | Snapshots | The owner |
 | `replaced/<time>/` | Files and data that an update or a restore replaced | The owner. Delete what is no longer needed |
 | `secrets/` | Pebbo's access token, the name of that token and the first sign-in | The owner. Never in a snapshot |
+| `.helper-<name>` | The permit of a snapshot or restore that is at work or was interrupted, see [One command at a time](#one-command-at-a-time). While its container works, there is a folder `.helper-<name>.taken` as well | Pebbo. Leave it alone |
+
+Next to the folder lies `home-stack.lock`, the lock of this home stack. It stays there when nothing runs, and it does no harm. Do not delete it while a command works.
 
 The compose file is written from code with every value in place, so nothing is resolved from the environment when the stack starts. [deploy/home-stack](../deploy/home-stack/README.md) holds the rendering of the default settings for review.
 
@@ -247,10 +250,12 @@ uv run python -m pebbo.homestack restore <name>
 
 `plan` reads the stack's files and Docker's client settings, and asks the stack on this computer's loopback address whether it answers and still accepts Pebbo's token. It runs no Docker command. Like every request of Pebbo to the stack, these use no proxy and follow no redirect: a redirect counts as no answer, and the token is not sent anywhere else. Because it does not ask the engine which images it has, it names a download whenever one is possible, with the words "unless Docker has it already".
 
+Everything that changes the stack waits for its turn, see [One command at a time](#one-command-at-a-time).
+
 `install` is safe to repeat: it completes what is missing, keeps data and changes, and returns the same connection. It works in this order and stops at the first step that fails:
 
 1. Docker: an engine on this computer, running, with the versions above. Then that no snapshot or restore is at work on the data and none was left unfinished, see [Restart, update and recovery](#restart-update-and-recovery). Then each of the ports 8123, 8095 and 8124, or those chosen instead, that Docker does not hold open for the stack's own gateway at that moment. An update from a version without the local page therefore finds a port 8124 in use before it changes anything.
-2. Download the pinned images Docker does not have. Up to here nothing is written, stopped or started, so a failed download leaves a running stack exactly as it is. Afterwards Pebbo looks once more for a snapshot or restore at work.
+2. Download the pinned images Docker does not have. Up to here nothing but the lock file is written, and nothing is stopped or started, so a failed download leaves a running stack exactly as it is. Afterwards Pebbo looks once more for a snapshot or restore at work.
 3. For an update only: a snapshot, see [Restart, update and recovery](#restart-update-and-recovery).
 4. Write Pebbo's files and start the stack.
 5. Ask Docker whether the stack is sealed, and stop the two services if that is not shown.
@@ -272,7 +277,9 @@ The location and analytics steps never run, so Home Assistant adds no weather se
 
 ### First sign-in
 
-**Do these steps, and those for [Music Assistant](#music-assistant-and-media-players), without a network connection** until steps 15 to 17 of the [trial run](#trial-run-with-the-real-images) are recorded: cable unplugged and Wi-Fi off. `127.0.0.1` keeps working. The policies were measured in one headless Chromium only, not in Firefox, Safari or Edge, and not with the real containers or a real link between the two services. Do not sign in to a music service or another provider to try it out.
+**Do these steps, and those for [Music Assistant](#music-assistant-and-media-players), without a network connection** until steps 16 to 18 of the [trial run](#trial-run-with-the-real-images) are recorded for the browser you use: cable unplugged and Wi-Fi off. `127.0.0.1` keeps working. The policies were measured in one headless Chromium only, not in Firefox, Safari or Edge, and not with the real containers or a real link between the two services. Do not sign in to a music service or another provider to try it out.
+
+`install` says the same before it names the address, and so does the file with the first sign-in.
 
 1. Make sure that `check` reports `home_stack_browser` as `ok`, then open [the local page](#the-local-page-in-the-browser) `http://127.0.0.1:8124` in a browser on the same computer.
 2. Sign in with the name and password from `secrets/home-assistant-first-login.txt`.
@@ -300,6 +307,30 @@ Both services share one network, so `http://127.0.0.1:8095` means the same Music
 
 In the sealed stack Music Assistant finds no speakers and reaches no music service, see [Limits](#limits).
 
+## One command at a time
+
+`install`, `start`, `stop`, `restart`, `snapshot` and `restore` take a lock first, whether they come from the command line or from a program that uses `HomeStack`. A second one waits up to 30 seconds. Then it ends with an error that names the command at work and since when, and has done nothing. Another installation, with its own data directory and project name, has its own lock and is not affected.
+
+**Across processes.** The operating system holds the lock, on Linux and macOS through `flock`, on Windows by letting only one program open the file for writing. It ends by itself with the last program that has it, so a command that was killed leaves nothing to clean up. The `docker` programs a command starts hold it too. If Pebbo is ended while `docker compose up` still works, the next command waits for that one as well.
+
+**The container of a snapshot or restore** belongs to Docker's engine, not to the command. It can go on after the command gave up or was ended, and it can even begin afterwards. Therefore it does nothing without a permit, a file the command writes for it. Before Pebbo starts a service, it
+
+1. takes back every permit that was not used. Either the container took its permit first, or it finds none and ends without touching the data. Both cannot happen,
+2. asks Docker for the containers of the permits that were used, and refuses while one has not ended or while Docker does not answer. If the permit names another Docker engine or project than the one set now, Pebbo refuses too, because it would not see the container there.
+
+An earlier version's `tools/snapshot.py` knows no permits. Pebbo replaces it before the next snapshot or restore and keeps the old one in `replaced/<time>-tool/`.
+
+**Reading never waits.** `check`, `plan` and `status` say which command is at work. `check` reports it as `home_stack_work`, and likewise a snapshot or restore that was interrupted. As long as one may still write, no message suggests moving a `.restore-<time>` folder or starting the stack.
+
+**`stop` waits its turn as well.** To stop the services at once while another command works, end that command first (Ctrl+C), or stop the containers in Docker.
+
+What this does not cover:
+
+- Whoever uses Docker directly, or the buttons of Docker Desktop, goes past the lock.
+- Programs in Windows and in WSL do not see each other's lock. Use one of the two for a data directory. The same goes for a data directory on a network drive that is used from two computers.
+- On Windows only the `docker` program itself holds the lock, not the programs it starts. If somebody ends exactly that program, Compose can still finish a start that nobody waits for.
+- Two data directories with the same project name have two locks. The second one refuses as soon as Docker lists containers of the first, but not if both are installed for the first time in the same moment.
+
 ## Restart, update and recovery
 
 | Situation | What to do |
@@ -307,7 +338,10 @@ In the sealed stack Music Assistant finds no speakers and reaches no music servi
 | The computer or Docker restarted | `start`. Docker brings containers back by itself where it can; `start` completes the rest and reconnects a service that still holds on to a network that is gone |
 | Home Assistant does not come up after a change to `configuration.yaml` | `restart` checks the configuration first and names the problem. Correct the file, or `restore` a snapshot |
 | `check` reports `home_stack_network` or `home_stack_access` | The stack is not shown to be sealed. If the message says that the services run, `stop` the stack first. Then remove the cause, for example a network that was attached to `sandbox` by hand, and run `install` again; it rewrites Pebbo's files and leaves the two services stopped while the fault remains |
-| `check` reports `home_stack_data` | A restore did not finish, see below. `restore` a snapshot, or put the data in order and move the `.restore-<time>` folder away |
+| A command says that another one is at work | Wait for it. If its window was closed, the Docker command it started can go on for some minutes. `status` says when nothing is at work any more |
+| `check` reports `home_stack_work` | A command is at work, or a snapshot or restore was interrupted. Follow what it says, and leave the folder alone until then |
+| A message says that an earlier snapshot or restore ran in another Docker engine | Set Docker back to that engine and run `start` or `restore` again. Only if that engine is no longer installed on this computer can nothing of it be at work: then delete the `.helper-` file and the folder of the same name |
+| `check` reports `home_stack_data` | A restore did not finish, see below. If its container may still work, the message says to wait. Otherwise `restore` a snapshot, or put the data in order and move the `.restore-<time>` folder away |
 | `start` says an image is not on this computer any more | Someone removed it in Docker. `start` never downloads; `install` downloads what is missing |
 | `check` reports `home_stack_files` | A file of Pebbo's was changed. `install` writes it again and keeps the changed one in `replaced/` |
 | `check` reports `home_stack_privacy` | Another account can enter a folder with sign-ins or snapshots. `install` closes it again |
@@ -325,7 +359,7 @@ What a failure leaves behind:
 - **A service does not end before a snapshot, an update or a restore,** or Docker does not confirm it: the data is not touched. What was stopped starts again if the stack is sealed.
 - **The snapshot before an update fails:** the two services start again, the files stay as they were, and nothing is updated.
 - **The services do not run again** after a snapshot, a failed update or a failed restore: Pebbo waits up to about five minutes and then says so as an error. If the snapshot itself was made, the message names it.
-- **The command for a snapshot or restore ended, but its container still works:** the services stay stopped, and nothing starts until that container has ended. `start`, `restart` and `install` refuse and say so; `restart` looks once more right before it restarts anything. `install` refuses before it downloads or writes anything: a restore moves the two data folders away for a moment, and a folder created in their place would be in its way.
+- **The command for a snapshot or restore ended, but its container still works:** the services stay stopped, and nothing starts until that container has ended. `start`, `restart` and `install` refuse and say so; `restart` looks once more right before it restarts anything. A container that had not begun by then finds no permit and does nothing. `install` refuses before it downloads or writes anything: a restore moves the two data folders away for a moment, and a folder created in their place would be in its way.
 - **The new versions do not come up:** `install` names the service that is not ready and changes nothing further. The snapshot and the previous `compose.yaml` in `replaced/<time>/` are there; going back is the manual step named in the table.
 - **Pebbo's new files cannot be written,** for example because the disk is full after the snapshot: every file stays as it was, the two services start again with the versions they had, and `install` reports it.
 - **The stack is not shown to be sealed after a start:** both services are stopped, see [When the seal is checked](#when-the-seal-is-checked).
@@ -347,7 +381,7 @@ A snapshot is a `tar.gz` of `homeassistant/` and `music-assistant/` without Musi
 | `install(data_dir) -> Connection` | Installs or completes, and returns `url` and `token`. Repeatable. Raises `HomeStackError` with a message that is safe to show |
 | `check(data_dir) -> list[Check]` | Findings with `id`, `status` (`ok`, `warning`, `error`, `skipped`), `message` and `fix`. Read-only. Empty when no stack is installed |
 
-`Connection`, `Check` and `HomeStackError` carry the same fields as setup's own types but are classes of their own. Connecting the two is a small adapter that comes with the wiring into `pebbo setup`: it maps the three types, passes the instance's time zone and language on, leaves naming the entry as the home's Home Assistant to setup's own `connect`, and takes care of starting the stack after the computer restarts. `start`, `stop`, `restart`, `status`, `snapshot`, `snapshots` and `restore` take the same `data_dir`. A second instance on the same computer needs its own `Settings(port=..., project=...)`; Music Assistant's fixed port allows one home stack per computer for now.
+`Connection`, `Check` and `HomeStackError` carry the same fields as setup's own types but are classes of their own. Connecting the two is a small adapter that comes with the wiring into `pebbo setup`: it maps the three types, passes the instance's time zone and language on, leaves naming the entry as the home's Home Assistant to setup's own `connect`, and takes care of starting the stack after the computer restarts. `start`, `stop`, `restart`, `status`, `snapshot`, `snapshots` and `restore` take the same `data_dir`. Those that change something block while they wait for their turn, `HomeStack(patience=...)` says for how long. `at_work(data_dir)` names the command at work without waiting. A second instance on the same computer needs its own `Settings(port=..., project=...)`; Music Assistant's fixed port allows one home stack per computer for now.
 
 Messages never contain a password or a token, and `Connection` hides the token in its text form. A refusal of a remote engine names the kind of setting, never the address or the name of the context.
 
@@ -365,7 +399,8 @@ Messages never contain a password or a token, and `Connection` hides the token i
 - Home Assistant's local API: against a listener on loopback that answers every request with a redirect to a second one, no request arrives at the second, for every call Pebbo makes and for `plan` with a stored token; and proxy variables in the environment are ignored,
 - the gateway (`test_homestack_gateway.py`): the exact policies on every kind of answer, the way to the local page, WebSockets and uploads, and that it refuses redirects to other addresses, service workers, pages it cannot read, addresses instead of paths and requests with an unclear length,
 - what a browser does with that (`test_homestack_browser.py`), only where one is named, see [What was measured](#what-was-measured),
-- access rights of folders, sign-ins and snapshots, on systems with POSIX rights. These three tests are skipped on Windows.
+- access rights of folders, sign-ins and snapshots, on systems with POSIX rights. These tests are skipped on Windows,
+- commands that overlap (`test_homestack_lock.py`), each in a process of its own through `HomeStack`, with programs of their own in place of `docker` and of the snapshot container (`home_engine.py`): that they take turns, that an unrelated installation goes on, that a command which waited too long does nothing, that a killed command's Docker command keeps the others out, that nothing starts while the container of a killed command or of one that gave up still works, also in the middle of swapping the folders, and that a container which begins too late changes nothing.
 
 **What they cannot show**
 
@@ -374,6 +409,7 @@ Messages never contain a password or a token, and `Connection` hides the token i
 - that Docker reports a shared network in the form Pebbo compares (`container:<id>`),
 - that the two services lose their network when `sandbox` ends, and how fast Docker stops them when Pebbo asks,
 - that `docker stop` ends a restarting or paused container, and that Compose notes the project's folder on each container in the form Pebbo compares. Both were read in the sources (Docker Engine 28.3.3, Compose 2.39.1), not run,
+- that a real container takes a permit the way the stand-in does. The tests create and remove the files on one computer's own file system, not through a folder that Docker Desktop shares into its virtual machine,
 - that Compose leaves the empty proxy variables in place. That was read in its source, not run,
 - that Home Assistant accepts the prepared first run and adds its MCP server with the empty form Pebbo sends. The stand-in follows the audited source of Home Assistant 2026.12.2, including its refusal of a second token with the same name, but it is not Home Assistant,
 - that a pin is old enough at any later time. That test compares the dates recorded at the audit,
@@ -381,7 +417,7 @@ Messages never contain a password or a token, and `Connection` hides the token i
 
 ## Trial run with the real images
 
-Not done yet. It needs Docker Engine 28.3.3 or newer, already running, about 1.5 GB of downloads and no other Home Assistant on ports 8123 and 8095. Use an empty data directory and synthetic names only. No real devices, accounts or music services.
+Not done yet. It needs Docker Engine 28.3.3 or newer, already running, about 1.5 GB of downloads and nothing else on the ports 8123, 8095 and 8124. Use an empty data directory and synthetic names only. No real devices, accounts or music services.
 
 ```text
 cd core
@@ -407,19 +443,22 @@ Record, with the Docker and Compose versions and the platform:
 8. from another computer on the same network, that none of the three ports answers,
 9. from inside `sandbox`, whether a test listener of the computer on every address answers on the address of the stack's own network,
 10. with a Docker client configuration in a temporary `DOCKER_CONFIG` folder that names a proxy at a documentation address: that `docker inspect` shows the proxy variables of all four containers empty and that every check is still `ok`,
-11. that `check` finds the containers as its own, in particular on Windows and with a data directory behind a link; and that `stop` ends a service that was paused (`docker pause`) and one that keeps restarting.
+11. that `check` finds the containers as its own, in particular on Windows and with a data directory behind a link; and that `stop` ends a service that was paused (`docker pause`) and one that keeps restarting,
+12. that a `snapshot` whose command and `docker` program are ended while the container works keeps `start` from starting anything until the container has ended, and that `start` works afterwards. On Docker Desktop too, where the folder is shared.
 
 Then, **with the computer offline** (cable unplugged, Wi-Fi off), the loss of the seal while the stack runs. Attach `sandbox` to Docker's default network by hand (`docker network connect bridge <container of sandbox>`) and record:
 
-12. how long it takes until `sandbox` ends, and whether the two services then have no network connection left: neither port answers on `127.0.0.1`,
-13. what `check` reports, and that `start` stops both services and names the route,
-14. after `docker network disconnect bridge <container of sandbox>`, that `start` brings the stack back and every check is `ok`.
+13. how long it takes until `sandbox` ends, and whether the two services then have no network connection left: neither port answers on `127.0.0.1`,
+14. what `check` reports, and that `start` stops both services and names the route,
+15. after `docker network disconnect bridge <container of sandbox>`, that `start` brings the stack back and every check is `ok`.
 
 Then the browser steps, also **with the computer offline**, on [the local page](#the-local-page-in-the-browser):
 
-15. that signing in works with the first password, and that linking Music Assistant in Home Assistant works with `http://127.0.0.1:8095` and the local page switches there and back,
-16. the requests to other hosts that the network panel shows, for each page that was opened: each one has to be blocked by a policy, not failed for want of a network, and has to be in the local page's list,
-17. that music plays in the browser with Music Assistant's own web player.
+16. that signing in works with the first password, and that linking Music Assistant in Home Assistant works with `http://127.0.0.1:8095` and the local page switches there and back,
+17. the requests to other hosts that the network panel shows, for each page that was opened: each one has to be blocked by a policy, not failed for want of a network, and has to be in the local page's list,
+18. that music plays in the browser with Music Assistant's own web player.
+
+Record the name and the exact version of the browser with these steps. The result holds for that browser in that version only. Whoever uses another one repeats them.
 
 ## Limits
 

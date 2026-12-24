@@ -151,14 +151,26 @@ class Completed:
 class Runner(Protocol):
     """Runs a command line. Tests replace it with a recorded Docker."""
 
-    def __call__(self, arguments: Sequence[str], cwd: Path | None, timeout: float) -> Completed: ...
+    def __call__(
+        self, arguments: Sequence[str], cwd: Path | None, timeout: float, keep: int | None = None
+    ) -> Completed: ...
 
 
-def run(arguments: Sequence[str], cwd: Path | None, timeout: float) -> Completed:
+def _inheriting(keep: int | None) -> dict[str, Any]:
+    """What makes a program hold the lock of the home stack too, for as long as it runs."""
+    if keep is None:
+        return {}
+    if sys.platform == "win32":
+        return {"startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": [keep]})}
+    return {"pass_fds": (keep,)}
+
+
+def run(arguments: Sequence[str], cwd: Path | None, timeout: float, keep: int | None = None) -> Completed:
     """Run a command without a shell and without ever asking for input.
 
     The engine is the one named on the command line. Settings in the environment that could
-    name another one are not passed on.
+    name another one are not passed on. ``keep`` is the lock of :mod:`pebbo.homestack.lock`: the
+    program holds it as well, so it stays taken if this process ends first.
     """
     environment = {name: value for name, value in os.environ.items() if name not in _ENDPOINT_VARIABLES}
     environment["DOCKER_CLI_HINTS"] = "false"
@@ -174,6 +186,7 @@ def run(arguments: Sequence[str], cwd: Path | None, timeout: float) -> Completed
             errors="replace",
             timeout=timeout,
             check=False,
+            **_inheriting(keep),
         )
     except FileNotFoundError:
         return Completed(127, "", "not installed")
@@ -241,22 +254,31 @@ class Docker:
     """Docker for one stack directory, one compose project and one local engine.
 
     ``endpoint`` comes from :func:`local_endpoint`. Every command line carries it, so no
-    setting of the client can lead a command to another engine.
+    setting of the client can lead a command to another engine. ``keep`` is the stack's lock, which
+    every command holds too while a lifecycle command runs.
     """
 
-    def __init__(self, directory: Path, project: str, endpoint: str, runner: Runner = run) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        project: str,
+        endpoint: str,
+        runner: Runner = run,
+        keep: int | None = None,
+    ) -> None:
         self.directory = directory
         self.project = project
         self.endpoint = endpoint
         self._runner = runner
+        self._keep = keep
 
     def _docker(self, *arguments: str, timeout: float = 30) -> Completed:
-        return self._runner(["docker", "--host", self.endpoint, *arguments], None, timeout)
+        return self._runner(["docker", "--host", self.endpoint, *arguments], None, timeout, self._keep)
 
     def compose(self, *arguments: str, timeout: float = 120) -> Completed:
         command = ["docker", "--host", self.endpoint, "compose", "--project-name", self.project]
         command += ["--file", COMPOSE_FILE, "--ansi", "never"]
-        return self._runner([*command, *arguments], self.directory, timeout)
+        return self._runner([*command, *arguments], self.directory, timeout, self._keep)
 
     def client_problem(self) -> str | None:
         """Why Docker cannot be used at all, or ``None``. Does not contact the engine."""

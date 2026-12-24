@@ -7,8 +7,12 @@ moves the current data to ``/stack/replaced`` first.
 A snapshot holds Home Assistant's accounts and sign-ins. Archives and the folders around them
 are created for their owner only (mode 0600 and 0700).
 
-    snapshot.py create NAME
-    snapshot.py restore NAME [--stamp STAMP]
+It works on the data only with a permit, a file in the stack directory. Docker may start this
+container after the command that asked for it has ended. By then that permit may have been taken
+back and the services may run again, so nothing is done without it.
+
+    snapshot.py create NAME --permit PERMIT
+    snapshot.py restore NAME --permit PERMIT [--stamp STAMP]
     snapshot.py list
 """
 
@@ -35,6 +39,12 @@ REPLACED = "replaced"
 SUFFIX = ".tar.gz"
 _BINARY = getattr(os, "O_BINARY", 0)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
+# A permit is the file ``.helper-<name>``. The folder ``.helper-<name>.taken`` decides who has it: this
+# tool, or a command that takes it back. Creating a folder succeeds for one of them only, also on
+# Windows, where two programs can rename or delete the same file at the same time and both succeed.
+PERMIT = ".helper-"
+TAKEN = ".taken"
+_CLAIM_ATTEMPTS = 25
 
 
 class SnapshotError(Exception):
@@ -52,6 +62,43 @@ def _checked(name: str) -> str:
     if not NAME.fullmatch(name) or ".." in name:
         raise SnapshotError("A snapshot name consists of letters, digits, dots, dashes and underscores.")
     return name
+
+
+def taken_by(permit: Path) -> Path:
+    """The folder that decides about a permit."""
+    return permit.with_name(permit.name + TAKEN)
+
+
+def give_up(permit: Path) -> None:
+    """Remove a permit that this program decided about.
+
+    The file goes first, and the folder stays if that fails: without the folder, a file that is
+    still there could be used.
+    """
+    permit.unlink(missing_ok=True)
+    taken_by(permit).rmdir()
+
+
+def claim(root: Path, name: str) -> Path:
+    """Use a permit. Succeeds only once, and not after somebody took it back."""
+    permit = root / (PERMIT + _checked(name))
+    gone = "This snapshot or restore was called off before it began. The data was not touched."
+    for attempt in range(_CLAIM_ATTEMPTS):
+        if attempt:
+            time.sleep(0.2)
+        try:
+            taken_by(permit).mkdir(mode=0o700)
+        except FileExistsError:
+            raise SnapshotError(gone) from None
+        except PermissionError:
+            continue  # Windows, while such a folder is being removed.
+        # Only now: whoever took the permit back removed the file before the folder.
+        if permit.exists():
+            return permit
+        with contextlib.suppress(OSError):
+            taken_by(permit).rmdir()
+        raise SnapshotError(gone)
+    raise SnapshotError("The permit for this snapshot or restore cannot be used. The data was not touched.")
 
 
 def archive_path(root: Path, name: str) -> Path:
@@ -177,13 +224,17 @@ def names(root: Path) -> list[str]:
 def main(arguments: Sequence[str], root: Path = Path("/stack")) -> int:
     parser = argparse.ArgumentParser(prog="snapshot.py")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("create").add_argument("name")
-    restoring = commands.add_parser("restore")
-    restoring.add_argument("name")
+    creating, restoring = commands.add_parser("create"), commands.add_parser("restore")
+    for working in (creating, restoring):
+        working.add_argument("name")
+        working.add_argument("--permit", required=True)
     restoring.add_argument("--stamp", default=time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
     commands.add_parser("list")
     options = parser.parse_args(arguments)
+    claimed: Path | None = None
     try:
+        if options.command != "list":
+            claimed = claim(root, options.permit)
         if options.command == "create":
             target = create(root, options.name)
             result: dict[str, object] = {"snapshot": options.name, "bytes": target.stat().st_size}
@@ -199,6 +250,11 @@ def main(arguments: Sequence[str], root: Path = Path("/stack")) -> int:
             message, intact = type(error).__name__, options.command != "restore"
         print(json.dumps({"error": message, "intact": intact}), flush=True)
         return 1
+    finally:
+        # Last: from here on nothing touches the data. A tool that was killed leaves its permit.
+        if claimed is not None:
+            with contextlib.suppress(OSError):
+                give_up(claimed)
     print(json.dumps(result), flush=True)
     return 0
 

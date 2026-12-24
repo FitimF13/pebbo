@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from pebbo.homestack import docker as engine
-from pebbo.homestack import images, layout
+from pebbo.homestack import helper, images, layout
 from pebbo.homestack.container import gateway, netcheck, snapshot
 from pebbo.homestack.layout import (
     GATEWAY,
@@ -489,6 +489,11 @@ def test_the_probe_keeps_checking_while_it_holds_the_network(
 # --- snapshots ---
 
 
+def permit(root: Path) -> list[str]:
+    """What the snapshot tool needs on its command line before it touches the data."""
+    return ["--permit", helper.issue(root, "synthetic", "", "")]
+
+
 def _stack(root: Path) -> None:
     (root / "homeassistant" / ".storage").mkdir(parents=True)
     (root / "homeassistant" / "configuration.yaml").write_text("frontend:\n", encoding="utf-8")
@@ -624,12 +629,12 @@ def test_the_snapshot_tool_says_whether_the_data_is_as_it_was(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _stack(tmp_path)
-    assert snapshot.main(["create", "before"], tmp_path) == 0
+    assert snapshot.main(["create", "before", *permit(tmp_path)], tmp_path) == 0
     capsys.readouterr()
 
     def restore(stamp: str, fails: set[int]) -> dict[str, Any]:
         _failing_replace(monkeypatch, fails)
-        assert snapshot.main(["restore", "before", "--stamp", stamp], tmp_path) == 1
+        assert snapshot.main(["restore", "before", *permit(tmp_path), "--stamp", stamp], tmp_path) == 1
         monkeypatch.undo()
         printed: dict[str, Any] = json.loads(capsys.readouterr().out)
         return printed
@@ -645,7 +650,7 @@ def test_the_snapshot_tool_says_whether_the_data_is_as_it_was(
     assert printed["intact"] is False and ".restore-20270102T000001Z" in printed["error"]
     assert (tmp_path / ".restore-20270102T000001Z").is_dir()
 
-    assert snapshot.main(["restore", "missing"], tmp_path) == 1
+    assert snapshot.main(["restore", "missing", *permit(tmp_path)], tmp_path) == 1
     assert json.loads(capsys.readouterr().out)["intact"] is True
 
     # A failure nobody foresaw: making a snapshot only reads, a restore may have moved data.
@@ -654,9 +659,9 @@ def test_the_snapshot_tool_says_whether_the_data_is_as_it_was(
 
     monkeypatch.setattr(snapshot, "create", broken)
     monkeypatch.setattr(snapshot, "restore", broken)
-    assert snapshot.main(["create", "second"], tmp_path) == 1
+    assert snapshot.main(["create", "second", *permit(tmp_path)], tmp_path) == 1
     assert json.loads(capsys.readouterr().out) == {"error": "OSError", "intact": True}
-    assert snapshot.main(["restore", "before"], tmp_path) == 1
+    assert snapshot.main(["restore", "before", *permit(tmp_path)], tmp_path) == 1
     assert json.loads(capsys.readouterr().out) == {"error": "OSError", "intact": False}
     monkeypatch.undo()
 
@@ -698,20 +703,22 @@ def test_snapshot_names_cannot_leave_the_backup_folder(tmp_path: Path, name: str
 
 
 def test_the_snapshot_tool_reports_in_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert snapshot.main(["create", "first"], tmp_path) == 1
+    assert snapshot.main(["create", "first", *permit(tmp_path)], tmp_path) == 1
     assert "no data" in json.loads(capsys.readouterr().out)["error"]
     _stack(tmp_path)
-    assert snapshot.main(["create", "first"], tmp_path) == 0
+    assert snapshot.main(["create", "first", *permit(tmp_path)], tmp_path) == 0
     created = json.loads(capsys.readouterr().out)
     assert created["snapshot"] == "first" and created["bytes"] > 0
     assert snapshot.main(["list"], tmp_path) == 0
     assert json.loads(capsys.readouterr().out) == {"snapshots": ["first"]}
-    assert snapshot.main(["restore", "first", "--stamp", "20270102T000000Z"], tmp_path) == 0
+    assert (
+        snapshot.main(["restore", "first", *permit(tmp_path), "--stamp", "20270102T000000Z"], tmp_path) == 0
+    )
     assert json.loads(capsys.readouterr().out) == {
         "restored": ["homeassistant", "music-assistant"],
         "stamp": "20270102T000000Z",
     }
-    assert snapshot.main(["restore", "missing"], tmp_path) == 1
+    assert snapshot.main(["restore", "missing", *permit(tmp_path)], tmp_path) == 1
     assert "no snapshot named missing" in json.loads(capsys.readouterr().out)["error"]
 
 
@@ -834,7 +841,9 @@ def test_settings_that_cannot_be_read_are_never_replaced_by_a_guess(tmp_path: Pa
 def test_every_docker_command_names_its_engine(tmp_path: Path) -> None:
     seen: list[tuple[list[str], Path | None]] = []
 
-    def runner(arguments: Sequence[str], cwd: Path | None, timeout: float) -> engine.Completed:
+    def runner(
+        arguments: Sequence[str], cwd: Path | None, timeout: float, keep: int | None = None
+    ) -> engine.Completed:
         seen.append((list(arguments), cwd))
         return engine.Completed(0, "")
 
@@ -883,7 +892,9 @@ def _asked(folder: Path, *answers: tuple[engine.Completed, engine.Completed]) ->
     rounds = iter(answers)
     current: list[tuple[engine.Completed, engine.Completed]] = []
 
-    def runner(arguments: Sequence[str], cwd: Path | None, timeout: float) -> engine.Completed:
+    def runner(
+        arguments: Sequence[str], cwd: Path | None, timeout: float, keep: int | None = None
+    ) -> engine.Completed:
         if arguments[3] == "ps":
             current[:] = [next(rounds)]
             return current[0][0]
@@ -971,6 +982,6 @@ def test_a_command_inherits_no_setting_for_another_engine(monkeypatch: pytest.Mo
 def test_the_engine_must_keep_local_ports_local(
     tmp_path: Path, answer: engine.Completed, problem: str | None
 ) -> None:
-    docker = engine.Docker(tmp_path, "pebbo-home", SOCKET, lambda arguments, cwd, timeout: answer)
+    docker = engine.Docker(tmp_path, "pebbo-home", SOCKET, lambda arguments, cwd, timeout, keep=None: answer)
     found = docker.engine_problem()
     assert found == problem or (found is not None and problem is not None and found.startswith(problem))
