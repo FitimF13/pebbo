@@ -54,6 +54,10 @@ _Avoid_: Node, GPU server
 The Home Assistant and Music Assistant that Pebbo installs and runs itself for an instance, in containers that only the instance's computer reaches and that have no way to the internet. An owner who already runs Home Assistant connects that one instead.
 _Avoid_: Smart home server, bundle, add-on
 
+**Local page**:
+The page of the home stack that shows its Home Assistant and Music Assistant in a browser and keeps their pages from requesting anything from the internet.
+_Avoid_: Portal, proxy, dashboard
+
 **Relay**:
 The optional outside helper that lets phones reach a home instance away from home, without seeing household data.
 _Avoid_: Cloud, proxy, tunnel
