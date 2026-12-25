@@ -1,18 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
-import { FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
+import { useEffect, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import type { AppApproval } from '@pebbo/contracts';
-import { isOpen, isOwn, outcomeText, useApprovals } from '../approvals';
+import { isDone, isOpen, isOwn, outcomeText, useApprovals } from '../approvals';
 import { actionOf, callOf, devicesOf, originOf, reasonOf, stateOf } from '../approvalText';
 import { NativeButton } from '../components/NativeButton';
-import { Screen } from '../components/Screen';
-import { AppText, Card, EmptyState, Loading, Muted, Notice, Row, SectionTitle } from '../components/ui';
+import { RefreshedList } from '../components/RefreshedList';
+import { AppText, Card, EmptyState, Muted, Notice, Row, SectionTitle } from '../components/ui';
 import { useLocalisation, useStrings } from '../i18n';
 import { useSession } from '../session';
-import { column, useTheme } from '../theme';
+import { useTheme } from '../theme';
 
 /** How long the buttons rest after something on the screen has moved. */
-export const REST_MS = 700;
+const REST_MS = 700;
 
 /** True right after `layout` changed, so a tap meant for what was there before reaches nothing. */
 function useMoving(layout: string): boolean {
@@ -25,73 +24,41 @@ function useMoving(layout: string): boolean {
 }
 
 export function ApprovalsScreen() {
-  const theme = useTheme();
   const strings = useStrings();
   const texts = strings.approvals;
-  const { list, error, refresh, loading, deciding, outcome, dismiss } = useApprovals();
-  const [pulled, setPulled] = useState(false);
+  const { list, error, refresh, loading, deciding, unsure, outcome, dismiss } = useApprovals();
   const moving = useMoving(
     [error, outcome?.approval.id, outcome?.refused, ...(list ?? []).map(({ id, status }) => `${id} ${status}`)].join(),
   );
 
-  useFocusEffect(
-    useCallback(() => {
-      void refresh();
-    }, [refresh]),
-  );
-
-  async function pull() {
-    setPulled(true);
-    await refresh();
-    setPulled(false);
-  }
-
-  const retry = {
-    label: loading ? strings.common.loading : strings.common.retry,
-    disabled: loading,
-    onPress: () => void refresh(),
-  };
   const firstClosed = list?.findIndex((approval) => !isOpen(approval));
 
-  function placeholder() {
-    if (list) return <EmptyState face="happy" title={texts.emptyTitle} text={texts.empty} />;
-    return error ? <EmptyState face="sad" text={strings.errors[error]} action={retry} /> : <Loading />;
-  }
-
   return (
-    <Screen>
-      <FlatList
-        contentInsetAdjustmentBehavior="automatic"
-        style={{ backgroundColor: theme.background }}
-        contentContainerStyle={styles.content}
-        data={list ?? []}
-        // A number names one request for good, so a card never turns into another one under a finger.
-        keyExtractor={({ id }) => String(id)}
-        refreshControl={
-          <RefreshControl refreshing={pulled} onRefresh={() => void pull()} tintColor={theme.accent} colors={[theme.accent]} />
-        }
-        ListHeaderComponent={
-          <View style={styles.header}>
-            {outcome && (
-              <Notice
-                good={!outcome.refused && ['done', 'denied', 'revoked'].includes(outcome.approval.status)}
-                action={{ label: strings.common.ok, onPress: dismiss }}
-              >
-                {`${actionOf(outcome.approval, texts)}. ${outcomeText(outcome, texts)}`}
-              </Notice>
-            )}
-            {error && list && <Notice action={retry}>{`${strings.errors[error]} ${strings.common.stale}`}</Notice>}
-          </View>
-        }
-        ListEmptyComponent={placeholder}
-        renderItem={({ item: approval, index }) => (
-          <View style={styles.header}>
-            {index === firstClosed && <SectionTitle>{texts.closed}</SectionTitle>}
-            {isOpen(approval) ? <Waiting approval={approval} resting={moving || deciding !== undefined} /> : <Closed approval={approval} />}
-          </View>
-        )}
-      />
-    </Screen>
+    <RefreshedList
+      values={list}
+      error={error}
+      refresh={refresh}
+      running={loading}
+      idOf={({ id }) => id}
+      header={
+        outcome && (
+          <Notice good={!outcome.refused && isDone(outcome.approval)} action={{ label: strings.common.ok, onPress: dismiss }}>
+            {`${actionOf(outcome.approval, texts)}. ${outcomeText(outcome, texts)}`}
+          </Notice>
+        )
+      }
+      empty={<EmptyState face="happy" title={texts.emptyTitle} text={texts.empty} />}
+      renderItem={(approval, index) => (
+        <View style={styles.entry}>
+          {index === firstClosed && <SectionTitle>{texts.closed}</SectionTitle>}
+          {isOpen(approval) ? (
+            <Waiting approval={approval} resting={moving || deciding !== undefined || unsure.has(approval.id)} />
+          ) : (
+            <Closed approval={approval} />
+          )}
+        </View>
+      )}
+    />
   );
 }
 
@@ -100,7 +67,7 @@ function Waiting({ approval, resting }: { approval: AppApproval; resting: boolea
   const theme = useTheme();
   const { strings, due } = useLocalisation();
   const { person } = useSession();
-  const { decide, deciding } = useApprovals();
+  const { decide, deciding, unsure } = useApprovals();
   const texts = strings.approvals;
   const action = actionOf(approval, texts);
   const reason = reasonOf(approval, texts);
@@ -133,6 +100,7 @@ function Waiting({ approval, resting }: { approval: AppApproval; resting: boolea
       {approval.arguments === null && <Muted>{texts.hidden}</Muted>}
       {approval.status === 'executing' && <Muted>{stateOf(approval, texts)}</Muted>}
       {busy && <Muted>{texts.sending}</Muted>}
+      {unsure.has(approval.id) && <Muted>{texts.checking}</Muted>}
       {approval.can_approve && (
         <NativeButton
           wide
@@ -172,8 +140,7 @@ function Closed({ approval }: { approval: AppApproval }) {
 }
 
 const styles = StyleSheet.create({
-  content: { ...column, padding: 16, gap: 10, flexGrow: 1 },
-  header: { gap: 10 },
+  entry: { gap: 10 },
   title: { fontSize: 20, lineHeight: 26, fontWeight: '700' },
   exactly: { fontSize: 14, lineHeight: 20, fontWeight: '600', marginTop: 4 },
   closed: { gap: 4 },

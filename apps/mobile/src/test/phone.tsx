@@ -144,6 +144,8 @@ export class FakePebbo {
   notifications: AppNotification[] = [];
   /** In the order of the core. `undefined` is a core from before approvals reached the phone. */
   approvals: AppApproval[] | undefined = [];
+  /** Whether the list of approvals gets an answer. */
+  lists = true;
   /** Every decision that arrived. */
   decided: [id: number, approve: boolean][] = [];
   /** What a decision is answered with, instead of carrying it out. */
@@ -160,6 +162,8 @@ export class FakePebbo {
     presence: { place: 'home', signals: [] },
     urgent_reminders: [],
   };
+  /** What happens to a change of the delivery settings: stored, stored without an answer, or never arrived. */
+  change: 'answered' | 'unanswered' | 'lost' = 'answered';
   /** The bodies of the changes to the delivery settings. */
   changes: object[] = [];
   /** What each acknowledgement named. */
@@ -220,6 +224,7 @@ export class FakePebbo {
         return done;
       }
       case 'GET /approvals':
+        if (!this.lists) throw new TypeError('Network request failed');
         return this.approvals ? Response.json(this.approvals) : unknownRoute();
       case 'POST /approvals': {
         const approve = (JSON.parse(String(init?.body)) as { approve: boolean }).approve;
@@ -232,9 +237,11 @@ export class FakePebbo {
       case 'PUT /delivery/away': {
         if (!this.delivery) return unknownRoute();
         const { minutes, ...change } = JSON.parse(String(init?.body)) as { minutes?: number };
+        if (this.change === 'lost') throw new TypeError('Network request failed');
         this.changes.push({ ...change, ...(minutes ? { minutes } : {}) });
         const until = path.endsWith('away') ? { away_until: minutes ? Date.now() / 1000 + minutes * 60 : null } : {};
         this.delivery = { ...this.delivery, settings: { ...this.delivery.settings, ...change, ...until } };
+        if (this.change === 'unanswered') throw new TypeError('Network request failed');
         return Response.json(this.delivery);
       }
       case 'POST /chat': {

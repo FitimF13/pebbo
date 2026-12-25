@@ -143,6 +143,7 @@ export const en: Strings = {
     deny: 'Turn down',
     withdraw: 'Withdraw',
     sending: 'Sending …',
+    checking: 'I am asking Pebbo first whether your decision arrived.',
     confirm: { approve: 'Really approve?', deny: 'Really turn down?', withdraw: 'Withdraw this request?' },
     action: (device, verb) => `${verb}: ${device}`,
     devices: (count) => `Control ${count} devices at once`,
@@ -195,15 +196,18 @@ export const en: Strings = {
       tool: 'The tool has changed since the request or is gone. Nothing happened. Ask Pebbo again.',
       permission: 'The person who asked may no longer do this. Nothing happened.',
       changed: 'A rule, a role, a device or a setting has changed since the request. Nothing happened. Ask Pebbo again.',
+      expired: 'The five minutes were over before Pebbo could do it. Nothing happened. Ask Pebbo again.',
       other: 'Something has changed since the request, such as a rule, a device or a pairing. Nothing happened. Ask Pebbo again.',
     },
     refused: {
       closed: 'This request had already been decided or had expired. Your answer set nothing off.',
-      missing: 'This request no longer exists for this phone. Your answer set nothing off.',
+      missing: 'This request no longer exists for this phone. I do not know whether your answer still set something off. Check if in doubt.',
       forbidden: 'You may not approve this request. Your answer set nothing off.',
       rejected: 'Pebbo did not accept your answer. It set nothing off.',
       unknown:
         'No answer came from Pebbo. I do not know whether your decision arrived, and I am not sending it again. As soon as Pebbo answers, you see here what became of it.',
+      earlier:
+        'This second answer does not count. I do not know yet whether your first one set anything off. As soon as Pebbo answers, you see here what became of it.',
     },
   },
   memories: {
@@ -241,8 +245,12 @@ export const en: Strings = {
       title: 'How Pebbo reaches you',
       hint: 'Applies to your reminders. What Pebbo does not say out loud waits in this app.',
       lost: 'The latest state could not be loaded.',
-      place: 'Pebbo thinks you are',
-      places: { near: 'nearby', home: 'at home', away: 'away', unknown: 'not sure' },
+      places: {
+        near: 'Pebbo thinks you are nearby.',
+        home: 'Pebbo thinks you are at home.',
+        away: 'Pebbo thinks you are out.',
+        unknown: 'Pebbo does not know where you are right now.',
+      },
       away: 'I am away',
       awayHint: 'Pebbo then says nothing out loud that is only for you.',
       awayUntil: (time) => `Switches itself off: ${time}`,

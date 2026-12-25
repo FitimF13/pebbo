@@ -133,7 +133,7 @@ Pebbo learns voices gradually in everyday use. Only the owner adds people.
 - Home Assistant is connected through its built-in MCP server. Its tools are Pebbo's tools: the action agent picks them from the conversation, without command words. See [smart home and music](smart-home.md).
 - The owner chooses which devices and actions Pebbo may use: in Home Assistant by exposing devices to Assist, and in the control centre by choosing who may use the integration (everyone, household or owner only).
 - Pebbo knows the current state of the exposed devices for recognised household members, so it answers "Ist das Licht an?" truthfully. Guests never get device states.
-- Risky actions need approval. Locks, alarms, doors, gates, valves, scripts and anything Pebbo cannot judge are held until the owner approves that one call, and the owner can set per device and per tool what needs an approval. Devices are judged one by one only for the integration the owner named as the home's Home Assistant. See [approvals](approvals.md). The core and its API do this today; the screens to approve in the control centre and the phone app are still open, so until then a held action does not run.
+- Risky actions need approval. Locks, alarms, doors, gates, valves, scripts and anything Pebbo cannot judge are held until the owner approves that one call, and the owner can set per device and per tool what needs an approval. Devices are judged one by one only for the integration the owner named as the home's Home Assistant. See [approvals](approvals.md). The phone app has a tab to [approve, turn down and withdraw](phone.md#approving-on-the-phone); the screens in the control centre, also for the owner's rules, are still open.
 
 ## Music
 

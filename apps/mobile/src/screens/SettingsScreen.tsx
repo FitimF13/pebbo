@@ -1,8 +1,8 @@
 import { useCallback, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, View } from 'react-native';
-import { SegmentedControl } from '@expo/ui/community/segmented-control';
 import { useFocusEffect } from '@react-navigation/native';
 import { announce } from '../accessibility';
+import { Choice } from '../components/Choice';
 import { NativeButton } from '../components/NativeButton';
 import { Screen } from '../components/Screen';
 import { Card, Muted, Notice, Row, SectionTitle } from '../components/ui';
@@ -107,7 +107,6 @@ function PhoneAndConnection({ pairing }: { pairing: Pairing }) {
 }
 
 function LanguageChoice() {
-  const theme = useTheme();
   const { strings, preference, setPreference } = useLocalisation();
   const { demo } = useSession();
   const texts = strings.settings;
@@ -116,13 +115,12 @@ function LanguageChoice() {
     <>
       <SectionTitle>{texts.language}</SectionTitle>
       <Card>
-        <SegmentedControl
-          accessibilityLabel={texts.language}
-          appearance={theme.dark ? 'dark' : 'light'}
+        <Choice
+          label={texts.language}
           values={LANGUAGE_PREFERENCES.map((choice) => languages[choice])}
-          selectedIndex={LANGUAGE_PREFERENCES.indexOf(preference)}
-          onChange={({ nativeEvent }) => {
-            const choice = LANGUAGE_PREFERENCES[nativeEvent.selectedSegmentIndex];
+          selected={LANGUAGE_PREFERENCES.indexOf(preference)}
+          onChange={(index) => {
+            const choice = LANGUAGE_PREFERENCES[index];
             if (choice) setPreference(choice);
           }}
         />

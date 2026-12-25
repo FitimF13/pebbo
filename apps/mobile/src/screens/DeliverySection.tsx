@@ -1,14 +1,14 @@
 /** How Pebbo reaches this person (docs/delivery.md). Every value shown is the core's own answer. */
 import { useCallback, useState } from 'react';
 import { Switch, View } from 'react-native';
-import { SegmentedControl } from '@expo/ui/community/segmented-control';
 import { useFocusEffect } from '@react-navigation/native';
 import type { DeliverySettings, DeliveryView, QuietMode } from '@pebbo/contracts';
+import { Choice } from '../components/Choice';
 import { NativeButton } from '../components/NativeButton';
-import { AppText, Card, Field, Loading, Muted, Notice, Row, SectionTitle } from '../components/ui';
+import { AppText, Card, Field, Loading, Muted, Notice, SectionTitle } from '../components/ui';
 import type { ErrorCode } from '../errors';
 import { useLatestStrings, useLocalisation } from '../i18n';
-import { useNewestAnswer } from '../polling';
+import { onReturn, useNewestAnswer } from '../polling';
 import { useReport, useSession } from '../session';
 import { TOUCH, useTheme } from '../theme';
 
@@ -32,6 +32,8 @@ export function DeliverySection() {
   // `lost`: the connection above says the same already, so it is not repeated here.
   const [error, setError] = useState<ErrorCode | 'lost'>();
   const [saving, setSaving] = useState(false);
+  /** Counts the changes that failed. A picker on iOS keeps what was tapped, so it is built anew after each. */
+  const [failures, setFailures] = useState(0);
   const texts = strings.settings.delivery;
 
   const load = useCallback(async (say = false) => {
@@ -50,6 +52,7 @@ export function DeliverySection() {
   useFocusEffect(
     useCallback(() => {
       void load();
+      return onReturn(() => void load());
     }, [load]),
   );
 
@@ -68,6 +71,7 @@ export function DeliverySection() {
       const now = active() ? await client.delivery().catch(() => undefined) : undefined;
       outdate();
       if (now) setView(now);
+      setFailures((count) => count + 1);
       setError(code);
     } finally {
       setSaving(false);
@@ -91,7 +95,7 @@ export function DeliverySection() {
         {view && (
           <>
             <Muted>{texts.hint}</Muted>
-            <Row label={texts.place} value={texts.places[view.presence.place] ?? texts.places.unknown} />
+            <Muted>{texts.places[view.presence.place] ?? texts.places.unknown}</Muted>
             <Toggle
               label={texts.away}
               value={view.settings.away}
@@ -115,6 +119,7 @@ export function DeliverySection() {
               onChange={(speak) => void save(() => client.changeDelivery({ speak }))}
             />
             <Wait
+              key={`wait ${failures}`}
               seconds={view.settings.escalate_seconds}
               disabled={saving}
               onChange={(escalate_seconds) => void save(() => client.changeDelivery({ escalate_seconds }))}
@@ -123,6 +128,7 @@ export function DeliverySection() {
               // What was typed holds until the core has other hours.
               key={Object.values(view.settings.quiet).join()}
               quiet={view.settings.quiet}
+              failures={failures}
               disabled={saving}
               onChange={(quiet) => void save(() => client.changeDelivery({ quiet }))}
             />
@@ -157,29 +163,6 @@ function Label({ children }: { children: string }) {
   return <AppText style={{ color: theme.text, fontSize: 16, lineHeight: 22, fontWeight: '600' }}>{children}</AppText>;
 }
 
-function Choice({ label, values, selected, disabled, onChange }: {
-  label: string;
-  values: string[];
-  selected: number;
-  disabled: boolean;
-  onChange(index: number): void;
-}) {
-  const theme = useTheme();
-  return (
-    <>
-      <Label>{label}</Label>
-      <SegmentedControl
-        accessibilityLabel={label}
-        appearance={theme.dark ? 'dark' : 'light'}
-        enabled={!disabled}
-        values={values}
-        selectedIndex={selected}
-        onChange={({ nativeEvent }) => onChange(nativeEvent.selectedSegmentIndex)}
-      />
-    </>
-  );
-}
-
 function Wait({ seconds, disabled, onChange }: { seconds: number; disabled: boolean; onChange(seconds: number): void }) {
   const { strings } = useLocalisation();
   const texts = strings.settings.delivery;
@@ -190,6 +173,7 @@ function Wait({ seconds, disabled, onChange }: { seconds: number; disabled: bool
   const selected = minutes.findIndex((minute) => Math.abs(minute * 60 - seconds) <= 3);
   return (
     <>
+      <Label>{texts.wait}</Label>
       <Choice
         label={texts.wait}
         values={minutes.map(texts.minutes)}
@@ -205,22 +189,25 @@ function Wait({ seconds, disabled, onChange }: { seconds: number; disabled: bool
   );
 }
 
-function Quiet({ quiet, disabled, onChange }: {
+function Quiet({ quiet, failures, disabled, onChange }: {
   quiet: DeliverySettings['quiet'];
+  failures: number;
   disabled: boolean;
   onChange(quiet: { mode: 'household' | 'off' } | { mode: 'own'; start: string; end: string }): void;
 }) {
   const { strings } = useLocalisation();
   const { announce } = useSession();
   const texts = strings.settings.delivery;
-  const [mode, setMode] = useState(quiet.mode);
+  // What was tapped is shown until the change failed. Then it is the core's again.
+  const [tapped, setTapped] = useState({ mode: quiet.mode, failures });
+  const mode = tapped.failures === failures ? tapped.mode : quiet.mode;
   const [start, setStart] = useState(quiet.start ?? '22:00');
   const [end, setEnd] = useState(quiet.end ?? '07:00');
   const [wrong, setWrong] = useState(false);
 
   function choose(chosen: QuietMode | undefined) {
     if (!chosen || chosen === mode) return;
-    setMode(chosen);
+    setTapped({ mode: chosen, failures });
     // Own hours count only once they are saved.
     if (chosen !== 'own') onChange({ mode: chosen });
   }
@@ -238,7 +225,9 @@ function Quiet({ quiet, disabled, onChange }: {
 
   return (
     <>
+      <Label>{texts.quiet}</Label>
       <Choice
+        key={failures}
         label={texts.quiet}
         values={QUIET_MODES.map((each) => texts.quietModes[each])}
         selected={QUIET_MODES.indexOf(mode)}

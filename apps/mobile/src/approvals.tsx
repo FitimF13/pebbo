@@ -9,7 +9,7 @@ import { Alert } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import type { AppApproval } from '@pebbo/contracts';
 import { ApiError } from './api/client';
-import { actionOf, inShort, stateOf } from './approvalText';
+import { actionOf, inShort, isObscure, reasonOf, stateOf } from './approvalText';
 import type { ErrorCode } from './errors';
 import { useLatestStrings } from './i18n';
 import type { Strings } from './i18n/de';
@@ -20,7 +20,7 @@ import { useSingleRun } from './singleRun';
 /** What became of the last decision made on this phone. */
 export interface Outcome {
   approval: AppApproval;
-  /** Why it did not count, or `unknown`. Without it, `approval` is the request as the core answered. */
+  /** Why the core did not say what became of it. Without it, `approval` is the request as the core answered. */
   refused?: keyof Strings['approvals']['refused'];
 }
 
@@ -38,6 +38,8 @@ interface Approvals {
   decide(approval: AppApproval, approve: boolean): void;
   /** The request whose decision is on its way. */
   deciding: number | undefined;
+  /** Requests whose decision got no answer. They take no other one until a list shows that they still wait. */
+  unsure: ReadonlySet<number>;
   outcome: Outcome | undefined;
   dismiss(): void;
 }
@@ -51,6 +53,9 @@ export function useApprovals(): Approvals {
 }
 
 export const isOpen = ({ status }: AppApproval) => status === 'pending' || status === 'executing';
+
+/** Whether it ended as someone decided. */
+export const isDone = ({ status }: AppApproval) => status === 'done' || status === 'denied' || status === 'revoked';
 
 /** Whether ending the request takes back what this person asked for, instead of turning it down. */
 export const isOwn = ({ requester, approver }: AppApproval, personId: number) =>
@@ -76,15 +81,18 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<ErrorCode>();
   const [outcome, setOutcome] = useState<Outcome>();
   const [deciding, setDeciding] = useState<number>();
+  const [unsure, setUnsure] = useState<ReadonlySet<number>>(new Set());
   const known = useRef<AppApproval[] | undefined>(undefined);
-  /** The number of a request whose decision got no answer. */
-  const unanswered = useRef<number | undefined>(undefined);
+  /** The request on the screen whose end the next list has to tell. */
+  const unanswered = useRef<AppApproval | undefined>(undefined);
+  /** Every request with a decision that got no answer. However it ends, that decision may have done it. */
+  const doubted = useRef(new Set<number>());
   const sent = useRef(0);
 
   const conclude = useCallback(
     (next: Outcome) => {
       const texts = strings.current.approvals;
-      unanswered.current = next.refused === 'unknown' ? next.approval.id : undefined;
+      unanswered.current = next.refused === 'unknown' || next.refused === 'earlier' ? next.approval : undefined;
       setOutcome(next);
       announce(`${actionOf(next.approval, texts)}. ${outcomeText(next, texts)}`);
     },
@@ -106,8 +114,10 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
         announce(`${texts.title(fresh.length)}: ${fresh.map((approval) => actionOf(approval, texts)).join(', ')}`);
       }
-      const ended = next.find((approval) => approval.id === unanswered.current && !isOpen(approval));
-      if (ended) conclude({ approval: ended });
+      const asked = unanswered.current;
+      const now = asked && next.find(({ id }) => id === asked.id);
+      if (now && !isOpen(now)) conclude({ approval: now });
+      if (asked && !now) conclude({ approval: asked, refused: 'missing' });
     },
     [announce, conclude, strings],
   );
@@ -117,7 +127,10 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
       const counts = question();
       try {
         const next = await client.approvals();
-        if (counts()) accept(next);
+        if (!counts()) return;
+        // Only what the core answers now frees a request, never the list as this phone keeps it.
+        setUnsure((ids) => new Set([...ids].filter((id) => next.find((other) => other.id === id)?.status !== 'pending')));
+        accept(next);
       } catch (cause) {
         const code = handle(cause);
         if (!counts()) return;
@@ -131,11 +144,21 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
   usePolling(useCallback(() => ask(false), [ask]));
   const { run: refresh, running: loading } = useSingleRun(useCallback(() => ask(true), [ask]));
 
+  /**
+   * What to say when the core or the last list refuses a decision. If an earlier one about the same
+   * request got no answer, only the list can say what that one did.
+   */
+  const refuse = useCallback((approval: AppApproval, refused: NonNullable<Outcome['refused']>): Outcome => {
+    if (!doubted.current.has(approval.id)) return { approval, refused };
+    const listed = known.current?.find(({ id }) => id === approval.id);
+    return listed && !isOpen(listed) ? { approval: listed } : { approval, refused: 'earlier' };
+  }, []);
+
   const send = useCallback(
     async (approval: AppApproval, approve: boolean) => {
       // The question can stay open for long. It is about this request and never about a newer one.
       if (known.current?.find(({ id }) => id === approval.id)?.status !== 'pending') {
-        conclude({ approval, refused: 'closed' });
+        conclude(refuse(approval, 'closed'));
         return ask(false);
       }
       sent.current += 1;
@@ -147,13 +170,17 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
         next = { approval: await client.decide(approval.id, approve) };
       } catch (cause) {
         handle(cause);
-        next = { approval, refused: refusalOf(cause) };
+        const refused = refusalOf(cause);
+        next = refused === 'unknown' ? { approval, refused } : refuse(approval, refused);
+        if (refused === 'unknown') doubted.current.add(approval.id);
+        // Also after a refusal that leaves the first decision open.
+        if (doubted.current.has(approval.id)) setUnsure((ids) => new Set(ids).add(approval.id));
       }
       // If the phone is being unpaired, this is only shown: it may stay paired after all.
       // A list that was asked for before may still show the request as waiting.
       outdate();
       setDeciding(undefined);
-      const went = !next.refused && ['done', 'denied', 'revoked'].includes(next.approval.status);
+      const went = !next.refused && isDone(next.approval);
       if (active()) void Haptics.notificationAsync(Haptics.NotificationFeedbackType[went ? 'Success' : 'Error']);
       conclude(next);
       if (!next.refused) {
@@ -161,7 +188,7 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
       }
       if (active()) await ask(false);
     },
-    [client, active, handle, conclude, accept, ask, outdate],
+    [client, active, handle, refuse, conclude, accept, ask, outdate],
   );
 
   const decide = useCallback(
@@ -170,11 +197,13 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
       const kind = approve ? 'approve' : isOwn(approval, person.id) ? 'withdraw' : 'deny';
       // A second tap can open the same question twice. Only the first answer counts.
       const before = sent.current;
+      const reason = reasonOf(approval, texts);
       const lines = [
         actionOf(approval, texts),
         ...inShort(approval, texts).map(({ label, value }) => `${label}: ${value}`),
         ...(approval.arguments === null ? [texts.hidden] : []),
         `${texts.asker}: ${approval.requester.name || texts.gone}`,
+        ...(reason && isObscure(approval, texts) ? [reason] : []),
       ];
       Alert.alert(texts.confirm[kind], lines.join('\n'), [
         { text: common.cancel, style: 'cancel' },
@@ -204,10 +233,11 @@ export function ApprovalsProvider({ children }: { children: ReactNode }) {
       loading,
       decide,
       deciding,
+      unsure,
       outcome,
       dismiss,
     }),
-    [list, error, refresh, loading, decide, deciding, outcome, dismiss],
+    [list, error, refresh, loading, decide, deciding, unsure, outcome, dismiss],
   );
   return <ApprovalsContext.Provider value={value}>{children}</ApprovalsContext.Provider>;
 }

@@ -89,6 +89,9 @@ export function reasonOf({ reason }: AppApproval, texts: Texts): string | undefi
   return known && texts.reasons[known];
 }
 
+/** Whether nobody can tell from the action's words what it sets off. */
+export const isObscure = (approval: AppApproval, texts: Texts) => actionOf(approval, texts) === texts.use(approval.tool);
+
 export function originOf({ origin }: AppApproval, texts: Texts): string | undefined {
   const kind = origin.split(':')[0] ?? '';
   return has(texts.origins, kind) ? texts.origins[kind] : undefined;

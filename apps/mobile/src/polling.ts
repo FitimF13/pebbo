@@ -25,6 +25,14 @@ export function usePolling(ask: () => Promise<void>): void {
   }, [ask]);
 }
 
+/** Do something each time someone comes back to the app. Returns how to stop that. */
+export function onReturn(action: () => void): () => void {
+  const subscription = AppState.addEventListener('change', (state) => {
+    if (state === 'active') action();
+  });
+  return () => subscription.remove();
+}
+
 /**
  * Coming back to the app asks again at once, so answers can overtake each other. `question()` is
  * called with each question and returns whether its result counts: not if a newer question has its

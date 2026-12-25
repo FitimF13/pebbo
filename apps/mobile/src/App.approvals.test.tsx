@@ -141,6 +141,18 @@ describe('deciding', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  test.each([
+    ['no overview', de.approvals.reasons.overview],
+    ['unknown tool', de.approvals.reasons.unknown],
+  ])('the question says that nobody can tell what it does (%s)', async (reason, text) => {
+    const pebbo = new FakePebbo();
+    pebbo.approvals = [approval(7, { targets: [], reason })];
+    await startApp({ pebbo });
+    openTab('Freigaben');
+    await tapOnceFree('Freigeben: «zuhause_HassTurnOff» ausführen');
+    expect(dialog.text.split('\n').at(-1)).toBe(text);
+  });
+
   test('a double tap decides once', async () => {
     const { pebbo } = await openApprovals(approval(7), approval(8, LAMP));
     await tapOnceFree(APPROVE);
@@ -186,6 +198,8 @@ describe('deciding', () => {
     await tapOnceFree(APPROVE);
     await answerDialog('Freigeben');
     expect(await result()).toBe(`${OPEN}. ${de.approvals.refused[reason]}`);
+    // The core also answers 404 if one of the people was removed while the call ran.
+    expect(/nichts ausgelöst/.test(de.approvals.refused[reason])).toBe(status !== 404);
     expect(pebbo.decided).toHaveLength(1);
   });
 
@@ -193,6 +207,7 @@ describe('deciding', () => {
     ['', de.approvals.invalid.other],
     ['approver', de.approvals.invalid.approver],
     ['changed', de.approvals.invalid.changed],
+    ['expired', de.approvals.invalid.expired],
   ])('says why a yes was invalid (%s)', async (outcome, text) => {
     const { pebbo } = await openApprovals(approval(7));
     const ended = approval(7, { status: 'invalid', outcome });
@@ -253,6 +268,102 @@ describe('an answer that is lost', () => {
     expect(await result()).toBe(`${OPEN}. Freigegeben und ausgeführt.`);
     expect(announced.filter((text) => text.endsWith('ausgeführt.'))).toHaveLength(1);
     expect(pebbo.decided).toHaveLength(1);
+  });
+
+  /** Approve the request, and lose the answer. `arrives`: whether the core got the decision. */
+  async function loseAnswer(pebbo: FakePebbo, arrives: boolean) {
+    pebbo.decision = () => {
+      if (arrives) pebbo.carryOut(7, true);
+      return Promise.reject(new TypeError('Network request failed'));
+    };
+    await tapOnceFree(APPROVE);
+    await answerDialog('Freigeben');
+    await settle();
+    pebbo.decision = undefined;
+  }
+  /** Longer than the buttons rest after something has moved. */
+  const rested = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 900)));
+  const taken = (name: string) => button(name).getAttribute('aria-disabled') !== 'true';
+  const nothingDenied = () => expect(announced.filter((text) => /nichts ausgelöst/.test(text))).toEqual([]);
+
+  test('takes no second decision until the list shows that the request still waits', async () => {
+    const { pebbo } = await openApprovals(approval(7), approval(8, LAMP));
+    pebbo.lists = false;
+    await loseAnswer(pebbo, false);
+    await rested();
+    expect([taken(APPROVE), taken(`Ablehnen: ${OPEN}`), taken('Freigeben: Tor schliessen')]).toEqual([false, false, true]);
+    expect(screen.getByText(de.approvals.checking)).toBeDefined();
+    // Closing the message or a decision about another request frees nothing.
+    fireEvent.click(button('OK'));
+    await tapOnceFree('Freigeben: Tor schliessen');
+    await answerDialog('Freigeben');
+    await rested();
+    expect(taken(APPROVE)).toBe(false);
+    pebbo.lists = true;
+    await askAgain();
+    expect(screen.queryByText(de.approvals.checking)).toBeNull();
+    await tapOnceFree(APPROVE);
+    await answerDialog('Freigeben');
+    expect(await result()).toBe(`${OPEN}. Freigegeben und ausgeführt.`);
+    expect(pebbo.decided.map(([id]) => id)).toEqual([7, 8, 7]);
+  });
+
+  test('a refusal after it names what the list says, not that nothing was set off', async () => {
+    const { pebbo } = await openApprovals(approval(7));
+    // The core still works on the first decision, so its list shows the request as waiting.
+    await loseAnswer(pebbo, false);
+    await tapOnceFree(APPROVE);
+    pebbo.carryOut(7, true);
+    await answerDialog('Freigeben');
+    await settle();
+    expect(pebbo.decided).toHaveLength(2);
+    expect(await result()).toBe(`${OPEN}. Freigegeben und ausgeführt.`);
+    nothingDenied();
+  });
+
+  test.each([409, 404, 403])('a refusal after it (%d) without a list leaves it open', async (status) => {
+    const { pebbo } = await openApprovals(approval(7));
+    await loseAnswer(pebbo, false);
+    await tapOnceFree(APPROVE);
+    pebbo.lists = false;
+    pebbo.decision = () => {
+      pebbo.carryOut(7, true);
+      return Response.json({}, { status });
+    };
+    await answerDialog('Freigeben');
+    await settle();
+    expect(screen.getAllByRole('alert')[0]?.textContent).toBe(`${OPEN}. ${de.approvals.refused.earlier}`);
+    await rested();
+    expect(taken(APPROVE)).toBe(false);
+    pebbo.lists = true;
+    await askAgain();
+    expect(await result()).toBe(`${OPEN}. Freigegeben und ausgeführt.`);
+    nothingDenied();
+  });
+
+  test('a question still open when the list tells names what became of the request', async () => {
+    const { pebbo } = await openApprovals(approval(7));
+    await loseAnswer(pebbo, false);
+    await tapOnceFree(APPROVE);
+    pebbo.carryOut(7, true);
+    await askAgain();
+    await answerDialog('Freigeben');
+    await settle();
+    expect(pebbo.decided).toHaveLength(1);
+    expect(await result()).toBe(`${OPEN}. Freigegeben und ausgeführt.`);
+    nothingDenied();
+  });
+
+  test('a request that is gone afterwards is not said to have done nothing', async () => {
+    const { pebbo } = await openApprovals(approval(7));
+    pebbo.decision = () => {
+      pebbo.approvals = [];
+      return Promise.reject(new TypeError('Network request failed'));
+    };
+    await tapOnceFree(APPROVE);
+    await answerDialog('Freigeben');
+    await waitFor(async () => expect(await result()).toBe(`${OPEN}. ${de.approvals.refused.missing}`));
+    nothingDenied();
   });
 
   test('a list from before the decision does not bring the request back', async () => {

@@ -151,6 +151,8 @@ export const de = {
     deny: 'Ablehnen',
     withdraw: 'Zurückziehen',
     sending: 'Wird gesendet …',
+    /** On a request whose decision got no answer. */
+    checking: 'Ich frage Pebbo zuerst, ob deine Entscheidung angekommen ist.',
     confirm: { approve: 'Wirklich freigeben?', deny: 'Wirklich ablehnen?', withdraw: 'Anfrage zurückziehen?' },
     /** What a device action does. The device's own name comes from the home. */
     action: (device: string, verb: string) => `${device} ${verb}`,
@@ -205,16 +207,20 @@ export const de = {
       tool: 'Das Werkzeug hat sich seit der Anfrage geändert oder ist weg. Es ist nichts passiert. Frag Pebbo nochmals.',
       permission: 'Die Person, die gefragt hat, darf das nicht mehr. Es ist nichts passiert.',
       changed: 'Seit der Anfrage hat sich eine Regel, eine Rolle, ein Gerät oder eine Einstellung geändert. Es ist nichts passiert. Frag Pebbo nochmals.',
+      expired: 'Die fünf Minuten waren um, bevor Pebbo es ausführen konnte. Es ist nichts passiert. Frag Pebbo nochmals.',
       other: 'Seit der Anfrage hat sich etwas geändert, zum Beispiel eine Regel, ein Gerät oder eine Kopplung. Es ist nichts passiert. Frag Pebbo nochmals.',
     },
-    /** Why a decision did not count, or that nobody knows. */
+    /** What to say when the core did not answer a decision with the request. */
     refused: {
       closed: 'Diese Anfrage war schon entschieden oder abgelaufen. Deine Antwort hat nichts ausgelöst.',
-      missing: 'Diese Anfrage gibt es für dieses Handy nicht mehr. Deine Antwort hat nichts ausgelöst.',
+      missing: 'Diese Anfrage gibt es für dieses Handy nicht mehr. Ob deine Antwort noch etwas ausgelöst hat, weiss ich nicht. Schau im Zweifel nach.',
       forbidden: 'Diese Anfrage darfst du nicht freigeben. Deine Antwort hat nichts ausgelöst.',
       rejected: 'Pebbo hat deine Antwort nicht angenommen. Sie hat nichts ausgelöst.',
       unknown:
         'Von Pebbo kam keine Antwort. Ich weiss nicht, ob deine Entscheidung angekommen ist, und sende sie nicht nochmals. Sobald Pebbo antwortet, siehst du hier den Stand.',
+      /** Refused after an earlier decision about the same request got no answer. */
+      earlier:
+        'Diese zweite Antwort zählt nicht. Ob deine erste etwas ausgelöst hat, weiss ich noch nicht. Sobald Pebbo antwortet, siehst du hier den Stand.',
     },
   },
   memories: {
@@ -252,8 +258,12 @@ export const de = {
       title: 'Wie Pebbo dich erreicht',
       hint: 'Gilt für deine Erinnerungen. Was Pebbo nicht laut sagt, wartet in dieser App.',
       lost: 'Der neuste Stand liess sich nicht laden.',
-      place: 'Pebbo vermutet dich',
-      places: { near: 'in der Nähe', home: 'zu Hause', away: 'unterwegs', unknown: 'weiss es nicht' },
+      places: {
+        near: 'Pebbo vermutet dich in der Nähe.',
+        home: 'Pebbo vermutet dich zu Hause.',
+        away: 'Pebbo vermutet dich unterwegs.',
+        unknown: 'Pebbo weiss gerade nicht, wo du bist.',
+      },
       away: 'Ich bin weg',
       awayHint: 'Pebbo sagt dann nichts laut, was nur dich angeht.',
       awayUntil: (time: string) => `Schaltet sich selbst aus: ${time}`,
