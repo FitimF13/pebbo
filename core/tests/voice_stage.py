@@ -76,6 +76,7 @@ from pebbo.voice.turn_end import TranscriptTurnStopStrategy
 Announcer = Callable[[str, Callable[[], bool]], Awaitable[Said]]
 LIGHT: Call = (TURN_ON, {"name": "Küchenlicht"})
 _RATE = 16_000
+_SENTENCE_ENDS = 0.1  # Seconds without audio, after which the voice has finished a sentence.
 
 
 class Clock:
@@ -216,7 +217,7 @@ class _Voice(DiscreetTTSService, TTSService):
             sample_rate=_RATE,
             push_start_frame=True,
             push_stop_frames=True,
-            stop_frame_timeout_s=0.1,
+            stop_frame_timeout_s=_SENTENCE_ENDS,
             settings=TTSSettings(model=None, voice=None, language=None),
             text_transforms=announcements.watched([honest.transform]),
         )
@@ -231,10 +232,13 @@ class _Voice(DiscreetTTSService, TTSService):
 
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
         self._stage.started.update(part for part in self._stage.slow if part in text)
+        # On a busy machine a pause between two bits can last longer than the one that ends a sentence.
+        self._stop_frame_timeout_s = 5.0
         while any(part in text and not done.is_set() for part, done in self._stage.slow.items()):
             # Slow speech synthesis delivers its audio bit by bit.
             yield TTSAudioRawFrame(b"\0\0" * (_RATE // 100), _RATE, 1, context_id=context_id)
             await asyncio.sleep(0.03)
+        self._stop_frame_timeout_s = _SENTENCE_ENDS
         if any(part in text for part in self._stage.silent):
             return
         if any(part in text for part in self._stage.broken):
