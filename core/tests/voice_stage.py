@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import threading
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
@@ -516,6 +517,8 @@ class Stage:
 
         def conversation(store: Store, recognizer: SpeakerRecognizer | None) -> ConversationState:
             self.state = ConversationState(store, recognizer)
+            # No test here is about a late voice. The 0.6 s Pebbo waits may be too short on a busy computer.
+            self.state.settled = functools.partial(self.state.settled, 10)  # type: ignore[method-assign]
             return self.state
 
         monkeypatch.setattr(pipeline, "ConversationState", conversation)
