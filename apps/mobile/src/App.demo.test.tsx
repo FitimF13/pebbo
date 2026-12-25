@@ -123,6 +123,8 @@ describe('looking around', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Haustür (Beispiel) aufschliessen. Freigegeben und ausgeführt.');
 
     openTab('Einstellungen');
+    fireEvent.click(await screen.findByRole('switch', { name: 'Ich bin weg' }));
+    expect(await screen.findByRole('button', { name: 'In 8 Stunden selbst ausschalten' })).toBeDefined();
     fireEvent.click(await screen.findByText('English'));
     expect(await screen.findByText(en.demo.languageHint)).toBeDefined();
     setInBackground(true);

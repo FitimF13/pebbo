@@ -11,7 +11,10 @@ import type {
   AppNotification,
   AppReminder,
   ApprovalDecision,
+  AwayChange,
   ChatResponse,
+  DeliverySettingsChange,
+  DeliveryView,
   MeResponse,
   PairResponse,
 } from '@pebbo/contracts';
@@ -147,5 +150,9 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
       if (decided?.id !== id) throw new ApiError('failed', 0);
       return decided;
     },
+    delivery: () => request<DeliveryView>('GET', '/delivery').catch(outdated),
+    changeDelivery: (change: DeliverySettingsChange) =>
+      request<DeliveryView>('PUT', '/delivery/settings', change).catch(outdated),
+    setAway: (change: AwayChange) => request<DeliveryView>('PUT', '/delivery/away', change).catch(outdated),
   };
 }

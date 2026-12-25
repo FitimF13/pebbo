@@ -160,7 +160,8 @@ describe('createClient', () => {
 
   test('tells a core that is too old from one where something is gone', async () => {
     const old = answering(() => Response.json({ detail: 'Not Found' }, { status: 404 }));
-    await expect(old.approvals()).rejects.toMatchObject({ code: 'outdated' });
+    const questions = [old.approvals(), old.delivery(), old.setAway({ away: true }), old.changeDelivery({ speak: false })];
+    for (const question of questions) await expect(question).rejects.toMatchObject({ code: 'outdated' });
     await expect(old.decide(5, true)).rejects.toMatchObject({ code: 'failed', status: 404 });
     // Something else than a Pebbo can answer with JSON as well.
     await expect(answering(() => Response.json({})).approvals()).rejects.toMatchObject({ code: 'failed' });

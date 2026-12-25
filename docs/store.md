@@ -143,7 +143,7 @@ Pebbo is the companion app for a self-hosted assistant that runs on the user's o
 4. Reminders: about 15 seconds after the start, "Drink a glass of water" becomes due and appears in a card at the top of the chat and of the reminders. If the reminders are open at that moment, the list below the card still shows it too, until you pull the list down or come back to it. Tap "Got it" on the card. Cancel "Water the plants" with the bin.
 5. Approvals: a made-up request to unlock a front door. Tap "Approve" or "Turn down" and confirm. No door exists, only the result is shown.
 6. Memory: delete an entry with the bin.
-7. Settings: change the language, or leave the demo.
+7. Settings: change how Pebbo reaches you or the language, or leave the demo.
 8. "Leave demo" is at the bottom of every tab and returns to the pairing screen. Everything from the demo is then gone.
 
 The demo sends nothing and asks for no permission. It also works in flight mode. A paired app connects only to an address on the local network. That is when iOS asks for access to the local network.
@@ -190,7 +190,7 @@ What the code does, as the basis for the privacy policy and the stores' forms:
 | Address of Pebbo, the phone's token and name, name and role of the person | Stay on the phone in the Keychain or Keystore, not in backups | `src/pairing.ts`, `src/storage.ts` |
 | Chosen language | Stays on the phone, in the same place | `src/i18n/index.tsx`, `src/storage.ts` |
 | Pairing code and name of the phone | To the person's own Pebbo, once | `pair` in `src/api/client.ts` |
-| Chat messages, which reminders and memories were deleted or seen, and decisions about approvals | To the person's own Pebbo | `createClient` in `src/api/client.ts` |
+| Chat messages, which reminders and memories were deleted or seen, decisions about approvals, and the person's delivery settings such as "I am away" | To the person's own Pebbo | `createClient` in `src/api/client.ts` |
 | Chat on the screen | Only in the app's memory, gone when it closes | `src/screens/ChatScreen.tsx`, `src/chat.ts` |
 | Demo | Nowhere, only in the app's memory | `src/demo/` |
 

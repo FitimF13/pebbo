@@ -3,7 +3,7 @@
  * in a paired app, so every screen works with it unchanged. It keeps everything in memory, answers
  * at once and is given neither `fetch` nor a store, so it cannot reach a network, an address or a token.
  */
-import type { AppApproval, AppMemory, AppNotification, AppReminder, ChatResponse } from '@pebbo/contracts';
+import type { AppApproval, AppMemory, AppNotification, AppReminder, ChatResponse, DeliverySettings, DeliveryView } from '@pebbo/contracts';
 import type { DataClient } from '../api/client';
 import type { Strings } from '../i18n/de';
 
@@ -31,6 +31,8 @@ const APPROVAL_SECONDS = 5 * 60;
  */
 export const FIRST_DUE_MS = 10_000;
 
+const HOUSEHOLD_QUIET = { start: '22:00', end: '07:00' };
+
 /** Tomorrow at a full hour on the phone's own clock, in milliseconds. */
 function tomorrowAt(hour: number): number {
   const day = new Date();
@@ -56,6 +58,13 @@ export function createDemoClient(strings: () => Strings): DataClient {
 
   const asked = Date.now() / 1000;
   let decided: { status: AppApproval['status']; at: number } | undefined;
+  let settings: DeliverySettings = {
+    speak: true,
+    quiet: { mode: 'household', ...HOUSEHOLD_QUIET },
+    escalate_seconds: 180,
+    away: false,
+    away_until: null,
+  };
 
   function approval(): AppApproval {
     const { device, room, asker } = strings().demo.approval;
@@ -82,6 +91,14 @@ export function createDemoClient(strings: () => Strings): DataClient {
       can_approve: !decided,
       can_deny: !decided,
     };
+  }
+
+  function delivery(change: Partial<DeliverySettings> = {}): DeliveryView {
+    settings = { ...settings, ...change };
+    if (settings.away_until !== null && settings.away_until * 1000 <= Date.now()) {
+      settings = { ...settings, away: false, away_until: null };
+    }
+    return { settings, presence: { place: settings.away ? 'away' : 'unknown', signals: [] }, urgent_reminders: [] };
   }
 
   const isDue = ({ dueAt }: Reminder) => dueAt <= Date.now();
@@ -150,5 +167,13 @@ export function createDemoClient(strings: () => Strings): DataClient {
       decided ??= { status: approve ? 'done' : 'denied', at: Date.now() / 1000 };
       return approval();
     },
+    delivery: async () => delivery(),
+    changeDelivery: async ({ quiet, ...change }) => {
+      if (!quiet) return delivery(change);
+      const hours = { household: HOUSEHOLD_QUIET, off: { start: null, end: null } };
+      return delivery({ ...change, quiet: quiet.mode === 'own' ? quiet : { mode: quiet.mode, ...hours[quiet.mode] } });
+    },
+    setAway: async ({ away, minutes }) =>
+      delivery({ away, away_until: away && minutes ? Date.now() / 1000 + minutes * 60 : null }),
   };
 }

@@ -325,6 +325,7 @@ describe('without the core', () => {
   test('an older core: the tab says to update it, and everything else works', async () => {
     const pebbo = new FakePebbo();
     pebbo.approvals = undefined;
+    pebbo.delivery = undefined;
     pebbo.reminders = [{ id: 1, person_id: 2, text: 'Paket', due_at: 4_000_000_000, due_text: '' }];
     await startApp({ pebbo });
     expect(announced).toEqual([]);
@@ -334,6 +335,7 @@ describe('without the core', () => {
     openTab('Erinnerungen');
     expect(await screen.findByText('Paket')).toBeDefined();
     openTab('Einstellungen');
+    expect((await screen.findByRole('alert')).textContent).toBe(de.errors.outdated);
     expect(await screen.findByLabelText('Status: Verbunden')).toBeDefined();
     // The core was updated.
     pebbo.approvals = [approval(7)];

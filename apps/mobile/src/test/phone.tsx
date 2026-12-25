@@ -5,7 +5,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AccessibilityInfo, Alert, Linking, type AlertButton } from 'react-native';
 import { afterEach, expect, vi } from 'vitest';
-import type { AppApproval, AppMemory, AppNotification, AppReminder } from '@pebbo/contracts';
+import type { AppApproval, AppMemory, AppNotification, AppReminder, DeliveryView } from '@pebbo/contracts';
 import { App, type Services } from '../App';
 import type { ValueStore } from '../storage';
 
@@ -148,6 +148,20 @@ export class FakePebbo {
   decided: [id: number, approve: boolean][] = [];
   /** What a decision is answered with, instead of carrying it out. */
   decision: (() => Response | Promise<Response>) | undefined;
+  /** `undefined` is a core from before the delivery settings. */
+  delivery: DeliveryView | undefined = {
+    settings: {
+      speak: true,
+      quiet: { mode: 'household', start: '22:00', end: '07:00' },
+      escalate_seconds: 180,
+      away: false,
+      away_until: null,
+    },
+    presence: { place: 'home', signals: [] },
+    urgent_reminders: [],
+  };
+  /** The bodies of the changes to the delivery settings. */
+  changes: object[] = [];
   /** What each acknowledgement named. */
   acknowledged: number[][] = [];
   offline = false;
@@ -211,6 +225,17 @@ export class FakePebbo {
         const approve = (JSON.parse(String(init?.body)) as { approve: boolean }).approve;
         this.decided.push([id, approve]);
         return this.decision ? this.decision() : this.carryOut(id, approve);
+      }
+      case 'GET /delivery':
+        return this.delivery ? Response.json(this.delivery) : unknownRoute();
+      case 'PUT /delivery/settings':
+      case 'PUT /delivery/away': {
+        if (!this.delivery) return unknownRoute();
+        const { minutes, ...change } = JSON.parse(String(init?.body)) as { minutes?: number };
+        this.changes.push({ ...change, ...(minutes ? { minutes } : {}) });
+        const until = path.endsWith('away') ? { away_until: minutes ? Date.now() / 1000 + minutes * 60 : null } : {};
+        this.delivery = { ...this.delivery, settings: { ...this.delivery.settings, ...change, ...until } };
+        return Response.json(this.delivery);
       }
       case 'POST /chat': {
         const reply = await this.chat(body.text ?? '');

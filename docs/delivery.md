@@ -125,7 +125,7 @@ Earlier versions showed a phone every due reminder since its last acknowledgemen
 
 An urgent reminder is said during quiet hours too, and it reaches the phone at most one minute after it was said. Urgency never overrides privacy: an urgent reminder is still not said in front of others, when the person is away or when they turned speaking off.
 
-For now a reminder is marked urgent through the app API. Marking it by voice is not built yet.
+For now a reminder is marked urgent only through the app API. Neither the app nor the voice offers it yet.
 
 ## Settings per person
 
@@ -138,7 +138,7 @@ Each person has their own delivery settings:
 | Waiting time | 180 seconds | How long after a spoken reminder it also goes to the phone |
 | Away | off | The away switch, optionally with an end |
 
-Only the person's own paired phone can read and change them. The control centre has no route for it, because it has no sign-in and whoever sits at the computer must not redirect someone else's reminders. The core checks the token on every request, and looks the pairing up again in the same database step that reads or changes the outbox, the settings or a reminder. A phone that was removed while its request was under way gets `401`, also if another phone was paired in that moment.
+The phone app has them under [How Pebbo reaches you](phone.md#how-pebbo-reaches-you) (decision 164). Only the person's own paired phone can read and change them. The control centre has no route for it, because it has no sign-in and whoever sits at the computer must not redirect someone else's reminders. The core checks the token on every request, and looks the pairing up again in the same database step that reads or changes the outbox, the settings or a reminder. A phone that was removed while its request was under way gets `401`, also if another phone was paired in that moment.
 
 ## App API
 
@@ -165,7 +165,7 @@ Push notifications are not built yet. The router reports every change of an outb
 
 ## Limits
 
-- The phone gets due reminders only while the app is open, until push is built. The app shows the outbox and acknowledges what it shows, but has no screens for the settings, the away switch or urgency yet.
+- The phone gets due reminders only while the app is open, until push is built. The app shows the outbox and acknowledges what it shows, and has the settings and the away switch, but no way to mark a reminder urgent yet.
 - No relay exists yet, so nothing reports "away from home" except the away switch.
 - Urgency cannot be set by voice yet, and Pebbo's spoken confirmation of a new reminder does not say how it will be delivered.
 - A reminder cannot be acknowledged by voice. Every spoken reminder therefore also appears on the phone after the waiting time.

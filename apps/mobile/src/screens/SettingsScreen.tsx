@@ -12,6 +12,7 @@ import { LANGUAGE_PREFERENCES } from '../i18n/language';
 import { useReport, useSession, type Pairing } from '../session';
 import { useSingleRun } from '../singleRun';
 import { column, useTheme } from '../theme';
+import { DeliverySection } from './DeliverySection';
 
 type Connection = { state: 'connecting' } | { state: 'connected'; version: string } | { state: 'failed'; error: ErrorCode };
 
@@ -22,10 +23,13 @@ export function SettingsScreen() {
     <Screen>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
         style={{ backgroundColor: theme.background }}
         contentContainerStyle={styles.content}
       >
         {demo ? <AboutDemo leave={demo.leave} /> : <PhoneAndConnection pairing={pairing} />}
+        <DeliverySection />
         <LanguageChoice />
         {pairing && <Unpair pairing={pairing} />}
       </ScrollView>

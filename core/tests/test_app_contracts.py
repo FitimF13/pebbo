@@ -21,6 +21,8 @@ from pebbo.app import create_app
 from pebbo.approvals.policy import ToolInfo
 from pebbo.approvals.service import Approvals
 from pebbo.approvals.storage import Status
+from pebbo.delivery.book import QuietMode
+from pebbo.delivery.whereabouts import Place, SignalSource
 from pebbo.store import Person, Store
 from pebbo.tools.registry import Tool, ToolContext, ToolResult
 
@@ -94,7 +96,7 @@ class Contract:
         return next((problem for problem in found if problem), "")
 
 
-APPROVALS = Contract("approvals.ts")
+APPROVALS, DELIVERY = Contract("approvals.ts"), Contract("delivery.ts")
 
 
 class Home:
@@ -244,3 +246,36 @@ def test_what_someone_told_a_tool_of_pebbos_own_is_null_for_the_owner(app: App) 
 
     assert [entry["arguments"] for entry in listed(app, app.phone(sara))] == [None]
     assert [entry["arguments"] for entry in listed(app, app.phone(mia))] == [{"text": "Mag Tee"}]
+
+
+def test_the_delivery_settings_are_what_the_app_expects(app: App) -> None:
+    phone = app.phone(app.store.add_person("Sara", "owner"))
+    own = {"mode": "own", "start": "21:30", "end": "06:45"}
+    answers = [app.network.get("/api/app/delivery", headers=phone)]
+    answers += [
+        app.network.put(f"/api/app/delivery/{route}", json=change, headers=phone)
+        for route, change in (
+            ("settings", {"speak": False}),
+            ("settings", {"quiet": own}),
+            ("settings", {"escalate_seconds": 600}),
+            ("away", {"away": True, "minutes": 480}),
+            ("away", {"away": True}),
+            ("away", {"away": False}),
+            ("settings", {"quiet": {"mode": "off"}}),
+        )
+    ]
+
+    for answer in answers:
+        assert answer.status_code == 200, answer.text
+        DELIVERY.check(answer.json(), "DeliveryView", "delivery")
+    assert answers[2].json()["settings"]["quiet"] == own
+    assert answers[-1].json()["settings"] == {
+        "speak": False,
+        "quiet": {"mode": "off", "start": None, "end": None},
+        "escalate_seconds": 600,
+        "away": False,
+        "away_until": None,
+    }
+    assert DELIVERY.literals("QuietMode") == set(get_args(QuietMode))
+    assert DELIVERY.literals("Place") == set(get_args(Place))
+    assert DELIVERY.literals("PresenceSource") == set(get_args(SignalSource))
