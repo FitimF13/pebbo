@@ -36,6 +36,15 @@ const KNOWN = new Map<string, Translation>([
   same('Dieses Handy gibt es nicht.', 'This phone does not exist.'),
   same('Diese Kopplung ist nicht mehr offen.', 'This pairing is no longer open.'),
   // Routines
+  same('An welchen Wochentagen soll die Routine laufen?', 'Which days of the week should the routine run on?'),
+  same(
+    'Eine Angabe zum Start habe ich nicht verstanden. Wann soll die Routine laufen?',
+    'Something about the start was not understood. When should the routine run?',
+  ),
+  same(
+    'Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal.',
+    'What exactly to do then was not understood. Please say it again.',
+  ),
   same('Diese Routine gibt es nicht mehr.', 'This routine no longer exists.'),
   same(
     'Diese Ansicht der Routine ist nicht mehr aktuell. Lies sie noch einmal und entscheide dann.',
@@ -50,6 +59,30 @@ const KNOWN = new Map<string, Translation>([
   ),
   // Calendar
   same('Datum oder Uhrzeit stimmen nicht.', 'The date or time is not valid.'),
+  same('Das Datum stimmt nicht.', 'The date is not valid.'),
+  same(
+    'Datum oder Uhrzeit liegen ausserhalb des gültigen Bereichs.',
+    'The date or time is outside the valid range.',
+  ),
+  same('Bitte gib Datum und Uhrzeit als JJJJ-MM-TTTHH:MM an.', 'Please enter the date and time as YYYY-MM-DDTHH:MM.'),
+  same(
+    'Diese Uhrzeit gibt es an diesem Tag nicht. Bitte wähle eine andere.',
+    'This time does not exist on that day. Please choose another one.',
+  ),
+  [
+    'Diese Uhrzeit gibt es zweimal. Bitte gib den UTC-Versatz an oder wähle eine andere.',
+    // The form has no field for an offset.
+    {
+      de: 'Diese Uhrzeit gibt es an diesem Tag zweimal. Bitte wähle eine andere.',
+      en: 'This time occurs twice on that day. Please choose another one.',
+    },
+  ],
+  same('Diesen Tag gibt es in dieser Zeitzone nicht.', 'This day does not exist in this time zone.'),
+  same(
+    'Für einen ganzen Tag ist das Ende der Beginn des nächsten Tages.',
+    'A whole day ends when the next day begins.',
+  ),
+  same('Das Ende muss nach dem Beginn liegen.', 'The end must be after the start.'),
   same('Diesen Kalender gibt es nicht mehr.', 'This calendar no longer exists.'),
   same('Der Termin konnte nicht gelesen werden.', 'The appointment could not be read.'),
   same('Diesen Termin gibt es nicht mehr.', 'This appointment no longer exists.'),
@@ -73,6 +106,18 @@ const KNOWN = new Map<string, Translation>([
     'This address is not on the home network. Allow the public address explicitly if you trust it.',
   ),
   same('Die Adresse muss mit http:// oder https:// beginnen.', 'The address must start with http:// or https://.'),
+  same(
+    'Diese Adresse lässt sich nicht eindeutig lesen. Schreibe sie in der Form http://host:port/pfad: als Host einen Namen aus Buchstaben, Ziffern, Punkten, Bindestrichen und Unterstrichen oder eine IP-Adresse in üblicher Schreibweise, ohne Rückstrich.',
+    'This address cannot be read in one way only. Write it as http://host:port/path: as the host a name of letters, digits, dots, hyphens and underscores or an IP address in its usual notation, without a backslash.',
+  ),
+  same(
+    'Diese Adresse erreicht in Home Assistant alle Entitäten. Verwende die Adresse, die auf /api/mcp/assist endet: Sie enthält nur die Geräte, die für Assist freigegeben sind.',
+    'In Home Assistant this address reaches every entity. Use the address that ends in /api/mcp/assist: it holds only the devices exposed to Assist.',
+  ),
+  same(
+    'Der gespeicherte Zugangstoken gilt nur für die bisherige Adresse. Gib den Zugangstoken für die neue Adresse neu ein.',
+    'The stored access token is only for the previous address. Enter the access token for the new address again.',
+  ),
   same('Diese Adresse finde ich nicht.', 'This address cannot be found.'),
   same(
     'Nicht erreichbar. Läuft der Server und stimmt die Adresse?',
@@ -87,13 +132,23 @@ const KNOWN = new Map<string, Translation>([
     'Diesen Rechner gibt es nicht oder er lässt sich nicht entfernen.',
     'This computer does not exist or cannot be removed.',
   ),
+  same(
+    'Diesen Rechner gibt es nicht oder seine Adresse steht in den Einstellungen.',
+    'This computer does not exist, or its address is in the settings.',
+  ),
   // Two instances
   same('Diese Instanz ist nicht verbunden.', 'This instance is not connected.'),
   same('Dieser Code ist ungültig oder abgelaufen.', 'This code is invalid or has expired.'),
   same('Die andere Instanz ist nicht erreichbar.', 'The other instance cannot be reached.'),
-  same('Die andere Instanz ist nicht mehr verbunden.', 'The other instance is no longer connected.'),
+  same(
+    'Die andere Instanz ist nicht erreichbar. Prüfe die Adresse.',
+    'The other instance cannot be reached. Check the address.',
+  ),
+  same('Prüfe den Namen der anderen Instanz.', 'Check the name of the other instance.'),
   same('Die Kopplung hat nicht geklappt.', 'Pairing did not work.'),
   same('Diese Übergabe wartet nicht mehr auf eine Freigabe.', 'This handoff is no longer waiting for approval.'),
+  // An earlier core sends these while it still runs beside the updated page.
+  same('Die andere Instanz ist nicht mehr verbunden.', 'The other instance is no longer connected.'),
   same('Die Übergabe konnte nicht gespeichert werden.', 'The handoff could not be saved.'),
   same('Die Übergabe ist verschwunden.', 'The handoff is gone.'),
   [

@@ -43,7 +43,7 @@ from pebbo.tools.registry import (
     ToolResult,
 )
 from pebbo.voice import assistant
-from pebbo.voice.assistant import ActionGate, PersonalContext, user_texts
+from pebbo.voice.assistant import ActionGate, PersonalContext, user_messages, user_texts
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
 from pebbo.voice.summary import keep_summary
@@ -54,6 +54,7 @@ COFFEE = "Ich trinke meinen Kaffee ohne Zucker."
 TEA = "Ich trinke am liebsten Pfefferminztee."
 TENNIS = "Ich spiele am Montag Tennis."
 GUEST = 9
+OTHER_GUEST = 8
 # What Pebbo keeps about Sara, and what her devices report.
 DENTIST = "Hat am Freitag einen Zahnarzttermin"
 GIFT = "Geschenk für Alex kaufen"
@@ -74,9 +75,18 @@ MARKERS = ("Quarzlibelle", "Zimtkolibri", *PERSONAL)
 class Voices:
     """Stands in for the voice model: the loudness of synthetic audio says who speaks."""
 
+    @staticmethod
+    def enrol(store: Store, person: Person) -> Person:
+        store.save_voiceprint(person.id, np.eye(16, dtype=np.float32)[person.id], 1)
+        enrolled = store.person(person.id)
+        assert enrolled is not None
+        return enrolled
+
     def __init__(self) -> None:
         self.unclear: set[int] = set()
         self.waiting: dict[int, threading.Event] = {}
+        # Whom Pebbo learned from which fingerprint.
+        self.learned: list[tuple[int, np.ndarray]] = []
 
     def identify(self, samples: np.ndarray) -> Identification | None:
         level = round(float(np.median(samples)) * 10)
@@ -84,13 +94,18 @@ class Voices:
             assert self.waiting[level].wait(10)
         if len(samples) < SAMPLE_RATE * MIN_SECONDS:
             return None
-        embedding = np.zeros(4, dtype=np.float32)
+        # Every voice has its own fingerprint, and audio of several voices a mix of them.
+        embedding = np.zeros(16, dtype=np.float32)
+        levels, amounts = np.unique(np.round(samples * 10).astype(int), return_counts=True)
+        embedding[levels] = amounts / len(samples)
         if level in self.unclear:
             return Identification(None, 0.5, embedding)
-        return Identification(None if level == GUEST else level, 0.2 if level == GUEST else 0.9, embedding)
+        # Two voices of equal length sound like neither, not like a person whose number lies between.
+        stranger = level in (GUEST, OTHER_GUEST) or level not in levels
+        return Identification(None if stranger else level, 0.2 if stranger else 0.9, embedding)
 
-    def learn(self, _person_id: int, _embedding: np.ndarray) -> None:
-        return None
+    def learn(self, person: Person, embedding: np.ndarray) -> None:
+        self.learned.append((person.id, embedding))
 
 
 class Decisions:
@@ -123,16 +138,23 @@ class Decisions:
         devices: Any = (),
         question: str = "",
         timeout: float = 30.0,
+        *,
+        allowed: Callable[[], bool] | None = None,
     ) -> Actions:
-        self.told.append((name, [*facts, *reminders, *devices]))
+        # Taken before the test can see this decision: a later one must not get what this one is
+        # meant to do, and the test may already prepare the wait of the next.
+        waiting = self.waiting
+        actions, self.next = self.next, []
         self.seen.append([str(message["content"]) for message in messages])
         self.questions.append(question)
-        if self.waiting is not None:
-            assert self.waiting.wait(10)
-        actions, self.next = self.next, []
+        self.told.append((name, [*facts, *reminders, *devices]))
+        if waiting is not None:
+            assert waiting.wait(10)
         return actions
 
-    def _look_again(self, _url: str, _model: str, messages: Any, _name: str, _action: str) -> str:
+    def _look_again(
+        self, _url: str, _model: str, messages: Any, _name: str, _action: str, **_options: Any
+    ) -> str:
         self.second_looks.append([str(message["content"]) for message in messages])
         return "given"
 
@@ -155,8 +177,8 @@ class Room:
 
     def __init__(self, decisions: Decisions | None = None) -> None:
         self.store = Store(":memory:")
-        self.sara = self.store.add_person("Sara", "owner")
-        self.alex = self.store.add_person("Alex", "adult")
+        self.sara = Voices.enrol(self.store, self.store.add_person("Sara", "owner"))
+        self.alex = Voices.enrol(self.store, self.store.add_person("Alex", "adult"))
         self.voices = Voices()
         self.state = ConversationState(self.store, self.voices)  # type: ignore[arg-type]
         # Seconds of silence the test lets pass.
@@ -240,7 +262,18 @@ class Room:
         await self.tap.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
 
     def write(self, text: str) -> None:
+        """All that was said until now is transcribed, and Pipecat writes it into the context."""
+        self.state.words_arrived(text, True)
         self.context.add_message({"role": "user", "content": text})
+
+    async def say(self, *stretches: tuple[int, float, str]) -> str:
+        """One turn of several stretches of speech, each with its own transcript."""
+        for who, seconds, words in stretches:
+            await self.speak(who, seconds)
+            self.state.words_arrived(words, True)
+        text = " ".join(words for _who, _seconds, words in stretches)
+        self.context.add_message({"role": "user", "content": text})
+        return text
 
     async def handle(self) -> None:
         await self.personal._handle_context(LLMContextFrame(self.context), FrameDirection.DOWNSTREAM)
@@ -416,7 +449,7 @@ def test_disconnecting_while_a_new_voice_is_identified_keeps_only_sure_turns() -
         await room.finish(late)
         await handling
         # The late result says nothing about the next conversation.
-        assert room.state.person is None and room.state.unknown_embedding is None
+        assert room.state.person is None
 
     only_coffee(scene(play))
 
@@ -454,14 +487,87 @@ def test_mixed_audio_is_nobodys_turn() -> None:
         await room.speak(room.sara.id, 5.0)
         room.write(TEA)
         await room.handle()
-        # Pebbo stays quiet, so the next voice is identified together with Sara's audio.
+        # Pebbo stays quiet, so the next voice is also identified together with Sara's audio. Alone
+        # it is clearly Alex, whom Pebbo now takes to be speaking, but the audio holds more than that voice.
         await room.speak(room.alex.id, 1.0)
         room.write(TENNIS)
         await room.handle()
-        assert room.state.person == room.sara
+        assert room.state.person == room.alex and not room.state.surely(room.alex.id)
         room.end()
 
     only_coffee(scene(play))
+
+
+@pytest.mark.parametrize("call", [[], [(0.7, "Hey Pebbo.")]], ids=["at once", "after a call"])
+@pytest.mark.parametrize("order", ["Pebbo first", "the person first"])
+@pytest.mark.parametrize("other", ["guest", "alex"])
+def test_a_clear_sentence_is_hers_after_the_dropped_words_of_someone_else(
+    decisions: Decisions, other: str, order: str, call: list[tuple[float, str]]
+) -> None:
+    """Whether Pebbo began to speak before or after the voice whose words are dropped."""
+
+    async def play(room: Room) -> None:
+        who = GUEST if other == "guest" else room.alex.id
+        await room.ask(room.sara.id, "Hallo Pebbo", [])
+        if order == "Pebbo first":
+            await room.begin_answer()
+            await room.start_speaking()
+        else:
+            await room.start_speaking()
+            await room.begin_answer()
+        await room.audio(who, 4.0)
+        await room.stop_speaking()
+        room.state.words_arrived("Mhm", True)
+        room.state.words_dropped(True)
+        await room.state.settled()
+        decisions.next = [("unlock_door", {})]
+        await room.say(*((room.sara.id, *each) for each in [*call, (2.0, "Mach bitte die Tür auf")]))
+        await room.handle()
+        assert room.state.person == room.sara and await room.acted() == ["Die Tür ist offen."]
+        # Learned from her sentence alone, never from the audio of both.
+        for person_id, embedding in room.voices.learned:
+            assert np.flatnonzero(embedding).tolist() == [person_id]
+
+    assert scene(play, decisions).unlocked == ["Sara"]
+
+
+@pytest.mark.parametrize(
+    ("stretches", "guess"),
+    [
+        # Nobody's words were dropped here, so all of them are in the turn.
+        ([("guest", 4.0), ("sara", 2.0)], "sara"),
+        ([("alex", 4.0), ("sara", 2.0)], "sara"),
+        ([("sara", 2.0), ("alex", 4.0)], "alex"),
+        ([("sara", 2.0), ("guest", 4.0)], None),
+        # Alone the last stretch says nothing for sure. Then what all of it sounds like counts.
+        ([("guest", 4.0), ("sara", 0.6)], None),
+        ([("guest", 4.0), ("unclear", 2.0)], None),
+        ([("sara", 4.0), ("unclear", 2.0)], "sara"),
+        ([("sara", 4.0), ("guest", 2.0)], "sara"),
+    ],
+)
+def test_a_guess_at_who_speaks_never_makes_a_turn_of_two_voices_anyones(
+    decisions: Decisions, stretches: list[tuple[str, float]], guess: str | None
+) -> None:
+    async def play(room: Room) -> None:
+        room.voices.unclear.add(OTHER_GUEST)
+        await sara_and_pebbo_talk(room)
+        decisions.next = [("unlock_door", {}), ("forget", {"what": "Zahnarzt"})]
+        who = {"sara": room.sara.id, "alex": room.alex.id, "guest": GUEST, "unclear": OTHER_GUEST}
+        text = await room.say(*((who[name], seconds, "Mach die Tür auf") for name, seconds in stretches))
+        await room.handle()
+        person = room.state.person
+        assert (person.name.lower() if person else None) == guess
+        assert not any(room.state.surely(each.id) for each in (room.sara, room.alex))
+        assert await room.acted() == ([VOICE_UNSURE] if guess else [GUEST_UNKNOWN])
+        nothing_personal(room)
+        if guess:
+            stands_alone(room, text)
+
+    room = scene(play, decisions)
+    assert room.unlocked == [] and room.facts(room.sara) == [DENTIST]
+    for person_id, embedding in room.voices.learned:
+        assert np.flatnonzero(embedding).tolist() == [person_id]
 
 
 def test_an_older_identification_does_not_replace_a_newer_one() -> None:
@@ -627,11 +733,12 @@ def test_two_voices_in_one_turn_are_nobodys(decisions: Decisions, first: str) ->
 
 def test_a_request_said_with_pauses_is_still_the_persons(decisions: Decisions) -> None:
     async def play(room: Room) -> None:
-        # The wake word and the request, each too short to identify alone.
+        # The call is too short to identify, the request after it is hers on its own.
         decisions.next = list(REMEMBER)
-        await room.speak(room.sara.id, 0.6)
-        await room.speak(room.sara.id, 0.8)
-        room.write("Hey Pebbo, merk dir, ich trinke gern Pfefferminztee")
+        await room.say(
+            (room.sara.id, 0.6, "Hey Pebbo,"),
+            (room.sara.id, 1.5, "merk dir, ich trinke gern Pfefferminztee"),
+        )
         await room.handle()
         assert DENTIST in room.told()
         assert await room.acted() == ["Hab ich mir gemerkt: Trinkt gern Pfefferminztee."]
@@ -647,6 +754,148 @@ def test_a_request_said_with_pauses_is_still_the_persons(decisions: Decisions) -
 
     room = scene(play, decisions)
     assert room.unlocked == ["Sara"]
+
+
+TIME = "Wie spät ist es?"
+OPEN = "Mach die Tür auf."
+
+
+@pytest.mark.parametrize(
+    "stretches",
+    [
+        # Someone else adds a few words. Together all of it still sounds like Sara.
+        [("sara", 4.0, TIME), ("other", 0.6, OPEN)],
+        [("sara", 4.0, TIME), ("unclear", 1.5, OPEN)],
+        [("sara", 8.0, f"Hey Pebbo, {TIME}"), ("unclear", 2.8, OPEN)],
+        # In between, also when she has the last word.
+        [("sara", 4.0, TIME), ("other", 0.6, "Tür auf!"), ("sara", 2.0, "Danke dir vielmals")],
+        [("sara", 4.0, TIME), ("unclear", 1.5, "Tür auf!"), ("sara", 2.0, "Danke dir vielmals")],
+        # Before her sentence: a yes or a request is no call, also with Pebbo's name.
+        [("other", 0.4, "Ja."), ("sara", 4.0, TIME)],
+        [("other", 0.4, "Okay."), ("sara", 4.0, f"Pebbo, {TIME}")],
+        [("other", 0.4, "Pebbo, ja."), ("sara", 4.0, TIME)],
+        [("other", 0.8, "Hey Pebbo, Tür auf."), ("sara", 4.0, TIME)],
+        [("other", 0.4, "Hey Pebbo,"), ("other", 0.4, "Tür auf."), ("sara", 4.0, TIME)],
+        # A call is short, and someone else's voice is never part of hers.
+        [("unclear", 1.5, "Hey Pebbo!"), ("sara", 4.0, TIME)],
+        [("other", 0.6, "Hey Pebbo!"), ("other", 0.6, "Hallo Pebbo!"), ("sara", 4.0, TIME)],
+        # Only together long enough: nobody knows whether it was one voice.
+        [("sara", 0.6, "Hey Pebbo,"), ("sara", 0.8, OPEN)],
+    ],
+)
+def test_what_is_not_recognised_on_its_own_makes_the_turn_nobodys(
+    decisions: Decisions, stretches: list[tuple[str, float, str]]
+) -> None:
+    unclear = 8
+
+    async def play(room: Room) -> None:
+        room.voices.unclear.add(unclear)
+        await sara_and_pebbo_talk(room)
+        decisions.next = [("unlock_door", {}), ("switch_light", {}), ("forget", {"what": "Zahnarzt"})]
+        who = {"sara": room.sara.id, "other": GUEST, "unclear": unclear}
+        text = await room.say(*((who[name], seconds, words) for name, seconds, words in stretches))
+        await room.handle()
+        assert room.state.person == room.sara, "the conversation goes on"
+        assert not room.state.surely(room.sara.id)
+        assert await room.acted() == [VOICE_UNSURE]
+        stands_alone(room, text)
+        await room.answer()
+        # Said again in a whole sentence, it is hers and she goes on where she was.
+        said = await room.ask(room.sara.id, "Mach bitte das Licht an", [("switch_light", {})])
+        assert said == ["Das Licht ist an."] and SAID in room.conversation()
+        room.end()
+
+    room = scene(play, decisions)
+    assert room.unlocked == [] and room.switched == ["Sara"] and room.facts(room.sara) == [DENTIST]
+    assert not any("spät" in quote or "Tür" in quote for quote in room.quotes(room.sara))
+
+
+@pytest.mark.parametrize("call", [[(0.7, "Hey Pebbo.")], [(0.3, "Hey"), (0.4, "Pebbo,")]])
+def test_a_short_call_before_a_recognised_sentence_does_not_spoil_it(
+    decisions: Decisions, call: list[tuple[float, str]]
+) -> None:
+    async def play(room: Room) -> None:
+        await room.ask(room.sara.id, "Hallo Pebbo", [])
+        decisions.next = [("unlock_door", {})]
+        await room.say(*((room.sara.id, *each) for each in call), (room.sara.id, 2.0, COFFEE))
+        await room.handle()
+        assert await room.acted() == ["Die Tür ist offen."]
+        await room.answer()
+        room.end()
+
+    room = scene(play, decisions)
+    assert room.unlocked == ["Sara"]
+    assert any(quote.endswith(f"{COFFEE}»") for quote in room.quotes(room.sara))
+
+
+def test_a_call_whose_words_are_not_sure_is_not_taken_for_one(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await room.ask(room.sara.id, "Hallo Pebbo", [])
+        decisions.next = [("unlock_door", {})]
+        for who, seconds in ((GUEST, 0.4), (room.sara.id, 2.0), (room.sara.id, 2.0)):
+            await room.speak(who, seconds)
+        # Speech recognition is behind: this may be of the first or the second stretch.
+        room.state.words_arrived("Hey Pebbo.", False)
+        room.write("Hey Pebbo. Mach die Tür auf")
+        await room.handle()
+        assert await room.acted() == [VOICE_UNSURE]
+
+    assert scene(play, decisions).unlocked == []
+
+
+@pytest.mark.parametrize("sounds", [1, 60])
+def test_sounds_from_long_ago_that_left_no_words_do_not_spoil_a_request(
+    decisions: Decisions, sounds: int
+) -> None:
+    async def play(room: Room) -> None:
+        for _ in range(sounds):
+            await room.speak(GUEST, 1.5)  # Music, for example. No transcript comes of it.
+        room.silence += 6
+        assert await room.ask(room.sara.id, OPEN, [("unlock_door", {})]) == ["Die Tür ist offen."]
+        # If they left words, all of it counts, however long ago it was.
+        await room.speak(GUEST, 1.5)
+        room.silence += 60
+        decisions.next = [("unlock_door", {})]
+        await room.speak(room.sara.id, 2.0)
+        room.state.words_arrived(OPEN, False)
+        room.state.words_arrived("Danke dir vielmals", True)
+        room.context.add_message({"role": "user", "content": f"{OPEN} Danke dir vielmals"})
+        await room.handle()
+        assert await room.acted() == [VOICE_UNSURE]
+        room.end()
+
+    room = scene(play, decisions)
+    assert room.unlocked == ["Sara"] and not any("Danke" in quote for quote in room.quotes(room.sara))
+
+
+def test_pebbo_learns_a_voice_only_from_whole_stretches_of_the_person(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        # The audio of the three together still sounds like Sara, and holds someone else's words.
+        for who, seconds in ((room.sara.id, 4.0), (GUEST, 0.6), (room.sara.id, 2.0)):
+            await room.speak(who, seconds)
+            await room.state.settled()
+        assert len(room.voices.learned) == 2
+        # Too short to be recognised without her sentence before it.
+        await room.speak(room.sara.id, 0.6)
+        await room.state.settled()
+        assert len(room.voices.learned) == 2
+        for person_id, embedding in room.voices.learned:
+            assert person_id == room.sara.id and np.flatnonzero(embedding).tolist() == [room.sara.id]
+
+    scene(play, decisions)
+
+
+def test_an_unclear_voice_can_still_talk_with_pebbo(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        await room.speak(room.sara.id, 4.0)
+        await room.speak(GUEST, 0.6)
+        room.write("Erzähl mir einen Witz! Ja, bitte")
+        await room.handle()
+        assert await room.acted() == []
+        # Nothing was refused: the language model was asked for an answer as for any other turn.
+        assert room.conversation() == ["Erzähl mir einen Witz! Ja, bitte"]
+
+    scene(play, decisions)
 
 
 def test_a_voice_right_after_the_persons_turn_is_not_taken_for_the_person(decisions: Decisions) -> None:
@@ -688,12 +937,17 @@ def test_an_introduction_in_an_unsure_turn_still_works(decisions: Decisions) -> 
     async def play(room: Room) -> None:
         await room.ask(room.sara.id, "Hallo Pebbo", [])
         said = await room.ask(GUEST, "Ich bin Mia", [("introduce", {"name": "Mia"})], seconds=0.8)
-        assert said == ["Sag mir bitte noch einen Satz, Mia, damit ich mir deine Stimme merken kann."]
+        assert said == [
+            "Sag mir bitte noch einmal in einem ganzen Satz, dass du Mia bist, damit ich mir deine "
+            "Stimme merken kann."
+        ]
         nothing_personal(room)
-        # The next sentence is long enough: Mia is a guest now, and her voice is kept for her name.
-        said = await room.ask(GUEST, "Ich bin heute zu Besuch und bleibe bis morgen", [], seconds=3.0)
-        assert room.state.person is None and room.heard() == ["Ich bin heute zu Besuch und bleibe bis morgen"]
-        assert len(said) == 1 and "Mia" in said[0]
+        # The next sentence is long enough, but says no name: it may be someone else's.
+        assert await room.ask(GUEST, "Ich bin heute zu Besuch", [], seconds=3.0) == []
+        assert room.store.voice_claims() == []
+        again = "Ich bin Mia und heute zu Besuch"
+        said = await room.ask(GUEST, again, [("introduce", {"name": "Mia"})], seconds=3.0)
+        assert room.state.person is None and len(said) == 1 and "Mia" in said[0]
 
     room = scene(play, decisions)
     assert [claim.claimed_name for claim in room.store.voice_claims()] == ["Mia"]
@@ -1001,7 +1255,7 @@ def test_a_device_is_not_switched_once_the_person_spoke_again_before_it_started(
 ) -> None:
     looking, look = threading.Event(), threading.Event()
 
-    def look_again(*_request: Any) -> str:
+    def look_again(*_request: Any, **_options: Any) -> str:
         looking.set()
         assert look.wait(10)
         return "given"
@@ -1048,7 +1302,7 @@ def test_an_earlier_turn_that_ends_late_does_not_stop_the_next_ones_action(
 ) -> None:
     looking, look = threading.Event(), threading.Event()
 
-    def look_again(*_request: Any) -> str:
+    def look_again(*_request: Any, **_options: Any) -> str:
         looking.set()
         assert look.wait(10)
         return "given"
@@ -1100,6 +1354,7 @@ def _confirmations(room: Room) -> list[str]:
 def test_a_late_confirmation_is_not_spoken_to_whoever_speaks_next(decisions: Decisions) -> None:
     async def play(room: Room) -> None:
         deciding = decisions.hold()
+        decisions.next = list(REMEMBER)
         await room.speak(room.sara.id)
         room.write(WISH)
         await room.handle()
@@ -1115,7 +1370,6 @@ def test_a_late_confirmation_is_not_spoken_to_whoever_speaks_next(decisions: Dec
         while len(room.personal._background) > 1:
             await asyncio.sleep(0.01)
         await _answered_early(room, "Nicht viel.")
-        decisions.next = list(REMEMBER)
         deciding.set()
         await room.personal.wait_for_decisions()
 
@@ -1156,3 +1410,19 @@ def test_a_late_confirmation_stays_in_the_conversation_of_whom_it_was_for(decisi
         assert room.conversation() == ["Wer bist du?"] and decisions.seen[-1] == ["Wer bist du?"]
 
     scene(play, decisions)
+
+
+@pytest.mark.parametrize("words", ["Vergiss das bitte", "Nein, das stimmt nicht"])
+@pytest.mark.parametrize("old", [True, False])
+def test_a_sentence_without_a_turn_from_before_the_end_changes_no_quote(words: str, old: bool) -> None:
+    async def play(room: Room) -> None:
+        if old:
+            await room.speak(room.sara.id)  # Transcribed only after the conversation has ended.
+        room.end()
+        # A second sentence arrives before Pebbo has handled the first.
+        room.write(words)
+        await room.turn(room.alex.id, TENNIS)
+        marked = room.state.with_speakers(user_messages(room.context), room.alex.id)
+        assert [m["content"] for m in marked] == ([TENNIS] if old else [words, TENNIS])
+
+    scene(play)

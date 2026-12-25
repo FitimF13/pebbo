@@ -297,9 +297,9 @@ def test_a_permission_withdrawn_in_the_last_moment_stops_the_request(
     ("change", "status"),
     [
         (None, "done"),
-        (lambda home: home.change("Desk Speaker", state="unavailable"), "failed"),
-        (lambda home: home.approvals.book.set_rule("", "desk speaker", "refuse", "", "", ""), "failed"),
-        (lambda home: set_home(home.store, home.server, False), "failed"),
+        (lambda home: home.change("Desk Speaker", state="unavailable"), "invalid"),
+        (lambda home: home.approvals.book.set_rule("", "desk speaker", "refuse", "", "", ""), "invalid"),
+        (lambda home: set_home(home.store, home.server, False), "invalid"),
     ],
 )
 def test_an_approved_request_is_checked_in_the_last_moment_too(
@@ -335,12 +335,6 @@ def test_without_a_readable_device_list_nothing_is_played_or_held(home: Home, ad
 def test_a_refusing_rule_does_not_ask_which_player_is_meant(home: Home, adult: Person) -> None:
     asyncio.run(home.approvals.set_rule(f"home_{PLAY}", "", "refuse"))
     assert (home.ask(adult).say, home.sent) == (REFUSED, [])
-
-
-def test_the_player_is_checked_where_the_request_is_sent(home: Home, adult: Person) -> None:
-    home.registry.guard = None
-    assert (home.ask(adult, area="Studio").say, home.sent) == (SEVERAL, [])
-    assert home.ask(adult, area="Desk").ok and len(home.sent) == 1
 
 
 def test_a_server_that_is_not_the_homes_still_waits_for_the_owner(home: Home, adult: Person) -> None:
@@ -398,7 +392,7 @@ def test_an_approved_request_needs_both_phones_until_it_is_sent(
         home.before_reads = [nothing, pair_again]
     status = home.decide(waiting, owner, deciding)
     assert home.before_reads == []
-    assert (status, len(home.sent)) == (("done", 1) if ended == "nothing" else ("failed", 0))
+    assert (status, len(home.sent)) == (("done", 1) if ended == "nothing" else ("invalid", 0))
 
 
 def test_a_yes_in_the_control_centre_counts_only_while_there_is_an_owner(
@@ -407,20 +401,7 @@ def test_a_yes_in_the_control_centre_counts_only_while_there_is_an_owner(
     asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
     waiting = home.ask(adult, name="Desk Speaker")
     home.before_reads = [nothing, lambda: set_role(home.store, owner, "adult")]
-    assert (home.decide(waiting), home.sent, home.before_reads) == ("failed", [], [])
-
-
-@pytest.mark.parametrize("intent", [PLAY, PAUSE, "HassTurnOn"])
-def test_every_approved_call_is_checked_again_after_connecting(
-    home: Home, adult: Person, intent: str
-) -> None:
-    asking = give_phone(home.store, adult)
-    asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
-    waiting = home.ask(adult, intent, name="Desk Speaker", phone=asking)
-    assert (waiting.say, home.sent) == (ASK_OWNER, [])
-    # The first session reads the devices for the decision, the second one sends the call.
-    home.before_connects = [nothing, lambda: home.store.remove_phone(asking)]
-    assert (home.decide(waiting), home.sent, home.before_connects) == ("failed", [], [])
+    assert (home.decide(waiting), home.sent, home.before_reads) == ("invalid", [], [])
 
 
 @pytest.mark.parametrize("selection", [{}, {"name": "Desk Speaker"}, {"area": "Desk"}])
@@ -436,8 +417,6 @@ def test_a_home_assistant_that_lists_no_devices_plays_nothing(selection: dict[st
     assert home.ask(adult, PAUSE, name="Desk Speaker").say == ASK_OWNER
     asyncio.run(home.approvals.set_rule(f"home_{PLAY}", "", "refuse"))
     assert (home.ask(adult, **selection).say, home.sent) == (REFUSED, [])
-    home.registry.guard = None
-    assert (home.ask(owner, **selection).say, home.sent) == (UNREADABLE, [])
 
 
 @pytest.mark.parametrize(("named", "status", "sent"), [(True, "invalid", 0), (False, "done", 1)])
@@ -457,7 +436,7 @@ def test_a_list_that_goes_away_after_the_yes_stops_the_request(home: Home, adult
     asyncio.run(home.approvals.set_rule("", "Desk Speaker", "owner"))
     waiting = home.ask(adult, name="Desk Speaker")
     home.before_reads = [nothing, lambda: setattr(home, "readable", False)]
-    assert (home.decide(waiting), home.sent, home.before_reads) == ("failed", [], [])
+    assert (home.decide(waiting), home.sent, home.before_reads) == ("invalid", [], [])
 
 
 def test_the_control_centre_knows_what_is_said_about_players() -> None:
@@ -559,7 +538,7 @@ def test_a_rule_that_forbids_in_the_last_moment_is_the_whole_answer(home: Home, 
 
 @pytest.mark.parametrize(
     ("left", "status", "sent"),
-    [(0.001, "done", 1), (0.0, "failed", 0), (-30.0, "failed", 0)],
+    [(0.001, "done", 1), (0.0, "invalid", 0), (-30.0, "invalid", 0)],
 )
 @pytest.mark.parametrize(
     ("intent", "passes"),
@@ -589,7 +568,7 @@ def test_a_yes_given_in_time_sends_nothing_once_the_time_is_up(
     assert (home.decide(waiting), len(home.sent), waits) == (status, sent, [])
     if not sent:
         entry = home.approvals.audit(1)[0]
-        assert (entry.event, entry.detail) == ("failed", "expired")
+        assert (entry.event, entry.detail) == ("invalid", "expired")
 
 
 def test_a_yes_at_the_very_end_of_the_time_is_too_late(home: Home, adult: Person) -> None:

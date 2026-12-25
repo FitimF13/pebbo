@@ -16,13 +16,15 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Callable, Iterable, Mapping, MutableMapping
+from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from pebbo import speech_sources
+from pebbo.languages import LANGUAGES
 from pebbo.netguard import is_home_address, is_local_address
 
 FILE_NAME = "settings.json"
@@ -30,10 +32,18 @@ VERSION = 1
 
 
 class SettingsError(ValueError):
-    """The settings cannot be used. ``problems`` are safe to show and to share."""
+    """The settings cannot be used. ``problems`` are safe to show and to share.
 
-    def __init__(self, problems: Iterable[str]) -> None:
+    ``unusable`` names the stored settings whose value is not accepted, by an earlier version's
+    rules perhaps, or lacks its other half. ``pebbo setup`` can replace or remove exactly those.
+    It is empty if something else is wrong with the file as well: setup then refuses every change.
+    ``instead`` is what to do if the file is not wrong at all, so that nobody corrects it.
+    """
+
+    def __init__(self, problems: Iterable[str], unusable: Iterable[str] = (), instead: str = "") -> None:
         self.problems = list(problems)
+        self.unusable = list(unusable)
+        self.instead = instead
         super().__init__(" ".join(self.problems))
 
 
@@ -113,6 +123,24 @@ def _model(value: str) -> str:
     return value.strip()
 
 
+def _whisper(value: str) -> str:
+    # Whether a folder is there is looked up later, and never for a path to another computer.
+    if not value.strip() or not value.isprintable() or speech_sources.unusable_whisper(value):
+        raise ValueError(
+            "must be the name of a Whisper model, a folder on this computer or "
+            f"{speech_sources.REPOSITORY_FORM}, not a network path or another address"
+        )
+    return value.strip()
+
+
+def _voice(value: str) -> str:
+    if not value.strip() or not value.isprintable() or speech_sources.unusable_voice(value):
+        raise ValueError(
+            "must be a voice of Pocket TTS or a file on this computer, not a network path or an address"
+        )
+    return value.strip()
+
+
 def _directory(value: str) -> str:
     if not Path(value).is_absolute():
         raise ValueError("must be an absolute path")
@@ -167,11 +195,12 @@ SETTINGS = {
         Setting("llm_model", _model),
         Setting("llm_base_model", _model),
         Setting("decision_model", _model, empty=True),
-        Setting("whisper_model", _model),
-        Setting("whisper_cpu_model", _model),
+        Setting("language", _one_of(*LANGUAGES)),
+        Setting("whisper_model", _whisper),
+        Setting("whisper_cpu_model", _whisper),
         Setting("whisper_device", _one_of("auto", "cuda", "cpu")),
         Setting("whisper_compute_type", _model),
-        Setting("tts_voice", _model),
+        Setting("tts_voice", _voice),
         Setting("tts_pitch", _number(0.5, 2)),
         Setting("conversation_timeout", _number(1, 600)),
         Setting("require_wake_phrase", _switch),
@@ -180,6 +209,36 @@ SETTINGS = {
         Setting("log_level", _one_of("TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL")),
     )
 }
+
+
+# The only settings that are valid together or not at all. Every other one is checked by itself.
+PAIR = ("latitude", "longitude")
+
+
+Action = Literal["set", "unset"]
+
+
+def asked_for(changes: Iterable[str], unset: Iterable[str]) -> dict[str, Action]:
+    """What the ``--set`` and ``--unset`` arguments of a call do to the settings Pebbo knows."""
+    asked: dict[str, Action] = {_normalised(name): "unset" for name in unset}
+    asked |= {_normalised(pair.partition("=")[0]): "set" for pair in changes}
+    return {name: action for name, action in asked.items() if name in SETTINGS}
+
+
+def correction(unusable: Collection[str], asked: Mapping[str, Action], action: Action) -> dict[str, Action]:
+    """The whole call that corrects ``unusable`` with ``action`` and still does what was ``asked``.
+
+    It names both halves of the pair or none. Storing both always leaves a pair and removing both
+    leaves none, while naming one can leave half a pair.
+    """
+    call = {**dict.fromkeys(unusable, action), **asked}
+    if halves := [asked[name] for name in PAIR if name in asked]:
+        agreed = len(halves) == len(PAIR) and len(set(halves)) == 1
+        wanted: Action = "set" if "set" in halves else "unset"
+        call |= dict.fromkeys(PAIR, wanted if agreed or not set(PAIR) & set(unusable) else action)
+    elif set(PAIR) & set(unusable):
+        call |= dict.fromkeys(PAIR, action)
+    return {name: call[name] for name in SETTINGS if name in call}
 
 
 def _normalised(name: str) -> str:
@@ -251,19 +310,31 @@ class SettingsFile:
             raise
 
 
-def load(data_dir: Path) -> SettingsFile:
-    """Read and check the settings file. A missing file is an empty one."""
+def load(data_dir: Path, replacing: Iterable[str] = ()) -> SettingsFile:
+    """Read and check the settings file. A missing file is an empty one.
+
+    ``replacing`` names settings the caller is about to replace or remove. A stored text or
+    number of theirs that is not accepted does not stop the file from being read: it is left out
+    of ``values``, so nothing uses it, and stays in ``document`` until the change is made. The
+    same goes for a latitude or longitude that is stored without the other one. Whatever the
+    change results in is checked completely, in :meth:`SettingsFile.changed`.
+    """
     path = data_dir / FILE_NAME
     try:
         content = path.read_bytes()
     except FileNotFoundError:
         return SettingsFile(path)
     except OSError as error:
-        raise SettingsError([f"{FILE_NAME} cannot be read ({type(error).__name__})."]) from None
-    return parse(path, content)
+        raise unreadable(path, error) from None
+    return parse(path, content, replacing)
 
 
-def parse(path: Path, content: bytes) -> SettingsFile:
+def unreadable(path: Path, error: OSError) -> SettingsError:
+    problem = f"{FILE_NAME} cannot be read ({type(error).__name__})."
+    return SettingsError([problem], instead=f"Let your user read {path}.")
+
+
+def parse(path: Path, content: bytes, replacing: Iterable[str] = ()) -> SettingsFile:
     """Check the content of a settings file that is, or will be, at ``path``."""
     try:
         # utf-8-sig: Windows editors may add a byte order mark.
@@ -272,33 +343,49 @@ def parse(path: Path, content: bytes) -> SettingsFile:
         raise SettingsError([f"{FILE_NAME} is not valid JSON (line {error.lineno})."]) from None
     except UnicodeDecodeError:
         raise SettingsError([f"{FILE_NAME} is not UTF-8 text."]) from None
-    return _parsed(path, document, True)
+    return _parsed(
+        path, document, True, {name for given in replacing for name in (given, _normalised(given))}
+    )
 
 
-def _parsed(path: Path, document: Any, exists: bool) -> SettingsFile:
+def _parsed(path: Path, document: Any, exists: bool, replacing: Collection[str] = ()) -> SettingsFile:
     stored = document.get("settings", {}) if isinstance(document, dict) else None
     if not isinstance(stored, dict):
         raise SettingsError([f"{FILE_NAME} must be a JSON object with an object named settings."])
     version = document.get("version", VERSION)
-    if not isinstance(version, int) or version > VERSION:
-        raise SettingsError([f"{FILE_NAME} was written by a newer Pebbo. Update Pebbo first."])
+    if not isinstance(version, int):
+        raise SettingsError([f"The version in {FILE_NAME} must be a whole number."])
+    if version > VERSION:
+        update = "Update Pebbo first."
+        raise SettingsError([f"{FILE_NAME} was written by a newer Pebbo. {update}"], instead=update)
     values: dict[str, str] = {}
     problems: list[str] = []
+    unusable: list[str] = []
+    by_hand = False
     for name, setting in SETTINGS.items():
         if name not in stored:
             continue
         raw = stored[name]
         if not isinstance(raw, str | int | float):
+            # No version stored this, so the file was changed by hand and is corrected by hand.
             problems.append(f"{name} must be a text or a number.")
+            by_hand = True
             continue
         try:
             values[name] = setting.check(str(raw))
         except ValueError as error:
-            problems.append(f"{name} {error}.")
-    if ("latitude" in values) != ("longitude" in values):
-        problems.append("latitude and longitude must be set together.")
+            if name not in replacing:
+                problems.append(f"{name} {error}.")
+                unusable.append(name)
+    # Whether both are stored, not whether both are accepted: an unusable half has its own problem
+    # above. While the owner replaces or removes one of them, only the result has to be a pair.
+    if sum(name in stored for name in PAIR) == 1 and not any(name in replacing for name in PAIR):
+        problems.append(f"{' and '.join(PAIR)} must be set together.")
+        # The half that is there cannot be used alone. Setup completes or removes it like the others,
+        # unless it was written by hand as something no version stored.
+        unusable += [name for name in PAIR if name in values and name not in unusable]
     if problems:
-        raise SettingsError(problems)
+        raise SettingsError(problems, () if by_hand else unusable)
     return SettingsFile(path, exists, document, values, [name for name in stored if name not in SETTINGS])
 
 

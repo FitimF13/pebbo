@@ -14,7 +14,7 @@ them in its cache. :func:`warm_up` fills that cache before the first conversatio
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from pebbo import clock
@@ -174,6 +174,8 @@ def choose_actions(
     devices: Sequence[str] = (),
     open_question: str = "",
     timeout: float = 30.0,
+    *,
+    allowed: Callable[[], bool] | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
     """Ask the model what to do after the person's last sentence. Returns ``(name, arguments)`` pairs.
 
@@ -198,7 +200,7 @@ def choose_actions(
             },
         ],
     }
-    reply = json.loads(llm_request(base_url, "/v1/chat/completions", body, timeout=timeout))
+    reply = json.loads(llm_request(base_url, "/v1/chat/completions", body, timeout=timeout, allowed=allowed))
     return parse_tool_calls(reply, strict=True)
 
 
@@ -246,7 +248,13 @@ def parse_tool_calls(reply: Any, *, strict: bool = False) -> list[tuple[str, dic
 
 
 def check_consent(
-    base_url: str, model: str, messages: Sequence[dict[str, Any]], name: str, action: str
+    base_url: str,
+    model: str,
+    messages: Sequence[dict[str, Any]],
+    name: str,
+    action: str,
+    *,
+    allowed: Callable[[], bool] | None = None,
 ) -> Consent:
     """Read the person's last sentence again: do they want ``action`` now?
 
@@ -264,7 +272,7 @@ def check_consent(
             {"role": "user", "content": f"{recent_lines(messages, name)}\n\nPebbo will jetzt: {action}"},
         ],
     }
-    reply = json.loads(llm_request(base_url, "/v1/chat/completions", body, timeout=10))
+    reply = json.loads(llm_request(base_url, "/v1/chat/completions", body, timeout=10, allowed=allowed))
     answer = json.loads(str(_message(reply).get("content") or ""))
     if not isinstance(answer, dict) or str(answer.get("meaning")) not in _MEANINGS:
         raise ValueError("The second look has no usable answer")
