@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
 import pytest
 import routine_probe
 from fake_ollama import Call, Kind, fake_ollama, tool_calls, verdict, words
 from routine_probe import DIALOGUES, TURN_OFF, TURN_ON, Later, claims_change
+
+from pebbo.chat import ChatModel
+from pebbo.store import CONFIRM_SECONDS
 
 
 def routine(trigger: dict[str, Any], tool: str = "", device: str = "", say: str = "") -> dict[str, Any]:
@@ -182,6 +186,14 @@ def test_the_probe_only_talks_to_local_models_that_answer() -> None:
 
     with fake_ollama(missing) as ollama, pytest.raises(SystemExit, match="does not answer"):
         routine_probe.main(["--base-url", ollama.url])
+
+
+def test_the_simulated_phones_outlast_an_unconfirmed_pairing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A run with a real model takes many minutes.
+    household = routine_probe.Household(ChatModel("http://127.0.0.1:1/v1", "answer", "decision"))
+    later = time.monotonic() + 2 * CONFIRM_SECONDS
+    monkeypatch.setattr("pebbo.store.steady", lambda: later)
+    assert [phone.name for phone in household.store.phones()] == list(household.phones)
 
 
 def test_claims_are_told_from_questions_and_denials() -> None:

@@ -138,7 +138,10 @@ class App:
     def phone(self, person: Person) -> dict[str, str]:
         pairing = self.control.post("/api/control/phones/pairings", json={"person_id": person.id}).json()
         reply = self.network.post("/api/app/pair", json={"code": pairing["code"], "name": "Testhandy"}).json()
-        return {"Authorization": f"Bearer {reply['token']}"}
+        headers = {"Authorization": f"Bearer {reply['token']}"}
+        # The app does this at once. Until then the phone is none to confirm on.
+        assert self.network.get("/api/app/me", headers=headers).status_code == 200
+        return headers
 
     def ask(self, person: Person, tool: str = UNLOCK, arguments: dict[str, Any] | None = None) -> int:
         """Ask for a call that is held, and return the number of its request."""

@@ -21,6 +21,7 @@ function memoryStore(initial: string | null = null): ValueStore & { value: strin
 }
 
 const paired: Fetch = async (url, init) => {
+  if (url.endsWith('/api/app/me')) return Response.json({});
   const { code, name } = JSON.parse(String(init?.body)) as { code: string; name: string };
   if (!url.endsWith('/api/app/pair') || code !== '042817') return Response.json({ detail: 'Falscher Code.' }, { status: 404 });
   return Response.json({ token: 'tok', phone: { id: 7, name }, person: { id: 2, name: 'Sara', role: 'adult' } });

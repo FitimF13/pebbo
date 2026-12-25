@@ -110,6 +110,7 @@ Safety rules:
 - "Probier es jetzt" (try it now) runs a routine once, or shows what it would do without acting.
 - Every run is logged with its trigger, the checked conditions and the actions taken.
 - Each routine has a cooldown and a daily limit.
+- What someone says as a limit holds, is read back or leads to a question. Every read-back says the days. Intervals ("every second Monday") and holidays are not possible yet: Pebbo says so and offers what works, see [routines](routines.md#what-the-format-cannot-hold-yet).
 
 Current state: teaching, confirming, pausing, trying and the run log work as described, see [routines](routines.md). Triggers are a time, sunrise or sunset, someone arriving or leaving (from voice presence only for now), and device changes reported by an integration. Calendar event triggers, push actions and requests to the other instance are still open. Pebbo points out an active routine with the same trigger while teaching. A yes counts only for the question Pebbo just asked in the same conversation. The control centre can pause, resume, approve, test and delete routines; editing a saved routine there is still open. What needs the owner can also be approved in the chat of the owner's paired phone while teaching it, see [safety rules](routines.md#safety-rules).
 
@@ -170,6 +171,7 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 - **Content:** chat with Pebbo (text and voice), reminders, memories, routines, approvals, people and settings, and switching between home and office.
 - **Pairing:** the app connects to any self-hosted Pebbo by scanning a QR code shown in the settings. There is no central Pebbo account or server.
 - **Status:** the app pairs on the home network and has the text chat, reminders, approvals, memories and settings, among them how Pebbo reaches the person, in German and English, with the platforms' own tabs, headers and buttons (decision 102). It is not checked on a device yet. Push, the relay and the App Store release are still open. See [phone app](phone.md).
+- **Pairing codes:** the core decides how long a code is valid, not the clock of the browser or the phone. Setting the computer's clock back does not revive a code, setting it forward can end one early. A code that is over stays so. The control centre says for whom and why, also after the page was loaded again, the phone only that the code cannot be used. If the connection breaks off while pairing, the phone says whether it is paired, and no half-finished pairing is left (decision 163). See [when a code ends](phone.md#when-a-code-ends).
 - **Demo:** without a Pebbo, the app can be tried with made-up data, offline and without an account (decision 162). It says so on every tab and leaves nothing behind. See [trying the app without a Pebbo](phone.md#trying-the-app-without-a-pebbo).
 - **Away from home:** works through the relay. Lock-screen notifications use neutral text and the content is end-to-end encrypted.
 - **Distribution:**

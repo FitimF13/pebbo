@@ -85,13 +85,19 @@ class Voices:
     def __init__(self) -> None:
         self.unclear: set[int] = set()
         self.waiting: dict[int, threading.Event] = {}
+        # One entry for each identification that waits for such an event right now.
+        self.held: list[int] = []
         # Whom Pebbo learned from which fingerprint.
         self.learned: list[tuple[int, np.ndarray]] = []
 
     def identify(self, samples: np.ndarray) -> Identification | None:
         level = round(float(np.median(samples)) * 10)
         if level in self.waiting:
-            assert self.waiting[level].wait(10)
+            self.held.append(level)
+            try:
+                assert self.waiting[level].wait(10)
+            finally:
+                self.held.remove(level)
         if len(samples) < SAMPLE_RATE * MIN_SECONDS:
             return None
         # Every voice has its own fingerprint, and audio of several voices a mix of them.
@@ -181,6 +187,8 @@ class Room:
         self.alex = Voices.enrol(self.store, self.store.add_person("Alex", "adult"))
         self.voices = Voices()
         self.state = ConversationState(self.store, self.voices)  # type: ignore[arg-type]
+        self._settled = self.state.settled
+        self.state.settled = self._heard  # type: ignore[method-assign]
         # Seconds of silence the test lets pass.
         self.silence = 0.0
         self.tap = SpeakerTap(self.state, clock=lambda: time.monotonic() + self.silence)
@@ -216,6 +224,20 @@ class Room:
         self.tap.push_frame = push  # type: ignore[method-assign,assignment]
         self.personal.push_frame = self._send  # type: ignore[method-assign,assignment]
         self.gate.push_frame = speak  # type: ignore[method-assign,assignment]
+
+    async def _heard(self, timeout: float = 0.6) -> None:
+        """Where Pebbo waits for the identification, only one the test holds back can be too late.
+
+        On a busy computer even the stand-in can take longer than the 0.6 s. A turn that has nothing
+        to do with this would then come from someone unknown.
+        """
+
+        async def others() -> None:
+            while sum(not task.done() for task in self.state._identifying) > len(self.voices.held):
+                await asyncio.sleep(0.02)
+
+        await asyncio.wait_for(others(), 10)
+        await self._settled(timeout)
 
     async def _send(self, frame: Frame, _direction: FrameDirection = FrameDirection.DOWNSTREAM) -> None:
         if isinstance(frame, LLMContextFrame):
@@ -399,6 +421,25 @@ def test_each_speaker_gets_only_their_own_words() -> None:
     assert room.quotes(room.sara) == [f"Sara sagte: «{COFFEE}»"]
     assert room.quotes(room.alex) == [f"Alex sagte: «{TENNIS}»"]
     assert not any("Pfefferminz" in m.text or "Schön" in m.text for m in room.store.all_memories())
+
+
+def test_a_busy_computer_makes_nobody_a_guest_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An identification slower than the 0.6 s Pebbo waits only matters where a test holds it back."""
+    identify = Voices.identify
+
+    def slowly(voices: Voices, samples: np.ndarray) -> Identification | None:
+        time.sleep(0.8)
+        return identify(voices, samples)
+
+    monkeypatch.setattr(Voices, "identify", slowly)
+
+    async def play(room: Room) -> None:
+        await room.speak(room.sara.id)
+        room.write(COFFEE)
+        await room.handle()
+        assert room.state.person == room.sara and room.state.turns[-1].acts_for == room.sara.id
+
+    scene(play)
 
 
 def test_a_voice_identified_after_its_turn_was_handled_is_not_the_person_before() -> None:

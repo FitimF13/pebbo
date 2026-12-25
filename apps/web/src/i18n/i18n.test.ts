@@ -79,7 +79,7 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
     // The field for a new token gets the focus too. It is empty then.
     ['integrations.token', integrations.newToken],
     // The focus goes back to such a button after "no".
-    ...[common.remove, common.delete, phones.unpair, instances.disconnect].map((action): [string, string] => [
+    ...[common.remove, common.delete, phones.unpair, phones.endCode, instances.disconnect].map((action): [string, string] => [
       `button.${action}`,
       `${actionOn(action, name)}, ${spoken.button}`,
     ]),
@@ -101,7 +101,7 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
         },
         calendar: calendarTexts,
         devices: { renamed: devices.renamed, paired: devices.paired, waiting: devices.waiting, question: devices.removeQuestion },
-        phones: { unpaired: phones.unpaired, over: phones.codeOver, question: phones.unpairQuestion, code: phones.codeFor },
+        phones: { unpaired: phones.unpaired, over: phones.codeEnded, question: phones.unpairQuestion, endQuestion: phones.endCodeQuestion, code: phones.codeFor },
         integrations: {
           added: integrations.added,
           addedOnly: integrations.addedOnly,
@@ -330,6 +330,18 @@ describe('errors of the core', () => {
     const error = new CoreError(400, message);
     expect(errorMessage('de', de, error)).toEqual({ kind: 'generic', text: message });
     const said = errorMessage('en', en, error);
+    expect(said.original).toBeUndefined();
+    expect(said.text).not.toBe(message);
+  });
+
+  // What the format of a routine cannot hold yet.
+  test.each([
+    'Eine Grenze pro Woche kann ich noch nicht. Ein kleineres Tageslimit geht, zum Beispiel einmal am Tag. Wie oft am Tag soll die Routine höchstens laufen?',
+    'Abstände wie «jeden zweiten Montag» oder «alle zwei Stunden» kann ich noch nicht. Feste Wochentage gehen, zum Beispiel jeden Montag. Wann soll die Routine laufen?',
+    'Feiertage, Ferien und einzelne Kalendertage kenne ich noch nicht. Feste Wochentage gehen, zum Beispiel Montag bis Freitag. Wann soll die Routine laufen?',
+    'Eine Bedingung habe ich nicht verstanden.',
+  ])('about intervals and holidays are translated: %s', (message) => {
+    const said = errorMessage('en', en, new CoreError(400, message));
     expect(said.original).toBeUndefined();
     expect(said.text).not.toBe(message);
   });
