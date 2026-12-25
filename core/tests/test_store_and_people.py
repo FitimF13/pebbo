@@ -231,7 +231,7 @@ class LearningRecorder:
 
 async def say_something(state: ConversationState) -> None:
     state.identify_in_background(np.zeros(32_000, dtype=np.float32))
-    await state.settled()
+    await state.settled(10)
 
 
 def test_young_voiceprints_learn_from_every_matching_turn(store: Store) -> None:
