@@ -31,6 +31,8 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pebbo.calendars.storage import calendar_book
 from pebbo.config import VoiceConfig
 from pebbo.local_http import fetch
+from pebbo.providers.foreign import Foreign
+from pebbo.providers.service import providers_for
 from pebbo.routines.model import ROUTINE_TOOLS
 from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolRegistry, ToolResult
@@ -167,6 +169,8 @@ class _Session:
     # numbers of removed phones and people away again, a token is never given out twice.
     pairing: str
     history: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=HISTORY_MESSAGES))
+    # Which of the answers a provider gave. What decides never gets those.
+    foreign: Foreign = field(default_factory=Foreign)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -253,7 +257,8 @@ class TextChat:
             state.people_in_conversation.add(person.id)
             logger.log(TRANSCRIPT_LEVEL, "App message: {}", text)
             withdraw_if_asked(self._store, person, text)
-            messages = [*session.history, {"role": "user", "content": text}]
+            turn = {"role": "user", "content": text}
+            messages = [*session.history, turn]
             model = self._model()
             agent = ActionAgent(
                 state,
@@ -264,7 +269,7 @@ class TextChat:
                 origin=f"phone:{phone_id}",
                 pairing=pairing,
             )
-            initial: list[Any] = [dict(message) for message in messages]
+            initial: list[Any] = [dict(message) for message in session.foreign.marked(messages)]
             context = LLMContext(messages=initial)
             extra = await agent.source_context(person)
             current = require_pairing()
@@ -280,23 +285,36 @@ class TextChat:
                     raise PermissionError
                 return complete(model.base_url, model.model, prompt, allowed=allowed)
 
-            # Deciding and answering run at the same time, as in the voice conversation.
-            results, answer = await asyncio.gather(
-                agent.act(person, messages, calendar=calendar),
-                asyncio.to_thread(write_answer),
-                return_exceptions=True,
+            from_outside = False
+
+            async def answering() -> tuple[str, str]:
+                nonlocal from_outside
+                # The one place before the model at home gets the question (decision 166).
+                asked = await providers_for(self._store).ask(person, text, allowed=allowed)
+                from_outside = bool(asked.answer)
+                return asked.answer or await asyncio.to_thread(write_answer), asked.note
+
+            decided_by = agent.act(
+                person,
+                session.foreign.left_out(messages),
+                after_foreign=session.foreign.just_answered(messages),
+                calendar=calendar,
             )
+
+            # Deciding and answering run at the same time, as in the voice conversation.
+            answered, results = await asyncio.gather(answering(), decided_by, return_exceptions=True)
             if require_pairing().role != person.role:
                 return ChatReply(ROLE_CHANGED, "neutral", [])
             if isinstance(results, BaseException):
                 logger.warning("The action agent failed for the app: {}", type(results).__name__)
                 results = [("decision", UNDECIDED)]
-            if isinstance(answer, BaseException):
-                logger.warning("The language model did not answer the app: {}", type(answer).__name__)
+            if isinstance(answered, BaseException):
+                logger.warning("The language model did not answer the app: {}", type(answered).__name__)
                 if not any(result.say for _name, result in results):
-                    raise ChatUnavailable from answer
+                    raise ChatUnavailable from answered
                 # The tools did run. An error would make the person ask for the same thing twice.
-                answer = ""
+                answered = "", ""
+            answer, outside_note = answered
             actions = confirmation_sentences(results)
             emotion, rest = split_emotion(answer)
             # The same cleaning as before speech: no stage directions, emojis or markdown.
@@ -308,6 +326,8 @@ class TextChat:
                 answer_text = " ".join(answers)
                 actions = [sentence for sentence in actions if sentence not in answers]
             notes = [_NOTES[r.outcome] for _name, r in results if not r.say and r.outcome in _NOTES]
+            if outside_note and answer_text and not answers:
+                notes.append(outside_note)
             waiting = "" if answers else _open_note(state, person)
             if waiting:
                 if NOTHING_DONE in notes:
@@ -320,6 +340,8 @@ class TextChat:
             said = " ".join([answer_text, *actions]).strip()
             if require_pairing().role != person.role:
                 return ChatReply(ROLE_CHANGED, "neutral", [])
-            session.history.append({"role": "user", "content": text})
+            if from_outside and answer_text and not answers:
+                session.foreign.note(turn, answer_text)
+            session.history.append(turn)
             session.history.append({"role": "assistant", "content": said})
             return ChatReply(answer_text, emotion if emotion in EMOTIONS else "neutral", actions)

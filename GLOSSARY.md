@@ -47,8 +47,12 @@ A device through which people see and talk to Pebbo, such as the desk robot or t
 _Avoid_: Client, terminal, satellite
 
 **Compute worker**:
-Optional extra hardware or an external provider that an instance uses for heavier thinking or speech.
+Optional extra hardware that an instance uses for heavier thinking or speech.
 _Avoid_: Node, GPU server
+
+**Outside provider**:
+A language model on the internet that may answer a question, only for a person who consented and only while the owner has it switched on. The person asks for it in the same sentence, or has turned on the second switch, which lets hard questions go by themselves.
+_Avoid_: Cloud, external AI
 
 **Home stack**:
 The Home Assistant and Music Assistant that Pebbo installs and runs itself for an instance, in containers that only the instance's computer reaches and that have no way to the internet. An owner who already runs Home Assistant connects that one instead.

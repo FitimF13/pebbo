@@ -265,7 +265,8 @@ class ConversationState:
     # outlast the conversation and end with the connection. A phone's chat has none.
     timers: LocalTimers | None = field(default=None, repr=False, compare=False)
     # Whether speech that ends now, and speech that was heard out before, may still say who is
-    # there (``run_conversation``). ``None``, as for the PC app: always.
+    # there (``run_conversation``). ``None``, as for the PC app: always. The first also decides
+    # whether a question may still go to a provider (``pebbo.providers.voice``).
     allowed: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
     heard_out: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
     _voices: list[Voice] = field(default_factory=list)
