@@ -21,7 +21,7 @@ from voice_stage import LIGHT, Stage
 
 from pebbo.routines.tools import SAVE_QUESTION
 from pebbo.tools.mcp import DONE
-from pebbo.voice import backchannel, speaker_tap
+from pebbo.voice import backchannel
 from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame, AnnouncementStopFrame
 from pebbo.voice.assistant import (
     WORD_MISSING,
@@ -73,8 +73,6 @@ async def reminded(stage: Stage, seconds: float = 0.6, text: str = REMINDER) -> 
     said = stage.remind(text)
     await stage.until(lambda: stage.announced > before and stage.speaking)
     stage.sentence_seconds = usual
-    # Every part of the pipeline knows by then that Pebbo speaks.
-    await asyncio.sleep(0.1)
     return said  # type: ignore[return-value]
 
 
@@ -407,13 +405,9 @@ def test_a_yes_after_a_reminder_does_not_answer_the_question_before_it(play: Pla
 
 @pytest.mark.parametrize("echo", ["Quittenmus einkochen", "Quittenmus.", "Erinnern Quittenmus einkochen, ja"])
 @pytest.mark.parametrize("remembered", [8.0, 0.0], ids=["", "long reminder"])
-def test_the_echo_of_a_reminder_never_becomes_a_turn(
-    play: Play, monkeypatch: pytest.MonkeyPatch, echo: str, remembered: float
-) -> None:
+def test_the_echo_of_a_reminder_never_becomes_a_turn(play: Play, echo: str, remembered: float) -> None:
     async def scene(stage: Stage) -> None:
         before = len(stage.turns())
-        # What Sara says later is a new utterance, not one with the voice that was heard before.
-        monkeypatch.setattr(speaker_tap, "JOIN_SECONDS", 0.1)
         # What Pebbo said is remembered for a while. A reminder can be longer than that.
         stage.memory_seconds(remembered)
         reminder = await reminded(stage)
@@ -451,44 +445,60 @@ def test_what_someone_else_says_over_a_reminder_is_their_own_turn(play: Play) ->
     play(scene)
 
 
+class LateStops:
+    """On a busy computer the stop of an announcement is still on its way back when the words are
+    already being sorted."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.stops: list[tuple[PersonalContext, Frame, FrameDirection]] = []
+        self._monkeypatch = monkeypatch
+        self._queue = queue = PersonalContext.queue_frame
+
+        async def on_its_way(
+            context: PersonalContext,
+            frame: Frame,
+            direction: FrameDirection = FrameDirection.DOWNSTREAM,
+            callback: Any = None,
+        ) -> None:
+            if isinstance(frame, AnnouncementStopFrame):
+                self.stops.append((context, frame, direction))
+            else:
+                await queue(context, frame, direction, callback)
+
+        monkeypatch.setattr(PersonalContext, "queue_frame", on_its_way)
+
+    def meet_the_words(self) -> None:
+        """The stops arrive while the next words are handled."""
+        handle = TranscriptTurnStopStrategy._handle_transcription
+
+        async def meets(strategy: TranscriptTurnStopStrategy, frame: TranscriptionFrame) -> None:
+            stops, self.stops = self.stops, []
+            for context, stop, direction in stops:
+                await self._queue(context, stop, direction)
+                await asyncio.sleep(0.1)
+            await handle(strategy, frame)
+
+        self._monkeypatch.setattr(TranscriptTurnStopStrategy, "_handle_transcription", meets)
+
+
 @pytest.mark.parametrize(
     "said", ["Wie spät ist es eigentlich?", "Quittenmus einkochen"], ids=["turn", "echo"]
 )
 def test_a_late_stop_of_a_reminder_loses_nothing_that_was_said(
     play: Play, monkeypatch: pytest.MonkeyPatch, said: str
 ) -> None:
-    """On a busy computer the stop is still on its way back when the words are already sorted."""
-    late: list[tuple[PersonalContext, Frame, FrameDirection]] = []
-    queue, handle = PersonalContext.queue_frame, TranscriptTurnStopStrategy._handle_transcription
-
-    async def on_its_way(
-        self: PersonalContext,
-        frame: Frame,
-        direction: FrameDirection = FrameDirection.DOWNSTREAM,
-        callback: Any = None,
-    ) -> None:
-        if isinstance(frame, AnnouncementStopFrame):
-            late.append((self, frame, direction))
-        else:
-            await queue(self, frame, direction, callback)
-
-    async def meets_the_stop(self: TranscriptTurnStopStrategy, frame: TranscriptionFrame) -> None:
-        for context, stop, direction in late:
-            await queue(context, stop, direction)
-            await asyncio.sleep(0.1)
-        await handle(self, frame)
+    late = LateStops(monkeypatch)
 
     async def scene(stage: Stage) -> None:
         before = len(stage.turns())
         await spoken_over(stage, REMINDER, late=False)
-        await stage.until(lambda: len(late) == 1)
-        monkeypatch.setattr(TranscriptTurnStopStrategy, "_handle_transcription", meets_the_stop)
+        await stage.until(lambda: len(late.stops) == 1)
+        late.meet_the_words()
         await stage.transcript(said)
-        late.clear()
         await stage.silence()
+        assert late.stops == []
         assert stage.turns()[before:] == ([] if "Quittenmus" in said else [said])
 
-    monkeypatch.setattr(PersonalContext, "queue_frame", on_its_way)
     play(scene)
 
 

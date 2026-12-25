@@ -26,7 +26,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from typing import Any, Literal
 
@@ -35,14 +35,19 @@ from pebbo.routines.engine import Firing, RoutineEngine, approved
 from pebbo.routines.model import (
     ACTION_TYPES,
     CONDITION_TYPES,
+    DEFAULT_COOLDOWN_MINUTES,
+    DEFAULT_DAILY_LIMIT,
     ROUTINE_TOOLS,
     TRIGGER_TYPES,
     RoutineError,
+    UnclearField,
     describe,
     describe_limits,
     limits,
     normalise,
     people_referenced,
+    refuse_lost_limits,
+    short_days,
 )
 from pebbo.routines.schedule import fold_label, next_occurrence
 from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, routine_book
@@ -274,11 +279,30 @@ def fit_arguments(arguments: dict[str, Any], parameters: dict[str, Any]) -> dict
 
 
 def _parts(routine: Routine) -> dict[str, Any]:
+    """Give the structurer a draft it can copy without reinterpreting stored day indices."""
+    names = short_days()
+    trigger = routine.trigger.copy()
+    if "weekdays" in trigger:
+        trigger["weekdays"] = [names[day] for day in trigger["weekdays"]]
+    conditions = [condition.copy() for condition in routine.conditions]
+    for condition in conditions:
+        if condition["type"] == "weekday":
+            condition["days"] = [names[day] for day in condition["days"]]
+    # Limits other than the usual ones were agreed on, so a change of something else has to keep them.
+    agreed = {
+        name: value
+        for name, value, usual in (
+            ("cooldown_minutes", routine.cooldown_minutes, DEFAULT_COOLDOWN_MINUTES),
+            ("daily_limit", routine.daily_limit, DEFAULT_DAILY_LIMIT),
+        )
+        if value != usual
+    }
     return {
-        "trigger": routine.trigger,
-        "conditions": routine.conditions,
+        "trigger": trigger,
+        "conditions": conditions,
         "actions": routine.actions,
         "report": routine.report,
+        **agreed,
     }
 
 
@@ -419,7 +443,7 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         return ToolResult(f"Welche Routine meinst du: {' oder '.join(names)}?", ok=False, outcome="ambiguous")
 
     async def structured(
-        context: ToolContext, arguments: dict[str, Any], draft: Routine | None
+        context: ToolContext, arguments: dict[str, Any], draft: Routine | None, refused: str
     ) -> dict[str, Any] | None:
         if arguments.get("trigger") or structure is None:
             return arguments
@@ -443,18 +467,24 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         if not allowed():
             return None
         filled = await structure(
-            RoutineRequest(text, person.name, said, fields, tools, devices, allowed=allowed), TEACH_SCHEMA
+            RoutineRequest(text, person.name, said, fields, refused, tools, devices, allowed=allowed),
+            TEACH_SCHEMA,
         )
         if filled is None:
             return None
-        actions = filled.get("actions")
+        return {**filled, "text": said or text}
+
+    def fit_actions(actions: Any) -> None:
         for action in actions if isinstance(actions, list) else [actions]:
             if not isinstance(action, dict) or not isinstance(action.get("arguments"), dict):
                 continue
             tool = registry.get(str(action.get("tool", "")))
             if tool is not None:
                 action["arguments"] = fit_arguments(action["arguments"], tool.parameters)
-        return {**filled, "text": said or text}
+
+    def tool_fields(name: str) -> Collection[str]:
+        tool = registry.get(name)
+        return tool.parameters.get("properties") or () if tool is not None else ()
 
     async def check_devices(context: ToolContext, parts: Sequence[dict[str, Any]]) -> None:
         """Refuse a routine that waits for a device state nobody reports: it would never run."""
@@ -473,28 +503,28 @@ def register_routine_tools(registry: ToolRegistry, structure: Structurer | None 
         draft = open_draft(context, person)
         # From here on a yes to the old version saves nothing, also while the model still thinks.
         talk.moved_on(talk.question)
+        refused, talk.refused = talk.refused, ""
         try:
-            filled = await structured(context, arguments, draft)
+            filled = await structured(context, arguments, draft, refused)
             if talk.ended or not context.stands():
                 return ToolResult(ok=False, outcome="cut off")
             if filled is None:
                 return ToolResult(NOT_UNDERSTOOD, ok=False, outcome="incomplete")
+            # Before anything the model sent is left out.
+            refuse_lost_limits(filled, tool_fields)
+            if filled is not arguments:
+                fit_actions(filled.get("actions"))
             arguments = filled
-            trigger, conditions, actions = normalise(
-                arguments.get("trigger"),
-                arguments.get("conditions"),
-                arguments.get("actions"),
-                store,
-                person,
-                registry.preview,
-            )
+            trigger, conditions, actions = normalise(arguments, store, person, registry.preview)
+            cooldown, daily = limits(arguments.get("cooldown_minutes"), arguments.get("daily_limit"))
             await check_devices(context, [trigger, *conditions])
         except RoutineError as error:
+            if isinstance(error, UnclearField):
+                talk.refused = f"{error}"
             return ToolResult(f"{error}", ok=False, outcome="incomplete")
         if talk.ended or not context.stands():
             return ToolResult(ok=False, outcome="cut off")
         book = routine_book(store)
-        cooldown, daily = limits(arguments.get("cooldown_minutes"), arguments.get("daily_limit"))
         needs_owner = _needs_owner(
             registry, person, trigger, conditions, actions, flag(arguments, "affects_others")
         )
@@ -913,12 +943,17 @@ TEACH_PARAMETERS: dict[str, Any] = {
                     "type": "array",
                     "items": {"type": "string"},
                     "description": (
-                        "Wochentage wie Mo, Di, Mi, Do, Fr, Sa, So oder werktags; leer heisst täglich"
+                        "Nur bei time, sunrise oder sunset: Mo, Di, Mi, Do, Fr, Sa, So (1 bis 7) oder "
+                        "werktags. Für täglich weglassen oder []. Bei arrive, leave oder device gehören "
+                        "Tage in eine Bedingung weekday."
                     ),
                 },
                 "offset_minutes": {
                     "type": "integer",
-                    "description": "Bei sunrise oder sunset: Minuten danach (positiv) oder davor (negativ)",
+                    "description": (
+                        "Bei sunrise oder sunset: Minuten danach (positiv) oder davor (negativ), "
+                        "-720 bis 720, sonst leer"
+                    ),
                 },
                 "who": {
                     "type": "string",
@@ -949,7 +984,11 @@ TEACH_PARAMETERS: dict[str, Any] = {
                             "someone_home: jemand ist da; device_state: ein Gerät hat einen Zustand"
                         ),
                     },
-                    "days": {"type": "array", "items": {"type": "string"}, "description": "Bei weekday"},
+                    "days": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Nur bei weekday: die erlaubten Tage, z. B. Mo, Fr oder Wochenende.",
+                    },
                     "from": {"type": "string", "description": "Bei time_window: HH:MM"},
                     "to": {"type": "string", "description": "Bei time_window: HH:MM"},
                     "who": {
@@ -977,7 +1016,10 @@ TEACH_PARAMETERS: dict[str, Any] = {
                         ),
                     },
                     "text": {"type": "string", "description": "Bei say und remind: der Text"},
-                    "in_minutes": {"type": "integer", "description": "Bei remind: wie viele Minuten später"},
+                    "in_minutes": {
+                        "type": "integer",
+                        "description": "Bei remind: wie viele Minuten später, 0 bis 1440, sonst leer",
+                    },
                     "tool": {"type": "string", "description": "Bei tool: der Name des Werkzeugs"},
                     "arguments": {"type": "object", "description": "Bei tool: die Argumente des Werkzeugs"},
                     "spoken": {
@@ -1002,9 +1044,14 @@ TEACH_PARAMETERS: dict[str, Any] = {
         },
         "cooldown_minutes": {
             "type": "integer",
-            "description": "Mindestabstand zwischen zwei Läufen, sonst leer",
+            "description": (
+                "Mindestabstand zwischen zwei Läufen in Minuten, 0 bis 10080. Nicht genannt: leer, nicht 0"
+            ),
         },
-        "daily_limit": {"type": "integer", "description": "Höchstens so oft pro Tag, sonst leer"},
+        "daily_limit": {
+            "type": "integer",
+            "description": "Höchstens so oft pro Tag, 1 bis 100. Nicht genannt: leer, nicht 0",
+        },
     },
     "required": ["name", "trigger", "actions"],
 }

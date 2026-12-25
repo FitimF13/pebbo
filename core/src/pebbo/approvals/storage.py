@@ -30,7 +30,8 @@ POLICIES: tuple[Policy, ...] = ("allow", "confirm", "owner", "refuse")
 
 # pending: waits for the approver. executing: approved and running, which uses the approval up.
 # done and failed: it ran. denied: the approver or the owner said no. revoked: the person who
-# asked withdrew it. expired: nobody decided in time. invalid: something it was bound to changed.
+# asked withdrew it. expired: nobody decided in time. invalid: something it was bound to changed
+# before the call was sent, so nothing ran.
 Status = Literal["pending", "executing", "done", "failed", "denied", "revoked", "expired", "invalid"]
 CLOSED: tuple[Status, ...] = ("done", "failed", "denied", "revoked", "expired", "invalid")
 

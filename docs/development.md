@@ -71,11 +71,15 @@ The body firmware is not part of `pnpm check`, because it needs ESP-IDF and down
 
 ```sh
 python hardware/firmware/build_firmware.py --core http://127.0.0.1:8100
+python hardware/firmware/notices.py --build hardware/firmware/build/xiaozhi
+python hardware/firmware/read_build.py --build hardware/firmware/build/xiaozhi --check
 ```
 
-The printed case has an offline check of its STL files, `hardware/case/check_print.py`. The tests cover the check itself, on synthetic solids and changed copies of the parts, so they pass although the supplied parts are defective. For the state of the parts, run the check: it ends with 0 only if nothing failed and nothing stayed open. The [print list](../hardware/print-list.md) names both, and a test fails if the names differ from the check. So after a change to `pebbo_case.py`, export the parts again, run the check and update the list, which also says [what a source has to offer](../hardware/print-list.md#for-a-new-export). `check_fit.py` and the export need build123d, which is not a dependency of the core.
+The second command compares the build offline with the image for which the [licence notices](../hardware/firmware/notices/README.md) were checked. It stops at every new object file. The third reads the build's own records again and stops if the headers read, those with code in the image, or the wording of a licence text differ, or if the notice of a source file is not in the entry of its object. Before an image is passed on, both `read_build.py --build ... --check` and `notices.py --build ... --release` must succeed for its build. Neither runs the other. The latter fails while a point is open or a licence is only recorded as a finding. Accepting a finding or choosing between offered licences needs a decision and a change of the check.
 
-To update a component, change its version in `hardware/firmware/xiaozhi/idf_component.yml`, delete `dependencies.lock` in the build folder, let `idf.py reconfigure` write a new one and copy it back. Take only versions that have been public for at least 7 days, and check licence and network code again.
+To update a component, change its version in `hardware/firmware/xiaozhi/idf_component.yml`, delete `dependencies.lock` in the build folder, let `idf.py reconfigure` write a new one and copy it back. Take only versions that have been public for at least 7 days, and check licence and network code again. The tests fail until the [notices](../hardware/firmware/notices/README.md) name the new version.
+
+The printed case has an offline check of its STL files, `hardware/case/check_print.py`. The tests cover the check itself, on synthetic solids and changed copies of the parts, so they pass although the supplied parts are defective. For the state of the parts, run the check: it ends with 0 only if nothing failed and nothing stayed open. The [print list](../hardware/print-list.md) names both, and a test fails if the names differ from the check. So after a change to `pebbo_case.py`, export the parts again, run the check and update the list, which also says [what a source has to offer](../hardware/print-list.md#for-a-new-export). `check_fit.py` and the export need build123d, which is not a dependency of the core.
 
 ## Run locally
 
@@ -162,7 +166,8 @@ The running core has its own guard as well (`core/src/pebbo/netguard.py`): it bl
 
 - Each step of the person waits until the pipeline has handled the one before. Voice detection overtakes a transcript that is still on its way, so to test that order, send the transcript after the speech that overtakes it.
 - `Stage.silence()` sends a marker through the whole pipeline before each look. Do not wait for a fixed time instead: on Windows an `asyncio.sleep` below 16 ms takes no time while the event loop is busy.
-- A test about how long someone may take stops `Stage.clock` and lets time pass with `advance()`. The clock covers the pause after an unfinished sentence, the wait for a transcript and Pipecat's own limits for a turn. The time limits for model requests still run in real time.
+- A test about how long someone may take stops `Stage.clock` and lets time pass with `advance()`. The clock covers the pause after an unfinished sentence, the wait for a transcript, Pipecat's own limits for a turn, the pause after a stop word that may mean a timer (`pebbo.voice.timer_stop`) and, in `pebbo.voice.wake`, how long Pebbo stays awake after a goodbye and the 4 seconds in which "Hey" and "Pebbo" still make one call. The time limits for model requests still run in real time.
+- Code that waits for the person in a module the clock does not cover yet gets that module into `Clock.rules`, and its scene stops the clock. Do not shorten the wait for the test and sleep through it instead: such a scene passes or fails with the load of the computer. A scene that is not about the length of a wait may still shorten it, as the timer scenes do with the pause after a stop word.
 
 ### Browser tests of the home stack
 

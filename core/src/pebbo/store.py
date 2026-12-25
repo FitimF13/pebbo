@@ -433,10 +433,14 @@ class Store:
         *,
         epoch: int | None = None,
         replaces: Memory | None = None,
+        duplicates: Sequence[Memory] = (),
     ) -> Memory:
         """Keep a memory, raising MemoryChanged if its replacement target has changed.
 
-        With ``epoch``, raises ``LookupError`` if this number's voice was deleted since.
+        ``replaces`` is the entry of the same person that goes for it, and ``duplicates`` are other
+        entries that go with that one, such as the same text stored twice. All of it happens or
+        nothing, and each entry must still be stored as it was read. With ``epoch``, raises
+        ``LookupError`` if this number's voice was deleted since.
         """
         text = " ".join(text.split())
         if not text:
@@ -444,8 +448,9 @@ class Store:
         now = time.time()
         with self._lock, self._db:
             self.check_voice_epoch_locked(person_id, epoch)
-            if replaces is not None and (replaces.person_id != person_id or not self._delete_same(replaces)):
-                raise MemoryChanged
+            for old in ([replaces] if replaces is not None else []) + list(duplicates):
+                if old.person_id != person_id or not self._delete_same(old):
+                    raise MemoryChanged
             cursor = self._db.execute(
                 "INSERT INTO memories (person_id, kind, text, source, created_at) VALUES (?, ?, ?, ?, ?)",
                 (person_id, kind, text, source, now),
@@ -479,11 +484,14 @@ class Store:
             return [self._memory(row) for row in rows]
 
     def facts(self, person_id: int | None) -> list[Memory]:
-        """Facts and preferences of one person, newest first, however many summaries there are."""
+        """Every fact and preference of one person, newest first, however many summaries there are.
+
+        All of them: a correction may name a fact that is older than what a prompt shows.
+        """
         with self._lock:
             rows = self._db.execute(
                 "SELECT * FROM memories WHERE person_id IS ? AND kind != 'summary' "
-                "ORDER BY created_at DESC, id DESC LIMIT 200",
+                "ORDER BY created_at DESC, id DESC",
                 (person_id,),
             ).fetchall()
             return [self._memory(row) for row in rows]

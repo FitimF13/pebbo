@@ -29,7 +29,7 @@ from test_turn_speakers import (
 
 from pebbo.store import QUOTED_SUMMARY, Memory, Person
 from pebbo.tools.memory import NOTHING_FORGOTTEN, ONE_AT_A_TIME
-from pebbo.tools.registry import GUEST_UNKNOWN
+from pebbo.tools.registry import VOICE_UNSURE
 
 __all__ = ["decisions", "patient", "slow"]  # Fixtures.
 
@@ -118,7 +118,8 @@ def test_after_a_late_text_of_someone_else_das_is_not_certain(decisions: Decisio
         await room.handle()
         await room.acted()
         await room.answer()
-        for expected in (GUEST_UNKNOWN, NOT_CLEAR):
+        # Her own voice is the guess, but the words may be the guest's.
+        for expected in (VOICE_UNSURE, NOT_CLEAR):
             decisions.next = forget("zuletzt")
             if expected is NOT_CLEAR:  # Said again, it is surely hers. Still a guest spoke in between.
                 room.silence += 6

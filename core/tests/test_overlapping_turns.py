@@ -55,16 +55,18 @@ class Slow(Decisions):
         super().__init__(monkeypatch)
         self.scripts: dict[str, tuple[Actions, threading.Event | None]] = {}
         self.asked: list[str] = []
-        self.done = 0
+        # The sentences that were decided on, with all that followed from it.
+        self.done: list[str] = []
         act = ActionAgent.act
 
-        async def counted(agent: ActionAgent, *args: Any, **options: Any) -> Any:
+        async def noted(agent: ActionAgent, person: Any, messages: Any, *args: Any, **options: Any) -> Any:
+            text = str(messages[-1]["content"])
             try:
-                return await act(agent, *args, **options)
+                return await act(agent, person, messages, *args, **options)
             finally:
-                self.done += 1
+                self.done.append(text)
 
-        monkeypatch.setattr(ActionAgent, "act", counted)
+        monkeypatch.setattr(ActionAgent, "act", noted)
 
     def _choose(self, _url: str, _model: str, _tools: Any, messages: Any, *_known: Any, **_: Any) -> Actions:
         actions, event = self.scripts.get(str(messages[-1]["content"]), ([], None))
@@ -252,10 +254,12 @@ async def remember(room: Room, slow: Slow, who: int, fact: str) -> None:
 
 async def decided(slow: Slow, event: threading.Event) -> None:
     """Let one decision come in, and what follows from it happen, while others still wait."""
-    done = slow.done
+    # Another sentence without a wait of its own may be done meanwhile. It does not count.
+    (text,) = [text for text, (_actions, waits) in slow.scripts.items() if waits is event]
+    done = slow.done.count(text)
     event.set()
     async with asyncio.timeout(10):
-        while slow.done == done:
+        while slow.done.count(text) == done:
             await asyncio.sleep(0.001)
 
 

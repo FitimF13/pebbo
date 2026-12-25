@@ -35,9 +35,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pebbo import __version__, archive, restored, settings, speech_sources, vault
+from pebbo.models_router import usable_address
 from pebbo.setup import backup, credentials, models, speech
 from pebbo.setup.home import MCP_PATH, SetupError
-from pebbo.setup.install import DATABASE
+from pebbo.setup.install import DATABASE, replace_unusable
 from pebbo.setup.report import Item, Report, command, shell_path
 
 _NOTHING = "Nothing was restored."
@@ -604,7 +605,8 @@ def _guarded(work: Callable[[], None], data_dir: Path, report: Report) -> None:
         work()
     except settings.SettingsError as error:
         message = f"The settings cannot be used, so they cannot be reviewed: {error} {_NOT_RELEASED}"
-        fix = f"Correct {data_dir / settings.FILE_NAME}, or let your user read it. Then repeat the command."
+        by_hand = f"Correct {data_dir / settings.FILE_NAME}."
+        fix = f"{replace_unusable(error, data_dir, 'held', by_hand)} Then repeat the command."
         report.items.append(Item("settings", "failed", message, fix))
     except OSError as error:
         message = f"A file of this instance could not be read ({type(error).__name__}). Nothing was changed."
@@ -644,9 +646,9 @@ def _waiting(db: sqlite3.Connection, data_dir: Path, report: Report) -> restored
         report.items.append(_unfinished(data_dir))
         return None
     key_dir = vault.default_key_dir(data_dir / DATABASE)
-    if problem := credentials.blocked(vault.survey(db, key_dir), key_dir):
-        fix = "Restore the backup again into another new directory."
-        report.items.append(Item("credentials", "failed", f"{problem.message} {_NOT_RELEASED}", fix))
+    if problem := credentials.blocked(vault.survey(db, key_dir), key_dir, held=True):
+        message = f"{problem.message} {_NOT_RELEASED}"
+        report.items.append(Item("credentials", "failed", message, problem.fix))
         return None
     return found
 
@@ -668,8 +670,7 @@ def _read_settings(path: Path) -> bytes | None:
     except FileNotFoundError:
         return None
     except OSError as error:
-        problem = f"{settings.FILE_NAME} cannot be read ({type(error).__name__})."
-        raise settings.SettingsError([problem]) from None
+        raise settings.unreadable(path, error) from None
 
 
 def _review(db: sqlite3.Connection, data_dir: Path, mark: str) -> _Review:
@@ -836,9 +837,16 @@ def _computers(db: sqlite3.Connection) -> list[_Entry]:
     entries = []
     rows = db.execute("SELECT * FROM compute_devices ORDER BY position, id").fetchall()
     for number, row in enumerate(rows, 1):
-        where, here = _address(row["base_url"])
-        message = f'"{_shown(row["name"])}" at {where} thinks for Pebbo and gets what people say.'
-        message += f" {_LOOPBACK}" if here else ""
+        if usable_address(row["base_url"]) is None:
+            # Pebbo does not use, contact or repeat such an address (decision 147).
+            message = (
+                f'"{_shown(row["name"])}" has an address from before that Pebbo no longer accepts and '
+                "does not show. It gets nothing until you enter its address again in the control centre."
+            )
+        else:
+            where, here = _address(row["base_url"])
+            message = f'"{_shown(row["name"])}" at {where} thinks for Pebbo and gets what people say.'
+            message += f" {_LOOPBACK}" if here else ""
         remove = ("DELETE FROM compute_devices WHERE id = ?", (row["id"],))
         entries.append(_Entry(Item(f"computer-{number}", "warning", message), (remove,)))
     return entries or [_Entry(Item("computers", "ok", "No other computer thinks for Pebbo."))]

@@ -102,6 +102,12 @@ def found_in(db: sqlite3.Connection) -> Restored | None:
     return Restored(str(row[0]), row[1], float(row[2]), float(row[3])) if row else None
 
 
+def waits(db: sqlite3.Connection) -> bool:
+    """Whether an open database was restored and nobody has released it yet."""
+    found = found_in(db)
+    return found is not None and found.state != "released"
+
+
 def standing(database: Path, *, recover: bool = False) -> Standing:
     """Whether this database waits for its release. Only serve may ask SQLite to recover first.
 
@@ -121,12 +127,11 @@ def standing(database: Path, *, recover: bool = False) -> Standing:
             else vault.read_only(database)
         )
         with closing(connection) as db:
-            found = found_in(db)
+            return "held" if waits(db) else "free"
     except sqlite3.Error as error:
         return "interrupted" if vault.was_interrupted(error) else "unreadable"
     except OSError:
         return "unreadable"
-    return "free" if found is None or found.state == "released" else "held"
 
 
 def _exists(database: Path) -> bool:

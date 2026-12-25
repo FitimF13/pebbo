@@ -1,0 +1,71 @@
+wpa_supplicant and hostapd
+--------------------------
+
+Copyright (c) 2002-2019, Jouni Malinen <j@w1.fi> and contributors
+All Rights Reserved.
+
+These programs are licensed under the BSD license (the one with
+advertisement clause removed).
+
+License
+-------
+
+This software may be distributed, used, and modified under the terms of
+BSD license:
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+3. Neither the name(s) of the above-listed copyright holder(s) nor the
+   names of its contributors may be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+----------------------------------------------------------------------
+
+Copyright lines of the source files in the image, all under the licence above:
+
+Copyright (c) 2002-2005, Jouni Malinen <j@w1.fi> (rc4.c)
+Copyright (c) 2002-2009, Jouni Malinen <j@w1.fi> (eloop.c)
+Copyright (c) 2002-2017, Jouni Malinen <j@w1.fi> (comeback_token.c, ieee802_11.c, sta_info.c)
+Copyright (c) 2002-2018, Jouni Malinen <j@w1.fi> (wpa_common.c)
+Copyright (c) 2002-2019, Jouni Malinen <j@w1.fi> (common.c, ieee802_11_common.c)
+Copyright (c) 2003-2005, Jouni Malinen <j@w1.fi> (sha1-prf.c)
+Copyright (c) 2003-2007, Jouni Malinen <j@w1.fi> (aes-unwrap.c, aes-wrap.c)
+Copyright (c) 2003-2008, Jouni Malinen <j@w1.fi> (wpa_ie.c)
+Copyright (c) 2003-2010, Jouni Malinen <j@w1.fi> (wpa.c)
+Copyright (c) 2003-2012, Jouni Malinen <j@w1.fi> (ap_config.c)
+Copyright (c) 2003-2016, Jouni Malinen <j@w1.fi> (sha256-prf.c)
+Copyright (c) 2004-2008, 2012-2015, Jouni Malinen <j@w1.fi> (pmksa_cache_auth.c)
+Copyright (c) 2004-2008, Jouni Malinen <j@w1.fi> (wpa_auth_ie.c)
+Copyright (c) 2004-2009, 2011-2015, Jouni Malinen <j@w1.fi> (pmksa_cache.c)
+Copyright (c) 2004-2011, Jouni Malinen <j@w1.fi> (wpa_auth.c)
+Copyright (c) 2005-2006, Jouni Malinen <j@w1.fi> (os_xtensa.c)
+Copyright (c) 2007, Jouni Malinen <j@w1.fi> (dh_groups.c)
+Copyright (c) 2007-2012, Jouni Malinen <j@w1.fi> (wpabuf.c)
+Copyright (c) 2010-2012, Jouni Malinen <j@w1.fi> (aes-ccm.c, ccmp.c)
+Copyright (c) 2012, Jouni Malinen <j@w1.fi> (aes-gcm.c)
+Copyright (c) 2012-2016, Jouni Malinen <j@w1.fi> (dragonfly.c, sae.c)
+Copyright (c) 2013 Cozybit, Inc. (aes-siv.c)
+Copyright (c) 2014-2017, Jouni Malinen <j@w1.fi> (sha256-kdf.c)
+Copyright (c) 2019, The Linux Foundation (dragonfly.c)
+Copyright (c) 2020, The Linux Foundation (sae_pk.c)

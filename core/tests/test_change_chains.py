@@ -29,6 +29,7 @@ from test_turn_speakers import TENNIS, Actions, Decisions, Room, decisions, scen
 
 from pebbo.store import QUOTED_SUMMARY, Memory, Person
 from pebbo.tools import builtin_tools
+from pebbo.tools.memory import UNCLEAR_OLD_FACT
 from pebbo.tools.registry import ToolContext
 from pebbo.voice.assistant import ActionAgent
 
@@ -129,13 +130,23 @@ def test_three_corrections_in_three_sentences_leave_one_fact(decisions: Decision
 
 
 @pytest.mark.parametrize("naming", NAMING)
-def test_three_corrections_in_one_decision_leave_one_fact(decisions: Decisions, naming: str) -> None:
+def test_three_corrections_in_one_decision_leave_what_it_does_not_call_outdated(
+    decisions: Decisions, naming: str
+) -> None:
+    """What one decision remembers may all be true. A fact of its own goes only for a call that gives
+    its very text (decision 148). The first fact and nothing else goes in every case."""
+
     async def talk(room: Room) -> None:
         coffee_and_tea(room)
         all_three = [action for _said, actions in corrections(naming) for action in actions]
         said = await room.ask(room.alex.id, " ".join(SAID), all_three)
-        assert sorted(room.facts(room.alex)) == sorted([MUCH, SWEET_TEA])
-        assert said and said[-1].endswith(f"Alles klar, geändert: {MUCH}.")
+        if naming == "what is stored":
+            assert sorted(room.facts(room.alex)) == sorted([MUCH, SWEET_TEA])
+            assert said and said[-1].endswith(f"Alles klar, geändert: {MUCH}.")
+        else:
+            assert sorted(room.facts(room.alex)) == sorted([PLAIN, LITTLE, MUCH, SWEET_TEA])
+            told = [f"Alles klar, geändert: {PLAIN}."]
+            assert said == [" ".join(told + [f"Hab ich mir gemerkt: {text}." for text in (LITTLE, MUCH)])]
 
     scene(talk, decisions)
 
@@ -165,7 +176,8 @@ def test_a_chain_ends_where_someone_else_changed_the_fact(
     decisions: Decisions, done: list[int], change: str, naming: str
 ) -> None:
     """The first correction is the conversation's own. What the control centre makes of it is not,
-    and neither that nor the similar fact next to it is replaced."""
+    and neither that nor the similar fact next to it is replaced. A name that no fact ever had
+    changes nothing: that new fact is kept beside the others (decision 148)."""
 
     async def talk(room: Room) -> None:
         store = room.store
@@ -181,10 +193,18 @@ def test_a_chain_ends_where_someone_else_changed_the_fact(
             if change == "reused":
                 assert store.add_memory(room.alex.id, "fact", SWEET).id == own.id
         before = store.facts(room.alex.id)
-        for gate in gates[1:]:
-            await carried_out(gate, done)
+        await carried_out(gates[1], done)
+        assert store.facts(room.alex.id) == before
+        await carried_out(gates[2], done)
+        said = [text for text in await room.acted() if PLAIN not in text]
+        if naming == "what is stored":
+            # The third correction names what the second one never got to store.
+            beside, *others = store.facts(room.alex.id)
+            assert beside.text == MUCH and others == before
+            assert said == [f"Hab ich mir gemerkt: {MUCH}. {UNCLEAR_OLD_FACT}"]
+        else:
             assert store.facts(room.alex.id) == before
-        assert nothing_changed_is_said([text for text in await room.acted() if PLAIN not in text])
+            assert nothing_changed_is_said(said)
 
     scene(talk, decisions)
 

@@ -13,7 +13,7 @@ import asyncio
 import os
 import time
 from collections.abc import Callable, Coroutine, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal, cast
 
@@ -45,7 +45,7 @@ from pebbo.store import QUOTED_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import known_facts, overlap
 from pebbo.tools.registry import CUT_OFF as CUT_OFF_OUTCOME
-from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult, passive
+from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult, passive, text_argument
 from pebbo.voice.actions import GUEST, check_consent, choose_actions
 from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame, AnnouncementStopFrame
 from pebbo.voice.floor import Floor
@@ -71,6 +71,12 @@ KNOWLEDGE_RULE = (
     "Über Menschen weisst du nur, was hier steht. Sag es genau so, ohne etwas dazuzuerfinden, und "
     "erfinde nie Erinnerungen, Vorlieben, Eigenschaften oder Erlebnisse von jemandem. Wenn du etwas nicht "
     "weisst, frag nach oder sag es ehrlich."
+)
+# Timers are for everyone who speaks to a Pebbo (decision 146), so guests hear this too.
+TIMER_RULE = (
+    "Einen kurzen Timer bekommt hier jeder, auch ein Gast. Er wird nach deiner Antwort von selbst gestellt, "
+    "abgefragt oder abgebrochen und danach kurz bestätigt. Antworte darauf nur kurz, etwa 'Gern!', und "
+    "nenne nie selbst eine Restzeit."
 )
 # For a turn in a known person's conversation whose voice Pebbo did not surely recognise.
 UNSURE_RULES = (
@@ -113,6 +119,16 @@ LEFT_UNDONE = (
 PARTLY_UNDONE = (
     "Was du davor wolltest, habe ich nur zum Teil gemacht, weil du weitergesprochen hast. Sag mir, was "
     "noch fehlt."
+)
+# Said instead of a question about a routine when the person has said goodbye: the conversation ends,
+# and a yes in the next one would answer nothing.
+NO_YES_ANY_MORE = (
+    "Für die Routine bräuchte ich noch dein Ja, aber du hast dich schon verabschiedet. An ihr habe ich "
+    "nichts geändert. Sag es mir beim nächsten Mal noch einmal."
+)
+# Tools that do something without a second look. What one of them did is not undone with the rest.
+_DONE_AT_ONCE = frozenset(
+    {"start_timer", "cancel_timer", "set_reminder", "cancel_reminder", "remember", "forget"}
 )
 # Pebbo stops waiting for the end of its confirmation after this long, if nobody heard of it.
 _SPOKEN_AT_MOST_SECONDS = 60.0
@@ -157,7 +173,7 @@ def context_for(
     """
     lines = [CONTEXT_MARKER, f"Jetzt ist {clock.describe_now(reference)}."]
     if person is None and unsure:
-        return "\n".join([*lines, *UNSURE_RULES, KNOWLEDGE_RULE])
+        return "\n".join([*lines, *UNSURE_RULES, TIMER_RULE, KNOWLEDGE_RULE])
     if person is None:
         lines += [
             "Du erkennst die Menschen im Haushalt an ihrer Stimme. Diese Stimme hast du gerade nicht "
@@ -174,6 +190,7 @@ def context_for(
             'frag Tom doch selbst!"',
             'Sagt der Gast "Merk dir, dass ich gern Tee trinke", antwortest du nur "Tee, gute Wahl!" und '
             "sonst nichts.",
+            TIMER_RULE,
             KNOWLEDGE_RULE,
         ]
         return "\n".join(lines)
@@ -229,6 +246,9 @@ def context_for(
     sources = [text for text in extra if text]
     lines += sources or [NO_DEVICES_RULE]
     lines += [KNOWLEDGE_RULE, ACTIONS_RULE]
+    if channel == "voice":
+        # The phone app's chat has no Pebbo to say the end of a timer at.
+        lines.append(TIMER_RULE)
     return "\n".join(lines)
 
 
@@ -254,18 +274,33 @@ def confirmation(results: list[tuple[str, ToolResult]]) -> str:
 
 
 def confirmation_sentences(results: list[tuple[str, ToolResult]]) -> list[str]:
-    """The tools' sentences in order, without repeats, with a correction said as one."""
-    deleted = [r for name, r in results if name == "forget" and r.outcome == "deleted"]
-    stored = [r for name, r in results if name == "remember" and r.outcome == "stored" and r.say]
-    replaced = " ".join(str(r.data.get("replaced", "")) for r in stored)
+    """The tools' sentences in order, without repeats, with a correction said as one.
+
+    Small models often correct a fact by forgetting it and storing the new one. Only such a pair is
+    said as one change: a fact that was simply stored, and a forgotten one that shares a word with
+    it. Every other effect is said as its tool worded it, so nothing is claimed that did not happen.
+    """
+    forgotten = [r for name, r in results if name == "forget" and r.outcome == "deleted"]
+    # (the fact that was stored, the forgotten fact whose place it took)
+    pairs: list[tuple[ToolResult, ToolResult]] = []
+    for name, result in results:
+        simply_stored = name == "remember" and result.outcome == "stored" and bool(result.say)
+        if not simply_stored or result.data.get("replaced") or result.data.get("unclear"):
+            continue
+        text = str(result.data.get("text", ""))
+        free = [r for r in forgotten if all(r is not gone and result is not new for new, gone in pairs)]
+        old = next((r for r in free if overlap(str(r.data.get("text", "")), text) > 0), None)
+        if old is not None:
+            pairs.append((result, old))
+    replaced = " ".join(str(r.data.get("replaced", "")) for name, r in results if name == "remember")
     sentences: list[str] = []
     for _name, result in results:
-        if not result.say or (stored and any(result is r for r in deleted)):
+        if not result.say or any(result is gone for _new, gone in pairs):
             continue
         if overlap(replaced, str(result.data.get("what", ""))):
             continue  # The agent also wanted to delete the fact, which was then replaced instead.
         say = result.say
-        if deleted and any(result is r for r in stored):
+        if any(result is new for new, _gone in pairs):
             say = f"Alles klar, geändert: {result.data.get('text', '')}."
         if say not in sentences:
             sentences.append(say)
@@ -517,13 +552,19 @@ class ActionAgent:
         floor: Floor | None = None,
         origin: str = "voice",
         pairing: str = "",
+        leaving: Callable[[], bool] = lambda: False,
     ) -> None:
-        """``allowed`` and ``floor`` are asked right before a tool runs, see :class:`ToolContext`."""
+        """``allowed`` and ``floor`` are asked right before a tool runs, see :class:`ToolContext`.
+
+        ``leaving`` tells whether the conversation ends with this answer, because the person said
+        goodbye. Then nobody will answer a question.
+        """
         self._state = state
         self._decider = (llm_base_url, decision_model)
         self._registry = registry or builtin_tools()
         self._allowed = allowed
         self._floor = floor
+        self._leaving = leaving
         # Where the person's words come from: a voice, or "phone:<id>" for the text chat, then
         # with the hash of that phone's token.
         self._origin, self._pairing = origin, pairing
@@ -624,6 +665,15 @@ class ActionAgent:
         done = [(name, self._registry.get(name)) for name, result in results if result.ok]
         return any(name in ROUTINE_TOOLS or (tool is not None and tool.consent) for name, tool in done)
 
+    def did_a_part(self, results: list[tuple[str, ToolResult]]) -> bool:
+        """Whether something the person asked for was done, also a timer, a reminder or a memory.
+
+        A tool that says nothing about it, such as a fact picked up in passing, does not count.
+        """
+        return self.acted(results) or any(
+            result.ok and result.say and name in _DONE_AT_ONCE for name, result in results
+        )
+
     async def _decide_and_act(
         self,
         person: Person | None,
@@ -681,13 +731,19 @@ class ActionAgent:
                 context.sentence.settle(failed=not kept)
 
         settle(chosen)
+        context.remembers = [
+            text_argument(arguments, "text") for name, arguments in chosen if name == "remember"
+        ]
         for index, (name, arguments) in enumerate(chosen):
-            result = CUT_OFF
+            result, before = CUT_OFF, talk.question
             if not (talk.ended and name in ROUTINE_TOOLS):
                 result = await self._registry.call(name, arguments, context)
             if name == "remember":
                 kept = kept and result.outcome in ("stored", "known")
             settle(chosen[index + 1 :])
+            if talk.question is not None and talk.question is not before and self._leaving():
+                talk.unheard()
+                result = replace(result, say=NO_YES_ANY_MORE)
             # Whoever speaks next must not hear what a conversation that ended meanwhile was about.
             results.append((name, CUT_OFF if talk.ended and name in ROUTINE_TOOLS else result))
         return results
@@ -805,6 +861,7 @@ class PersonalContext(FrameProcessor):
         on_history_dropped: Callable[[Person, list[dict[str, Any]]], None] | None = None,
         answer: SpokenAnswer | None = None,
         floor: Floor | None = None,
+        leaving: Callable[[], bool] = lambda: False,
     ) -> None:
         super().__init__()
         self._state = state
@@ -812,7 +869,9 @@ class PersonalContext(FrameProcessor):
         self._floor = floor
         if floor is not None:
             floor.owes, floor.on_cut = self._owes, self._cut_off
-        self._agent = ActionAgent(state, llm_base_url, decision_model or llm_model, registry, floor=floor)
+        self._agent = ActionAgent(
+            state, llm_base_url, decision_model or llm_model, registry, floor=floor, leaving=leaving
+        )
         self._speech = speech
         self._gate = gate
         if gate is not None:
@@ -1235,7 +1294,7 @@ class PersonalContext(FrameProcessor):
             return
         if turn <= self._stopped or turn < self._alone_since:
             return
-        note = PARTLY_UNDONE if self._agent.acted(results) else LEFT_UNDONE
+        note = PARTLY_UNDONE if self._agent.did_a_part(results) else LEFT_UNDONE
         if self._number == turn or (self._acting is not None and not self._acting.done()):
             self._left_undone = note  # The next turn says it with its own.
         elif not self._acted:

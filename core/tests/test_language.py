@@ -1270,8 +1270,24 @@ def test_the_doctor_names_the_way_out_before_a_download_that_would_be_refused(
         assert loaded == [("load", (way_out, "cpu", "int8"), ENGLISH, "vera")]
 
 
-def test_settings_that_setup_cannot_read_are_corrected_by_hand(tmp_path: Path) -> None:
+def test_a_restored_network_path_is_replaced_with_setup_or_by_hand(tmp_path: Path) -> None:
     stored = json.dumps({"version": 1, "settings": {"tts_voice": f"{NETWORK[0]}/voice.safetensors"}})
+    contents = archive.Contents(b"", None, stored.encode(), "0", 0.0, 0, 0)
+
+    item = backup.describe(contents, tmp_path)[-1]
+
+    # Setup replaces or removes a value it does not accept when the call names that setting.
+    assert item.status == "warning" and "tts_voice must be" in item.message
+    assert "pebbo setup --set tts_voice=VALUE --data-dir DIRECTORY" in item.fix
+    assert "pebbo setup --unset tts_voice --data-dir DIRECTORY" in item.fix
+    assert "DIRECTORY is the restored directory" in item.fix
+    assert "by hand" in item.fix and "settings.json" in item.fix
+    assert "synthetic.invalid" not in item.message + item.fix
+
+
+def test_settings_that_setup_cannot_read_are_corrected_by_hand(tmp_path: Path) -> None:
+    # No version stored a list, so setup has nothing to replace: it refuses the file as it is.
+    stored = json.dumps({"version": 1, "settings": {"tts_voice": [f"{NETWORK[0]}/voice.safetensors"]}})
     contents = archive.Contents(b"", None, stored.encode(), "0", 0.0, 0, 0)
 
     item = backup.describe(contents, tmp_path)[-1]

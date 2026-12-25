@@ -23,7 +23,7 @@ first (see ``pebbo.approvals``). Voice, text chat and routines all run their too
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from itertools import count
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -108,6 +108,9 @@ class MemoryChange:
     epoch: int
     stored: Memory | None = None
     removed: Memory | None = None
+    # Whether the call gave the text of an old fact and ``removed`` went for that: the fact itself,
+    # or what the conversation had put in its place. Otherwise Pebbo chose it by how alike it is.
+    named: bool = False
 
 
 @dataclass
@@ -132,9 +135,13 @@ class ToolContext:
     # Pebbo waited for someone's words, and the devices may have changed meanwhile. The approvals
     # then read them once instead of relying on a recent reading, and clear this.
     look_again: bool = False
-    # Set by the registry while it runs a tool: whether the call may still be sent, checked as
-    # right before the run and without waiting. For a tool that takes a moment before it sends.
+    # Set while a tool runs, by the registry or by the approvals for a call that was approved:
+    # whether the call may still be sent, checked as right before the run and without waiting. For
+    # a tool that takes a moment before it sends. A result it returns is handed back as it is.
     still_stands: Callable[[], ToolResult | None] | None = None
+    # Set by the guard when it lets a call run: whether it still would, for the same devices.
+    # Waits for nothing.
+    still_free: Callable[[], bool] | None = None
     # Where the call comes from: "voice", "phone:<id>" or "routine:<id>". Only the code that
     # carries the call out sets it, never a model or a client. It names the channel in approvals
     # and their log. For a routine it also says which routine's approval the call may rest on,
@@ -168,6 +175,10 @@ class ToolContext:
     cuts: int | None = None
     # How often speech had never been understood when the turn began (``floor.lost``), likewise.
     lost: int | None = None
+    # For a timer that is stopped by a stop word: the number of the newest timer that ran when the
+    # word was heard (``LocalTimers.newest``). A timer started since is not meant. Only the
+    # conversation sets it, never a model or a client.
+    timers_until: int | None = None
     # The fingerprint of the unknown voice that spoke this turn, if it was surely a single one. Kept
     # from the start of the turn, because someone else may speak while a tool is decided on.
     voice: Any = field(init=False, default=None)
@@ -179,8 +190,11 @@ class ToolContext:
     # The last fact stored before the sentence, as it read when the person asked. It may have been
     # edited in the control centre since it was stored.
     last_created: Memory | None = field(init=False, default=None, repr=False)
+    # The texts of the facts this decision remembers. Whoever runs all its calls sets them before the
+    # first one, so no call replaces what a later one remembers, unless it names it. ``remember``
+    # adds its own.
+    remembers: list[str] = field(init=False, default_factory=list, repr=False)
     _conversation: int = field(init=False)
-    _turn_count: int = field(init=False)
     # When the sentence was taken up (see ``_MOMENTS``).
     _taken_up: int = field(init=False)
     # What the memory tools did in the conversation of the sentence, oldest first.
@@ -194,14 +208,13 @@ class ToolContext:
         if self.utterance is None:
             self.utterance = str(getattr(self.state, "last_utterance", "") or "")
         if self.turn is None:
-            self.turn = next(reversed(getattr(self.state, "turns", None) or []), None)
+            self.turn = self._newest_turn()
         # From this very turn: by now someone else may have spoken.
         if self.turn is not None:
             self.voice, self.people_revision = self.turn.introduction()
         # Refreshing the role must never refresh the voice that authorised a request.
         self.voice_epoch = self.person.voice_epoch if self.origin == "voice" and self.person else None
         self._conversation = getattr(self.state, "conversation", 0)
-        self._turn_count = getattr(self.state, "turn_count", 0)
         if self.sentence is None:
             # Called without a turn of a conversation, so there is nothing to decide any more.
             log = getattr(self.state, "sentences", None)
@@ -224,24 +237,40 @@ class ToolContext:
         holds belongs to the next one otherwise."""
         return self.state is not None and getattr(self.state, "conversation", 0) == self._conversation
 
+    def _newest_turn(self) -> SpokenTurn | None:
+        turns = getattr(self.state, "turns", None)
+        return turns[-1] if turns else None
+
     def same_turn(self) -> bool:
         """Whether nobody has said anything new since the tool was asked for."""
         return (
             self.same_conversation()
-            and getattr(self.state, "turn_count", 0) == self._turn_count
+            and self._newest_turn() is self.turn
             and self.state.newest_speech == self.state.turn_speech
         )
 
-    def note_change(self, *, stored: Memory | None = None, removed: Memory | None = None) -> None:
-        """A memory tool just changed the speaker's facts for this sentence."""
+    def note_change(
+        self,
+        *,
+        stored: Memory | None = None,
+        removed: Sequence[Memory] = (),
+        named: bool = False,
+    ) -> None:
+        """A memory tool just changed the speaker's facts for this sentence.
+
+        ``removed`` is every entry that went, for ``stored`` or because it was to be forgotten. For
+        ``named`` see :class:`MemoryChange`.
+        """
         if self.person is None:
             return
         if stored is not None:
             self.sentence.note(stored)
-        change = MemoryChange(
-            next(_MOMENTS), self._taken_up, self.person.id, self.person.voice_epoch, stored, removed
-        )
-        self._changes.append(change)
+        entries: list[Memory | None] = [*removed] or [None]
+        for old in entries:
+            change = MemoryChange(
+                next(_MOMENTS), self._taken_up, self.person.id, self.person.voice_epoch, stored, old, named
+            )
+            self._changes.append(change)
 
     def _own_changes(self) -> list[MemoryChange]:
         """What the memory tools did since this sentence was taken up that it may build on.
@@ -276,21 +305,21 @@ class ToolContext:
             if change.removed is not None:
                 known = [memory for memory in known if memory != change.removed]
                 gone.append(change.removed)
-            if change.stored is not None:
+            if change.stored is not None and change.stored not in known:
                 known.insert(0, change.stored)
         return known, gone
 
-    def successor(self, removed: Memory) -> Memory | None:
-        """What the conversation put in the place of a fact it replaced, through every further
-        correction. ``None`` if it forgot the fact, or what took its place, without storing
-        another one for it."""
-        current = removed
+    def succession(self, removed: Memory) -> list[MemoryChange]:
+        """What the conversation did with a fact it removed, step by step: each change removed what
+        the one before had stored. The last ``stored`` is what stands in its place now, or ``None``
+        if the conversation forgot it without storing another fact for it."""
+        steps: list[MemoryChange] = []
+        current: Memory | None = removed
         for change in self._own_changes():
-            if change.removed == current:
-                if change.stored is None:
-                    return None
+            if current is not None and change.removed == current:
+                steps.append(change)
                 current = change.stored
-        return None if current == removed else current
+        return steps
 
     def last_stored(self) -> tuple[Memory | None, bool]:
         """The fact "the last one" means, and whether that is certain: the last one the speaker had
@@ -573,6 +602,9 @@ class ToolRegistry:
         denied = self.denial(tool, context)
         if denied is not None:
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
+        if context.still_free is not None and not context.still_free():
+            # A rule or the source's settings changed, or the approval of the routine ended.
+            return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
         return context.interrupted() if tool.consent else None
 
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:

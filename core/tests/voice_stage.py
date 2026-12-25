@@ -64,12 +64,14 @@ from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
 from pebbo.store import Store
 from pebbo.tools import builtin_tools
-from pebbo.voice import assistant, backchannel, floor, pipeline, turn_end
+from pebbo.voice import assistant, backchannel, floor, pipeline, timer_stop, turn_end
+from pebbo.voice import wake as wake_module
 from pebbo.voice.announce import Announcements, AnnouncementStartFrame, DiscreetTTSService
 from pebbo.voice.backchannel import SpokenTextMemory
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.session import ConversationState
+from pebbo.voice.speaker_tap import SpeakerTap
 from pebbo.voice.turn_end import TranscriptTurnStopStrategy
 
 Announcer = Callable[[str, Callable[[], bool]], Awaitable[Said]]
@@ -123,7 +125,8 @@ class Clock:
             late.cancel()
 
     def rules(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Put this clock where the pipeline measures and waits for the end of a turn."""
+        """Put this clock where the pipeline measures and waits for the end of a turn, where it
+        waits whether a stop word for a timer goes on, and where a goodbye ends the conversation."""
 
         class Waits:
             sleep, wait_for = self.sleep, self.wait_for
@@ -131,9 +134,9 @@ class Clock:
             def __getattr__(self, name: str) -> Any:
                 return getattr(asyncio, name)
 
-        for module in (turn_end, turn_analyzer_user_turn_stop_strategy, floor, backchannel):
+        for module in (turn_end, turn_analyzer_user_turn_stop_strategy, floor, backchannel, wake_module):
             monkeypatch.setattr(module, "time", self)
-        for module in (turn_analyzer_user_turn_stop_strategy, user_turn_controller):
+        for module in (turn_analyzer_user_turn_stop_strategy, user_turn_controller, timer_stop):
             monkeypatch.setattr(module, "asyncio", Waits())
 
 
@@ -321,7 +324,14 @@ class Stage:
         # How many private announcements were let go to the loudspeaker.
         self.announced = 0
         self.played: list[str] = []
+        # Whether Pebbo speaks. The loudspeaker knows it first and the speaker tap, at the other end
+        # of the pipeline, last. This changes only once both do, so nothing in between is behind.
         self.speaking = False
+        # The same as the loudspeaker sees it.
+        self.playing = False
+        self._tap_speaking = False
+        # The tap learns that Pebbo speaks only after the next person has begun to speak.
+        self.late_start = False
         self.clock = Clock()
         self.floor = Floor()
         self.spoken = SpokenTextMemory()
@@ -400,6 +410,23 @@ class Stage:
         await self.stop_speaking(who, seconds)
         await self.transcript(text)
 
+    async def say_with_goodbye(self, who: int, text: str, kind: Kind) -> Callable[[], None]:
+        """Someone asks for something and says goodbye in the same sentence.
+
+        Pebbo has said its own goodbye by then, and still waits for the model's answer of this
+        kind. The result lets the model answer.
+        """
+        self.answer = "Tschüss!"
+        thinks = self.hold(kind)
+        await self.say(who, text)
+        await self.while_thinking(kind)
+        await self.until(lambda: "Tschüss!" in self.played and not self.speaking)
+        await self.handled()
+        if self.wake:  # The end of the goodbye has reached the wake strategy as well.
+            await self.until(lambda: self.state._parted)
+        self.answer = "Mach ich!"
+        return thinks.set
+
     def remind(self, text: str, allowed: Callable[[], bool] = lambda: True) -> asyncio.Future[Said]:
         """A private reminder is due. The result is what became of it."""
         assert self.announce is not None
@@ -443,7 +470,7 @@ class Stage:
         quiet, deadline = 0, time.monotonic() + 15
         while quiet < looks:
             await self.handled(max(0.0, deadline - time.monotonic()))
-            quiet = 0 if self.speaking or self.floor.owes() else quiet + 1
+            quiet = 0 if self.playing or self.speaking or self.floor.owes() else quiet + 1
             assert time.monotonic() < deadline, "Pebbo never came to rest"
             await asyncio.sleep(0.015)
 
@@ -497,6 +524,24 @@ class Stage:
                 self._handled.add(frame.id)
 
         monkeypatch.setattr(pipeline, "TranscriptTurnStopStrategy", Ends)
+        late: list[tuple[Frame, FrameDirection]] = []
+
+        class Tap(SpeakerTap):
+            """The real one, which also notes when it learns that Pebbo speaks."""
+
+            async def process_frame(inner, frame: Frame, direction: FrameDirection) -> None:
+                if self.late_start and isinstance(frame, BotStartedSpeakingFrame):
+                    self.late_start = False
+                    late.append((frame, direction))
+                    return
+                await super().process_frame(frame, direction)
+                if isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):
+                    self._tap_speaking = isinstance(frame, BotStartedSpeakingFrame)
+                    self._agree()
+                elif late and isinstance(frame, VADUserStartedSpeakingFrame):
+                    await inner.process_frame(*late.pop())
+
+        monkeypatch.setattr(pipeline, "SpeakerTap", Tap)
         heard = assistant.HeardConfirmation
 
         class Heard(heard):  # type: ignore[valid-type,misc]
@@ -570,4 +615,9 @@ class Stage:
         elif isinstance(frame, TTSTextFrame):
             self.played.append(frame.text)
         elif isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):
-            self.speaking = isinstance(frame, BotStartedSpeakingFrame)
+            self.playing = isinstance(frame, BotStartedSpeakingFrame)
+            self._agree()
+
+    def _agree(self) -> None:
+        if self.playing == self._tap_speaking:
+            self.speaking = self.playing

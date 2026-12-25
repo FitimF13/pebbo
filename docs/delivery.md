@@ -1,6 +1,6 @@
 # Delivering reminders
 
-When a reminder becomes due, Pebbo decides whether to say it out loud or to hand it to the person's phone. This page describes the rules, the signals behind them, the phone outbox and the settings each person has (decision 108). The code is in `core/src/pebbo/delivery/`.
+When a reminder becomes due, Pebbo decides whether to say it out loud or to hand it to the person's phone. This page describes the rules, the signals behind them, the phone outbox and the settings each person has (decision 108). The code is in `core/src/pebbo/delivery/`. The sentences of a [short timer](features.md#timers) use the same path to the loudspeaker (`pebbo.voice.announce`), but none of these rules about people: a timer is nobody's, and its end never goes to a phone.
 
 ## When a reminder is due
 

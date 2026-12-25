@@ -107,7 +107,7 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
           stillNotConnected: integrations.stillNotConnected,
           question: integrations.removeQuestion,
         },
-        compute: { added: compute.added, movedUp: compute.movedUp, question: compute.removeQuestion },
+        compute: { added: compute.added, movedUp: compute.movedUp, addressSaved: compute.addressSaved, question: compute.removeQuestion },
         instances: { ...instances, empty: '', list: '' },
       },
       name,
@@ -266,6 +266,24 @@ describe('errors of the core', () => {
       expect(alert).not.toContain('UTC');
       if (language === 'en') expect(said.text).not.toBe(message);
     }
+  });
+
+  // What the core asks when it cannot read a time or a number of a routine.
+  test.each([
+    'Die Uhrzeit habe ich nicht verstanden. Wann genau soll die Routine laufen? Sag es bitte so: um 14 Uhr 30.',
+    'Von wann bis wann soll das gelten? Sag es bitte so: von 14 Uhr 30 bis 18 Uhr.',
+    'Meinst du Mitternacht am Anfang oder am Ende des Tages? Sag mir bitte den Tag mit 0 Uhr, zum Beispiel: Samstag um 0 Uhr.',
+    'Wie viele Minuten vor oder nach Sonnenaufgang soll die Routine laufen? Höchstens 720.',
+    'Wie viele Minuten vor oder nach Sonnenuntergang soll die Routine laufen? Höchstens 720.',
+    'Wie viele Minuten später soll ich dich erinnern? Höchstens 1440.',
+    'Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080, das ist eine Woche.',
+    'Wie oft am Tag soll die Routine höchstens laufen? Möglich ist 1- bis 100-mal.',
+  ])('about times and numbers of a routine are translated: %s', (message) => {
+    const error = new CoreError(400, message);
+    expect(errorMessage('de', de, error)).toEqual({ kind: 'generic', text: message });
+    const said = errorMessage('en', en, error);
+    expect(said.original).toBeUndefined();
+    expect(said.text).not.toBe(message);
   });
 
   test('say who did not confirm a handoff', () => {
