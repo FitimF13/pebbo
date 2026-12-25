@@ -1031,7 +1031,7 @@ class PersonalContext(FrameProcessor):
 
     def _gone(self, context: LLMContext) -> bool:
         """Whether the conversation, or the client's right to it, ended while Pebbo waited. Its turn
-        is not handled any more."""
+        is not handled any more, and marked as dropped if the right to it ended."""
         if self._allowed is not None and not self._allowed():
             if self._turn is not None:
                 self._state.drop_turn(self._turn)

@@ -528,8 +528,11 @@ def test_removing_a_body_ends_the_conversation_and_the_next_connection(scene: Ca
     scene(play)
 
 
-def test_removing_a_body_while_one_connection_takes_over_from_another(scene: Callable[..., None]) -> None:
+def test_removing_a_body_while_one_connection_takes_over_from_another(
+    scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The newer one has said hello and waits for the older conversation to stop."""
+    monkeypatch.setattr(sessions, "HANDOVER_SECONDS", 60.0)
 
     async def play(core: Core) -> None:
         core.stuck = asyncio.Event()
@@ -644,7 +647,11 @@ def test_a_pairing_that_cannot_be_checked_ends_the_session(
 # Reconnecting -----------------------------------------------------------------
 
 
-def test_the_newest_connection_of_a_body_wins(scene: Callable[..., None]) -> None:
+def test_the_newest_connection_of_a_body_wins(
+    scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sessions, "CLOSE_SECONDS", 60.0)
+
     async def play(core: Core) -> None:
         device = core.pair()
         old, old_talk = await core.talk(device)
