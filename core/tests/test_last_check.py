@@ -1,7 +1,8 @@
 """What ends while Pebbo connects to an integration stops the call before it is sent.
 
-A server on this computer stands in for Home Assistant. Something can happen there at two moments:
-while the client connects, and after that, when it only has to tell the server that it is ready.
+A server on this computer stands in for Home Assistant. Something can happen there at three
+moments: while the client connects, after that, when it only has to tell the server that it is
+ready, and, for a request to play something, while the devices are read again before the call.
 The tests change something in that moment and then look at what arrived at the server.
 """
 
@@ -9,19 +10,22 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+import test_mcp
 from httpcore2._async.http11 import AsyncHTTP11Connection
 from mcp_server import mcp_url
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from test_approvals import give_phone, pairing_of, set_role
 from test_mcp import fake_home_assistant
 
-from pebbo.approvals.service import ApprovalError, Approvals
+from pebbo.approvals.policy import PLAYER_PROBLEMS
+from pebbo.approvals.service import APPROVAL_SECONDS, REFUSED, ApprovalError, Approvals
 from pebbo.approvals.storage import Approval, Policy
 from pebbo.routines.engine import Firing, RoutineEngine
 from pebbo.routines.storage import Routine, routine_book
@@ -31,6 +35,8 @@ from pebbo.tools.registry import TOOL_CHANGED, ToolContext, ToolRegistry, ToolRe
 
 TURN_ON = "home_assistant_HassTurnOn"
 LAMP = {"name": "Stehlampe"}
+PLAY = "home_assistant_HassMediaSearchAndPlay"
+MUSIC = {"name": "Küche Lautsprecher", "search_query": "synthetic-list-1"}
 # The messages of the protocol during which something happens.
 MOMENTS = pytest.mark.parametrize(
     "moment", ["initialize", "notifications/initialized"], ids=["connecting", "connected"]
@@ -102,12 +108,14 @@ class House:
     sara: Person
     jonas: Person
     phones: dict[str, int]
+    # The time as the approvals see it.
+    clock: list[float]
 
-    def rule(self, policy: Policy) -> None:
-        asyncio.run(self.approvals.set_rule(TURN_ON, "", policy))
+    def rule(self, policy: Policy, tool: str = TURN_ON) -> None:
+        asyncio.run(self.approvals.set_rule(tool, "", policy))
 
-    def ask(self) -> ToolResult:
-        """Jonas asks for the lamp in the chat on their phone."""
+    def ask(self, tool: str = TURN_ON) -> ToolResult:
+        """Jonas asks for the lamp, or for music, in the chat on their phone."""
         pairing = pairing_of(self.jonas)
         context = ToolContext(
             self.store,
@@ -116,12 +124,12 @@ class House:
             pairing=pairing,
             allowed=lambda: self.store.phone_by_token_hash(pairing) is not None,
         )
-        return asyncio.run(self.registry.call(TURN_ON, dict(LAMP), context))
+        return asyncio.run(self.registry.call(tool, dict(LAMP if tool == TURN_ON else MUSIC), context))
 
-    def held(self) -> int:
+    def held(self, tool: str = TURN_ON) -> int:
         """The same request, which waits for the owner."""
-        self.rule("owner")
-        result = self.ask()
+        self.rule("owner", tool)
+        result = self.ask(tool)
         assert result.outcome == "held", result
         return int(result.data["approval_id"])
 
@@ -152,11 +160,17 @@ class House:
 @pytest.fixture
 def house(tmp_path: Path) -> Iterator[House]:
     store = Store(tmp_path / "pebbo.sqlite3")
-    watched = Watched(fake_home_assistant().streamable_http_app(stateless_http=True, json_response=True))
+    home, clock = fake_home_assistant(), [time.time()]
+
+    @home.tool(name="HassMediaSearchAndPlay", description="Searches for media and plays it.")
+    def play(name: str, search_query: str) -> str:
+        return json.dumps({"response_type": "action_done"})
+
+    watched = Watched(home.streamable_http_app(stateless_http=True, json_response=True))
     with mcp_url(watched) as url:
         registry = ToolRegistry()
         integrations = McpTools(store, registry)
-        approvals = registry.guard = Approvals(store, registry, integrations)
+        approvals = registry.guard = Approvals(store, registry, integrations, now=lambda: clock[0])
         server = store.add_mcp_server("Home Assistant", url, "")
         set_home(store, server, True)
         asyncio.run(integrations.refresh_server(server.id))
@@ -164,7 +178,7 @@ def house(tmp_path: Path) -> Iterator[House]:
         assert asyncio.run(integrations.overview("mcp:Home Assistant"))
         sara, jonas = store.add_person("Sara", "owner"), store.add_person("Jonas", "adult")
         numbers = {person.name: give_phone(store, person) for person in (sara, jonas)}
-        yield House(store, registry, integrations, approvals, server, watched, sara, jonas, numbers)
+        yield House(store, registry, integrations, approvals, server, watched, sara, jonas, numbers, clock)
 
 
 def nothing(_house: House) -> None:
@@ -194,6 +208,10 @@ def forbid(house: House) -> None:
     house.approvals.book.set_rule(TURN_ON, "", "refuse", "", "", "")
 
 
+def forbid_music(house: House) -> None:
+    house.approvals.book.set_rule(PLAY, "", "refuse", "", "", "")
+
+
 def register_again(house: House) -> None:
     tool = house.registry.get(TURN_ON)
     assert tool is not None
@@ -202,6 +220,10 @@ def register_again(house: House) -> None:
 
 def switch_off(house: House) -> None:
     house.store.update_mcp_server(house.server.id, enabled=False)
+
+
+def let_the_time_run_out(house: House) -> None:
+    house.clock[0] += APPROVAL_SECONDS
 
 
 @MOMENTS
@@ -215,6 +237,7 @@ def switch_off(house: House) -> None:
         (forbid, "changed"),
         (register_again, "tool"),
         (switch_off, "changed"),
+        (let_the_time_run_out, "expired"),
     ],
 )
 def test_an_approved_call_is_not_sent_once_something_it_rests_on_is_gone(
@@ -283,7 +306,7 @@ def test_what_ends_after_an_approved_call_was_sent_does_not_call_it_unsent(house
     [
         (nothing, "done"),
         (lose_the_asking_phone, "revoked"),
-        (forbid, "changed"),
+        (forbid, "refused"),
         (register_again, "changed"),
         (switch_off, "changed"),
     ],
@@ -299,6 +322,7 @@ def test_a_call_from_a_phone_without_an_approval_is_checked_at_the_same_moments(
     assert house.watched.sent == (["HassTurnOn"] if outcome == "done" else [])
     assert result.outcome == outcome
     assert (result.say == TOOL_CHANGED) == (outcome == "changed")
+    assert (result.say == REFUSED) == (outcome == "refused")
 
 
 def approved_routine(house: House) -> Routine:
@@ -328,10 +352,42 @@ def approved_routine(house: House) -> Routine:
     return active
 
 
+def pause(house: House, routine: Routine) -> None:
+    assert routine_book(house.store).set_status(routine, "paused")
+
+
+def pause_and_approve_again(house: House, routine: Routine) -> None:
+    """The routine is active and approved, but not the version that runs any more."""
+    book = house.approvals.book
+    steps = book.granted(routine.id, house.sara.id)
+    pause(house, routine)
+    paused = routine_book(house.store).routine(routine.id)
+    assert steps and paused is not None
+    active = book.approve_routine(paused, steps, house.sara.id, house.clock[0])
+    assert active is not None and active.version != routine.version
+
+
+def replace_the_approver(house: House, _routine: Routine) -> None:
+    hand_on_ownership(house)
+
+
+def forbid_the_step(house: House, _routine: Routine) -> None:
+    forbid(house)
+
+
 @MOMENTS
-@pytest.mark.parametrize("paused", [False, True], ids=["active", "paused"])
+@pytest.mark.parametrize(
+    ("change", "outcome"),
+    [
+        (None, "done"),
+        (pause, "changed"),
+        (pause_and_approve_again, "changed"),
+        (replace_the_approver, "changed"),
+        (forbid_the_step, "refused"),
+    ],
+)
 def test_a_step_that_rests_on_a_routines_approval_ends_with_it(
-    house: House, moment: str, paused: bool
+    house: House, moment: str, change: Callable[[House, Routine], None] | None, outcome: str
 ) -> None:
     routine = approved_routine(house)
     context = ToolContext(
@@ -342,15 +398,79 @@ def test_a_step_that_rests_on_a_routines_approval_ends_with_it(
         by_clock=True,
         routine_version=routine.version,
     )
-    if paused:
-        house.meanwhile(moment, lambda house: routine_book(house.store).set_status(routine, "paused"))
+    if change is not None:
+        happens = change
+        house.meanwhile(moment, lambda house: happens(house, routine))
 
     result = asyncio.run(house.registry.call(TURN_ON, dict(LAMP), context))
 
     assert house.watched.happens is None
-    assert result.outcome == ("changed" if paused else "done")
-    assert house.watched.sent == ([] if paused else ["HassTurnOn"])
+    assert result.outcome == outcome
+    assert house.watched.sent == ([] if change else ["HassTurnOn"])
     assert [event for event, _detail in house.log()].count("covered") == 1
+
+
+# A request to play something, for which the devices are read again in the same session ------
+
+
+def lose_the_player(house: House) -> None:
+    test_mcp.LIVE = test_mcp.LIVE.replace("state: playing", "state: unavailable")
+
+
+# The first call of the session that sends the request is the one that reads the devices.
+SESSION = pytest.mark.parametrize("moment", ["initialize", "notifications/initialized", "tools/call"])
+
+
+@SESSION
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (nothing, ""),
+        (lose_the_player, "changed"),
+        (lose_the_asking_phone, "pairing"),
+        (lose_the_approving_phone, "approver"),
+        (forbid_music, "changed"),
+        (let_the_time_run_out, "expired"),
+    ],
+)
+def test_an_approved_request_to_play_is_judged_by_the_devices_read_last(
+    house: House, monkeypatch: pytest.MonkeyPatch, moment: str, change: Callable[[House], None], reason: str
+) -> None:
+    monkeypatch.setattr(test_mcp, "LIVE", test_mcp.LIVE)  # Restored after the test.
+    approval = house.held(PLAY)
+    house.while_it_runs(approval, moment, change)
+
+    after = house.approve(approval)
+
+    assert house.watched.happens is None
+    assert house.watched.sent == ([] if reason else ["HassMediaSearchAndPlay"])
+    assert after.status == ("invalid" if reason else "done")
+    if reason:
+        assert after.outcome == reason and house.log()[-1] == ("invalid", reason)
+
+
+@pytest.mark.parametrize(
+    ("change", "say"),
+    [
+        (nothing, "Erledigt."),
+        (lose_the_player, PLAYER_PROBLEMS["unavailable player"]),
+        (forbid_music, REFUSED),
+        (lose_the_asking_phone, ""),
+    ],
+)
+def test_a_request_to_play_without_an_approval_is_judged_by_them_too(
+    house: House, monkeypatch: pytest.MonkeyPatch, change: Callable[[House], None], say: str
+) -> None:
+    monkeypatch.setattr(test_mcp, "LIVE", test_mcp.LIVE)  # Restored after the test.
+    # The first reading is for the approvals, the second one belongs to the session that sends.
+    house.meanwhile("tools/call", lambda house: house.meanwhile("tools/call", change))
+
+    result = house.ask(PLAY)
+
+    assert house.watched.happens is None and result.say == say
+    assert house.watched.sent == (["HassMediaSearchAndPlay"] if change is nothing else [])
+    refused = [event for event, _detail in house.log()].count("refused")
+    assert refused == (1 if change in (lose_the_player, forbid_music) else 0)
 
 
 # A server that sends the client on to another address ------------------------------------

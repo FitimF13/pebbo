@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -686,6 +687,17 @@ def test_the_lock_never_writes_through_an_unrelated_file(tmp_path: Path, kind: s
     with pytest.raises(HomeStackError, match="Nothing was done"):
         home_stack(engine, "synthetic").install(tmp_path)
     assert other.read_bytes() == original and not (tmp_path / "home-stack").exists()
+
+
+def test_a_finished_container_removes_its_permit_although_someone_is_reading_it(tmp_path: Path) -> None:
+    """Windows deletes no file that another program has open, such as one that asks for the status."""
+    permit = snapshot.claim(tmp_path, helper.issue(tmp_path, "create", "endpoint", "project"))
+    with ThreadPoolExecutor() as pool:
+        with permit.open(encoding="utf-8"):
+            finished = pool.submit(snapshot.give_up, permit)
+            time.sleep(0.5)
+        finished.result(timeout=30)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_permit_is_used_or_taken_back_but_never_both(tmp_path: Path) -> None:

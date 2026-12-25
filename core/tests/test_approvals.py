@@ -26,7 +26,7 @@ from loguru import logger
 from pebbo import clock, phones
 from pebbo.app import create_app
 from pebbo.approvals import storage
-from pebbo.approvals.policy import ToolInfo
+from pebbo.approvals.policy import PLAYER_PROBLEMS, ToolInfo
 from pebbo.approvals.service import (
     APPROVAL_SECONDS,
     ASK_OWNER,
@@ -38,7 +38,6 @@ from pebbo.approvals.service import (
     REFUSED,
     STILL_WAITING,
     TOO_MANY,
-    UNKNOWN_DEVICE,
     ApprovalError,
     Approvals,
 )
@@ -433,7 +432,7 @@ def test_without_a_current_overview_even_a_lamp_needs_the_owner(
 def test_a_device_that_is_not_in_the_overview_is_refused(world: World, sara: Person) -> None:
     result = world.call(ON, {"name": "Kellerlicht"}, person=sara)
 
-    assert (result.say, result.ok, result.outcome) == (UNKNOWN_DEVICE, False, "refused")
+    assert (result.say, result.ok, result.outcome) == (PLAYER_PROBLEMS["unknown target"], False, "refused")
     assert world.home.calls == [] and world.waiting() == []
     assert world.log() == [("refused", "unknown target")]
 
@@ -896,10 +895,8 @@ def test_what_ends_a_call_right_before_the_deletion_stops_it(
         pairing=pairing,
         allowed=lambda: world.store.phone_by_token_hash(pairing) is not None,
     )
-    assert (result.ok, result.outcome) == (
-        False,
-        "changed" if change in ("confirm", "refuse") else "revoked",
-    )
+    outcomes = {"confirm": "changed", "refuse": "refused"}
+    assert (result.ok, result.outcome) == (False, outcomes.get(change, "revoked"))
     assert book.events() == [event] and not world.waiting()
 
 

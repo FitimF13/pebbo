@@ -348,9 +348,10 @@ describe('memories', () => {
     pebbo.status = 500;
     await startApp({ pebbo });
     openTab('Gedächtnis');
-    expect((await screen.findAllByText('Das hat nicht geklappt.')).length).toBeGreaterThan(0);
+    // By its role, because another tab can show the same error while this one still loads.
+    const retry = await screen.findByRole('button', { name: 'Nochmals versuchen' });
     pebbo.status = undefined;
-    for (const retry of screen.getAllByRole('button', { name: 'Nochmals versuchen' })) fireEvent.click(retry);
+    fireEvent.click(retry);
     expect(await screen.findByText('Mag Tee')).toBeDefined();
 
     pebbo.offline = true;
