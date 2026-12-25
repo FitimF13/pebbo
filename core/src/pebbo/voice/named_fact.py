@@ -27,8 +27,6 @@ _THEN_FORGET_IT = re.compile(
     rf"(?P<said>[^?]+?)[.!;,] (?:(?:bitte|please),? )?{_REQUEST}"
     r" (?:das|es|that|it)(?: (?:bitte|wieder|please|again))*"
 )
-# "Vergiss das, ich trinke Kaffee", in which speech recognition often leaves out the comma.
-_FORGET_THAT_FIRST = re.compile(rf"(?:(?:bitte|please),? )?{_REQUEST},? das .+")
 _NO_LONGER = (
     re.compile(r"(?P<before>.+?) kein(?:e|en|em|er)? (?P<after>.+) mehr"),
     re.compile(r"(?P<before>.+?) nicht(?P<after>.*) mehr"),
@@ -56,18 +54,26 @@ def says_exactly(sentence: str, fact: str) -> bool:
         if verb_last:  # "dass ich Kaffee trinke"
             words = [words[-1], *words[:-1]]
         return stored[0][1] in _third_person(words[0][1]) and _same(words[1:], stored[1:])
-    if verb_last:  # "dass Simone Tee trinkt"
-        return any(_same([*words[:i], words[-1], *words[i:-1]], stored) for i in range(1, len(words)))
+    if verb_last:  # "dass Simone Tee trinkt", but not "dass Simone trinkt Tee": that may be a misheard "das".
+        places = range(1, max(2, len(words) - 1))
+        return any(_same([*words[:i], words[-1], *words[i:-1]], stored) for i in places)
     return _same(words, stored)
 
 
 def refers_back(sentence: str) -> bool:
-    """Whether the request itself says "das" or "it", which may mean something said before.
+    """Whether the request itself says "das", "den" or "it", which may mean something said before.
 
-    "Das" right after the request can also be an article. Then Pebbo asks once too often.
+    "Vergiss das, ich trinke Kaffee" often comes without its comma from speech recognition. So any article
+    right after the request counts, also where it belongs to a noun. Then Pebbo asks once too often.
     """
     text = _plain(sentence)
-    return any(pattern.fullmatch(text) for pattern in (_THEN_FORGET_IT, _FORGET_THAT_FIRST))
+    if _THEN_FORGET_IT.fullmatch(text):
+        return True
+    found = _FORGET_THAT.fullmatch(text)
+    if found is None or not found["said"] or found["that"]:
+        return False
+    first = found["said"].split()[0]
+    return bool(_ARTICLE.fullmatch(first) or _MINE.fullmatch(first))
 
 
 def _plain(text: str) -> str:
