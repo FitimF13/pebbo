@@ -211,6 +211,8 @@ describe('deciding', () => {
     ['approver', de.approvals.invalid.approver],
     ['changed', de.approvals.invalid.changed],
     ['expired', de.approvals.invalid.expired],
+    ['routine', de.approvals.invalid.routine],
+    ['voice', de.approvals.invalid.voice],
   ])('says why a yes was invalid (%s)', async (outcome, text) => {
     const { pebbo } = await openApprovals(approval(7));
     const ended = approval(7, { status: 'invalid', outcome });

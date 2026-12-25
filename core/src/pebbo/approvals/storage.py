@@ -17,6 +17,7 @@ import sqlite3
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -65,6 +66,10 @@ CREATE TABLE IF NOT EXISTS approvals (
     origin TEXT NOT NULL,
     -- The hash of the token of the phone or body the request came from, or ''. Never the token.
     pairing TEXT NOT NULL DEFAULT '',
+    -- The version of the routine whose run asked, or ''. See Approval.routine.
+    routine TEXT NOT NULL DEFAULT '',
+    -- The recognised voices the request rests on. See Voices.
+    voices TEXT NOT NULL DEFAULT '[]',
     actor_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     requester_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     approver_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
@@ -106,6 +111,32 @@ CREATE TABLE IF NOT EXISTS approval_audit (
     detail TEXT NOT NULL DEFAULT ''
 );
 """
+
+
+# The recognised voices a request rests on: people by number, with the voice epoch they were heard
+# under (``Person.voice_epoch``). Each group stands for one thing that needed a voice: who asked
+# aloud, whose coming or going started a routine, or a condition about people at home. Any voice of a
+# group was enough for it alone. The store counts epochs from the start of the core, and no open
+# request outlives that either.
+Voices = list[dict[int, int]]
+
+
+def voices_stand(voices: Voices, epoch_of: Callable[[int], int]) -> bool:
+    """Whether every group still has a voice that was not deleted since."""
+    return all(any(epoch_of(number) == epoch for number, epoch in group.items()) for group in voices)
+
+
+def _voices(text: str) -> Voices:
+    """The stored voices. What cannot be read becomes a group without a voice, which never stands."""
+    try:
+        groups = json.loads(text)
+        if isinstance(groups, list) and all(
+            type(epoch) is int for group in groups for epoch in group.values()
+        ):
+            return [{int(number): epoch for number, epoch in group.items()} for group in groups]
+    except (ValueError, AttributeError):
+        pass
+    return [{}]
 
 
 def new_id() -> int:
@@ -155,6 +186,13 @@ class Approval:
     # The hash of the token of the phone or body the request came from, or "". It names that one
     # pairing: when it ends, the request ends with it.
     pairing: str
+    # The version of the routine whose run asked, or "" (``Routine.version``). The number in
+    # ``origin`` can be another routine's by now, and the same routine can have been paused or
+    # changed since. Only a run of exactly this version, while it is active, stands behind the
+    # request. A request of a routine without it is from before this was stored and is void.
+    routine: str
+    # The recognised voices that caused the request. It ends once a group has none left.
+    voices: Voices
     # Whose permissions the call uses, who asked for it and who is meant to approve it.
     actor_id: int
     requester_id: int
@@ -191,6 +229,9 @@ class ApprovalBook:
     def __init__(self, store: Store) -> None:
         self._store: Store = weakref.proxy(store)
         self._db, self._lock = store.extension(SCHEMA)
+        with self._lock, self._db:
+            add_missing_columns(self._db)
+        store.when_a_voice_ends(self._end_with_voice)
 
     # Rules ----------------------------------------------------------------
 
@@ -291,6 +332,8 @@ class ApprovalBook:
         reason: str,
         origin: str,
         pairing: str,
+        routine: str,
+        voices: Voices,
         actor_id: int,
         requester_id: int,
         approver_id: int,
@@ -298,7 +341,6 @@ class ApprovalBook:
         now: float,
         expires_at: float,
         max_open: int,
-        voice_epoch: int | None,
     ) -> tuple[Approval | None, bool]:
         """Open an approval. Returns it and whether it is new.
 
@@ -307,7 +349,8 @@ class ApprovalBook:
         """
         with self._lock, self._db:
             # The control API can reset a voice on another thread. Both writes share this lock.
-            self._store.check_voice_epoch_locked(actor_id, voice_epoch)
+            if not voices_stand(voices, self._store.voice_epoch_locked):
+                raise LookupError("The voice this was recognised by was deleted.")
             row = self._db.execute(
                 "SELECT * FROM approvals WHERE digest = ? AND status = 'pending' AND expires_at > ?",
                 (digest, now),
@@ -324,8 +367,8 @@ class ApprovalBook:
             number = new_id()
             self._db.execute(
                 "INSERT INTO approvals (id, tool, source, arguments, targets, policy, reason, origin, "
-                "pairing, actor_id, requester_id, approver_id, digest, status, created_at, expires_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+                "pairing, routine, voices, actor_id, requester_id, approver_id, digest, status, created_at, "
+                "expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
                 (
                     number,
                     tool,
@@ -336,6 +379,8 @@ class ApprovalBook:
                     reason,
                     origin,
                     pairing,
+                    routine,
+                    json.dumps(voices),
                     actor_id,
                     requester_id,
                     approver_id,
@@ -386,17 +431,46 @@ class ApprovalBook:
     ) -> bool:
         """End a waiting approval without running it. ``False`` if it was no longer waiting."""
         with self._lock, self._db:
-            return (
-                self._db.execute(
-                    "UPDATE approvals SET status = ?, arguments = '{}', decided_at = ?, decided_by = ?, "
-                    "decided_via = ?, outcome = ? WHERE id = ? AND status = 'pending'",
-                    (status, now, decided_by, via, outcome, approval_id),
-                ).rowcount
-                > 0
-            )
+            return self._close(approval_id, status, now, decided_by, via, outcome)
+
+    def _close(
+        self, approval_id: int, status: Status, now: float, decided_by: int | None, via: str, outcome: str
+    ) -> bool:
+        """See :meth:`close`. Call it with the lock held, in a transaction."""
+        return (
+            self._db.execute(
+                "UPDATE approvals SET status = ?, arguments = '{}', decided_at = ?, decided_by = ?, "
+                "decided_via = ?, outcome = ? WHERE id = ? AND status = 'pending'",
+                (status, now, decided_by, via, outcome, approval_id),
+            ).rowcount
+            > 0
+        )
+
+    def _end_with_voice(self) -> None:
+        """Close and log what waits without the voices it rests on, in the step that deletes one.
+
+        The store calls it with the lock held. A call that was approved but not sent yet is stopped
+        by its last check, which compares the voice epochs.
+        """
+        now = time.time()
+        rows = self._db.execute("SELECT * FROM approvals WHERE status = 'pending' ORDER BY seq").fetchall()
+        for approval in map(_approval, rows):
+            if not voices_stand(approval.voices, self._store.voice_epoch_locked):
+                self._close(approval.id, "invalid", now, None, "", "voice")
+                names = "; ".join(target["name"] for target in approval.targets)
+                add_log_in(self._db, (now, "invalid", approval.id, approval.tool, names, None, "", "voice"))
+
+    def pending_of_routines(self) -> list[Approval]:
+        """The waiting requests that a routine asked for."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM approvals WHERE status = 'pending' AND origin LIKE 'routine:%' ORDER BY seq"
+            ).fetchall()
+        return [_approval(row) for row in rows]
 
     def finish(self, approval_id: int, status: Status, outcome: str) -> None:
-        """Record how an approved call went. Its arguments are no longer needed."""
+        """Record how an approved call went, or why it was not sent after all (``invalid``).
+        Its arguments are no longer needed."""
         with self._lock, self._db:
             self._db.execute(
                 "UPDATE approvals SET status = ?, outcome = ?, arguments = '{}' "
@@ -497,6 +571,20 @@ class ApprovalBook:
         ]
 
 
+def add_missing_columns(db: sqlite3.Connection) -> None:
+    """Bring the table of a database from before a request named its routine's version, or the voices
+    it rests on, up to date.
+
+    Within the caller's transaction. What waits in such a database names no version, so a request
+    of a routine in it stays void. Any other ends when the core starts.
+    """
+    columns = [row["name"] for row in db.execute("PRAGMA table_info(approvals)")]
+    if "routine" not in columns:
+        db.execute("ALTER TABLE approvals ADD COLUMN routine TEXT NOT NULL DEFAULT ''")
+    if "voices" not in columns:
+        db.execute("ALTER TABLE approvals ADD COLUMN voices TEXT NOT NULL DEFAULT '[]'")
+
+
 def add_log_in(
     db: sqlite3.Connection, entry: tuple[float, str, int | None, str, str, int | None, str, str]
 ) -> None:
@@ -575,6 +663,8 @@ def _approval(row: sqlite3.Row) -> Approval:
         reason=row["reason"],
         origin=row["origin"],
         pairing=row["pairing"],
+        routine=row["routine"],
+        voices=_voices(row["voices"]),
         actor_id=row["actor_id"],
         requester_id=row["requester_id"],
         approver_id=row["approver_id"],

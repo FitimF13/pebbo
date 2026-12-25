@@ -166,6 +166,7 @@ def _bring_up_to_date(db: sqlite3.Connection) -> None:
     ):
         db.executescript(schema)
     routines.add_missing_columns(db)
+    approvals.add_missing_columns(db)
 
 
 def _tables(db: sqlite3.Connection) -> dict[str, set[str]]:

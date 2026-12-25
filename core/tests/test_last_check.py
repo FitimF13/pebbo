@@ -410,6 +410,28 @@ def test_a_step_that_rests_on_a_routines_approval_ends_with_it(
     assert [event for event, _detail in house.log()].count("covered") == 1
 
 
+@MOMENTS
+@pytest.mark.parametrize("change", [None, pause, pause_and_approve_again])
+def test_a_held_step_that_was_approved_is_only_sent_for_the_routine_as_it_ran(
+    house: House, moment: str, change: Callable[[House, Routine], None] | None
+) -> None:
+    routine = approved_routine(house)
+    # Not started by the clock, so its approval does not cover the step and it asks for its own.
+    run = asyncio.run(RoutineEngine(house.store, house.registry).run(routine, Firing("test")))
+    [waiting] = [found for found in house.approvals.visible(None) if found.status == "pending"]
+    assert run is not None and run.actions[0]["outcome"] == "held"
+    assert waiting.origin == f"routine:{routine.id}"
+    house.while_it_runs(waiting.id, moment, lambda house: change(house, routine) if change else None)
+
+    after = house.approve(waiting.id)
+
+    assert house.watched.happens is None, "it happened while the approved call was connecting"
+    assert house.watched.sent == ([] if change else ["HassTurnOn"])
+    ended = ("invalid", "routine") if change else ("done", "done")
+    assert (after.status, after.outcome) == ended
+    assert house.log()[-1] == (ended if change else ("executed", "done"))
+
+
 # A request to play something, for which the devices are read again in the same session ------
 
 

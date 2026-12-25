@@ -1057,7 +1057,9 @@ class McpTools:
             def judge_by(devices: list[dict[str, str]] | None) -> None:
                 context.devices = devices
 
-            logger.debug("MCP server {} tool {} with {}", server_id, name, arguments)
+            # Only that a call starts. What it is given is the person's, also when the owner asked
+            # for details: it can be a code, a name or what someone said.
+            logger.debug("MCP server {} tool {} is called", server_id, name)
             try:
                 # Set by the registry, and by the approvals for a call that was approved.
                 withdrawn = context.still_stands or (context.interrupted if acts else None)

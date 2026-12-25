@@ -211,6 +211,8 @@ export const de = {
       pairing: 'Das Handy, von dem die Anfrage kam, ist nicht mehr gekoppelt. Es ist nichts passiert.',
       body: 'Der Pebbo-Körper, von dem die Anfrage kam, ist nicht mehr gekoppelt. Es ist nichts passiert.',
       approver: 'Wer freigegeben hat, darf das nicht mehr, oder das Handy dieser Person ist nicht mehr gekoppelt. Es ist nichts passiert.',
+      routine: 'Die Routine wurde seit der Anfrage geändert, pausiert oder gelöscht. Es ist nichts passiert. Läuft sie wieder, fragt sie neu.',
+      voice: 'Eine Stimme, auf der die Anfrage beruhte, wurde in Pebbo gelöscht. Es ist nichts passiert.',
       person: 'Eine beteiligte Person gibt es in Pebbo nicht mehr. Es ist nichts passiert.',
       tool: 'Das Werkzeug hat sich seit der Anfrage geändert oder ist weg. Es ist nichts passiert. Frag Pebbo nochmals.',
       permission: 'Die Person, die gefragt hat, darf das nicht mehr. Es ist nichts passiert.',
@@ -220,7 +222,7 @@ export const de = {
     },
     /** What to say when the core did not answer a decision with the request. */
     refused: {
-      closed: 'Diese Anfrage war schon entschieden oder abgelaufen. Deine Antwort hat nichts ausgelöst.',
+      closed: 'Diese Anfrage war nicht mehr offen. Deine Antwort hat nichts ausgelöst.',
       missing: 'Diese Anfrage gibt es für dieses Handy nicht mehr. Ob deine Antwort noch etwas ausgelöst hat, weiss ich nicht. Schau im Zweifel nach.',
       forbidden: 'Diese Anfrage darfst du nicht freigeben. Deine Antwort hat nichts ausgelöst.',
       rejected: 'Pebbo hat deine Antwort nicht angenommen. Sie hat nichts ausgelöst.',

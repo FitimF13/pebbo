@@ -950,7 +950,8 @@ def test_a_request_made_for_someone_else_is_not_confirmed_by_the_one_who_runs_it
     give_phone(world.store, jonas)
 
     # A routine a child taught runs with an adult's permissions.
-    result = world.call(ON, {"name": "Küchenlicht"}, person=jonas, origin="routine:1", requester=mia)
+    routine = routine_with(world, mia, None, arguments={"name": "Küchenlicht"})
+    result = world.call(ON, {"name": "Küchenlicht"}, person=jonas, origin=f"routine:{routine}", requester=mia)
 
     approval = world.approvals.book.approval(held(result))
     assert approval is not None
@@ -1235,7 +1236,6 @@ def uncovered_without_overview(world: World, sara: Person, mia: Person) -> int:
         uncovered_by_wording,
         uncovered_unguarded,
         uncovered_unapproved,
-        uncovered_paused,
         uncovered_without_overview,
     ],
 )
@@ -1248,6 +1248,19 @@ def test_a_routine_step_that_is_not_what_the_owner_approved_is_held(
 
     held(result)
     assert world.home.calls == [] and ("covered", "guarded device") not in world.log()
+
+
+def test_a_step_of_a_routine_that_is_no_longer_active_asks_for_nothing(
+    world: World, sara: Person, mia: Person
+) -> None:
+    # A run that began before the routine was paused reaches its guarded step.
+    routine = uncovered_paused(world, sara, mia)
+
+    result = world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia)
+
+    assert (result.say, result.ok, result.outcome) == ("", False, "refused")
+    assert world.home.calls == [] and world.waiting() == []
+    assert world.log()[-1] == ("refused", "routine")
 
 
 def test_a_routine_loses_its_cover_with_the_owner_who_approved_it(
@@ -1266,10 +1279,13 @@ def test_a_routine_loses_its_cover_with_the_owner_who_approved_it(
 def test_a_conversation_cannot_borrow_a_routines_cover(world: World, sara: Person, mia: Person) -> None:
     lock_routine(world, mia, sara)
 
-    for origin in ("voice", "phone:1", "routine:", "routine:99", "routine:1x"):
+    for origin in ("voice", "phone:1"):
         held(world.call(ON, LOCK, person=sara, origin=origin))
+    # Nobody can tell which routine these would be, so nothing is asked for in its name.
+    for origin in ("routine:", "routine:99", "routine:1x"):
+        assert world.call(ON, LOCK, person=sara, origin=origin).outcome == "refused"
 
-    assert world.home.calls == []
+    assert world.home.calls == [] and len(world.waiting()) == 2
 
 
 def test_a_routines_read_back_alone_covers_nothing(world: World, sara: Person, mia: Person) -> None:
@@ -1619,6 +1635,31 @@ def test_a_tool_registered_again_while_the_devices_are_read_does_not_run(
 
     assert after.status == "invalid" and world.log()[-1] == ("invalid", "tool")
     assert world.home.calls == []
+
+
+def test_an_approved_step_ends_with_its_routine_right_before_it_is_sent(
+    world: World, sara: Person, mia: Person
+) -> None:
+    routine = routine_with(world, mia, None)
+    approval = held(world.call(ON, LOCK, person=sara, origin=f"routine:{routine}", requester=mia))
+    asked: list[ToolResult | None] = []
+
+    async def run(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        assert context.still_stands is not None
+        asked.append(context.still_stands())
+        pause(world, routine, sara)
+        asked.append(context.still_stands())
+        return asked[-1] or ToolResult("Erledigt.")
+
+    tool = world.registry.get(ON)
+    assert tool is not None
+    tool.run = run
+
+    after = world.decide(approval, by=sara)
+
+    assert asked[0] is None and (after.status, after.outcome) == ("invalid", "routine")
+    assert world.log()[-2:] == [("approved", ""), ("invalid", "routine")]
+    assert world.refused(approval, by=sara) == "closed"
 
 
 class Meanwhile:

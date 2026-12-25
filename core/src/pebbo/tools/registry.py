@@ -164,6 +164,9 @@ class ToolContext:
     by_clock: bool = False
     # The version of the routine that runs. Its number alone could be another routine's by now.
     routine_version: str = ""
+    # For a routine: the recognised voices that let it run, see ``pebbo.approvals.storage.Voices``.
+    # What it asks an approval for ends with them.
+    voices: list[dict[int, int]] = field(default_factory=list)
     # The hash of the token of the phone or body the call comes from, if it comes from one. An
     # approval asked for through it is void once that pairing ends.
     pairing: str = ""
