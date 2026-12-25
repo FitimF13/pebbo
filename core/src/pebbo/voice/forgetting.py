@@ -69,6 +69,8 @@ _ENTRY = re.compile(
     r"\w*termin(?:e|en|s)?|kalendereintr(?:ag|ags|äge|ägen)|besprechung(?:en)?|verabredung(?:en)?"
     r"|appointments?|meetings?|events?"
 )
+# A reminder or an appointment, also at the end of a word such as "Zahnarzttermin".
+_KEPT_ENTRY = re.compile(r"(?:erinnerung(?:en)?|termin(?:e|s)?|reminders?|appointments?)\b", re.IGNORECASE)
 # "my light allergy" is not a light: in English the thing must not describe another noun.
 _AFTER_THING = (
     _PREPOSITIONS
@@ -261,12 +263,17 @@ _REQUEST = re.compile(
     r"|ausschalten|anschalten|einschalten|ausmachen|anmachen|spiel|spiele|forget|delete|erase|remove|cancel|turn|switch|set"
     r"|dim|stop|pause|play)\b"
 )
+# Calling off an entry, together with the verbs for deleting.
+_CALLS_OFF = (
+    r"\b(?:sag|sage|brich)\b.* ab$|\b(?:absagen|abbrechen|stornieren)$"
+    r"|\bcancel (?!(?:that|this|it|everything|what)\b)"
+)
 _SWITCH = re.compile(
     r"\b(?:mach|mache|machen|schalt|schalte|dreh|drehe|stell|stelle|sag|sage|brich)\b.*"
     r" (?:an|aus|ein|ab|auf|zu|leiser|lauter|heller|dunkler|wärmer|kälter)$"
-    r"|\b(?:an|aus|ein|ab)(?:machen|schalten|stellen|drehen)$|\b(?:absagen|abbrechen|stornieren)$"
+    r"|\b(?:an|aus|ein|ab)(?:machen|schalten|stellen|drehen)$"
     r"|\b(?:turn|switch)\b.* (?:on|off|up|down)\b|\b(?:turn|switch) (?:on|off|up|down)\b"
-    r"|\bcancel (?!(?:that|this|it|everything|what)\b)"
+    rf"|{_CALLS_OFF}"
     r"|\berinnere? mich (?!nicht\b)|\bremind me\b"
 )
 _NOT_NEEDED = re.compile(
@@ -1424,6 +1431,32 @@ def _goes_on(clause: Sequence[str]) -> bool:
 def is_everyday_request(text: str) -> bool:
     """Whether a sentence only asks for something with a reminder, a device or an entry of a list."""
     return read_request(text).everyday
+
+
+def names_an_entry(text: str) -> bool:
+    """Whether a text is about a reminder or an appointment, which Pebbo keeps besides facts."""
+    return _KEPT_ENTRY.search(text) is not None
+
+
+def asks_to_cancel(text: str) -> bool:
+    """Whether the sentence itself asks to cancel a reminder or an appointment: "Okay, sag den Termin ab".
+
+    Such a sentence is no mere yes to what Pebbo asked before. If in doubt, as in "Ja, vergiss den
+    Termin", it is none of these.
+    """
+    if not names_an_entry(text) or not is_everyday_request(text):
+        return False
+    words = _tokens(text)
+    return not _is_negative(words) and any(
+        names_an_entry(" ".join(clause)) and _cancels(clause) for clause in _requests(" ".join(words))
+    )
+
+
+def _cancels(clause: Sequence[str]) -> bool:
+    verbs = {_IMPERATIVES.get(word) or _INFINITIVES.get(word) for word in clause}
+    return bool(verbs & {"delete", "remove"}) or bool(
+        re.search(rf"{_CALLS_OFF}|\bstorniere?\b", " ".join(clause))
+    )
 
 
 def content_words(text: str) -> set[str]:
