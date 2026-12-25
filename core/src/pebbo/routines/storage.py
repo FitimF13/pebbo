@@ -23,6 +23,7 @@ import sqlite3
 import threading
 import time
 import weakref
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -59,6 +60,8 @@ CREATE TABLE IF NOT EXISTS routines (
     version TEXT NOT NULL DEFAULT '',
     -- Drawn once. Unlike the number, no other routine ever gets it.
     uid TEXT NOT NULL DEFAULT '',
+    -- The limits someone named, separated by spaces. '' if none, or from before this was stored.
+    named_limits TEXT NOT NULL DEFAULT '',
     -- When someone last changed it. 0 in a database from before this was stored.
     changed_at REAL NOT NULL DEFAULT 0,
     -- The planned time the clock last started it for. '' if none yet. See RoutineBook.reserve.
@@ -113,6 +116,8 @@ class Routine:
     approved_by: int | None
     cooldown_minutes: int
     daily_limit: int
+    # Which of the two someone named. They are read back also when they are the usual ones.
+    named_limits: frozenset[str]
     created_at: float
     last_run_at: float | None
     # Names this routine in this state. Another routine, and this one after a change, has another.
@@ -196,6 +201,7 @@ class RoutineBook:
         needs_owner: bool = False,
         cooldown_minutes: int,
         daily_limit: int,
+        named_limits: Collection[str] = (),
         status: RoutineStatus = "draft",
         epoch: int | None = None,
     ) -> Routine:
@@ -204,8 +210,9 @@ class RoutineBook:
             now = time.time()
             cursor = self._db.execute(
                 "INSERT INTO routines (person_id, name, text, trigger, conditions, actions, report, status, "
-                "needs_owner, cooldown_minutes, daily_limit, created_at, version, uid, changed_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "needs_owner, cooldown_minutes, daily_limit, named_limits, created_at, version, uid, "
+                "changed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     person_id,
                     name.strip() or "Routine",
@@ -218,6 +225,7 @@ class RoutineBook:
                     int(needs_owner),
                     cooldown_minutes,
                     daily_limit,
+                    " ".join(sorted(named_limits)),
                     now,
                     _random(),
                     _random(),
@@ -384,7 +392,7 @@ class RoutineBook:
 
 
 def add_missing_columns(db: sqlite3.Connection) -> None:
-    """Bring the table of a database from before versions or reserved starts existed up to date.
+    """Bring the table of a database from before versions, reserved starts or named limits up to date.
 
     The column for reserved starts and the note that says they are unknown are committed together.
     Python opens no transaction for ``ALTER TABLE`` by itself, so a core stopped in between, or a
@@ -398,6 +406,7 @@ def add_missing_columns(db: sqlite3.Connection) -> None:
         for column, kind in (
             ("version", "TEXT NOT NULL DEFAULT ''"),
             ("uid", "TEXT NOT NULL DEFAULT ''"),
+            ("named_limits", "TEXT NOT NULL DEFAULT ''"),
             ("changed_at", "REAL NOT NULL DEFAULT 0"),
             ("reserved_start", "TEXT NOT NULL DEFAULT ''"),
         ):
@@ -485,6 +494,7 @@ def _routine(row: sqlite3.Row) -> Routine:
         approved_by=row["approved_by"],
         cooldown_minutes=int(row["cooldown_minutes"]),
         daily_limit=int(row["daily_limit"]),
+        named_limits=frozenset(row["named_limits"].split()),
         created_at=row["created_at"],
         last_run_at=row["last_run_at"],
         version=row["version"],

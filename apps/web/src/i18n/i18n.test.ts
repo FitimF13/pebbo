@@ -326,6 +326,18 @@ describe('errors of the core', () => {
     expect(said.text).not.toBe(message);
   });
 
+  // What the format of a routine cannot hold yet.
+  test.each([
+    'Eine Grenze pro Woche kann ich noch nicht. Ein kleineres Tageslimit geht, zum Beispiel einmal am Tag. Wie oft am Tag soll die Routine höchstens laufen?',
+    'Abstände wie «jeden zweiten Montag» oder «alle zwei Stunden» kann ich noch nicht. Feste Wochentage gehen, zum Beispiel jeden Montag. Wann soll die Routine laufen?',
+    'Feiertage, Ferien und einzelne Kalendertage kenne ich noch nicht. Feste Wochentage gehen, zum Beispiel Montag bis Freitag. Wann soll die Routine laufen?',
+    'Eine Bedingung habe ich nicht verstanden.',
+  ])('about intervals and holidays are translated: %s', (message) => {
+    const said = errorMessage('en', en, new CoreError(400, message));
+    expect(said.original).toBeUndefined();
+    expect(said.text).not.toBe(message);
+  });
+
   test('say who did not confirm a handoff', () => {
     expect(errorMessage('en', en, new NotDelivered('Office'))).toEqual({
       kind: 'generic',

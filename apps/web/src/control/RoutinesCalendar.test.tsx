@@ -18,6 +18,8 @@ const routine = {
   waiting_for_owner: false,
   cooldown_minutes: 15,
   daily_limit: 6,
+  trigger: { type: 'time', at: '07:00', weekdays: [] as number[] },
+  conditions: [] as object[],
   created_at: 0,
   last_run_at: null,
 };
@@ -241,6 +243,28 @@ test('marks what Pebbo wrote in German when the interface is English', async () 
   const runs = screen.getByRole('list', { name: 'History' });
   expect(runs.textContent).toContain('Action: sage ich «Guten Morgen» (spoken)');
   expect(within(runs).getByText('sage ich «Guten Morgen»').lang).toBe('de');
+});
+
+test.each([
+  ['de', 'jeden Tag', 'am Montag und Samstag'],
+  ['en', 'every day', 'on Monday and Saturday'],
+] as const)('says in %s on which days each kind of routine runs', async (language, everyDay, someDays) => {
+  const days = { type: 'weekday', days: [0, 5] };
+  const kinds: [string, object, object[], string | undefined][] = [
+    ['A', { type: 'arrive', who: 1 }, [{ type: 'nobody_home' }], everyDay],
+    ['B', { type: 'leave', who: 1 }, [days], someDays],
+    ['C', { type: 'device', entity: 'sensor.door' }, [], everyDay],
+    ['D', { type: 'time', at: '07:00', weekdays: [0, 5] }, [], someDays],
+    ['E', { type: 'sunset', offset_minutes: 0, weekdays: [0, 2, 5] }, [days], someDays],
+    // The start can fall on the day after the sunset, so the two selections cannot be combined here.
+    ['F', { type: 'sunset', offset_minutes: 240, weekdays: [0] }, [{ type: 'weekday', days: [1] }], undefined],
+  ];
+  const routines = kinds.map(([name, trigger, conditions], id) => ({ ...routine, id, version: name, name, status: 'active', description: name, trigger, conditions }));
+  mockCore({ ...responses, '/routines': routines });
+  const { container } = renderPanel(<Routines people={people} />, language);
+  await waitFor(() => expect(container.querySelectorAll('.entry-meta')).toHaveLength(kinds.length));
+  const shown = [...container.querySelectorAll('.entry-meta')].map((line) => line.textContent?.split(' · ')[1]);
+  expect(shown).toEqual(kinds.map(([, , , text]) => text));
 });
 
 test('explains empty routines and calendars', async () => {

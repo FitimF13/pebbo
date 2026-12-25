@@ -491,7 +491,7 @@ def test_list_pause_resume_and_discard_by_voice(store: Store) -> None:
 
     listing = call(registry, store, alex, "list_routines")
     assert listing.say.startswith("Du hast 2 Routinen.") and "«Lichter aus beim Gehen»" in listing.say
-    assert "Wenn du gehst" in listing.say
+    assert "Jeden Tag, wenn du gehst" in listing.say
     assert call(registry, store, alex, "pause_routine", name="Lichter").outcome == "paused"
     assert "(pausiert)" in call(registry, store, alex, "list_routines").say
     assert call(registry, store, alex, "pause_routine", name="Lichter", resume=True).outcome == "active"
@@ -540,8 +540,8 @@ def test_weekdays_and_descriptions(store: Store) -> None:
         alex,
     )
     assert text == (
-        "Wenn du gehst und niemand mehr da ist und Sara weg ist, sage ich «Tschüss» und erinnere dich an "
-        "«Schlüssel». Danach sage ich, was ich getan habe."
+        "Jeden Tag, wenn du gehst und niemand mehr da ist und Sara weg ist, sage ich «Tschüss» und erinnere "
+        "dich an «Schlüssel». Danach sage ich, was ich getan habe."
     )
 
 
