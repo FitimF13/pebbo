@@ -27,7 +27,7 @@ cd core && uv sync
 
 ## Checks
 
-Run all checks before every commit with `pnpm check` at the repository root. Continuous integration runs the same commands.
+Run all checks before every commit with `pnpm check` at the repository root. Continuous integration runs the same commands, with the Python tests in [three processes](#python-tests-in-several-processes).
 
 It runs for every pull request and for `main`. `pnpm check` must still pass locally before every push.
 
@@ -47,7 +47,7 @@ pnpm build
 
 ### Python tests in several processes
 
-The Python tests run one after another, here and in continuous integration. On a computer with enough free memory, two or three processes can share them with [pytest-xdist](https://github.com/pytest-dev/pytest-xdist) (decision 132). Ask for it in the shell that runs the check:
+The Python tests run one after another by default. Continuous integration shares them among three processes (decision 180). On a computer with enough free memory, two or three processes can do the same with [pytest-xdist](https://github.com/pytest-dev/pytest-xdist) (decision 132). Ask for it in the shell that runs the check:
 
 ```sh
 PYTEST_ADDOPTS="-n 2" pnpm check                 # sh
