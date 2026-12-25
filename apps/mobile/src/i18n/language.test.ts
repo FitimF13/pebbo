@@ -68,6 +68,7 @@ test('both languages have a text for everything, and none was left untranslated'
       "A, B",
       "Pebbo A",
       "Code",
+      "Routine",
       "Person",
       "Name",
       "Status",

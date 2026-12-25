@@ -14,7 +14,7 @@ import type { NativeButtonProps } from './nativeButton.types';
 import { PLATFORM_ICONS } from './platformIcons';
 
 /** A SwiftUI button. The system draws it, scales its text and tells VoiceOver about it. */
-export function NativeButton({ label, onPress, kind = 'primary', icon, disabled = false, wide = false }: NativeButtonProps) {
+export function NativeButton({ label, spoken = label, onPress, kind = 'primary', icon, disabled = false, wide = false }: NativeButtonProps) {
   const theme = useTheme();
   // Always the filled style with both colours from the theme. SwiftUI's quieter styles write in the
   // tint on a pale layer of the same tint, which is hard to read. Disabled, the system picks the colours.
@@ -38,7 +38,7 @@ export function NativeButton({ label, onPress, kind = 'primary', icon, disabled 
           controlSize('large'),
           tint(background),
           disabledModifier(disabled),
-          accessibilityLabel(label),
+          accessibilityLabel(spoken),
         ]}
       >
         {icon ? (

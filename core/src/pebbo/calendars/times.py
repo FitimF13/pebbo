@@ -10,6 +10,22 @@ def spoken_time(start: datetime) -> str:
     return start.strftime("%H:%M") + clock.spoken_side(start)
 
 
+def spoken_day(day: date, reference: datetime | None = None) -> str:
+    reference = reference or clock.now()
+    days = (day - reference.date()).days
+    if days in (0, 1, 2):
+        return ("heute", "morgen", "übermorgen")[days]
+    return f"am {clock.WEEKDAYS[day.weekday()]}, {day.day}. {clock.MONTHS[day.month - 1]}"
+
+
+def spoken_when(start: datetime, reference: datetime, *, all_day: bool = False) -> str:
+    """The day and time of an entry that was cancelled, with the year if it is another one."""
+    when = spoken_day(start.date(), reference)
+    if start.year != reference.year and (start.date() - reference.date()).days > 2:
+        when += f" {start.year}"
+    return when if all_day else f"{when} um {spoken_time(start)}"
+
+
 def appointment_times(start: str, end: str | None, zone: tzinfo) -> tuple[datetime, datetime, bool]:
     """Return the local start, exclusive end and whether this is a whole day.
 

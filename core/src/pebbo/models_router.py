@@ -6,6 +6,11 @@ checks them regularly and uses the first one in the owner's order that answers a
 model. When the gaming PC is switched off, Pebbo keeps working on the next device, with a
 smaller model and simpler answers. A new conversation always starts on the best device that
 is available at that moment.
+
+An earlier version stored addresses Pebbo no longer accepts, with a password or a host name for
+example. Every stored address is checked again when it is read: one that Pebbo would not store
+today is not part of the device, so nothing can use, contact or show it. The entry stays as it
+is until the owner enters an address again or removes it (decision 147).
 """
 
 from __future__ import annotations
@@ -47,6 +52,9 @@ class ComputeDevice:
     base_url: str
     model: str
     position: int
+    # The stored address is one Pebbo no longer accepts. ``base_url`` is then empty, and the
+    # device is not checked or used until the owner entered an address again.
+    needs_address: bool = False
 
 
 def device_address(base_url: str) -> str:
@@ -69,6 +77,14 @@ def device_address(base_url: str) -> str:
     if host != "localhost" and not is_home_address(host):
         raise ValueError("Rechner müssen im Heimnetz oder im privaten VPN sein.")
     return base_url.rstrip("/")
+
+
+def usable_address(stored: object) -> str | None:
+    """A stored address, if Pebbo would store exactly this today. Otherwise nothing, without a reason."""
+    try:
+        return stored if isinstance(stored, str) and device_address(stored) == stored else None
+    except ValueError:
+        return None
 
 
 def listed_models(base_url: str, timeout: float = _TIMEOUT) -> set[str]:
@@ -96,6 +112,13 @@ def model_available(base_url: str, model: str, timeout: float = _TIMEOUT) -> boo
         return False
 
 
+def computer_names(store: Store) -> list[str]:
+    """The names of the added computers, as stored."""
+    db, lock = store.extension(SCHEMA)
+    with lock:
+        return [row["name"] for row in db.execute("SELECT name FROM compute_devices").fetchall()]
+
+
 class ModelRouter:
     """Keeps track of reachable compute devices and picks the one to use."""
 
@@ -103,7 +126,9 @@ class ModelRouter:
         self.store = store
         self.default = default
         self._check = check
-        self._reachable: dict[int, bool] = {}
+        # What the last check found, for exactly the address and model that were checked.
+        self._reachable: dict[tuple[int, str, str], bool] = {}
+        self._waiting = 0
         self._checked_at = 0.0
         self._task: asyncio.Task[None] | None = None
         with store._lock, store._db:
@@ -140,8 +165,25 @@ class ModelRouter:
             removed = (
                 self.store._db.execute("DELETE FROM compute_devices WHERE id = ?", (device_id,)).rowcount > 0
             )
-        self._reachable.pop(device_id, None)
+        self._forget(device_id)
         return removed
+
+    def set_address(self, device_id: int, base_url: str) -> ComputeDevice | None:
+        """Store the address the owner entered for a device. None if there is no such device.
+
+        Raises:
+            ValueError: As for a new device, see :func:`device_address`.
+        """
+        base_url = device_address(base_url)
+        with self.store._lock, self.store._db:
+            self.store._db.execute(
+                "UPDATE compute_devices SET base_url = ? WHERE id = ?", (base_url, device_id)
+            )
+            row = self.store._db.execute(
+                "SELECT * FROM compute_devices WHERE id = ?", (device_id,)
+            ).fetchone()
+        self._forget(device_id)
+        return self._device(row) if row is not None else None
 
     def move(self, device_id: int, position: int) -> None:
         with self.store._lock, self.store._db:
@@ -149,29 +191,52 @@ class ModelRouter:
                 "UPDATE compute_devices SET position = ? WHERE id = ?", (position, device_id)
             )
 
+    def _forget(self, device_id: int) -> None:
+        self._reachable = {key: found for key, found in self._reachable.items() if key[0] != device_id}
+
     @staticmethod
     def _device(row: sqlite3.Row) -> ComputeDevice:
-        return ComputeDevice(row["id"], row["name"], row["base_url"], row["model"], row["position"])
+        address = usable_address(row["base_url"])
+        return ComputeDevice(
+            row["id"], row["name"], address or "", row["model"], row["position"], address is None
+        )
+
+    @staticmethod
+    def _key(device: ComputeDevice) -> tuple[int, str, str]:
+        return device.id, device.base_url, device.model
 
     # Choosing -------------------------------------------------------------
 
     def refresh(self) -> None:
         """Check every device once. Blocking: call it in a thread."""
-        reachable = {device.id: bool(self._check(device.base_url, device.model)) for device in self.devices()}
+        devices = self.devices()
+        reachable = {
+            # A device that waits for its address is not asked: there is nothing to ask.
+            self._key(device): not device.needs_address and bool(self._check(device.base_url, device.model))
+            for device in devices
+        }
         changed = reachable != self._reachable
         self._reachable, self._checked_at = reachable, time.monotonic()
         if changed:
-            up = [d.name for d in self.devices() if reachable.get(d.id)]
+            up = [device.name for device in devices if reachable[self._key(device)]]
             logger.info("Compute devices available: {}", ", ".join(up) or "none")
+        waiting = sum(device.needs_address for device in devices)
+        if waiting and waiting != self._waiting:
+            logger.warning(
+                "{} stored compute device(s) are not used: their address must be entered again in "
+                "the control centre, see docs/compute.md.",
+                waiting,
+            )
+        self._waiting = waiting
 
     def reachable(self, device: ComputeDevice) -> bool | None:
-        """True or False after a check, None if not checked yet."""
-        return self._reachable.get(device.id)
+        """True or False after a check of this address and model, None if not checked yet."""
+        return self._reachable.get(self._key(device))
 
     def current(self) -> ComputeDevice:
         """The first reachable device in the owner's order, or this computer if none answers."""
         for device in self.devices():
-            if self._reachable.get(device.id):
+            if not device.needs_address and self._reachable.get(self._key(device)):
                 return device
         return self.default
 

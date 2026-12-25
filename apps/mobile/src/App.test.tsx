@@ -4,20 +4,20 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   announced,
   answerDialog,
+  button,
   CREDENTIALS,
   dialog,
   FakePebbo,
   later,
   memoryStore,
   onceShown,
+  openTab,
   openUrl,
+  QR,
   setPhoneLanguage,
   startApp,
+  type,
 } from './test/phone';
-
-const button = (name: string) => screen.getByRole('button', { name });
-const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-const openTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${name}`) }));
 
 const UNREACHABLE = 'Pebbo ist gerade nicht erreichbar. Bist du im gleichen WLAN wie Pebbo?';
 
@@ -48,7 +48,7 @@ describe('pairing', () => {
 
   test('fills in the scanned QR code', async () => {
     await startApp({ paired: false });
-    openUrl('pebbo://pair?address=http://192.168.1.20:8100&code=042817');
+    openUrl(QR);
     expect(screen.getByLabelText<HTMLInputElement>('Code').value).toBe('042817');
     expect(screen.getByText(/Der QR-Code ist gelesen/)).toBeDefined();
     fireEvent.click(button('Koppeln'));
@@ -93,7 +93,7 @@ describe('pairing', () => {
     type('Adresse von Pebbo', '192.168.1.20');
     type('Code', '042817');
     fireEvent.click(button('Koppeln'));
-    expect((await screen.findByRole('alert')).textContent).toMatch(/nicht erreichbar/);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/^Dieses Handy ist nicht gekoppelt/);
     pebbo.offline = false;
     fireEvent.click(button('Koppeln'));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/nicht sicher speichern/));
@@ -126,7 +126,7 @@ describe('pairing', () => {
     const text = 'This QR code cannot pair the phone. Create a new one in the control centre.';
     expect(screen.getByRole('alert').textContent).toBe(text);
     expect(announced).toEqual([text, text]);
-    openUrl('pebbo://pair?address=http://192.168.1.20:8100&code=042817');
+    openUrl(QR);
     expect(screen.queryByRole('alert')).toBeNull();
     expect(announced.at(-1)).toMatch(/The QR code has been read/);
   });
@@ -348,9 +348,10 @@ describe('memories', () => {
     pebbo.status = 500;
     await startApp({ pebbo });
     openTab('Gedächtnis');
-    expect((await screen.findAllByText('Das hat nicht geklappt.')).length).toBeGreaterThan(0);
+    // By its role, because another tab can show the same error while this one still loads.
+    const retry = await screen.findByRole('button', { name: 'Nochmals versuchen' });
     pebbo.status = undefined;
-    for (const retry of screen.getAllByRole('button', { name: 'Nochmals versuchen' })) fireEvent.click(retry);
+    fireEvent.click(retry);
     expect(await screen.findByText('Mag Tee')).toBeDefined();
 
     pebbo.offline = true;
@@ -522,7 +523,7 @@ describe('settings and signing out', () => {
     await screen.findByText('Hoi! Ich bin Pebbo.');
 
     pebbo.token = 'new';
-    openUrl('pebbo://pair?address=http://192.168.1.20:8100&code=042817');
+    openUrl(QR);
     fireEvent.click(button('Koppeln'));
     await screen.findByText('Hoi Sara!');
     const said = [...announced];
@@ -548,9 +549,9 @@ describe('settings and signing out', () => {
     const pebbo = new FakePebbo();
     pebbo.status = 401;
     const { services } = await startApp({ pebbo });
-    expect((await screen.findByRole('alert')).textContent).toMatch(/im Kontrollzentrum entkoppelt/);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/nicht mehr mit Pebbo gekoppelt/);
     await waitFor(() => expect(services.credentials.value).toBeNull());
-    expect(announced).toEqual([expect.stringMatching(/im Kontrollzentrum entkoppelt/)]);
+    expect(announced).toEqual([expect.stringMatching(/nicht mehr mit Pebbo gekoppelt/)]);
   });
 
   test('ignores a stored address outside the home network', async () => {

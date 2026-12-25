@@ -27,12 +27,17 @@ from pebbo.netguard import is_local_address
 # rules see the address of the real connection and never one that a request claims for
 # itself. There is no access log, which would repeat paths and queries, and uvicorn's errors
 # go through Pebbo's own log (see pebbo.logs) instead of a log configuration of its own.
+# Only bodies use WebSockets: their messages are small (see pebbo.devices.sessions), and one
+# that no longer answers, for example after its power was cut, is noticed within 40 seconds.
 SERVER_OPTIONS: dict[str, Any] = {
     "proxy_headers": False,
     "server_header": False,
     "access_log": False,
     "log_config": None,
     "log_level": "warning",
+    "ws_max_size": 64 * 1024,
+    "ws_ping_interval": 20.0,
+    "ws_ping_timeout": 20.0,
 }
 
 # Paths a body on the home network may use.

@@ -376,6 +376,37 @@
   background: var(--notice-soft);
   box-shadow: 0 0 1.75rem -0.5rem light-dark(#ffb866, #a8691f);
 }
+.provider-people {
+  margin: 0.4rem 0;
+  padding: 0;
+  list-style: none;
+}
+.provider-people > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.92rem;
+}
+.provider-ways {
+  margin: 0 0 0.5rem;
+  padding-left: 1.2rem;
+}
+.provider-preview {
+  margin: 0.75rem 0;
+}
+/* Wrapped, so nothing of what would go out is hidden behind an edge. */
+.provider-preview pre {
+  margin: 0.5rem 0;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--surface-sunk);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .handoff-content {
   margin: 0;
   font-weight: 600;

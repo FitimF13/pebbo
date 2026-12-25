@@ -47,7 +47,10 @@ vi.mock('@expo/ui/jetpack-compose', () => ({
   Icon: view('Icon'),
   Text: view('Text'),
 }));
-vi.mock('@expo/ui/jetpack-compose/modifiers', () => ({ fillMaxWidth: () => ['fillMaxWidth', undefined] }));
+vi.mock('@expo/ui/jetpack-compose/modifiers', () => ({
+  fillMaxWidth: () => ['fillMaxWidth', undefined],
+  semantics: modifier('semantics'),
+}));
 
 const props = (name: string): Props => {
   const found = views.seen.find(([seen]) => seen === name);
@@ -108,4 +111,15 @@ describe('Android', () => {
     expect(props('FilledTonalIconButton')).toMatchObject({ enabled: false, colors: { contentColor: light.dangerText } });
     expect(props('Icon').contentDescription).toBe('Löschen: Mag Tee');
   });
+});
+
+test('a button can say more to a screen reader than it shows', () => {
+  const button = { label: 'Freigeben', spoken: 'Freigeben: Haustür aufschliessen', onPress: () => undefined };
+  render(<IosButton {...button} />);
+  expect(modifiers('Button')).toMatchObject({ accessibilityLabel: button.spoken });
+  expect(props('Text').children).toBe('Freigeben');
+  views.seen.length = 0;
+  render(<AndroidButton {...button} />);
+  expect(modifiers('Button')).toEqual({ semantics: { contentDescription: button.spoken } });
+  expect(props('Text').children).toBe('Freigeben');
 });

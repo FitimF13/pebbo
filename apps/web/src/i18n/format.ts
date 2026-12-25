@@ -13,6 +13,8 @@ export interface Format {
   date(seconds: number): string;
   /** "Mittwoch, 23. Dezember" */
   day(seconds: number): string;
+  /** "Montag und Samstag", with Monday as 0. */
+  weekdays(days: readonly number[]): string;
   /** "07:30" */
   time(seconds: number): string;
   /** "23.12.26, 07:30" */
@@ -28,6 +30,8 @@ const DAY = 86_400;
 /** Days and times in one time zone: the given one, otherwise that of the browser. */
 export function createFormat(language: Language, locale = localeFor(language), timeZone?: string): Format {
   const day = new Intl.DateTimeFormat(locale, { timeZone, weekday: 'long', day: 'numeric', month: 'long' });
+  const weekday = new Intl.DateTimeFormat(locale, { timeZone: 'UTC', weekday: 'long' });
+  const list = new Intl.ListFormat(locale);
   const time = new Intl.DateTimeFormat(locale, { timeZone, hour: '2-digit', minute: '2-digit' });
   const dateTime = new Intl.DateTimeFormat(locale, { timeZone, dateStyle: 'short', timeStyle: 'short' });
   const digits = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -44,6 +48,8 @@ export function createFormat(language: Language, locale = localeFor(language), t
     locale,
     date,
     day: (seconds) => day.format(seconds * 1000),
+    // 1 January 2024 was a Monday.
+    weekdays: (days) => list.format(days.map((index) => weekday.format(Date.UTC(2024, 0, 1 + index)))),
     time: (seconds) => time.format(seconds * 1000),
     dateTime: (seconds) => dateTime.format(seconds * 1000),
     moment(seconds, now = current()) {

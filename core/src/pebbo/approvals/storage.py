@@ -30,7 +30,8 @@ POLICIES: tuple[Policy, ...] = ("allow", "confirm", "owner", "refuse")
 
 # pending: waits for the approver. executing: approved and running, which uses the approval up.
 # done and failed: it ran. denied: the approver or the owner said no. revoked: the person who
-# asked withdrew it. expired: nobody decided in time. invalid: something it was bound to changed.
+# asked withdrew it. expired: nobody decided in time. invalid: something it was bound to changed
+# before the call was sent, so nothing ran.
 Status = Literal["pending", "executing", "done", "failed", "denied", "revoked", "expired", "invalid"]
 CLOSED: tuple[Status, ...] = ("done", "failed", "denied", "revoked", "expired", "invalid")
 
@@ -62,7 +63,7 @@ CREATE TABLE IF NOT EXISTS approvals (
     policy TEXT NOT NULL CHECK (policy IN ('confirm', 'owner')),
     reason TEXT NOT NULL,
     origin TEXT NOT NULL,
-    -- The hash of the token of the phone the request came from, or ''. Never the token.
+    -- The hash of the token of the phone or body the request came from, or ''. Never the token.
     pairing TEXT NOT NULL DEFAULT '',
     actor_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
     requester_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
@@ -151,7 +152,7 @@ class Approval:
     reason: str
     # Where the request came from: "voice", "phone:<id>", "routine:<id>" or "".
     origin: str
-    # The hash of the token of the phone the request came from, or "". It names that one
+    # The hash of the token of the phone or body the request came from, or "". It names that one
     # pairing: when it ends, the request ends with it.
     pairing: str
     # Whose permissions the call uses, who asked for it and who is meant to approve it.
@@ -188,6 +189,7 @@ class ApprovalBook:
     """Thread-safe access to the approval tables."""
 
     def __init__(self, store: Store) -> None:
+        self._store: Store = weakref.proxy(store)
         self._db, self._lock = store.extension(SCHEMA)
 
     # Rules ----------------------------------------------------------------
@@ -296,13 +298,16 @@ class ApprovalBook:
         now: float,
         expires_at: float,
         max_open: int,
+        voice_epoch: int | None,
     ) -> tuple[Approval | None, bool]:
         """Open an approval. Returns it and whether it is new.
 
         The same call that is still waiting is returned instead of a second one. ``None`` means
-        the person already has ``max_open`` requests waiting.
+        the person already has ``max_open`` requests waiting. A revoked voice raises ``LookupError``.
         """
         with self._lock, self._db:
+            # The control API can reset a voice on another thread. Both writes share this lock.
+            self._store.check_voice_epoch_locked(actor_id, voice_epoch)
             row = self._db.execute(
                 "SELECT * FROM approvals WHERE digest = ? AND status = 'pending' AND expires_at > ?",
                 (digest, now),
@@ -371,15 +376,21 @@ class ApprovalBook:
             )
 
     def close(
-        self, approval_id: int, status: Status, now: float, decided_by: int | None = None, via: str = ""
+        self,
+        approval_id: int,
+        status: Status,
+        now: float,
+        decided_by: int | None = None,
+        via: str = "",
+        outcome: str = "",
     ) -> bool:
         """End a waiting approval without running it. ``False`` if it was no longer waiting."""
         with self._lock, self._db:
             return (
                 self._db.execute(
                     "UPDATE approvals SET status = ?, arguments = '{}', decided_at = ?, decided_by = ?, "
-                    "decided_via = ? WHERE id = ? AND status = 'pending'",
-                    (status, now, decided_by, via, approval_id),
+                    "decided_via = ?, outcome = ? WHERE id = ? AND status = 'pending'",
+                    (status, now, decided_by, via, outcome, approval_id),
                 ).rowcount
                 > 0
             )

@@ -78,7 +78,7 @@ from pebbo.store import Store
 from pebbo.tools import mcp
 from pebbo.tools.memory import introduce
 from pebbo.tools.registry import ToolContext
-from pebbo.voice.session import ConversationState
+from pebbo.voice.session import ConversationState, SpokenTurn, Voice
 
 # The fixtures of the backup tests.
 __all__ = ["clean_process", "data_dir", "database", "password_file", "services", "target"]
@@ -237,6 +237,7 @@ def lived_in(database: Path, services: Services) -> SimpleNamespace:
             now=now,
             expires_at=now + 9000,
             max_open=5,
+            voice_epoch=None,
         )
         assert approval is not None
         return approval.id
@@ -444,7 +445,7 @@ def test_nothing_a_client_kept_from_before_works_at_the_same_address(
             assert (answer.status_code, answer.json()) == (409, {"detail": restored.OLD_PAGE}), path
             assert answer.headers[HEADER] == current
     # Even one that somehow has today's mark finds none of the old questions.
-    for (method, path, body), expected in zip(writes[:7], (409, 409, 404, 409, 400, 404, 400), strict=True):
+    for (method, path, body), expected in zip(writes[:7], (409, 409, 404, 409, 400, 404, 404), strict=True):
         answer = client.request(method, f"/api/control/{path}", json=body, headers={HEADER: current})
         assert answer.status_code == expected, (path, answer.text)
 
@@ -529,6 +530,12 @@ def introduced(store: Store, name: str, spoken: np.ndarray) -> int:
     """Someone Pebbo does not know says their name. Returns the question that waits for a yes."""
     state = heard(store, spoken)
     state.last_utterance = f"Ich bin {name}"
+    # A name is only stored with the voice that said it in that very turn.
+    own = Ears(store).identify(np.resize(spoken, SAMPLE_RATE * 4))
+    assert own is not None and own.person_id is None
+    revision, _epochs = store.voice_snapshot()
+    voice = Voice(1, fresh=True, done=True, unknown_print=own.embedding, people_revision=revision)
+    state.turns = [SpokenTurn({"role": "user"}, [voice])]
     said = asyncio.run(introduce(ToolContext(store, state.person, state), {"name": name}))
     assert said.outcome == "claimed"
     return store.voice_claims()[-1].id
@@ -955,7 +962,7 @@ def test_the_database_of_an_earlier_pebbo_is_brought_up_to_date(
     # The table as it was then: the same without what follows the comment about versions.
     [(schema,)] = sql(database, "SELECT sql FROM sqlite_master WHERE name = 'routines'")
     earlier = schema.replace("TABLE routines", "TABLE earlier").split("    -- Drawn again")[0]
-    names = ", ".join(row[1] for row in sql(database, "PRAGMA table_info(routines)")[:-3])
+    names = ", ".join(row[1] for row in sql(database, "PRAGMA table_info(routines)")[:-5])
     sql(database, earlier.rstrip().removesuffix(",") + ")")
     sql(database, f"INSERT INTO earlier SELECT {names} FROM routines")  # noqa: S608
     sql(database, "DROP TABLE routines")
@@ -990,13 +997,15 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
         restore._bring_up_to_date(db)
         known = set(restore._tables(db))
     ended = {"phones", "phone_pairings", "devices", "peers", "peer_invites", "voiceprints", "voice_claims"}
-    ended |= {"approval_grants", "served_deliveries", "handoff_people"}
+    ended |= {"approval_grants", "served_deliveries", "handoff_people", "provider_consents"}
     changed = {"approvals", "approval_audit", "handoffs", "routines", "open_deliveries", "urgent_reminders"}
+    changed |= {"providers"}
     shown = {"people", "approval_rules", "approval_homes", "mcp_servers", "calendar_sources"}
     shown |= {"compute_devices"}
     # What people told Pebbo, and what follows from it.
     kept = {"memories", "reminders", "routine_runs", "calendar_events", "delivery_settings"}
     kept |= {"delivery_steps", "briefing_offers", "handoff_ids", restored.TABLE}
+    kept |= {"provider_requests"}
     assert known == ended | changed | shown | kept
     assert named <= known
 
@@ -1231,14 +1240,21 @@ def test_a_restore_that_was_killed_never_becomes_an_instance(
 # Held back --------------------------------------------------------------------------
 
 
+def backed_up_and_restored(cli: Cli, data_dir: Path, target: Path, into: Path) -> None:
+    """Both must work before a test begins. If one does not, its report says why."""
+    code, report = cli("create", target, "--data-dir", data_dir)
+    assert code == 0, text(report)
+    code, report = cli("restore", target, "--into", into)
+    assert code == 0, text(report)
+
+
 @pytest.fixture
 def held(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, services: Services
 ) -> tuple[Path, SimpleNamespace]:
     """A restored instance that nobody has released."""
     old = lived_in(database, services)
-    assert cli("create", target, "--data-dir", data_dir)[0] == 0
-    assert cli("restore", target, "--into", into)[0] == 0
+    backed_up_and_restored(cli, data_dir, target, into)
     services.calls.clear()
     return into, old
 
@@ -1252,8 +1268,7 @@ def waiting_copy(database: Path, data_dir: Path, target: Path, into: Path, cli: 
         store.add_reminder(person.id, "After release", 201)
         store.add_mcp_server("Test", "http://127.0.0.1:9001/mcp", "synthetic-only")
         ModelRouter(store, ComputeDevice(0, "", "", "", 0)).add("Test", "http://127.0.0.1:9002", "m")
-    assert cli("create", target, "--data-dir", data_dir)[0] == 0
-    assert cli("restore", target, "--into", into)[0] == 0
+    backed_up_and_restored(cli, data_dir, target, into)
     return into
 
 
@@ -1901,7 +1916,7 @@ def test_the_release_forgets_a_home_whose_address_changed_since_the_restore(
 
 
 def test_without_its_key_a_held_instance_is_not_released(
-    held: tuple[Path, SimpleNamespace], cli: Cli
+    held: tuple[Path, SimpleNamespace], cli: Cli, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     into, _old = held
     code = reviewed(cli, into)
@@ -1909,6 +1924,16 @@ def test_without_its_key_a_held_instance_is_not_released(
     for arguments in (("review",), ("release", "--reviewed", code)):
         status, report = cli(*arguments, "--data-dir", into)
         assert status == 1 and items(report) == {"credentials": "failed"}
+        assert "Restore the backup again" in report["items"][0]["fix"]
+
+    # The control centre does not start before the release, so nothing sends the owner there.
+    for words in (["doctor"], ["secrets", "migrate"], ["secrets", "rotate"]):
+        assert main([*words, "--json", "--data-dir", str(into)]) == 1
+        report = json.loads(capsys.readouterr().out)
+        [found] = [item for item in report["items"] if item["id"] == "credentials"]
+        assert "control centre" not in found["fix"] and "Restore the backup again" in found["fix"], words
+    status, report = cli("create", tmp_path / "another.backup", "--data-dir", into)
+    assert status == 1 and "Restore the backup again" in report["items"][0]["fix"]
 
 
 def test_the_review_shows_what_matters_and_nothing_can_hide_in_it(

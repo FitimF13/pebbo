@@ -13,7 +13,7 @@ from collections.abc import Callable, Coroutine, Iterator
 from typing import Any
 
 import pytest
-from fake_ollama import fake_ollama
+from fake_ollama import Call, fake_ollama
 from pipecat.services.stt_latency import WHISPER_TTFS_P99
 from routine_probe import TURN_OFF
 from test_routine_chat import TEACH, YES, light
@@ -29,7 +29,7 @@ from pebbo.store import Store
 from pebbo.tools.mcp import DONE
 from pebbo.tools.registry import LISTEN_FIRST, NOT_HEARD, ToolContext
 from pebbo.voice import assistant, backchannel, floor
-from pebbo.voice.assistant import LEFT_UNDONE, WORD_MISSING
+from pebbo.voice.assistant import LEFT_UNDONE, PARTLY_UNDONE, WORD_MISSING
 from pebbo.voice.backchannel import Utterance, classify
 from pebbo.voice.floor import Floor
 from pebbo.voice.session import ConversationState
@@ -582,6 +582,58 @@ def test_the_same_person_hears_that_their_request_was_left_undone(play: Play, la
         await stage.silence()
         assert stage.lit() == 0
         assert stage.played == ["Mach ich!", "Morgen wird es schön.", LEFT_UNDONE]
+
+    play(scene)
+
+
+def test_what_was_asked_for_with_a_goodbye_is_done_and_said(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(LIGHT)
+        release = await stage.say_with_goodbye(stage.sara.id, "Mach das Küchenlicht an, tschüss", "consent")
+        release()
+        await stage.silence()
+        assert stage.lit() == 1 and stage.played == ["Tschüss!", DONE]
+
+    play(scene)
+
+
+TIMER: Call = ("start_timer", {"minutes": 5})
+REMIND: Call = ("set_reminder", {"text": "Quittenmus einkochen", "in_minutes": 75})
+REMEMBER: Call = ("remember", {"text": "Mag Quittenmus", "explicit": True})
+
+
+@pytest.mark.parametrize("done", [TIMER, REMIND, REMEMBER], ids=lambda call: call[0])
+def test_the_same_person_hears_that_only_a_part_was_left_undone(play: Play, done: Call) -> None:
+    """What was already done, or runs, is not said to be undone with the rest."""
+
+    async def scene(stage: Stage) -> None:
+        stage.does(done, LIGHT)
+        release = stage.hold("consent")
+        await stage.say(stage.sara.id, "Mach das bitte, und mach das Küchenlicht an")
+        await stage.while_thinking("consent")
+        stage.quiet()
+        stage.answer = "Morgen wird es schön."
+        await stage.say(stage.sara.id, "Wie wird morgen eigentlich das Wetter?")
+        release.set()
+        await stage.silence()
+        assert stage.state.timers is not None
+        kept = [memory for memory in stage.store.all_memories() if memory.kind == "fact"]
+        assert len(stage.state.timers.status()) + len(stage.store.reminders()) + len(kept) == 1
+        assert stage.lit() == 0
+        assert stage.played[-1] == PARTLY_UNDONE and LEFT_UNDONE not in stage.played
+
+    play(scene)
+
+
+def test_the_same_person_hears_what_was_left_undone_also_after_a_timer(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await ask_for_light(stage)
+        stage.does(TIMER)
+        await stage.say(stage.sara.id, "Stell einen Timer auf fünf Minuten")
+        release()
+        await stage.silence()
+        assert stage.lit() == 0 and "Timer gestellt: 5 Minuten." in " ".join(stage.played)
+        assert LEFT_UNDONE in " ".join(stage.played)
 
     play(scene)
 

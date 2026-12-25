@@ -27,6 +27,7 @@ Pebbo holds natural spoken conversations in German on a PC or in its own body, r
 | [Vision](docs/vision.md) | What Pebbo is, its personality and guiding principles |
 | [Features](docs/features.md) | What each capability does and the rules it follows |
 | [Architecture](docs/architecture.md) | Components, what runs where, data, security and network policy |
+| [Whose words count](docs/voices.md) | Which voice evidence a request needs, and how long it is good for |
 | [Decisions](docs/decisions.md) | What was decided and why |
 | [Roadmap](docs/roadmap.md) | Phases and acceptance checks |
 | [Research](docs/research.md) | Evaluated components and projects, open checks |
@@ -43,6 +44,7 @@ Pebbo holds natural spoken conversations in German on a PC or in its own body, r
 | [Push gateway](docs/push-gateway.md) | The separate gateway for encrypted notifications, so far checked against stand-in providers only |
 | [Office](docs/office.md) | A second instance with approved handoffs |
 | [Compute devices](docs/compute.md) | Where the language model runs and the fallback |
+| [Outside providers](docs/providers.md) | Optional, off by default: a question to a model on the internet when a person asks for it, what goes out and what to check first |
 | [Release notes](docs/release-notes.md) | What each release contains |
 
 ## Contributing

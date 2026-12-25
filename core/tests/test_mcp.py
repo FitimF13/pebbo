@@ -22,7 +22,8 @@ from test_approvals import set_role
 
 from pebbo import netguard
 from pebbo.app import create_app
-from pebbo.approvals.service import ASK_OWNER, UNKNOWN_DEVICE, Approvals
+from pebbo.approvals.policy import PLAYER_PROBLEMS
+from pebbo.approvals.service import ASK_OWNER, Approvals
 from pebbo.store import McpServer, Store
 from pebbo.tools.mcp import (
     DONE,
@@ -451,7 +452,7 @@ def test_approvals_judge_calls_by_a_current_device_overview(store: Store, server
     # A lamp of the overview is switched at once. A device that is not in it is not passed on.
     assert asyncio.run(registry.call(turn_on, lamp, member)).ok
     missing = asyncio.run(registry.call(turn_on, {"name": "Kellerlicht"}, member))
-    assert (missing.say, missing.outcome) == (UNKNOWN_DEVICE, "refused")
+    assert (missing.say, missing.outcome) == (PLAYER_PROBLEMS["unknown target"], "refused")
     # A tool Pebbo does not know is held, whatever its server says about it.
     for name in ("home_assistant_Greeting", "home_assistant_Broken"):
         assert asyncio.run(registry.call(name, {}, member)).outcome == "held"
@@ -618,9 +619,10 @@ def test_only_the_owners_word_makes_a_server_the_homes_home_assistant(store: Sto
     assert client.patch(path, json={"home_assistant": True}).json()["home_assistant"]
     # Other changes leave the owner's word alone, a new address does not inherit it.
     assert client.patch(path, json={"permission": "owner"}).json()["home_assistant"]
-    moved = client.patch(path, json={"url": server_url.replace("/mcp", "/other")}).json()
-    assert not moved["home_assistant"]
-    assert client.patch(path, json={"url": server_url, "home_assistant": True}).json()["home_assistant"]
+    other = {"url": server_url.replace("/mcp", "/other"), "token": TOKEN}
+    assert not client.patch(path, json=other).json()["home_assistant"]
+    back = {"url": server_url, "token": TOKEN, "home_assistant": True}
+    assert client.patch(path, json=back).json()["home_assistant"]
     assert not client.patch(path, json={"home_assistant": False}).json()["home_assistant"]
 
     # A removed entry leaves no word behind for one that gets its number later.

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type Ref } from 'react';
-import { KeyboardAvoidingView, ScrollView, StyleSheet, TextInput, View, type TextInputInstance, type TextInputProps } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { KeyboardAvoidingView, ScrollView, StyleSheet, View, type TextInputInstance } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import type { PairingTarget } from '@pebbo/contracts';
@@ -7,19 +7,21 @@ import { announce } from '../accessibility';
 import type { Fetch } from '../api/client';
 import { Face } from '../components/Face';
 import { NativeButton } from '../components/NativeButton';
-import { AppText, Card, Muted, Notice, Title } from '../components/ui';
+import { AppText, Card, Field, Muted, Notice, Title } from '../components/ui';
 import { errorCode, type ErrorCode } from '../errors';
 import { useLatestStrings, useStrings } from '../i18n';
 import type { Strings } from '../i18n/de';
-import { isAttemptWith, pairPhone, type Credentials } from '../pairing';
+import { confirmPairing, dropPairing, isAttemptWith, pairPhone, UnconfirmedPairing, type Credentials } from '../pairing';
 import type { ValueStore } from '../storage';
-import { column, radius, TOUCH, useTheme } from '../theme';
+import { column, radius, useTheme } from '../theme';
 
 export type NoticeReason = keyof Strings['notices'];
 
 /** An object, so the same reason given again is also said again. */
 export interface PairingNotice {
   reason: NoticeReason;
+  /** The screen reader has said it before, so it is only shown. */
+  said?: boolean;
 }
 
 interface Props {
@@ -30,9 +32,10 @@ interface Props {
   fetch: Fetch;
   store: ValueStore;
   onPaired(credentials: Credentials): void;
+  onDemo(): void;
 }
 
-export function PairingScreen({ target, notice, fetch, store, onPaired }: Props) {
+export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }: Props) {
   const theme = useTheme();
   const strings = useStrings();
   const texts = strings.pairing;
@@ -41,11 +44,20 @@ export function PairingScreen({ target, notice, fetch, store, onPaired }: Props)
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ErrorCode>();
+  const [unconfirmed, setUnconfirmed] = useState<UnconfirmedPairing>();
   const codeInput = useRef<TextInputInstance>(null);
   const nameInput = useRef<TextInputInstance>(null);
   const latest = useLatestStrings();
   const latestTarget = useRef(target);
   latestTarget.current = target;
+  const left = useRef(false);
+
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!target) return;
@@ -56,22 +68,37 @@ export function PairingScreen({ target, notice, fetch, store, onPaired }: Props)
   }, [target, latest]);
 
   useEffect(() => {
-    if (notice) announce(latest.current.notices[notice.reason]);
+    if (notice && !notice.said) announce(latest.current.notices[notice.reason]);
   }, [notice, latest]);
 
   const ready = address.trim() !== '' && code.length === 6 && !busy;
+  // The code was used up by the first attempt. With another one, a new attempt begins.
+  const checking = unconfirmed !== undefined && isAttemptWith(unconfirmed.target, { address, code });
 
   async function submit() {
     if (!ready) return;
     setBusy(true);
     setError(undefined);
     try {
-      const credentials = await pairPhone({ address, code, name: name.trim() || texts.defaultName }, { fetch, store });
+      if (unconfirmed && !checking) {
+        await dropPairing(unconfirmed, { fetch, store });
+        setUnconfirmed(undefined);
+      }
+      const credentials = await (checking
+        ? confirmPairing(unconfirmed, { fetch, store })
+        : pairPhone({ address, code, name: name.trim() || texts.defaultName }, { fetch, store }));
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       announce(latest.current.pairing.done(credentials.person.name));
       onPaired(credentials);
     } catch (cause) {
+      const pending = cause instanceof UnconfirmedPairing ? cause : undefined;
+      // The demo was opened in the same moment. It must not hear of an attempt that failed.
+      if (left.current) {
+        if (pending) void dropPairing(pending, { fetch, store });
+        return;
+      }
       setBusy(false);
+      setUnconfirmed(pending);
       // Another code scanned meanwhile is in the form now, and it is not the one that failed. The
       // same one scanned again is, and every scan is a new object.
       const scanned = latestTarget.current;
@@ -146,35 +173,20 @@ export function PairingScreen({ target, notice, fetch, store, onPaired }: Props)
               onSubmitEditing={() => void submit()}
             />
             {error && <Notice>{strings.errors[error]}</Notice>}
-            <NativeButton wide label={busy ? texts.busy : texts.submit} disabled={!ready} onPress={() => void submit()} />
+            <NativeButton wide label={busy ? texts.busy : checking ? texts.check : texts.submit} disabled={!ready} onPress={() => void submit()} />
           </Card>
           <Muted centred>{texts.privacy}</Muted>
+          {!target && (
+            <Card>
+              <Title>{strings.demo.offerTitle}</Title>
+              <Muted>{strings.demo.offer}</Muted>
+              {/* An attempt to pair that is not over yet must not end in the middle of the demo. */}
+              <NativeButton kind="quiet" wide label={strings.demo.start} disabled={busy || unconfirmed !== undefined} onPress={onDemo} />
+            </Card>
+          )}
         </ScrollView>
       </SafeAreaView>
     </KeyboardAvoidingView>
-  );
-}
-
-function Field({ label, hint, style, ref, ...props }: TextInputProps & { label: string; hint?: string; ref?: Ref<TextInputInstance> }) {
-  const theme = useTheme();
-  return (
-    <View style={styles.field}>
-      {/* The input carries the label for the screen reader, so it is not read twice. */}
-      <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.labels}>
-        <AppText style={[styles.label, { color: theme.text }]}>{label}</AppText>
-        {hint && <Muted>{hint}</Muted>}
-      </View>
-      <TextInput
-        ref={ref}
-        accessibilityLabel={label}
-        {...(hint ? { accessibilityHint: hint } : {})}
-        placeholderTextColor={theme.muted}
-        selectionColor={theme.accent}
-        keyboardAppearance={theme.dark ? 'dark' : 'light'}
-        style={[styles.input, { color: theme.text, backgroundColor: theme.background, borderColor: theme.muted }, style]}
-        {...props}
-      />
-    </View>
   );
 }
 
@@ -188,17 +200,5 @@ const styles = StyleSheet.create({
   numberText: { fontSize: 15, fontWeight: '700' },
   stepText: { flex: 1, fontSize: 16, lineHeight: 23, paddingTop: 2 },
   form: { gap: 16 },
-  field: { gap: 6 },
-  labels: { gap: 1 },
-  label: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
-  input: {
-    minHeight: TOUCH,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius.field,
-    borderCurve: 'continuous',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 17,
-  },
   code: { letterSpacing: 6, fontSize: 22, fontVariant: ['tabular-nums'] },
 });
