@@ -9,6 +9,7 @@ import { addressOf, HOME, SECTION_GROUPS, type Section, type SectionGroup } from
 import { statusOf } from '../Stage';
 import type { Pebbo } from '../voice/usePebbo';
 import { controlApi, type Person, type VoiceClaim } from './api';
+import { ApprovalNotice, ApprovalProblems, Approvals } from './Approvals';
 import { Calendar } from './Calendar';
 import { Compute } from './Compute';
 import { Devices } from './Devices';
@@ -23,6 +24,7 @@ import { Reminders } from './Reminders';
 import { Routines } from './Routines';
 import { Shell } from './shell';
 import { Panel, Switch } from './ui';
+import { useApprovals, type ApprovalsState } from './useApprovals';
 import { useResource, type Run } from './useResource';
 
 const REFRESH_MS = 4000;
@@ -49,6 +51,8 @@ export function ControlCenter(props: ControlCenterProps) {
 function Frame({ section, pebbo }: ControlCenterProps) {
   const { language, t } = useI18n();
   const household = useResource(readHousehold, REFRESH_MS);
+  // Read in every section, because a request waits only for a few minutes.
+  const approvals = useApprovals();
   const { label, intro } = t.control.sections[section];
   // A core that refuses access is still there.
   const reachable = household.loadError === undefined || errorMessage(language, t, household.loadError).kind !== 'unreachable';
@@ -72,6 +76,8 @@ function Frame({ section, pebbo }: ControlCenterProps) {
           </h1>
           <p>{intro}</p>
         </header>
+        <ApprovalNotice approvals={approvals} here={section === 'approvals'} silent={household.loadError !== undefined} />
+        <ApprovalProblems approvals={approvals} here={section === 'approvals'} />
         <Panel area={t.control.sections.people.label} resource={household}>
           {({ people, claims }) =>
             people.length === 0 ? (
@@ -79,7 +85,7 @@ function Frame({ section, pebbo }: ControlCenterProps) {
             ) : (
               <>
                 <VoiceClaims claims={claims} people={people} run={household.run} />
-                <SectionContent section={section} people={people} claims={claims} run={household.run} />
+                <SectionContent section={section} people={people} claims={claims} run={household.run} approvals={approvals} stale={household.loadError !== undefined} />
               </>
             )
           }
@@ -89,14 +95,17 @@ function Frame({ section, pebbo }: ControlCenterProps) {
   );
 }
 
-interface SectionContentProps {
+interface SectionProps {
   section: Section;
   people: Person[];
   claims: VoiceClaim[];
   run: Run;
+  approvals: ApprovalsState;
+  /** The page says above that it is not up to date. */
+  stale: boolean;
 }
 
-function SectionContent({ section, people, claims, run }: SectionContentProps) {
+function SectionContent({ section, people, claims, run, approvals, stale }: SectionProps) {
   switch (section) {
     case 'people':
       return <People people={people} claims={claims} run={run} />;
@@ -104,8 +113,10 @@ function SectionContent({ section, people, claims, run }: SectionContentProps) {
       return <Memories people={people} />;
     case 'reminders':
       return <Reminders people={people} />;
+    case 'approvals':
+      return <Approvals approvals={approvals} above={JSON.stringify([stale, claims])} />;
     case 'routines':
-      return <Routines people={people} />;
+      return <Routines people={people} approvals={approvals.current} />;
     case 'calendar':
       return <Calendar people={people} />;
     case 'devices':

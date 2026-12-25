@@ -10,9 +10,32 @@ describe('parseMessage', () => {
     expect(parseMessage(message('bot-llm-started'))).toEqual({ kind: 'thinking' });
   });
 
-  test('keeps only final transcripts', () => {
-    expect(parseMessage(message('user-transcription', { text: ' Hallo ', final: true }))).toEqual({ kind: 'heard', text: 'Hallo' });
-    expect(parseMessage(message('user-transcription', { text: 'Hal', final: false }))).toBeUndefined();
+  test('shows the turns Pebbo took up and the sentences it said', () => {
+    expect(parseMessage(message('server-message', { type: 'heard', text: ' Hallo ' }))).toEqual({ kind: 'heard', text: 'Hallo' });
+    expect(parseMessage(message('server-message', { type: 'says', text: 'Hallo Sara!' }))).toEqual({ kind: 'says', text: 'Hallo Sara!' });
+    expect(parseMessage(message('server-message', { type: 'heard', text: ' ' }))).toBeUndefined();
+    expect(parseMessage(message('server-message', { type: 'says', text: 7 }))).toBeUndefined();
+    expect(parseMessage(message('server-message', { type: 'phase', phase: 'transcript' }))).toBeUndefined();
+  });
+
+  test('shows no text the speech library reports on its own', () => {
+    // What speech recognition heard before Pebbo sorted it, and what the model or the voice was given.
+    const marker = 'Zimtstern Vorrat';
+    for (const type of [
+      'user-transcription',
+      'user-input',
+      'stt-raw-text',
+      'user-llm-text',
+      'bot-llm-text',
+      'bot-transcription',
+      'bot-output',
+      'bot-tts-text',
+      'llm-raw-text',
+      'error',
+    ]) {
+      const raw = message(type, { text: marker, final: true, spoken: true, error: marker });
+      expect(parseMessage(raw), type).toBeUndefined();
+    }
   });
 
   test('reads wake and emotion server messages and rejects unknown emotions', () => {

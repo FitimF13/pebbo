@@ -48,10 +48,6 @@ export function parseMessage(raw: string): PebboEvent | undefined {
       return { kind: 'bot-speaking', speaking: false };
     case 'bot-llm-started':
       return { kind: 'thinking' };
-    case 'user-transcription':
-      return data.final && typeof data.text === 'string' ? { kind: 'heard', text: data.text.trim() } : undefined;
-    case 'bot-tts-text':
-      return typeof data.text === 'string' ? { kind: 'says', text: data.text } : undefined;
     case 'server-message':
       return parseServerMessage(data);
     default:
@@ -59,7 +55,15 @@ export function parseMessage(raw: string): PebboEvent | undefined {
   }
 }
 
+/**
+ * Pebbo's own messages. Words come in these only: a turn Pebbo took up and a sentence it said.
+ * What speech recognition heard besides that is not sent, so the app has nothing else to show.
+ */
 function parseServerMessage(data: Record<string, unknown>): PebboEvent | undefined {
+  if (data.type === 'heard' || data.type === 'says') {
+    const text = typeof data.text === 'string' ? data.text.trim() : '';
+    return text ? { kind: data.type, text } : undefined;
+  }
   if (data.type === 'wake') return { kind: 'wake', awake: data.state === 'awake' };
   if (data.type === 'emotion' && data.emotion === 'ignore') return { kind: 'ignored' };
   if (data.type === 'emotion' && isEmotion(data.emotion)) {

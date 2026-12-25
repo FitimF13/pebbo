@@ -156,7 +156,7 @@ test.each([
   [
     'de',
     [
-      'schliesse ich die Haustür auf (nicht ausgeführt, braucht eine Freigabe)',
+      'schliesse ich die Haustür auf (beim Lauf zurückgehalten, braucht eine Freigabe)',
       'schalte ich das Licht im Flur ein (erledigt)',
       'spiele ich Radio (nicht ausgeführt, das Werkzeug hat sich gerade geändert)',
       'schalte ich die Kaffeemaschine ein (nicht ausgeführt, das Werkzeug gibt es gerade nicht)',
@@ -167,7 +167,7 @@ test.each([
   [
     'en',
     [
-      'schliesse ich die Haustür auf (not carried out, needs an approval)',
+      'schliesse ich die Haustür auf (held during the run, needs an approval)',
       'schalte ich das Licht im Flur ein (done)',
       'spiele ich Radio (not carried out, the tool has just changed)',
       'schalte ich die Kaffeemaschine ein (not carried out, the tool is not there at the moment)',
