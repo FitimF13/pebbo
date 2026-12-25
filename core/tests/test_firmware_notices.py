@@ -82,6 +82,13 @@ def test_the_inventory_fits_the_pinned_sources(notices: ModuleType, inventory: d
     assert notices.check_inventory(inventory, LOCK) == []
 
 
+def test_every_file_of_the_board_code_is_listed_as_pebbos(inventory: dict[str, Any]) -> None:
+    """Otherwise it would count as code of xiaozhi-esp32, whose entry stands for the whole library."""
+    entry = next(entry for entry in inventory["image"] if entry["name"] == "Pebbo's board code")
+    files = {f"libmain.a({file.name}.obj)" for file in (FIRMWARE / "pebbo-box-3").glob("*.cc")}
+    assert set(entry["objects"]) == files
+
+
 def test_every_pinned_component_is_read_from_the_lock(notices: ModuleType) -> None:
     manifest = (FIRMWARE / "xiaozhi" / "idf_component.yml").read_text(encoding="utf-8")
     wanted = dict(re.findall(r"^  (\S+/\S+): ==(\S+)$", manifest, re.MULTILINE))

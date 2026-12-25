@@ -26,6 +26,7 @@ import httpx
 import numpy as np
 import pytest
 import uvicorn
+import websockets
 from body_simulator import PROGRAM, Body, hue, light
 from fastapi import FastAPI, WebSocket
 from pipecat.frames.frames import Frame, InputAudioRawFrame, OutputAudioRawFrame
@@ -33,12 +34,15 @@ from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.workers.runner import WorkerRunner
+from starlette.responses import Response
+from starlette.routing import WebSocketRoute
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from websockets.sync.client import connect
 
 from pebbo import restored
 from pebbo.access import SERVER_OPTIONS
 from pebbo.app import create_app
-from pebbo.devices import gateway
+from pebbo.devices import gateway, sessions
 from pebbo.store import Store
 from pebbo.voice import pipeline
 
@@ -48,6 +52,9 @@ pytestmark = [
 ]
 
 EMBER, RED = 0x0C0501, 0x180000
+# For each request to the control centre. Longer than any of them takes on a busy computer, so
+# that only a core that hangs fails a test here, not one that has to wait for the disk.
+PATIENCE = 60
 
 
 class Ears(FrameProcessor):
@@ -97,8 +104,8 @@ class Conversation:
         self._run(self.transport.send_json(message))
 
     def hang_up(self) -> None:
-        """The core ends the conversation, for example because it has a newer one with this body."""
-        self._run(self.transport._websocket.close(4409))
+        """The core ends the conversation, as if it had a newer one with this body."""
+        self.loop.call_soon_threadsafe(self.transport._client._session.end, sessions.REPLACED)
 
     def late(self, message: dict[str, Any]) -> Exception | None:
         """Send past the conversation, which is over. What the connection says to that."""
@@ -144,6 +151,7 @@ class Core:
         # How paired bodies are turned away, one after the other, and how many were.
         self.turn_away: list[str] = []
         self.turned_away = 0
+        self.closed: list[int] = []  # The codes with which it closed the connections of bodies.
         self._socket = bound_socket()
         self.port = int(self._socket.getsockname()[1])
         self.url = f"http://127.0.0.1:{self.port}"
@@ -161,10 +169,10 @@ class Core:
                     self.turned_away += 1
                     await turn_away(websocket, self.turn_away.pop(0))
                 else:
-                    await gateway.serve_body(websocket, voice)
+                    await gateway.serve_body(websocket, self.store, voice)
 
-            if self.voice:
-                app.websocket("/xiaozhi/v1/")(body)
+            if self.voice:  # In front of the core's own route, which has no voice here.
+                app.router.routes.insert(0, WebSocketRoute("/xiaozhi/v1/", body))
 
         options: dict[str, Any] = {**SERVER_OPTIONS, "log_level": "warning", "timeout_graceful_shutdown": 1}
         config = uvicorn.Config(self._recorded(app), host="127.0.0.1", port=self.port, **options)
@@ -182,10 +190,15 @@ class Core:
                     self.said.append(json.loads(message["text"]))
                 return message
 
+            async def sent(message: Message) -> None:
+                if message["type"] == "websocket.close":
+                    self.closed.append(message["code"])
+                await send(message)
+
             if scope["type"] in ("http", "websocket"):
                 headers = {name.decode(): value.decode() for name, value in scope["headers"]}
                 self.requests.append((scope["path"], headers))
-            await app(scope, heard, send)
+            await app(scope, heard, sent)
 
         return recorder
 
@@ -227,17 +240,20 @@ class Core:
 
     def page(self) -> dict[str, str]:
         """What a freshly loaded control centre sends along: the mark of a restored core, if any."""
-        answer = httpx.get(f"{self.url}/api/control/devices", trust_env=False)
+        answer = httpx.get(f"{self.url}/api/control/devices", trust_env=False, timeout=PATIENCE)
         return {name: answer.headers[name] for name in (restored.HEADER,) if name in answer.headers}
 
     def pair(self, code: str) -> int:
         address = f"{self.url}/api/control/devices/pair"
-        reply = httpx.post(address, json={"code": code}, headers=self.page(), trust_env=False)
+        reply = httpx.post(
+            address, json={"code": code}, headers=self.page(), trust_env=False, timeout=PATIENCE
+        )
         assert reply.status_code == 200
         return int(reply.json()["id"])
 
     def remove(self, device_id: int) -> None:
-        assert httpx.delete(f"{self.url}/api/control/devices/{device_id}", trust_env=False).status_code == 204
+        address = f"{self.url}/api/control/devices/{device_id}"
+        assert httpx.delete(address, trust_env=False, timeout=PATIENCE).status_code == 204
 
     def conversation(self, number: int, seconds: float = 20) -> Conversation:
         """The connection with this number, counted from 1."""
@@ -255,7 +271,10 @@ class Core:
 
 
 async def turn_away(websocket: WebSocket, how: str) -> None:
-    """A core that knows the body but does not talk to it now."""
+    """A core that does not talk to the body now, or refuses it."""
+    if how in ("401", "403"):  # The only answers that say something about the pairing.
+        await websocket.send_denial_response(Response(status_code=int(how)))
+        return
     if how == "no answer":
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(websocket.receive(), 0.1)  # The request itself.
@@ -272,7 +291,7 @@ async def turn_away(websocket: WebSocket, how: str) -> None:
         return
     assert json.loads(await websocket.receive_text())["type"] == "hello"
     # The codes of a core that is full, and of a newer connection of the same body.
-    await websocket.close({"busy": 1013, "replaced": 4409}[how])
+    await websocket.close({"busy": sessions.BUSY, "replaced": sessions.REPLACED}[how])
 
 
 def wait_for(done: Callable[[], bool], what: str, seconds: float = 20) -> None:
@@ -663,23 +682,78 @@ def test_a_core_that_never_greets_does_not_disturb_the_next_attempt(
     assert body.logged("Opening the conversation") == 3
 
 
-def test_a_core_without_its_voice_does_not_restart_a_body_forever(
-    core: Core, paired: Callable[..., Body]
-) -> None:
-    """It refuses every conversation but says after the restart that the body is still paired."""
+def test_a_core_without_its_voice_does_not_restart_a_body(core: Core, paired: Callable[..., Body]) -> None:
+    """The real core lets a paired body in and asks it to come back later."""
     body = paired(speed=50)
     token = body.setting("websocket", "token")
     core.stop()
     core.voice = False
+    core.closed.clear()
     core.start()
+    # Twice as many as a body that is refused needs for its restart, and long after its start.
+    body.until(
+        lambda seen: (len(core.closed) >= 6 and seen["uptime"] > 180) or body.starts > 1, "six answers", 90
+    )
+    assert body.starts == 1, body.story()
+    assert set(core.closed) == {sessions.BUSY}
+    assert body.logged("The core refuses this body") == 0
+    assert body.setting("websocket", "token") == token
+    body.until(lambda seen: hue(seen)[2] > hue(seen)[0], "the light without a connection")
+    core.stop()
+    core.voice = True
+    core.start()
+    body.until_state("listening", 60)
+    core.conversation(2)
+    assert body.starts == 1
+
+
+def test_only_the_newest_connection_of_a_body_counts(core: Core, paired: Callable[..., Body]) -> None:
+    """Somebody else connects with the pairing of the body, and then the body comes back."""
+    body = paired()
+    first = core.conversation(1)
+    token = body.setting("websocket", "token")
+    lasting(body)
+    names = {
+        "Authorization": f"Bearer {token}",
+        "Device-Id": body.device_id,
+        "Client-Id": str(body.setting("board", "uuid")),
+    }
+    address = f"ws://127.0.0.1:{core.port}/xiaozhi/v1/"
+    with connect(address, additional_headers=names, proxy=None) as other:
+        other.send(json.dumps({"type": "hello"}))
+        assert json.loads(other.recv(10))["type"] == "hello"
+        assert first.over.wait(10)
+        assert core.closed == [sessions.REPLACED]
+
+        # The body takes that for no refusal. Its next connection counts, and the other one ends.
+        third = core.conversation(3, 60)
+        with pytest.raises(websockets.ConnectionClosed) as closed:
+            while True:
+                other.recv(10)
+        assert closed.value.rcvd is not None and closed.value.rcvd.code == sessions.REPLACED
+    wait_for(lambda: third.ears.samples > 16_000, "the body listens")
+    assert not third.over.is_set()
+    assert core.closed == [sessions.REPLACED, sessions.REPLACED]
+    assert body.starts == 1
+    assert body.logged("The core refuses this body") == 0
+    assert body.setting("websocket", "token") == token
+
+
+@pytest.mark.parametrize("answer", ["401", "403"])
+def test_a_core_that_refuses_a_paired_body_does_not_restart_it_forever(
+    core: Core, paired: Callable[..., Body], answer: str
+) -> None:
+    """It refuses every conversation but says after the restart that the body is still paired."""
+    body = paired(speed=50)
+    token = body.setting("websocket", "token")
+    core.turn_away = [answer] * 1000
+    core.conversation(1).hang_up()
     wait_for(lambda: body.starts == 2, "the body asks whether it is still paired", 60)
     body.until(lambda seen: seen["state"] == "idle" and seen["uptime"] > 300, "five minutes", 60)
     assert body.starts == 2
     assert body.setting("websocket", "token") == token
-    core.stop()
-    core.voice = True
-    core.start()
-    body.until_state("listening")
+    core.turn_away = []
+    body.until_state("listening", 60)
     core.conversation(2)
 
 
@@ -806,7 +880,9 @@ def test_a_body_is_paired_again_after_a_restore(
 
     code = shown_code(body)
     assert body.starts == 2
-    old_page = httpx.post(f"{core.url}/api/control/devices/pair", json={"code": code}, trust_env=False)
+    old_page = httpx.post(
+        f"{core.url}/api/control/devices/pair", json={"code": code}, trust_env=False, timeout=PATIENCE
+    )
     assert old_page.status_code == 409
     assert body.look()["status"] == f"Code {code}"
     core.pair(code)

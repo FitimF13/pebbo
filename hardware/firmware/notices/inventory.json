@@ -14,7 +14,8 @@
       "objects": [
         "libmain.a(pebbo_box3_board.cc.obj)",
         "libmain.a(core_address.cc.obj)",
-        "libmain.a(core_only_network.cc.obj)"
+        "libmain.a(core_only_network.cc.obj)",
+        "libmain.a(touch_panel.cc.obj)"
       ],
       "headers": [
         "xiaozhi-esp32/main/boards/espressif/esp32-s3-box-3/"
