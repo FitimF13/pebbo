@@ -996,7 +996,7 @@ class McpTools:
                     return result
         except Exception:
             if judge_by is not None and reading and stopped is None:
-                # The devices could not be read, so nothing was sent. The last check says why.
+                # The devices could not be read, so the call itself was not sent. The last check says why.
                 judge_by(None)
                 may_send()
             if stopped is None:
