@@ -83,6 +83,12 @@ class Instance:
         return identity.client_context(self.identity.anchor)
 
 
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refusal here is meant to last. ``test_open_files.py`` tests the wait for one that passes."""
+    monkeypatch.setattr("pebbo.files.WAITS", False)
+
+
 @pytest.fixture
 def home(tmp_path: Path) -> Instance:
     database = new_instance(tmp_path / "Pebbo Zuhause")
@@ -1488,7 +1494,7 @@ def test_a_first_identity_whose_second_name_stays_is_reported_as_in_place(
         os.link(database, tmp_path / "second name")
     except OSError:
         pytest.skip("This file system gives a file no second name.")
-    monkeypatch.setattr(identity, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr("pebbo.files.sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(identity, "_discard", held_open(".identity-"))
     if not confirmed:
         monkeypatch.setattr(vault, "sync_directory", drive_gone)
