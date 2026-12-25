@@ -1,6 +1,7 @@
 """What the build of the body simulator accepts and when it compiles again. Without a compiler."""
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -490,6 +491,39 @@ def test_a_list_of_files_from_elsewhere_counts_for_nothing(
     with pytest.raises(SystemExit, match="Name a new folder with --out, or delete this one first"):
         compile_again()
     assert (contents(out), contents(elsewhere)) == before
+
+
+def test_a_name_in_the_list_never_leads_out_of_the_folder(
+    compile_again: Callable[..., list[str]], simulator: ModuleType, tmp_path: Path
+) -> None:
+    listed, notes = tmp_path / "out" / simulator.WRITTEN, tmp_path / "elsewhere" / "notes.txt"
+    write(notes, "not saved elsewhere\n")
+    compile_again()
+    own = json.loads(listed.read_text())
+    away = ["include/../../elsewhere/notes.txt", "include/gone.h"]
+    write(listed, json.dumps(own | dict.fromkeys(away, simulator.digest(notes.read_bytes()))))
+    assert compile_again() == []
+    assert notes.read_text() == "not saved elsewhere\n"
+    assert json.loads(listed.read_text()) == own
+
+
+def test_a_program_that_appears_during_the_build_is_not_replaced(
+    compile_again: Callable[..., list[str]],
+    simulator: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    program = tmp_path / "out" / ("simulator.exe" if os.name == "nt" else "simulator")
+    compile_unit = simulator.compile_unit
+
+    def meanwhile(*unit: Any) -> Any:
+        write(program, "not saved elsewhere\n")
+        return compile_unit(*unit)
+
+    monkeypatch.setattr(simulator, "compile_unit", meanwhile)
+    with pytest.raises(SystemExit, match="appeared during the build"):
+        compile_again()
+    assert program.read_text() == "not saved elsewhere\n"
 
 
 def test_a_failed_build_can_be_repeated(

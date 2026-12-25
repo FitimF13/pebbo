@@ -142,7 +142,10 @@ def check_components(source: Path) -> None:
 
 
 def check_own(out: Path) -> dict[str, str]:
-    """What the last build wrote into the folder. Anything else in it, or a link, stops the build."""
+    """What the last build wrote into the folder. Anything else in it, or a link, stops the build.
+
+    Only what is really there is returned: a name that is just in the list may lead elsewhere.
+    """
 
     def foreign(path: Path) -> SystemExit:
         return SystemExit(
@@ -153,6 +156,7 @@ def check_own(out: Path) -> dict[str, str]:
     if not os.path.lexists(out):
         return {}
     own: dict[str, str] = {}
+    found: dict[str, str] = {}
     listed = out / WRITTEN
     if os.path.lexists(listed):
         try:
@@ -172,13 +176,19 @@ def check_own(out: Path) -> dict[str, str]:
                 raise foreign(path)
             if stat.S_ISDIR(path.lstat().st_mode):
                 waiting += [path / each for each in os.listdir(path)]
-            elif path != listed and (path.lstat().st_nlink > 1 or digest(path.read_bytes()) != own.get(name)):
-                raise foreign(path)
+            elif path != listed:
+                state = path.lstat()
+                # Reading something that is no file, such as a pipe, might never end.
+                if name not in own or not stat.S_ISREG(state.st_mode) or state.st_nlink > 1:
+                    raise foreign(path)
+                found[name] = digest(path.read_bytes())
+                if found[name] != own[name]:
+                    raise foreign(path)
         except OSError:  # Also a name that Windows lists but does not find.
             raise foreign(path) from None
     if not out.is_dir():
         raise foreign(out)
-    return own
+    return found
 
 
 def language_header(source: Path) -> str:
@@ -356,6 +366,8 @@ def build_own(source: Path, out: Path, own: dict[str, str], compiler: list[str],
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         linked = Path(folder) / program_file.name
         subprocess.run([*compiler, *(str(path) for path, _ in results), *libraries, "-o", str(linked)], check=True)
+        if program_file.name not in own and os.path.lexists(program_file):
+            raise SystemExit(f"{program_file} appeared during the build. Move it away and build again.")
         shutil.copy(linked, program_file)
         own[program_file.name] = digest(linked.read_bytes())
     return program_file
