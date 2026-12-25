@@ -102,8 +102,7 @@ def test_voice_claims_link_known_names(store: Store) -> None:
 
     assert claim.person_id == sara.id
     assert stranger.person_id is None
-    taken = store.take_voice_claim(claim.id)
-    assert taken is not None and taken[1].shape == (4,)
+    assert store.reject_voice_claim(claim.id) and not store.reject_voice_claim(claim.id)
     assert [c.id for c in store.voice_claims()] == [stranger.id]
 
 

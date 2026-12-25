@@ -514,7 +514,7 @@ class ToolRegistry:
                 if tool.unsure is not None:
                     return tool.unsure(context)
                 return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
-            claimed = bool(getattr(context.state, "claimed_names", None))
+            claimed = context.state is not None and context.state.awaits_confirmation()
             return ToolResult(GUEST_UNCONFIRMED if claimed else GUEST_UNKNOWN, ok=False, outcome="denied")
         if tool.permission == "owner" and person.role != "owner":
             return ToolResult(OWNER_ONLY, ok=False, outcome="denied")
