@@ -46,6 +46,8 @@ KNOWN_SPELLINGS = frozenset(
     }
 )
 GREETINGS = frozenset({"hey", "hei", "hi", "hallo", "he", "ey", "hoi", "ok", "okay"})
+# "Okay" is also a yes, and begins a goodbye: "Okay, tschüss Pebbo".
+_CLEAR_GREETINGS = GREETINGS - {"ok", "okay"}
 # Biases Whisper towards the name. It can make Whisper hear "Bebbo" in a lone "mhm", which
 # is why a name on its own never wakes Pebbo (see addresses_pebbo).
 RECOGNITION_HOTWORDS = "Pebbo"
@@ -101,8 +103,11 @@ def addresses_pebbo(text: str) -> bool:
 
     The name must come with a greeting ("Hey Pebbo") or be followed by at least two more
     words ("Pebbo, wie spät ist es?"). A lone name is ignored, because speech recognition
-    sometimes hears it in short sounds such as "mhm".
+    sometimes hears it in short sounds such as "mhm". A sentence that is only a goodbye or thanks
+    calls nobody, wherever the name stands in it.
     """
+    if only_a_goodbye(text):
+        return False
     tokens = _WORD.findall(text.lower())
     for index, token in enumerate(tokens[: _SEARCH_WORDS + 1]):
         if index == 0 and greeting_with_name(token):
@@ -132,7 +137,7 @@ def only_a_call(text: str) -> bool:
     tokens = _WORD.findall(text.lower())
     if not tokens:
         return False
-    index = 1 if tokens[0] in GREETINGS - {"ok", "okay"} else 0
+    index = 1 if tokens[0] in _CLEAR_GREETINGS else 0
     if index < len(tokens):
         index += 1 if greeting_with_name(tokens[index]) else _name_length(tokens, index)
     return index == len(tokens)
@@ -174,6 +179,53 @@ FAREWELLS = (
     "mach s gut",
     "servus",
 )
+# Goodbyes that only show that a sentence is no call. They do not end a conversation.
+_MORE_FAREWELLS = (
+    r"bis (?:morgen(?: früh| abend)?|dann|nachher|gleich|zum nächsten mal)",
+    r"(?:schlaf|träum) (?:schön|süß|süss|was schönes)",
+    r"(?:schönen (?:tag|abend)|schöne (?:nacht|träume)|schönes wochenende)",
+    r"auf wiederhören",
+    r"mach es gut",
+    r"good ?(?:bye|night)",
+    r"see (?:you|ya)(?: tomorrow| later| soon| then)?",
+    r"sleep (?:well|tight)",
+    r"sweet dreams",
+    r"take care",
+    r"have a (?:good|nice|great) (?:night|day|evening)",
+)
+_THANKS = re.compile(
+    r"\b(?:"
+    r"(?:(?:vielen|besten|herzlichen|lieben|tausend) )*dank(?: dir| euch)?"
+    r"|(?:ich )?danke(?: dir| euch)?(?: sehr| schön| vielmals)?|dankeschön|merci(?: vielmals)?"
+    r"|(?:many )?thanks(?: a lot)?(?: so much| very much)?|thank you(?: so much| very much)?"
+    r")\b"
+)
+_FAREWELL = re.compile(rf"\b(?:{'|'.join((*_MORE_FAREWELLS, *map(re.escape, FAREWELLS)))})\b")
+_THAT_WAS_ALL = re.compile(r"\b(?:das wars?(?: s)?(?: alles)?|that(?: s| is| was) all|für heute|for today)\b")
+# What else a goodbye may hold. No request can be made of these words alone.
+_AROUND_A_GOODBYE = GREETINGS | frozenset(
+    [
+        "ja",
+        "jo",
+        "gut",
+        "na",
+        "dann",
+        "also",
+        "so",
+        "und",
+        "auch",
+        "noch",
+        "dir",
+        "euch",
+        "lieber",
+        "then",
+        "so",
+        "and",
+        "too",
+        "my",
+        "dear",
+    ]
+)
 SLEEP_WORDS = frozenset(
     {"stopp", "stop", "halt", "ruhe", "schluss", "aufhören", "schlafen", "still", "pause"}
 )
@@ -185,6 +237,38 @@ def is_farewell(text: str) -> bool:
     """Return whether a transcript says goodbye, for example "Okay, tschüss Pebbo"."""
     lowered = " ".join(_WORD.findall(text.lower()))
     return any(re.search(rf"\b{re.escape(farewell)}\b", lowered) for farewell in FAREWELLS)
+
+
+def without_thanks(text: str) -> str:
+    """Leave every "danke" or "thank you" out of words in small letters without punctuation."""
+    return _THANKS.sub(" ", text)
+
+
+def only_a_goodbye(text: str) -> bool:
+    """Whether a transcript says goodbye or thanks and nothing else, such as "Okay, tschüss Pebbo".
+
+    A greeting right before the name ("Hey Pebbo, danke") is the wake phrase and stays a call.
+    """
+    lowered = text.lower()
+    if any(character.isalnum() for character in _WORD.sub("", lowered)):
+        return False  # Digits and letters of other scripts are words as well.
+    tokens = _WORD.findall(lowered)
+    for index, token in enumerate(tokens):
+        if greeting_with_name(token):
+            return False
+        if token in _CLEAR_GREETINGS and index + 1 < len(tokens) and _name_length(tokens, index + 1):
+            return False
+    said = " ".join(tokens)
+    rest = _FAREWELL.sub(" ", without_thanks(said))
+    if rest == said:
+        return False
+    left, index = _THAT_WAS_ALL.sub(" ", rest).split(), 0
+    while index < len(left):
+        length = 1 if left[index] in _AROUND_A_GOODBYE else _name_length(left, index)
+        if not length:
+            return False
+        index += length
+    return True
 
 
 def is_sleep_command(text: str) -> bool:
@@ -327,6 +411,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         """Someone calls Pebbo, which only finished what the goodbye's sentence asked for."""
         logger.debug("A new call after the goodbye")
         self._goodbye, self._fragment = None, ""
+        self._refresh_timeout()  # The silence before the call belongs to the old conversation.
         self._on_end()
 
     @property

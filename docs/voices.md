@@ -20,7 +20,7 @@ A turn that is nobody's for sure is not a guest's. While a voice of the turn is 
 
 Speech detection can report another voice while a transcript marked as final is still in the queue. Pebbo's speech recogniser attaches the start of the corresponding stretch to each transcript. Just before aggregation, Pebbo checks whether another stretch has started. An older transcript cannot answer for a newer voice or rule out a pending “Stopp”. A transcript that the recogniser cannot associate with any stretch gives no personal rights.
 
-Pebbo can still be doing what a sentence with a goodbye asked for when its own goodbye has ended. The voices of the conversation end with that goodbye, and whoever speaks afterwards is recognised anew (decision 161).
+Pebbo can still be doing what a sentence with a goodbye asked for when its own goodbye has ended. The voices of the conversation end with that goodbye, and whoever speaks afterwards is recognised anew (decision 161). Another goodbye or thanks with Pebbo's name begins no new conversation (decision 177).
 
 After a stop, goodbye or timeout, words can still be on their way or in an unfinished sentence. Pebbo keeps a marker without a name, fingerprint or text. A later sound without a transcript cannot clear words already in that sentence. A turn that may contain these words stands alone. It grants no personal rights and supplies no quote, name or exception for the opening call.
 

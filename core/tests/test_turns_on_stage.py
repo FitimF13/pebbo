@@ -458,6 +458,82 @@ def test_a_goodbye_that_ended_the_conversation_is_no_half_of_a_call(play: Play) 
     play(scene)
 
 
+@pytest.mark.parametrize(
+    "said",
+    [
+        ["Okay, tschüss Pebbo"],
+        ["Gute Nacht Pebbo, schlaf gut"],
+        ["Danke, Pebbo", "Bis morgen"],
+        ["Okay", "Danke, Pebbo"],
+        ["Good night, Pebbo", "See you tomorrow"],
+        ["Okay, thank you Pebbo"],
+    ],
+    ids=" / ".join,
+)
+@pytest.mark.parametrize("late", [False, True], ids=["Pebbo still at work", "asleep"])
+def test_a_goodbye_with_the_name_never_wakes_pebbo(
+    play: Play, strategies: list[wake.PebboWakeStrategy], said: list[str], late: bool
+) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await light_and_goodbye(stage)
+        if late:
+            release()
+            await stage.silence()
+            assert strategies[0].asleep
+        turns, conversation = len(stage.turns()), stage.state.conversation
+        stage.clock.stop()  # Two halves of a call belong together for a few seconds.
+        for text in said:
+            await stage.say(stage.sara.id, text)
+        release()
+        await stage.silence()
+        assert strategies[0].asleep and len(stage.turns()) == turns
+        assert stage.state.conversation == conversation + (not late)
+        # A request behind it is one, also after a pause.
+        stage.does(LIGHT)
+        lit = stage.lit()
+        await stage.clock.advance(5)
+        await stage.say(stage.sara.id, "Gute Nacht, Pebbo")
+        await stage.say(stage.sara.id, SWITCH_ON)
+        await stage.silence()
+        assert not strategies[0].asleep and stage.lit() == lit + 1
+
+    play(scene)
+
+
+@pytest.mark.parametrize("call", ["a body", "Hey Pebbo"])
+@pytest.mark.parametrize("late", [False, True], ids=["Pebbo still at work", "asleep"])
+def test_a_new_call_after_the_goodbye_has_the_full_time(
+    play: Play, strategies: list[wake.PebboWakeStrategy], call: str, late: bool
+) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await light_and_goodbye(stage)
+        strategy = strategies[0]
+        strategy._timeout = 5.0
+        strategy._timeout_event.set()
+        await stage.settle()
+        if late:
+            release()
+            await stage.silence()
+        stage.clock.stop()
+        await stage.clock.advance(4.9)
+        assert strategy.asleep is late
+        stage.quiet()
+        if call == "a body":
+            strategy.wake_up()
+        else:
+            await stage.say(stage.sara.id, call)
+        release()
+        await stage.silence()
+        await stage.clock.advance(4.9)
+        await stage.handled()
+        assert not strategy.asleep
+        await stage.clock.advance(0.2)
+        await stage.handled()
+        assert strategy.asleep
+
+    play(scene)
+
+
 def test_a_greeting_from_before_the_end_is_no_half_of_a_call_but_one_after_it_is(
     play: Play, strategies: list[wake.PebboWakeStrategy]
 ) -> None:

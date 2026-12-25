@@ -55,6 +55,56 @@ def test_ignores_lone_names_and_other_sentences(text: str) -> None:
     assert not addresses_pebbo(text)
 
 
+GOODBYES = [
+    "Okay, tschüss Pebbo",
+    "Gute Nacht Pebbo, schlaf gut",
+    "Gute Nacht, Pebbo, bis morgen früh",
+    "Pebbo, gute Nacht",
+    "Pebbo, bis morgen dann",
+    "Tschüss Pebbo, vielen lieben Dank",
+    "Okay, danke Pebbo",
+    "Okay Pebbo, danke",
+    "Danke Pebbo, das war alles",
+    "Danke dir, Pebbo, schönen Abend noch",
+    "Ok, bye Pebbo",
+    "Good night Pebbo, sleep well",
+    "Goodbye Pebbo, see you tomorrow",
+    "Okay, thank you Pebbo",
+    "Pebbo, thank you very much",
+    "Thanks Pebbo, that's all",
+    "Okay, tschüss Pei Bo",
+]
+
+
+@pytest.mark.parametrize("text", GOODBYES)
+def test_a_goodbye_or_thanks_with_the_name_is_no_call(text: str) -> None:
+    assert not addresses_pebbo(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Okay Pebbo",
+        "Okay Pebbo, mach das Licht aus",
+        "Gute Nacht Pebbo, mach das Licht aus",
+        "Okay, tschüss Pebbo, Licht aus",
+        "Danke Pebbo, und wie wird das Wetter?",
+        "Danke, Pebbo, noch lauter bitte",
+        "Pebbo, sag Sara gute Nacht",
+        "Good night Pebbo, lights off please",
+        "Thanks Pebbo, turn it off",
+        # The wake phrase itself is a call, whatever follows it.
+        "Hey Pebbo, danke",
+        "Hallo Pebbo, gute Nacht",
+        "Danke, hey Pebbo",
+        # Words that Pebbo cannot read are not a goodbye.
+        "Danke Pebbo, 20 Grad bitte",
+    ],
+)
+def test_a_goodbye_with_a_request_or_the_wake_phrase_is_a_call(text: str) -> None:
+    assert addresses_pebbo(text)
+
+
 def test_name_matching_is_phonetic_but_not_too_loose() -> None:
     assert is_name("Pecco")
     assert is_name("pebble")

@@ -4,7 +4,7 @@ This document describes what Pebbo does and the rules each capability follows. T
 
 ## Conversation
 
-- **Wake word:** "Hey Pebbo" starts a conversation. A visible and physical mute always wins over everything else.
+- **Wake word:** "Hey Pebbo" starts a conversation. A sentence that is only a goodbye or thanks ("Okay, tschüss Pebbo", "Thank you, Pebbo") does not. A visible and physical mute always wins over everything else.
 - **Hands-free:** after the wake word, the person speaks and Pebbo answers out loud. Follow-up turns need no repeated wake word while the conversation is active.
 - **Streaming:** Pebbo starts speaking after its first sentence is ready instead of waiting for the full answer.
 - **Language:** standard German and English (decision 90). Swiss German is a later goal.

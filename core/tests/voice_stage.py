@@ -53,6 +53,7 @@ from pipecat.services.tts_service import TTSService
 from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import TransportParams
 from pipecat.turns import user_turn_controller
+from pipecat.turns.user_start import wake_phrase_user_turn_start_strategy
 from pipecat.turns.user_stop import turn_analyzer_user_turn_stop_strategy
 from routine_probe import TURN_ON, SimulatedHome
 from test_turn_speakers import Voices
@@ -132,7 +133,8 @@ class Clock:
 
     def rules(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Put this clock where the pipeline measures and waits for the end of a turn, where it
-        waits whether a stop word for a timer goes on, and where a goodbye ends the conversation."""
+        waits whether a stop word for a timer goes on, and where a goodbye or a long silence ends the
+        conversation."""
 
         class Waits:
             sleep, wait_for = self.sleep, self.wait_for
@@ -152,7 +154,13 @@ class Clock:
         for module in measuring:
             monkeypatch.setattr(module, "time", self)
         # Pebbo's own safety window at the end of a turn waits in ``turn_end``.
-        waiting = (turn_end, turn_analyzer_user_turn_stop_strategy, user_turn_controller, timer_stop)
+        waiting = (
+            turn_end,
+            turn_analyzer_user_turn_stop_strategy,
+            user_turn_controller,
+            timer_stop,
+            wake_phrase_user_turn_start_strategy,
+        )
         for module in waiting:
             monkeypatch.setattr(module, "asyncio", Waits())
 
