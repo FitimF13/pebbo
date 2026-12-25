@@ -552,7 +552,7 @@ def test_the_runtime_finding_names_compiled_objects_and_header_code_apart(
 
 
 def test_every_line_of_the_header_code_needs_an_entry(notices: ModuleType, inventory: dict[str, Any]) -> None:
-    """Without the entries' claims, each of the 221 headers is a problem, and each with all its objects."""
+    """Without the entries' claims, each of the 222 headers is a problem, and each with all its objects."""
     code = notices.checked_headers()
     objects = notices.checked_objects()
     for entry in inventory["image"]:

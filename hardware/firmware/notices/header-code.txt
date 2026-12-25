@@ -36,14 +36,14 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/array
 compiler/xtensa-esp-elf/include/c++/15.2.0/atomic
 	licence	GPL-3.0-or-later WITH GCC-exception-3.1
 	copyright	Copyright (C) 2008-2025 Free Software Foundation, Inc.
-	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	10
 	code	lib78__esp-ml307.a(http_client.cc.obj)	5
 	code	libmain.a(afe_audio_engine.cc.obj)	3
-	code	libmain.a(application.cc.obj)	8
+	code	libmain.a(application.cc.obj)	18
 	code	libmain.a(audio_service.cc.obj)	10
 	code	libmain.a(circular_strip.cc.obj)	14
 	code	libmain.a(device_state_machine.cc.obj)	18
 	code	libmain.a(lvgl_display.cc.obj)	17
+	code	libmain.a(pebbo_box3_board.cc.obj)	58
 	code	libmain.a(wifi_board.cc.obj)	8
 compiler/xtensa-esp-elf/include/c++/15.2.0/bit
 	licence	GPL-3.0-or-later WITH GCC-exception-3.1
@@ -80,17 +80,18 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/allocator.h
 compiler/xtensa-esp-elf/include/c++/15.2.0/bits/atomic_base.h
 	licence	GPL-3.0-or-later WITH GCC-exception-3.1
 	copyright	Copyright (C) 2008-2025 Free Software Foundation, Inc.
-	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	61
+	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	49
 	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	86
 	code	lib78__esp-ml307.a(esp_udp.cc.obj)	88
 	code	lib78__esp-ml307.a(http_client.cc.obj)	9
 	code	lib78__esp-ml307.a(web_socket.cc.obj)	112
 	code	lib78__esp-wifi-connect.a(dns_server.cc.obj)	29
 	code	libmain.a(afe_audio_engine.cc.obj)	151
+	code	libmain.a(application.cc.obj)	83
 	code	libmain.a(audio_service.cc.obj)	81
-	code	libmain.a(core_only_network.cc.obj)	84
+	code	libmain.a(core_only_network.cc.obj)	127
 	code	libmain.a(custom_wake_word.cc.obj)	98
-	code	libmain.a(pebbo_box3_board.cc.obj)	122
+	code	libmain.a(pebbo_box3_board.cc.obj)	28
 compiler/xtensa-esp-elf/include/c++/15.2.0/bits/atomic_wait.h
 	licence	GPL-3.0-or-later WITH GCC-exception-3.1
 	copyright	Copyright (C) 2020-2025 Free Software Foundation, Inc.
@@ -132,7 +133,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.h
 	code	libmain.a(backlight.cc.obj)	24
 	code	libmain.a(board.cc.obj)	1165
 	code	libmain.a(core_address.cc.obj)	54
-	code	libmain.a(core_only_network.cc.obj)	201
+	code	libmain.a(core_only_network.cc.obj)	274
 	code	libmain.a(custom_wake_word.cc.obj)	111
 	code	libmain.a(display.cc.obj)	85
 	code	libmain.a(emoji_collection.cc.obj)	74
@@ -142,7 +143,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.h
 	code	libmain.a(mcp_server.cc.obj)	2141
 	code	libmain.a(notify_player.cc.obj)	358
 	code	libmain.a(ota.cc.obj)	1029
-	code	libmain.a(pebbo_box3_board.cc.obj)	173
+	code	libmain.a(pebbo_box3_board.cc.obj)	209
 	code	libmain.a(protocol.cc.obj)	582
 	code	libmain.a(settings.cc.obj)	90
 	code	libmain.a(system_info.cc.obj)	59
@@ -164,7 +165,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/basic_string.tcc
 	code	libmain.a(audio_codec.cc.obj)	5
 	code	libmain.a(board.cc.obj)	78
 	code	libmain.a(core_address.cc.obj)	68
-	code	libmain.a(core_only_network.cc.obj)	140
+	code	libmain.a(core_only_network.cc.obj)	165
 	code	libmain.a(custom_wake_word.cc.obj)	155
 	code	libmain.a(display.cc.obj)	38
 	code	libmain.a(emoji_collection.cc.obj)	17
@@ -198,13 +199,13 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/char_traits.h
 	code	libmain.a(audio_codec.cc.obj)	46
 	code	libmain.a(board.cc.obj)	39
 	code	libmain.a(core_address.cc.obj)	66
-	code	libmain.a(core_only_network.cc.obj)	25
+	code	libmain.a(core_only_network.cc.obj)	77
 	code	libmain.a(custom_wake_word.cc.obj)	34
 	code	libmain.a(display.cc.obj)	9
 	code	libmain.a(emoji_collection.cc.obj)	43
 	code	libmain.a(lvgl_display.cc.obj)	21
 	code	libmain.a(lvgl_theme.cc.obj)	33
-	code	libmain.a(mcp_server.cc.obj)	266
+	code	libmain.a(mcp_server.cc.obj)	265
 	code	libmain.a(notify_player.cc.obj)	103
 	code	libmain.a(ota.cc.obj)	184
 	code	libmain.a(pebbo_box3_board.cc.obj)	36
@@ -244,7 +245,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/invoke.h
 	code	libmain.a(application.cc.obj)	16
 	code	libmain.a(lcd_display.cc.obj)	2
 	code	libmain.a(mcp_server.cc.obj)	76
-	code	libmain.a(websocket_protocol.cc.obj)	3
+	code	libmain.a(pebbo_box3_board.cc.obj)	3
 compiler/xtensa-esp-elf/include/c++/15.2.0/bits/move.h
 	licence	GPL-3.0-or-later WITH GCC-exception-3.1
 	copyright	Copyright (C) 2007-2025 Free Software Foundation, Inc.
@@ -257,14 +258,14 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/move.h
 	code	libmain.a(audio_service.cc.obj)	129
 	code	libmain.a(button.cc.obj)	28
 	code	libmain.a(circular_strip.cc.obj)	28
-	code	libmain.a(core_only_network.cc.obj)	64
+	code	libmain.a(core_only_network.cc.obj)	68
 	code	libmain.a(custom_wake_word.cc.obj)	36
 	code	libmain.a(dynamic_glyph_cache.cc.obj)	30
 	code	libmain.a(lvgl_display.cc.obj)	6
 	code	libmain.a(lvgl_gif.cc.obj)	34
 	code	libmain.a(notify_player.cc.obj)	169
 	code	libmain.a(protocol.cc.obj)	120
-	code	libmain.a(websocket_protocol.cc.obj)	18
+	code	libmain.a(websocket_protocol.cc.obj)	16
 	code	libmain.a(wifi_board.cc.obj)	28
 compiler/xtensa-esp-elf/include/c++/15.2.0/bits/new_allocator.h
 	licence	GPL-3.0-or-later WITH GCC-exception-3.1
@@ -340,7 +341,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/shared_ptr_base.h
 	code	libmain.a(lcd_display.cc.obj)	458
 	code	libmain.a(lvgl_display.cc.obj)	92
 	code	libmain.a(lvgl_theme.cc.obj)	48
-	code	libmain.a(websocket_protocol.cc.obj)	315
+	code	libmain.a(websocket_protocol.cc.obj)	314
 compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_function.h
 	licence	GPL-3.0-or-later WITH GCC-exception-3.1
 	copyright	Copyright (C) 2004-2025 Free Software Foundation, Inc.
@@ -354,12 +355,12 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_function.h
 	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	436
 	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	213
 	code	libmain.a(afe_audio_engine.cc.obj)	313
-	code	libmain.a(application.cc.obj)	3030
+	code	libmain.a(application.cc.obj)	2961
 	code	libmain.a(assets.cc.obj)	15
 	code	libmain.a(audio_service.cc.obj)	700
 	code	libmain.a(button.cc.obj)	95
 	code	libmain.a(circular_strip.cc.obj)	443
-	code	libmain.a(core_only_network.cc.obj)	562
+	code	libmain.a(core_only_network.cc.obj)	717
 	code	libmain.a(custom_wake_word.cc.obj)	70
 	code	libmain.a(device_state_machine.cc.obj)	122
 	code	libmain.a(lcd_display.cc.obj)	65
@@ -369,7 +370,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/std_function.h
 	code	libmain.a(notify_player.cc.obj)	559
 	code	libmain.a(ogg_demuxer.cc.obj)	31
 	code	libmain.a(ota.cc.obj)	43
-	code	libmain.a(pebbo_box3_board.cc.obj)	374
+	code	libmain.a(pebbo_box3_board.cc.obj)	411
 	code	libmain.a(protocol.cc.obj)	162
 	code	libmain.a(websocket_protocol.cc.obj)	472
 	code	libmain.a(wifi_board.cc.obj)	199
@@ -428,10 +429,11 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_algobase.h
 	code	libmain.a(emoji_collection.cc.obj)	3
 	code	libmain.a(lvgl_display.cc.obj)	17
 	code	libmain.a(lvgl_theme.cc.obj)	3
-	code	libmain.a(mcp_server.cc.obj)	90
+	code	libmain.a(mcp_server.cc.obj)	91
 	code	libmain.a(notify_player.cc.obj)	344
 	code	libmain.a(ogg_demuxer.cc.obj)	6
 	code	libmain.a(ota.cc.obj)	66
+	code	libmain.a(pebbo_box3_board.cc.obj)	5
 	code	libmain.a(text_glyph_payload.cc.obj)	5
 	code	libmain.a(wake_word_audio_cache.cc.obj)	6
 	code	libnvs_flash.a(nvs_api.cpp.obj)	23
@@ -522,6 +524,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/stl_iterator_base_funcs.h
 	code	lib78__esp-wifi-connect.a(wifi_station.cc.obj)	23
 	code	libmain.a(afe_audio_engine.cc.obj)	24
 	code	libmain.a(application.cc.obj)	18
+	code	libmain.a(core_only_network.cc.obj)	5
 	code	libmain.a(custom_wake_word.cc.obj)	27
 	code	libmain.a(display.cc.obj)	3
 	code	libmain.a(lvgl_display.cc.obj)	3
@@ -640,9 +643,9 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/bits/unique_ptr.h
 	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	92
 	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	178
 	code	libmain.a(afe_audio_engine.cc.obj)	102
-	code	libmain.a(application.cc.obj)	286
+	code	libmain.a(application.cc.obj)	276
 	code	libmain.a(assets.cc.obj)	101
-	code	libmain.a(audio_service.cc.obj)	203
+	code	libmain.a(audio_service.cc.obj)	200
 	code	libmain.a(core_only_network.cc.obj)	143
 	code	libmain.a(lcd_display.cc.obj)	212
 	code	libmain.a(lvgl_display.cc.obj)	71
@@ -705,7 +708,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/expected
 	code	lib78__esp-ml307.a(esp_mqtt.cc.obj)	4
 	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	36
 	code	lib78__esp-ml307.a(esp_udp.cc.obj)	36
-	code	libmain.a(core_only_network.cc.obj)	10
+	code	libmain.a(core_only_network.cc.obj)	7
 	code	libmain.a(mcp_server.cc.obj)	365
 	code	libmain.a(notify_player.cc.obj)	3
 	code	libmain.a(ota.cc.obj)	66
@@ -748,7 +751,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/string_view
 	code	libmain.a(application.cc.obj)	126
 	code	libmain.a(audio_service.cc.obj)	6
 	code	libmain.a(core_address.cc.obj)	62
-	code	libmain.a(core_only_network.cc.obj)	12
+	code	libmain.a(core_only_network.cc.obj)	37
 	code	libmain.a(lvgl_display.cc.obj)	7
 	code	libmain.a(mcp_server.cc.obj)	62
 	code	libmain.a(ota.cc.obj)	12
@@ -762,7 +765,7 @@ compiler/xtensa-esp-elf/include/c++/15.2.0/tuple
 	code	lib78__esp-wifi-connect.a(wifi_configuration_ap.cc.obj)	4
 	code	lib78__esp-wifi-connect.a(wifi_manager.cc.obj)	6
 	code	libmain.a(afe_audio_engine.cc.obj)	2
-	code	libmain.a(application.cc.obj)	11
+	code	libmain.a(application.cc.obj)	13
 	code	libmain.a(assets.cc.obj)	13
 	code	libmain.a(audio_service.cc.obj)	43
 	code	libmain.a(core_only_network.cc.obj)	14
@@ -1390,7 +1393,7 @@ esp-idf/components/mbedtls/mbedtls/tf-psa-crypto/utilities/constant_time_impl.h
 	code	libtfpsacrypto.a(constant_time.c.obj)	24
 	code	libtfpsacrypto.a(psa_crypto.c.obj)	25
 	code	libtfpsacrypto.a(psa_crypto_cipher.c.obj)	86
-	code	libtfpsacrypto.a(psa_crypto_driver_esp_aes.c.obj)	188
+	code	libtfpsacrypto.a(psa_crypto_driver_esp_aes.c.obj)	177
 esp-idf/components/mbedtls/port/psa_driver/include/psa_crypto_driver_esp_opaque_common.h
 	licence	Apache-2.0
 	copyright	SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
@@ -1579,13 +1582,13 @@ esp-idf/components/xtensa/include/xtensa/semihosting.h
 	copyright	SPDX-FileCopyrightText: 2022 Espressif Systems (Shanghai) CO LTD
 	code	libesp_system.a(panic.c.obj)	8
 xiaozhi-esp32/main/application.h
-	code	libmain.a(application.cc.obj)	281
+	code	libmain.a(application.cc.obj)	287
 	code	libmain.a(assets.cc.obj)	20
 	code	libmain.a(circular_strip.cc.obj)	21
 	code	libmain.a(lvgl_display.cc.obj)	28
 	code	libmain.a(main.cc.obj)	20
 	code	libmain.a(mcp_server.cc.obj)	41
-	code	libmain.a(pebbo_box3_board.cc.obj)	65
+	code	libmain.a(pebbo_box3_board.cc.obj)	59
 	code	libmain.a(websocket_protocol.cc.obj)	20
 xiaozhi-esp32/main/assets.h
 	code	libmain.a(application.cc.obj)	23
@@ -1639,6 +1642,9 @@ xiaozhi-esp32/main/cjson_utils.h
 	code	libmain.a(assets.cc.obj)	9
 	code	libmain.a(mcp_server.cc.obj)	12
 	code	libmain.a(ota.cc.obj)	18
+xiaozhi-esp32/main/device_state.h
+	code	libmain.a(application.cc.obj)	6
+	code	libmain.a(pebbo_box3_board.cc.obj)	6
 xiaozhi-esp32/main/device_state_machine.h
 	code	libmain.a(application.cc.obj)	5
 xiaozhi-esp32/main/display/display.h
@@ -1712,7 +1718,7 @@ xiaozhi-esp32/managed_components/78__esp-ml307/include/network_error.h
 xiaozhi-esp32/managed_components/78__esp-ml307/include/tcp.h
 	code	lib78__esp-ml307.a(esp_ssl.cc.obj)	16
 	code	lib78__esp-ml307.a(esp_tcp.cc.obj)	14
-	code	libmain.a(core_only_network.cc.obj)	126
+	code	libmain.a(core_only_network.cc.obj)	128
 xiaozhi-esp32/managed_components/78__esp-ml307/include/udp.h
 	code	lib78__esp-ml307.a(esp_udp.cc.obj)	38
 	code	libmain.a(core_only_network.cc.obj)	48

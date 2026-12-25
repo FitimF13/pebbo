@@ -75,6 +75,7 @@
         "xiaozhi-esp32/main/audio/",
         "xiaozhi-esp32/main/boards/common/",
         "xiaozhi-esp32/main/cjson_utils.h",
+        "xiaozhi-esp32/main/device_state.h",
         "xiaozhi-esp32/main/device_state_machine.h",
         "xiaozhi-esp32/main/display/",
         "xiaozhi-esp32/main/led/",
@@ -1490,6 +1491,7 @@
         "libmain.a(notify_player.cc.obj)",
         "libmain.a(ogg_demuxer.cc.obj)",
         "libmain.a(ota.cc.obj)",
+        "libmain.a(pebbo_box3_board.cc.obj)",
         "libmain.a(protocol.cc.obj)",
         "libmain.a(text_glyph_payload.cc.obj)",
         "libmain.a(wake_word_audio_cache.cc.obj)",
@@ -1650,7 +1652,7 @@
     },
     {
       "about": "Header files",
-      "known": "740 of the 1371 objects were compiled in the checked build. The compiler read 1830 headers for them, listed in headers.txt with the licences they state. The line tables of the build name 221 of the 1830 headers as the origin of instructions in the image, 150924 bytes in 361 objects, listed in header-code.txt with their notices. 54 of them are the compiler's own C++ headers, 58 state neither licence nor holder and belong to a package or project with an entry. Each of the 221 is covered by an entry with its licence, and its copyright lines are in the texts here or, under Apache-2.0, its holder is named in the entry.",
+      "known": "740 of the 1371 objects were compiled in the checked build. The compiler read 1830 headers for them, listed in headers.txt with the licences they state. The line tables of the build name 222 of the 1830 headers as the origin of instructions in the image, 151336 bytes in 361 objects, listed in header-code.txt with their notices. 54 of them are the compiler's own C++ headers, 59 state neither licence nor holder and belong to a package or project with an entry. Each of the 222 is covered by an entry with its licence, and its copyright lines are in the texts here or, under Apache-2.0, its holder is named in the entry.",
       "missing": "For the 631 objects from compiled libraries the headers are unknown; their line tables name 28 headers on the makers' build machines, which were not read.",
       "who": [
         "the maker"
