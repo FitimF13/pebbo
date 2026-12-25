@@ -1,20 +1,31 @@
 import { createContext, useCallback, useContext } from 'react';
-import type { AppClient } from './api/client';
+import type { PersonInfo } from '@pebbo/contracts';
+import type { DataClient } from './api/client';
 import type { ErrorCode } from './errors';
 import { useLatestStrings } from './i18n';
-import type { Credentials } from './pairing';
 
-/** The paired Pebbo the screens talk to. */
-export interface Session {
-  credentials: Credentials;
-  client: AppClient;
-  /** Whether the session still holds. False once this phone was removed, and while it is being unpaired. */
-  active(): boolean;
+/** The pairing of this phone, for the settings. */
+export interface Pairing {
+  address: string;
+  phoneName: string;
+  /** Ask the core for its version, which also shows that it can be reached. */
+  version(): Promise<string>;
   /**
-   * Unpair on purpose, from the settings. Returns whether the core knows. If the session has ended
-   * already, this does nothing and returns false.
+   * Unpair on purpose. Returns whether the core knows. If the session has ended already, this does
+   * nothing and returns false.
    */
   unpair(): Promise<boolean>;
+}
+
+/** The Pebbo the screens talk to: the paired one, or the made-up one of the demo. */
+export type Session = SharedSession &
+  ({ pairing: Pairing; demo?: undefined } | { demo: { leave(): void }; pairing?: undefined });
+
+interface SharedSession {
+  person: Pick<PersonInfo, 'name' | 'role'>;
+  client: DataClient;
+  /** Whether the session still holds. False once this phone was removed, and while it is being unpaired. */
+  active(): boolean;
   /**
    * Which error it was, for `strings.errors`. If the core removed this phone, the app returns to
    * pairing. An answer that arrives after the session has ended changes nothing any more.
@@ -28,7 +39,7 @@ export const SessionContext = createContext<Session | undefined>(undefined);
 
 export function useSession(): Session {
   const session = useContext(SessionContext);
-  if (!session) throw new Error('useSession needs a paired phone.');
+  if (!session) throw new Error('useSession needs a paired phone or the demo.');
   return session;
 }
 

@@ -1,0 +1,87 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { de } from '../i18n/de';
+import { en } from '../i18n/en';
+import type { Strings } from '../i18n/de';
+import { createDemoClient, FIRST_DUE_MS } from './client';
+
+const START = new Date(2026, 11, 30, 23, 30).getTime();
+
+beforeEach(() => void vi.useFakeTimers({ now: START }));
+afterEach(() => void vi.useRealTimers());
+
+const texts = (entries: { text: string }[]) => entries.map((entry) => entry.text);
+
+describe('the made-up Pebbo of the demo', () => {
+  test.each([
+    ['de', de],
+    ['en', en],
+  ])('has a fixed answer for every suggestion of the chat (%s)', async (_, strings) => {
+    const client = createDemoClient(() => strings);
+    const [today, parcel, coffee] = strings.chat.suggestions;
+    const { reminders, memories, answers } = strings.demo;
+
+    expect((await client.chat(today)).answer).toBe(answers.example(answers.open(`${reminders.water}, ${reminders.plants}`)));
+    expect((await client.chat(parcel)).actions).toEqual([answers.parcelDone]);
+    expect((await client.chat(coffee)).actions).toEqual([answers.coffeeDone]);
+
+    const added = (await client.reminders()).find((reminder) => reminder.text === reminders.parcel);
+    expect(new Date((added?.due_at ?? 0) * 1000)).toEqual(new Date(2026, 11, 31, 8));
+    expect(texts(await client.memories())).toContain(memories.coffee);
+  });
+
+  test('does the same thing only once, and again after it was undone', async () => {
+    const client = createDemoClient(() => de);
+    const [, parcel, coffee] = de.chat.suggestions;
+    for (const text of [parcel, coffee]) await client.chat(text);
+    // Capitals and the mark at the end do not matter.
+    expect(await client.chat(` ${parcel.toUpperCase()}! `)).toMatchObject({
+      answer: 'Beispielantwort: Die Erinnerung habe ich schon.',
+      actions: [],
+    });
+    expect((await client.chat(coffee)).actions).toEqual([]);
+
+    const reminder = (await client.reminders()).find(({ text }) => text === 'Paket');
+    await client.cancelReminder(reminder!.id);
+    const memory = (await client.memories()).find(({ text }) => text === 'Trinkt Kaffee ohne Zucker');
+    await client.deleteMemory(memory!.id);
+    expect(texts(await client.reminders())).not.toContain('Paket');
+    expect(texts(await client.memories())).not.toContain('Trinkt Kaffee ohne Zucker');
+    expect((await client.chat(parcel)).actions).toHaveLength(1);
+    expect((await client.chat(coffee)).actions).toHaveLength(1);
+  });
+
+  test('says that no model runs when it has no example, and does nothing', async () => {
+    const client = createDemoClient(() => de);
+    const before = [await client.reminders(), await client.memories()];
+    const reply = await client.chat('Schalte das Licht aus');
+    expect(reply.answer).toMatch(/^In der Demo läuft kein Sprachmodell/);
+    expect(reply.actions).toEqual([]);
+    expect([await client.reminders(), await client.memories()]).toEqual(before);
+  });
+
+  test('moves a reminder from the open ones to the due ones until it was seen', async () => {
+    const client = createDemoClient(() => de);
+    expect(await client.notifications()).toEqual([]);
+    vi.setSystemTime(START + FIRST_DUE_MS);
+    const due = await client.notifications();
+    expect(texts(due)).toEqual(['Ein Glas Wasser trinken']);
+    expect(texts(await client.reminders())).toEqual(['Pflanzen giessen']);
+    await client.acknowledge(due.map(({ id }) => id));
+    expect(await client.notifications()).toEqual([]);
+    expect(texts(await client.reminders())).toEqual(['Pflanzen giessen']);
+  });
+
+  test('says so when nothing is open', async () => {
+    const client = createDemoClient(() => en);
+    for (const { id } of await client.reminders()) await client.cancelReminder(id);
+    expect((await client.chat('what is on today')).answer).toBe('Example answer: You have no open reminders.');
+  });
+
+  test('shows its entries in the language of the moment', async () => {
+    let strings: Strings = de;
+    const client = createDemoClient(() => strings);
+    strings = en;
+    expect(texts(await client.reminders())).toEqual(['Drink a glass of water', 'Water the plants']);
+    expect(texts(await client.memories())).toEqual(['Likes peppermint tea', 'Enjoys watching birds']);
+  });
+});

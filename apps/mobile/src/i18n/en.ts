@@ -77,6 +77,38 @@ export const en: Strings = {
     alreadyTitle: 'Already paired',
     alreadyText: 'Unpair this phone in the settings first to pair it again.',
   },
+  demo: {
+    offerTitle: 'No Pebbo yet?',
+    offer: 'Have a look at the app with made-up data. You need no account and no network for it.',
+    start: 'Try it without a Pebbo',
+    started:
+      'Demo started. Everything here is made up and stays on this phone. You can leave the demo at the bottom of every page.',
+    left: 'Demo ended. Here you pair your phone with your Pebbo.',
+    bar: 'Demo with made-up data',
+    leave: 'Leave demo',
+    person: 'Test person',
+    chat: 'Tap an example and send it. You get a prepared answer, because no language model runs in the demo.',
+    about: 'About this demo',
+    aboutData:
+      'All entries and answers are made up. The demo is not connected to any Pebbo and sends nothing. What you change here is gone as soon as you leave it or close the app.',
+    aboutPebbo: 'A real Pebbo runs on a computer in your home. That is what you pair the phone with.',
+    languageHint: 'Applies only in the demo. A real Pebbo answers in German for now.',
+    reminders: { water: 'Drink a glass of water', plants: 'Water the plants', parcel: 'Parcel' },
+    memories: { tea: 'Likes peppermint tea', birds: 'Enjoys watching birds', coffee: 'Takes coffee without sugar' },
+    answers: {
+      example: (answer) => `Example answer: ${answer}`,
+      open: (tasks) => `Your open reminders: ${tasks}.`,
+      nothingOpen: 'You have no open reminders.',
+      parcel: 'Sure, will do.',
+      parcelDone: 'I will remind you tomorrow at 8: parcel.',
+      parcelKnown: 'I already have that reminder.',
+      coffee: 'All right, no sugar.',
+      coffeeDone: 'I have remembered: Takes coffee without sugar.',
+      coffeeKnown: 'I already know that.',
+      other: (first, second, third) =>
+        `No language model runs in the demo, so I only know these examples: “${first}”, “${second}” and “${third}”.`,
+    },
+  },
   chat: {
     greeting: (person) => `Hi ${person}!`,
     thinking: 'Thinking …',

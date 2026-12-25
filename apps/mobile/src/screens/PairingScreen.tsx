@@ -30,9 +30,10 @@ interface Props {
   fetch: Fetch;
   store: ValueStore;
   onPaired(credentials: Credentials): void;
+  onDemo(): void;
 }
 
-export function PairingScreen({ target, notice, fetch, store, onPaired }: Props) {
+export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }: Props) {
   const theme = useTheme();
   const strings = useStrings();
   const texts = strings.pairing;
@@ -149,6 +150,14 @@ export function PairingScreen({ target, notice, fetch, store, onPaired }: Props)
             <NativeButton wide label={busy ? texts.busy : texts.submit} disabled={!ready} onPress={() => void submit()} />
           </Card>
           <Muted centred>{texts.privacy}</Muted>
+          {!target && (
+            <Card>
+              <Title>{strings.demo.offerTitle}</Title>
+              <Muted>{strings.demo.offer}</Muted>
+              {/* An attempt to pair that is under way must not end in the middle of the demo. */}
+              <NativeButton kind="quiet" wide label={strings.demo.start} disabled={busy} onPress={onDemo} />
+            </Card>
+          )}
         </ScrollView>
       </SafeAreaView>
     </KeyboardAvoidingView>
