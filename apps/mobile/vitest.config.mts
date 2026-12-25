@@ -16,6 +16,8 @@ export default defineConfig({
     include: ['src/**/*.test.{ts,tsx}'],
     // The same guard as the web app: tests may only reach loopback (docs/development.md).
     setupFiles: ['../web/src/test/network-guard.ts'],
+    // Buttons really rest for 0.7 s, so one test takes almost 5 s, the default limit. This one only stops a test that hangs.
+    testTimeout: 20_000,
     // Packages for React Native have to go through the settings above.
     server: { deps: { inline: [/react-native/, /@react-navigation/, /@expo\/ui/] } },
   },
