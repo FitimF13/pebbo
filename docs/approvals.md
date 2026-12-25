@@ -2,7 +2,7 @@
 
 Some things Pebbo can do concern more than the person who asked: opening the front door, switching off the alarm, running a script nobody can look into. Pebbo does not do these on a spoken sentence. It holds the call and asks the right person to approve exactly this call, once, on their paired phone or in the control centre.
 
-This page describes what is built: the service in the core and its API. The screens for it in the control centre and the phone app are not built yet, see [what is still open](#what-is-still-open).
+This page describes what is built: the service in the core, its API and the [tab in the phone app](phone.md#approving-on-the-phone). The control centre has no screens for it yet, see [what is still open](#what-is-still-open).
 
 ## What happens to a call
 
@@ -144,14 +144,16 @@ The control centre routes answer only on the computer that runs the core and act
 
 The number of a request or a rule is a random whole number below 2^53. It says nothing about the order; the lists are sorted. A number the database cannot hold answers 422. A request someone may not see answers 404, one they may see but not approve 403, and one that is no longer waiting 409. An approval that turned out invalid answers 200 with the status `invalid`. The `arguments` of a request are `null` for someone who may not read them.
 
+The types of the app routes are in [`packages/contracts/src/approvals.ts`](../packages/contracts/src/approvals.ts). `reason` and `outcome` are codes. A client must expect codes it does not know, and an empty `outcome`: a request that became invalid while the yes was being checked has its reason only in the log. An answer that does not arrive says nothing about whether the decision counted, so a client asks for the list and does not send the decision again.
+
 Whether a server is the home's Home Assistant is the field `home_assistant` of `/api/control/integrations`.
 
 The implementation is in [`core/src/pebbo/approvals`](../core/src/pebbo/approvals): `policy.py` judges a call, `service.py` holds and decides, `storage.py` keeps requests, rules and the log, `api.py` serves the routes. The service only acts when it is set as the registry's guard, which the core does at start. A registry built without it, as in some tests and tools, runs every call.
 
 ## What is still open
 
-- **Screens.** The control centre and the phone app do not show requests, rules or the log yet. Until they do, a held call can be decided only through the API above, so in daily use it does not run.
-- **Telling the approver.** Nobody is notified about a waiting request. Push notifications are not built ([phone app](phone.md#what-is-still-open)).
+- **Screens in the control centre.** It does not show requests, rules or the log yet. An owner without a paired phone can decide only through the API above, and rules can be set only there. The phone app shows and decides requests, but has neither rules nor the log.
+- **Telling the approver.** Only an open phone app announces a waiting request. A request lasts five minutes, so one that is made while the app is closed often expires. Push notifications are not built ([phone app](phone.md#what-is-still-open)).
 - **Teaching routines** does not look at the owner's rules or at what starts the routine yet. A routine can be saved, and approved, whose step is then held on every run, for example "unlock the door when Jonas comes home". Pebbo does not say so when it asks.
 - **Reading out routines** names what guards the home. A device of a kind Pebbo does not know, such as a siren in a room that is switched as a whole, is part of what the owner approves but is not named.
 - **Cleaning up.** Expired requests are closed only when something asks for approvals.
@@ -160,5 +162,7 @@ The implementation is in [`core/src/pebbo/approvals`](../core/src/pebbo/approval
 - **A real Home Assistant.** Everything is tested against local fakes with synthetic devices.
 
 ## Tests
+
+`core/tests/test_app_contracts.py` holds the types of the phone app against real answers. The tests of the tab are listed under [phone app](phone.md#tests).
 
 `core/tests/test_approvals.py` runs offline with the network guard, against a synthetic home whose read-backs come from the real code: what is held, refused and allowed; guests; expiry; denial and withdrawal; one run for two decisions at the same moment; every change that makes an approval invalid, also while Pebbo is reading the devices; phones that are removed or replaced; a call that is cut off; a tool that waits before it acts; rules per tool and device and what they cannot relax, also while the devices are not known; routines whose room, devices, rules or start changed, and routines that a voice, a device or a hand starts; a late decision after a person was removed, a restart or a restored database; a log and database without arguments; and both APIs with their person checks. `core/tests/test_last_check.py` changes a pairing, a person, a role, a rule, a tool, a server or a routine while the real client connects to a fake server, and checks that the call never arrives there. `core/tests/test_mcp.py` checks the device list of a fake Home Assistant MCP server, that it counts only once the owner named the server, and that an old list is not used after a failed reading. `core/tests/test_routine_chat.py` runs an approved routine in a simulated home and checks that it waits after its room changed.

@@ -1,0 +1,357 @@
+// @vitest-environment jsdom
+/** The approvals tab: what someone sees before they decide, and that a decision counts once, for that request. */
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import {
+  announced,
+  answerDialog,
+  approval,
+  button,
+  CREDENTIALS,
+  dialog,
+  FakePebbo,
+  later,
+  memoryStore,
+  openTab,
+  openUrl,
+  QR,
+  setInBackground,
+  setPhoneLanguage,
+  settle,
+  startApp,
+  tapOnceFree,
+  vibrations,
+} from './test/phone';
+import type { AppApproval } from '@pebbo/contracts';
+import { de } from './i18n/de';
+import { en } from './i18n/en';
+import { POLL_MS } from './polling';
+
+const OPEN = 'Haustür aufschliessen';
+const APPROVE = `Freigeben: ${OPEN}`;
+const SARA = { id: 2, name: 'Sara' };
+const LAMP = { targets: [{ name: 'Tor', domain: 'cover', area: 'Hof', kind: 'gate' }], arguments: { name: 'Tor' } };
+
+afterEach(() => vi.useRealTimers());
+
+async function openApprovals(...list: AppApproval[]) {
+  const pebbo = new FakePebbo();
+  pebbo.approvals = list;
+  const app = await startApp({ pebbo });
+  openTab('Freigaben');
+  if (list.length > 0) await screen.findAllByText(OPEN);
+  return app;
+}
+
+/** The app asks again, as it does every few seconds. */
+async function askAgain() {
+  setInBackground(true);
+  setInBackground(false);
+  await settle();
+}
+
+const result = async () => (await screen.findByRole('alert')).textContent;
+
+describe('what is shown', () => {
+  test('the exact action, its target, who asked, until when and why', async () => {
+    await openApprovals(approval(7));
+    for (const text of ['aufschliessen: Haustür (Flur)', 'Gefragt hat: Jonas', 'Gefragt über: Stimme', 'name: Haustür']) {
+      expect(screen.getByLabelText(text)).toBeDefined();
+    }
+    expect(screen.getByLabelText('Werkzeug: zuhause_HassTurnOff')).toBeDefined();
+    expect(screen.getByLabelText(/^Gültig bis: .*\d\d:\d\d$/)).toBeDefined();
+    expect(screen.getByText(de.approvals.reasons.guarded)).toBeDefined();
+    expect(screen.getByRole('tab', { name: /Freigaben/ }).textContent).toBe('1Freigaben');
+  });
+
+  test('keeps the order of the core and counts what this person can approve', async () => {
+    const own = { requester: SARA, actor: SARA, approver: { id: 9, name: 'Tom' }, can_approve: false };
+    await openApprovals(
+      approval(4, LAMP),
+      approval(900, own),
+      approval(8),
+      approval(2, { status: 'expired' }),
+      approval(77, { status: 'denied' }),
+    );
+    const titles = screen.getAllByRole('heading').map((heading) => heading.textContent);
+    expect(titles.filter((title) => title === OPEN || title === 'Tor schliessen')).toEqual(['Tor schliessen', OPEN, OPEN]);
+    expect(screen.getByRole('tab', { name: /Freigaben/ }).textContent).toBe('2Freigaben');
+    const [expired, denied] = [screen.getByText(/^Abgelaufen/), screen.getByText(/^Abgelehnt/)];
+    expect(expired.compareDocumentPosition(denied)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  test('offers only what the core allows, and says who decides', async () => {
+    const { pebbo } = await openApprovals(
+      approval(5, { requester: SARA, actor: SARA, approver: { id: 9, name: 'Tom' }, can_approve: false }),
+    );
+    expect(screen.queryByRole('button', { name: /^Freigeben/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Ablehnen/ })).toBeNull();
+    expect(screen.getByLabelText('Entscheiden muss: Tom')).toBeDefined();
+    await tapOnceFree(`Zurückziehen: ${OPEN}`);
+    expect(dialog.title).toBe('Anfrage zurückziehen?');
+    await answerDialog('Zurückziehen');
+    expect(await result()).toBe(`${OPEN}. Zurückgezogen. Es ist nichts passiert.`);
+    expect(pebbo.decided).toEqual([[5, false]]);
+  });
+
+  test('does not show what someone else told Pebbo, and says so', async () => {
+    const pebbo = new FakePebbo();
+    pebbo.approvals = [approval(5, { tool: 'remember', source: 'pebbo', arguments: null, targets: [], reason: 'rule' })];
+    await startApp({ pebbo });
+    openTab('Freigaben');
+    expect(await screen.findByText(de.approvals.hidden)).toBeDefined();
+    expect(screen.getByText('«remember» ausführen')).toBeDefined();
+  });
+
+  test('says when nothing waits, in both languages', async () => {
+    await openApprovals();
+    expect(await screen.findByText(de.approvals.emptyTitle)).toBeDefined();
+    setPhoneLanguage('en-GB');
+    expect(screen.getByText(en.approvals.emptyTitle)).toBeDefined();
+  });
+
+  test('a request that arrives is said once, one that was there already is the number on the tab', async () => {
+    const { pebbo } = await openApprovals(approval(7));
+    expect(announced).toEqual([]);
+    pebbo.approvals = [approval(3, LAMP), approval(7)];
+    await askAgain();
+    await askAgain();
+    expect(announced).toEqual(['Eine Freigabe wartet auf dich: Tor schliessen']);
+    expect(vibrations).toEqual(['warning']);
+  });
+});
+
+describe('deciding', () => {
+  test('needs a second, deliberate yes that names the request', async () => {
+    const { pebbo } = await openApprovals(approval(7));
+    await tapOnceFree(APPROVE);
+    expect(dialog.title).toBe('Wirklich freigeben?');
+    expect(dialog.text).toBe(`${OPEN}\naufschliessen: Haustür (Flur)\nGefragt hat: Jonas`);
+    await answerDialog('Abbrechen');
+    expect(pebbo.decided).toEqual([]);
+
+    await tapOnceFree(APPROVE);
+    await answerDialog('Freigeben');
+    expect(await result()).toBe(`${OPEN}. Freigegeben und ausgeführt.`);
+    expect(announced).toEqual([`${OPEN}. Freigegeben und ausgeführt.`]);
+    expect(pebbo.decided).toEqual([[7, true]]);
+    expect(screen.queryByRole('button', { name: APPROVE })).toBeNull();
+    expect(screen.getByRole('tab', { name: /Freigaben/ }).textContent).toBe('Freigaben');
+    fireEvent.click(button('OK'));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('a double tap decides once', async () => {
+    const { pebbo } = await openApprovals(approval(7), approval(8, LAMP));
+    await tapOnceFree(APPROVE);
+    const yes = dialog.buttons.find(({ text }) => text === 'Freigeben');
+    fireEvent.click(button(APPROVE));
+    await answerDialog('Freigeben');
+    await act(async () => yes?.onPress?.());
+    await settle();
+    expect(pebbo.decided).toEqual([[7, true]]);
+    expect(await result()).toBe(`${OPEN}. Freigegeben und ausgeführt.`);
+  });
+
+  test('a tap right after the list has moved reaches nothing', async () => {
+    const { pebbo } = await openApprovals(approval(7));
+    await waitFor(() => expect(button(APPROVE).getAttribute('aria-disabled')).not.toBe('true'));
+    pebbo.approvals = [approval(8, LAMP), approval(7)];
+    await askAgain();
+    for (const name of [APPROVE, 'Freigeben: Tor schliessen']) fireEvent.click(button(name));
+    expect(dialog.title).toBe('');
+    await tapOnceFree(APPROVE);
+    expect(dialog.text).toMatch(/^Haustür/);
+  });
+
+  test('a yes to a request that a newer one replaced meanwhile counts for neither', async () => {
+    const { pebbo } = await openApprovals(approval(7));
+    await tapOnceFree(APPROVE);
+    pebbo.approvals = [approval(8), approval(7, { status: 'invalid', outcome: 'restart' })];
+    await askAgain();
+    await answerDialog('Freigeben');
+    expect(pebbo.decided).toEqual([]);
+    expect(await result()).toBe(`${OPEN}. ${de.approvals.refused.closed}`);
+    expect(screen.getByText(de.approvals.invalid.restart)).toBeDefined();
+  });
+
+  test.each([
+    ['handled by someone else', 409, 'closed'],
+    ['no longer there, or its approver was unpaired', 404, 'missing'],
+    ['not theirs any more', 403, 'forbidden'],
+    ['a number the core cannot read', 422, 'rejected'],
+  ] as const)('says when the request is %s', async (_, status, reason) => {
+    const { pebbo } = await openApprovals(approval(7));
+    pebbo.decision = () => Response.json({ detail: 'Eine Meldung vom Core.' }, { status });
+    await tapOnceFree(APPROVE);
+    await answerDialog('Freigeben');
+    expect(await result()).toBe(`${OPEN}. ${de.approvals.refused[reason]}`);
+    expect(pebbo.decided).toHaveLength(1);
+  });
+
+  test.each([
+    ['', de.approvals.invalid.other],
+    ['approver', de.approvals.invalid.approver],
+    ['changed', de.approvals.invalid.changed],
+  ])('says why a yes was invalid (%s)', async (outcome, text) => {
+    const { pebbo } = await openApprovals(approval(7));
+    const ended = approval(7, { status: 'invalid', outcome });
+    pebbo.decision = () => {
+      pebbo.approvals = [ended];
+      return Response.json(ended);
+    };
+    await tapOnceFree(APPROVE);
+    await answerDialog('Freigeben');
+    expect(await result()).toBe(`${OPEN}. ${text}`);
+    expect(vibrations).toEqual(['error']);
+  });
+
+  test('an unpaired approver is back at pairing, and nothing is sent again', async () => {
+    const { pebbo } = await openApprovals(approval(7));
+    pebbo.decision = () => Response.json({}, { status: 401 });
+    await tapOnceFree(APPROVE);
+    await answerDialog('Freigeben');
+    expect(await screen.findByText('Hoi! Ich bin Pebbo.')).toBeDefined();
+    expect(pebbo.decided).toHaveLength(1);
+    expect(announced).toEqual([de.notices.removed]);
+  });
+});
+
+describe('an answer that is lost', () => {
+  test.each([
+    ['the connection breaks', () => Promise.reject(new TypeError('Network request failed'))],
+    ['the core fails', () => new Response('Internal Server Error', { status: 500 })],
+    ['something else answers', () => new Response('<html></html>')],
+  ])('is not taken for a yes or a no when %s', async (_, decision) => {
+    const { pebbo } = await openApprovals(approval(7));
+    pebbo.decision = decision;
+    const questions = () => pebbo.calls.filter((call) => call === 'GET /approvals').length;
+    await tapOnceFree(APPROVE);
+    const before = questions();
+    await answerDialog('Freigeben');
+    expect(await result()).toBe(`${OPEN}. ${de.approvals.refused.unknown}`);
+    // It asks for the state instead of sending the decision again.
+    await waitFor(() => expect(questions()).toBe(before + 1));
+    await askAgain();
+    expect(pebbo.decided).toHaveLength(1);
+    expect(await result()).toBe(`${OPEN}. ${de.approvals.refused.unknown}`);
+  });
+
+  test('is made up for by the next list that knows', async () => {
+    const { pebbo } = await openApprovals(approval(7));
+    pebbo.decision = () => {
+      pebbo.carryOut(7, true);
+      pebbo.offline = true;
+      return Promise.reject(new TypeError('Network request failed'));
+    };
+    await tapOnceFree(APPROVE);
+    await answerDialog('Freigeben');
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
+    expect(screen.getAllByRole('alert')[0]?.textContent).toBe(`${OPEN}. ${de.approvals.refused.unknown}`);
+    pebbo.offline = false;
+    await askAgain();
+    expect(await result()).toBe(`${OPEN}. Freigegeben und ausgeführt.`);
+    expect(announced.filter((text) => text.endsWith('ausgeführt.'))).toHaveLength(1);
+    expect(pebbo.decided).toHaveLength(1);
+  });
+
+  test('a list from before the decision does not bring the request back', async () => {
+    const { pebbo } = await openApprovals(approval(7));
+    await tapOnceFree(APPROVE);
+    const gate = later();
+    pebbo.gate = gate.promise;
+    const before = pebbo.approvals;
+    // The question for the list leaves before the decision and is answered after it.
+    setInBackground(true);
+    setInBackground(false);
+    pebbo.gate = undefined;
+    await answerDialog('Freigeben');
+    expect(await result()).toBe(`${OPEN}. Freigegeben und ausgeführt.`);
+    pebbo.approvals = before;
+    await gate.arrive();
+    await settle();
+    expect(screen.queryByRole('button', { name: APPROVE })).toBeNull();
+    expect(pebbo.decided).toHaveLength(1);
+  });
+
+  test('a decision that ends while an unpairing fails is shown, not said, and the next one can be made', async () => {
+    const pebbo = new FakePebbo();
+    pebbo.approvals = [approval(7), approval(8, LAMP)];
+    const cleared = later();
+    const credentials = {
+      ...memoryStore(JSON.stringify(CREDENTIALS)),
+      clear: () => cleared.promise.then(() => Promise.reject(new Error('locked'))),
+    };
+    await startApp({ pebbo, credentials });
+    openTab('Freigaben');
+    await tapOnceFree(APPROVE);
+    const decided = later<Response>();
+    pebbo.decision = () => decided.promise;
+    await answerDialog('Freigeben');
+    openTab('Einstellungen');
+    fireEvent.click(button('Entkoppeln'));
+    await answerDialog('Entkoppeln');
+    await decided.arrive(pebbo.carryOut(7, true));
+    await cleared.arrive();
+    expect(await screen.findByText(de.errors.failed)).toBeDefined();
+    expect(announced).toEqual([de.errors.failed]);
+    openTab('Freigaben');
+    expect(await result()).toBe(`${OPEN}. Freigegeben und ausgeführt.`);
+    // The core knows of the unpairing, so the next question leads back to pairing.
+    expect(await screen.findByText(de.notices.removed)).toBeDefined();
+  });
+
+  test('after unpairing nothing of it is shown or said, and an open question sends nothing', async () => {
+    const { pebbo } = await openApprovals(approval(7));
+    await tapOnceFree(APPROVE);
+    const yes = dialog.buttons.find(({ text }) => text === 'Freigeben');
+    openTab('Einstellungen');
+    fireEvent.click(button('Entkoppeln'));
+    await answerDialog('Entkoppeln');
+    await screen.findByText('Hoi! Ich bin Pebbo.');
+    pebbo.token = 'new';
+    openUrl(QR);
+    fireEvent.click(button('Koppeln'));
+    await screen.findByText('Hoi Sara!');
+    const said = [...announced];
+    await act(async () => yes?.onPress?.());
+    await settle();
+    expect(pebbo.decided).toEqual([]);
+    expect(announced).toEqual(said);
+  });
+});
+
+describe('without the core', () => {
+  test('an older core: the tab says to update it, and everything else works', async () => {
+    const pebbo = new FakePebbo();
+    pebbo.approvals = undefined;
+    pebbo.reminders = [{ id: 1, person_id: 2, text: 'Paket', due_at: 4_000_000_000, due_text: '' }];
+    await startApp({ pebbo });
+    expect(announced).toEqual([]);
+    openTab('Freigaben');
+    expect(await screen.findByText(de.errors.outdated)).toBeDefined();
+    expect(await screen.findByRole('button', { name: 'Nochmals versuchen' })).toBeDefined();
+    openTab('Erinnerungen');
+    expect(await screen.findByText('Paket')).toBeDefined();
+    openTab('Einstellungen');
+    expect(await screen.findByLabelText('Status: Verbunden')).toBeDefined();
+    // The core was updated.
+    pebbo.approvals = [approval(7)];
+    openTab('Freigaben');
+    expect(await screen.findByText(OPEN)).toBeDefined();
+  });
+
+  test('offline: the last list stays, marked, and works again afterwards', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { pebbo } = await openApprovals(approval(7));
+    pebbo.offline = true;
+    await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+    expect(await result()).toBe(`${de.errors.offline} ${de.common.stale}`);
+    // Said once, by the question for due reminders.
+    expect(announced).toEqual([de.errors.offline]);
+    expect(screen.getByText(OPEN)).toBeDefined();
+    pebbo.offline = false;
+    fireEvent.click(button('Nochmals versuchen'));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+});

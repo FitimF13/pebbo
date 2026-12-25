@@ -18,12 +18,14 @@ import {
   setInBackground,
   settle,
   startApp,
+  tab,
+  tapOnceFree,
   type,
   vibrations,
 } from './test/phone';
 import { de } from './i18n/de';
 import { en } from './i18n/en';
-import { POLL_MS } from './notifications';
+import { POLL_MS } from './polling';
 
 /** With the bar of the open tab. */
 const leaveDemo = (label = 'Demo beenden') => fireEvent.click(screen.getAllByRole('button', { name: label })[0]!);
@@ -66,14 +68,14 @@ describe('looking around', () => {
     ['en', en],
   ])('says on every tab that it is a demo, with the way out (%s)', async (language, strings) => {
     await startDemo({ language }, strings);
-    for (const tab of Object.values(strings.tabs)) {
-      openTab(tab);
-      await screen.findByRole('tab', { name: new RegExp(`^${tab}`), selected: true });
+    for (const name of Object.values(strings.tabs)) {
+      openTab(name);
+      await screen.findByRole('tab', { name: tab(name), selected: true });
       // Only the open tab can be reached. The settings have a second button.
       const ways = await screen.findAllByRole('button', { name: strings.demo.leave });
-      expect(ways).toHaveLength(tab === strings.tabs.settings ? 2 : 1);
+      expect(ways).toHaveLength(name === strings.tabs.settings ? 2 : 1);
     }
-    expect(screen.getAllByText(strings.demo.bar)).toHaveLength(4);
+    expect(screen.getAllByText(strings.demo.bar)).toHaveLength(5);
     expect(screen.getByText(strings.demo.chat)).toBeDefined();
     expect(screen.getByText(strings.demo.aboutData)).toBeDefined();
     // It is not connected to anything, so it does not claim to be.
@@ -115,6 +117,11 @@ describe('looking around', () => {
     await answerDialog('Löschen');
     await waitFor(() => expect(screen.queryByText('Trinkt Kaffee ohne Zucker')).toBeNull());
 
+    openTab('Freigaben');
+    await tapOnceFree('Freigeben: Haustür (Beispiel) aufschliessen');
+    await answerDialog('Freigeben');
+    expect((await screen.findByRole('alert')).textContent).toBe('Haustür (Beispiel) aufschliessen. Freigegeben und ausgeführt.');
+
     openTab('Einstellungen');
     fireEvent.click(await screen.findByText('English'));
     expect(await screen.findByText(en.demo.languageHint)).toBeDefined();
@@ -123,6 +130,19 @@ describe('looking around', () => {
     leaveDemo('Leave demo');
     await settle();
     expect(used()).toEqual([]);
+  });
+
+  test('the made-up approval can be tried again after leaving', async () => {
+    await startDemo();
+    openTab('Freigaben');
+    await tapOnceFree('Ablehnen: Haustür (Beispiel) aufschliessen');
+    await answerDialog('Ablehnen');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Abgelehnt/);
+    leaveDemo();
+    fireEvent.click(await screen.findByRole('button', { name: de.demo.start }));
+    await screen.findByText('Hoi Testperson!');
+    openTab('Freigaben');
+    expect(await screen.findByRole('button', { name: 'Freigeben: Haustür (Beispiel) aufschliessen' })).toBeDefined();
   });
 
   test('a reminder becomes due and is gone once seen', async () => {

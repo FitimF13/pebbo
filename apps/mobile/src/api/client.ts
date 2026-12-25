@@ -6,9 +6,11 @@
  */
 import type {
   AcknowledgeRequest,
+  AppApproval,
   AppMemory,
   AppNotification,
   AppReminder,
+  ApprovalDecision,
   ChatResponse,
   MeResponse,
   PairResponse,
@@ -21,6 +23,8 @@ export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 const TIMEOUT_MS = 15_000;
 // Pebbo thinks and acts before it answers, which can take a while on a small computer.
 const CHAT_TIMEOUT_MS = 90_000;
+// With a yes, the core reads the devices again, connects and runs the call before it answers.
+const DECISION_TIMEOUT_MS = 45_000;
 
 /** The core answered with an error, or not at all. */
 export class ApiError extends AppError {
@@ -86,6 +90,11 @@ export async function pair(fetchImpl: Fetch, address: string, code: string, name
   }
 }
 
+/** A core from before these routes does not know them. It is there, but has to be updated. */
+function outdated(error: unknown): never {
+  throw error instanceof ApiError && error.status === 404 ? new ApiError('outdated', 404) : error;
+}
+
 export interface ClientOptions {
   address: string;
   token: string;
@@ -124,6 +133,19 @@ export function createClient({ address, token, fetch: fetchImpl }: ClientOptions
         const part = { ids: ids.slice(start, start + ACKNOWLEDGE_LIMIT) } satisfies AcknowledgeRequest;
         await request<void>('POST', '/notifications/ack', part);
       }
+    },
+    /** In the order of the core. */
+    approvals: async () => {
+      const listed = await request<AppApproval[]>('GET', '/approvals').catch(outdated);
+      if (!Array.isArray(listed)) throw new ApiError('failed', 0);
+      return listed;
+    },
+    /** Sent once, never again by itself: after an error without an answer nobody knows whether it counted. */
+    decide: async (id: number, approve: boolean) => {
+      const decision = { approve } satisfies ApprovalDecision;
+      const decided = await request<AppApproval>('POST', `/approvals/${id}`, decision, DECISION_TIMEOUT_MS);
+      if (decided?.id !== id) throw new ApiError('failed', 0);
+      return decided;
     },
   };
 }

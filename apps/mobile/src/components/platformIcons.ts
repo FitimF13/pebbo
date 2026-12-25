@@ -1,3 +1,4 @@
+import approval from '../../assets/icons/approval.png';
 import bell from '../../assets/icons/bell.png';
 import chat from '../../assets/icons/chat.png';
 import memory from '../../assets/icons/memory.png';
@@ -11,6 +12,7 @@ import type { PlatformIcon } from './nativeButton.types';
 export const PLATFORM_ICONS = {
   chat: { ios: 'bubble.left', android: chat },
   bell: { ios: 'bell', android: bell },
+  approval: { ios: 'checkmark.shield', android: approval },
   memory: { ios: 'bookmark', android: memory },
   settings: { ios: 'gearshape', android: settings },
   send: { ios: 'arrow.up', android: send },

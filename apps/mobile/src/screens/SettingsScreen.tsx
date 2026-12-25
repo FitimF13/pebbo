@@ -1,11 +1,11 @@
 import { useCallback, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, View } from 'react-native';
 import { SegmentedControl } from '@expo/ui/community/segmented-control';
 import { useFocusEffect } from '@react-navigation/native';
-import { announce, useLargeText } from '../accessibility';
+import { announce } from '../accessibility';
 import { NativeButton } from '../components/NativeButton';
 import { Screen } from '../components/Screen';
-import { AppText, Card, Muted, Notice, SectionTitle } from '../components/ui';
+import { Card, Muted, Notice, Row, SectionTitle } from '../components/ui';
 import type { ErrorCode } from '../errors';
 import { useLatestStrings, useLocalisation, useStrings } from '../i18n';
 import { LANGUAGE_PREFERENCES } from '../i18n/language';
@@ -172,30 +172,7 @@ function Unpair({ pairing }: { pairing: Pairing }) {
   );
 }
 
-/** A label and its value, read as one. With large text the value gets its own line. */
-function Row({ label, value, dot }: { label: string; value: string; dot?: string }) {
-  const theme = useTheme();
-  const large = useLargeText();
-  return (
-    <View accessible accessibilityLabel={`${label}: ${value}`} style={[styles.row, large && styles.rowLarge]}>
-      <AppText style={[styles.label, { color: theme.muted }]}>{label}</AppText>
-      <View style={styles.value}>
-        {dot && <View style={[styles.dot, { backgroundColor: dot }]} />}
-        <Text selectable style={[styles.valueText, { color: theme.text, textAlign: large ? 'left' : 'right' }]}>
-          {value}
-        </Text>
-      </View>
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   content: { ...column, padding: 16, gap: 10 },
   more: { marginHorizontal: 16, marginVertical: 12 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', gap: 16, paddingVertical: 4 },
-  rowLarge: { flexDirection: 'column', gap: 2 },
-  label: { fontSize: 16, lineHeight: 22 },
-  value: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
-  valueText: { fontSize: 16, lineHeight: 22, fontWeight: '600', flexShrink: 1 },
-  dot: { width: 10, height: 10, borderRadius: 5 },
 });

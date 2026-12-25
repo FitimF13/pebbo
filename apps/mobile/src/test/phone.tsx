@@ -2,10 +2,10 @@
  * A phone for the screen tests: the whole app on react-native-web, with a synthetic Pebbo behind
  * `fetch`, stores in memory and stand-ins for the native parts. Import it before the app.
  */
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AccessibilityInfo, Alert, Linking, type AlertButton } from 'react-native';
-import { afterEach, vi } from 'vitest';
-import type { AppMemory, AppNotification, AppReminder } from '@pebbo/contracts';
+import { afterEach, expect, vi } from 'vitest';
+import type { AppApproval, AppMemory, AppNotification, AppReminder } from '@pebbo/contracts';
 import { App, type Services } from '../App';
 import type { ValueStore } from '../storage';
 
@@ -105,6 +105,33 @@ export const ADDRESS = 'http://192.168.1.20:8100';
 const PERSON = { id: 2, name: 'Sara', role: 'adult' };
 export const CREDENTIALS = { address: ADDRESS, token: 'tok', phoneId: 7, phoneName: 'Testhandy', person: PERSON };
 
+/** A request as the core sends it: Jonas asked by voice to unlock the front door, and Sara decides. */
+export function approval(id: number, changes: Partial<AppApproval> = {}): AppApproval {
+  const jonas = { id: 3, name: 'Jonas' };
+  const waits = (changes.status ?? 'pending') === 'pending';
+  return {
+    id,
+    tool: 'zuhause_HassTurnOff',
+    source: 'mcp:zuhause',
+    arguments: waits ? { name: 'Haustür' } : {},
+    targets: [{ name: 'Haustür', domain: 'lock', area: 'Flur', kind: '' }],
+    policy: 'owner',
+    reason: 'guarded device',
+    origin: 'voice',
+    actor: jonas,
+    requester: jonas,
+    approver: { id: PERSON.id, name: PERSON.name },
+    status: 'pending',
+    outcome: '',
+    created_at: 1_800_000_000,
+    expires_at: 1_800_000_300,
+    decided_at: waits ? null : 1_800_000_100,
+    can_approve: waits,
+    can_deny: waits,
+    ...changes,
+  };
+}
+
 /** Rejects when the app gives up on a request, as `fetch` does. */
 function givenUp(signal: AbortSignal | null | undefined): Promise<never> {
   return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new TypeError('Aborted'))));
@@ -115,6 +142,12 @@ export class FakePebbo {
   reminders: AppReminder[] = [];
   memories: AppMemory[] = [];
   notifications: AppNotification[] = [];
+  /** In the order of the core. `undefined` is a core from before approvals reached the phone. */
+  approvals: AppApproval[] | undefined = [];
+  /** Every decision that arrived. */
+  decided: [id: number, approve: boolean][] = [];
+  /** What a decision is answered with, instead of carrying it out. */
+  decision: (() => Response | Promise<Response>) | undefined;
   /** What each acknowledgement named. */
   acknowledged: number[][] = [];
   offline = false;
@@ -142,6 +175,7 @@ export class FakePebbo {
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, string>) : {};
     const done = new Response(null, { status: 204 });
     const id = Number(path.split('/')[2]);
+    const unknownRoute = () => Response.json({ detail: 'Not Found' }, { status: 404 });
     switch (`${method} ${path.replace(/\/\d+$/, '')}`) {
       case 'POST /pair':
         return body.code === '042817'
@@ -171,6 +205,13 @@ export class FakePebbo {
         this.notifications = this.notifications.filter((notification) => !ids.includes(notification.id));
         return done;
       }
+      case 'GET /approvals':
+        return this.approvals ? Response.json(this.approvals) : unknownRoute();
+      case 'POST /approvals': {
+        const approve = (JSON.parse(String(init?.body)) as { approve: boolean }).approve;
+        this.decided.push([id, approve]);
+        return this.decision ? this.decision() : this.carryOut(id, approve);
+      }
       case 'POST /chat': {
         const reply = await this.chat(body.text ?? '');
         return reply instanceof Response ? reply : Response.json(reply);
@@ -179,6 +220,18 @@ export class FakePebbo {
         return done;
     }
   };
+
+  /** Like the core: a request is decided once, and its arguments are gone afterwards. */
+  carryOut(id: number, approve: boolean): Response {
+    const found = this.approvals?.find((entry) => entry.id === id);
+    if (!found) return Response.json({ detail: 'Diese Freigabe gibt es nicht.' }, { status: 404 });
+    if (found.status !== 'pending') return Response.json({ detail: 'Nicht mehr offen.' }, { status: 409 });
+    const own = found.requester.id === PERSON.id && found.approver.id !== PERSON.id;
+    const status = approve ? 'done' : own ? 'revoked' : 'denied';
+    const ended = approval(id, { ...found, status, arguments: {}, decided_at: 1_800_000_100, can_approve: false, can_deny: false });
+    this.approvals = this.approvals?.map((entry) => (entry.id === id ? ended : entry));
+    return Response.json(ended);
+  }
 }
 
 /** A gate for `FakePebbo.gate`, or an answer that arrives when the test says so. */
@@ -201,9 +254,17 @@ export function onceShown(label: string, action: () => void): void {
   observer.observe(document.body, { attributes: true, childList: true, subtree: true });
 }
 
+/** Tap a button as soon as it takes a tap. */
+export async function tapOnceFree(name: string): Promise<void> {
+  await waitFor(() => expect(button(name).getAttribute('aria-disabled')).not.toBe('true'), { timeout: 5000 });
+  fireEvent.click(button(name));
+}
+
 export const button = (name: string) => screen.getByRole('button', { name });
 export const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-export const openTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${name}`) }));
+/** A tab, with or without a number on it. */
+export const tab = (name: string) => new RegExp(`^(\\d+ ?)?${name}`);
+export const openTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name: tab(name) }));
 
 /** Let everything that has arrived take effect, before checking that nothing happened. */
 export const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
