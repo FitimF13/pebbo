@@ -5,6 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import { isPublicPairingLink, parsePairingLink, type PairingTarget } from '@pebbo/contracts';
 import { announce } from './accessibility';
 import { createClient, type Fetch } from './api/client';
+import { ApprovalsProvider } from './approvals';
 import { DemoMode } from './demo/DemoMode';
 import { errorCode } from './errors';
 import { LanguageProvider, useLatestStrings, useStrings } from './i18n';
@@ -206,7 +207,9 @@ function Paired({
   return (
     <SessionContext.Provider value={session}>
       <NotificationsProvider>
-        <Navigation />
+        <ApprovalsProvider>
+          <Navigation />
+        </ApprovalsProvider>
       </NotificationsProvider>
     </SessionContext.Provider>
   );

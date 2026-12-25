@@ -23,7 +23,7 @@ export type Session = SharedSession &
   ({ pairing: Pairing; demo?: undefined } | { demo: { leave(): void }; pairing?: undefined });
 
 interface SharedSession {
-  person: Pick<PersonInfo, 'name'>;
+  person: Pick<PersonInfo, 'id' | 'name'>;
   client: DataClient;
   /** Whether the session still holds. False once this phone was removed, and while it is being unpaired. */
   active(): boolean;

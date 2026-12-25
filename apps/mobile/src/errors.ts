@@ -14,6 +14,8 @@ export type ErrorCode =
   | 'unpaired'
   /** Pebbo is there, but its language model is not. */
   | 'unavailable'
+  /** The core is older than this app and does not have what was asked for. */
+  | 'outdated'
   | 'failed'
   /** The core did not take the code. It does not say why, so that nobody can find out about codes. */
   | 'code'

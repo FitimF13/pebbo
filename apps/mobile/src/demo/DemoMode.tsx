@@ -5,13 +5,14 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { announce } from '../accessibility';
+import { ApprovalsProvider } from '../approvals';
 import { errorCode } from '../errors';
 import { LanguageProvider, useLatestStrings, useLocalisation, useStrings } from '../i18n';
 import { Navigation } from '../navigation';
 import { NotificationsProvider } from '../notifications';
 import { SessionContext, type Session } from '../session';
 import type { ValueStore } from '../storage';
-import { createDemoClient } from './client';
+import { createDemoClient, PERSON_ID } from './client';
 
 /** A value that is kept only as long as the demo runs. */
 function inMemory(value: string | null): ValueStore {
@@ -60,7 +61,7 @@ function DemoSession({ leave }: { leave(): void }) {
 
   const session = useMemo<Session>(
     () => ({
-      person: { name: demo.person },
+      person: { id: PERSON_ID, name: demo.person },
       client,
       active,
       announce: say,
@@ -78,7 +79,9 @@ function DemoSession({ leave }: { leave(): void }) {
   return (
     <SessionContext.Provider value={session}>
       <NotificationsProvider>
-        <Navigation />
+        <ApprovalsProvider>
+          <Navigation />
+        </ApprovalsProvider>
       </NotificationsProvider>
     </SessionContext.Provider>
   );

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type Ref } from 'react';
-import { KeyboardAvoidingView, ScrollView, StyleSheet, TextInput, View, type TextInputInstance, type TextInputProps } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { KeyboardAvoidingView, ScrollView, StyleSheet, View, type TextInputInstance } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import type { PairingTarget } from '@pebbo/contracts';
@@ -7,13 +7,13 @@ import { announce } from '../accessibility';
 import type { Fetch } from '../api/client';
 import { Face } from '../components/Face';
 import { NativeButton } from '../components/NativeButton';
-import { AppText, Card, Muted, Notice, Title } from '../components/ui';
+import { AppText, Card, Field, Muted, Notice, Title } from '../components/ui';
 import { errorCode, type ErrorCode } from '../errors';
 import { useLatestStrings, useStrings } from '../i18n';
 import type { Strings } from '../i18n/de';
 import { confirmPairing, dropPairing, isAttemptWith, pairPhone, UnconfirmedPairing, type Credentials } from '../pairing';
 import type { ValueStore } from '../storage';
-import { column, radius, TOUCH, useTheme } from '../theme';
+import { column, radius, useTheme } from '../theme';
 
 export type NoticeReason = keyof Strings['notices'];
 
@@ -190,29 +190,6 @@ export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }
   );
 }
 
-function Field({ label, hint, style, ref, ...props }: TextInputProps & { label: string; hint?: string; ref?: Ref<TextInputInstance> }) {
-  const theme = useTheme();
-  return (
-    <View style={styles.field}>
-      {/* The input carries the label for the screen reader, so it is not read twice. */}
-      <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.labels}>
-        <AppText style={[styles.label, { color: theme.text }]}>{label}</AppText>
-        {hint && <Muted>{hint}</Muted>}
-      </View>
-      <TextInput
-        ref={ref}
-        accessibilityLabel={label}
-        {...(hint ? { accessibilityHint: hint } : {})}
-        placeholderTextColor={theme.muted}
-        selectionColor={theme.accent}
-        keyboardAppearance={theme.dark ? 'dark' : 'light'}
-        style={[styles.input, { color: theme.text, backgroundColor: theme.background, borderColor: theme.muted }, style]}
-        {...props}
-      />
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   content: { ...column, padding: 20, gap: 20 },
@@ -223,17 +200,5 @@ const styles = StyleSheet.create({
   numberText: { fontSize: 15, fontWeight: '700' },
   stepText: { flex: 1, fontSize: 16, lineHeight: 23, paddingTop: 2 },
   form: { gap: 16 },
-  field: { gap: 6 },
-  labels: { gap: 1 },
-  label: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
-  input: {
-    minHeight: TOUCH,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius.field,
-    borderCurve: 'continuous',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 17,
-  },
   code: { letterSpacing: 6, fontSize: 22, fontVariant: ['tabular-nums'] },
 });
