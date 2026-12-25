@@ -401,15 +401,17 @@ def test_a_piece_of_the_announcement_mixed_with_other_words_is_dropped_whoever_s
 def test_the_end_of_an_announcement_that_is_heard_late_is_not_shown(play: Play) -> None:
     async def scene(stage: Stage) -> None:
         since = len(stage.sent)
+        stage.clock.stop()
         said = await reminded(stage, 0.3)
         assert await said == "played"
         # The loudspeaker plays later than the core handed the audio over, after a pause in the text.
-        await asyncio.sleep(0.5)
+        await stage.clock.advance(0.5)
         await stage.say(GUEST, "Vorrat auffüllen")
         await stage.settle()
         assert captions_of(stage, since) == [] and len(stage.seen) == 1
         # Its words are a person's again once its echo has faded.
-        await stage.faded()
+        await stage.clock.advance(PRIVATE_GONE_SECONDS)
+        assert not stage.spoken.private
         nothing_private_so_far(stage, theirs=("Vorrat",))
         await asks(stage, stage.sara.id, WITH_ITS_WORD)
         assert captions_of(stage, since) == [("heard", WITH_ITS_WORD), ("says", ANSWER)]
@@ -420,21 +422,23 @@ def test_the_end_of_an_announcement_that_is_heard_late_is_not_shown(play: Play) 
 def test_a_piece_that_was_understood_keeps_the_rest_of_a_late_echo_out(play: Play) -> None:
     async def scene(stage: Stage) -> None:
         since = len(stage.sent)
+        stage.clock.stop()
         said = await reminded(stage, 0.3)
         assert await said == "played"
-        over = time.monotonic()
         # The loudspeaker plays far behind. A piece of the announcement is heard after its end.
-        await asyncio.sleep(0.6)
+        await stage.clock.advance(0.6)
         await stage.say(GUEST, "Zimtstern Vorrat")
         # The rest follows when speech would no longer be compared with the announcement, had
         # that piece not shown that the microphone still hears it.
-        await stage.until(lambda: time.monotonic() - over > 1.6)
+        await stage.settle()
+        await stage.clock.advance(backchannel._PRIVATE_FADES_SECONDS - 0.5)
         assert stage.spoken.private
         await stage.say(GUEST, "auffüllen")
         await stage.settle()
         assert captions_of(stage, since) == [] and len(stage.seen) == 1
         # Nothing is left of it once that has faded as well.
-        await stage.faded()
+        await stage.clock.advance(PRIVATE_GONE_SECONDS)
+        assert not stage.spoken.private
         await asks(stage, GUEST)
         assert captions_of(stage, since) == [("heard", ASKED), ("says", ANSWER)]
 
@@ -1115,9 +1119,11 @@ def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPat
     """A simulated measurement: how often a request has to be said, and when its answer starts.
 
     The clock starts when speech recognition delivers the last transcript of a request. A person
-    who gets no answer says the sentence again after ``patience`` seconds. Saying it takes as
-    long as the sentence, which the stand-ins do not play and the numbers leave out, so the
-    sentences follow each other faster here than a person can say them.
+    who gets no answer says the sentence again after ``patience`` seconds. That wait passes on the
+    stage's clock, so a busy computer does not change how often the request is said. What the
+    pipeline takes is measured. Saying it takes as long as the sentence, which the stand-ins do
+    not play and the numbers leave out, so the sentences follow each other faster here than a
+    person can say them.
     ``test_private_window.py`` has the exact numbers for sentences of a given length.
     Run with ``-s`` to see the numbers.
     """
@@ -1125,14 +1131,15 @@ def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPat
 
     async def attempt(stage: Stage, text: str, *, over: bool) -> tuple[int, float, float, float]:
         """How often the request was said, the seconds from its last transcript to its caption and
-        to Pebbo's first sound, and the seconds from its first transcript to that sound."""
+        to Pebbo's first sound, and that sound's delay with all the waits before it."""
         stage.quiet()
         stage.answer = ANSWER
-        said, first = 0, 0.0
+        said, waited = 0, 0.0
         while True:
             said += 1
             if over and said == 1:
-                playing = await reminded(stage)
+                # Long enough to be interrupted also on a busy computer.
+                playing = await reminded(stage, 6.0)
                 await stage.start_speaking()
                 assert await playing == "lost"
             else:
@@ -1140,27 +1147,25 @@ def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPat
             await stage.stop_speaking(stage.sara.id)
             await stage.until(lambda: not stage.speaking)
             since, started = len(stage.sent), time.perf_counter()
-            first = first or started
             await stage.transcript(text)
+            await stage.silence()
             shown = spoke = None
-            while True:
-                for index, message in enumerate(stage.sent[since:], since):
-                    if shown is None and message.get("data", {}).get("type") == "heard":
-                        shown = stage.sent_at[index] - started
-                    if spoke is None and message.get("type") == "bot-started-speaking":
-                        spoke = stage.sent_at[index] - started
-                if spoke is not None or time.perf_counter() - started >= patience:
-                    break
-                await asyncio.sleep(0.001)
+            for index, message in enumerate(stage.sent[since:], since):
+                if shown is None and message.get("data", {}).get("type") == "heard":
+                    shown = stage.sent_at[index] - started
+                if spoke is None and message.get("type") == "bot-started-speaking":
+                    spoke = stage.sent_at[index] - started
             if shown is not None and spoke is not None:
-                await stage.silence()
-                return said, shown, spoke, started - first + spoke
+                return said, shown, spoke, waited + spoke
             assert shown is None and spoke is None and said < 12, "the request was never taken up"
+            await stage.clock.advance(patience)
+            waited += patience
 
     async def run() -> dict[str, list[tuple[int, float, float, float]]]:
         results: dict[str, list[tuple[int, float, float, float]]] = {}
         with fake_ollama(lambda _kind, _body: {}) as ollama:
             async with Stage(ollama, wake=False).running(monkeypatch) as stage:
+                stage.clock.stop()
                 cases = {
                     "no announcement": (ASKED, False),
                     "over an announcement, other words": (ASKED, True),
@@ -1171,7 +1176,8 @@ def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPat
                     for _ in range(rounds):
                         results[name].append(await attempt(stage, text, over=over))
                         # The next round is a new moment: nothing of this one is still open.
-                        await stage.faded()
+                        await stage.clock.advance(PRIVATE_GONE_SECONDS)
+                        assert not stage.spoken.private
         return results
 
     results = asyncio.run(run())
@@ -1194,9 +1200,9 @@ def test_what_an_overlap_costs_an_ordinary_request(monkeypatch: pytest.MonkeyPat
         assert [run[0] for run in with_its_word] == [2] * rounds
         assert patience < median("over an announcement, one of its words", 3) < patience + 1.5
     else:
-        # An impatient one says it more often, but never for longer than the announcement's
-        # echo can last, one more wait and the answer.
-        assert all(2 <= run[0] <= 6 for run in with_its_word)
+        # An impatient one says it more often, but is heard as soon as the announcement's echo
+        # can last no longer.
+        assert [run[0] for run in with_its_word] == [1 + PRIVATE_GONE_SECONDS / patience] * rounds
         assert all(run[3] < PRIVATE_GONE_SECONDS + patience + 1.5 for run in with_its_word)
 
 

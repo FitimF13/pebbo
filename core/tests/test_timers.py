@@ -1686,6 +1686,45 @@ def test_stop_the_timer_stops_pebbo_as_always_and_cancels_the_timer_without_a_mo
 
 
 @pipeline_tests
+@pytest.mark.parametrize(
+    ("told", "late", "runs_on"),
+    [
+        pytest.param("Timer abbrechen", False, True, id="a request in time"),
+        pytest.param("Timer stopp", False, True, id="a stop in time"),
+        # A stop word is compared for longer with everything Pebbo said.
+        pytest.param("Timer stopp", True, True, id="a late stop"),
+        pytest.param("Timer abbrechen", True, False, id="a late request"),
+    ],
+)
+def test_the_echo_of_a_reminder_about_the_timer_leaves_it_running(
+    play_by_the_clock: Play, told: str, late: bool, runs_on: bool
+) -> None:
+    """A request in an echo that begins too late to be known is a guest's, and a guest may cancel
+    a timer. That is a documented limit (``docs/delivery.md``), not something wanted."""
+
+    async def scene(stage: Stage, local: Noted, time: Time) -> None:
+        assert local.start(300)[0] == "started"
+        stage.clock.stop()
+        said = stage.remind(f"Sara, ich soll dich erinnern: {told}.")
+        assert await said == "played"
+        await stage.until(lambda: not stage.speaking)
+        # The loudspeaker plays behind. The model would cancel the timer, if it were asked.
+        stage.does(("cancel_timer", {}))
+        before = model_calls(stage)
+        await stage.clock.advance(backchannel.PRIVATE_GONE_SECONDS if late else 1.0)
+        await stage.say(GUEST, told)
+        await stage.settle()
+        await stage.clock.advance(1.3)
+        await local.decided()
+        await stage.silence()
+        assert local.status() == ([(300, 300.0)] if runs_on else [])
+        if runs_on:
+            assert local.told == [] and model_calls(stage) == before and stage.played == []
+
+    play_by_the_clock(scene)
+
+
+@pipeline_tests
 def test_stop_the_timer_with_several_timers_cancels_none_and_names_them(play: Play) -> None:
     async def scene(stage: Stage, local: Noted, time: Time) -> None:
         assert local.start(300)[0] == local.start(600)[0] == "started"
