@@ -138,12 +138,23 @@ def create_app(
         from pebbo.instances.peers import Peers
         from pebbo.integrations_api import integrations_router
         from pebbo.phones import app_router, phone_control_router
+        from pebbo.providers.api import provider_router
+        from pebbo.providers.service import providers_for
         from pebbo.routines.api import routines_router
 
         if chat is None:
             chat = TextChat(store, current_model(voice), registry=registry)
-        # A removed person's phones are gone with them, and so is what they wrote.
-        app.include_router(control_router(store, on_person_removed=chat.drop_unpaired))
+        providers = providers_for(store)
+        providers.home = integrations
+        text_chat = chat
+
+        def person_removed() -> None:
+            # Their phones are gone with them, and so is what they wrote or were asking a provider.
+            text_chat.drop_unpaired()
+            providers.stop_ended()
+
+        app.include_router(control_router(store, on_person_removed=person_removed))
+        app.include_router(provider_router(providers))
         app.include_router(device_router(store, voice))
         app.include_router(integrations_router(store, integrations))
         app.include_router(routines_router(store, routines))

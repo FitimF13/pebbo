@@ -236,11 +236,7 @@ class CalendarBook:
             return False
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            if origin.startswith("phone:"):
-                # A chat belongs to its pairing. Deleting the person's voice does not end it.
-                store.check_pairing_locked(seen.person.id, origin, pairing)
-            else:
-                store.check_voice_epoch_locked(seen.person.id, seen.person.voice_epoch)
+            store.check_asker_locked(seen.person, origin, pairing)
             current = self._view(seen.person)
             if (
                 current.named(event.title) != candidates

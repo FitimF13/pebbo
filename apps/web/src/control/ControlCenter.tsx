@@ -18,6 +18,7 @@ import { Integrations } from './Integrations';
 import { Memories } from './Memories';
 import { OwnerSetup, People, VoiceClaims } from './People';
 import { Phones } from './Phones';
+import { Providers } from './Providers';
 import { Reminders } from './Reminders';
 import { Routines } from './Routines';
 import { Shell } from './shell';
@@ -117,7 +118,12 @@ function SectionContent({ section, people, claims, run }: SectionContentProps) {
     case 'integrations':
       return <Integrations />;
     case 'compute':
-      return <Compute />;
+      return (
+        <>
+          <Compute />
+          <Providers people={people} />
+        </>
+      );
     case 'instances':
       return <Instances />;
   }

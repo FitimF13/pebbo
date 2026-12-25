@@ -8,7 +8,7 @@ from typing import Any
 from pebbo import clock
 from pebbo.calendars.ics import day_window
 from pebbo.calendars.storage import CalendarBook, CalendarEvent, Occurrence, calendar_book, spoken_occurrence
-from pebbo.calendars.times import appointment_times, spoken_time
+from pebbo.calendars.times import appointment_times, spoken_day, spoken_time, spoken_when
 from pebbo.store import Person, Store
 from pebbo.tools.memory import similarity
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, speaker, text_argument
@@ -32,14 +32,6 @@ def parse_day(value: str, reference: datetime | None = None) -> date:
         return date.fromisoformat(word[:10])
     except ValueError as error:
         raise ValueError("Den Tag habe ich nicht verstanden.") from error
-
-
-def spoken_day(day: date, reference: datetime | None = None) -> str:
-    reference = reference or clock.now()
-    days = (day - reference.date()).days
-    if days in (0, 1, 2):
-        return ("heute", "morgen", "übermorgen")[days]
-    return f"am {clock.WEEKDAYS[day.weekday()]}, {day.day}. {clock.MONTHS[day.month - 1]}"
 
 
 def day_occurrences(store: Store, person: Person, day: date) -> list[Occurrence]:
@@ -245,11 +237,7 @@ async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         )
     # The day and time let the person notice if it was not the one they meant.
     start = datetime.fromtimestamp(item.starts_at, reference.tzinfo)
-    when = spoken_day(start.date(), reference)
-    if start.year != reference.year and (start.date() - reference.date()).days > 2:
-        when += f" {start.year}"
-    if not item.all_day:
-        when += f" um {spoken_time(start)}"
+    when = spoken_when(start, reference, all_day=item.all_day)
     return ToolResult(
         f"{APPOINTMENT_DELETED} {item.title}, {when}.", outcome="deleted", data={"title": item.title}
     )

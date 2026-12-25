@@ -9,9 +9,22 @@ from math import isnan
 from typing import Any
 
 from pebbo import clock
-from pebbo.tools.memory import overlap, similarity
-from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, speaker, text_argument
+from pebbo.calendars.times import spoken_when
+from pebbo.store import Reminder
+from pebbo.tools.memory import similarity
+from pebbo.tools.registry import (
+    TOOL_CHANGED,
+    VOICE_UNSURE,
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+    speaker,
+    text_argument,
+)
+from pebbo.voice.honesty import REMINDER_DELETED
 
+ONLY_IN_A_LIST = "Diese Erinnerung kannst du nur in der App oder im Kontrollzentrum absagen."
 # How alike two reminder tasks must be to count as the same (0 to 1).
 SAME_TASK = 0.75
 # Two reminders for the same task closer than this are the same reminder said twice.
@@ -98,19 +111,72 @@ async def set_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     )
 
 
+def _prepare_cancellation(context: ToolContext) -> None:
+    # A conversation bound them before it waited for anything. Direct registry calls start here.
+    if context.reminders is None and not context.unsure:
+        context.reminders = context.store.pending_reminders(speaker(context))
+
+
+# A fragment made up only of these words does not name a task. Never remove them from
+# a longer phrase: "milk and bread" must still match as a whole.
+_UNSPECIFIC = {
+    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einer", "mein", "meine", "diese",
+    "dieser", "es", "sie", "an", "am", "in", "im", "um", "auf", "mit", "von", "für", "und", "oder",
+    "bitte", "erinnerung", "erinnerungen", "a", "the", "my", "this", "that", "one", "it", "them",
+    "to", "at", "on", "of", "for", "with", "and", "or", "please", "reminder", "reminders",
+}  # fmt: skip
+
+
 async def cancel_reminder(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+    if context.unsure:
+        return ToolResult(VOICE_UNSURE, ok=False, outcome="denied")
+    if getattr(context.state, "by_phone", False) and not context.origin.startswith("phone:"):
+        return ToolResult(ok=False, outcome="revoked")
     person = speaker(context)
-    what = text_argument(arguments, "what")
-    reminders = context.store.reminders(person.id)
-    best = max(reminders, key=lambda r: (overlap(r.text, what), similarity(r.text, what)), default=None)
-    if best is None or (overlap(best.text, what) == 0 and len(reminders) > 1):
+    seen = context.reminders
+    if seen is None or seen.person.id != person.id:
+        # Run without the registry, so nothing says which reminder was meant by these words.
+        return ToolResult(ONLY_IN_A_LIST, ok=False, outcome="changed")
+    what = arguments.get("what")
+    clarify = "Welche Erinnerung meinst du? Nenne bitte die Aufgabe, den Tag und die Uhrzeit."
+    if not isinstance(what, str) or not set(re.findall(r"[^\W_]+", what.casefold())) - _UNSPECIFIC:
+        return ToolResult(clarify, ok=False, outcome="empty")
+    if arguments.keys() - {"what", "day", "time"}:
+        return ToolResult(clarify, ok=False, outcome="invalid")
+    phrase = re.escape(" ".join(what.casefold().split()))
+    pattern = re.compile(rf"(?<!\w){phrase}(?!\w)")
+    zone = clock.timezone()
+
+    def matches(reminder: Reminder) -> bool:
+        # Require the entire phrase, never just a shared word or part of a word.
+        if reminder.person_id != person.id or not pattern.search(reminder.text.casefold()):
+            return False
+        due = datetime.fromtimestamp(reminder.due_at, zone)
+        return ("day" not in arguments or arguments["day"] == due.date().isoformat()) and (
+            "time" not in arguments or arguments["time"] == due.strftime("%H:%M")
+        )
+
+    found = [r for r in seen.reminders if matches(r)]
+    if not found:
         return ToolResult("Diese Erinnerung habe ich nicht gefunden.", ok=False, outcome="missing")
+    if len(found) > 1:
+        return ToolResult(clarify, ok=False, outcome="ambiguous")
+    if context.still_stands is not None and (stopped := context.still_stands()) is not None:
+        return stopped
+    selected = found[0]
     try:
-        if not context.store.cancel_reminder(best.id, for_person=person):
-            return ToolResult(ok=False, outcome="changed")
+        cancelled = context.store.cancel_selected_reminder(
+            seen, selected, matches, origin=context.origin, pairing=context.pairing
+        )
     except LookupError:
         return ToolResult(ok=False, outcome="revoked")
-    return ToolResult(f"Erinnerung gelöscht: {best.text}.", outcome="deleted", data={"text": best.text})
+    if not cancelled:
+        return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
+    # The day and time let the person notice if it was not the one they meant.
+    when = spoken_when(datetime.fromtimestamp(selected.due_at, zone), clock.now())
+    return ToolResult(
+        f"{REMINDER_DELETED} {selected.text}, {when}.", outcome="deleted", data={"text": selected.text}
+    )
 
 
 def register_reminder_tools(registry: ToolRegistry) -> None:
@@ -146,12 +212,23 @@ def register_reminder_tools(registry: ToolRegistry) -> None:
     registry.register(
         Tool(
             name="cancel_reminder",
-            description="Sagt eine offene Erinnerung der Person ab, wenn sie das möchte.",
+            description=(
+                "Sagt eine eigene offene Erinnerung auf ausdrücklichen Wunsch ab. Nur die genannten "
+                "Angaben übernehmen, auch Tag und Uhrzeit, nie selbst eine Erinnerung auswählen."
+            ),
             parameters={
                 "type": "object",
-                "properties": {"what": {"type": "string", "description": "Woran sie erinnern sollte"}},
+                "properties": {
+                    "what": {"type": "string", "description": "Genannte Aufgabe, sonst leer"},
+                    "day": {"type": "string", "description": "Genannter Tag, lokal als JJJJ-MM-TT"},
+                    "time": {"type": "string", "description": "Genannte Uhrzeit, lokal als HH:MM"},
+                },
                 "required": ["what"],
+                "additionalProperties": False,
             },
+            consent=True,
+            prepare=_prepare_cancellation,
+            not_approvable=ONLY_IN_A_LIST,
             run=cancel_reminder,
         )
     )

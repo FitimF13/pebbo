@@ -18,13 +18,7 @@ What follows from these comparisons is decided where facts are stored, in ``pebb
 
 from __future__ import annotations
 
-import re
-
-# A number with what belongs to it. A minus, a dash or a plus is part of a number only at its
-# start, not after a word or another number ("A-5", "5-7"), and so is a point or a comma before its
-# digits (".5"), unless it ends what stands before it. Nothing is converted, so a long number costs
-# no more than reading it.
-_NUMBER = re.compile(r"(?:(?<!\w)[+\-−–])?(?:(?<![\w.,…])[.,])?\d+(?:[.,:/'’\-–−]\d+)*")
+from pebbo.numbers import NUMBER
 
 
 def _plain(text: str) -> str:
@@ -39,6 +33,4 @@ def same_text(first: str, second: str) -> bool:
 
 def only_numbers_differ(first: str, second: str) -> bool:
     """Whether two texts are the same in everything but their numbers, and differ in those."""
-    return not same_text(first, second) and _NUMBER.sub("0", _plain(first)) == _NUMBER.sub(
-        "0", _plain(second)
-    )
+    return not same_text(first, second) and NUMBER.sub("0", _plain(first)) == NUMBER.sub("0", _plain(second))

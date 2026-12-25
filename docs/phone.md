@@ -67,7 +67,7 @@ A phone that was paired with an earlier version and has never made a request sin
 
 ## Using the app
 
-- **Chat:** write to Pebbo. Pebbo answers with the same personality and the same knowledge as when you talk to it, and its face at the top shows its feeling. It acts the same way: "Merk dir, ich trinke Kaffee ohne Zucker" stores a fact, "Erinnere mich morgen um acht ans Paket" plans a reminder, "Vergiss das" removes the last fact. What Pebbo did appears as small confirmations under its answer. Routines are taught, confirmed, tried, paused and deleted here as well, see [routines](routines.md#teaching-a-routine). When the owner's yes also approves a routine, for example for a door lock, Pebbo says so in the question ([safety rules](routines.md#safety-rules)).
+- **Chat:** write to Pebbo. Pebbo answers with the same personality and the same knowledge as when you talk to it, and its face at the top shows its feeling. It acts the same way: "Merk dir, ich trinke Kaffee ohne Zucker" stores a fact, "Erinnere mich morgen um acht ans Paket" plans a reminder, and before Pebbo forgets a fact, it names it and asks, unless your message names the whole fact ("Vergiss, dass ich Kaffee trinke"). After a plain "Vergiss das" it always asks ([forgetting](forgetting.md)). What Pebbo did appears as small confirmations under its answer. Routines are taught, confirmed, tried, paused and deleted here as well, see [routines](routines.md#teaching-a-routine). When the owner's yes also approves a routine, for example for a door lock, Pebbo says so in the question ([safety rules](routines.md#safety-rules)).
 - **Erinnerungen:** your open reminders. Swipe down to refresh, tap the bin to cancel one.
 - **Freigaben** (**Approvals**): what waits for a yes, see [approving on the phone](#approving-on-the-phone). The number on the tab counts the requests you can approve.
 - **Gedächtnis:** what Pebbo knows about you and where it comes from. Summaries Pebbo no longer uses are marked. Deleting a fact also stops the use of earlier summaries. Tap the bin to delete an entry.
@@ -164,6 +164,8 @@ From the confirmation on, the app says nothing from the pairing that is about to
 - **Safe areas and tablets:** content keeps clear of the notch, the home indicator and the tab bar, and stays in a column of at most 600 points on wide screens.
 
 ### How the chat answers
+
+When cancelling a reminder, the core puts the confirmed cancellation in `actions` once. The `answer` can be empty. If Pebbo needs details or cannot cancel the reminder, the tool's explanation goes in `answer` instead. For a question where the tool stays silent, the ordinary answer still goes through the same speech filter. See [cancelling a pending reminder](delivery.md#cancelling-a-pending-reminder).
 
 Pebbo writes its answer while the action agent decides, as in a voice conversation. In the app, the answer is cleaned like speech (no stage directions such as "*Das System hat …*", emojis or markdown), does not repeat a confirmation that is shown under it, and is replaced by the tool's result when a tool read what was asked, such as "Was habe ich morgen?", "Was steht heute an?" or "Welche Routinen habe ich?".
 

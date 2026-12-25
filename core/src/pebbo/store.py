@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Literal
@@ -34,7 +34,8 @@ MemoryKind = Literal["fact", "preference", "summary"]
 # deletable, but only summaries that quote the person are given to the language model.
 LEGACY_SUMMARY = "summary"
 QUOTED_SUMMARY = "quoted"
-# A quoted summary from before the person asked to forget something. Kept, but no longer used.
+# A quoted summary from before the person asked to forget something or a fact in it was corrected.
+# Kept, but no longer used.
 WITHDRAWN_SUMMARY = "withdrawn"
 ROLES: tuple[Role, ...] = ("owner", "adult", "child", "colleague")
 # Voice requests below this number are from a version that counted them up from one and left them
@@ -143,6 +144,15 @@ class Reminder:
     due_at: float
     status: str
     created_at: float
+
+
+@dataclass(frozen=True)
+class PendingReminders:
+    """The speaker's pending reminders when the turn began, before any model or consent check."""
+
+    # As they were when the turn began, with the voice epoch that authorised it.
+    person: Person
+    reminders: tuple[Reminder, ...]
 
 
 @dataclass(frozen=True)
@@ -649,17 +659,24 @@ class Store:
         if epoch is not None and person_id is not None and self._voice_epochs.get(person_id, 0) != epoch:
             raise LookupError("The voice this was recognised by was deleted.")
 
-    def withdraw_summaries(self, person_id: int, *, epoch: int | None = None) -> None:
-        """Stop using a person's quoted summaries. They stay visible until someone deletes them.
+    def withdraw_summaries(
+        self, person_id: int, quotes: Sequence[Memory] | None = None, *, epoch: int | None = None
+    ) -> None:
+        """Stop using a person's quoted summaries, all of them or only ``quotes``.
 
-        With ``epoch``, raises ``LookupError`` like :meth:`add_memory`.
+        They stay visible until someone deletes them. With ``epoch``, raises ``LookupError`` like
+        :meth:`add_memory`.
         """
+        query = "UPDATE memories SET source = ? WHERE person_id = ? AND kind = 'summary' AND source = ?"
+        values = (WITHDRAWN_SUMMARY, person_id, QUOTED_SUMMARY)
         with self._lock, self._db:
             self.check_voice_epoch_locked(person_id, epoch)
-            self._db.execute(
-                "UPDATE memories SET source = ? WHERE person_id = ? AND kind = 'summary' AND source = ?",
-                (WITHDRAWN_SUMMARY, person_id, QUOTED_SUMMARY),
-            )
+            if quotes is None:
+                self._db.execute(query, values)
+                return
+            # The number of a deleted quote may be another one's by now.
+            same = [q.id for q in quotes if self._memory_generations.get(q.id, 0) == q.generation]
+            self._db.executemany(f"{query} AND id = ?", [(*values, number) for number in same])
 
     def prune_summaries(self, person_id: int, keep: int = 20, *, epoch: int | None = None) -> None:
         """Keep the newest quoted summaries. Those no longer in use are never removed here."""
@@ -726,21 +743,53 @@ class Store:
                 (time.time(), reminder_id),
             )
 
-    def cancel_reminder(self, reminder_id: int, *, for_person: Person | None = None) -> bool:
+    def pending_reminders(self, person: Person) -> PendingReminders:
+        """What a cancellation for ``person`` may choose from, as it is now."""
+        return PendingReminders(person, tuple(self.reminders(person.id)))
+
+    def cancel_reminder(self, reminder_id: int) -> bool:
         with self._lock, self._db:
-            if for_person is not None:
-                self.check_voice_epoch_locked(for_person.id, for_person.voice_epoch)
-                if not self._db.execute(
-                    "SELECT 1 FROM reminders WHERE id = ? AND person_id = ?", (reminder_id, for_person.id)
-                ).fetchone():
-                    return False
-            return (
-                self._db.execute(
-                    "UPDATE reminders SET status = 'cancelled' WHERE id = ? AND status = 'pending'",
-                    (reminder_id,),
-                ).rowcount
-                > 0
+            return self._cancel_reminder(reminder_id)
+
+    def cancel_selected_reminder(
+        self,
+        seen: PendingReminders,
+        selected: Reminder,
+        matches: Callable[[Reminder], bool],
+        *,
+        origin: str,
+        pairing: str,
+    ) -> bool:
+        """Cancel only if the same reminder still matches alone.
+
+        A number can be reused after a person is removed. Check the whole record and the
+        selection under the write lock. The predicate must not call back into the store.
+        Raises ``LookupError`` if the voice or the pairing that asked for it is gone.
+        """
+        person = seen.person
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            self.check_asker_locked(person, origin, pairing)
+            rows = self._db.execute(
+                "SELECT * FROM reminders WHERE person_id = ? AND status = 'pending'", (person.id,)
             )
+            current = (self._reminder(row) for row in rows)
+            if [r for r in current if matches(r)] != [selected] or not self._cancel_reminder(selected.id):
+                return False
+            row = self._db.execute("SELECT * FROM reminders WHERE id = ?", (selected.id,)).fetchone()
+            if row is None or self._reminder(row) != replace(selected, status="cancelled"):
+                self._db.rollback()
+                return False
+            return True
+
+    def _cancel_reminder(self, reminder_id: int) -> bool:
+        return (
+            self._db.execute(
+                "UPDATE reminders SET status = 'cancelled' WHERE id = ? AND status = 'pending'",
+                (reminder_id,),
+            ).rowcount
+            > 0
+        )
 
     @staticmethod
     def _reminder(row: sqlite3.Row) -> Reminder:
@@ -1161,6 +1210,17 @@ class Store:
         ).fetchone()
         if row is None or origin != f"phone:{row['id']}":
             raise LookupError("The pairing this was asked through has ended.")
+
+    def check_asker_locked(self, person: Person, origin: str, pairing: str) -> None:
+        """Whether the pairing or the voice a request came from still stands, else ``LookupError``.
+
+        Call it with the lock held. ``person`` is as the request saw them.
+        """
+        if origin.startswith("phone:"):
+            # A chat belongs to its pairing. Deleting the person's voice does not end it.
+            self.check_pairing_locked(person.id, origin, pairing)
+        else:
+            self.check_voice_epoch_locked(person.id, person.voice_epoch)
 
     def phones(self) -> list[Phone]:
         """All paired phones, also those that still have time to use their token for the first time.

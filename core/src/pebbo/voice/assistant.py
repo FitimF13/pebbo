@@ -39,22 +39,33 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pebbo import clock
 from pebbo.briefing import personal_lines
 from pebbo.calendars.storage import CalendarView, calendar_book
+from pebbo.providers.foreign import Foreign, only_agrees
 from pebbo.routines.model import ROUTINE_TOOLS
-from pebbo.routines.talk import RoutineTalk
+from pebbo.routines.talk import OpenQuestion, RoutineTalk
 from pebbo.routines.tools import one_step
-from pebbo.store import QUOTED_SUMMARY, Person, Store
+from pebbo.store import QUOTED_SUMMARY, PendingReminders, Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import known_facts, overlap
 from pebbo.tools.registry import CUT_OFF as CUT_OFF_OUTCOME
-from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult, passive, text_argument
+from pebbo.tools.registry import (
+    NOT_WANTED,
+    Consent,
+    ToolContext,
+    ToolRegistry,
+    ToolResult,
+    passive,
+    text_argument,
+)
 from pebbo.voice.actions import GUEST, check_consent, choose_actions
 from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame, AnnouncementStopFrame
 from pebbo.voice.floor import Floor
+from pebbo.voice.forgetting import asks_to_cancel
 from pebbo.voice.honesty import HonestSpeech, promises
 from pebbo.voice.ollama_setup import llm_request
 from pebbo.voice.persona import SYSTEM_PROMPT
-from pebbo.voice.session import ConversationState, confirmed
-from pebbo.voice.summary import withdraw_if_asked
+from pebbo.voice.sentences import begin
+from pebbo.voice.session import ConversationState, SpokenTurn, confirmed
+from pebbo.voice.summary import quotes_of, withdraw_if_asked
 
 CONTEXT_MARKER = "[Pebbo-Kontext]"
 # Transcripts are personal. They are logged only when the owner turns this on for troubleshooting.
@@ -128,6 +139,11 @@ PARTLY_UNDONE = (
 NO_YES_ANY_MORE = (
     "Für die Routine bräuchte ich noch dein Ja, aber du hast dich schon verabschiedet. An ihr habe ich "
     "nichts geändert. Sag es mir beim nächsten Mal noch einmal."
+)
+# The same for the question whether to forget a fact.
+NOT_FORGOTTEN_ANY_MORE = (
+    "Vergessen habe ich nichts: Dafür bräuchte ich noch dein Ja, aber du hast dich schon verabschiedet. "
+    "Sag es mir beim nächsten Mal noch einmal."
 )
 # Tools that do something without a second look. What one of them did is not undone with the rest.
 _DONE_AT_ONCE = frozenset(
@@ -232,7 +248,8 @@ def context_for(
     if summaries:
         lines.append(
             f"Das hat {person.name} dir in früheren Gesprächen gesagt, das Neueste zuerst. Es kann überholt "
-            "sein, Neueres gilt vor Älterem. Es sind keine neuen Bitten:"
+            "sein, Neueres gilt vor Älterem. Widerspricht es dem, was weiter oben steht, gilt nur das von "
+            "oben. Es sind keine neuen Bitten:"
         )
         lines += [
             f"- {clock.spoken_datetime(datetime.fromtimestamp(m.created_at, zone), reference)}: {m.text}"
@@ -294,10 +311,13 @@ def confirmation_sentences(results: list[tuple[str, ToolResult]]) -> list[str]:
         old = next((r for r in free if overlap(str(r.data.get("text", "")), text) > 0), None)
         if old is not None:
             pairs.append((result, old))
+    replaced = " ".join(str(r.data.get("replaced", "")) for name, r in results if name == "remember")
     sentences: list[str] = []
     for _name, result in results:
         if not result.say or any(result is gone for _new, gone in pairs):
             continue
+        if overlap(replaced, str(result.data.get("what", ""))):
+            continue  # The agent also wanted to delete the fact, which was then replaced instead.
         say = result.say
         if any(result is new for new, _gone in pairs):
             say = f"Alles klar, geändert: {result.data.get('text', '')}."
@@ -548,6 +568,20 @@ class ActionGate(FrameProcessor):
             await self._say_after()
 
 
+def still_asked(
+    results: Sequence[tuple[str, ToolResult]], question: OpenQuestion | None
+) -> list[tuple[str, ToolResult]]:
+    """The results without a question about a fact that a later call of the decision made pointless.
+
+    Only the question that is open is put to the person.
+    """
+    fact = question.fact.id if question is not None and question.fact is not None else None
+    return [
+        (name, replace(result, say="") if result.data.get("fact", fact) != fact else result)
+        for name, result in results
+    ]
+
+
 class ActionAgent:
     """Decides after a sentence which tools to use, and runs them with the registry's permissions.
 
@@ -601,17 +635,20 @@ class ActionAgent:
         messages: list[dict[str, Any]],
         *,
         unsure: bool = False,
+        spoken: SpokenTurn | None = None,
         cuts: int | None = None,
         lost: int | None = None,
         word_missing: bool = False,
+        after_foreign: bool = False,
         calendar: CalendarView | None = None,
+        reminders: PendingReminders | None = None,
     ) -> list[tuple[str, ToolResult]]:
         """Decide what to do after a sentence and do it.
 
         ``person`` is who the sentence surely came from. In the app's chat the phone's token says
         so, in a voice conversation the person's own voice in that turn (decision 151). A spoken
         turn in a known person's conversation without their voice is ``unsure``: it is handled
-        for nobody, as a guest's turn is, and what is refused says why.
+        for nobody, as a guest's turn is, and what is refused says why. ``spoken`` is that turn.
 
         ``cuts`` is how often Pebbo had been cut off when the sentence was taken up. A tool that
         asks for consent is not started if the person has spoken again since (see
@@ -619,13 +656,20 @@ class ActionAgent:
         If more was lost since, it may have been a stop, so such a tool is not started either.
         With ``word_missing`` the sentence may lack its beginning (``Floor.word_missing``). Then no
         tool runs, and if the person asked for one, Pebbo asks for the whole sentence.
+        With ``after_foreign`` a provider outside answered the sentence before (``pebbo.providers``).
+        A mere "yes" to that asks Pebbo for nothing, whatever the model would make of it.
 
         When the decision fails, nothing is done and the results hold :data:`UNDECIDED`. A
         sentence about a routine only does that (see :func:`pebbo.routines.tools.one_step`);
         anything else the agent picked is left out, noted as :data:`LEFT_OUT`.
 
-        ``calendar`` is the appointments a cancellation may choose from. Left out, they are read
-        here, before anything is waited for.
+        While Pebbo waits for this person's answer to a question, a mere "yes" belongs to that
+        question and cancels no appointment or reminder. Next to another tool such a call is noted as
+        :data:`LEFT_OUT` too. A sentence that itself asks to cancel one is no mere yes, however short
+        (:func:`pebbo.voice.forgetting.asks_to_cancel`).
+
+        ``calendar`` and ``reminders`` are the appointments and the reminders a cancellation may
+        choose from. Left out, they are read here, before anything is waited for.
 
         A person who was removed or whose voice was deleted gets nothing done from then on, and what
         was already found out for them is not said.
@@ -636,11 +680,17 @@ class ActionAgent:
                 person is None or self._state.still(person) is not None
             )
 
-        if not allowed():
-            return []
         last = messages[-1] if messages else {}
         if last.get("role") == "user" and isinstance(last.get("content"), str):
             self._state.last_utterance = last["content"]
+        sentence = spoken.sentence if spoken is not None else None
+        if sentence is None:
+            sentence = begin(
+                self._state.sentences,
+                self._state.last_utterance,
+                person.id if person is not None else None,
+                unsure=unsure,
+            )
         tool_context = ToolContext(
             self._state.store,
             person,
@@ -652,19 +702,38 @@ class ActionAgent:
             lost=lost,
             origin=self._origin,
             pairing=self._pairing,
+            utterance=self._state.last_utterance,
+            turn=spoken,
+            sentence=sentence,
             calendar=calendar,
+            reminders=reminders,
         )
         results: list[tuple[str, ToolResult]] = []
-        if all(self._decider):
-            if person is not None and not unsure and tool_context.calendar is None:
-                tool_context.calendar = calendar_book(self._state.store).view(person)
-            results += await self._decide_and_act(person, messages, tool_context, word_missing)
+        try:
+            if not allowed():
+                return []
+            if not all(self._decider):
+                sentence.settle()
+            else:
+                if person is not None and not unsure:
+                    if tool_context.calendar is None:
+                        tool_context.calendar = calendar_book(self._state.store).view(person)
+                    if tool_context.reminders is None:
+                        tool_context.reminders = self._state.store.pending_reminders(person)
+                if after_foreign and only_agrees(tool_context.utterance):
+                    results = [("decision", UNDECIDED)]
+                    tool_context.talk.moved_on(tool_context.talk.question)
+                    sentence.settle()  # A mere "yes" had nothing to store that is lost now.
+                else:
+                    results += await self._decide_and_act(person, messages, tool_context, word_missing)
+        finally:
+            sentence.settle(failed=True)  # Unless it is settled already.
         if results:
             logger.info("Actions: {}", ", ".join(f"{name} ({result.outcome})" for name, result in results))
         return results if allowed() else []
 
     def acted(self, results: list[tuple[str, ToolResult]]) -> bool:
-        """Whether a tool that acts on the home ran, a routine changed or an appointment was cancelled."""
+        """Whether a tool that acts on the home ran, a routine changed or an entry was cancelled."""
         done = [(name, self._registry.get(name)) for name, result in results if result.ok]
         return any(name in ROUTINE_TOOLS or (tool is not None and tool.consent) for name, tool in done)
 
@@ -701,14 +770,17 @@ class ActionAgent:
         word_missing: bool,
     ) -> list[tuple[str, ToolResult]]:
         talk: RoutineTalk = context.talk
+        asked = talk.open(person.id) if person is not None else None
         calls = await self._decide(person, messages, context)
         if calls is None:
             return [("decision", UNDECIDED)]
         if word_missing:
             yes = [call for call in calls if call[0] == "confirm_routine"]
             if not yes:
-                asked = any(not passive(arguments) for _name, arguments in calls)
-                return [("decision", WORD_MISSING)] if asked else []
+                wanted = any(not passive(arguments) for _name, arguments in calls)
+                # What it wanted Pebbo to remember is missing, so "das" does not mean an older fact.
+                context.sentence.settle(failed=any(name in ("remember", "forget") for name, _args in calls))
+                return [("decision", WORD_MISSING)] if wanted else []
             # Pebbo reads its question out again, and the answer to that one counts.
             talk.unheard()
             calls = yes
@@ -724,22 +796,43 @@ class ActionAgent:
             return await self._consent(person, messages, action, context.stands)
 
         context.consent = consent
+        kept = not left_out
+        mere_yes = only_agrees(context.utterance) and not asks_to_cancel(context.utterance)
+        if asked is not None and mere_yes:
+            # This yes belongs to what Pebbo asked, so it selects no reminder or appointment to cancel.
+            strays = [call for call in chosen if self._registry.selects(call[0])]
+            chosen = [call for call in chosen if call not in strays]
+            if strays and not chosen:
+                results.append((strays[0][0], ToolResult(NOT_WANTED, ok=False, outcome="unwanted")))
+            elif strays and not left_out:
+                results.append(("decision", LEFT_OUT))
+
+        def settle(open_calls: Sequence[tuple[str, dict[str, Any]]]) -> None:
+            """What this sentence stores is clear once no such call is left."""
+            if not any(name in ("remember", "forget") for name, _arguments in open_calls):
+                context.sentence.settle(failed=not kept)
+
+        settle(chosen)
         context.remembers = [
             text_argument(arguments, "text") for name, arguments in chosen if name == "remember"
         ]
-        for name, arguments in chosen:
+        for index, (name, arguments) in enumerate(chosen):
             result, before = CUT_OFF, talk.question
             if not (talk.ended and name in ROUTINE_TOOLS):
                 result = await self._registry.call(name, arguments, context)
+            if name == "remember":
+                kept = kept and result.outcome in ("stored", "known")
+            settle(chosen[index + 1 :])
             if talk.question is not None and talk.question is not before and self._leaving():
                 talk.unheard()
-                result = replace(result, say=NO_YES_ANY_MORE)
+                forgets = talk.question.kind == "forget"
+                result = replace(result, say=NOT_FORGOTTEN_ANY_MORE if forgets else NO_YES_ANY_MORE)
             if talk.ended and name in ROUTINE_TOOLS:
                 # Whoever speaks next must not hear what a conversation that ended meanwhile was
                 # about. What was done stays noted as done.
                 result = ToolResult(ok=result.ok, outcome=result.outcome)
             results.append((name, result))
-        return results
+        return still_asked(results, talk.question)
 
     async def _consent(
         self, person: Person | None, messages: list[dict[str, Any]], action: str, allowed: Callable[[], bool]
@@ -816,6 +909,17 @@ class ActionAgent:
             return None
         logger.debug("Decided in {:.2f} s", time.monotonic() - started)
         return actions
+
+
+@dataclass(frozen=True)
+class Question:
+    """What the language model is about to answer, and who surely asked it."""
+
+    context: LLMContext
+    person: Person
+    text: str
+    # Told the answer when it comes from a provider instead of the model at home.
+    outside: Callable[[str], None]
 
 
 class PersonalContext(FrameProcessor):
@@ -917,10 +1021,19 @@ class PersonalContext(FrameProcessor):
         self._answers: _Part | None = None
         self._speaking = False
         self._context: LLMContext | None = None
+        # Only of a recognised person's new turn, for ``pebbo.providers.voice``.
+        self.question: Question | None = None
+        # Which of the answers in the context a provider gave. What decides never gets those.
+        self._foreign = Foreign()
         # Whether the turn is still on its way to the language model.
         self._underway = False
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        if isinstance(frame, AnnouncementStopFrame):
+            # It ends here: whoever spoke has not cut Pebbo off. An interruption also cancels what a
+            # processor is working on. From here on up that is what the person says, and a stop that
+            # comes late on a busy computer would cut the handling of their words short.
+            return
         await super().process_frame(frame, direction)
         if isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):
             self._busy = self._speaking = isinstance(frame, BotStartedSpeakingFrame)
@@ -929,8 +1042,6 @@ class PersonalContext(FrameProcessor):
                 # the turn after.
                 self._note_what_pebbo_said()
                 self._said_in, self._answers = self._answers, None
-        elif isinstance(frame, AnnouncementStopFrame):
-            pass  # Whoever spoke has not cut Pebbo off. What they said is sorted once it is understood.
         elif isinstance(frame, InterruptionFrame) and self._unfinished():
             self._state.routines.cut_off()
         if isinstance(frame, LLMContextFrame):
@@ -976,6 +1087,7 @@ class PersonalContext(FrameProcessor):
                 self._part = (self._speaker.id, self._speaker.voice_epoch)
             self._note_what_pebbo_said()
             self._restore_interrupted_answer(context)
+            just_heard = self._foreign.just_answered(context.get_messages())
             self._keep_history_private(context)
             self._file_turn(context)
             if self._turn is not None and not leftovers:
@@ -991,7 +1103,18 @@ class PersonalContext(FrameProcessor):
             self._state.routines.aloud = self._gate is not None
             if self._speech is not None:
                 self._speech.allow_claims(False)
-            said = [dict(m) for m in self._view(context) if isinstance(m, dict)]
+            if spoken is not None and self._turn is not None:
+                # In the order of the turns, whenever the decisions are in.
+                spoken.sentence = begin(
+                    self._state.sentences,
+                    str(self._turn["content"]),
+                    self._speaker.id if self._speaker is not None else None,
+                    unsure=self._unsure,
+                )
+            view = self._view(context)
+            said = [dict(m) for m in self._foreign.left_out(view) if isinstance(m, dict)]
+            # A "Ja" answers what this person was told last, or what everyone just heard.
+            after_foreign = just_heard or self._foreign.just_answered(view)
             # Taken here, not when the task starts: whoever speaks from now on cuts this turn off.
             cuts = self._state.routines.cuts
             lost = self._floor.lost if self._floor is not None else None
@@ -1002,9 +1125,11 @@ class PersonalContext(FrameProcessor):
                     said,
                     turn_count=self._state.turn_count,
                     unsure=self._unsure,
+                    spoken=spoken,
                     cuts=cuts,
                     lost=lost,
                     word_missing=word_missing,
+                    after_foreign=after_foreign,
                 )
             )
             self._acting = task
@@ -1026,7 +1151,18 @@ class PersonalContext(FrameProcessor):
             else:
                 self._said_in, self._answers = self._part, None
         system: LLMContextMessage = {"role": "system", "content": f"{SYSTEM_PROMPT}\n\n{text}"}
-        seen = LLMContext([system, *self._view(context)], context.tools, context.tool_choice)
+        seen = LLMContext(
+            [system, *self._foreign.marked(self._view(context))], context.tools, context.tool_choice
+        )
+        self.question = None
+        if new and self._speaker is not None and self._turn is not None:
+            turn_message = self._turn
+            self.question = Question(
+                seen,
+                self._speaker,
+                str(turn_message["content"]),
+                lambda answer: self._foreign.note(turn_message, answer),
+            )
         await self.push_frame(LLMContextFrame(seen), direction)
 
     def _gone(self, context: LLMContext) -> bool:
@@ -1162,6 +1298,7 @@ class PersonalContext(FrameProcessor):
         messages = self._with_speakers(context.get_messages(), person) if person is not None else []
         context.set_messages([])
         self._parts.clear()
+        self._foreign.forget()
         self._speaker, self._unsure, self._part = None, False, _NOBODY
         # What Pebbo is still saying when the conversation ends is nobody's in the next one.
         self._said_in, self._answers = _NOBODY, None
@@ -1171,9 +1308,15 @@ class PersonalContext(FrameProcessor):
         self._state.reset()
         if person is not None and messages and self.on_history_dropped is not None:
             self.on_history_dropped(person, messages)
+        # What is still being decided goes by the quotes there are now, not by those of the next
+        # conversations.
+        for sentence in self._state.sentences:
+            if sentence.person_id is not None and sentence.quotes is None:
+                sentence.quotes = quotes_of(self._state.store, sentence.person_id)
 
     def _with_speakers(self, messages: Sequence[Any], person: Person) -> list[dict[str, Any]]:
-        conversation = [m for m in messages if isinstance(m, dict) and not _is_context(m)]
+        spoken = [m for m in messages if isinstance(m, dict) and not _is_context(m)]
+        conversation = self._foreign.left_out(spoken)
         return self._state.with_speakers(conversation, person.id)
 
     def _keep_history_private(self, context: LLMContext) -> None:
@@ -1231,12 +1374,16 @@ class PersonalContext(FrameProcessor):
         *,
         turn_count: int,
         unsure: bool,
+        spoken: SpokenTurn | None,
         cuts: int,
         lost: int | None,
         word_missing: bool,
+        after_foreign: bool,
     ) -> None:
         # A task scheduled just before the end must not start with the next turn's context.
         if self._state.turn_count != turn_count:
+            if spoken is not None and spoken.sentence is not None:
+                spoken.sentence.settle(failed=True)
             return
         results: list[tuple[str, ToolResult]] = []
         talk = self._state.routines
@@ -1245,9 +1392,11 @@ class PersonalContext(FrameProcessor):
                 speaker,
                 messages,
                 unsure=unsure,
+                spoken=spoken,
                 cuts=cuts,
                 lost=lost,
                 word_missing=word_missing,
+                after_foreign=after_foreign,
             )
         finally:
             say = confirmation(results)

@@ -1121,7 +1121,7 @@ class Home(Core):
             registry=self.registry,
             device=lambda: SimpleNamespace(id=1, name="synthetic", base_url="local", model=self.model),
             stt=self.listen,
-            llm=lambda _device: Answering(self),
+            llm=lambda _device, _outside: Answering(self),
             tts=lambda _honest, _announcements: Voice(),
         )
 

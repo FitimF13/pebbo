@@ -100,8 +100,11 @@ def test_remember_forget_and_duplicates(store: Store) -> None:
         "Mag Kaffee ohne Zucker": "said",
         "Spielt Gitarre": "learned",
     }
-    assert runner.call("forget", what="zuletzt").say == "Okay, vergessen: Spielt Gitarre."
-    assert runner.call("forget", what="Kaffee").outcome == "deleted"
+    # Without a sentence the caller answers for it, so it has to give the very text of the fact.
+    assert runner.call("forget", what="zuletzt").say == "Soll ich «Spielt Gitarre» vergessen?"
+    assert runner.call("forget", what="Spielt Gitarre").say == "Okay, vergessen: Spielt Gitarre."
+    assert runner.call("forget", what="Kaffee").say == "Soll ich «Mag Kaffee ohne Zucker» vergessen?"
+    assert runner.call("forget", what="Mag Kaffee ohne Zucker").outcome == "deleted"
     assert runner.call("forget", what="Tennis").say == "Dazu hatte ich nichts gespeichert."
 
 
@@ -114,10 +117,14 @@ def test_reminders_are_validated_deduplicated_and_cancelled(store: Store) -> Non
     assert planned.outcome == "planned" and planned.say.endswith(": Paket mitnehmen.")
     assert runner.call("set_reminder", text="Paket mitnehmen", due=in_days(2, 1)).outcome == "known"
     assert runner.call("set_reminder", text="Paket mitnehmen", due=in_days(3)).outcome == "planned"
-    assert len(store.reminders()) == 2
-    assert runner.call("cancel_reminder", what="Paket").outcome == "deleted"
-    assert runner.call("cancel_reminder", what="Zahnarzt").outcome == "deleted"
+    first, second = store.reminders()
+    assert runner.call("cancel_reminder", what="Paket").outcome == "ambiguous"
+    assert store.reminders() == [first, second]
+    assert runner.call("cancel_reminder", what="Paket", day=in_days(3)[:10]).outcome == "deleted"
     assert runner.call("cancel_reminder", what="Zahnarzt").outcome == "missing"
+    assert store.reminders() == [first]
+    assert runner.call("cancel_reminder", what="Paket mitnehmen").outcome == "deleted"
+    assert store.reminders() == []
 
 
 def hear_unknown_voice(state: ConversationState) -> None:

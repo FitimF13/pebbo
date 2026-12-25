@@ -190,6 +190,36 @@ const KNOWN = new Map<string, Translation>([
     'Diesen Rechner gibt es nicht oder seine Adresse steht in den Einstellungen.',
     'This computer does not exist, or its address is in the settings.',
   ),
+  // Providers outside the home
+  same('Diesen Anbieter gibt es nicht mehr.', 'This provider no longer exists.'),
+  same('Diese Person hat diesem Anbieter nicht zugestimmt.', 'This person has not agreed to this provider.'),
+  same('Fragen von Kindern gehen nie an einen Anbieter.', 'Questions of children never go to a provider.'),
+  same(
+    'Sieh dir zuerst an, was dieser Anbieter bekäme. Die Vorschau gilt nicht mehr.',
+    'First look at what this provider would get. The preview is no longer valid.',
+  ),
+  same('Die Adresse muss mit https:// beginnen.', 'The address must start with https://.'),
+  same(
+    'Die Adresse darf weder Benutzername, Passwort noch Zusätze mit ? oder # enthalten.',
+    'The address must not contain a user name, a password or additions with ? or #.',
+  ),
+  same(
+    'Ein Anbieter braucht einen vollständigen Namen im Internet. Rechner zu Hause gehören zu «Rechner».',
+    'A provider needs a full name on the internet. Computers at home belong under “Computers”.',
+  ),
+  same(
+    'Der Pfad der Adresse stimmt nicht. Er sieht meistens so aus: /v1',
+    'The path of the address is not right. It usually looks like this: /v1',
+  ),
+  same('Der Schlüssel darf keine Leerzeichen oder Sonderzeichen enthalten.', 'The key must not contain spaces or special characters.'),
+  same(
+    'Dieser Schlüssel gehört schon zu einer anderen Person. Jede Person braucht ihren eigenen.',
+    'This key already belongs to another person. Each person needs their own.',
+  ),
+  same(
+    'Zugangsdaten können gerade nicht sicher gespeichert werden. «pebbo doctor» sagt, was fehlt.',
+    'Credentials cannot be stored safely right now. “pebbo doctor” says what is missing.',
+  ),
   // Two instances
   same('Diese Instanz ist nicht verbunden.', 'This instance is not connected.'),
   same('Dieser Code ist ungültig oder abgelaufen.', 'This code is invalid or has expired.'),
