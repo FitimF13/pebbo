@@ -33,11 +33,13 @@ from pebbo import clock, phones
 from pebbo.app import create_app
 from pebbo.approvals.service import Approvals
 from pebbo.logs import configure_logging
+from pebbo.presence import presence_for
 from pebbo.routines.engine import RoutineScheduler
 from pebbo.routines.storage import Routine, RoutineBook, routine_book
-from pebbo.store import McpServer, Person, Store
+from pebbo.store import McpServer, Person, Store, hash_of_token
 from pebbo.tools import mcp
 from pebbo.tools.mcp import McpTools, open_session
+from pebbo.tools.registry import ToolContext
 
 LOCK_UP = "zuhause_HassTurnOn"
 SECRET = "geheim-4711"  # noqa: S105 - a made-up value that must never reach a log
@@ -574,6 +576,7 @@ def test_a_request_from_before_versions_were_stored_approves_nothing(
     # A database as the release before this one left it, with a request still waiting.
     with sqlite3.connect(tmp_path / "pebbo.sqlite3") as before:
         before.execute("ALTER TABLE approvals DROP COLUMN routine")
+        before.execute("ALTER TABLE approvals DROP COLUMN voices")
         assert "routine" not in [row[1] for row in before.execute("PRAGMA table_info(approvals)")]
         assert before.execute("SELECT status FROM approvals").fetchall() == [("pending",)]
 
@@ -649,6 +652,185 @@ def test_a_right_that_ends_after_the_call_left_takes_nothing_back(
     assert house.stand_in.locked == ["Haustür"]
     assert reply.status_code == 200 and reply.json()["status"] == "done"
     assert house.log(number)[-1] == ("executed", "done")
+
+
+# The voice that asked ----------------------------------------------------------------
+
+
+@pytest.fixture
+def jonas(store: Store) -> Person:
+    return store.add_person("Jonas", "adult")
+
+
+def asks(house: House, person: Person, origin: str = "voice", pairing: str = "") -> int:
+    """The person asks for the lock in a conversation. The number of the request."""
+    context = ToolContext(house.store, person, origin=origin, pairing=pairing)
+    registry = house.scheduler.engine.registry
+    result = asyncio.run(registry.call(LOCK_UP, {"name": "Haustür", "code": SECRET}, context))
+    assert result.outcome == "held", result
+    return int(result.data["approval_id"])
+
+
+def starts_with(house: House, trigger: dict[str, Any], conditions: list[dict[str, Any]]) -> None:
+    """The routine of the house now starts in another way, approved by the owner like before."""
+    old = house.routine()
+    assert house.book.delete(old) and old.person_id is not None
+    limits: dict[str, Any] = {"needs_owner": True, "cooldown_minutes": 0, "daily_limit": 6}
+    new = house.book.add(old.person_id, "Ankunft", "", trigger, conditions, old.actions, **limits)
+    assert house.book.activate(new, approved_by=old.approved_by) is not None
+
+
+def comes_home(house: House, person: Person) -> int:
+    """The person is heard, which starts a routine someone else taught and approved."""
+    starts_with(house, {"type": "arrive", "who": person.id}, [])
+    presence_for(house.store).heard(person.id)
+    asyncio.run(house.scheduler.tick())
+    [request] = [request for request in house.requests() if request["status"] == "pending"]
+    return int(request["id"])
+
+
+def is_home_at_four(house: House, person: Person, condition: dict[str, Any] | None = None) -> int:
+    """The clock starts the routine, but it only runs because the person was heard."""
+    at_home = condition or {"type": "person_home", "who": person.id}
+    starts_with(house, {"type": "time", "at": "16:00", "weekdays": []}, [at_home])
+    presence = presence_for(house.store)
+    presence.heard(person.id, clock.now().timestamp() + 3 * 24 * 3600)
+    return house.held()
+
+
+def someone_is_home_at_four(house: House, person: Person) -> int:
+    return is_home_at_four(house, person, {"type": "someone_home"})
+
+
+def voice_reset(house: House, person: Person) -> None:
+    assert house.client.delete(f"/api/control/people/{person.id}/voice").is_success
+
+
+def recognition_off(house: House, person: Person) -> None:
+    url = f"/api/control/people/{person.id}"
+    assert house.client.patch(url, json={"voice_enabled": False}).is_success
+
+
+def profile_removed(house: House, person: Person) -> None:
+    """The person is removed, and someone new gets their number."""
+    assert house.client.delete(f"/api/control/people/{person.id}").is_success
+    assert house.store.add_person("Tom", "adult").id == person.id
+
+
+Asked = Callable[[House, Person], int]
+Ends = Callable[[House, Person], None]
+BY_VOICE = pytest.mark.parametrize("asked", [asks, comes_home, is_home_at_four, someone_is_home_at_four])
+VOICE_ENDS = pytest.mark.parametrize("ends", [voice_reset, recognition_off, profile_removed])
+
+
+@BY_VOICE
+@VOICE_ENDS
+def test_a_request_ends_in_the_same_step_as_the_voice_that_caused_it(
+    house: House, jonas: Person, asked: Asked, ends: Ends
+) -> None:
+    number = asked(house, jonas)
+
+    ends(house, jonas)
+
+    # Stored as ended before anyone looks at the requests again.
+    stored = house.approvals.book.approval(number)
+    if asked is asks and ends is profile_removed:
+        assert stored is None, "their own requests go with the person"
+    else:
+        assert stored is not None
+        assert (stored.status, stored.outcome, stored.arguments) == ("invalid", "voice", {})
+    assert house.log(number) == [("requested", "guarded device"), ("invalid", "voice")]
+    entry = house.approvals.audit(1)[0]
+    assert (entry.approval_id, entry.person_id, entry.targets) == (number, None, "Haustür")
+    for via in CHANNELS:
+        assert house.decide(number, via).status_code == (404 if stored is None else 409)
+    assert house.stand_in.locked == []
+
+
+@BY_VOICE
+@VOICE_ENDS
+def test_an_approved_call_is_not_sent_once_the_voice_that_caused_it_is_gone(
+    house: House, jonas: Person, asked: Asked, ends: Ends
+) -> None:
+    number = asked(house, jonas)
+    house.moments.at("connected", lambda: ends(house, jonas))
+
+    reply = house.decide(number, PHONE)
+
+    if asked is asks and ends is profile_removed:
+        assert reply.status_code == 404 and house.log(number)[-1] == ("invalid", "person")
+    else:
+        assert (reply.json()["status"], reply.json()["outcome"]) == ("invalid", "voice")
+        assert house.log(number)[-2:] == [("approved", ""), ("invalid", "voice")]
+    assert house.stand_in.locked == []
+
+
+@BY_VOICE
+def test_a_voice_that_ends_after_the_call_left_takes_nothing_back(
+    house: House, jonas: Person, asked: Asked
+) -> None:
+    number = asked(house, jonas)
+    house.moments.at("arrived", lambda: voice_reset(house, jonas))
+
+    assert house.decide(number, PHONE).json()["status"] == "done"
+    assert house.stand_in.locked == ["Haustür"] and house.log(number)[-1] == ("executed", "done")
+
+
+@pytest.mark.parametrize("moment", ["", "connected"])
+@pytest.mark.parametrize("asked", ["phone chat", "clock", "someone else's voice"])
+def test_a_request_that_did_not_come_from_that_voice_stays_valid(
+    house: House, sara: Person, mia: Person, jonas: Person, asked: str, moment: str
+) -> None:
+    if asked == "phone chat":
+        number = asks(house, sara, f"phone:{house.phone}", hash_of_token(house.token))
+    else:
+        number = house.held() if asked == "clock" else asks(house, jonas)
+
+    def end() -> None:
+        for person in (sara, mia):
+            voice_reset(house, person)
+
+    if moment:
+        house.moments.at(moment, end)
+    else:
+        end()
+
+    assert house.decide(number, PHONE).json()["status"] == "done"
+    assert house.stand_in.locked == ["Haustür"]
+
+
+@pytest.mark.parametrize("asked", [asks, comes_home])
+def test_a_voice_request_does_not_outlive_the_core_either(
+    house: House, jonas: Person, asked: Asked, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    number = asked(house, jonas)
+
+    for after in restarted(house, tmp_path, monkeypatch):
+        voice_reset(after, jonas)
+        ended = after.request(number)
+        assert (ended["status"], ended["outcome"]) == ("invalid", "restart")
+        assert after.log(number) == [("requested", "guarded device"), ("invalid", "restart")]
+        assert after.decide(number, PHONE).status_code == 409 and after.stand_in.locked == []
+
+
+def test_a_voice_that_ends_while_its_routine_runs_leaves_no_request(
+    house: House, jonas: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    starts_with(house, {"type": "arrive", "who": jonas.id}, [])
+    read = house.approvals._devices
+
+    async def reading(*args: Any, **kwargs: Any) -> Any:
+        devices = await read(*args, **kwargs)
+        voice_reset(house, jonas)
+        return devices
+
+    monkeypatch.setattr(house.approvals, "_devices", reading)
+    presence_for(house.store).heard(jonas.id)
+    asyncio.run(house.scheduler.tick())
+
+    # The history says that a person of the routine or their voice was removed.
+    assert house.book.runs()[0].actions[0]["outcome"] == "no person"
+    assert house.requests() == [] and house.stand_in.locked == []
 
 
 # What is written down ----------------------------------------------------------------

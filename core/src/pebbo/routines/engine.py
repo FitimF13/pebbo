@@ -89,11 +89,15 @@ class Firing:
     # Whether the clock alone started it: a time, sunrise or sunset. An owner's approval of a
     # routine covers only such runs, see ``Approvals._routine_covers``.
     by_clock: bool = False
+    # Whose voice made it start, with the voice epoch it was heard under, see ``ToolContext.voices``.
+    voices: dict[int, int] = field(default_factory=dict)
 
 
 @dataclass
 class _Outcome:
     conditions: list[dict[str, Any]] = field(default_factory=list)
+    # Whose voice let the routine run: the start's and those its conditions rest on.
+    voices: dict[int, int] = field(default_factory=dict)
     actions: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -151,6 +155,18 @@ class RoutineEngine:
             return state is not None and state.lower() == str(condition["state"]).lower()
         return False
 
+    def _heard(self, condition: dict[str, Any]) -> dict[int, int]:
+        """Whose voice a condition about people at home rests on, with their voice epochs.
+
+        Ask before checking the condition: if the voice is deleted in between, the epoch tells. With
+        several people at home, no single voice decides that someone is there.
+        """
+        kind = condition["type"]
+        near = self.presence.near_people() if kind == "someone_home" else set()
+        if kind == "person_home":
+            near = {int(condition["who"])}
+        return {person_id: self.store.voice_epoch(person_id) for person_id in near} if len(near) == 1 else {}
+
     def runner(self, routine: Routine) -> Person | None:
         """Whose permissions the actions use: the approving owner, otherwise the person who taught it."""
         if routine.approved_by is not None:
@@ -199,9 +215,12 @@ class RoutineEngine:
         """
         moment = moment or clock.now()
         names = Names(self.store, self.store.person(routine.person_id))
-        outcome = _Outcome()
+        outcome = _Outcome(voices=dict(firing.voices))
         met = True
         for condition in routine.conditions:
+            for person_id, epoch in self._heard(condition).items():
+                # The earliest counts: a voice that ended since the start does not start again.
+                outcome.voices.setdefault(person_id, epoch)
             ok = await self.check(condition, moment)
             outcome.conditions.append({"text": describe_condition(condition, names), "ok": ok})
             met = met and ok
@@ -338,6 +357,7 @@ class RoutineEngine:
                     allowed=allowed,
                     by_clock=firing.by_clock,
                     routine_version=routine.version,
+                    voices=outcome.voices,
                 )
                 result = await self.registry.call(action["tool"], dict(action.get("arguments", {})), context)
                 ended = "no person" if result.outcome == "revoked" else result.outcome
@@ -500,7 +520,8 @@ class RoutineScheduler:
             return None
         person = self.engine.store.person(event.person_id)
         name = person.name if person else "Jemand"
-        return Firing(f"{name} {'kommt' if event.kind == 'arrive' else 'geht'}", event.person_id)
+        text = f"{name} {'kommt' if event.kind == 'arrive' else 'geht'}"
+        return Firing(text, event.person_id, voices={event.person_id: event.epoch})
 
     async def _run(self) -> None:
         while True:

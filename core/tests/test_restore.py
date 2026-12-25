@@ -237,7 +237,6 @@ def lived_in(database: Path, services: Services) -> SimpleNamespace:
             now=now,
             expires_at=now + 9000,
             max_open=5,
-            voice_epoch=None,
         )
         assert approval is not None
         return approval.id
@@ -990,8 +989,9 @@ def test_a_held_step_from_before_its_routine_had_a_version_comes_back_closed(
     old = lived_in(database, services)
     origin = f"routine:{old.active.id}"
     sql(database, "UPDATE approvals SET origin = ? WHERE id = ?", origin, old.pending)
-    # The table as it was before a request named the version of its routine.
+    # The table as it was before a request named the version of its routine and the voices behind it.
     sql(database, "ALTER TABLE approvals DROP COLUMN routine")
+    sql(database, "ALTER TABLE approvals DROP COLUMN voices")
 
     store = Store(restored_from(cli, data_dir, target, into))
     found = approval_book(store).approval(old.pending)

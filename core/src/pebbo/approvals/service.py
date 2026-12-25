@@ -28,6 +28,9 @@ exactly that version: not after it was paused, resumed, approved again, changed,
 replaced by one that got its number. That is checked when the request is made and, with
 everything else an approval is bound to, when a decision arrives and right before the call is sent.
 
+A request that a voice caused, by asking aloud or by its presence letting a routine run, ends with
+that voice: in the database step that deletes it, or at the last check if it was approved already.
+
 An open request ends when the core stops, so a restored backup never brings one back.
 
 The log keeps who asked, who decided and what happened, with the tool and the names of the
@@ -187,13 +190,15 @@ class Approvals:
             self._refused(tool, verdict, None, context.origin, "guest")
             return ToolResult(GUEST, ok=False, outcome="refused")
         version = context.routine_version if _of_routine(context.origin) else ""
+        # Whose voice is behind it: the person's who asked aloud, or those that let a routine run.
+        voices = context.voices if context.voice_epoch is None else {actor.id: context.voice_epoch}
         if not self._routine_stands(context.origin, version):
             # The run belongs to a routine that was paused, changed, deleted or replaced since it
             # started. Nobody could say yes to a request in its name, so none is made.
             self._refused(tool, verdict, requester.id, context.origin, "routine")
             return ToolResult(ok=False, outcome="refused")
         binding = self._bind(
-            tool, arguments, verdict, actor, requester, context.origin, context.pairing, version
+            tool, arguments, verdict, actor, requester, context.origin, context.pairing, version, voices
         )
         if binding.approver is None:
             self._refused(tool, verdict, requester.id, context.origin, "no approver")
@@ -218,7 +223,7 @@ class Approvals:
                 now=now,
                 expires_at=now + self._lifetime,
                 max_open=MAX_OPEN,
-                voice_epoch=context.voice_epoch,
+                voices=voices,
             )
         except LookupError:
             return ToolResult(ok=False, outcome=REVOKED)
@@ -442,6 +447,9 @@ class Approvals:
             return "person"
         if not self._pairing_stands(approval, requester):
             return "pairing"
+        if any(self.store.voice_epoch(number) != epoch for number, epoch in approval.voices.items()):
+            # The voice that asked, or that let the routine run, was deleted since.
+            return "voice"
         if not self._routine_stands(approval.origin, approval.routine):
             # Asked for by a run of a routine: that routine must still be active as it ran.
             return "routine"
@@ -458,6 +466,7 @@ class Approvals:
             approval.origin,
             approval.pairing,
             approval.routine,
+            approval.voices,
         )
         if binding.approver is None or binding.approver.id != decider.id:
             return "approver"
@@ -720,7 +729,8 @@ class Approvals:
         requester: Person,
         origin: str,
         pairing: str,
-        routine: str = "",
+        routine: str,
+        voices: dict[int, int],
     ) -> _Binding:
         approver = self._approver(verdict.policy, actor, requester)
         bound: dict[str, Any] = {
@@ -737,8 +747,9 @@ class Approvals:
             "approver": [approver.id, approver.role] if approver is not None else None,
         }
         if routine:
-            # Only for a routine's request, so every other request is bound to what it always was.
             bound["routine"] = routine
+        if voices:
+            bound["voices"] = sorted(voices.items())
         text = json.dumps(bound, sort_keys=True, ensure_ascii=False, default=str)
         return _Binding(verdict, actor, requester, approver, hashlib.sha256(text.encode()).hexdigest())
 
