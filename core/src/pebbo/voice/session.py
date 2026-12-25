@@ -25,6 +25,7 @@ from pebbo.people.speaker import (
 from pebbo.presence import presence_for
 from pebbo.routines.talk import RoutineTalk
 from pebbo.store import Memory, Person, Store
+from pebbo.timers import LocalTimers
 from pebbo.voice.wake import only_a_call, words_of
 
 if TYPE_CHECKING:
@@ -257,6 +258,9 @@ class ConversationState:
     # What this conversation's voices are reported with, so Pebbo says a private reminder only
     # in the conversation in which it recognised the person (pebbo.delivery).
     voice_source: object = field(default_factory=object, repr=False, compare=False)
+    # The short timers of the PC app or body this conversation runs on (pebbo.timers). They
+    # outlast the conversation and end with the connection. A phone's chat has none.
+    timers: LocalTimers | None = field(default=None, repr=False, compare=False)
     _voices: list[Voice] = field(default_factory=list)
     _heard: int = 0
     _applied: int = 0
@@ -278,6 +282,8 @@ class ConversationState:
     # Whether words arrived that may be of more than one stretch of speech, so that the next
     # ones may be of an earlier stretch as well.
     _mixed_up: bool = False
+    # Whether this conversation has parted with its voices before its end, see :meth:`part_early`.
+    _parted: bool = False
     # The voice epoch (see ``Person``) under which each person was recognised in this conversation.
     _epochs: dict[int, int] = field(default_factory=dict)
 
@@ -640,12 +646,35 @@ class ConversationState:
         if own.score >= (MATCH_THRESHOLD if young else LEARN_THRESHOLD):
             self.recognizer.learn(self.person, own.embedding)
 
-    def reset(self) -> None:
-        """Start a fresh conversation. Who is speaking is decided again from the next utterance."""
+    def part_early(self) -> None:
+        """Pebbo has said goodbye, and the conversation ends once it has done what was asked for.
+
+        Whoever speaks from now on speaks in the next conversation, whenever this one ends. So
+        the voices are parted here, as at every end, and :meth:`reset` keeps those heard since.
+        """
+        self._part_with_voices()
+        self._parted = True
+
+    def _part_with_voices(self) -> None:
+        """Who is speaking is decided again from the next utterance."""
         self.person, self.score = None, 0.0
+        self._leave_a_mark()
+        self.turn_count += 1
+        # An identification still running belongs to the conversation that ends.
+        self._applied = self._heard
+
+    def reset(self) -> None:
+        """Start a fresh conversation, with nobody but who was heard since a goodbye."""
+        if not self._parted:
+            self._part_with_voices()
+        self._parted = False
+        since = {voice.own_person_id for voice in self._voices}
+        if self.person is not None:
+            since.add(self.person.id)
+        self.people_in_conversation &= since
+        self._epochs = {person_id: epoch for person_id, epoch in self._epochs.items() if person_id in since}
         self.created_memories.clear()
         self.memory_changes.clear()
-        self.people_in_conversation.clear()
         self.claimed_names.clear()
         self.last_utterance = ""
         self.history_owner = None
@@ -653,12 +682,7 @@ class ConversationState:
         self.routines.end()
         self.routines = RoutineTalk()
         self.turns.clear()
-        self._leave_a_mark()
-        self._epochs.clear()
-        self.turn_count += 1
         self.conversation += 1
-        # An identification still running belongs to the conversation that ended.
-        self._applied = self._heard
 
     def _leave_a_mark(self) -> None:
         """Let go of the voices heard until now, but not of the fact that their words may still come.

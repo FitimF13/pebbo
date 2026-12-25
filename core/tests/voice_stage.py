@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import threading
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
@@ -64,7 +65,8 @@ from pebbo.routines.storage import routine_book
 from pebbo.routines.structure import llm_structurer
 from pebbo.store import Store
 from pebbo.tools import builtin_tools
-from pebbo.voice import assistant, backchannel, floor, pipeline, turn_end
+from pebbo.voice import assistant, backchannel, floor, pipeline, timer_stop, turn_end
+from pebbo.voice import wake as wake_module
 from pebbo.voice.announce import Announcements, AnnouncementStartFrame, DiscreetTTSService
 from pebbo.voice.backchannel import SpokenTextMemory
 from pebbo.voice.floor import Floor
@@ -125,7 +127,8 @@ class Clock:
             late.cancel()
 
     def rules(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Put this clock where the pipeline measures and waits for the end of a turn."""
+        """Put this clock where the pipeline measures and waits for the end of a turn, where it
+        waits whether a stop word for a timer goes on, and where a goodbye ends the conversation."""
 
         class Waits:
             sleep, wait_for = self.sleep, self.wait_for
@@ -133,9 +136,9 @@ class Clock:
             def __getattr__(self, name: str) -> Any:
                 return getattr(asyncio, name)
 
-        for module in (turn_end, turn_analyzer_user_turn_stop_strategy, floor, backchannel):
+        for module in (turn_end, turn_analyzer_user_turn_stop_strategy, floor, backchannel, wake_module):
             monkeypatch.setattr(module, "time", self)
-        for module in (turn_analyzer_user_turn_stop_strategy, user_turn_controller):
+        for module in (turn_analyzer_user_turn_stop_strategy, user_turn_controller, timer_stop):
             monkeypatch.setattr(module, "asyncio", Waits())
 
 
@@ -412,6 +415,23 @@ class Stage:
         await self.stop_speaking(who, seconds)
         await self.transcript(text)
 
+    async def say_with_goodbye(self, who: int, text: str, kind: Kind) -> Callable[[], None]:
+        """Someone asks for something and says goodbye in the same sentence.
+
+        Pebbo has said its own goodbye by then, and still waits for the model's answer of this
+        kind. The result lets the model answer.
+        """
+        self.answer = "Tschüss!"
+        thinks = self.hold(kind)
+        await self.say(who, text)
+        await self.while_thinking(kind)
+        await self.until(lambda: "Tschüss!" in self.played and not self.speaking)
+        await self.handled()
+        if self.wake:  # The end of the goodbye has reached the wake strategy as well.
+            await self.until(lambda: self.state._parted)
+        self.answer = "Mach ich!"
+        return thinks.set
+
     def remind(self, text: str, allowed: Callable[[], bool] = lambda: True) -> asyncio.Future[Said]:
         """A private reminder is due. The result is what became of it."""
         assert self.announce is not None
@@ -497,6 +517,8 @@ class Stage:
 
         def conversation(store: Store, recognizer: SpeakerRecognizer | None) -> ConversationState:
             self.state = ConversationState(store, recognizer)
+            # No test here is about a late voice. The 0.6 s Pebbo waits may be too short on a busy computer.
+            self.state.settled = functools.partial(self.state.settled, 10)  # type: ignore[method-assign]
             return self.state
 
         monkeypatch.setattr(pipeline, "ConversationState", conversation)

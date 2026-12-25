@@ -8,17 +8,20 @@ else speaks, the conversation ends, a voice is deleted. The rules themselves are
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import pytest
 from fake_ollama import fake_ollama
 from test_floor import Play, Scene, ask_for_light
+from test_routine_chat import TEACH, light
 from test_turn_speakers import GUEST
 from voice_stage import LIGHT, Stage
 
 from pebbo.tools.mcp import DONE
 from pebbo.tools.registry import ToolContext, ToolResult
-from pebbo.voice.assistant import LEFT_UNDONE
+from pebbo.voice import assistant, pipeline, wake
+from pebbo.voice.assistant import LEFT_UNDONE, NO_YES_ANY_MORE
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
@@ -190,5 +193,336 @@ def test_what_was_left_undone_is_not_said_after_the_voice_was_deleted(play: Play
         await stage.silence()
         assert stage.lit() == 0
         assert "Morgen wird es schön." in stage.played and LEFT_UNDONE not in stage.played
+
+    play(scene)
+
+
+# After a goodbye (decision 161) ------------------------------------------------------------
+
+
+async def light_and_goodbye(stage: Stage) -> Callable[[], None]:
+    """Sara asks for the light and says goodbye. Pebbo has answered and still thinks about the light."""
+    stage.does(LIGHT)
+    return await stage.say_with_goodbye(stage.sara.id, f"{SWITCH_ON}, tschüss", "consent")
+
+
+@pytest.fixture
+def strategies(monkeypatch: pytest.MonkeyPatch) -> list[wake.PebboWakeStrategy]:
+    """The wake strategy of the scene, for what a body does without a word."""
+    made: list[wake.PebboWakeStrategy] = []
+
+    def strategy(**options: Any) -> wake.PebboWakeStrategy:
+        made.append(wake.PebboWakeStrategy(**options))
+        return made[-1]
+
+    monkeypatch.setattr(pipeline, "PebboWakeStrategy", strategy)
+    return made
+
+
+@pytest.mark.parametrize("caller", ["Sara", "Alex"])
+def test_a_new_call_after_the_goodbye_counts_with_its_own_voice(play: Play, caller: str) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await light_and_goodbye(stage)
+        conversation = stage.state.conversation
+        voice = stage.sara.id if caller == "Sara" else stage.alex.id
+        await stage.say(voice, f"Hey Pebbo, {SWITCH_ON}")
+        release()
+        await stage.silence()
+        # The light of the new sentence, asked for by whoever called. The one from before is not done.
+        assert stage.lit() == 1 and stage.played == ["Tschüss!", "Mach ich!", DONE]
+        assert stage.state.conversation == conversation + 1 and len(stage.state.turns) == 1
+        assert stage.state.person is not None and stage.state.person.name == caller
+        assert stage.state.surely(voice)
+
+    play(scene)
+
+
+def test_a_call_that_began_before_the_conversation_ended_counts_as_well(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await light_and_goodbye(stage)
+        conversation = stage.state.conversation
+        await stage.start_speaking()
+        stage.clock.stop()
+        await stage.clock.advance(10.1)  # Pebbo waits no longer.
+        await stage.handled()
+        await stage.until(lambda: stage.state.conversation == conversation + 1)
+        await stage.stop_speaking(stage.alex.id)
+        await stage.transcript(f"Hey Pebbo, {SWITCH_ON}")
+        release()
+        await stage.silence()
+        assert stage.lit() == 1 and stage.state.surely(stage.alex.id)
+
+    play(scene)
+
+
+def test_pebbo_waits_ten_seconds_from_the_end_of_its_goodbye(
+    play: Play, strategies: list[wake.PebboWakeStrategy], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not from the end of the person's goodbye and not from the start of its own."""
+    # The model's time runs in real time. It is not what this scene is about.
+    monkeypatch.setattr(assistant, "_CONSENT_TIMEOUT_SECONDS", 60.0)
+
+    async def scene(stage: Stage) -> None:
+        stage.does(LIGHT)
+        stage.answer = "Tschüss!"
+        goodbye = stage.slow["Tschüss!"] = asyncio.Event()
+        consent = stage.hold("consent")
+        await stage.say(stage.sara.id, f"{SWITCH_ON}, tschüss")
+        await stage.while_thinking("consent")
+        await stage.until(lambda: strategies[0]._goodbye is wake._Goodbye.ANSWERING)
+        conversation = stage.state.conversation
+        stage.clock.stop()
+        await stage.clock.advance(6)
+        goodbye.set()
+        await stage.until(lambda: strategies[0]._goodbye is wake._Goodbye.ANSWERED)
+        await stage.clock.advance(9.9)
+        await stage.handled()
+        assert strategies[0].leaving and stage.state.conversation == conversation
+        await stage.clock.advance(0.2)
+        await stage.handled()
+        await stage.until(lambda: stage.state.conversation == conversation + 1)
+        consent.set()
+        await stage.silence()
+        assert stage.lit() == 0 and stage.played == ["Tschüss!"]
+
+    play(scene)
+
+
+def test_words_from_before_the_goodbye_was_said_do_not_pass_with_the_next_call(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(LIGHT)
+        stage.answer = "Tschüss!"
+        stage.sentence_seconds = 0.6
+        consent = stage.hold("consent")
+        await stage.say(stage.sara.id, f"{SWITCH_ON}, tschüss")
+        await stage.while_thinking("consent")
+        await stage.until(lambda: stage.speaking)
+        # Someone speaks while Pebbo says goodbye. What they said is not understood in time.
+        await stage.start_speaking()
+        await stage.stop_speaking(GUEST)
+        await stage.until(lambda: not stage.speaking)
+        await stage.start_speaking()
+        await stage.stop_speaking(stage.sara.id)
+        await stage.transcript(f"Hey Pebbo, {SWITCH_ON}", last=False)
+        await stage.transcript("Und wie wird morgen eigentlich das Wetter?")
+        consent.set()
+        await stage.silence()
+        assert stage.lit() == 0
+        await light_goes_on(stage)
+
+    play(scene)
+
+
+@pytest.mark.parametrize(
+    "more", ["Danke", "Mhm", "Danke, tschüss", "Tschüss!", "Vielen lieben Dank", "Thank you"]
+)
+def test_thanks_and_echo_after_the_goodbye_change_nothing(play: Play, more: str) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await light_and_goodbye(stage)
+        conversation, turns = stage.state.conversation, len(stage.turns())
+        await stage.say(GUEST if more == "Tschüss!" else stage.sara.id, more)
+        assert stage.state.conversation == conversation
+        release()
+        await stage.silence()
+        await stage.until(lambda: stage.state.conversation == conversation + 1)
+        assert stage.lit() == 1 and stage.played == ["Tschüss!", DONE] and len(stage.turns()) == turns
+
+    play(scene)
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        "Nein",
+        "Stopp",
+        "Lass das Licht bitte aus",
+        # Pebbo's name at the end is no call.
+        "Tschüss Pebbo",
+        "Gute Nacht, Pebbo",
+        "Doch nicht, Pebbo",
+        "Nein danke, Pebbo",
+        "Good night, Pebbo",
+        "Never mind, Pebbo",
+        "No thanks, Pebbo",
+    ],
+)
+def test_a_stop_or_a_sentence_after_the_goodbye_ends_the_conversation(play: Play, more: str) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await light_and_goodbye(stage)
+        conversation, turns = stage.state.conversation, len(stage.turns())
+        await stage.say(stage.sara.id, more)
+        await stage.until(lambda: stage.state.conversation == conversation + 1)
+        release()
+        await stage.silence()
+        assert stage.lit() == 0 and stage.played == ["Tschüss!"] and len(stage.turns()) == turns
+        await light_goes_on(stage)
+
+    play(scene)
+
+
+def test_a_body_that_wakes_pebbo_after_the_goodbye_begins_a_new_conversation(
+    play: Play, strategies: list[wake.PebboWakeStrategy]
+) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await light_and_goodbye(stage)
+        conversation = stage.state.conversation
+        strategies[0].wake_up()
+        release()
+        await stage.silence()
+        assert stage.state.conversation == conversation + 1 and stage.lit() == 0
+        # Without the wake phrase.
+        await stage.say(stage.sara.id, SWITCH_ON)
+        await stage.silence()
+        assert stage.state.conversation == conversation + 1 and stage.lit() == 1
+
+    play(scene)
+
+
+def test_a_body_wakes_pebbo_when_a_short_silence_ended_the_conversation(
+    play: Play, strategies: list[wake.PebboWakeStrategy]
+) -> None:
+    """The conversation ends by itself while Pebbo still waits after the goodbye."""
+
+    async def scene(stage: Stage) -> None:
+        release = await light_and_goodbye(stage)
+        conversation, asleep = stage.state.conversation, strategies[0]
+        patient, asleep._timeout = asleep._timeout, 0.05
+        asleep._timeout_event.set()
+        await stage.until(lambda: stage.state.conversation == conversation + 1)
+        asleep._timeout = patient
+        asleep.wake_up()
+        release()
+        await stage.silence()
+        await stage.say(stage.sara.id, SWITCH_ON)
+        await stage.silence()
+        assert stage.state.conversation == conversation + 1 and stage.lit() == 1
+
+    play(scene)
+
+
+def test_a_goodbye_that_ended_the_conversation_is_no_half_of_a_call(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await light_and_goodbye(stage)
+        turns = len(stage.turns())
+        stage.clock.stop()  # Two halves of a call belong together for a few seconds.
+        await stage.say(stage.sara.id, "Gute Nacht, Pebbo")
+        await stage.say(stage.sara.id, "Gute Nacht")
+        release()
+        await stage.silence()
+        assert stage.played == ["Tschüss!"] and len(stage.turns()) == turns
+
+    play(scene)
+
+
+def test_a_greeting_from_before_the_end_is_no_half_of_a_call_but_one_after_it_is(
+    play: Play, strategies: list[wake.PebboWakeStrategy]
+) -> None:
+    async def scene(stage: Stage) -> None:
+        release = await light_and_goodbye(stage)
+        conversation, turns = stage.state.conversation, len(stage.turns())
+        stage.clock.stop()  # The two halves belong together for a few seconds.
+        await stage.say(stage.sara.id, "Hey")
+        release()
+        await stage.until(lambda: stage.state.conversation == conversation + 1)
+        await stage.say(stage.sara.id, "Pebbo")
+        await stage.silence()
+        assert stage.lit() == 1 and len(stage.turns()) == turns
+        await stage.clock.advance(20)  # Nothing said before belongs to it any more.
+        await stage.say(stage.sara.id, "Hey")
+        await stage.clock.advance(4.1)
+        await stage.say(stage.sara.id, "Pebbo")
+        assert strategies[0].asleep, "too far apart"
+        await stage.clock.advance(20)
+        stage.quiet()
+        await stage.say(stage.sara.id, "Hey")
+        await stage.clock.advance(3.9)
+        assert strategies[0].asleep
+        await stage.say(stage.sara.id, "Pebbo")
+        assert not strategies[0].asleep
+        await stage.silence()
+        # Without the wake phrase.
+        stage.does(LIGHT)
+        await stage.say(stage.sara.id, SWITCH_ON)
+        await stage.silence()
+        assert stage.lit() == 2
+
+    play(scene)
+
+
+def test_a_second_goodbye_into_pebbos_own_changes_nothing(
+    play: Play, strategies: list[wake.PebboWakeStrategy]
+) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(LIGHT)
+        stage.answer = "Tschüss!"
+        goodbye = stage.slow["Tschüss!"] = asyncio.Event()
+        consent = stage.hold("consent")
+        await stage.say(stage.sara.id, f"{SWITCH_ON}, tschüss")
+        await stage.while_thinking("consent")
+        await stage.until(lambda: strategies[0]._goodbye is wake._Goodbye.ANSWERING)
+        conversation, turns = stage.state.conversation, len(stage.turns())
+        await stage.say(stage.sara.id, "Tschüss")
+        goodbye.set()
+        await stage.until(lambda: "Tschüss!" in stage.played and not stage.speaking)
+        await stage.handled()
+        # Pebbo has said goodbye, so a sentence without a call reaches nobody.
+        await stage.say(stage.sara.id, "Wie wird morgen eigentlich das Wetter?")
+        await stage.until(lambda: stage.state.conversation == conversation + 1)
+        consent.set()
+        await stage.silence()
+        assert stage.lit() == 0 and stage.played == ["Tschüss!"] and len(stage.turns()) == turns
+
+    play(scene)
+
+
+@pytest.mark.parametrize("since", ["", "Danke"], ids=["", "someone speaks"])
+def test_an_introduction_with_a_goodbye_is_taken_up_with_the_voice_of_its_sentence(
+    play: Play, since: str
+) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(("introduce", {"name": "Tom"}))
+        release = await stage.say_with_goodbye(GUEST, "Hey Pebbo, ich bin Tom, tschüss", "decide")
+        if since:
+            await stage.say(stage.sara.id, since)
+        release()
+        await stage.silence()
+        claims = stage.store.voice_claims()
+        # Any new speech withdraws a name, with a goodbye and without one (decision 160).
+        assert [claim.claimed_name for claim in claims] == ([] if since else ["Tom"])
+        assert len(stage.played) == (1 if since else 2)
+
+    play(scene)
+
+
+def test_facts_and_reminders_asked_for_with_a_goodbye_are_kept(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(
+            ("remember", {"text": "Mag Quittenmus", "explicit": True}),
+            ("set_reminder", {"text": "Quittenmus einkochen", "in_minutes": 75}),
+        )
+        release = await stage.say_with_goodbye(
+            stage.sara.id,
+            "Merk dir das, und erinner mich ans Einkochen, tschüss",
+            "decide",
+        )
+        release()
+        await stage.silence()
+        assert "Mag Quittenmus" in [fact.text for fact in stage.store.memories(stage.sara.id)]
+        assert [reminder.text for reminder in stage.store.reminders()] == ["Quittenmus einkochen"]
+        assert stage.played[0] == "Tschüss!" and len(stage.played) > 1
+
+    play(scene)
+
+
+def test_no_question_about_a_routine_is_asked_after_a_goodbye(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        stage.does(TEACH, routine=light())
+        release = await stage.say_with_goodbye(
+            stage.sara.id, "Mach jeden Morgen um halb sieben das Küchenlicht an, tschüss", "structure"
+        )
+        release()
+        await stage.silence()
+        assert " ".join(stage.played) == f"Tschüss! {NO_YES_ANY_MORE}"
+        assert "active" not in stage.routines()
 
     play(scene)
