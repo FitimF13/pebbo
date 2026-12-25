@@ -436,12 +436,15 @@ def snapshot(
             unfinished.unlink(missing_ok=True)
     except BaseException as error:
         failed = "The database could not be copied. Nothing was changed."
-        try:
-            unfinished.unlink(missing_ok=True)
-            if named:  # Otherwise a file with that name belongs to someone else.
-                target.unlink(missing_ok=True)
-        except OSError:
-            failed += f" Delete what is left of the copy, it can hold credentials: {unfinished}"
+        left = []
+        # Without ``named`` a file with the final name belongs to someone else.
+        for name in (unfinished, target) if named else (unfinished,):
+            try:
+                name.unlink(missing_ok=True)
+            except OSError:
+                left.append(str(name))
+        if left:
+            failed += f" Delete what is left of the copy, it can hold credentials: {', '.join(left)}"
         if isinstance(error, sqlite3.Error | OSError):
             raise vault.VaultError(failed) from None
         raise
