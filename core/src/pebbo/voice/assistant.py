@@ -890,6 +890,8 @@ class PersonalContext(FrameProcessor):
         self._answers: _Part | None = None
         self._speaking = False
         self._context: LLMContext | None = None
+        # Whether the turn is still on its way to the language model.
+        self._underway = False
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -914,6 +916,7 @@ class PersonalContext(FrameProcessor):
 
     async def _handle_context(self, frame: LLMContextFrame, direction: FrameDirection) -> None:
         context = self._context = frame.context
+        self._underway = True
         messages = user_messages(context)
         self._turn = messages[-1] if messages else None
         spoken = None
@@ -988,6 +991,7 @@ class PersonalContext(FrameProcessor):
         self._let_go_of_removed(context)
         text = context_for(self._state.store, self._speaker, unsure=self._unsure, extra=extra)
         # Nothing waits from here to the push, so the model gets what was just put together.
+        self._underway = False
         self._note_what_pebbo_said()
         if new:
             if self._speaking:
@@ -1002,6 +1006,8 @@ class PersonalContext(FrameProcessor):
         """Whether the conversation, or the client's right to it, ended while Pebbo waited. Its turn
         is not handled any more."""
         if self._allowed is not None and not self._allowed():
+            if self._turn is not None:
+                self._state.drop_turn(self._turn)
             return True
         return self._turn is not None and not any(m is self._turn for m in context.get_messages())
 
@@ -1122,6 +1128,8 @@ class PersonalContext(FrameProcessor):
         Only a recognised person's conversation is kept. Guests' small talk is not, and neither
         is the conversation of someone who was removed, whoever has their number now.
         """
+        if self._underway:
+            self._gone(context)  # A turn that will be given up has to be known as such by now.
         self._let_go_of_removed(context)
         person = self._state.history_person()
         messages = self._with_speakers(context.get_messages(), person) if person is not None else []

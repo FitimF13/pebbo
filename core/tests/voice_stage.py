@@ -510,8 +510,10 @@ class Stage:
         monkeypatch.setattr(assistant, "_CONFIRMATION_PAUSE_SECONDS", 0.05)
         self.clock.rules(monkeypatch)
 
-        def conversation(store: Store, recognizer: SpeakerRecognizer | None) -> ConversationState:
-            self.state = ConversationState(store, recognizer)
+        def conversation(
+            store: Store, recognizer: SpeakerRecognizer | None, **client: Any
+        ) -> ConversationState:
+            self.state = ConversationState(store, recognizer, **client)
             return self.state
 
         monkeypatch.setattr(pipeline, "ConversationState", conversation)

@@ -191,6 +191,7 @@ async def run_conversation(
     on_wake_handler: Callable[[WakeHandler], None] | None = None,
     on_abort_handler: Callable[[AbortHandler], None] | None = None,
     allowed: Callable[[], bool] | None = None,
+    heard_out: Callable[[], bool] | None = None,
     pairing: str = "",
 ) -> None:
     """Run one conversation until the client disconnects.
@@ -205,7 +206,10 @@ async def run_conversation(
             its own, so that nothing private counts as played.
         allowed: Whether the client may still have something done, asked up to the moment a tool
             runs. Without it, as for the PC app, the end of the conversation is all that counts.
-        pairing: The hash of the client's token. An approval asked for here ends with it.
+        heard_out: Whether a sentence that was finished while ``allowed`` said yes still shows who
+            spoke, asked once its voice was compared. By default ``allowed`` decides that, too.
+        pairing: The hash of the client's token. An approval asked for here ends with it, and
+            nothing is kept of a conversation that was still running when it ended.
     """
     config = services.config
     device = services.device()
@@ -216,7 +220,9 @@ async def run_conversation(
     honest = HonestSpeech()
     floor = Floor()
     gate = ActionGate(floor)
-    state = ConversationState(services.store, services.recognizer)
+    state = ConversationState(
+        services.store, services.recognizer, allowed=allowed, heard_out=heard_out or allowed
+    )
     announcements = Announcements()
     announcements.on_over = spoken.private_over
     worker: PipelineWorker | None = None
@@ -264,6 +270,9 @@ async def run_conversation(
 
     def summarise(person: Person, messages: list[dict[str, Any]]) -> None:
         """Keep a short summary of a conversation for the person it belongs to."""
+        if pairing and not services.store.is_paired_by_hash(pairing):
+            logger.info("No conversation summary: the body was removed")
+            return
         keep_summary(services.store, person, messages)
 
     def end_conversation() -> None:

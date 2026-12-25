@@ -24,7 +24,7 @@ import pytest
 import uvicorn
 import websockets
 from clients import LOCAL_ADDRESS, LOCAL_URL, local_client
-from fastapi import WebSocket
+from fastapi import FastAPI, WebSocket
 from loguru import logger
 from pipecat.audio.vad.vad_analyzer import VADAnalyzer
 from pipecat.frames.frames import (
@@ -46,6 +46,7 @@ from pipecat.services.tts_service import TTSService
 from pipecat.workers.runner import WorkerRunner
 from test_players import LIST, PLAY
 from test_players import Home as Players
+from voice_stage import Clock
 
 from pebbo import clock
 from pebbo.access import SERVER_OPTIONS
@@ -54,6 +55,8 @@ from pebbo.config import VoiceConfig
 from pebbo.delivery import Allowed, Announcer, Assessment, Said, delivery_for
 from pebbo.devices import gateway, sessions
 from pebbo.devices.opus import OpusDecoder, OpusEncoder
+from pebbo.people.speaker import SpeakerRecognizer
+from pebbo.presence import presence_for
 from pebbo.reminders import ReminderScheduler
 from pebbo.routines.engine import RoutineScheduler
 from pebbo.routines.storage import routine_book
@@ -80,6 +83,11 @@ def packets(seconds: float, level: int = LOUD) -> list[bytes]:
     moments = np.arange(round(seconds * gateway.INPUT_RATE)) / gateway.INPUT_RATE
     tone = (np.sin(moments * 2 * np.pi * 440) * level).astype(np.int16)
     return OpusEncoder(gateway.INPUT_RATE).encode(tone.tobytes())
+
+
+def unreadable(*_arguments: object) -> Any:
+    """Stands in for a method of the database that cannot be asked right now."""
+    raise sqlite3.OperationalError("synthetic")
 
 
 async def until(done: Callable[[], bool], seconds: float = 10.0) -> None:
@@ -570,6 +578,24 @@ def test_a_new_pairing_with_the_same_number_inherits_nothing(scene: Callable[...
     scene(play)
 
 
+def test_a_body_does_not_wait_for_the_conversation_of_another_one_that_had_its_number(
+    scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sessions, "HANDOVER_SECONDS", 60.0)
+
+    async def play(core: Core) -> None:
+        core.stuck = asyncio.Event()
+        old = core.pair(1)
+        await core.talk(old)
+        await core.remove(old)
+        new = core.pair(2)
+        assert new.id == old.id
+        await core.talk(new)
+        assert len(core.sessions._busy) == 2 and gateway.is_online(core.store, new)
+
+    scene(play)
+
+
 def test_the_end_of_an_old_connection_does_not_touch_the_next_body(scene: Callable[..., None]) -> None:
     async def play(core: Core) -> None:
         old = core.pair(1)
@@ -606,12 +632,8 @@ def test_a_pairing_that_cannot_be_checked_ends_the_session(
 ) -> None:
     async def play(core: Core) -> None:
         line, talk = await core.talk(core.pair())
-
-        def broken(_device: Device) -> bool:
-            raise sqlite3.OperationalError("synthetic")
-
         with monkeypatch.context() as patch:
-            patch.setattr(core.store, "is_paired", broken)
+            patch.setattr(core.store, "is_paired", unreadable)
             assert await talk.transport.send_json({"type": "llm"}) is False
             assert await line.end() == sessions.FAILED
         assert len(line.sent) == 1
@@ -881,17 +903,35 @@ def test_a_conversation_that_fails_frees_its_place(
     scene(play)
 
 
+@pytest.mark.parametrize("voiceless", [False, True])
+def test_a_body_whose_pairing_cannot_be_looked_up_is_not_refused(
+    scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch, voiceless: bool
+) -> None:
+    """A refused handshake would tell it that its pairing is gone."""
+
+    async def play(core: Core) -> None:
+        device = core.pair()
+        with monkeypatch.context() as patch:
+            patch.setattr(core.store, "device_by_token", unreadable)
+            if voiceless:
+                patch.setitem(globals(), "_voice", lambda _core: None)
+            line = core.line(device)
+            line.say(HELLO)
+            assert await line.end() == sessions.FAILED
+        assert line.accepted and not line.sent and not core.conversations
+        assert not core.sessions._greeting
+        await core.talk(device)
+
+    scene(play)
+
+
 def test_a_core_that_cannot_note_the_connection_says_that_it_failed(
     scene: Callable[..., None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def play(core: Core) -> None:
         device = core.pair()
-
-        def broken(_device: Device) -> None:
-            raise sqlite3.OperationalError("synthetic")
-
         with monkeypatch.context() as patch:
-            patch.setattr(core.store, "touch_device", broken)
+            patch.setattr(core.store, "touch_device", unreadable)
             line = core.line(device)
             line.say(HELLO)
             with pytest.raises(sqlite3.OperationalError):
@@ -1199,13 +1239,30 @@ async def noted_actions(home: Home) -> list[str]:
     return notes
 
 
+async def end(home: Home, device: Device, line: Line, ending: str, bodies: int = 1) -> Line | None:
+    """End the session of ``line``. Returns the body's newer connection, if it has one."""
+    newer = None
+    if ending == "removed":
+        await home.remove(device)
+    elif ending == "replaced":
+        newer = await home.meet(device, bodies)
+    elif ending == "hung up":
+        line.hang_up()
+        await until(lambda: not home.sessions.online(device))
+    elif ending == "noticed by nobody":
+        assert home.store.remove_device(device.id)
+    elif ending == "unreadable":
+        home.store.is_paired = unreadable  # type: ignore[assignment, method-assign]
+    return newer
+
+
 MOMENTS = ["decision", "second look", "guard", "connecting"]
 
 
 @pytest.mark.parametrize("moment", MOMENTS)
 @pytest.mark.parametrize("ending", ["removed", "replaced", "noticed by nobody", "unreadable"])
 def test_nothing_is_done_for_a_session_that_ended(
-    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, moment: str, ending: str
+    homes: Callable[..., Home], moment: str, ending: str
 ) -> None:
     async def play() -> None:
         home = homes(moment)
@@ -1214,19 +1271,7 @@ def test_nothing_is_done_for_a_session_that_ended(
         await home.ask()
         await until(home.reached.is_set)
 
-        newer = None
-        if ending == "removed":
-            await home.remove(device)
-        elif ending == "replaced":
-            newer = await home.meet(device)
-        elif ending == "noticed by nobody":
-            assert home.store.remove_device(device.id)
-        else:
-
-            def broken(_device: Device) -> bool:
-                raise sqlite3.OperationalError("synthetic")
-
-            monkeypatch.setattr(home.store, "is_paired", broken)
+        newer = await end(home, device, line, ending)
         sent = list(line.sent)
         assert not home.registry.outcomes
         home.go.set()
@@ -1371,6 +1416,8 @@ class Clocks:
     """The timers of each conversation, by a clock a test can move on, and what they said."""
 
     def __init__(self) -> None:
+        # The clock of the pause after a stop word. It runs until a test stops it.
+        self.pause = Clock()
         self.passed = 0.0
         self.timers: list[LocalTimers] = []
         self.stops: list[TimerStop] = []
@@ -1409,7 +1456,7 @@ def clocks(monkeypatch: pytest.MonkeyPatch) -> Clocks:
     made = Clocks()
     monkeypatch.setattr(pipeline, "LocalTimers", made.made)
     monkeypatch.setattr(pipeline, "TimerStop", made.stop)
-    monkeypatch.setattr(timer_stop, "GO_ON_SECONDS", 0.3)
+    made.pause.rules(monkeypatch)
     return made
 
 
@@ -1422,21 +1469,6 @@ async def set_a_timer(home: Home, line: Line, clocks: Clocks) -> None:
     await home.ask()
     await until(lambda: clocks.lengths(-1) == [300])
     await until(lambda: {"type": "tts", "state": "stop"} in line.messages)
-
-
-async def end(home: Home, device: Device, line: Line, ending: str, bodies: int = 1) -> Line | None:
-    """End the session of ``line``. Returns the body's newer connection, if it has one."""
-    newer = None
-    if ending == "removed":
-        await home.remove(device)
-    elif ending == "replaced":
-        newer = await home.meet(device, bodies)
-    elif ending == "hung up":
-        line.hang_up()
-        await until(lambda: not home.sessions.online(device))
-    elif ending == "noticed by nobody":
-        assert home.store.remove_device(device.id)
-    return newer
 
 
 @pytest.mark.parametrize("ending", ["removed", "replaced", "hung up"])
@@ -1526,9 +1558,15 @@ def test_a_stop_word_for_a_timer_does_nothing_once_the_session_ended(
         line = await home.meet(device)
         await set_a_timer(home, line, clocks)
         # Pebbo waits whether the person goes on, and the session ends in that pause.
+        clocks.pause.stop()
         assert clocks.hears("Stopp den Timer")
+        await asyncio.sleep(0)  # The wait has begun.
         newer = await end(home, device, line, ending)
+        if ending in ("removed", "replaced"):
+            await line.end()  # The conversation has stopped, and with it the wait.
+        assert home.registry.outcomes == ["started"]
         sent = list(line.sent)
+        await clocks.pause.advance(timer_stop.GO_ON_SECONDS)
         await asyncio.wait_for(clocks.stops[0].settled(), 10)
         if ending == "never":
             assert home.registry.outcomes == ["started", "cancelled"] and clocks.lengths(0) == []
@@ -1650,6 +1688,199 @@ def test_a_routine_needs_the_session_for_its_yes_and_no_session_to_run(
         runs = await routines.tick(morning)
         assert [run.result for run in runs] == (["done"] if ending == "never" else [])
         assert home.switched == (1 if ending == "never" else 0)
+        await leave(home)
+
+    finish(play)
+
+
+# What a conversation says about people -------------------------------------------------
+
+
+class Comparing(SpeakerRecognizer):
+    """The real one with a stand-in for the voice model, to which everyone sounds like Sara.
+
+    The instance waits at the moment "comparing", in the thread of the comparison.
+    """
+
+    def __init__(self, home: Home) -> None:
+        self._store, self._home = home.store, home
+        self.compared = 0
+
+    def embed(self, samples: np.ndarray) -> np.ndarray:
+        self.compared += 1
+        self._home.hold("comparing")
+        return SARAS_VOICE
+
+
+SARAS_VOICE: np.ndarray = np.eye(8, dtype=np.float32)[0]
+
+
+class Known:
+    """Sara, whose voice an instance knows, and all it can note about her when she speaks."""
+
+    def __init__(self, home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.home, self.store = home, home.store
+        person = self.store.add_person("Sara", "adult")
+        self.store.save_voiceprint(person.id, SARAS_VOICE, 1)
+        self.voice = home.voice.recognizer = Comparing(home)
+        self.routines = RoutineScheduler(self.store, home.registry)
+        routine_book(self.store).add(
+            person.id,
+            "Ankunft",
+            "",
+            {"type": "arrive", "who": "anyone"},
+            [],
+            [{"type": "tool", "tool": "switch_light", "arguments": {}}],
+            cooldown_minutes=0,
+            daily_limit=5,
+            status="active",
+        )
+        self.id = person.id
+        # The state of each conversation, oldest first.
+        self.states: list[ConversationState] = []
+
+        def state(*arguments: Any, **options: Any) -> ConversationState:
+            self.states.append(ConversationState(*arguments, **options))
+            return self.states[-1]
+
+        monkeypatch.setattr(pipeline, "ConversationState", state)
+
+    def speaks(self) -> None:
+        """She said something for three seconds, in the first conversation."""
+        state = self.states[0]
+        state.identify_in_background(np.ones(3 * 16_000, dtype=np.float32), ticket=state.speech_began())
+
+    async def noted(self) -> tuple[str, str, int, int]:
+        """Where she is, whether she is there, from how many samples her voice is known, and how
+        many routines started because she came."""
+        await self.states[0].settled(10)
+        person = self.store.person(self.id)
+        assert person is not None
+        place = delivery_for(self.store).whereabouts.assess(self.id, epoch=person.voice_epoch).place
+        samples = self.store.voiceprints()[self.id][1]
+        return place, presence_for(self.store).status(self.id), samples, len(await self.routines.tick())
+
+
+NOTHING_NOTED = ("unknown", "unknown", 1, 0)
+ALL_NOTED = ("near", "near", 2, 1)
+
+
+@pytest.mark.parametrize("goodbye", [False, True])
+@pytest.mark.parametrize("ending", [*ENDINGS, "hung up and removed"])
+def test_a_voice_that_is_still_compared_when_the_session_ends(
+    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, ending: str, goodbye: bool
+) -> None:
+    async def play() -> None:
+        home = homes("comparing")
+        sara, device = Known(home, monkeypatch), home.pair()
+        line = await home.meet(device)
+        if goodbye:
+            sara.states[0].part_early()
+        sara.speaks()
+        await until(home.reached.is_set)
+        await end(home, device, line, "hung up" if ending == "hung up and removed" else ending)
+        if ending not in ("never", "noticed by nobody"):
+            await line.end()
+        if ending == "hung up and removed":
+            await home.remove(device)
+        home.go.set()
+        noted = await sara.noted()
+        if ending == "never":
+            assert noted == ALL_NOTED
+        elif ending == "hung up":
+            # She had finished her sentence. It counts as it does at the PC app: after a goodbye it
+            # belongs to the next conversation, before one only to where she is.
+            assert noted == (ALL_NOTED if goodbye else ("near", "unknown", 1, 0))
+        else:
+            assert noted == NOTHING_NOTED
+        await leave(home)
+
+    finish(play)
+
+
+@pytest.mark.parametrize("goodbye", [False, True])
+@pytest.mark.parametrize("ending", ["removed", "replaced", "hung up", "noticed by nobody"])
+def test_a_voice_that_is_heard_out_only_after_the_end_says_nothing(
+    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, ending: str, goodbye: bool
+) -> None:
+    async def play() -> None:
+        home = homes()
+        sara, device = Known(home, monkeypatch), home.pair()
+        line = await home.meet(device)
+        if goodbye:
+            sara.states[0].part_early()
+        await end(home, device, line, ending)
+        if ending != "noticed by nobody":
+            await line.end()
+        sara.speaks()
+        assert await sara.noted() == NOTHING_NOTED and sara.voice.compared == 0
+        await leave(home)
+
+    finish(play)
+
+
+def quoted(home: Home, person: Person) -> str:
+    """What the instance keeps about the conversations of ``person``."""
+    return " ".join(memory.text for memory in home.store.memories(person.id) if memory.kind == "summary")
+
+
+@pytest.mark.parametrize("ending", ["removed", "replaced", "hung up", "noticed by nobody"])
+def test_a_conversation_is_summarised_unless_its_body_was_removed(
+    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    async def play() -> None:
+        home = homes(tool="")
+        device, sara = home.pair(), home.store.add_person("Sara", "adult")
+        hear(monkeypatch, home, sara)
+        line = await home.meet(device)
+        await home.ask("Morgen besuche ich meine Tante in Bern.")
+        await until(lambda: bool(home.asked))
+        await end(home, device, line, ending)
+        line.hang_up()
+        await line.end()
+        await until(lambda: len(home.sessions._busy) == (1 if ending == "replaced" else 0))
+        assert ("Tante in Bern" in quoted(home, sara)) is (ending in ("replaced", "hung up"))
+        await leave(home)
+
+    finish(play)
+
+
+@pytest.mark.parametrize("noticed", ["by the sentence", "by the conversation"])
+@pytest.mark.parametrize("waits_for", ["the voice", "the devices"])
+@pytest.mark.parametrize("code", [sessions.REPLACED, sessions.NORMAL])
+def test_a_sentence_that_is_dropped_with_the_session_is_not_in_the_summary(
+    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, code: int, waits_for: str, noticed: str
+) -> None:
+    """Whether the sentence or the end of the conversation is first to notice."""
+
+    async def play() -> None:
+        home = homes("a wait", tool="")
+        device, sara = home.pair(), home.store.add_person("Sara", "adult")
+        hear(monkeypatch, home, sara)
+        line = await home.meet(device)
+        await home.ask("Morgen besuche ich meine Tante in Bern.")
+        await until(lambda: bool(home.asked))
+
+        async def wait(*_arguments: Any) -> list[str]:
+            if noticed == "by the sentence":
+                home.sessions._talking[device.id].end(code)
+                home.reached.set()
+            else:
+                await home.pause("a wait")
+            return []
+
+        if waits_for == "the voice":
+            monkeypatch.setattr(ConversationState, "settled", wait)
+        else:
+            monkeypatch.setattr(assistant.ActionAgent, "source_context", wait)
+        await home.ask("Übermorgen fahre ich mit dem Zug nach Chur.")
+        await until(home.reached.is_set)
+        if noticed == "by the conversation":
+            home.sessions._talking[device.id].end(code)
+        await line.end()
+        assert len(home.asked) == 1
+        kept = quoted(home, sara)
+        assert "Tante in Bern" in kept and "Chur" not in kept
         await leave(home)
 
     finish(play)
@@ -1909,6 +2140,31 @@ def _silent_strategy() -> Any:
 # Over a real connection ---------------------------------------------------------
 
 
+@contextlib.asynccontextmanager
+async def served(app: FastAPI) -> AsyncIterator[int]:
+    """The core behind its real server. Gives the port on 127.0.0.1."""
+    with socket.socket() as listening:
+        listening.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(app, **SERVER_OPTIONS))
+        serving = asyncio.create_task(server.serve([listening]))
+        try:
+            await until(lambda: server.started)
+            yield listening.getsockname()[1]
+        finally:
+            server.should_exit = True
+            await serving
+
+
+def dial(port: int, device: Device, token: str | None = None) -> Any:
+    """The WebSocket of a body, with its own token or another one."""
+    headers = {"Authorization": f"Bearer {token or device.token}", "Device-Id": device.device_id}
+    return websockets.connect(f"ws://127.0.0.1:{port}/xiaozhi/v1/", additional_headers=headers, proxy=None)
+
+
+def browser(port: int) -> httpx.AsyncClient:
+    return httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False)
+
+
 def test_removing_a_body_over_a_real_connection(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pipeline, "run_conversation", _converse)
 
@@ -1920,26 +2176,9 @@ def test_removing_a_body_over_a_real_connection(monkeypatch: pytest.MonkeyPatch)
             await serve(websocket, store, _voice(core))
 
         monkeypatch.setattr(gateway, "serve_body", body)
-        app = create_app(store=core.store)
-
-        with socket.socket() as listening:
-            listening.bind(("127.0.0.1", 0))
-            port = listening.getsockname()[1]
-            server = uvicorn.Server(uvicorn.Config(app, **SERVER_OPTIONS))
-            serving = asyncio.create_task(server.serve([listening]))
-            await until(lambda: server.started)
-            url, web = f"ws://127.0.0.1:{port}/xiaozhi/v1/", f"http://127.0.0.1:{port}"
-
-            def connect(device: Device) -> Any:
-                headers = {"Authorization": f"Bearer {device.token}", "Device-Id": device.device_id}
-                return websockets.connect(url, additional_headers=headers, proxy=None)
-
-            device, other = core.pair(1), core.pair(2)
-            async with (
-                connect(device) as wire,
-                connect(other) as big,
-                httpx.AsyncClient(base_url=web, trust_env=False) as owner,
-            ):
+        device, other = core.pair(1), core.pair(2)
+        async with served(create_app(store=core.store)) as port:
+            async with dial(port, device) as wire, dial(port, other) as big, browser(port) as owner:
                 for one in (wire, big):
                     await one.send(HELLO)
                     assert json.loads(await one.recv())["type"] == "hello"
@@ -1958,7 +2197,7 @@ def test_removing_a_body_over_a_real_connection(monkeypatch: pytest.MonkeyPatch)
                         await asyncio.wait_for(wire.recv(), 5)
                 assert closed.value.rcvd is not None and closed.value.rcvd.code == sessions.NOT_PAIRED
                 with pytest.raises(websockets.InvalidStatus) as refused:
-                    await connect(device)
+                    await dial(port, device)
                 assert refused.value.response.status_code == 403
 
                 await big.send(b"\0" * (SERVER_OPTIONS["ws_max_size"] + 1))
@@ -1966,8 +2205,6 @@ def test_removing_a_body_over_a_real_connection(monkeypatch: pytest.MonkeyPatch)
                     await asyncio.wait_for(big.recv(), 5)
                 assert closed.value.rcvd is not None and closed.value.rcvd.code == sessions.TOO_BIG
             await until(lambda: not core.sessions._busy)
-            server.should_exit = True
-            await serving
         core.store.close()
 
     asyncio.run(play())
@@ -1975,43 +2212,22 @@ def test_removing_a_body_over_a_real_connection(monkeypatch: pytest.MonkeyPatch)
 
 def test_a_core_without_voice_asks_a_paired_body_to_come_back_later() -> None:
     async def play() -> None:
-        store = Core().store
-        for number in (1, 2):
-            store.request_pairing(
-                f"02:00:00:00:00:0{number}", f"client-{number}", "box", f"00000{number}", 1e12
-            )
-        paired, removed = gateway.pair(store, "000001"), gateway.pair(store, "000002")
-        assert paired is not None and removed is not None
-        assert store.remove_device(removed.id)
-        with socket.socket() as listening:
-            listening.bind(("127.0.0.1", 0))
-            url = f"ws://127.0.0.1:{listening.getsockname()[1]}/xiaozhi/v1/"
-            server = uvicorn.Server(uvicorn.Config(create_app(store=store), **SERVER_OPTIONS))
-            serving = asyncio.create_task(server.serve([listening]))
-            await until(lambda: server.started)
-
-            def connect(token: str | None, device_id: str) -> Any:
-                headers = {"Authorization": f"Bearer {token}", "Device-Id": device_id}
-                return websockets.connect(url, additional_headers=headers, proxy=None)
-
+        core = Core()
+        paired, removed = core.pair(1), core.pair(2)
+        assert core.store.remove_device(removed.id)
+        async with served(create_app(store=core.store)) as port:
             for _again in range(2):
-                async with connect(paired.token, paired.device_id) as wire:  # The handshake succeeds.
+                async with dial(port, paired) as wire:  # The handshake succeeds.
                     with pytest.raises(websockets.ConnectionClosed) as closed:
                         await asyncio.wait_for(wire.recv(), 5)
                 assert closed.value.rcvd is not None and closed.value.rcvd.code == sessions.BUSY
-            for token, device_id in (
-                ("synthetic", paired.device_id),
-                (paired.token, removed.device_id),
-                (removed.token, removed.device_id),
-            ):
+            for device, token in ((paired, "synthetic"), (removed, paired.token), (removed, removed.token)):
                 with pytest.raises(websockets.InvalidStatus) as refused:
-                    await connect(token, device_id)
+                    await dial(port, device, token)
                 assert refused.value.response.status_code == 403
-            open_sessions = sessions.sessions_for(store)
-            assert not open_sessions._busy and not open_sessions._greeting and not open_sessions._talking
-            server.should_exit = True
-            await serving
-        store.close()
+            ours = core.sessions
+            assert not ours._busy and not ours._greeting and not ours._talking
+        core.store.close()
 
     asyncio.run(play())
 
@@ -2021,20 +2237,9 @@ def test_the_app_hands_the_session_down_to_the_tools(homes: Callable[..., Home])
 
     async def play() -> None:
         home = homes("decision")
-        app = create_app(voice=home.voice)
-        with socket.socket() as listening:
-            listening.bind(("127.0.0.1", 0))
-            port = listening.getsockname()[1]
-            server = uvicorn.Server(uvicorn.Config(app, **SERVER_OPTIONS))
-            serving = asyncio.create_task(server.serve([listening]))
-            await until(lambda: server.started)
+        async with served(create_app(voice=home.voice)) as port:
             device = home.pair()
-            headers = {"Authorization": f"Bearer {device.token}", "Device-Id": device.device_id}
-            url = f"ws://127.0.0.1:{port}/xiaozhi/v1/"
-            async with (
-                websockets.connect(url, additional_headers=headers, proxy=None) as wire,
-                httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False) as owner,
-            ):
+            async with dial(port, device) as wire, browser(port) as owner:
                 await wire.send(HELLO)
                 await until(lambda: bool(home.scheduler._speakers))
                 await home.ask()
@@ -2047,8 +2252,6 @@ def test_the_app_hands_the_session_down_to_the_tools(homes: Callable[..., Home])
                 home.go.set()
                 await until(lambda: bool(home.registry.outcomes))
                 assert home.registry.outcomes == ["revoked"] and home.switched == 0
-            server.should_exit = True
-            await serving
         await leave(home)
 
     finish(play)

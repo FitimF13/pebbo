@@ -199,7 +199,7 @@ class Approvals:
                 voice_epoch=context.voice_epoch,
             )
         except LookupError:
-            return ToolResult(ok=False, outcome="revoked")
+            return ToolResult(ok=False, outcome=REVOKED)
         if approval is None:
             self._refused(tool, verdict, requester.id, context.origin, "too many")
             return ToolResult(TOO_MANY, ok=False, outcome="refused")

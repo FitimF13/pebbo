@@ -97,6 +97,21 @@ class BodySession:
             self.end(NOT_PAIRED)
         return paired
 
+    def counts(self) -> bool:
+        """Whether a sentence that was finished in this session still says who was there.
+
+        It does while the session stands, and also after the body only hung up. It does not once
+        the body was removed, a newer connection took over or something failed.
+        """
+        if self.alive():
+            return True
+        if self._code != NORMAL:
+            return False
+        try:
+            return self._store.is_paired(self.device)
+        except sqlite3.Error:
+            return False
+
     def end(self, code: int = NORMAL) -> None:
         """End the session at once. The first reason counts. May be called from any thread."""
         if self._code is not None:
@@ -200,6 +215,11 @@ class BodySession:
             self._closing.cancel()
 
 
+def _same_pairing(one: Device, other: Device) -> bool:
+    """Not just the same number, which the database gives to a later body as well."""
+    return (one.id, one.token) == (other.id, other.token)
+
+
 class BodySessions:
     """The sessions of one instance's bodies."""
 
@@ -243,13 +263,13 @@ class BodySessions:
         return True
 
     async def _handover(self, session: BodySession) -> None:
-        """Wait a moment for the earlier conversations of this body to stop."""
+        """Wait a moment for the earlier conversations of this pairing to stop."""
         until = time.monotonic() + HANDOVER_SECONDS
         while not session.ended and (left := until - time.monotonic()) > 0:
             stopping = {
                 other.conversation
                 for other in self._busy
-                if other.device.id == session.device.id
+                if _same_pairing(other.device, session.device)
                 and other.conversation is not None
                 and not other.conversation.done()
             }
@@ -279,7 +299,7 @@ class BodySessions:
             session is not None
             and session.conversation is not None
             and not session.ended
-            and session.device.token == device.token
+            and _same_pairing(session.device, device)
         )
 
 

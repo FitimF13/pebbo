@@ -419,7 +419,13 @@ async def serve_body(websocket: WebSocket, store: Store, voice: VoiceServices | 
     Only a body without a valid pairing is refused before its WebSocket is accepted. Any other
     reason comes as a close code, so that a body never takes it for a missing pairing.
     """
-    device = _paired_body(websocket, store)
+    try:
+        device = _paired_body(websocket, store)
+    except sqlite3.Error as error:
+        logger.warning("The pairing of a body could not be looked up: {}", type(error).__name__)
+        await websocket.accept()
+        await websocket.close(code=FAILED)
+        return
     if device is None:
         logger.info("A body without a valid pairing tried to connect")
         await websocket.close(code=NOT_PAIRED)
@@ -504,6 +510,7 @@ async def _talk(session: BodySession, voice: VoiceServices) -> None:
                 on_abort_handler=aborted.append,
                 # Hearing and answering is not all that ends with the session: so does acting.
                 allowed=session.alive,
+                heard_out=session.counts,
                 pairing=hash_of_token(session.device.token or ""),
             ),
         )
