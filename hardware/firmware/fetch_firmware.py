@@ -49,6 +49,9 @@ STORAGE = "https://components-file.espressif.com"
 ARCHIVE_BYTES = 400 * 2**20
 UNPACKED_BYTES = 800 * 2**20
 UNPACKED_FILES = 20_000
+# What tarfile may read besides the content: for one entry, and for all of them. It keeps it all.
+HEADER_BYTES = 2**20
+HEADERS_BYTES = 40 * 2**20
 LIST_BYTES = 20 * 2**20
 SECONDS = 1800
 # For xiaozhi-esp32, which has about 6 MB.
@@ -110,25 +113,40 @@ def place(name: str) -> PurePosixPath:
 
 
 class Unzipped(gzip.GzipFile):
-    """tarfile reads the extra header of an entry at once, however long the archive says it is."""
+    """tarfile reads the extra headers of an entry whole, however long the archive says they are.
+
+    Some versions of Python read them at once and others in pieces. So what counts is how much
+    may still be read, and not how much is asked for in one go.
+    """
+
+    left = HEADER_BYTES
 
     def read(self, size: int | None = -1) -> bytes:
-        if size is None or not 0 <= size <= 2**20:
+        if size is None or not 0 <= size <= self.left:
             raise Refused("its archive has a header that is too long")
-        return super().read(size)
+        part = super().read(size)
+        self.left -= len(part)
+        return part
 
 
 def unpack(archive: IO[bytes], folder: Path) -> None:
     """Unpack files and folders, and nothing else."""
-    size = 0
+    size = headers = number = 0
     with Unzipped(fileobj=archive) as unzipped, tarfile.open(fileobj=unzipped, mode="r:") as tar:
-        for number, entry in enumerate(tar):
+        while entry := tar.next():
+            headers += HEADER_BYTES - unzipped.left
+            unzipped.left = HEADER_BYTES
+            if headers > HEADERS_BYTES:
+                raise Refused("its archive has headers that are too long")
+            if entry.size < 0:
+                raise Refused(f"its archive has an entry with a size below zero: {entry.name!r}")
             path = folder / place(entry.name)
             size += entry.size
             if size > UNPACKED_BYTES:
                 raise Refused("its archive is too large when unpacked")
             if number >= UNPACKED_FILES:
                 raise Refused("its archive has too many files")
+            number += 1
             if entry.isdir():
                 path.mkdir(parents=True, exist_ok=True)
                 continue
@@ -136,8 +154,10 @@ def unpack(archive: IO[bytes], folder: Path) -> None:
             if content is None:
                 raise Refused(f"its archive has an entry that is neither a file nor a folder: {entry.name!r}")
             path.parent.mkdir(parents=True, exist_ok=True)
+            unzipped.left = entry.size
             with path.open("xb") as file:  # Not a second time.
                 shutil.copyfileobj(content, file)
+            unzipped.left = HEADER_BYTES
 
 
 def fetch_component(name: str, locked: component_files.Locked, managed: Path) -> None:
@@ -310,6 +330,7 @@ def step(what: str, work: Callable[[], object]) -> None:
         http.client.HTTPException,
         subprocess.CalledProcessError,
         tarfile.TarError,
+        RecursionError,  # tarfile, for an entry with hundreds of headers.
         zlib.error,
         KeyError,
         TypeError,

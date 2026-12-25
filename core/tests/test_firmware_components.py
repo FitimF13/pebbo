@@ -1,5 +1,6 @@
 """The components of the body firmware against dependencies.lock, with synthetic ones."""
 
+import gzip
 import hashlib
 import inspect
 import io
@@ -740,11 +741,82 @@ def test_fetched_sources_are_checked_and_can_be_built_from(
         fetcher.fetch(folder)
 
 
-def test_a_header_that_would_fill_the_memory_is_not_read(fetcher: ModuleType, tmp_path: Path) -> None:
-    entry = tarfile.TarInfo("./src/three.c")
-    entry.pax_headers = {"comment": "x" * 2**21}
-    with pytest.raises(fetcher.Refused, match="too long"):
-        fetcher.unpack(io.BytesIO(archive(*GOOD, (entry.name, entry))), tmp_path / "component")
+def header(kind: bytes, size: int, name: str = "./header") -> bytes:
+    """The block in front of an entry or of an extra header, whatever size it states."""
+    entry = tarfile.TarInfo(name)
+    entry.type, entry.size = kind, size
+    return entry.tobuf(tarfile.GNU_FORMAT)
+
+
+def comment(size: int, number: int = 0) -> bytes:
+    """What is in an extra header of pax, in whole blocks."""
+    start = f"{size} comment{number}=".encode()
+    return start + b"x" * (size - len(start) - 1) + b"\n"
+
+
+def blocks(*parts: bytes) -> bytes:
+    """An archive written block by block, so that no version of tarfile decides what is in it."""
+    return gzip.compress(b"".join(parts) + bytes(1024))
+
+
+FILE = header(tarfile.REGTYPE, 0, "./src/one.c")
+SMALL = 2**18
+LONG_HEADERS = {
+    "for the next entry": blocks(header(tarfile.XHDTYPE, 2**21), comment(2**21), FILE),
+    "for all entries": blocks(header(tarfile.XGLTYPE, 2**21), comment(2**21), FILE),
+    "a long name": blocks(header(tarfile.GNUTYPE_LONGNAME, 2**21), b"x" * 2**21, FILE),
+    "a long target": blocks(header(tarfile.GNUTYPE_LONGLINK, 2**21), b"x" * 2**21, FILE),
+    "several for one entry": blocks(*[header(tarfile.XHDTYPE, SMALL), comment(SMALL)] * 5, FILE),
+    "of a later entry": blocks(FILE, header(tarfile.XHDTYPE, 2**21), comment(2**21), FILE),
+}
+
+
+@pytest.mark.parametrize("piece", [2**30, 2**20, 1000], ids=["at once", "in large pieces", "in small pieces"])
+@pytest.mark.parametrize("what", LONG_HEADERS)
+def test_a_header_that_would_fill_the_memory_is_not_read(
+    fetcher: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str, piece: int
+) -> None:
+    """Whether tarfile asks for a header at once or in pieces depends on the version of Python."""
+    received = 0
+
+    class Pieces(fetcher.Unzipped):  # type: ignore[misc, name-defined]
+        def read(self, size: int = -1) -> bytes:
+            nonlocal received
+            parts = []
+            while size > 0 and (part := super().read(min(size, piece))):
+                parts.append(part)
+                received += len(part)
+                size -= len(part)
+            return b"".join(parts)
+
+    monkeypatch.setattr(fetcher, "Unzipped", Pieces)
+    with pytest.raises(fetcher.Refused, match="a header that is too long"):
+        fetcher.unpack(io.BytesIO(LONG_HEADERS[what]), tmp_path / "component")
+    # What the entry before it took comes on top.
+    assert received <= fetcher.HEADER_BYTES + 1024
+
+
+def test_the_headers_of_all_entries_together_are_limited(
+    fetcher: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """tarfile keeps the headers of every entry until the end."""
+    folder = header(tarfile.DIRTYPE, 0, "./src")
+    entries = [
+        part
+        for number in range(6)
+        for part in (header(tarfile.XGLTYPE, SMALL), comment(SMALL, number), folder)
+    ]
+    fetcher.unpack(io.BytesIO(blocks(*entries)), tmp_path / "enough")
+    monkeypatch.setattr(fetcher, "HEADERS_BYTES", 2**20)
+    with pytest.raises(fetcher.Refused, match="headers that are too long"):
+        fetcher.unpack(io.BytesIO(blocks(*entries)), tmp_path / "too much")
+
+
+def test_a_size_below_zero_does_not_make_room_for_more(fetcher: ModuleType, tmp_path: Path) -> None:
+    archive_with_it = blocks(header(tarfile.DIRTYPE, -(2**40), "./src"), FILE)
+    # Newer versions of tarfile refuse it themselves.
+    with pytest.raises((fetcher.Refused, tarfile.TarError)):
+        fetcher.unpack(io.BytesIO(archive_with_it), tmp_path / "component")
 
 
 OUTSIDE = "../../../../outside.txt"
@@ -760,6 +832,10 @@ WRONG = {
     "a path from the root": Answer(archive(*GOOD, ("/outside.txt", "outside\n"))),
     "a path with a drive": Answer(archive(*GOOD, ("C:/outside.txt", "outside\n"))),
     "a path with backslashes": Answer(archive(*GOOD, ("..\\..\\outside.txt", "outside\n"))),
+    "hundreds of headers for one file": Answer(
+        blocks(*[header(tarfile.XHDTYPE, 512), comment(512)] * 900, FILE)
+    ),
+    "a header that is too long": Answer(LONG_HEADERS["for the next entry"]),
     "no archive": Answer(b"<html>Not today</html>"),
     "half an archive": Answer(archive(*GOOD)[:-40]),
     "a connection that ends": Answer(archive(*GOOD), cut=True),
