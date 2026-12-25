@@ -13,7 +13,7 @@ from pebbo import clock
 from pebbo.delivery import Said, delivery_for
 from pebbo.people.speaker import MATCH_THRESHOLD, Identification, best_match, merged, normalise
 from pebbo.reminders import ReminderScheduler, reminder_text
-from pebbo.store import LEGACY_SUMMARY, QUOTED_SUMMARY, Store
+from pebbo.store import LEGACY_SUMMARY, QUOTED_SUMMARY, Person, Store
 from pebbo.voice.session import ConversationState
 
 ZURICH = ZoneInfo("Europe/Zurich")
@@ -102,8 +102,7 @@ def test_voice_claims_link_known_names(store: Store) -> None:
 
     assert claim.person_id == sara.id
     assert stranger.person_id is None
-    taken = store.take_voice_claim(claim.id)
-    assert taken is not None and taken[1].shape == (4,)
+    assert store.reject_voice_claim(claim.id) and not store.reject_voice_claim(claim.id)
     assert [c.id for c in store.voice_claims()] == [stranger.id]
 
 
@@ -113,9 +112,9 @@ def test_conversation_state_switches_to_guest_and_back(store: Store) -> None:
     embedding = normalise(np.ones(8, dtype=np.float32))
 
     state.apply(Identification(None, 0.2, embedding))
-    assert state.is_guest and state.unknown_samples == 1
+    assert state.is_guest
     state.apply(Identification(alex.id, 0.6, embedding))
-    assert state.person == store.person(alex.id) and state.unknown_embedding is None
+    assert state.person == store.person(alex.id)
     state.reset()
     assert state.is_guest and not state.people_in_conversation
 
@@ -139,6 +138,8 @@ def test_the_conversation_history_belongs_to_the_recognised_person(store: Store)
     state = ConversationState(store, recognizer=None)
     state.people_in_conversation.add(sara.id)
     assert state.history_person() is None  # Only guests spoke so far.
+    state.person = sara
+    state.drop_ended()
     state.history_owner = sara.id
     assert state.history_person() == sara
     state.reset()
@@ -221,8 +222,16 @@ class LearningRecorder:
     def __init__(self) -> None:
         self.learned: list[int] = []
 
-    def learn(self, person_id: int, _embedding: np.ndarray) -> None:
-        self.learned.append(person_id)
+    def identify(self, _samples: np.ndarray) -> Identification:
+        return Identification(1, 0.6, normalise(np.ones(8, dtype=np.float32)))
+
+    def learn(self, person: Person, _embedding: np.ndarray) -> None:
+        self.learned.append(person.id)
+
+
+async def say_something(state: ConversationState) -> None:
+    state.identify_in_background(np.zeros(32_000, dtype=np.float32))
+    await state.settled(10)
 
 
 def test_young_voiceprints_learn_from_every_matching_turn(store: Store) -> None:
@@ -232,9 +241,9 @@ def test_young_voiceprints_learn_from_every_matching_turn(store: Store) -> None:
     embedding = normalise(np.ones(8, dtype=np.float32))
 
     store.save_voiceprint(alex.id, embedding, 1)
-    state.apply(Identification(alex.id, 0.6, embedding))
+    asyncio.run(say_something(state))
     assert recorder.learned == [alex.id]
 
     store.save_voiceprint(alex.id, embedding, 20)
-    state.apply(Identification(alex.id, 0.6, embedding))
+    asyncio.run(say_something(state))
     assert recorder.learned == [alex.id]

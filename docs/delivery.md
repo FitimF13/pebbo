@@ -1,6 +1,16 @@
 # Delivering reminders
 
-When a reminder becomes due, Pebbo decides whether to say it out loud or to hand it to the person's phone. This page describes the rules, the signals behind them, the phone outbox and the settings each person has (decision 108). The code is in `core/src/pebbo/delivery/`.
+When a reminder becomes due, Pebbo decides whether to say it out loud or to hand it to the person's phone. This page describes the rules, the signals behind them, the phone outbox and the settings each person has (decision 108). The code is in `core/src/pebbo/delivery/`. The sentences of a [short timer](features.md#timers) use the same path to the loudspeaker (`pebbo.voice.announce`), but none of these rules about people: a timer is nobody's, and its end never goes to a phone.
+
+## When a reminder is due
+
+A person gives a delay ("in 75 minutes") or a date and time. Either way the core stores one instant and confirms it in the household's time zone (`PEBBO_TIMEZONE`, decision 133).
+
+- **A delay** is real elapsed time. If the clocks change in between, the reminder still comes after 75 minutes.
+- **A date and time** is the household's local time, unless it carries an offset such as `+01:00` or `Z`. A date alone prompts for a time. To set a reminder for midnight, give the time explicitly. A valid offset identifies one instant, whatever zone the offset belongs to. Offset minutes and seconds must be between 00 and 59. Fractional offset seconds are accepted when they can be represented exactly in whole microseconds.
+- **A local time that does not exist or happens twice** because the clocks change is not guessed. Nothing is stored. Pebbo explains why without repeating the submitted time and asks for another time or for the number of hours from now.
+- **When a delay or an offset selects a clock time that happens twice**, Pebbo says whether it is before or after the clocks change. It does the same when confirming an existing reminder. Pending reminders on opposite sides of the repeated period are kept separate, even when they fall within the usual ten-minute duplicate window.
+- **The range** goes from the next moment to 366 days ahead, measured in elapsed time. Pebbo checks the upper limit before converting minutes into a duration, including the exact value when the minutes are given as decimal text. Anything outside the range, and anything that is no time or number, is refused and nothing is stored.
 
 ## The rule
 
@@ -27,9 +37,11 @@ The `cancel_reminder` tool takes `what` (a whole phrase from the task, ignoring 
 
 Punctuation counts as a word boundary. “Milk” matches both “Milk, eggs and bread” and “Buy milk”, but not “Buttermilk”. A few common words such as “the” and “und” cannot identify a task on their own. They still count inside a longer phrase. This is literal matching, so repeat the wording of the task if a paraphrase fails.
 
-Pebbo checks the request a second time for consent. The core keeps the pending list from before that wait. It checks access and the unique match again under the write lock, then reads back the change before confirming it (decision 135). A replacement with the same name cannot stand in for a reminder delivered in the meantime. A chat cancellation also needs the same phone and pairing at the write.
+Pebbo checks the request a second time for consent. Voice and phone chat keep the pending list from the start of the request, before anything is waited for. Under the write lock the core checks the unique match again, and that the phone's pairing still stands or that the voice which asked was not deleted since. It reads back the change before confirming it (decision 135). A replacement with the same name cannot stand in for a reminder delivered in the meantime. In the phone chat, a change made by an earlier message that is still being handled also stops the cancellation. Nothing is cancelled for a body that was removed while Pebbo decided, or because of a mere “yes” to an answer from an outside provider.
 
-The [chat](phone.md#how-the-chat-answers) and speech filters recognise common German and English claims such as “Die Erinnerung ist abgesagt” and “Cancelled.” They use wording patterns, so they can miss other phrasings or suppress a similar statement. They do not verify how the model interpreted the person's words.
+Only the tool confirms a cancellation. The [chat](phone.md#how-the-chat-answers) and speech filters drop what the model says about it itself, with the same rule as for [appointments](routines.md#calendar): if in doubt, the sentence goes. They use wording patterns, so they can miss other phrasings or suppress a similar statement. They do not verify how the model interpreted the person's words.
+
+If a rule makes `cancel_reminder` wait for [approval](approvals.md#who-approves), Pebbo asks for none, cancels nothing and refers to the app and the control centre.
 
 ## Where a person is
 
@@ -50,7 +62,7 @@ The signals:
 
 Signals live in memory only. Pebbo keeps the newest signal of each kind, no history and no locations, writes none of it to the database or the log, and forgets it on restart. After a restart every place is unknown until a new signal arrives. The away switch is a setting and survives a restart.
 
-Turning voice recognition off or on for a person, or resetting their voice, removes their voice signal, so their reminders go to the phone until Pebbo recognises them again. Speech that was still being checked at that moment cannot count for them any more. Removing a phone removes its signal and what it was shown. Removing a person removes their signals, settings and outbox, also for speech whose check finishes afterwards.
+Turning voice recognition off or on for a person, or resetting their voice, removes their voice signal, so their reminders go to the phone until Pebbo recognises them again. Speech that was still being checked at that moment cannot count for them any more. A voice signal belongs to the stored voice it matched and not to the person's number, which the database gives to the next person. Pebbo compares the two every time it asks the rule, so a deleted voice lets nothing be said from that moment on (decision 160). For the rest of the near window it silences Pebbo like any other voice, also towards the next person with that number and towards the same person after a reset, because whoever spoke may still be there. Removing a phone removes its signal and what it was shown. Removing a person removes their signals, settings and outbox, also for speech whose check finishes afterwards.
 
 This is separate from the presence that routines use for "when I leave" (see [routines](routines.md#presence)), which still follows the voice alone.
 
@@ -127,7 +139,7 @@ Earlier versions showed a phone every due reminder since its last acknowledgemen
 
 An urgent reminder is said during quiet hours too, and it reaches the phone at most one minute after it was said. Urgency never overrides privacy: an urgent reminder is still not said in front of others, when the person is away or when they turned speaking off.
 
-For now a reminder is marked urgent through the app API. Marking it by voice is not built yet.
+For now a reminder is marked urgent only through the app API. Neither the app nor the voice offers it yet.
 
 ## Settings per person
 
@@ -140,7 +152,7 @@ Each person has their own delivery settings:
 | Waiting time | 180 seconds | How long after a spoken reminder it also goes to the phone |
 | Away | off | The away switch, optionally with an end |
 
-Only the person's own paired phone can read and change them. The control centre has no route for it, because it has no sign-in and whoever sits at the computer must not redirect someone else's reminders. The core checks the token on every request, and looks the pairing up again in the same database step that reads or changes the outbox, the settings or a reminder. A phone that was removed while its request was under way gets `401`, also if another phone was paired in that moment.
+The phone app has them under [How Pebbo reaches you](phone.md#how-pebbo-reaches-you) (decision 164). Only the person's own paired phone can read and change them. The control centre has no route for it, because it has no sign-in and whoever sits at the computer must not redirect someone else's reminders. The core checks the token on every request, and looks the pairing up again in the same database step that reads or changes the outbox, the settings or a reminder. A phone that was removed while its request was under way gets `401`, also if another phone was paired in that moment.
 
 ## App API
 
@@ -167,7 +179,7 @@ Push notifications are not built yet. The router reports every change of an outb
 
 ## Limits
 
-- The phone gets due reminders only while the app is open, until push is built. The app shows the outbox and acknowledges what it shows, but has no screens for the settings, the away switch or urgency yet.
+- The phone gets due reminders only while the app is open, until push is built. The app shows the outbox and acknowledges what it shows, and has the settings and the away switch, but no way to mark a reminder urgent yet.
 - No relay exists yet, so nothing reports "away from home" except the away switch.
 - Urgency cannot be set by voice yet, and Pebbo's spoken confirmation of a new reminder does not say how it will be delivered.
 - A reminder cannot be acknowledged by voice. Every spoken reminder therefore also appears on the phone after the waiting time.
@@ -186,5 +198,7 @@ Push notifications are not built yet. The router reports every change of an outb
 ## Tests
 
 `core/tests/test_private_speech.py` runs reminders through the whole conversation pipeline, while Pebbo answers early and an action, a confirmation or a question is still to come. It also covers a stop, a yes or other words mixed with the reminder's echo, a reminder that holds a stop word itself, transcripts that come late and noise that never gets one.
+
+`core/tests/test_reminder_time.py` sets reminders through the tool registry around changes of the clocks by an hour and by half an hour, and follows them through the database, a restart and the router with a fake clock. It checks how each occurrence of a repeated time is confirmed and how close reminders on either side are kept separate. It also covers refused times, offsets, both ends of the range, invalid input, guests and cancelling.
 
 `core/tests/test_delivery.py` runs offline with the network guard, a fake clock and synthetic people. Voices enter through the pipeline's real speaker check and its callbacks, with a stand-in only for the voice model. Announcements pass the real three steps, in part with stand-ins around them and in part inside a running pipeline with a real speech service class and a real audio output class that make and take synthetic tones. Covered are: the four places; speech that is still going on, a guest, another person, a short, uncertain, overlong or dropped stretch and a failed, slow, hanging or late check, each on every body and in both orders with the person's clean sentence; the away switch; contradicting signals; quiet hours per household and per person across both daylight saving changes; urgency and the waiting time; two due reminders with a guest who speaks during the first; a guest who speaks during synthesis or playback while Pebbo sleeps, at the same or another body; a reminder behind an answer; a reminder that is interrupted, without audio, with failing synthesis, on a body that hangs, refuses audio, reports a stop or disconnects, and one that is too slow for the router; the model's context, the captions and the log after each of these; long texts and errors that quote a part of the text, through the real Pocket TTS service and the speech library's own code with a stand-in for the model, in the log at every level and in what the PC app is sent; an acknowledgement on the phone while the reminder is being said; speech that is no acknowledgement; acknowledgement by numbers from two phones at once, a sleeping phone and a phone that was removed or replaced during its request; removed people and reset voices with a check still under way; a person who is removed while their reminder waits or is being said, also when the next person and reminder get the same numbers at the same desk; concurrent runs; a crash between marking and speaking; a core that was off; reminders from before the outbox, also when the step stops half way; the settings API and its scoping; and a stand-in relay that reports "away from home". The app's tests (`apps/mobile/src/api/client.test.ts`) cover acknowledging more than 500 entries in parts.

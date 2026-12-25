@@ -6,9 +6,10 @@ registry while the language model answers, the registry checks the permissions, 
 tools' sentences are returned after the answer. Each phone keeps a short history of its
 own, so "vergiss das" still knows what "das" is.
 
-A conversation belongs to one pairing, named by the hash of the phone's token (decision 151).
-The database is asked whether that pairing still stands before a message is thought about,
-before each tool runs and before the answer goes out.
+A conversation belongs to one pairing, named by the hash of the phone's token (decisions 138 and 151).
+The chat reloads the person after waiting for an earlier message and after gathering context.
+Both model requests check access when their workers start and after connecting and any TLS
+handshake, before sending HTTP data. The chat checks again before each tool and before saving a turn.
 
 Routine tools and requests to clarify a cancellation replace the model's guess. A successful
 cancellation goes into actions with the other confirmations.
@@ -20,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -29,12 +29,16 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 from pipecat.processors.aggregators.llm_context import LLMContext
 
+from pebbo.calendars.storage import calendar_book
 from pebbo.config import VoiceConfig
 from pebbo.local_http import fetch
+from pebbo.providers.foreign import Foreign
+from pebbo.providers.service import providers_for
 from pebbo.routines.model import ROUTINE_TOOLS
 from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolRegistry, ToolResult
 from pebbo.voice.assistant import (
+    EMPTY_ANSWER,
     TRANSCRIPT_LEVEL,
     UNDECIDED,
     ActionAgent,
@@ -44,7 +48,7 @@ from pebbo.voice.assistant import (
 )
 from pebbo.voice.brevity import shorten
 from pebbo.voice.emotion import EMOTIONS, split_emotion
-from pebbo.voice.honesty import HonestSpeech
+from pebbo.voice.honesty import HonestSpeech, sentences
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speech_text import clean_for_speech
 from pebbo.voice.summary import withdraw_if_asked
@@ -55,8 +59,6 @@ if TYPE_CHECKING:
 # Messages of a phone's chat the model sees: the last five exchanges.
 HISTORY_MESSAGES = 10
 MAX_ANSWER_TOKENS = 200
-_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
-EMPTY_ANSWER = "Hm, dazu fällt mir gerade nichts ein."
 # Outcomes of tools that read out what the person asked for: appointments, the day, routines.
 ANSWERING_OUTCOMES = frozenset({"listed", "briefed", "tested", "empty"})
 # What the reply adds when something the model may have promised did not happen.
@@ -64,6 +66,10 @@ NOTHING_DONE = "Ob ich dafür etwas tun soll, konnte ich gerade nicht prüfen. G
 NOT_POSSIBLE = "Das kann ich noch nicht, getan habe ich dafür nichts."
 ONLY_THE_ROUTINE = "Sonst habe ich jetzt nichts getan."
 TRY_AGAIN = "Das konnte ich gerade nicht verarbeiten. Schreib es mir bitte noch einmal."
+ROLE_CHANGED = (
+    "Deine Rolle hat sich geändert. Ich kann die Antwort nicht zeigen. Was ich schon getan habe, bleibt "
+    "bestehen."
+)
 _NOTES = {"undecided": NOTHING_DONE, "unknown": NOT_POSSIBLE, "left_out": ONLY_THE_ROUTINE}
 
 
@@ -106,14 +112,21 @@ class ChatReply:
     actions: list[str]
 
 
-def complete(base_url: str, model: str, messages: list[dict[str, Any]]) -> str:
+def complete(
+    base_url: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    *,
+    allowed: Callable[[], bool] | None = None,
+) -> str:
     """Ask the model for Pebbo's answer, on this computer or a compute device at home.
 
     Like every request to the model, it goes straight to an address at home, without proxies
-    or redirects (see ``pebbo.local_http``). Raises ``OSError`` or ``ValueError``.
+    or redirects (see ``pebbo.local_http``). The chat supplies ``allowed`` to check its pairing
+    after connecting, before sending any HTTP data. Raises ``OSError`` or ``ValueError``.
     """
     body = {"model": model, "stream": False, "max_tokens": MAX_ANSWER_TOKENS, "messages": messages}
-    reply = json.loads(fetch(f"{base_url.rstrip('/')}/chat/completions", body, timeout=60))
+    reply = json.loads(fetch(f"{base_url.rstrip('/')}/chat/completions", body, timeout=60, allowed=allowed))
     return str(reply.get("choices", [{}])[0].get("message", {}).get("content") or "")
 
 
@@ -126,7 +139,7 @@ def honest_answer(text: str, allowed: list[str]) -> str:
     repeated = {" ".join(sentence.split()).lower() for sentence in allowed}
     kept = [
         "" if " ".join(sentence.split()).lower() in repeated else speech.filter(sentence)
-        for sentence in _SENTENCE_END.split(text.strip())
+        for sentence in sentences(text)
     ]
     return " ".join(sentence for sentence in kept if sentence).strip()
 
@@ -135,11 +148,9 @@ def _answers(name: str, result: ToolResult) -> bool:
     """Whether a tool's sentence is the answer itself, so the model's own answer is dropped."""
     if not result.say:
         return False
-    return (
-        name in ROUTINE_TOOLS
-        or (name == "cancel_reminder" and not result.ok)
-        or (result.ok and result.outcome in ANSWERING_OUTCOMES)
-    )
+    if name in ("delete_event", "cancel_reminder"):
+        return not result.ok
+    return name in ROUTINE_TOOLS or (result.ok and result.outcome in ANSWERING_OUTCOMES)
 
 
 def _open_note(state: ConversationState, person: Person) -> str:
@@ -159,6 +170,8 @@ class _Session:
     # numbers of removed phones and people away again, a token is never given out twice.
     pairing: str
     history: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=HISTORY_MESSAGES))
+    # Which of the answers a provider gave. What decides never gets those.
+    foreign: Foreign = field(default_factory=Foreign)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -184,15 +197,14 @@ class TextChat:
         session = self._sessions.get(phone_id)
         return list(session.history) if session else []
 
-    def _paired(self, phone_id: int, person: Person, pairing: str) -> bool:
-        """Whether the token still belongs to this phone and this person, as the database has it now."""
+    def _paired_person(self, phone_id: int, person_id: int, pairing: str) -> Person | None:
+        """The person as stored now, only while the original token still belongs to this phone and person."""
+        person = self._store.person(person_id)
+        # Check the token last. A removed person's number can already belong to someone else.
         phone = self._store.phone_by_token_hash(pairing)
-        return (
-            phone is not None
-            and phone.id == phone_id
-            and phone.person_id == person.id
-            and self._store.person(person.id) is not None
-        )
+        if phone is None or phone.id != phone_id or phone.person_id != person_id:
+            return None
+        return person
 
     def drop_unpaired(self) -> None:
         """Forget the conversations of phones that are gone, for example with their person."""
@@ -207,7 +219,8 @@ class TextChat:
         thinks: then no tool runs any more, nothing is kept and no answer goes out.
         """
         self.drop_unpaired()
-        if not self._paired(phone_id, person, pairing):
+        person_id = person.id
+        if self._paired_person(phone_id, person_id, pairing) is None:
             raise NotPaired
         session = self._sessions.get(phone_id)
         if session is None or session.pairing != pairing:
@@ -216,53 +229,95 @@ class TextChat:
             session = _Session(state, pairing)
             self._sessions[phone_id] = session
 
-        def paired() -> bool:
-            return self._paired(phone_id, person, pairing)
+        def current_person() -> Person | None:
+            if session.state.ended:
+                return None
+            return self._paired_person(phone_id, person_id, pairing)
 
+        def require_pairing() -> Person:
+            current = current_person()
+            if current is None:
+                # The same phone number may already have a new conversation.
+                if self._sessions.get(phone_id) is session:
+                    self.forget(phone_id)
+                raise NotPaired
+            return current
+
+        def allowed() -> bool:
+            # A model request can carry device states restricted to the role that read them.
+            current = current_person()
+            return current is not None and current.role == person.role
+
+        # A previous message or a context source may keep this request waiting.
+        calendar = calendar_book(self._store).view(person)
+        reminders = self._store.pending_reminders(person)
         async with session.lock:
             state = session.state
             # An earlier message of this phone may have held the lock for a while.
-            if state.ended or not paired():
-                raise NotPaired
+            person = require_pairing()
             state.person = person
             state.people_in_conversation.add(person.id)
             logger.log(TRANSCRIPT_LEVEL, "App message: {}", text)
             withdraw_if_asked(self._store, person, text)
-            messages = [*session.history, {"role": "user", "content": text}]
+            turn = {"role": "user", "content": text}
+            messages = [*session.history, turn]
             model = self._model()
             agent = ActionAgent(
                 state,
                 model.base_url,
                 model.decision_model,
                 self._registry,
-                allowed=paired,
+                allowed=allowed,
                 origin=f"phone:{phone_id}",
                 pairing=pairing,
             )
-            initial: list[Any] = [dict(message) for message in messages]
+            initial: list[Any] = [dict(message) for message in session.foreign.marked(messages)]
             context = LLMContext(messages=initial)
             extra = await agent.source_context(person)
+            current = require_pairing()
+            if current.role != person.role:
+                extra = []  # Sources may have included devices only the owner can see.
+            person = state.person = current
             refresh(context, context_message(state, extra=extra, channel="app"))
             prompt = [dict(message) for message in context.get_messages() if isinstance(message, dict)]
-            # Deciding and answering run at the same time, as in the voice conversation.
-            results, answer = await asyncio.gather(
-                agent.act(person, messages),
-                asyncio.to_thread(complete, model.base_url, model.model, prompt),
-                return_exceptions=True,
+
+            def write_answer() -> str:
+                # Check after the wait, leaving forget() to the event loop instead of this worker.
+                if not allowed():
+                    raise PermissionError
+                return complete(model.base_url, model.model, prompt, allowed=allowed)
+
+            from_outside = False
+
+            async def answering() -> tuple[str, str]:
+                nonlocal from_outside
+                # The one place before the model at home gets the question (decision 166).
+                asked = await providers_for(self._store).ask(person, text, allowed=allowed)
+                from_outside = bool(asked.answer)
+                return asked.answer or await asyncio.to_thread(write_answer), asked.note
+
+            decided_by = agent.act(
+                person,
+                session.foreign.left_out(messages),
+                after_foreign=session.foreign.just_answered(messages),
+                calendar=calendar,
+                reminders=reminders,
             )
-            if state.ended or not paired():
-                if self._sessions.get(phone_id) is session:
-                    self.forget(phone_id)
-                raise NotPaired
+
+            # Deciding and answering run at the same time, as in the voice conversation.
+            answered, results = await asyncio.gather(answering(), decided_by, return_exceptions=True)
+            if require_pairing().role != person.role:
+                return ChatReply(ROLE_CHANGED, "neutral", [])
             if isinstance(results, BaseException):
                 logger.warning("The action agent failed for the app: {}", type(results).__name__)
                 results = [("decision", UNDECIDED)]
-            if isinstance(answer, BaseException):
-                logger.warning("The language model did not answer the app: {}", type(answer).__name__)
+            if isinstance(answered, BaseException):
+                logger.warning("The language model did not answer the app: {}", type(answered).__name__)
                 if not any(result.say for _name, result in results):
-                    raise ChatUnavailable from answer
+                    raise ChatUnavailable from answered
                 # The tools did run. An error would make the person ask for the same thing twice.
-                answer = ""
+                answered = "", ""
+            answer, outside_note = answered
             actions = confirmation_sentences(results)
             emotion, rest = split_emotion(answer)
             # The same cleaning as before speech: no stage directions, emojis or markdown.
@@ -274,6 +329,8 @@ class TextChat:
                 answer_text = " ".join(answers)
                 actions = [sentence for sentence in actions if sentence not in answers]
             notes = [_NOTES[r.outcome] for _name, r in results if not r.say and r.outcome in _NOTES]
+            if outside_note and answer_text and not answers:
+                notes.append(outside_note)
             waiting = "" if answers else _open_note(state, person)
             if waiting:
                 if NOTHING_DONE in notes:
@@ -283,7 +340,11 @@ class TextChat:
             actions += [note for note in notes if note not in actions]
             if not answer_text and not actions:
                 answer_text = EMPTY_ANSWER
-            session.history.append({"role": "user", "content": text})
             said = " ".join([answer_text, *actions]).strip()
+            if require_pairing().role != person.role:
+                return ChatReply(ROLE_CHANGED, "neutral", [])
+            if from_outside and answer_text and not answers:
+                session.foreign.note(turn, answer_text)
+            session.history.append(turn)
             session.history.append({"role": "assistant", "content": said})
             return ChatReply(answer_text, emotion if emotion in EMOTIONS else "neutral", actions)

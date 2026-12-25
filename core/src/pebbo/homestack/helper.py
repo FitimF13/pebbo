@@ -1,0 +1,99 @@
+"""What is known about the container that makes or restores a snapshot, once its command is gone.
+
+Docker's engine runs that container, so it can go on after the command that asked for it gave up
+or was ended, and it can even begin afterwards. The lock of :mod:`pebbo.homestack.lock` does not
+reach it. Two things do:
+
+- It works only with a permit, a file in the stack's folder that it takes before it touches the data
+  (``container/snapshot.py``). Whoever wants to start a service takes an unused permit back first.
+  Only one of the two can succeed: either the container began, or it never will.
+- Once it began, Docker lists it until it has ended. The permit names the engine to ask.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import secrets
+import time
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+
+from pebbo import files
+from pebbo.homestack.container.snapshot import PERMIT, PERMIT_NAME, permit_details, remove, taken_by
+from pebbo.homestack.layout import publish
+
+
+@dataclass(frozen=True)
+class Permit:
+    """A permit that was neither used up nor taken back."""
+
+    path: Path
+    # Whether the container began. It removes the permit when it has finished.
+    begun: bool
+    work: str = ""
+    endpoint: str = ""
+    project: str = ""
+
+
+def issue(directory: Path, work: str, endpoint: str, project: str) -> str:
+    """Allow one container to work on the data. Returns the permit's name for its command line."""
+    name = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(8)}"
+    text = json.dumps({"work": work, "endpoint": endpoint, "project": project})
+    publish(directory / (PERMIT + name), text)
+    return name
+
+
+def _paths(directory: Path) -> list[Path]:
+    """The permits' files. None in a folder that does not exist yet."""
+    try:
+        names = sorted(path for path in directory.iterdir() if path.name.startswith(PERMIT))
+        return [path for path in names if PERMIT_NAME.fullmatch(path.name.removeprefix(PERMIT))]
+    except FileNotFoundError:
+        return []
+
+
+def left(directory: Path) -> list[Permit]:
+    """The permits of snapshots and restores that did not finish, as far as anyone knows."""
+    found = []
+    for path in _paths(directory):
+        begun = taken_by(path).exists()
+        try:
+            details = permit_details(path)
+        except FileNotFoundError:
+            continue  # Used up in this moment.
+        except (OSError, ValueError):
+            found.append(Permit(path, begun=True))
+            continue
+        found.append(Permit(path, begun, *details))
+    return found
+
+
+def withdraw(directory: Path) -> list[Permit]:
+    """Take back every permit whose container has not begun. Returns those whose container has.
+
+    Raises:
+        OSError: A permit cannot be taken back, so its container may still begin.
+    """
+    wait = files.FileWait()
+    for permit in left(directory):
+        if permit.begun:
+            continue
+        path = permit.path
+        try:
+            # Refused on Windows for a moment while a folder of the same name is being removed.
+            files.retry(partial(taken_by(path).mkdir, mode=0o700), wait)
+        except FileExistsError:
+            continue  # Its container began, or an earlier command was ended right here.
+        with contextlib.suppress(OSError):  # As long as the folder is there, nothing can begin.
+            files.retry(partial(remove, path), wait)
+    return left(directory)
+
+
+def clear(permits: list[Permit]) -> None:
+    """Remove the permits of containers that are known to have ended."""
+    wait = files.FileWait()
+    for permit in permits:
+        with contextlib.suppress(OSError):
+            files.retry(partial(remove, permit.path), wait)

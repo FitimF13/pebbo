@@ -13,9 +13,17 @@ from voice_stage import Stage
 
 from pebbo import clock
 from pebbo.chat import ChatModel, NotPaired, TextChat
+from pebbo.devices import gateway
 from pebbo.store import Phone, Store
 from pebbo.tools import builtin_tools
-from pebbo.tools.registry import GUEST_UNKNOWN, VOICE_UNSURE, Consent, ToolContext, ToolResult
+from pebbo.tools.registry import (
+    GUEST_UNKNOWN,
+    TOOL_CHANGED,
+    VOICE_UNSURE,
+    Consent,
+    ToolContext,
+    ToolResult,
+)
 from pebbo.voice.assistant import ActionAgent
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.session import ConversationState
@@ -163,7 +171,9 @@ def test_no_success_if_the_update_did_not_change_a_row(store: Store, trigger: st
     assert store.reminders() == [task]
 
 
-@pytest.mark.parametrize("change", ["delivered", "duplicate", "replaced", "revoked", "voice off"])
+@pytest.mark.parametrize(
+    "change", ["delivered", "duplicate", "replaced", "revoked", "voice off", "voice deleted"]
+)
 def test_the_original_choice_must_still_stand(store: Store, change: str) -> None:
     alex = store.add_person("Alex", "adult")
     task = store.add_reminder(alex.id, "Parcel", due(13))
@@ -183,13 +193,17 @@ def test_the_original_choice_must_still_stand(store: Store, change: str) -> None
             assert (mia.id, replacement.id) == (alex.id, task.id)
         elif change == "revoked":
             allowed = False
-        else:
+        elif change == "voice off":
             store.update_person(alex.id, voice_enabled=False)
+        else:
+            store.reset_voice(alex.id)
         return "given"
 
     context = ToolContext(store, alex, origin="voice", consent=consent, allowed=lambda: allowed)
     result = cancel(context, what="Parcel")
-    assert not result.ok and result.outcome == ("revoked" if change == "revoked" else "changed")
+    assert not result.ok and result.outcome == (
+        "changed" if change in ("delivered", "duplicate") else "revoked"
+    )
     assert all(r.status != "cancelled" for r in store.reminders(pending_only=False))
 
 
@@ -248,6 +262,79 @@ def test_unpairing_during_consent_stops_the_chat_and_the_cancellation(store: Sto
     # Even a caller that missed the revocation cannot write under the old pairing.
     stale = ToolContext(store, alex, origin=f"phone:{phone.id}", pairing="pairing")
     assert not cancel(stale, what="Parcel").ok and store.reminders() == [task]
+
+
+def test_chat_binds_the_choice_before_it_waits_for_anything(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alex = store.add_person("Alex", "adult")
+    task = store.add_reminder(alex.id, "Parcel", due(13))
+    phone = pair(store, alex.id)
+
+    async def replaced(*_: Any) -> list[str]:
+        """Reading the context takes a moment, in which the reminder is delivered and planned again."""
+        if store.reminders() == [task]:
+            store.mark_delivered(task.id)
+            store.add_reminder(alex.id, "Parcel", due(14))
+        return []
+
+    def brain(kind: Kind, _body: dict[str, Any]) -> dict[str, Any]:
+        if kind == "decide":
+            return tool_calls(("cancel_reminder", {"what": "Parcel"}))
+        return verdict("bitte") if kind == "consent" else words("Cancelled.")
+
+    monkeypatch.setattr(ActionAgent, "source_context", replaced)
+    with fake_ollama(brain) as model:
+        chat = TextChat(store, lambda: ChatModel(f"{model.url}/v1", "test", "test"))
+        reply = asyncio.run(chat.reply(phone.id, alex, "Cancel my parcel reminder.", "pairing"))
+    assert reply.answer == TOOL_CHANGED and not reply.actions
+    assert [r.due_at for r in store.reminders()] == [due(14)]
+
+
+def test_a_call_without_its_selection_cancels_nothing(store: Store) -> None:
+    """An approval would run the tool later and directly, with the words alone."""
+    alex = store.add_person("Alex", "adult")
+    task = store.add_reminder(alex.id, "Parcel", due(13))
+    tool = builtin_tools().get("cancel_reminder")
+    assert tool is not None
+    context = ToolContext(store, alex, origin="approval:1", requester=alex)
+
+    async def approved() -> ToolResult:
+        return await tool.run(context, {"what": "Parcel"})
+
+    result = asyncio.run(approved())
+    assert not result.ok and result.say == tool.not_approvable and store.reminders() == [task]
+
+
+@pytest.mark.parametrize("moment", ["never", "decide", "consent"])
+def test_a_removed_body_cancels_nothing(monkeypatch: pytest.MonkeyPatch, moment: str) -> None:
+    """The real voice pipeline, with the right to act that a body's session hands down."""
+
+    async def scene() -> None:
+        stage = Stage(model, wake=False)
+        stage.store.request_pairing("02:00:00:00:00:01", "client-1", "box", "000001", 1e12)
+        body = gateway.pair(stage.store, "000001")
+        assert body is not None
+        stage.allowed = lambda: stage.store.is_paired(body)
+        async with stage.running(monkeypatch):
+            task = stage.store.add_reminder(stage.sara.id, "Tee", due(13))
+            stage.does(("cancel_reminder", {"what": "Tee"}), consent="bitte")
+            kind: Kind = "consent" if moment == "consent" else "decide"
+            go_on = stage.hold(kind)
+            await stage.say(stage.sara.id, "Sag die Erinnerung an Tee ab.")
+            await stage.while_thinking(kind)
+            if moment != "never":
+                assert stage.store.remove_device(body.id)
+            go_on.set()
+            await stage.silence()
+            said = " ".join(stage.played)
+            if moment == "never":
+                assert not stage.store.reminders() and "Erinnerung gelöscht: Tee." in said
+            else:
+                assert stage.store.reminders() == [task] and "gelöscht" not in said
+
+    with fake_ollama(lambda _kind, _body: {}) as model:
+        asyncio.run(scene())
 
 
 @pytest.mark.parametrize(
@@ -378,16 +465,19 @@ def test_cancellation_claims_and_ordinary_conversation() -> None:
         "Your tea reminder has been deleted.",
         "The reminder is now cancelled.",
         "The reminder for tomorrow has been cancelled.",
+        # Pebbo has no source for such news, and in the answer to a request to cancel something they
+        # sound like a confirmation. A missing sentence does less harm than a false one (decision 136).
+        "Das Konzert ist abgesagt.",
+        "Ich habe das Konzert abgesagt.",
+        "The train was cancelled.",
     ):
         assert not speech.speak(claim) and not speech.filter(claim), claim
     assert speech.speak("Die Erinnerung ist,")
     assert not speech.speak("wie gewünscht, abgesagt.")
     for answer in (
-        "Das Konzert ist abgesagt.",
-        "Ich habe das Konzert abgesagt.",
+        "Ich habe gehört, dass du abgesagt hast.",
         "Ist deine Erinnerung abgesagt?",
         "Die Erinnerung ist nicht abgesagt.",
-        "The train was cancelled.",
         "Is your reminder cancelled?",
         "I haven't cancelled your reminder.",
         "The reminder has not been cancelled.",
@@ -396,10 +486,24 @@ def test_cancellation_claims_and_ordinary_conversation() -> None:
         assert speech.speak(answer) == speech.filter(answer) == answer
 
 
-def test_a_real_confirmation_cannot_authorise_a_later_guess() -> None:
+@pytest.mark.parametrize("done", ["Erinnerung gelöscht: Tee.", "Termin gelöscht: Tee, morgen um 09:00."])
+def test_a_real_confirmation_cannot_authorise_a_later_guess(done: str) -> None:
     speech = HonestSpeech()
-    done = "Erinnerung gelöscht: Tee."
-    speech.allow(done)
-    assert speech.speak(done) == done
+    both = f"Ich erinnere dich morgen um 08:00: Brot. {done}"
+    # Reminders that are still to be read out, whatever their tasks are about.
+    waiting = [
+        "Das Konzert ist abgesagt: Karten zurückgeben.",
+        f"Sara, ich soll dich erinnern: {done}",
+        f"Sara, du hattest eine Erinnerung für heute um 08:00: {done}",
+    ]
+    for text in (done, both, *waiting):
+        speech.allow(text)
+    assert speech.speak(done) == done and speech.speak(both) == both
     speech.allow_claims(False)
-    assert not speech.speak(done)
+    assert not speech.speak(both)
+    assert [speech.speak(text) for text in waiting] == waiting
+
+    alone = HonestSpeech()
+    alone.allow(done)
+    alone.allow_claims(False)
+    assert not alone.speak(done) and not alone.filter(done)
