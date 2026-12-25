@@ -358,6 +358,9 @@ def _meant(
     facts = [m for m in (*gone, *facts) if request.permits(m.text) and not request.protects(m.text)]
     facts = [m for m in facts if not _said(m, remembers)]
     about = [m for m in facts if request.covers(m.text)]
+    # A fact with the very word ("Kennt viele Fussballer") rather than one that only has a part of it
+    # ("Spielt Fussball"), whichever the agent named (issue 141).
+    about = [m for m in about if request.states(m.text) or content_words(m.text) & request.topic] or about
     fitting = about if about or (request.names_topic and not request.everything) else facts
     if last in fitting or (last is not None and not about):
         return last if last in fitting else None

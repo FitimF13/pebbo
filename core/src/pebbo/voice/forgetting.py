@@ -369,8 +369,13 @@ _FUNCTION_WORDS = (
         "today tomorrow yesterday said last"
     )
 )  # fmt: skip
-_ENDINGS = frozenset(["", *["e", "en", "er", "es", "em", "et", "est", "st", "t", "n", "s"]])
-_ENDING = re.compile(r"(?:en|er|es|em|st|e|t|n|s)$")
+_ENDINGS = frozenset(["", *["e", "en", "es", "em", "et", "est", "st", "t", "n", "s"]])
+_ENDING = re.compile(r"(?:en|es|em|st|e|t|n|s)$")
+# "-er" makes a person of a thing ("Fussballer", "footballer") or a plural ("Kinder", "Lieder"). A German
+# plural in "-er" changes a, o and u to ä, ö and ü ("Häuser"), and otherwise it follows an e or i and
+# mostly d, t or b. English has no plural in "-er".
+_WITH_ER = re.compile(r"(?P<stem>\w{2,}?)er(?:n|s)?$")
+_PLURAL_IN_ER = re.compile(r"[eiäöü][^aeiouyäöü]*[dtb]$")
 
 
 _BY_NO_MEANS = re.compile(r"\bauf (?:gar )?keinen fall\b|\bunter keinen umständen\b|\bkeinesfalls\b")
@@ -1462,7 +1467,18 @@ def _cancels(clause: Sequence[str]) -> bool:
 def content_words(text: str) -> set[str]:
     """The words that say what a sentence is about, without their usual endings."""
     words = (word for word in _WORD.findall(text.lower().replace("ß", "ss")) if word not in _FUNCTION_WORDS)
-    return {_ENDING.sub("", word) if len(word) > 4 else word for word in words}
+    return {_without_ending(word) for word in words}
+
+
+def _without_ending(word: str) -> str:
+    """One form for the singular, the plural and the cases of a word, and another one for a person that
+    is named after it: "football" and "footballs", but "footballer" and "footballers"."""
+    if len(word) <= 4:
+        return word
+    if found := _WITH_ER.fullmatch(word):
+        stem = found["stem"]
+        return stem if _PLURAL_IN_ER.search(stem) else f"{stem}er"
+    return _ENDING.sub("", word)
 
 
 def subject_words(text: str) -> set[str]:
