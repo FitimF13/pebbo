@@ -7,17 +7,22 @@ Zucker", which is what a correction left in its place. Synthetic data, no model.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any
 
 import pytest
+from test_kept_context import Chat, chat
+from test_turn_speakers import Decisions, Room, decisions, scene
 
 from pebbo.store import QUOTED_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
-from pebbo.tools.memory import ALREADY_REPLACED, NOT_STORED_SO
+from pebbo.tools.memory import ALREADY_REPLACED, ASK_FIRST, NOT_STORED_SO
 from pebbo.tools.registry import ToolContext, ToolResult
 from pebbo.voice import sentences
 from pebbo.voice.forgetting import read_request
 from pebbo.voice.session import ConversationState
+
+__all__ = ["chat", "decisions"]  # Fixtures.
 
 SWEET, PLAIN, MILK = "Trinkt Kaffee mit Zucker", "Trinkt Kaffee ohne Zucker", "Trinkt Kaffee mit Milch"
 
@@ -25,9 +30,9 @@ SWEET, PLAIN, MILK = "Trinkt Kaffee mit Zucker", "Trinkt Kaffee ohne Zucker", "T
 class Talk:
     """One person's conversation. Each sentence is decided on after the one before."""
 
-    def __init__(self, *facts: str) -> None:
-        self.store = Store(":memory:")
-        self.sara: Person = self.store.add_person("Sara", "owner")
+    def __init__(self, *facts: str, path: Path | str = ":memory:") -> None:
+        self.store = Store(path)
+        self.sara: Person = next(iter(self.store.people()), None) or self.store.add_person("Sara", "owner")
         for fact in facts:
             self.store.add_memory(self.sara.id, "fact", fact)
         self.store.add_memory(self.sara.id, "summary", "Sara sagte: «Hallo»", source=QUOTED_SUMMARY)
@@ -283,3 +288,144 @@ def test_which_statements_contradict_a_fact(text: str, fact: str, gone: bool) ->
 def test_a_request_without_a_statement_contradicts_nothing(text: str) -> None:
     request = read_request(text)
     assert not any(request.contradicts(fact) for fact in (SWEET, PLAIN, "Trinkt keinen Kaffee"))
+
+
+# (what is stored, a request to forget something else in its place)
+OTHER_WORDS = [
+    ("Wohnt in Basel", "Vergiss, dass ich in Bern wohne"),
+    ("Wohnt in Basel", "Vergiss bitte, dass ich jetzt in Bern wohne."),
+    ("Wohnt in Basel", "Vergiss, dass ich in Bern gewohnt habe"),
+    ("Wohnt in Basel", "Vergiss, dass ich in Bern wohne, ich wohne jetzt in Basel."),
+    ("Wohnt in Basel", "Vergiss, dass ich in Bern wohne. Ich wohne in Basel."),
+    ("Schwester heisst Mia", "Vergiss, dass meine Schwester Lea heisst"),
+    ("Schwester heisst Mia", "Merk dir nicht, dass meine Schwester Lea heisst"),
+    ("Bruder Tom wohnt in Basel", "Vergiss, dass mein Bruder Tim in Basel wohnt"),
+    # Words that mean the opposite, and numbers in words.
+    ("Hasst Hunde", "Vergiss, dass ich Hunde mag"),
+    ("Mag Hunde", "Vergiss, dass ich Hunde hasse"),
+    ("Hat einen Hund", "Vergiss, dass ich Hunde mag"),
+    ("Mag Hunde", "Vergiss, dass ich einen Hund habe"),
+    ("Nimmt um neun Uhr Ibuprofen", "Vergiss, dass ich um acht Uhr Ibuprofen nehme"),
+    ("Sohn Tim ist 9", "Vergiss, dass mein Sohn Tim acht ist"),
+    ("Fährt im Juli nach Wien", "Vergiss, dass ich im Mai nach Wien fahre"),
+    ("Trinkt Kaffee mit Milch", "Vergiss, dass ich Kaffee mit Zucker trinke"),
+    ("Lives in Basel", "Forget that I live in Bern"),
+    ("Sister is called Mia", "Forget that my sister is called Lea"),
+    ("Sister is called Mia", "Forget my sister is called Lea"),
+    ("Hates dogs", "Please forget that I like dogs"),
+    ("Takes ibuprofen at nine", "Forget that I take ibuprofen at eight"),
+]
+
+
+@pytest.mark.parametrize(("fact", "text"), OTHER_WORDS)
+@pytest.mark.parametrize("named", ["the fact", "the request", "das"])
+def test_a_fact_that_says_something_else_stays(fact: str, text: str, named: str) -> None:
+    talk = Talk(fact)
+    result = talk.forget(text, {"the fact": fact, "the request": text, "das": "das"}[named])
+    assert talk.facts == {fact}
+    assert not result.ok and "vergessen:" not in result.say
+    assert not talk.quoted
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize(
+    ("old", "new", "text"),
+    [
+        ("Wohnt in Bern", "Wohnt in Basel", "Vergiss, dass ich in Bern wohne"),
+        ("Schwester heisst Lea", "Schwester heisst Mia", "Vergiss, dass meine Schwester Lea heisst"),
+        ("Lives in Bern", "Lives in Basel", "Forget that I live in Bern"),
+    ],
+)
+def test_a_correction_from_an_earlier_conversation_stays(
+    tmp_path: Path, old: str, new: str, text: str, restart: bool
+) -> None:
+    talk = Talk(old, path=tmp_path / "pebbo.db")
+    talk.correct(new, old)
+    if restart:
+        talk.store.close()
+        talk = Talk(path=tmp_path / "pebbo.db")
+    else:
+        talk.state.reset()
+
+    result = talk.forget(text, new)
+
+    assert talk.facts == {new} and result.say == f"{NOT_STORED_SO} {ASK_FIRST}"
+    # In the words of the stored fact it works.
+    assert talk.forget(text.replace(old.split()[-1], new.split()[-1]), new).ok
+    talk.store.close()
+
+
+def test_a_spoken_request_about_another_place_deletes_nothing(decisions: Decisions) -> None:
+    async def play(room: Room) -> None:
+        room.store.add_memory(room.sara.id, "fact", "Wohnt in Basel")
+        calls = [("forget", {"what": "Wohnt in Basel"})]
+        said = await room.ask(room.sara.id, "Vergiss, dass ich in Bern wohne.", calls)
+        assert said == [f"{NOT_STORED_SO} {ASK_FIRST}"]
+        assert "Wohnt in Basel" in room.facts(room.sara)
+        assert await room.ask(room.sara.id, "Vergiss, dass ich in Basel wohne.", calls) == [
+            "Okay, vergessen: Wohnt in Basel."
+        ]
+
+    scene(play, decisions)
+
+
+def test_a_written_request_about_another_place_deletes_nothing(chat: Chat) -> None:
+    chat.store.add_memory(chat.sara.id, "fact", "Wohnt in Basel")
+    call = ("forget", {"what": "Wohnt in Basel"})
+    chat.write("Vergiss, dass ich in Bern wohne.", call)
+    assert [m.text for m in chat.store.facts(chat.sara.id)] == ["Wohnt in Basel"]
+    chat.write("Vergiss, dass ich in Basel wohne.", call)
+    assert chat.store.facts(chat.sara.id) == []
+
+
+@pytest.mark.parametrize(
+    ("fact", "text"),
+    [
+        # Only one side says more.
+        ("Trinkt Kaffee mit Zucker", "Vergiss, dass ich Kaffee trinke"),
+        ("Trinkt Kaffee", "Vergiss, dass ich Kaffee mit Zucker trinke"),
+        ("Wohnt in Basel", "Vergiss, dass ich in Basel wohne, ich ziehe nämlich um"),
+        # The same words in another form, also of verbs that change their vowel.
+        ("Isst gern Fisch am Freitag", "Vergiss, dass ich gern Fisch esse"),
+        ("Fährt mit dem Zug zur Arbeit", "Vergiss, dass ich mit dem Zug fahre"),
+        ("Liest abends Krimis", "Vergiss, dass ich Krimis lese"),
+        ("Trinkt morgens Tee", "Vergiss, dass ich immer Tee getrunken habe"),
+        ("Hilft Tom im Garten", "Vergiss, dass ich Tom helfe"),
+        ("Trägt eine Brille zum Lesen", "Vergiss, dass ich eine Brille trage"),
+        # Several things at once: each fact is held against all that is to be forgotten.
+        ("Tochter Mia spielt Fussball", "Vergiss, dass meine Tochter Mia und mein Sohn Tim Fussball spielen"),
+        ("Wohnt in Basel", "Vergiss, dass ich in Bern und in Basel wohne"),
+        # A subject is no statement.
+        ("Schwester heisst Mia", "Vergiss, wie meine Schwester heisst"),
+        ("Schwester heisst Mia", "Vergiss das mit meiner Schwester und Lea"),
+        ("Trinkt Kaffee ohne Zucker", "Vergiss, dass ich dir von meinem Kaffee erzählt habe"),
+        ("Trinkt Kaffee ohne Zucker", "Forget that I told you about the Kaffee"),
+    ],
+)
+def test_a_statement_about_the_same_is_still_forgotten(fact: str, text: str) -> None:
+    talk = Talk(fact)
+    assert talk.forget(text, fact).say == f"Okay, vergessen: {fact}."
+
+
+@pytest.mark.parametrize(
+    ("fact", "text"),
+    [
+        ("Mag Tennis", "Vergiss, dass ich gern Tennis spiele"),
+        ("Loves dogs", "Forget that I like dogs"),
+        ("Trinkt Kaffee ohne Zucker", "Vergiss, dass ich jeden Tag Kaffee trinke"),
+    ],
+)
+def test_a_paraphrase_is_asked_about(fact: str, text: str) -> None:
+    """The price of the rule: whether other words mean the same is not known."""
+    talk = Talk(fact)
+    assert talk.forget(text, fact).say == f"{NOT_STORED_SO} {ASK_FIRST}"
+    assert talk.facts == {fact}
+
+
+def test_a_wrongly_named_fact_does_not_lead_to_a_wrong_answer() -> None:
+    talk = Talk("Wohnt in Basel", "Wohnt in Bern")
+    result = talk.forget("Vergiss, dass ich in Bern wohne", "Wohnt in Basel")
+    # What was meant is stored, so Pebbo does not say that it is not. It asks to hear it again.
+    assert talk.facts == {"Wohnt in Basel", "Wohnt in Bern"} and NOT_STORED_SO not in result.say
+    assert talk.forget("Vergiss, dass ich in Bern wohne", "Wohnort Bern").ok
+    assert talk.facts == {"Wohnt in Basel"}

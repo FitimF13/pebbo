@@ -24,11 +24,12 @@ SAME_TOPIC = 0.8
 NOTHING_FORGOTTEN = "Aus deinem Gedächtnis habe ich nichts gelöscht."
 # Added when the person did ask, but it is not sure enough that this fact was meant.
 ONE_AT_A_TIME = "Sag mir bitte in einem eigenen Satz, was ich vergessen soll."
-# Added when an earlier sentence may be meant that was not stored (yet), so the same words do not help.
+# Added when the same words do not help: an earlier sentence may be meant that was not stored (yet), or a
+# fact in other words.
 ASK_FIRST = "Frag mich, was ich über dich weiss, und sag mir dann mit diesen Worten, was ich vergessen soll."
 # Said when the sentence asks to forget a statement that was corrected in this conversation.
 ALREADY_REPLACED = "Das habe ich in diesem Gespräch schon ersetzt."
-# Said when it asks to forget a statement, and what is stored about it says the opposite.
+# Said when it asks to forget a statement, and what is stored about it says something else.
 NOT_STORED_SO = "Das habe ich so nicht gespeichert."
 # Said when a stored fact may no longer hold, but it is not clear that it does or which one. It is
 # just as true when the person meant no correction, and beside what else happened in the turn.
@@ -321,13 +322,14 @@ def _to_delete(
     ``gone`` are facts that the same decision has already corrected. They can still be the ones that
     are meant, and of two that fit equally they are. ``remembers`` is what it remembers, stored by
     now or not. None of that is meant, and no fact that fits the words less well goes in its place.
-    The same holds for a fact that says the opposite of what is to be forgotten (decision 167).
+    The same holds for a fact that says the opposite of what is to be forgotten, or something else in
+    its place (decision 167).
     """
     facts = [m for m in (*gone, *facts) if request.permits(m.text)]
     about = [m for m in facts if request.covers(m.text)]
     named_in_sentence = request.names_topic and not request.everything
     fitting = about if about or named_in_sentence else facts
-    candidates = [m for m in fitting if not _said(m, remembers) and not request.contradicts(m.text)]
+    candidates = [m for m in fitting if not (_said(m, remembers) or request.contradicts(m.text))]
     if last is not None:
         best = last if last in candidates else None
     else:
@@ -341,6 +343,7 @@ def _to_delete(
                 same_fact(m.text, what),
                 len(content_words(m.text) & named),
                 m in gone,
+                not request.differs(m.text),
                 similarity(m.text, what),
             ),
             default=None,
@@ -348,12 +351,17 @@ def _to_delete(
         shared = len(content_words(best.text) & named) if best is not None else 0
         if any(len(content_words(text) & named) > shared for text in remembers):
             return None
-    if best is None:
+    if best is None or request.differs(best.text):
+        # If the agent named the wrong one, the choice of another would be a guess.
         return None
     covered = request.covers(best.text)
     if request.protects(best.text) or any(covered < request.covers(m.text) for m in about):
         return None
     return best
+
+
+def _says_otherwise(request: Request, fact: Memory) -> bool:
+    return request.contradicts(fact.text) or request.differs(fact.text)
 
 
 def _was_replaced(request: Request, replaced: Sequence[Memory], target: Memory | None) -> bool:
@@ -365,7 +373,7 @@ def _was_replaced(request: Request, replaced: Sequence[Memory], target: Memory |
     return any(
         rival < request.covers(old.text)
         and request.means(old.text)
-        and not (request.contradicts(old.text) or request.protects(old.text))
+        and not (_says_otherwise(request, old) or request.protects(old.text))
         for old in replaced
     )
 
@@ -420,14 +428,18 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
                 certain = certain and target == last
             else:
                 certain = target is None or not context.sentence.may_mean_newer(person.id, target, request)
-        opposite = [m for m in facts if request.contradicts(m.text)] if target is None else []
-        if any(context.sentence.may_mean_newer(person.id, m, request) for m in opposite):
+        others = [m for m in facts if _says_otherwise(request, m)] if target is None else []
+        meant = any(request.means(m.text) and m not in others for m in facts)
+        if any(context.sentence.may_mean_newer(person.id, m, request) for m in others):
             # What is meant may still be stored, or was lost. It is too early to say that it is not there.
             return _nothing_forgotten(what, ASK_FIRST)
         if target not in gone and _was_replaced(request, before, target):
             return ToolResult(ALREADY_REPLACED, ok=False, outcome="missing", data={"what": what})
-        if opposite:
-            return ToolResult(NOT_STORED_SO, ok=False, outcome="missing", data={"what": what})
+        if others and not meant:
+            # Other words may still mean the same: "spiele gern Tennis" and "Mag Tennis".
+            unsure = not any(request.contradicts(m.text) for m in others)
+            say = f"{NOT_STORED_SO} {ASK_FIRST}" if unsure else NOT_STORED_SO
+            return ToolResult(say, ok=False, outcome="missing", data={"what": what})
         if target is None or not certain:
             if target is not None and request.means(target.text):
                 return _nothing_forgotten(what, ASK_FIRST)
