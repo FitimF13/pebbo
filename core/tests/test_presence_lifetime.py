@@ -11,8 +11,8 @@ from datetime import timedelta
 
 import pytest
 from test_delivery import GUEST, MINUTE, UNSURE, Home, Phones, Stage, rounds, scene, settings, until
-from test_profile_changes import WAYS, end
 from test_routines import active_routine
+from withdrawals import WAYS, end
 
 from pebbo import clock
 from pebbo.presence import PresenceEvent, presence_for

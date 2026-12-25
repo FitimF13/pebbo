@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from pebbo import clock
 from pebbo.delivery import delivery_for
 from pebbo.people.speaker import merged
-from pebbo.store import Device, Memory, Person, Reminder, Role, Store, VoiceClaim
+from pebbo.store import ClaimAnswer, Device, Memory, Person, Reminder, Role, Store, VoiceClaim
 from pebbo.voice.summary import withdraw_outdated
 
 
@@ -73,6 +73,8 @@ class VoiceClaimOut(BaseModel):
     claimed_name: str
     person_id: int | None
     created_at: float
+    # From an earlier version: it links nobody and can only be rejected.
+    outdated: bool
 
 
 class ConfirmClaim(BaseModel):
@@ -130,8 +132,25 @@ def _reminder(reminder: Reminder) -> ReminderOut:
 
 def _claim(claim: VoiceClaim) -> VoiceClaimOut:
     return VoiceClaimOut(
-        id=claim.id, claimed_name=claim.claimed_name, person_id=claim.person_id, created_at=claim.created_at
+        id=claim.id,
+        claimed_name=claim.claimed_name,
+        person_id=claim.person_id,
+        created_at=claim.created_at,
+        outdated=claim.outdated,
     )
+
+
+# Why a voice was not linked. The control centre translates these (``apps/web/src/i18n/core.ts``).
+_CLAIM_REFUSED: dict[ClaimAnswer, tuple[int, str]] = {
+    "no_person": (404, "Diese Person gibt es nicht."),
+    "gone": (404, "Diese Anfrage gibt es nicht mehr."),
+    "other_person": (409, "Diese Anfrage gilt für eine andere Person."),
+    "outdated": (
+        409,
+        "Diese Anfrage ist zu alt. Lehne sie ab. Die Person stellt sich danach einfach noch einmal vor.",
+    ),
+    "voice_off": (400, "Stimmerkennung ist für diese Person ausgeschaltet."),
+}
 
 
 def _device(device: Device) -> DeviceOut:
@@ -215,21 +234,14 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
 
     @router.post("/voice-claims/{claim_id}/confirm", status_code=204)
     def confirm_claim(claim_id: int, body: ConfirmClaim) -> None:
-        person = require_person(body.person_id)
-        if not person.voice_enabled:
-            raise HTTPException(400, "Stimmerkennung ist für diese Person ausgeschaltet.")
-        taken = store.take_voice_claim(claim_id)
-        if taken is None:
-            raise HTTPException(404, "Diese Anfrage gibt es nicht mehr.")
-        current = store.voiceprints().get(person.id)
-        vector, samples = merged(current[0] if current else None, current[1] if current else 0, taken[1])
-        if not store.save_voiceprint(person.id, vector, samples, epoch=person.voice_epoch):
-            # The person or their voice was removed at the same moment. The number may be someone else's.
-            raise HTTPException(404, "Diese Anfrage gibt es nicht mehr.")
+        # The store decides by what it holds at that moment, not by what the page showed.
+        answer = store.confirm_voice_claim(claim_id, body.person_id, merged)
+        if answer != "linked":
+            raise HTTPException(*_CLAIM_REFUSED[answer])
 
     @router.delete("/voice-claims/{claim_id}", status_code=204)
     def reject_claim(claim_id: int) -> None:
-        if store.take_voice_claim(claim_id) is None:
+        if not store.reject_voice_claim(claim_id):
             raise HTTPException(404, "Diese Anfrage gibt es nicht mehr.")
 
     @router.get("/memories")

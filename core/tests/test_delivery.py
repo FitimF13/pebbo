@@ -2412,7 +2412,8 @@ def test_reminders_a_phone_had_not_acknowledged_before_the_outbox_are_kept(tmp_p
     alex = store.add_person("Alex", "adult")
     code, token = phones.token_hash("123456"), phones.token_hash("geheim")
     store.create_phone_pairing(sara.id, code, NOON + HOUR, now=NOON - 3 * HOUR)
-    assert store.redeem_phone_pairing(code, "Handy", token, 5, now=NOON - 3 * HOUR) is not None
+    phone = store.redeem_phone_pairing(code, "Handy", token, 5, now=NOON - 3 * HOUR)
+    assert phone is not None and store.touch_phone(phone.id, NOON - 2 * HOUR)  # It was in use.
     seen = store.add_reminder(sara.id, "Schon gesehen", NOON - 2 * HOUR)
     said = store.add_reminder(sara.id, "Gesagt, nie bestätigt", NOON - HOUR)
     nobody = store.add_reminder(alex.id, "Ohne Handy", NOON - HOUR)
@@ -2446,7 +2447,8 @@ def test_taking_over_earlier_reminders_happens_whole_or_not_at_all(tmp_path: Pat
     sara = store.add_person("Sara", "owner")
     code, token = phones.token_hash("123456"), phones.token_hash("geheim")
     store.create_phone_pairing(sara.id, code, NOON + HOUR, now=NOON - 3 * HOUR)
-    assert store.redeem_phone_pairing(code, "Handy", token, 5, now=NOON - 3 * HOUR) is not None
+    phone = store.redeem_phone_pairing(code, "Handy", token, 5, now=NOON - 3 * HOUR)
+    assert phone is not None and store.touch_phone(phone.id, NOON - 2 * HOUR)  # It was in use.
     said = store.add_reminder(sara.id, "Gesagt, nie bestätigt", NOON - HOUR)
     store.mark_delivered(said.id)
     # The tables of the outbox are there already, as after a start that stopped half way,

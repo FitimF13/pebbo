@@ -11,8 +11,9 @@ import pytest
 from test_change_chains import LITTLE, MILK, MUCH, NAMING, PLAYS, SPICED, corrections, shown
 from test_late_requests import COFFEE, QUOTE, back, keep, kept
 from test_overlapping_turns import FORGET_IT, Slow, begin, decided, forget, remember, say, slow
-from test_profile_changes import CINNAMON, HONEY, NO_CINNAMON, PLAIN, SWEET, WAYS, fact
+from test_profile_changes import CINNAMON, HONEY, NO_CINNAMON, PLAIN, SWEET, fact
 from test_turn_speakers import DENTIST, SEASIDE, TENNIS, Actions, Room, scene
+from withdrawals import WAYS
 
 from pebbo.store import QUOTED_SUMMARY, WITHDRAWN_SUMMARY
 

@@ -5,8 +5,10 @@ import { StatusBar } from 'expo-status-bar';
 import { isPublicPairingLink, parsePairingLink, type PairingTarget } from '@pebbo/contracts';
 import { announce } from './accessibility';
 import { createClient, type Fetch } from './api/client';
+import { ApprovalsProvider } from './approvals';
+import { DemoMode } from './demo/DemoMode';
 import { errorCode } from './errors';
-import { LanguageProvider, useStrings } from './i18n';
+import { LanguageProvider, useLatestStrings, useStrings } from './i18n';
 import { Navigation } from './navigation';
 import { NotificationsProvider } from './notifications';
 import { forgetCredentials, loadCredentials, unpairPhone, type Credentials } from './pairing';
@@ -15,7 +17,7 @@ import { SessionContext, type Session } from './session';
 import { languageStore, secureCredentials, type ValueStore } from './storage';
 import { useTheme } from './theme';
 
-/** Everything the app needs from outside. Tests, and later the demo mode, pass their own. */
+/** Everything the app needs from outside. Tests pass their own, and the demo mode gets none of it. */
 export interface Services {
   fetch: Fetch;
   credentials: ValueStore;
@@ -55,11 +57,14 @@ export function App({ services = PHONE }: { services?: Services }) {
 function Main({ services }: { services: Services }) {
   const theme = useTheme();
   const strings = useStrings();
+  const latest = useLatestStrings();
   // undefined while loading, null when this phone is not paired.
   const [credentials, setCredentials] = useState<Credentials | null>();
   const [scan, setScan] = useState<Scan>();
   const [target, setTarget] = useState<PairingTarget>();
   const [notice, setNotice] = useState<PairingNotice>();
+  // Kept nowhere, so the app always starts with the phone's own pairing.
+  const [demo, setDemo] = useState(false);
 
   useEffect(() => {
     loadCredentials(services.credentials).then(
@@ -88,7 +93,11 @@ function Main({ services }: { services: Services }) {
     setScan(undefined);
     if (credentials) {
       Alert.alert(strings.pairing.alreadyTitle, strings.pairing.alreadyText, [{ text: strings.common.ok }]);
-    } else if ('target' in scan) {
+      return;
+    }
+    // Whoever scans a code wants to pair, so it ends the demo.
+    setDemo(false);
+    if ('target' in scan) {
       setTarget(scan.target);
       setNotice(undefined);
     } else {
@@ -101,6 +110,17 @@ function Main({ services }: { services: Services }) {
     setCredentials(null);
   }, []);
 
+  const startDemo = useCallback(() => {
+    // It is still true afterwards, but has been said by now.
+    setNotice((current) => current && { ...current, said: true });
+    setDemo(true);
+  }, []);
+
+  const leaveDemo = useCallback(() => {
+    setDemo(false);
+    announce(latest.current.demo.left);
+  }, [latest]);
+
   if (credentials === undefined) {
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.background }}>
@@ -108,6 +128,7 @@ function Main({ services }: { services: Services }) {
       </View>
     );
   }
+  if (credentials === null && demo) return <DemoMode leave={leaveDemo} />;
   if (credentials === null) {
     return (
       <PairingScreen
@@ -115,9 +136,12 @@ function Main({ services }: { services: Services }) {
         notice={notice}
         fetch={services.fetch}
         store={services.credentials}
+        onDemo={startDemo}
         onPaired={(paired) => {
           setTarget(undefined);
           setNotice(undefined);
+          // Someone can tap both in the same moment. The pairing counts.
+          setDemo(false);
           setCredentials(paired);
         }}
       />
@@ -142,7 +166,7 @@ function Paired({
     // phone may be paired again, so a late answer must not touch the new pairing.
     let ended = false;
     return {
-      credentials,
+      person: credentials.person,
       client,
       active: () => !ended,
       announce: (text) => {
@@ -158,18 +182,24 @@ function Paired({
         }
         return code;
       },
-      unpair: async () => {
-        // The question about it can still be open when the session ends another way.
-        if (ended) return false;
-        ended = true;
-        try {
-          const told = await unpairPhone(client.unpair, services.credentials, token);
-          leave(told ? undefined : 'unpairedHereOnly');
-          return told;
-        } catch (error) {
-          ended = false;
-          throw error;
-        }
+      pairing: {
+        address,
+        role: credentials.person.role,
+        phoneName: credentials.phoneName,
+        version: async () => (await client.me()).version,
+        unpair: async () => {
+          // The question about it can still be open when the session ends another way.
+          if (ended) return false;
+          ended = true;
+          try {
+            const told = await unpairPhone(client.unpair, services.credentials, token);
+            leave(told ? undefined : 'unpairedHereOnly');
+            return told;
+          } catch (error) {
+            ended = false;
+            throw error;
+          }
+        },
       },
     };
   }, [credentials, services, leave]);
@@ -177,7 +207,9 @@ function Paired({
   return (
     <SessionContext.Provider value={session}>
       <NotificationsProvider>
-        <Navigation />
+        <ApprovalsProvider>
+          <Navigation />
+        </ApprovalsProvider>
       </NotificationsProvider>
     </SessionContext.Provider>
   );

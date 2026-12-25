@@ -454,7 +454,7 @@ def claim_voice(context: ToolContext, name: str) -> ToolResult:
     except LookupError:
         return _repeat_introduction(name)
     name = claim.claimed_name
-    state.claimed_names.add(name)
+    state.claims[name] = claim
     logger.info("Voice claim {} created", claim.id)
     if claim.person_id is None:
         return ToolResult(
@@ -492,8 +492,17 @@ async def introduce(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     heard = name
     known = context.store.find_similar_person(heard)
     name = known.name if known else heard
-    if name in state.claimed_names:
+    earlier = state.claims.get(name)
+    became = context.store.voice_claim_state(earlier.id) if earlier is not None else "gone"
+    if became == "open":
         return ToolResult(outcome="pending")
+    if became == "rejected":
+        # Saying the name once more must not put the same question to whoever just said no.
+        return ToolResult(
+            f"Die Anfrage für {name} wurde im Kontrollzentrum abgelehnt. In diesem Gespräch merke ich mir "
+            "deine Stimme darum nicht.",
+            outcome="refused",
+        )
     if context.voice is None or context.people_revision is None:
         # The name does not wait for the next sentence, which may be someone else's.
         logger.info("Introduction heard, but the voice was too short, mixed or not sure")

@@ -21,11 +21,10 @@ from test_profile_changes import (
     PLAIN,
     SWEET,
     SWEET_TEA,
-    WAYS,
-    end,
     fact,
 )
 from test_turn_speakers import TENNIS, Actions, Decisions, Room, decisions, scene
+from withdrawals import WAYS, end
 
 from pebbo.store import QUOTED_SUMMARY, Memory, Person
 from pebbo.tools import builtin_tools

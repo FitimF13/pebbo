@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 from pipecat.frames.frames import STTMetadataFrame
 from test_overlapping_turns import FORGET_IT, OLD, Slow, begin, forget, remember, say, slow
-from test_profile_changes import WAYS, end
 from test_turn_order import WINDOW, LiveRoom, asks_again, ends, live, patient
 from test_turn_speakers import (
     DENTIST,
@@ -26,6 +25,7 @@ from test_turn_speakers import (
     decisions,
     scene,
 )
+from withdrawals import WAYS, end
 
 from pebbo.store import QUOTED_SUMMARY, Memory, Person
 from pebbo.tools.memory import NOTHING_FORGOTTEN, ONE_AT_A_TIME

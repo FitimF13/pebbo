@@ -57,7 +57,7 @@ All signals are local. Pebbo never tracks GPS location.
 
 Each person sees and can change their delivery rules in the app.
 
-Current state: the voice, the app's requests from the home network and the away switch are used. Watching for phones on the Wi-Fi, the relay and beacons are open, and the app has no screen for the rules yet, only the API.
+Current state: the voice, the app's requests from the home network and the away switch are used. Watching for phones on the Wi-Fi, the relay and beacons are open, and the app has each person's settings and the away switch (decision 164).
 
 ## Timers
 
@@ -125,6 +125,8 @@ Pebbo learns voices gradually in everyday use. Only the owner adds people.
 
 **Several voices in one conversation:** a short, unclear sentence keeps the person Pebbo recognised before, but a voice that clearly sounds different is treated as a guest at once. Keeping the person only keeps the conversation going: what Pebbo knows about them and does for them needs their voice in that very sentence, and in each part of it if there are pauses: a few words someone else adds do not count as theirs. Only a short "Hey Pebbo" before the sentence, with nothing else in it, may stay unrecognised (decision 160, [whose words count](voices.md)). Without that evidence Pebbo answers that sentence on its own, briefly: neither what was said or answered before nor what Pebbo keeps about anyone reaches the language model, and Pebbo asks to hear a request again in a whole sentence. This also holds when the voice is recognised a moment too late or was not heard completely. The person then goes on where they were, without that sentence in between (decision 151). When someone else starts speaking, what the person before said is kept as a short summary for them and removed from the conversation, so the guest never hears it, not even from the language model's memory of the last minutes (decision 98). Only a self-introduction ("Ich bin Sara", "Sara hier") claims a voice; a guest who talks about Sara does not.
 
+**Taking a voice back:** resetting a voice, switching voice recognition off and removing a profile also delete the open requests to link a voice to that person, and those of voices that introduced themselves with a name nobody has yet, because they could be assigned to that person too. A page that still shows such a request, a late confirmation, switching recognition on again or a restart does not bring one back. Whoever wants to be recognised introduces themselves again. If new voices without a profile are waiting, the control centre says so before anything is deleted. Requests from an earlier version can only be rejected. A rejection holds for the rest of the conversation (decision 129).
+
 **Privacy:** Pebbo stores a voice fingerprint (a numeric embedding) per person, never recordings. Each person can pause recognition or delete their profile. Both also end their part of a conversation that is still going on, without a summary (decision 160). Voice recognition identifies, it does not authenticate: sensitive actions always need a confirmation in the app.
 
 ## Smart home
@@ -133,11 +135,12 @@ Pebbo learns voices gradually in everyday use. Only the owner adds people.
 - Home Assistant is connected through its built-in MCP server. Its tools are Pebbo's tools: the action agent picks them from the conversation, without command words. See [smart home and music](smart-home.md).
 - The owner chooses which devices and actions Pebbo may use: in Home Assistant by exposing devices to Assist, and in the control centre by choosing who may use the integration (everyone, household or owner only).
 - Pebbo knows the current state of the exposed devices for recognised household members, so it answers "Ist das Licht an?" truthfully. Guests never get device states.
-- Risky actions need approval. Locks, alarms, doors, gates, valves, scripts and anything Pebbo cannot judge are held until the owner approves that one call, and the owner can set per device and per tool what needs an approval. Devices are judged one by one only for the integration the owner named as the home's Home Assistant. See [approvals](approvals.md). The core and its API do this today; the screens to approve in the control centre and the phone app are still open, so until then a held action does not run.
+- Risky actions need approval. Locks, alarms, doors, gates, valves, scripts and anything Pebbo cannot judge are held until the owner approves that one call, and the owner can set per device and per tool what needs an approval. Devices are judged one by one only for the integration the owner named as the home's Home Assistant. See [approvals](approvals.md). The phone app has a tab to [approve, turn down and withdraw](phone.md#approving-on-the-phone); the screens in the control centre, also for the owner's rules, are still open.
 
 ## Music
 
 - Music runs through Music Assistant, whose players appear as media players in Home Assistant and are controlled through Home Assistant's MCP server.
+- Pebbo starts something only on one available player that the request names or places in a room. Otherwise it asks or says why not, see [choosing a player](smart-home.md#choosing-a-player).
 - Spotify and YouTube Music, each person with their own account.
 - Playback targets: a Bluetooth box, Pebbo's own speaker, or network speakers (Sonos, Chromecast, AirPlay).
 - Each person sets a default target and room names ("spiel meine Playlist im Wohnzimmer", play my playlist in the living room).
@@ -166,7 +169,9 @@ Current state: Pebbo's own calendar lives in its database, with appointments per
 - **Look:** Pebbo's character (its face, the cream, lavender and warm glow palette from the concept, playful details) combined with the clean, modern feel of current apps such as the ChatGPT and T3 Code mobile apps. Light and dark mode.
 - **Content:** chat with Pebbo (text and voice), reminders, memories, routines, approvals, people and settings, and switching between home and office.
 - **Pairing:** the app connects to any self-hosted Pebbo by scanning a QR code shown in the settings. There is no central Pebbo account or server.
-- **Status:** the app pairs on the home network and has the text chat, reminders, memories and settings, in German and English, with the platforms' own tabs, headers and buttons (decision 102). It is not checked on a device yet. Push, the relay and the App Store release are still open. See [phone app](phone.md).
+- **Status:** the app pairs on the home network and has the text chat, reminders, approvals, memories and settings, among them how Pebbo reaches the person, in German and English, with the platforms' own tabs, headers and buttons (decision 102). It is not checked on a device yet. Push, the relay and the App Store release are still open. See [phone app](phone.md).
+- **Pairing codes:** the core decides how long a code is valid, not the clock of the browser or the phone. Setting the computer's clock back does not revive a code, setting it forward can end one early. A code that is over stays so. The control centre says for whom and why, also after the page was loaded again, the phone only that the code cannot be used. If the connection breaks off while pairing, the phone says whether it is paired, and no half-finished pairing is left (decision 163). See [when a code ends](phone.md#when-a-code-ends).
+- **Demo:** without a Pebbo, the app can be tried with made-up data, offline and without an account (decision 162). It says so on every tab and leaves nothing behind. See [trying the app without a Pebbo](phone.md#trying-the-app-without-a-pebbo).
 - **Away from home:** works through the relay. Lock-screen notifications use neutral text and the content is end-to-end encrypted.
 - **Distribution:**
   - **Self-build for everyone:** anyone can build, sign and install the iOS and Android apps from the repository, with documented steps.

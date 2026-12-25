@@ -13,8 +13,8 @@ from typing import Any
 
 import pytest
 from test_overlapping_turns import Slow, begin, say, slow
-from test_profile_changes import WAYS, end
 from test_turn_speakers import GUEST, TENNIS, Actions, Decisions, Room, decisions, scene
+from withdrawals import WAYS, end
 
 from pebbo.instances.api import register_handoff_tool
 from pebbo.instances.peers import Peers
