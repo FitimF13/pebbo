@@ -2,7 +2,7 @@
 
 The phone app is the daily companion to Pebbo (decision 42): chat with Pebbo, see and cancel your reminders, see and delete what Pebbo knows about you, and get due reminders while the app is open. It is a native iOS and Android app built with Expo and React Native (decision 29) in [`apps/mobile`](../apps/mobile). Everything else stays in the web control centre.
 
-This is the first part of phase 4 of the [roadmap](roadmap.md). The app speaks German and English and uses the platforms' own tab bar, headers and buttons (decision 102). It works on the home network without any external account. Push notifications, the relay for use away from home and the App Store release are still open, see [what is still open](#what-is-still-open).
+This is the first part of phase 4 of the [roadmap](roadmap.md). The app speaks German and English and uses the platforms' own tab bar, headers and buttons (decision 102). It works on the home network without any external account. Push notifications, the relay for use away from home and the App Store release are still open, see [what is still open](#what-is-still-open). Without a Pebbo, the app can be tried in a [demo](#trying-the-app-without-a-pebbo).
 
 ## Pairing a phone
 
@@ -33,6 +33,16 @@ How it works:
 - **Einstellungen:** who this phone belongs to, the Pebbo it talks to and whether it answers, the language, and **Entkoppeln**. If Pebbo cannot be reached while unpairing, the phone still forgets its access, and the app says to remove the phone in the control centre too.
 - **Due reminders:** while the app is open, it asks Pebbo every 15 seconds for its person's outbox: the due reminders Pebbo could not say out loud, and those it said a few minutes ago (see [delivering reminders](delivery.md)). They appear at the top of the chat, the phone vibrates, and **Gesehen** acknowledges the reminders that are shown, for all phones of the person. They wait in the outbox until then, also while the app is closed, because push notifications are not built yet.
 - Light and dark mode follow the phone's setting.
+
+### Trying the app without a Pebbo
+
+**Ohne Pebbo ausprobieren** (**Try it without a Pebbo**) below the pairing form opens a demo with made-up data (decision 162). It is there for curious people and for [store reviews](store.md#notes-for-the-review).
+
+- **What it shows:** chat, reminders, memory and settings. The three suggestions in the chat have prepared answers, marked as examples: one says what is on today, one adds a reminder and one a memory. They stay at hand below the conversation. To anything else the chat says that no language model runs in the demo. A first reminder becomes due about 15 seconds after the start, to be acknowledged with **Gesehen** (**Got it**).
+- **What it leaves alone:** it sends nothing, asks for no permission and uses neither the stored pairing nor the stored language. The demo is offered on the pairing screen: to a phone without a pairing, and also when the phone's secure storage cannot be read. In that case a pairing may still be stored, and the demo leaves it as it is.
+- **Leaving:** a bar at the bottom of every tab says that the data is made up and has **Demo beenden** (**Leave demo**). The settings have it too. A scanned pairing code also ends the demo and leads to pairing. A code that cannot be used does the same and says why.
+- **Afterwards** everything from the demo is gone, also a language chosen in it. It does not survive a restart of the app.
+- **Screen readers** hear that the demo has started, that nothing in it is real and where to leave it, and that it has ended. After a pairing code they hear only what became of the code, so that two sentences do not interrupt each other. Why the phone is back at pairing still stands there after a visit to the demo, but is not said again.
 
 ### Languages
 
@@ -202,9 +212,11 @@ A debug build loads its code from Metro on the computer, so the phone and that c
 
 ### Release builds
 
-- **Android:** `pnpm native --platform android`, then `cd android && ./gradlew assembleRelease`. Sign the APK with your own key and install it. The app allows plain HTTP (`usesCleartextTraffic`), because the core on the home network has no TLS yet.
+- **Android:** `pnpm native --platform android`, then `cd android && ./gradlew assembleRelease`. The generated project signs with a debug key everyone has, so [put in your own](store.md#android) before you pass the APK on. The app allows plain HTTP (`usesCleartextTraffic`), because the core on the home network has no TLS yet.
 - **iOS:** `pnpm ios --device --configuration Release` as above, or `pnpm native --platform ios` (expo prebuild), open `ios/Pebbo.xcworkspace` in Xcode, choose your team and archive. The app may use plain HTTP only to local addresses (`NSAllowsLocalNetworking`) and asks once for access to the local network.
 - **Cloud builds:** decision 29 chose Codemagic. EAS Build works as well. Both need an account and are not set up yet.
+
+The steps for a store release, and what is known about building on the development PC, are in the [release checklist](store.md#build-and-sign).
 
 ### What the app contacts
 
@@ -217,11 +229,14 @@ Only the Pebbo it was paired with. It has no analytics, no crash reporting, no u
 | Tabs and headers | `src/navigation.tsx` | The platforms' own: `UITabBarController` and `UINavigationBar` on iOS, Material's bottom navigation and toolbar on Android, through React Navigation and react-native-screens. A new area is one more entry in `TABS`. React Navigation still exports its native tabs as `unstable`, so `@react-navigation/bottom-tabs` stays on 7.21.x until someone checks a newer version. |
 | Buttons and the language switch | `src/components/NativeButton.*.tsx`, `@expo/ui` | SwiftUI on iOS, Jetpack Compose (Material 3) on Android. `NativeButton.tsx` is a stand-in that only the tests use. |
 | Icons | `src/components/platformIcons.ts` | SF Symbols on iOS. On Android, images in `assets/icons/` drawn from the paths in `Icons.tsx`. |
+| Safe area of a tab | `src/components/Screen.tsx` | Every tab is built in it. In the demo it carries the bar that says so. |
 | Texts | `src/i18n/` | `de.ts` defines which texts exist and `en.ts` must have the same ones, or the type check fails. `locales/` holds the system's own question for access to the local network. |
 | Errors | `src/errors.ts` | Codes that are translated when they are shown |
 | Services | `src/App.tsx` | `Services` is everything the app needs from outside: `fetch` and the stores for the credentials and the language |
+| Session | `src/session.tsx` | The Pebbo the screens talk to: the client for the core with its pairing, or the made-up one of the demo |
+| Demo | `src/demo/` | `client.ts` answers in place of the core, from memory. It gets nothing of `Services`. |
 
-Later parts of phase 4 connect here: a demo mode for the store review passes its own `Services` to `App`, push notifications feed `NotificationsProvider` (`src/notifications.tsx`), several instances become several sessions (`src/session.tsx`), approvals are one more tab, and the relay extends `localAddress`.
+Later parts of phase 4 connect here: push notifications feed `NotificationsProvider` (`src/notifications.tsx`), several instances become several sessions (`src/session.tsx`), approvals are one more tab, and the relay extends `localAddress`.
 
 ## What is still open
 
@@ -229,7 +244,7 @@ These parts of phase 4 need external accounts or services and are not built yet:
 
 - **Push notifications while the app is closed:** the push gateway for the App Store app, Apple Push Notification service, UnifiedPush or Firebase Cloud Messaging, and the end-to-end encryption of notifications (see [architecture](architecture.md#network-and-outbound-policy)). The gateway's own rules exist as a separate package that is checked against stand-in providers only and is not used by the core or the app (see [push gateway](push-gateway.md)). Until then, due reminders reach the phone only while the app is open.
 - **Away from home:** the relay on the VPS (decision 38). The app works only on the home network.
-- **App Store release** and signed builds through Codemagic (decision 29), with a demo mode for the review (phase 8).
+- **App Store release** and signed builds, also through Codemagic (decision 29). The texts, the notes for the review and the list of what is missing are in [store listing and release checklist](store.md).
 - **Delivery settings in the app:** the core decides between speaking and the phone outbox by where the person is (decision 108), but the app has no screens for the delivery settings, the away switch and urgency yet.
 
 Also not in this first version: talking to Pebbo by voice in the app, a screen for approvals (the core's routes exist, see [approvals](approvals.md), but the app does not use them and their types are not in the contracts package yet), routines, switching between home and office, widgets and quick actions, and summaries of text chats. The chat can teach and manage routines, but the app has no list of them yet.
@@ -244,6 +259,8 @@ Also not in this first version: talking to Pebbo by voice in the app, a screen f
 - App (`apps/mobile/src`, offline with the network guard and synthetic data):
   - The whole app on react-native-web with a synthetic Pebbo (`App.test.tsx`): pairing, switching the language, chat, reminders, memories, settings and signing out, with their empty, error and offline states and what a screen reader is told. The stand-in for the native buttons must take a tap as soon as it looks free. A `Pressable` of react-native-web does not, because it learns about `disabled` only in an effect after the render, and tests then fail on a busy computer. `onceShown` in `test/phone.tsx` acts in exactly that moment.
   - Late answers (`App.late.test.tsx`), held back until the test releases them: a change of language in both directions, another tab, the background, unpairing, also when it fails, removal, a new pairing and a QR code scanned during an attempt, with what is shown, what a screen reader is told and how the phone vibrates.
+  - The demo (`App.demo.test.tsx`, `demo/client.test.ts`): what it says on every tab, that it makes no request and uses no store, leaving, a restart, pairing codes during it, late answers of an earlier pairing, and what is said on the way back to pairing after signing out and after a removal.
+  - The [store listing](store.md) (`store.test.ts`): the length of its texts, the question for the local network, and that the permissions switched off in `app.json` are those the page lists.
   - What the native buttons hand to SwiftUI and Compose (`NativeButton.test.tsx`), with stand-ins for the native views.
   - The API client, stored credentials, the choice of language, dates, complete texts in both languages and the contrast of the colours.
 - Contracts (`packages/contracts/src/phone.test.ts`): the pairing link and which addresses count as local.
@@ -253,7 +270,7 @@ Also not in this first version: talking to Pebbo by voice in the app, a screen f
 
 The tests do not compile or run any native view. The native tab bar, headers, buttons and language switch have not been built and checked on a device or simulator yet. Before a release, go through this list with synthetic data on one iPhone and one Android phone, in German and in English:
 
-1. Pair with the QR code from the camera app and with a typed address. Allow access to the local network; the question appears in the phone's language.
+1. Pair with the QR code from the camera app and with a typed address. Allow access to the local network; the question appears in the phone's language. On Android 17, check that a release build reaches Pebbo at all ([why](store.md#switched-off), [issue 150](https://github.com/FitimF13/pebbo/issues/150)).
 2. All four tabs: the bar and the headers look like the platform's own, content scrolls clear of both, and the badge shows a due reminder.
 3. Chat with the keyboard open: the input stays visible, there is no gap above the keyboard, and Return sends.
 4. Turn off Wi-Fi: every tab says so, and works again afterwards.
@@ -263,3 +280,5 @@ The tests do not compile or run any native view. The native tab bar, headers, bu
 8. Reduced motion, dark mode, and a tablet or landscape window.
 9. Unpair with Pebbo running and with Pebbo off.
 10. Change the language with VoiceOver and TalkBack on while an answer in the chat is on its way, and unpair during another one: the first is announced in the new language, the second not at all.
+11. The demo in flight mode, on a freshly installed app: no question for a permission appears. The bar stands between the content and the tab bar on every tab, without a gap, at the largest text size too, and the last entry of a list can be scrolled above it. In the chat it stays between the input and the open keyboard.
+12. VoiceOver and TalkBack on the way back to pairing, one after the other: unpair, unpair with Pebbo off, remove the phone in the control centre, and leave the demo. The reason is heard completely, once, and before or after the new screen is read, not cut off by it. Only a device shows this: the tests see what is handed to the screen reader, not what it says. The same for the sentence when the demo starts.

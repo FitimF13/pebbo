@@ -4,20 +4,20 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   announced,
   answerDialog,
+  button,
   CREDENTIALS,
   dialog,
   FakePebbo,
   later,
   memoryStore,
   onceShown,
+  openTab,
   openUrl,
+  QR,
   setPhoneLanguage,
   startApp,
+  type,
 } from './test/phone';
-
-const button = (name: string) => screen.getByRole('button', { name });
-const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-const openTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${name}`) }));
 
 const UNREACHABLE = 'Pebbo ist gerade nicht erreichbar. Bist du im gleichen WLAN wie Pebbo?';
 
@@ -48,7 +48,7 @@ describe('pairing', () => {
 
   test('fills in the scanned QR code', async () => {
     await startApp({ paired: false });
-    openUrl('pebbo://pair?address=http://192.168.1.20:8100&code=042817');
+    openUrl(QR);
     expect(screen.getByLabelText<HTMLInputElement>('Code').value).toBe('042817');
     expect(screen.getByText(/Der QR-Code ist gelesen/)).toBeDefined();
     fireEvent.click(button('Koppeln'));
@@ -126,7 +126,7 @@ describe('pairing', () => {
     const text = 'This QR code cannot pair the phone. Create a new one in the control centre.';
     expect(screen.getByRole('alert').textContent).toBe(text);
     expect(announced).toEqual([text, text]);
-    openUrl('pebbo://pair?address=http://192.168.1.20:8100&code=042817');
+    openUrl(QR);
     expect(screen.queryByRole('alert')).toBeNull();
     expect(announced.at(-1)).toMatch(/The QR code has been read/);
   });
@@ -522,7 +522,7 @@ describe('settings and signing out', () => {
     await screen.findByText('Hoi! Ich bin Pebbo.');
 
     pebbo.token = 'new';
-    openUrl('pebbo://pair?address=http://192.168.1.20:8100&code=042817');
+    openUrl(QR);
     fireEvent.click(button('Koppeln'));
     await screen.findByText('Hoi Sara!');
     const said = [...announced];

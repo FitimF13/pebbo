@@ -13,6 +13,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -43,7 +44,10 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.settings import TTSSettings
 from pipecat.services.tts_service import TTSService
 from pipecat.workers.runner import WorkerRunner
+from test_players import LIST, PLAY
+from test_players import Home as Players
 
+from pebbo import clock
 from pebbo.access import SERVER_OPTIONS
 from pebbo.app import create_app
 from pebbo.config import VoiceConfig
@@ -51,12 +55,18 @@ from pebbo.delivery import Allowed, Announcer, Assessment, Said, delivery_for
 from pebbo.devices import gateway, sessions
 from pebbo.devices.opus import OpusDecoder, OpusEncoder
 from pebbo.reminders import ReminderScheduler
-from pebbo.store import Device, Store, hash_of_token
+from pebbo.routines.engine import RoutineScheduler
+from pebbo.routines.storage import routine_book
+from pebbo.routines.tools import register_routine_tools
+from pebbo.store import Device, Person, Store, hash_of_token
 from pebbo.timers import LocalTimers
+from pebbo.tools.memory import register_memory_tools
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult
 from pebbo.tools.timers import register_timer_tools
 from pebbo.voice import assistant, pipeline, timer_stop
 from pebbo.voice.floor import Floor
+from pebbo.voice.session import ConversationState, SpokenTurn
+from pebbo.voice.session import Voice as HeardVoice
 from pebbo.voice.timer_stop import TimerStop
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
@@ -1039,6 +1049,8 @@ class Home(Core):
         self.decided = 0
         self.asked: list[str] = []
         self.reply = ""
+        # Called when a sentence is decided about, in the thread of the decision.
+        self.deciding: Callable[[], None] = lambda: None
         # The decision and the second look run in threads.
         self.reached, self.go = threading.Event(), threading.Event()
         self.switched = 0
@@ -1047,6 +1059,7 @@ class Home(Core):
         self.registry = Registry()
         self.registry.guard = self
         register_timer_tools(self.registry)
+        register_memory_tools(self.registry)
         if tool and self.registry.get(tool) is None:
             self.registry.register(
                 Tool(tool, "Switches the light.", {"type": "object"}, self.switch, "everyone", consent=True)
@@ -1105,8 +1118,8 @@ class Home(Core):
         await until(lambda: len(self.ears) > before and len(router._speakers) == bodies)
         return line
 
-    async def ask(self) -> None:
-        await self.ears[-1].understood("Mach das Licht an.")
+    async def ask(self, text: str = "Mach das Licht an.") -> None:
+        await self.ears[-1].understood(text)
 
 
 @pytest.fixture
@@ -1121,6 +1134,7 @@ def homes(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., Home]]:
     def decide(_url: str, model: str, *_rest: Any, **_options: Any) -> list[tuple[str, dict[str, Any]]]:
         home = made[model]
         home.decided += 1
+        home.deciding()
         home.hold("decision")
         return [(home.tool, home.arguments)] if home.tool else []
 
@@ -1171,6 +1185,18 @@ async def leave(home: Home) -> None:
     await until(lambda: not home.sessions._busy)
     assert not home.scheduler._speakers and not delivery_for(home.store).router._speakers
     home.store.close()
+
+
+async def noted_actions(home: Home) -> list[str]:
+    """Let the instance go on. Returns what it logs until the sentence is dealt with."""
+    notes: list[str] = []
+    sink = logger.add(lambda message: notes.append(message.record["message"]), level="INFO")
+    try:
+        home.go.set()
+        await until(lambda: any(note.startswith("Actions:") for note in notes))
+    finally:
+        logger.remove(sink)
+    return notes
 
 
 MOMENTS = ["decision", "second look", "guard", "connecting"]
@@ -1267,14 +1293,7 @@ def test_what_was_done_already_stays_noted_as_done_and_is_not_said(
         assert await line.end() in (sessions.NOT_PAIRED, sessions.REPLACED)
         sent = list(line.sent)
 
-        notes: list[str] = []
-        sink = logger.add(lambda message: notes.append(message.record["message"]), level="INFO")
-        try:
-            home.go.set()
-            await until(lambda: any(note.startswith("Actions:") for note in notes))
-        finally:
-            logger.remove(sink)
-        assert f"Actions: {tool} (done)" in notes
+        assert f"Actions: {tool} (done)" in await noted_actions(home)
         assert home.registry.outcomes == ["done"] and home.switched == 1
         await asyncio.sleep(0.05)
         assert line.sent == sent and (newer is None or not newer.sound)
@@ -1414,7 +1433,8 @@ async def end(home: Home, device: Device, line: Line, ending: str, bodies: int =
         newer = await home.meet(device, bodies)
     elif ending == "hung up":
         line.hang_up()
-    else:
+        await until(lambda: not home.sessions.online(device))
+    elif ending == "noticed by nobody":
         assert home.store.remove_device(device.id)
     return newer
 
@@ -1507,7 +1527,7 @@ def test_a_stop_word_for_a_timer_does_nothing_once_the_session_ended(
         await set_a_timer(home, line, clocks)
         # Pebbo waits whether the person goes on, and the session ends in that pause.
         assert clocks.hears("Stopp den Timer")
-        newer = await end(home, device, line, ending) if ending != "never" else None
+        newer = await end(home, device, line, ending)
         sent = list(line.sent)
         await asyncio.wait_for(clocks.stops[0].settled(), 10)
         if ending == "never":
@@ -1519,6 +1539,238 @@ def test_a_stop_word_for_a_timer_does_nothing_once_the_session_ended(
             assert home.registry.outcomes == ["started", *asked]
             assert clocks.told[0] == [] and line.sent == sent
             assert newer is None or (not newer.sound and clocks.told[1] == [])
+        await leave(home)
+
+    finish(play)
+
+
+# What a session asks for beyond a light ------------------------------------------
+
+
+def hear(monkeypatch: pytest.MonkeyPatch, home: Home, person: Person | None) -> None:
+    """Every sentence at the bodies is surely spoken by ``person``, or by a voice nobody knows."""
+
+    class Heard(ConversationState):
+        def begin_turn(self, message: dict[str, Any]) -> SpokenTurn:
+            turn = super().begin_turn(message)
+            if not turn.voices:
+                heard = HeardVoice(1, fresh=True, done=True)
+                if person is not None:
+                    self.person, heard.own_person_id = person, person.id
+                else:
+                    heard.unknown_print = np.ones(8, dtype=np.float32)
+                    heard.people_revision = self.store.voice_snapshot()[0]
+                turn.voices.append(heard)
+            return turn
+
+    monkeypatch.setattr(pipeline, "ConversationState", Heard)
+
+
+ENDINGS = ["removed", "replaced", "hung up", "noticed by nobody", "never"]
+
+
+@pytest.mark.parametrize("moment", ["decision", "guard"])
+@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize("asked", ["a corrected fact", "an introduction"])
+def test_what_is_kept_about_people_changes_only_while_the_session_stands(
+    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, asked: str, ending: str, moment: str
+) -> None:
+    async def play() -> None:
+        corrects = asked == "a corrected fact"
+        home = homes(moment, "remember" if corrects else "introduce")
+        store, device = home.store, home.pair()
+        sara = store.add_person("Sara", "adult")
+        store.add_memory(sara.id, "fact", "Mag Quittentee mit Honig")
+        hear(monkeypatch, home, sara if corrects else None)
+        if corrects:
+            home.arguments = {
+                "text": "Mag Quittentee ohne Honig",
+                "replaces": "Mag Quittentee mit Honig",
+                "explicit": True,
+            }
+        else:
+            home.arguments = {"name": "Tom"}
+        line = await home.meet(device)
+        await home.ask("Merk dir: ohne Honig." if corrects else "Ich bin Tom.")
+        await until(home.reached.is_set)
+        await end(home, device, line, ending)
+        home.go.set()
+        await until(lambda: bool(home.registry.outcomes))
+
+        facts = [memory.text for memory in store.facts(sara.id)]
+        if ending == "never":
+            assert home.registry.outcomes == ["stored" if corrects else "claimed"]
+            assert facts == [f"Mag Quittentee {'ohne' if corrects else 'mit'} Honig"]
+            assert len(store.voice_claims()) == (0 if corrects else 1)
+        else:
+            assert home.registry.outcomes == ["revoked"]
+            assert facts == ["Mag Quittentee mit Honig"] and not store.voice_claims()
+        await leave(home)
+
+    finish(play)
+
+
+@pytest.mark.parametrize("ending", ENDINGS)
+def test_a_routine_needs_the_session_for_its_yes_and_no_session_to_run(
+    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    async def play() -> None:
+        home = homes(tool="switch_light")
+        register_routine_tools(home.registry)
+        device = home.pair()
+        sara = home.store.add_person("Sara", "adult")
+        hear(monkeypatch, home, sara)
+        book, routines = routine_book(home.store), RoutineScheduler(home.store, home.registry)
+        line = await home.meet(device)
+        home.tool = "teach_routine"
+        home.arguments = {
+            "name": "Morgenlicht",
+            "trigger": {"type": "time", "at": "06:30"},
+            "actions": [{"type": "tool", "tool": "switch_light", "arguments": {}, "spoken": "Licht an"}],
+        }
+        await home.ask("Mach jeden Morgen um halb sieben das Licht an.")
+        await until(lambda: [routine.status for routine in book.routines()] == ["draft"])
+        # Pebbo reads it out and asks. A yes counts once that was heard.
+        await until(lambda: {"type": "tts", "state": "stop"} in line.messages)
+
+        home.tool, home.arguments, home.wait_at = "confirm_routine", {}, "decision"
+        await home.ask("Ja, speichere sie.")
+        await until(home.reached.is_set)
+        await end(home, device, line, ending)
+        outcome = {"never": "active", "noticed by nobody": "revoked"}.get(ending, "cut off")
+        assert f"Actions: confirm_routine ({outcome})" in await noted_actions(home)
+        [routine] = book.routines()
+        assert routine.status == ("active" if ending == "never" else "draft")
+
+        # Its time comes when the body it was taught at is gone.
+        home.store.remove_device(device.id)
+        assert await line.end() is not None or ending == "hung up"
+        morning = clock.now().replace(hour=6, minute=30, second=0, microsecond=0) + timedelta(days=1)
+        await routines.tick(morning - timedelta(minutes=1))
+        runs = await routines.tick(morning)
+        assert [run.result for run in runs] == (["done"] if ending == "never" else [])
+        assert home.switched == (1 if ending == "never" else 0)
+        await leave(home)
+
+    finish(play)
+
+
+def players_of(home: Home, monkeypatch: pytest.MonkeyPatch) -> Players:
+    """A stand-in for the home's Home Assistant with its players, and the real approvals.
+
+    ``home`` can wait at the first reading of the players, for the approvals, and at the second one,
+    right before the request is sent.
+    """
+    players = Players(home.store)
+
+    def deciding() -> None:
+        # What the models get to see of the devices was read before.
+        patience = time.monotonic() + 10
+        while not home.asked and time.monotonic() < patience:
+            time.sleep(0.005)
+        players.before_reads = [
+            lambda: home.pause("first reading"),
+            lambda: home.pause("second reading"),
+        ]
+
+    home.deciding = deciding
+    call = players.registry.call
+
+    async def noted(name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:
+        result = await call(name, arguments, context)
+        home.registry.outcomes.append(result.outcome)
+        return result
+
+    monkeypatch.setattr(players.registry, "call", noted)
+    home.voice.registry = players.registry
+    home.tool, home.arguments = f"home_{PLAY}", {"name": "Desk Speaker", "search_query": LIST}
+    return players
+
+
+def nothing() -> None:
+    """The devices are read as they are."""
+
+
+@pytest.mark.parametrize("moment", ["decision", "first reading", "second reading"])
+@pytest.mark.parametrize("ending", ENDINGS)
+def test_nothing_plays_for_a_session_that_ended_while_the_player_is_looked_up(
+    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, ending: str, moment: str
+) -> None:
+    home = homes(moment)
+    players = players_of(home, monkeypatch)
+
+    async def play() -> None:
+        device = home.pair()
+        hear(monkeypatch, home, home.store.add_person("Sara", "adult"))
+        line = await home.meet(device)
+        await home.ask("Spiel meine Liste am Schreibtisch.")
+        await until(home.reached.is_set)
+        await end(home, device, line, ending)
+        home.go.set()
+        await until(lambda: bool(home.registry.outcomes))
+        assert home.registry.outcomes == (["done"] if ending == "never" else ["revoked"])
+        assert len(players.sent) == (1 if ending == "never" else 0)
+        await leave(home)
+
+    finish(play)
+
+
+@pytest.mark.parametrize("ending", ENDINGS)
+def test_no_approval_to_play_is_made_for_a_session_that_ended(
+    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    home = homes("first reading")
+    players = players_of(home, monkeypatch)
+    asyncio.run(players.approvals.set_rule("", "Desk Speaker", "owner"))
+
+    async def play() -> None:
+        device = home.pair()
+        hear(monkeypatch, home, home.store.add_person("Sara", "owner"))
+        line = await home.meet(device)
+        await home.ask("Spiel meine Liste am Schreibtisch.")
+        await until(home.reached.is_set)
+        await end(home, device, line, ending)
+        home.go.set()
+        await until(lambda: bool(home.registry.outcomes))
+        assert home.registry.outcomes == (["held"] if ending == "never" else ["revoked"])
+        assert len(players.approvals.visible(None)) == (1 if ending == "never" else 0)
+        assert not players.sent
+        await leave(home)
+
+    finish(play)
+
+
+@pytest.mark.parametrize("ending", ["removed", "removed while it is sent", "replaced", "hung up"])
+def test_an_approval_to_play_ends_with_the_body_and_outlasts_a_reconnect(
+    homes: Callable[..., Home], monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    home = homes()
+    players = players_of(home, monkeypatch)
+    asyncio.run(players.approvals.set_rule("", "Desk Speaker", "owner"))
+
+    async def play() -> None:
+        device = home.pair()
+        hear(monkeypatch, home, home.store.add_person("Sara", "owner"))
+        line = await home.meet(device)
+        await home.ask("Spiel meine Liste am Schreibtisch.")
+        await until(lambda: home.registry.outcomes == ["held"])
+        if ending == "removed while it is sent":
+            players.before_reads = [nothing, lambda: home.store.remove_device(device.id)]
+        elif ending == "removed":
+            # What the control centre does. Another one in this test would count as a restart of the
+            # core, which ends every open approval.
+            assert home.store.remove_device(device.id)
+            gateway.end_unpaired(home.store)
+            assert await line.end() == sessions.NOT_PAIRED
+        else:
+            await end(home, device, line, ending)
+            await line.end()
+        [waiting] = players.approvals.visible(None)
+        decided = await players.approvals.decide(waiting.id, True, by=None, via="control centre")
+        stands = ending in ("replaced", "hung up")
+        assert decided.status == ("done" if stands else "invalid")
+        assert ("pairing" in [entry.detail for entry in players.approvals.audit()]) is not stands
+        assert len(players.sent) == (1 if stands else 0)
         await leave(home)
 
     finish(play)

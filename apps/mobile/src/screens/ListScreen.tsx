@@ -1,8 +1,8 @@
 import { useCallback, useState, type ReactElement } from 'react';
-import { Alert, FlatList, Platform, RefreshControl, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-screens/experimental';
+import { Alert, FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation, type NavigationProp } from '@react-navigation/native';
 import { NativeButton } from '../components/NativeButton';
+import { Screen } from '../components/Screen';
 import { Card, EmptyState, Loading, Notice } from '../components/ui';
 import type { ErrorCode } from '../errors';
 import { useLatestStrings, useStrings } from '../i18n';
@@ -101,8 +101,7 @@ export function ListScreen<T>({ load, toItem, remove, area, header }: Props<T>) 
   }
 
   return (
-    // iOS insets the list for the tab bar itself, on Android the screen has to.
-    <SafeAreaView edges={{ bottom: Platform.OS === 'android' }}>
+    <Screen>
       <FlatList
         contentInsetAdjustmentBehavior="automatic"
         style={{ backgroundColor: theme.background }}
@@ -138,7 +137,7 @@ export function ListScreen<T>({ load, toItem, remove, area, header }: Props<T>) 
           );
         }}
       />
-    </SafeAreaView>
+    </Screen>
   );
 }
 

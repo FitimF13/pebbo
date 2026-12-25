@@ -94,6 +94,9 @@ export interface ClientOptions {
 
 export type AppClient = ReturnType<typeof createClient>;
 
+/** What the screens ask for a person. The demo has its own (src/demo/client.ts), without a core behind it. */
+export type DataClient = Omit<AppClient, 'me' | 'unpair'>;
+
 /** The API for a paired phone. Every request carries the phone's token. */
 export function createClient({ address, token, fetch: fetchImpl }: ClientOptions) {
   const auth = { Authorization: `Bearer ${token}` };

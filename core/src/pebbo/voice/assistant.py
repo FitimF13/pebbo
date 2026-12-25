@@ -43,9 +43,9 @@ from pebbo.routines.talk import RoutineTalk
 from pebbo.routines.tools import one_step
 from pebbo.store import QUOTED_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
-from pebbo.tools.memory import known_facts
+from pebbo.tools.memory import known_facts, overlap
 from pebbo.tools.registry import CUT_OFF as CUT_OFF_OUTCOME
-from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult, passive
+from pebbo.tools.registry import Consent, ToolContext, ToolRegistry, ToolResult, passive, text_argument
 from pebbo.voice.actions import GUEST, check_consent, choose_actions
 from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame, AnnouncementStopFrame
 from pebbo.voice.floor import Floor
@@ -272,15 +272,30 @@ def confirmation(results: list[tuple[str, ToolResult]]) -> str:
 
 
 def confirmation_sentences(results: list[tuple[str, ToolResult]]) -> list[str]:
-    """The tools' sentences in order, without repeats, with a correction said as one."""
-    deleted = [r for name, r in results if name == "forget" and r.outcome == "deleted"]
-    stored = [r for name, r in results if name == "remember" and r.outcome == "stored" and r.say]
+    """The tools' sentences in order, without repeats, with a correction said as one.
+
+    Small models often correct a fact by forgetting it and storing the new one. Only such a pair is
+    said as one change: a fact that was simply stored, and a forgotten one that shares a word with
+    it. Every other effect is said as its tool worded it, so nothing is claimed that did not happen.
+    """
+    forgotten = [r for name, r in results if name == "forget" and r.outcome == "deleted"]
+    # (the fact that was stored, the forgotten fact whose place it took)
+    pairs: list[tuple[ToolResult, ToolResult]] = []
+    for name, result in results:
+        simply_stored = name == "remember" and result.outcome == "stored" and bool(result.say)
+        if not simply_stored or result.data.get("replaced") or result.data.get("unclear"):
+            continue
+        text = str(result.data.get("text", ""))
+        free = [r for r in forgotten if all(r is not gone and result is not new for new, gone in pairs)]
+        old = next((r for r in free if overlap(str(r.data.get("text", "")), text) > 0), None)
+        if old is not None:
+            pairs.append((result, old))
     sentences: list[str] = []
     for _name, result in results:
-        if not result.say or (stored and any(result is r for r in deleted)):
+        if not result.say or any(result is gone for _new, gone in pairs):
             continue
         say = result.say
-        if deleted and any(result is r for r in stored):
+        if any(result is new for new, _gone in pairs):
             say = f"Alles klar, geändert: {result.data.get('text', '')}."
         if say not in sentences:
             sentences.append(say)
@@ -684,6 +699,9 @@ class ActionAgent:
             return await self._consent(person, messages, action, context.stands)
 
         context.consent = consent
+        context.remembers = [
+            text_argument(arguments, "text") for name, arguments in chosen if name == "remember"
+        ]
         for name, arguments in chosen:
             result, before = CUT_OFF, talk.question
             if not (talk.ended and name in ROUTINE_TOOLS):
