@@ -59,6 +59,7 @@ from pebbo.tools.registry import (
 from pebbo.voice.actions import GUEST, check_consent, choose_actions
 from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame, AnnouncementStopFrame
 from pebbo.voice.floor import Floor
+from pebbo.voice.forgetting import asks_to_cancel
 from pebbo.voice.honesty import HonestSpeech, promises
 from pebbo.voice.ollama_setup import llm_request
 from pebbo.voice.persona import SYSTEM_PROMPT
@@ -662,6 +663,11 @@ class ActionAgent:
         sentence about a routine only does that (see :func:`pebbo.routines.tools.one_step`);
         anything else the agent picked is left out, noted as :data:`LEFT_OUT`.
 
+        While Pebbo waits for this person's answer to a question, a mere "yes" belongs to that
+        question and cancels no appointment or reminder. Next to another tool such a call is noted as
+        :data:`LEFT_OUT` too. A sentence that itself asks to cancel one is no mere yes, however short
+        (:func:`pebbo.voice.forgetting.asks_to_cancel`).
+
         ``calendar`` and ``reminders`` are the appointments and the reminders a cancellation may
         choose from. Left out, they are read here, before anything is waited for.
 
@@ -791,12 +797,15 @@ class ActionAgent:
 
         context.consent = consent
         kept = not left_out
-        if asked is not None and only_agrees(context.utterance):
+        mere_yes = only_agrees(context.utterance) and not asks_to_cancel(context.utterance)
+        if asked is not None and mere_yes:
             # This yes belongs to what Pebbo asked, so it selects no reminder or appointment to cancel.
             strays = [call for call in chosen if self._registry.selects(call[0])]
             chosen = [call for call in chosen if call not in strays]
             if strays and not chosen:
                 results.append((strays[0][0], ToolResult(NOT_WANTED, ok=False, outcome="unwanted")))
+            elif strays and not left_out:
+                results.append(("decision", LEFT_OUT))
 
         def settle(open_calls: Sequence[tuple[str, dict[str, Any]]]) -> None:
             """What this sentence stores is clear once no such call is left."""

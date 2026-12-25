@@ -39,6 +39,7 @@ from pebbo.voice.forgetting import (
     Request,
     content_words,
     means_everything,
+    names_an_entry,
     read_request,
     says_only_that,
     subject_words,
@@ -70,10 +71,6 @@ _MEMORY_SUBJECT = re.compile(
 )
 # What Pebbo asks to say in full is about its question: "Ja, vergiss den Eintrag."
 _THIS_ENTRY = re.compile(r"\b(?:den|diesen) Eintrag\b", re.IGNORECASE)
-# Something Pebbo keeps besides facts, also at the end of a word such as "Zahnarzttermin".
-_ENTRY_ELSEWHERE = re.compile(
-    r"(?:erinnerung(?:en)?|termin(?:e|s)?|reminders?|appointments?)\b", re.IGNORECASE
-)
 _NAME = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)?")
 _LAST = {"", "das", "zuletzt", "letzte", "das letzte", "das gerade", "eben"}
 # How people introduce themselves. Without such words a name is about someone else.
@@ -530,7 +527,9 @@ async def _answered(
     if fact is None or context.store.memory_by_id(fact.id) != fact:
         talk.question = None
         return ToolResult(FACT_CHANGED, ok=False, outcome="changed")
-    other = _rather(context.utterance, fact, facts)
+    # "Okay, sag den Zahnarzt ab" asks for something else and is no yes, whatever else it shares.
+    request = read_request(context.utterance)
+    other = None if request.everyday else _rather(context.utterance, fact, facts)
     if other is not None and not same_fact(what, fact.text):
         return _ask_to_forget(context, other)
     if any(same_fact(m.text, what) for m in facts if m != fact):
@@ -554,16 +553,11 @@ async def _answered(
     if other is not None:
         # Even if the agent names the entry that was asked about, and the second look takes this for a yes.
         return _ask_to_forget(context, other)
-    means_other = read_request(context.utterance).asks or _names_an_entry_elsewhere(context.utterance, fact)
-    if consent != "given" or (means_other and not _agrees(context.utterance)):
+    means_other = request.asks or (names_an_entry(context.utterance) and not names_an_entry(fact.text))
+    if consent != "given" or request.everyday or (means_other and not _agrees(context.utterance)):
         return _ask_to_forget(context, fact, ANSWER_NOT_CHECKED if consent == "failed" else NOT_CLEAR)
     talk.question = None
     return _forget_now(context, person, fact)
-
-
-def _names_an_entry_elsewhere(sentence: str, fact: Memory) -> bool:
-    """Whether it is about a reminder or an appointment, as in "Sag die Erinnerung an Tee ab"."""
-    return bool(_ENTRY_ELSEWHERE.search(sentence)) and not _ENTRY_ELSEWHERE.search(fact.text)
 
 
 def _rather(sentence: str, asked: Memory, facts: Sequence[Memory]) -> Memory | None:

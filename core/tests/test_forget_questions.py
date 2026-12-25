@@ -22,6 +22,7 @@ from test_turn_speakers import GUEST
 
 from pebbo import clock
 from pebbo.calendars.storage import calendar_book
+from pebbo.chat import ONLY_THE_ROUTINE
 from pebbo.routines.talk import ANSWER_NOT_CHECKED, NOT_CLEAR, READ_AGAIN, UNSURE
 from pebbo.routines.tools import NOTHING_OPEN, SAVE_QUESTION
 from pebbo.store import QUOTED_SUMMARY, Person, Store
@@ -277,6 +278,131 @@ def test_a_yes_to_forget_cancels_nothing(
     assert home.store.reminders() == [reminder] and book.events() == [event]
     assert "gelöscht:" not in said and (NOT_WANTED in said) is ("forget" not in calls)
     assert (TEA in known(home.store, sara)) is ("forget" not in calls)
+
+
+CANCEL_REMINDER: Call = ("cancel_reminder", {"what": "Tee"})
+CANCEL_APPOINTMENT: Call = ("delete_event", {"what": "Zahnarzt"})
+SHORT_CANCELLATIONS = [
+    ("Ja, und lösch den Zahnarzttermin", CANCEL_APPOINTMENT),
+    ("Okay, sag den Zahnarzttermin ab", CANCEL_APPOINTMENT),
+    ("Ja, und sag die Erinnerung an Tee ab", CANCEL_REMINDER),
+    ("Okay, sag die Erinnerung ab", CANCEL_REMINDER),
+    ("Ja, storniere den Termin", CANCEL_APPOINTMENT),
+    ("Yes, cancel the reminder", CANCEL_REMINDER),
+]
+# None of these asks to cancel an entry, so with a question open each is at most a yes to it.
+MERE_YES = ["Ja", "Okay, mach das", "Ja, die Erinnerung passt", "Okay, aber nicht den Termin absagen"]
+
+
+def _entries(store: Store, person: Person) -> Callable[[], set[str]]:
+    """Give the person something to cancel. Returns what is left of it."""
+    store.add_reminder(person.id, "Tee", time.time() + 3600)
+    book = calendar_book(store)
+    book.add_event(person.id, "Zahnarzt", clock.now() + timedelta(days=1))
+    return lambda: {r.text for r in store.reminders()} | {event.title for event in book.events()}
+
+
+@pytest.mark.parametrize("question", ["forget", "routine"])
+@pytest.mark.parametrize(("text", "call"), SHORT_CANCELLATIONS)
+def test_a_short_cancellation_counts_while_a_question_is_open(
+    home: Home, sara: Person, phone: Phone, text: str, call: Call, question: str
+) -> None:
+    left = _entries(home.store, sara)
+    if question == "routine":
+        assert phone.says("Mach morgens Licht", TEACH, routine=light()).endswith(SAVE_QUESTION)
+    said = phone.says(text, call)
+    gone = "Tee" if call is CANCEL_REMINDER else "Zahnarzt"
+    assert left() == {"Tee", "Zahnarzt"} - {gone} and f"gelöscht: {gone}, " in said
+    assert known(home.store, sara) == {TEA, BOTH} and "active" not in home.statuses()
+
+
+@pytest.mark.parametrize("question", ["forget", "routine"])
+def test_a_short_spoken_cancellation_counts_while_a_question_is_open(
+    play: Callable[[Scene], None], question: str
+) -> None:
+    async def scene(room: VoiceRoom) -> None:
+        for text, call in SHORT_CANCELLATIONS:
+            left = _entries(room.store, room.sara)
+            await (_asked(room) if question == "forget" else room.teach())
+            said = await room.says(room.sara.id, text, call)
+            gone = "Tee" if call is CANCEL_REMINDER else "Zahnarzt"
+            assert left() == {"Tee", "Zahnarzt"} - {gone} and f"gelöscht: {gone}, " in said, text
+            assert "active" not in room.statuses()
+            for memory in room.store.facts(room.sara.id):
+                room.store.delete_memory(memory.id)
+            for reminder in room.store.reminders():
+                room.store.cancel_reminder(reminder.id)
+            for event in calendar_book(room.store).events():
+                calendar_book(room.store).delete_event(event.id)
+
+    play(scene)
+
+
+@pytest.mark.parametrize("call", [CANCEL_REMINDER, CANCEL_APPOINTMENT])
+@pytest.mark.parametrize("text", MERE_YES)
+def test_a_yes_to_a_routine_cancels_nothing(
+    home: Home, sara: Person, phone: Phone, text: str, call: Call
+) -> None:
+    left = _entries(home.store, sara)
+    assert phone.says("Mach morgens Licht", TEACH, routine=light()).endswith(SAVE_QUESTION)
+    assert NOT_WANTED in phone.says(text, call)
+    assert left() == {"Tee", "Zahnarzt"} and home.statuses() == ["draft"]
+
+
+def test_a_spoken_yes_to_a_routine_cancels_nothing(play: Callable[[Scene], None]) -> None:
+    async def scene(room: VoiceRoom) -> None:
+        left = _entries(room.store, room.sara)
+        for text in MERE_YES:
+            for call in (CANCEL_REMINDER, CANCEL_APPOINTMENT):
+                await room.teach()
+                assert await room.says(room.sara.id, text, call) == NOT_WANTED, text
+                assert left() == {"Tee", "Zahnarzt"}
+                await room.says(room.sara.id, "Nein danke", ("discard_routine", {}))
+
+    play(scene)
+
+
+# Each of these asks for something else, also without the word reminder or appointment.
+NO_YES_TO_FORGET = [
+    *(text for text, _call in SHORT_CANCELLATIONS),
+    "Ja, lösch die Erinnerung",
+    "Okay, sag den Zahnarzt ab",
+    "Okay, cancel the dentist",
+    "Ja, mach das Licht aus",
+]
+
+
+@pytest.mark.parametrize("text", NO_YES_TO_FORGET)
+def test_a_short_cancellation_forgets_nothing(home: Home, sara: Person, phone: Phone, text: str) -> None:
+    """Even if the agent and the second look take it for the yes."""
+    assert phone.says(text, forget()) == f"{NOT_CLEAR} {ASK}"
+    assert known(home.store, sara) == {TEA, BOTH}
+    assert GONE in phone.says("Ja", forget())
+
+
+def test_a_short_spoken_cancellation_forgets_nothing(play: Callable[[Scene], None]) -> None:
+    async def scene(room: VoiceRoom) -> None:
+        await _asked(room)
+        for text in NO_YES_TO_FORGET:
+            assert await room.says(room.sara.id, text, forget()) == f"{NOT_CLEAR} {ASK}", text
+        assert known(room.store, room.sara) == {TEA, BOTH}
+        assert await room.says(room.sara.id, YES, forget()) == GONE
+
+    play(scene)
+
+
+@pytest.mark.parametrize("text", ["Ja, vergiss den Termin", "Yes, forget the appointment"])
+def test_forgetting_an_appointment_is_no_yes(home: Home, sara: Person, phone: Phone, text: str) -> None:
+    """It names something else to forget, so it is a new request and not the answer."""
+    assert NOTHING_FORGOTTEN in phone.says(text, forget())
+    assert known(home.store, sara) == {TEA, BOTH}
+
+
+def test_a_cancellation_dropped_next_to_a_yes_is_noted(home: Home, sara: Person, phone: Phone) -> None:
+    left = _entries(home.store, sara)
+    said = phone.says("Ja", forget(), CANCEL_REMINDER)
+    assert GONE in said and said.endswith(ONLY_THE_ROUTINE)
+    assert left() == {"Tee", "Zahnarzt"} and known(home.store, sara) == {TEA}
 
 
 def test_the_agent_hears_what_pebbo_asked(home: Home, sara: Person, mia: Person, phone: Phone) -> None:
