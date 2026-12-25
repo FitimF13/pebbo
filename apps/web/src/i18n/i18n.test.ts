@@ -323,6 +323,7 @@ describe('errors of the core', () => {
 
   // What the format of a routine cannot hold yet.
   test.each([
+    'Eine Grenze pro Woche kann ich noch nicht. Ein kleineres Tageslimit geht, zum Beispiel einmal am Tag. Wie oft am Tag soll die Routine höchstens laufen?',
     'Abstände wie «jeden zweiten Montag» oder «alle zwei Stunden» kann ich noch nicht. Feste Wochentage gehen, zum Beispiel jeden Montag. Wann soll die Routine laufen?',
     'Feiertage, Ferien und einzelne Kalendertage kenne ich noch nicht. Feste Wochentage gehen, zum Beispiel Montag bis Freitag. Wann soll die Routine laufen?',
     'Eine Bedingung habe ich nicht verstanden.',

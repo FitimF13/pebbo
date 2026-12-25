@@ -31,10 +31,12 @@ from pebbo.routines.wording import (
     DAY_NAMES,
     NUMBERS,
     WORKDAYS,
+    Limit,
     Place,
-    limit_in,
+    limits_in,
     names_a_limit,
     names_a_rhythm,
+    names_days_a_week,
     number_word,
     split_words,
     times_per_day,
@@ -103,6 +105,10 @@ _UNCLEAR_TRIGGER = "Eine Angabe zum Start habe ich nicht verstanden. Wann soll d
 _NO_INTERVAL = (
     "Abstände wie «jeden zweiten Montag» oder «alle zwei Stunden» kann ich noch nicht. "
     "Feste Wochentage gehen, zum Beispiel jeden Montag. Wann soll die Routine laufen?"
+)
+_ASK_LESS_A_DAY = (
+    "Eine Grenze pro Woche kann ich noch nicht. Ein kleineres Tageslimit geht, zum Beispiel einmal am Tag. "
+    "Wie oft am Tag soll die Routine höchstens laufen?"
 )
 _NO_EXCEPTION = (
     "Feiertage, Ferien und einzelne Kalendertage kenne ich noch nicht. "
@@ -406,6 +412,8 @@ def _only_repeats(field: str, value: Any, understood: set[int], *, words: bool) 
         except RoutineError:
             return False
         return bool(days) and days == understood
+    if names_days_a_week(field) and str(number_word(value)).strip().isdecimal():
+        return True  # The number was compared with the days before.
     if not words or not isinstance(value, str) or _is_day_field(field) or not _JUST_DAYS.fullmatch(value):
         return False
     named = [_NAMED_DAYS.get(word.lower(), set()) for word in re.findall(r"\w+", value)]
@@ -465,44 +473,42 @@ def _refuse_other_limits(routine: dict[str, Any], tool_fields: ToolFields, days:
     by_event = bool(kinds & (set(TRIGGER_TYPES) - CLOCK_TRIGGERS))
     for part_of, field, value, place in _searched(routine, tool_fields):
         for name, leaf in _leaves(field, value):
-            if (limit := limit_in(name, leaf, place)) is None:
-                continue
-            kind, number = limit
-            # The clock starts a routine once a day at its time, whatever gap or daily limit it has.
-            if kind == "interval" or (kind in ("gap", "times a day") and not by_event):
+            for limit in limits_in(name, leaf, place):
+                if limit.kind == "other exception":
+                    if _names_a_day(leaf):
+                        raise UnclearField(_ASK_DAYS)
+                    raise UnclearField(_UNCLEAR_ACTION if part_of == "actions" else _UNCLEAR_CONDITION)
+                # In a text, "once a day at two" only describes what the clock does anyway.
+                if limit.kind != "daily limit" or by_event or (names_a_limit(name) and limit.number != 1):
+                    _refuse_limit(routine, limit, days, by_event)
+
+
+def _refuse_limit(routine: dict[str, Any], limit: Limit, days: set[int], by_event: bool) -> None:
+    """Ask unless the routine keeps this limit anyway or has it in its own field, too."""
+    match limit:
+        case ("interval", _, _):
+            raise UnclearField(_NO_INTERVAL)
+        case ("exception", _, _):
+            raise UnclearField(_NO_EXCEPTION)
+        # The clock starts a routine once a day at its time, whatever gap or daily limit it has.
+        case ("gap" | "times a day", _, _) if not by_event:
+            raise UnclearField(_NO_INTERVAL)
+        # Any days hold a rhythm of weeks, but not all seven.
+        case ("weekly", _, _) if len(days) == 7:
+            raise UnclearField(_NO_INTERVAL)
+        case ("days a week", int(number), most) if len(days) > number or (len(days) < number and not most):
+            raise UnclearField(_ASK_DAYS)
+        case ("times a week", int(number), _):
+            daily = routine.get("daily_limit")
+            if len(days) > number:
                 raise UnclearField(_NO_INTERVAL)
-            if kind == "weekly" or (kind == "days a week" and number is not None):
-                # Without a number any days hold a rhythm of weeks, but not all seven.
-                if len(days) > (6 if number is None else number):
-                    raise UnclearField(_NO_INTERVAL)
-            elif kind == "times a week":
-                _refuse_more_a_week(routine, number or 0, days, by_event)
-            elif kind == "exception":
-                raise UnclearField(_NO_EXCEPTION)
-            elif kind == "other exception":
-                if _names_a_day(leaf):
-                    raise UnclearField(_ASK_DAYS)
-                raise UnclearField(_UNCLEAR_ACTION if part_of == "actions" else _UNCLEAR_CONDITION)
-            elif kind in ("gap", "cooldown"):
-                if not _repeats_limit(routine, "cooldown_minutes", number):
-                    raise UnclearField(_ASK_COOLDOWN)
-            # In a text, "once a day at two" only describes what the clock does anyway.
-            elif (by_event or (names_a_limit(name) and number != 1)) and not _repeats_limit(
-                routine, "daily_limit", number
-            ):
-                raise UnclearField(_ASK_DAILY_LIMIT)
-
-
-def _refuse_more_a_week(routine: dict[str, Any], number: int, days: set[int], by_event: bool) -> None:
-    """Ask unless the days allow at most ``number`` runs a week, for an event with the daily limit."""
-    daily = routine.get("daily_limit")
-    if len(days) <= number:
-        if not by_event or len(days) * limits(None, daily)[1] <= number:
-            return
-        # A daily limit helps only once: another one would bring the same question back.
-        if _blank(daily):
+            if by_event and len(days) * limits(None, daily)[1] > number:
+                # Once a day always fits. The usual limit was not named yet, any other one was too high.
+                raise UnclearField(_ASK_DAILY_LIMIT if _blank(daily) else _ASK_LESS_A_DAY)
+        case ("gap" | "cooldown", number, _) if not _repeats_limit(routine, "cooldown_minutes", number):
+            raise UnclearField(_ASK_COOLDOWN)
+        case ("times a day" | "daily limit", number, _) if not _repeats_limit(routine, "daily_limit", number):
             raise UnclearField(_ASK_DAILY_LIMIT)
-    raise UnclearField(_NO_INTERVAL)
 
 
 def _repeats_limit(routine: dict[str, Any], field: str, number: int | None) -> bool:
@@ -522,7 +528,7 @@ def _searched(routine: dict[str, Any], tool_fields: ToolFields) -> Iterator[tupl
     """
     for field, value in routine.items():
         if field in ("name", _LEFTOVERS):
-            yield "routine", "", value, "speech" if field == "name" else "when"
+            yield "routine", "" if field == "name" else field, value, "speech" if field == "name" else "when"
         elif field in LIMITS:
             yield "routine", "", value, "own limit"
         elif field not in ("trigger", "conditions", "actions", "text"):

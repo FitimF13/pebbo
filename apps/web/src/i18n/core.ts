@@ -82,6 +82,10 @@ const KNOWN = new Map<string, Translation>([
     'Was genau ich dann tun soll, habe ich nicht verstanden. Sag es bitte noch einmal.',
     'What exactly to do then was not understood. Please say it again.',
   ),
+  same(
+    'Eine Grenze pro Woche kann ich noch nicht. Ein kleineres Tageslimit geht, zum Beispiel einmal am Tag. Wie oft am Tag soll die Routine höchstens laufen?',
+    'A limit per week is not possible yet. A lower daily limit is, for example once a day. How often may the routine run per day at most?',
+  ),
   same('Eine Bedingung habe ich nicht verstanden.', 'One of the conditions was not understood.'),
   same(
     'Abstände wie «jeden zweiten Montag» oder «alle zwei Stunden» kann ich noch nicht. Feste Wochentage gehen, zum Beispiel jeden Montag. Wann soll die Routine laufen?',

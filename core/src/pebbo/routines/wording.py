@@ -2,17 +2,18 @@
 
 A routine knows days of the week, a gap between runs and a daily limit. It knows no intervals
 ("every second Monday") and no holidays, dates or seasons (decision 165). A model that is asked for one
-still writes it somewhere. :func:`limit_in` recognises it there by the name of the field and by its words.
+still writes it somewhere. :func:`limits_in` recognises it there by the name of the field and by its words.
 The words of the calendar are lists. What makes a limit of them is the form: "nicht an ...", "nur im ...",
 "bis ...". A field that merely mentions one is ordinary text: "Licht für die Feiertage" limits nothing.
 
-The patterns see folded text: small letters, no umlauts, and spaces for underscores and hyphens.
+The patterns see folded text: small letters, no umlauts, and spaces for underscores and hyphens. Only a
+compound such as "August-Ordner" becomes one word, and the month "May" becomes "mai".
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Any, Literal, NamedTuple
 
 # Where a text stands. "when" can only say when a routine runs, so there a mere "Feiertage" is a limit.
@@ -34,6 +35,8 @@ class Limit(NamedTuple):
     ]  # fmt: skip
     # Minutes of a gap, otherwise days or runs. ``None`` if the words do not tell.
     number: int | None = None
+    # Whether fewer days a week are fine, too.
+    most: bool = False
 
 
 DAY_NAMES = {
@@ -82,9 +85,8 @@ def split_words(name: str) -> str:
 
 
 def fold(text: str) -> str:
-    """Text as the patterns here expect it. "14-täglich" and "Oster-Ferien" become one word."""
-    text = re.sub(r"-(?=(?i:täg|taeg|wöch|woech|monat)lich|Ferien|Feiertag|Urlaub)", "", split_words(text))
-    text = text.casefold()
+    """Text as the patterns here expect it. "14-täglich" becomes one word."""
+    text = re.sub(r"-(?=(?i:täg|taeg|wöch|woech|monat)lich)", "", split_words(text)).casefold()
     for umlaut, letters in (("ä", "ae"), ("ö", "oe"), ("ü", "ue")):
         text = text.replace(umlaut, letters)
     return " ".join(re.sub(r"[_\-–\"'’«»„“”!?]", " ", text).split())
@@ -111,6 +113,7 @@ _DAILY_LIMIT = re.compile(rf"(?:{_AT_MOST} )?{_TIMES}(?: {_PER_DAY})?")
 _RUNS = rf"(?P<most>\b{_AT_MOST} )?(?<![:.0-9])\b{_TIMES}(?P<days> (?:tage?n?|days?))?"
 _A_DAY = re.compile(rf"{_RUNS} {_PER_DAY}\b")
 _A_WEEK = re.compile(rf"{_RUNS} {_PER_WEEK}\b")
+_DAYS_A_WEEK_NAME = re.compile(rf"\b(?:days?|tage?n?) {_PER_WEEK}\b")
 
 # Intervals --------------------------------------------------------------------
 
@@ -167,25 +170,29 @@ _FREE_DAY = (
     r"|christi himmelfahrt|(?<=\ban )auffahrt|(?:oster|pfingst)(?:n|en|sonntag|montag|tage?n?)"
     r"|holidays?|vacations?|christmas|easter|new year)\b"
 )
+_SHORT_MONTH = r"(?:jan|feb|maer|mar|apr|jun|jul|aug|sept?|o[kc]t|nov|de[zc])\b\.?"
+# A short month may be a name or a word, so it counts after "in" or "im". "Only in Jan's room" is none.
 _MONTH = (
-    r"(?:januar|februar|maerz|april|mai|jun[ie]|jul[iy]|august|september|o[kc]tober|november|de[zc]ember"
-    r"|january|february|march|(?:(?<=\bin )|(?<=\bfrom )|(?<=\buntil )|(?<=\btill )|^)may"
-    # Without a day, only what is no other word or name there.
-    r"|(?:(?<=\bin )|(?<=\bim ))(?:jan|feb|apr|jun|jul|aug|sept?|o[kc]t|nov|dez))\b"
+    r"(?:(?:januar|februar|maerz|april|mai|jun[ie]|jul[iy]|august|september|o[kc]tober|november|de[zc]ember"
+    rf"|january|february|march)\b|(?:(?<=\bin )|(?<=\bim )){_SHORT_MONTH})(?! s\b)"
 )
 _SEASON = r"(?:fruehling|fruehjahr|sommer|herbst|winter|spring|summer|autumn)s?(?:zeit|monate?n?|halbjahr)?\b"
 _DAY_NUMBER = r"(?:0?[1-9]|[12][0-9]|3[01])"
 _DAY_ENDING = r"(?:\.|st|nd|rd|th)?"
 _MONTH_NUMBER = r"(?:0?[1-9]|1[0-2])"
-_DATE_MONTH = rf"(?:{_MONTH}|(?:jan|feb|mar|apr|jun|jul|aug|sept?|o[kc]t|nov|de[zc])\b\.?)"
+_DATE_MONTH = rf"(?:{_MONTH}|{_SHORT_MONTH})"
+# "May" is the month with a day, after a word for a time or a limit, and alone. Otherwise it is the verb.
+_MAY = re.compile(
+    r"^may$|(?P<before>\b(?:in|from|until|till|during|between|except|only"
+    rf"|{_MONTH} (?:and|to)|(?<![:.]){_DAY_NUMBER}{_DAY_ENDING}(?: of)?) )may\b"
+    rf"|\bmay(?= {_DAY_NUMBER}(?:st|nd|rd|th)?\b)"
+)
 _ON_THE = r"(?:(?<=\bam )|(?<=\bdem )|(?<=\bden ))"
 _DATE = (
     rf"(?:\b[0-9]{{4}} [0-9]{{2}} [0-9]{{2}}(?![0-9])|\b{_DAY_NUMBER}\. ?{_MONTH_NUMBER}\."
     rf"|{_ON_THE}{_DAY_NUMBER}\.{_MONTH_NUMBER}\b|\b{_DAY_NUMBER}/{_MONTH_NUMBER}/[0-9]{{2,4}}\b"
     rf"|\b(?:{_DAY_NUMBER}{_DAY_ENDING}(?: und| bis| and| to|,) )?"
     rf"{_DAY_NUMBER}{_DAY_ENDING}(?: of)? ?{_DATE_MONTH}"
-    # "Only 2 may stay on" is no date.
-    rf"|\b{_DAY_NUMBER}{_DAY_ENDING}(?: of)? may\b(?! [a-z])|\bmay {_DAY_NUMBER}(?:st|nd|rd|th)?\b"
     rf"|{_ON_THE}\w+te[nrsm]? {_MONTH}"
     rf"|\b{_DATE_MONTH} {_DAY_NUMBER}(?:st|nd|rd|th)?\b(?![:.]?[0-9]| ?(?:uhr|am|pm)\b))"
 )
@@ -196,12 +203,12 @@ _NOT_OR_ONLY = r"\b(?:nicht|nie|keine?[nrsm]?|not|no|never|don t|nur|only)"
 _ON = r"(?:an|am|in|im|on|at|zu|during|waehrend|ueber|over)"
 _IF = r"(?:wenn|falls|solange|if|when|while)"
 _BETWEEN = (
-    rf"(?: (?:{_ON}|{_IF}|it|s|is|es|ist|sind|gerade|a|eine?[nrsm]?|for|den|der|die|dem|the"
+    rf"(?: (?:{_ON}|{_IF}|it|s|is|es|ist|sind|gerade|heute|today|a|eine?[nrsm]?|for|den|der|die|dem|the"
     rf"|public|national|bank|school|all|allen|gesetzlichen|und|oder"
     rf"|and|or|sonn|anfang|mitte|ende|monate?n?|months?|{_DAY})){{0,8}}"
 )
 # Up to three words may stand between, as in "Kein Licht an Feiertagen". "Nicht vergessen ..." is no limit.
-_NOT_ON = rf"{_NOT_OR_ONLY}(?: (?!vergessen|forget)\w+){{0,3}} {_ON}{_BETWEEN} {_OUTSIDE_WEEK}"
+_NOT_ON = rf"{_NOT_OR_ONLY}(?: (?!vergessen|forget)\w+){{0,3}}(?: {_ON}|,? {_IF}){_BETWEEN} {_OUTSIDE_WEEK}"
 _LEFT_OUT = r"(?:ausgenommen|ausnehmen|auslassen|ueberspringen|excluded)\b"
 _NOT_OR_ONLY_AFTER = (
     rf"(?:{_LEFT_OUT}|(?:only|no|nein|nicht|nie|not|never|exclude|skip|except)\b(?! vergessen))"
@@ -210,17 +217,18 @@ _EXCEPTION = re.compile(
     rf"{_NOT_ON}|{_WITHOUT}{_BETWEEN} {_OUTSIDE_WEEK}"
     rf"|(?:{_NOT_OR_ONLY}|\b(?:ohne|every|jede[nrsm]?)){_BETWEEN} (?:{_FREE_DAY}|{_DATE})"
     rf"|\b{_OUTSIDE_WEEK} {_NOT_OR_ONLY_AFTER}"
-    rf"|^(?:{_ON}|{_IF}){_BETWEEN} {_OUTSIDE_WEEK}(?: (?:ist|sind|is))?$"
+    rf"|^(?:{_ON}|{_IF}){_BETWEEN} {_OUTSIDE_WEEK}(?: (?:ist|sind|is))?$|^{_NOT_OR_ONLY} {_MONTH}$"
+    rf"|^(?:{_ON}{_BETWEEN} )?{_DATE} (?:um|at)\b"
     # A period. "Noch zehn Tage bis Weihnachten" is none.
     rf"|(?<!tage )(?<!days )\b(?:ab|bis|until|till|starting|through){_BETWEEN} {_OUTSIDE_WEEK}"
-    rf"|\b(?:from|von|vom){_BETWEEN} {_OUTSIDE_WEEK} (?:to|bis)\b|\b{_MONTH} {_MONTH}"
+    rf"|\b(?:from|von|vom){_BETWEEN} {_OUTSIDE_WEEK} (?:to|bis)\b|\b{_MONTH}(?: to)? {_MONTH}"
     rf"|\b(?:between|zwischen){_BETWEEN} {_OUTSIDE_WEEK}"
 )
 _SAID_EXCEPTION = re.compile(
     rf"{_NOT_ON}|{_WITHOUT} {_ON}{_BETWEEN} {_OUTSIDE_WEEK}"
     rf"|\b{_ON}{_BETWEEN} {_OUTSIDE_WEEK} {_NOT_OR_ONLY_AFTER}|\b{_FREE_DAY} {_LEFT_OUT}"
     rf"|\b{_IF}(?: \w+){{0,3}} (?:nicht|keine?[nrsm]?|not|no){_BETWEEN} {_FREE_DAY}"
-    # Only at the end: "Alle Termine ausser Ferien vorlesen" is about the events.
+    # Only at the end or before a time: "Alle Termine ausser Ferien vorlesen" is about the events.
     rf"|(?:{_WITHOUT}|{_NOT_OR_ONLY}|\bohne){_BETWEEN} (?:{_FREE_DAY}|{_DATE})"
     rf"(?:,?{_BETWEEN} (?:{_FREE_DAY}|{_DATE})){{0,3}}(?=\.?$| (?:um|at)\b)"
 )
@@ -232,8 +240,12 @@ _DESCRIBING = re.compile(
     r"|spring|summer|autumn) (?=[a-z])(?!(?:on|at|in|and|or|um|am|is|eve|days?|evenings?|nights?|months?|time"
     r"|break|season|monday|sunday|runs?|schedule|interval|please)\b)"
 )
-# The same in German: a "Ferien-Ordner" is no holiday. "Weihnachten-Neujahr" is a period.
-_COMPOUND = re.compile(rf"(?i:\b{_FREE_DAY}-(?!{_OUTSIDE_WEEK}|{_DAY}\b))(?=[A-ZÄÖÜ])")
+_HYPHENATED = re.compile(r"[^\W\d_]+(?:-[A-ZÄÖÜ][^\W\d_]*)+")
+_CALENDAR = re.compile(rf"{_FREE_DAY}|{_MONTH}|{_SEASON}|{_SHORT_MONTH}|{_DAY}|may")
+# Nothing but months, so here a short one is no name.
+_MONTHS = re.compile(
+    rf"(?:(?:{_NOT_OR_ONLY}|{_WITHOUT}) )?{_DATE_MONTH}(?:(?: bis| to| und| and|,)? {_DATE_MONTH}){{0,11}}"
+)
 
 # Names of fields --------------------------------------------------------------
 
@@ -251,7 +263,9 @@ _WHEN_NAME = re.compile(
     r"\b(?:dates?|datum|days?|tage?|on|am|only|nur|when|wann|schedule|period|zeitraum|start\w*|beginn?|end\w*"
     r"|until|bis|valid|limits?|months?|monate?|years?|jahre?|seasons?|jahreszeit(?:en)?)\b"
 )
+_MONTH_NAME = re.compile(r"\b(?:months?|monate?|not possible)\b")
 _CALENDAR_NAME = re.compile(r"\b(?:months?|monate?|years?|jahre?)\b")
+_MOST_NAME = re.compile(rf"\b{_AT_MOST}\b|limit")
 _COOLDOWN_NAME = re.compile(
     r"\bcool ?down\b|\bmin(?:imum|destens)? ?(?:gap|interval|pause|abstand)\b|\bmindestabstand\b|\bdebounce\b"
 )
@@ -292,8 +306,25 @@ def names_a_rhythm(kind: str) -> bool:
     return bool(_RHYTHM_NAME.search(fold(kind)))
 
 
-def limit_in(name: str, value: Any, place: Place = "field") -> Limit | None:
-    """The limit that a single value in a field called ``name`` stands for, or ``None`` for ordinary text.
+def names_days_a_week(field: str) -> bool:
+    """Whether a field is named after a number of days, such as ``days_per_week``."""
+    return bool(_DAYS_A_WEEK_NAME.search(fold(field)))
+
+
+def _text(value: str) -> str:
+    """Folded text, in which a compound is one word and the month "May" is "mai"."""
+
+    def whole(match: re.Match[str]) -> str:
+        parts = [fold(part) for part in match[0].split("-")]
+        if all(_CALENDAR.fullmatch(part) for part in parts):
+            return " ".join("mai" if part == "may" else part for part in parts)
+        return "".join(parts) if any(_CALENDAR.fullmatch(part) for part in parts) else match[0]
+
+    return _MAY.sub(lambda match: f"{match['before'] or ''}mai", fold(_HYPHENATED.sub(whole, value)))
+
+
+def limits_in(name: str, value: Any, place: Place = "field") -> Iterator[Limit]:
+    """Every limit that a single value in a field called ``name`` stands for. Ordinary text has none.
 
     ``name`` may be several names, from the outer field to the inner one.
     """
@@ -303,48 +334,55 @@ def limit_in(name: str, value: Any, place: Place = "field") -> Limit | None:
         number = int(number)
     if not isinstance(number, int) or isinstance(number, bool):
         number = None
-    text = value if isinstance(value, str) else ""
-    text = fold(text) if place == "when" else _DESCRIBING.sub("", fold(_COMPOUND.sub("", text)))
+    text = _text(value) if isinstance(value, str) else ""
+    if place != "when":
+        text = _DESCRIBING.sub("", text)
     off = value is False or value == 0 or text in _NOTHING
-    if place == "own limit":
-        found = _rhythm(name, number, text) or _exception(name, number, text, off, place)
-        return found if found and found.kind != "gap" else None
-    return (
-        (None if off else _rhythm(name, number, text))
-        or _exception(name, number, text, off, place)
-        or (None if isinstance(value, bool) and off else _count(name, value, number, text, off, place))
-    )
+    if not off:
+        yield from (
+            limit for limit in _rhythms(name, number, text) if place != "own limit" or limit.kind != "gap"
+        )
+    if exception := _exception(name, number, text, off, place):
+        yield exception
+    if value is not False and place != "own limit":
+        yield from _counts(name, value, number, text, off, place)
 
 
-def _rhythm(name: str, number: int | None, text: str) -> Limit | None:
+def _rhythms(name: str, number: int | None, text: str) -> Iterator[Limit]:
     if _COOLDOWN_NAME.search(name):
-        return None
+        return
     if _INTERVAL.search(name):
-        return Limit("interval")
+        yield Limit("interval")
     if number is not None:
-        if _WEEKLY_NAME.search(name):
-            return Limit("times a week", number)
-        if not _COUNTING_NAME.search(name):
-            return None
-        if re.search(_SHORT, name):
-            return Limit("gap", _minutes(name, number))
-        return Limit("interval") if number > 1 else None
+        if _DAYS_A_WEEK_NAME.search(name):
+            yield Limit("days a week", number, bool(_MOST_NAME.search(name)))
+        elif _WEEKLY_NAME.search(name):
+            yield Limit("times a week", number)
+        elif _COUNTING_NAME.search(name) and re.search(_SHORT, name):
+            yield Limit("gap", _minutes(name, number))
+        elif _COUNTING_NAME.search(name) and number > 1:
+            yield Limit("interval")
+        return
     # "every": "2 weeks" says as much as "every 2 weeks". A switch says it with its name alone.
     named = _RHYTHM_NAME.search(name)
-    texts = [text or name, *(f"{word} {text}" for word in ("every", "jeden") if named)]
-    if any(_INTERVAL.search(words) for words in texts):
-        return Limit("interval")
-    if count := next(filter(None, (_counted(_A_WEEK, words) for words in texts)), None):
-        return Limit("days a week" if count["days"] else "times a week", _times(count))
-    if any(_EVERY_WEEK.search(words) for words in texts):
-        return Limit("weekly")
-    return next((Limit("gap", _minutes(words)) for words in texts if _GAP.search(words)), None)
+    for words in (text or name, *(f"{word} {text}" for word in ("every", "jeden") if named)):
+        if _INTERVAL.search(words):
+            yield Limit("interval")
+        for count in _counted(_A_WEEK, words):
+            yield Limit(
+                "days a week" if count["days"] else "times a week", _times(count), bool(count["most"])
+            )
+            words = words.replace(count[0], "")
+        if _EVERY_WEEK.search(words):
+            yield Limit("weekly")
+        for gap in _GAP.finditer(words):
+            yield Limit("gap", _minutes(gap[0]))
 
 
-def _counted(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
-    """A number of runs. In "um zwei täglich" the bare number is a time."""
-    match = pattern.search(text)
-    return match if match and any(match[group] for group in ("most", "times", "once", "days")) else None
+def _counted(pattern: re.Pattern[str], text: str) -> list[re.Match[str]]:
+    """The numbers of runs or days. In "um zwei täglich" the bare number is a time."""
+    groups = ("most", "times", "once", "days")
+    return [match for match in pattern.finditer(text) if any(match[group] for group in groups)]
 
 
 def _minutes(words: str, number: int | None = None) -> int | None:
@@ -376,25 +414,26 @@ def _exception(name: str, number: int | None, text: str, off: bool, place: Place
         _EXCEPTION.search(text)
         or _EXCEPTION.search(f"{name} {text}")
         or (says_when and _SOME_OUTSIDE_WEEK.search(text))
+        or (_MONTH_NAME.search(name) and _MONTHS.fullmatch(text))
         or (number is not None and _CALENDAR_NAME.search(name))
     ):
         return Limit("exception")
     return Limit("other exception") if named else None
 
 
-def _count(name: str, value: Any, number: int | None, text: str, off: bool, place: Place) -> Limit | None:
-    if _DAILY_LIMIT_NAME.search(name):
-        if off:
-            return None
+def _counts(name: str, value: Any, number: int | None, text: str, off: bool, place: Place) -> Iterator[Limit]:
+    if _COOLDOWN_NAME.search(name) and not isinstance(value, bool):
+        yield Limit("cooldown", number and _minutes(name, number))
+    for gap in _COOLDOWN.finditer(text):
+        if place != "speech" or _AT_LEAST.search(text):
+            yield Limit("cooldown", _minutes(gap[0]))
+    if not _DAILY_LIMIT_NAME.search(name):
+        for count in _counted(_A_DAY, text):
+            several = _times(count) > 1 and not count["most"]
+            yield Limit("times a day" if several else "daily limit", _times(count))
+    elif not off:
         if number is None:
             told = times_per_day(value if text else name)
             number = told if isinstance(told, int) else None
-        most = number is None or number == 1 or re.search(rf"\b{_AT_MOST}\b|limit", f"{name} {text}")
-        return Limit("daily limit" if most else "times a day", number)
-    if _COOLDOWN_NAME.search(name):
-        return None if isinstance(value, bool) else Limit("cooldown", number and _minutes(name, number))
-    if _COOLDOWN.search(text) and (place != "speech" or _AT_LEAST.search(text)):
-        return Limit("cooldown", _minutes(text))
-    if count := _counted(_A_DAY, text):
-        return Limit("daily limit" if count["most"] or _times(count) == 1 else "times a day", _times(count))
-    return None
+        most = number is None or number == 1 or _MOST_NAME.search(f"{name} {text}")
+        yield Limit("daily limit" if most else "times a day", number)
