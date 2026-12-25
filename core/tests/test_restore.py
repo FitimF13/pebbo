@@ -1238,14 +1238,21 @@ def test_a_restore_that_was_killed_never_becomes_an_instance(
 # Held back --------------------------------------------------------------------------
 
 
+def backed_up_and_restored(cli: Cli, data_dir: Path, target: Path, into: Path) -> None:
+    """Both must work before a test begins. If one does not, its report says why."""
+    code, report = cli("create", target, "--data-dir", data_dir)
+    assert code == 0, text(report)
+    code, report = cli("restore", target, "--into", into)
+    assert code == 0, text(report)
+
+
 @pytest.fixture
 def held(
     database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, services: Services
 ) -> tuple[Path, SimpleNamespace]:
     """A restored instance that nobody has released."""
     old = lived_in(database, services)
-    assert cli("create", target, "--data-dir", data_dir)[0] == 0
-    assert cli("restore", target, "--into", into)[0] == 0
+    backed_up_and_restored(cli, data_dir, target, into)
     services.calls.clear()
     return into, old
 
@@ -1259,8 +1266,7 @@ def waiting_copy(database: Path, data_dir: Path, target: Path, into: Path, cli: 
         store.add_reminder(person.id, "After release", 201)
         store.add_mcp_server("Test", "http://127.0.0.1:9001/mcp", "synthetic-only")
         ModelRouter(store, ComputeDevice(0, "", "", "", 0)).add("Test", "http://127.0.0.1:9002", "m")
-    assert cli("create", target, "--data-dir", data_dir)[0] == 0
-    assert cli("restore", target, "--into", into)[0] == 0
+    backed_up_and_restored(cli, data_dir, target, into)
     return into
 
 
