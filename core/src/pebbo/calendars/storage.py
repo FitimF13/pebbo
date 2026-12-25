@@ -75,7 +75,7 @@ class CalendarEvent:
         return hashlib.sha256(repr(self).encode()).hexdigest()
 
     def begun(self, now: datetime) -> bool:
-        """Whether it is too late to cancel it. A whole day can be cancelled until it is over."""
+        """Whether it is too late to cancel it. One for whole days has begun once its first day is over."""
         since = _midnight(now) if self.all_day else now
         return self.starts_at < since.timestamp()
 
@@ -215,11 +215,13 @@ class CalendarBook:
     def _view(self, person: Person) -> CalendarView:
         now = clock.now()
         today = _midnight(now).timestamp()
-        # What began before today and still runs can be the one that was meant.
+        # What still runs can be the one that was meant, whenever it began. What has ended cannot.
+        # Without a known end, everything that starts today counts.
         rows = self._db.execute(
             "SELECT * FROM calendar_events WHERE (person_id = ? OR person_id IS NULL) "
-            "AND (starts_at >= ? OR ends_at > ? OR rrule IS NOT NULL) ORDER BY id",
-            (person.id, today, today),
+            "AND (rrule IS NOT NULL OR ends_at > ? "
+            "OR (starts_at >= ? AND (ends_at IS NULL OR ends_at <= starts_at))) ORDER BY id",
+            (person.id, now.timestamp(), today),
         )
         return CalendarView(now, person, tuple(rows))
 

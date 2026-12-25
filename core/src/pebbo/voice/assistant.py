@@ -105,6 +105,8 @@ WORD_MISSING = ToolResult(
 )
 # Said after an answer that promised something when the decision about it failed.
 NOT_DONE = "Das hat gerade nicht geklappt. Getan habe ich nichts, sag es mir bitte noch einmal."
+# The answer if nothing else is left to say, in the app and to a recognised voice.
+EMPTY_ANSWER = "Hm, dazu fällt mir gerade nichts ein."
 # Said after the next answer when the same person went on speaking before a tool had started.
 LEFT_UNDONE = (
     "Was du davor wolltest, habe ich nicht gemacht, weil du weitergesprochen hast. Sag es mir noch einmal, "
@@ -342,6 +344,8 @@ class ActionGate(FrameProcessor):
         # Called when a confirmation was played to its end, with whether nothing was said into it
         # that Pebbo failed to understand.
         self.on_heard: Callable[[bool], None] = lambda _clearly: None
+        # Whether nothing of an answer may be said (``HonestSpeech.drops_all``).
+        self.drops_all: Callable[[str], bool] = lambda _answer: False
         self._turn = 0
         self._open = False  # whether this turn may still get a confirmation
         self._answer_started = False
@@ -349,6 +353,8 @@ class ActionGate(FrameProcessor):
         self._after: str = ""
         # Said instead of nothing if the answer promised to do something.
         self._if_promised: str = ""
+        # Said instead of nothing if the whole answer was dropped.
+        self._if_dropped: str = ""
         # Whether whom the turn was handled for is still who they were then.
         self._stands: Callable[[], bool] = lambda: True
         self._answer = ""
@@ -373,7 +379,8 @@ class ActionGate(FrameProcessor):
 
     def drop(self) -> None:
         """Nothing more is said about this turn. What was not heard yet never is."""
-        self._open, self._after, self._if_promised, self._unheard_until = False, "", "", 0.0
+        self._open, self._after, self._unheard_until = False, "", 0.0
+        self._if_promised = self._if_dropped = ""
         self.played = False
 
     @property
@@ -406,20 +413,27 @@ class ActionGate(FrameProcessor):
         self.on_heard(clearly)
 
     async def confirm(
-        self, turn: int, say: str = "", *, if_promised: str = "", stands: Callable[[], bool] = lambda: True
+        self,
+        turn: int,
+        say: str = "",
+        *,
+        if_promised: str = "",
+        if_dropped: str = "",
+        stands: Callable[[], bool] = lambda: True,
     ) -> bool:
         """Say ``say`` after the answer of ``turn``, now if that answer has already ended.
 
         ``if_promised`` is said if there is nothing else to say but the answer promised to do
-        something. ``stands`` is asked again right before it is spoken, because it may wait for
-        a pause. False if nobody will hear it: the person spoke into that answer, or a new turn
-        began.
+        something, and ``if_dropped`` if that answer was dropped whole. ``stands`` is asked again
+        right before it is spoken, because it may wait for a pause. False if nobody will hear it:
+        the person spoke into that answer, or a new turn began.
         """
         if turn != self._turn or not self._open:
             return False
         self._stands = stands
         self._after = " ".join(part for part in (self._after, say) if part)
         self._if_promised = if_promised or self._if_promised
+        self._if_dropped = if_dropped or self._if_dropped
         if self._answer_ended:
             await self._say_after()
         return True
@@ -431,7 +445,9 @@ class ActionGate(FrameProcessor):
             return
         if not self._after and promises(self._answer):
             self._after = self._if_promised
-        self._if_promised = ""
+        if not self._after and self._if_dropped and self.drops_all(self._answer):
+            self._after = self._if_dropped
+        self._if_promised = self._if_dropped = ""
         if self._person_speaking or not self._after:
             return
         if self._floor.open:
@@ -790,6 +806,8 @@ class PersonalContext(FrameProcessor):
         self._gate = gate
         if gate is not None:
             gate.on_heard = self._confirmation_heard
+            if speech is not None:
+                gate.drops_all = speech.drops_all
         self._answer = answer
         # The user turn that was handled. A repeated sentence is a new turn and is handled
         # again, the same turn passing by a second time is not.
@@ -1152,8 +1170,14 @@ class PersonalContext(FrameProcessor):
                 if note and not self._acted:
                     say = f"{say} {note}".strip()
             undecided = any(result is UNDECIDED for _name, result in results)
+            # A guest hears no more than before, and whoever went on speaking gets no filler.
+            cut_off = any(result.outcome == CUT_OFF_OUTCOME for _name, result in results)
             if self._gate is not None and not await self._say(
-                turn, speaker, say, if_promised=NOT_DONE if undecided else ""
+                turn,
+                speaker,
+                say,
+                if_promised=NOT_DONE if undecided else "",
+                if_dropped="" if speaker is None or cut_off else EMPTY_ANSWER,
             ):
                 # Nobody hears what was just asked. Whoever spoke into it was counted as a cut
                 # when they did, so the turn they began is not cut off by this.
@@ -1165,13 +1189,19 @@ class PersonalContext(FrameProcessor):
         """Whether what was found out for the speaker may still be said (decision 160)."""
         return speaker is None or self._state.still(speaker) is not None
 
-    async def _say(self, turn: int, speaker: Person | None, say: str, *, if_promised: str = "") -> bool:
+    async def _say(
+        self, turn: int, speaker: Person | None, say: str, *, if_promised: str = "", if_dropped: str = ""
+    ) -> bool:
         """Hand Pebbo's own sentences to the gate. False if nobody will hear them."""
         for text in (say, if_promised):
             if text and self._speech is not None:
                 self._speech.allow(text)
         return self._gate is not None and await self._gate.confirm(
-            turn, say, if_promised=if_promised, stands=lambda: self._stands(speaker)
+            turn,
+            say,
+            if_promised=if_promised,
+            if_dropped=if_dropped,
+            stands=lambda: self._stands(speaker),
         )
 
     async def _tell_left_undone(

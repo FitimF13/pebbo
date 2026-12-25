@@ -12,6 +12,7 @@ from pebbo.calendars.times import appointment_times, spoken_time
 from pebbo.store import Person, Store
 from pebbo.tools.memory import similarity
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, speaker, text_argument
+from pebbo.voice.honesty import APPOINTMENT_DELETED
 
 ONLY_IN_CONTROL_CENTRE = "Diesen Termin kannst du nur im Kontrollzentrum löschen."
 _RELATIVE_DAYS = {"heute": 0, "today": 0, "morgen": 1, "tomorrow": 1, "übermorgen": 2, "uebermorgen": 2}
@@ -140,15 +141,20 @@ def _matching_events(
     for item in CalendarBook.expand(events, *day_window(day, zone), require_complete=True):
         # A series can fall into the hour the clocks leave out. The agenda shows the time it moves to.
         start = item.start.astimezone(UTC).astimezone(zone)
-        # Without a time, "today" can also mean the night shift that began yesterday and still runs.
-        ends = item.end.timestamp() if item.end is not None else now
+        begins = start.timestamp()
+        ends = item.end.timestamp() if item.end is not None else begins
         if not item.event.rrule and item.event.ends_at is not None:
+            # The end of a subscribed appointment is counted on the wall clock, which is an hour off if
+            # the clocks change in between. The stored instant is exact.
             ends = item.event.ends_at
-        running = start.timestamp() < now < ends
+        if begins < ends <= now:
+            continue  # A repetition of a series that is over. The view leaves out single ones.
         if at is not None:
             matching = start.date() == day and not item.all_day and start.time() == at
         else:
-            matching = start.date() == day or running
+            # The day an appointment starts on. What runs now also counts on every day it still covers,
+            # such as the night shift from yesterday for "today".
+            matching = start.date() == day or begins < now < ends
         if matching:
             matches.append(item.event)
     return matches
@@ -245,7 +251,7 @@ async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     if not item.all_day:
         when += f" um {spoken_time(start)}"
     return ToolResult(
-        f"Termin gelöscht: {item.title}, {when}.", outcome="deleted", data={"title": item.title}
+        f"{APPOINTMENT_DELETED} {item.title}, {when}.", outcome="deleted", data={"title": item.title}
     )
 
 

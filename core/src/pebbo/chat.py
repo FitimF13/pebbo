@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -35,6 +34,7 @@ from pebbo.routines.model import ROUTINE_TOOLS
 from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolRegistry, ToolResult
 from pebbo.voice.assistant import (
+    EMPTY_ANSWER,
     TRANSCRIPT_LEVEL,
     UNDECIDED,
     ActionAgent,
@@ -44,7 +44,7 @@ from pebbo.voice.assistant import (
 )
 from pebbo.voice.brevity import shorten
 from pebbo.voice.emotion import EMOTIONS, split_emotion
-from pebbo.voice.honesty import HonestSpeech
+from pebbo.voice.honesty import SENTENCE_END, HonestSpeech
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speech_text import clean_for_speech
 from pebbo.voice.summary import withdraw_if_asked
@@ -55,8 +55,6 @@ if TYPE_CHECKING:
 # Messages of a phone's chat the model sees: the last five exchanges.
 HISTORY_MESSAGES = 10
 MAX_ANSWER_TOKENS = 200
-_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
-EMPTY_ANSWER = "Hm, dazu fällt mir gerade nichts ein."
 # Outcomes of tools that read out what the person asked for: appointments, the day, routines.
 ANSWERING_OUTCOMES = frozenset({"listed", "briefed", "tested", "empty"})
 # What the reply adds when something the model may have promised did not happen.
@@ -126,7 +124,7 @@ def honest_answer(text: str, allowed: list[str]) -> str:
     repeated = {" ".join(sentence.split()).lower() for sentence in allowed}
     kept = [
         "" if " ".join(sentence.split()).lower() in repeated else speech.filter(sentence)
-        for sentence in _SENTENCE_END.split(text.strip())
+        for sentence in SENTENCE_END.split(text.strip())
     ]
     return " ".join(sentence for sentence in kept if sentence).strip()
 

@@ -540,6 +540,43 @@ def test_a_correction_is_confirmed_as_one_change() -> None:
     assert confirmation([("remember", quiet), ("remember", stored), ("remember", stored)]) == stored.say
 
 
+def test_an_answer_that_is_dropped_whole_does_not_leave_silence(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation = Conversation(store, monkeypatch)
+    conversation.state.person = store.add_person("Alex", "owner")
+    claim = "[happy] Ich habe das Training abgesagt! Der Termin ist gelöscht."
+
+    assert conversation.say("Sag das Training ab", [], answer=claim) == [assistant.EMPTY_ANSWER]
+    # Something of the answer is said, or the model had nothing to say, for example after a stop.
+    for answer in (f"Schade! {claim}", "", "[neutral]", "..."):
+        assert conversation.say("Sag das Training ab", [], answer=answer) == []
+    # What a tool did is the answer.
+    remember: Decision = [("remember", {"text": "Mag Tee"})]
+    assert conversation.say("Ich mag Tee", remember, answer=claim) == ["Hab ich mir gemerkt: Mag Tee."]
+    # A guest gets no more than before.
+    conversation.state.person = None
+    assert conversation.say("Sag das Training ab", [], answer=claim) == []
+
+
+def test_nothing_replaces_a_dropped_answer_the_person_spoke_into(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversation = Conversation(store, monkeypatch)
+    conversation.state.person = store.add_person("Alex", "owner")
+
+    async def run() -> None:
+        await conversation.hear("Sag das Training ab", [])
+        await conversation.answer(
+            LLMFullResponseStartFrame(), LLMTextFrame("Das Training ist abgesagt."), InterruptionFrame()
+        )
+        await conversation.answer(LLMFullResponseEndFrame())
+        await conversation.processor.wait_for_decisions()
+
+    asyncio.run(run())
+    assert conversation.spoken_after() == []
+
+
 def test_a_failing_decision_still_lets_the_answer_through(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

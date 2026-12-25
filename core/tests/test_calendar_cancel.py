@@ -243,6 +243,49 @@ def test_what_is_over_no_longer_competes(store: Store) -> None:
     assert book.events() == [yesterday, night]
 
 
+@pytest.mark.parametrize("args", [{}, {"day": "heute"}])
+def test_what_ended_earlier_today_no_longer_competes(store: Store, args: dict[str, str]) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    morning = book.add_event(person.id, "Training", NOW.replace(hour=9), NOW.replace(hour=10))
+    assert cancel(store, person, **args).outcome == "missing"
+    book.add_event(person.id, "Training", NOW.replace(hour=18), NOW.replace(hour=19))
+    assert cancel(store, person, **args).ok and book.events() == [morning]
+
+
+def test_what_has_no_known_end_still_competes(store: Store) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    book.add_event(person.id, "Training", NOW.replace(hour=9))
+    assert cancel(store, person).outcome == "invalid"
+    book.add_event(person.id, "Training", NOW.replace(hour=18))
+    assert cancel(store, person).outcome == cancel(store, person, day="heute").outcome == "ambiguous"
+    assert len(book.events()) == 2
+
+
+def test_a_night_that_ended_in_a_series_does_not_compete_on_its_day(store: Store) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    book.add_event(
+        person.id, "Schicht", NOW.replace(day=1, hour=9), NOW.replace(day=1, hour=10), rrule="FREQ=DAILY"
+    )
+    book.add_event(person.id, "Schicht", NOW.replace(hour=22))
+    assert cancel(store, person, "Schicht", day="heute").ok and len(book.events()) == 1
+    # Without a day nobody knows which repetition was meant.
+    book.add_event(person.id, "Schicht", NOW.replace(hour=22))
+    assert cancel(store, person, "Schicht").outcome == "ambiguous"
+
+
+def test_a_whole_day_counts_as_begun_only_after_the_day_it_starts(store: Store) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    today = NOW.replace(hour=0)
+    book.add_event(person.id, "Messe", today, today + timedelta(days=3), all_day=True)
+    book.add_event(person.id, "Ferien", today - timedelta(days=1), today + timedelta(days=2), all_day=True)
+    assert cancel(store, person, "Messe").ok
+    assert cancel(store, person, "Ferien").say == "Dieser Termin hat schon begonnen."
+
+
 def test_a_running_appointment_that_appears_before_the_delete_stops_it(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -672,15 +715,18 @@ def test_a_spoken_request_reaches_only_the_appointment_it_was_about(
         asyncio.run(scene())
 
 
-@pytest.mark.parametrize("claim", ["Termin gelöscht: Training.", "Appointment cancelled."])
-def test_only_verified_calendar_confirmations_pass_the_speech_filter(claim: str) -> None:
+@pytest.mark.parametrize(
+    ("claim", "stays"),
+    # The next turn forgets what the calendar tool confirmed. A reminder in other words stays.
+    [("Termin gelöscht: Training.", False), ("Appointment cancelled.", True)],
+)
+def test_only_verified_calendar_confirmations_pass_the_speech_filter(claim: str, stays: bool) -> None:
     speech = HonestSpeech()
     assert not speech.speak(claim)
     speech.allow(claim)
     assert speech.speak(claim) == claim
-    # The next turn forgets what the calendar tool confirmed. Nothing else says it in these words.
     speech.allow_claims(False)
-    assert bool(speech.speak(claim)) is (claim == "Appointment cancelled.")
+    assert speech.speak(claim) == (claim if stays else "")
 
 
 CLAIMS = [
@@ -695,8 +741,14 @@ CLAIMS = [
     "Keine Sorge, ich habe das Training abgesagt.",
     "Der Zahnarzt ist jetzt wie gewünscht storniert.",
     "Das Training wurde abgesagt.",
-    "Die Ferien sind gestrichen.",
+    "Das Konzert ist abgesagt.",
     "Der Termin ist, keine Sorge, abgesagt.",
+    "Dein Arzttermin am Mittwoch ist gestrichen.",
+    "Ich habe die Erinnerung entfernt.",
+    "Die Erinnerung an den Zahnarzt wurde entfernt.",
+    "Der Eintrag ist jetzt entfernt.",
+    "Den Termin am 13. Januar um neun Uhr mit Anna gelöscht.",
+    "Ich habe alle Termine der nächsten zwei Wochen entfernt.",
     "Training abgesagt.",
     "Abgesagt!",
     "Okay, gelöscht.",
@@ -711,6 +763,16 @@ CLAIMS = [
     "Cancelled!",
     "Sure, deleted.",
     "Event successfully removed.",
+    "I removed it.",
+    "The reminder has been removed.",
+    "The training's been called off.",
+    "The concert was called off.",
+    "Done, deleted it for you.",
+    "Das Training ist, wie du wolltest, abgesagt.",
+    "Ich habe das Training, das morgen ist, abgesagt.",
+    "Ich habe das Training abgesagt, es ist alles gut.",
+    "Ich habe nicht gezögert, ich habe es gelöscht.",
+    "Gut, dass der Termin abgesagt ist.",
 ]
 NO_CLAIMS = [
     "Ist das Training abgesagt?",
@@ -741,6 +803,45 @@ NO_CLAIMS = [
     "You cancelled the training.",
     "Cancelled flights are frustrating.",
     "Nenne mir den Termin, dann schaue ich nach.",
+    "Er sagt, er habe den Termin abgesagt.",
+    "Du hast den Termin abgesagt.",
+    "Deine Schwester hat den Termin abgesagt.",
+    "Kai hat die Erinnerung entfernt.",
+    "Wurde der Termin gestrichen?",
+    "Ich glaube nicht, dass der Termin abgesagt ist.",
+    "Anna has cancelled.",
+    "She's cancelled her trip.",
+    "Your sister cancelled.",
+    "The appointment your sister cancelled was on Monday.",
+]
+# Everyday news and facts with the same words, which are about nothing Pebbo keeps.
+EVERYDAY = [
+    "Der Bahnhof ist etwa 500 Meter entfernt.",
+    "Der Bahnhof liegt 500 Meter entfernt.",
+    "Der Mond ist im Schnitt 384.400 Kilometer von der Erde entfernt.",
+    "Bern und Zürich sind gut 120 km voneinander entfernt.",
+    "Ich habe nachgesehen, der Bahnhof ist 500 Meter entfernt.",
+    "Ich habe einen Laden gefunden, nur 500 Meter entfernt.",
+    "Dein Termin ist noch zwei Wochen entfernt.",
+    "Die Praxis für deinen Termin ist zehn Minuten entfernt.",
+    "Die Kerne sind schon entfernt.",
+    "Der Fleck wurde mit Essig entfernt.",
+    "Das Wohnzimmer ist frisch gestrichen.",
+    "Die Wand wurde weiss gestrichen.",
+    "Ich habe gehört, das Wohnzimmer ist frisch gestrichen.",
+    "Zwei Teelöffel Zucker, gestrichen.",
+    "Zwei Teelöffel gestrichen.",
+    "Das Feuer ist gelöscht.",
+    "Der Waldbrand wurde nach drei Tagen gelöscht.",
+    "Mit Wasser ist der Durst schnell gelöscht.",
+    "Die Kerze ist gelöscht.",
+    "Dein Termin ist nur einen Tag entfernt.",
+    "That is far removed from the truth.",
+    "The event was far removed from everyday life.",
+    "The seeds are removed first.",
+    "The stain was removed with vinegar.",
+    "The two forces are cancelled out.",
+    "There is a deleted scene at the end.",
 ]
 
 
@@ -758,6 +859,12 @@ def test_questions_and_denials_about_a_cancellation_are_said(sentence: str) -> N
     assert speech.filter(sentence) == speech.speak(sentence) == sentence
 
 
+@pytest.mark.parametrize("sentence", EVERYDAY)
+def test_everyday_sentences_with_the_same_words_are_said(sentence: str) -> None:
+    speech = HonestSpeech()
+    assert speech.filter(sentence) == speech.speak(sentence) == sentence
+
+
 def test_a_claim_in_two_halves_and_a_reminder_registered_before_the_turn() -> None:
     speech = HonestSpeech()
     assert speech.speak("Das Training ist,")
@@ -770,17 +877,25 @@ def test_a_claim_in_two_halves_and_a_reminder_registered_before_the_turn() -> No
     assert not speech.speak("Termin gelöscht: Nicht vergessen, morgen um 09:00.")
 
 
-@pytest.mark.parametrize("day", ["0001-01-01", "9999-12-31"])
-def test_a_day_at_the_edge_of_the_calendar_is_refused(store: Store, day: str) -> None:
+@pytest.mark.parametrize(
+    ("day", "status"),
+    [
+        ("0001-01-01", 400),
+        ("0001-01-02", 200),
+        ("0002-02-13", 200),
+        ("9998-12-31", 200),
+        ("9999-12-30", 400),
+        ("9999-12-31", 400),
+    ],
+)
+def test_a_day_at_the_edge_of_the_calendar(store: Store, day: str, status: int) -> None:
     calendar_book(store).add_event(None, "Putztag", NOW.replace(hour=0), all_day=True, rrule="FREQ=WEEKLY")
     client = local_client(create_app(store=store))
     route = "/api/control/calendar/events"
-    refused = client.get(route, params={"day": day})
-    assert refused.status_code == 400 and refused.json()["detail"] == "Dieses Datum kann ich nicht anzeigen."
-    for near in ("0001-01-02", "9999-12-30"):
-        assert client.get(route, params={"day": near}).status_code in (200, 400)
-    for shown in ("0002-02-13", "9998-12-31"):
-        assert client.get(route, params={"day": shown}).status_code == 200
+    answer = client.get(route, params={"day": day})
+    assert answer.status_code == status
+    if status == 400:
+        assert answer.json()["detail"] == "Dieses Datum kann ich nicht anzeigen."
 
 
 def test_control_centre_can_select_one_of_two_identical_later_events(store: Store) -> None:
