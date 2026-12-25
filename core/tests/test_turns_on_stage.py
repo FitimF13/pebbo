@@ -20,7 +20,7 @@ from voice_stage import LIGHT, Stage
 
 from pebbo.tools.mcp import DONE
 from pebbo.tools.registry import ToolContext, ToolResult
-from pebbo.voice import pipeline, wake
+from pebbo.voice import assistant, pipeline, wake
 from pebbo.voice.assistant import LEFT_UNDONE, NO_YES_ANY_MORE
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
@@ -256,9 +256,11 @@ def test_a_call_that_began_before_the_conversation_ended_counts_as_well(play: Pl
 
 
 def test_pebbo_waits_ten_seconds_from_the_end_of_its_goodbye(
-    play: Play, strategies: list[wake.PebboWakeStrategy]
+    play: Play, strategies: list[wake.PebboWakeStrategy], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Not from the end of the person's goodbye and not from the start of its own."""
+    # The model's time runs in real time. It is not what this scene is about.
+    monkeypatch.setattr(assistant, "_CONSENT_TIMEOUT_SECONDS", 60.0)
 
     async def scene(stage: Stage) -> None:
         stage.does(LIGHT)
