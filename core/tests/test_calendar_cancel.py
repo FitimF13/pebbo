@@ -975,6 +975,19 @@ def test_the_voice_says_what_goes_on_after_a_date_unless_it_is_a_claim() -> None
     )
 
 
+@pytest.mark.parametrize("claim", ["Gemerkt!", "Notiert!", "Erledigt."])
+@pytest.mark.parametrize(
+    "before", ["Dein Geburtstag ist am 13.", "Du hast Hausnummer 12.", "Das Essen ist um 18.30."]
+)
+def test_a_number_before_it_does_not_hide_that_nothing_was_done(before: str, claim: str) -> None:
+    assert claim not in honest_answer(f"{before} {claim}", [])
+    assert claim not in spoken(f"{before} {claim}")
+    # After an action that ran, it is true.
+    speech = HonestSpeech()
+    speech.allow_claims(True)
+    assert speech.filter(f"{before} {claim}")
+
+
 def test_a_claim_in_two_halves_and_a_reminder_registered_before_the_turn() -> None:
     speech = HonestSpeech()
     assert speech.speak("Das Training ist,")
