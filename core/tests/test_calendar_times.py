@@ -13,6 +13,7 @@ from pebbo import clock
 from pebbo.app import create_app
 from pebbo.calendars.ics import IcsEvent
 from pebbo.calendars.storage import calendar_book
+from pebbo.calendars.sync import sync_source
 from pebbo.store import Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext, ToolResult
@@ -214,6 +215,62 @@ def test_repeated_hour_is_distinct_in_duplicates_lists_and_briefing(
             shared = call(reopened, other, tool).say
             assert "Ausflug" in shared and "Testkurs" not in shared
             assert call(reopened, None, tool).outcome == "denied"
+
+
+@pytest.mark.parametrize("finish", ["DTEND:20271031T011500Z", "DURATION:PT30M"])
+def test_subscribed_times_follow_elapsed_minutes_across_the_fold(
+    monkeypatch: pytest.MonkeyPatch, finish: str
+) -> None:
+    freeze(monkeypatch, ZURICH, "2027-10-31")
+    with closing(Store(":memory:")) as store:
+        book = calendar_book(store)
+        source = book.add_source(None, "Club", "http://127.0.0.1/feed", "127.0.0.1", external=False)
+        feed = f"BEGIN:VEVENT\nDTSTART:20271031T004500Z\n{finish}\nEND:VEVENT"
+        sync_source(store, source, lambda _: feed)
+        start = clock.now()
+        [event] = book.occurrences(start, start + timedelta(days=1))
+        assert event.end and event.end.isoformat() == "2027-10-31T02:15:00+01:00"
+        assert not book.occurrences(event.end, start + timedelta(days=1))
+
+
+def test_a_subscribed_whole_day_after_a_short_day_still_ends_at_midnight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    freeze(monkeypatch, ZURICH, "2027-03-29")
+    with closing(Store(":memory:")) as store:
+        book = calendar_book(store)
+        source = book.add_source(None, "Club", "http://127.0.0.1/feed", "127.0.0.1", external=False)
+        feed = "BEGIN:VEVENT\nDTSTART;VALUE=DATE:20270328\nRRULE:FREQ=DAILY;COUNT=2\nEND:VEVENT"
+        sync_source(store, source, lambda _: feed)
+        [event] = book.occurrences(clock.now(), clock.now() + timedelta(days=1))
+        assert event.end and event.end.isoformat() == "2027-03-30T00:00:00+02:00"
+
+
+def test_a_moved_or_cancelled_occurrence_replaces_only_its_original(monkeypatch: pytest.MonkeyPatch) -> None:
+    freeze(monkeypatch, ZURICH, "2027-03-28")
+    feed = """BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:club
+RECURRENCE-ID;TZID=Europe/Zurich:20270329T090000
+DTSTART;TZID=Europe/Zurich:20270329T110000
+END:VEVENT
+BEGIN:VEVENT
+UID:club
+DTSTART;TZID=Europe/Zurich:20270328T090000
+RRULE:FREQ=DAILY;COUNT=4
+END:VEVENT
+BEGIN:VEVENT
+UID:club
+RECURRENCE-ID:20270330T070000Z
+STATUS:CANCELLED
+END:VEVENT
+END:VCALENDAR"""
+    with closing(Store(":memory:")) as store:
+        book = calendar_book(store)
+        source = book.add_source(None, "Club", "http://127.0.0.1/feed", "127.0.0.1", external=False)
+        sync_source(store, source, lambda _: feed)
+        agenda = book.occurrences(clock.now(), clock.now() + timedelta(days=4))
+        assert [(o.start.day, o.start.hour) for o in agenda] == [(28, 9), (29, 11), (31, 9)]
 
 
 def test_subscribed_appointments_tell_a_repeated_hour_apart_too(monkeypatch: pytest.MonkeyPatch) -> None:

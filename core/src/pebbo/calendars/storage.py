@@ -275,24 +275,7 @@ class CalendarBook:
         zone = start.tzinfo or clock.timezone()
         found: list[Occurrence] = []
         for event in events:
-            if event.source_id is None:
-                found.extend(_local_occurrences(event, start, end, zone, require_complete=require_complete))
-                continue
-            event_zone = _zone(event.time_zone)
-            first = datetime.fromtimestamp(event.starts_at, event_zone)
-            duration = timedelta(seconds=(event.ends_at - event.starts_at)) if event.ends_at else timedelta(0)
-            skipped = tuple(datetime.fromtimestamp(stamp, event_zone) for stamp in event.exdates)
-            for moment in occurrences(
-                first,
-                event.rrule,
-                start,
-                end,
-                duration=duration,
-                exdates=skipped,
-                require_complete=require_complete,
-            ):
-                local = moment.astimezone(zone)
-                found.append(Occurrence(event, local, local + duration if event.ends_at else None))
+            found.extend(_occurrences(event, start, end, zone, require_complete=require_complete))
         return sorted(found, key=lambda o: (not o.all_day, o.start.timestamp()))
 
     def replace_source_events(self, source: CalendarSource, events: list[IcsEvent]) -> int:
@@ -414,7 +397,7 @@ def _midnight(moment: datetime) -> datetime:
     return datetime.combine(moment.date(), wall_time(), moment.tzinfo)
 
 
-def _local_occurrences(
+def _occurrences(
     event: CalendarEvent, start: datetime, end: datetime, zone: tzinfo, *, require_complete: bool = False
 ) -> list[Occurrence]:
     """Keep stored instants for single appointments and civil starts for a series."""

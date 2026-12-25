@@ -1,7 +1,8 @@
 """A small, permissive iCalendar (RFC 5545) reader for subscribed calendars.
 
 It reads what briefings need from ``VEVENT`` entries: ``UID``, ``SUMMARY``, ``DTSTART``,
-``DTEND`` or ``DURATION``, ``RRULE`` and ``EXDATE``. Recurrence supports the common rules:
+``DTEND`` or ``DURATION``, ``RRULE``, ``EXDATE`` and single overrides by ``RECURRENCE-ID``.
+Recurrence supports the common rules:
 ``FREQ`` daily, weekly, monthly and yearly with ``INTERVAL``, ``COUNT``, ``UNTIL`` and, for
 weekly rules, ``BYDAY``. Anything else is ignored rather than rejected, so a calendar with
 unusual entries still shows its ordinary appointments.
@@ -10,7 +11,7 @@ unusual entries still shows its ordinary appointments.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -103,6 +104,7 @@ def parse_duration(value: str) -> timedelta | None:
 def parse_ics(text: str, zone: tzinfo) -> list[IcsEvent]:
     """All events of a calendar. ``zone`` is used for floating times and unknown time zones."""
     events: list[IcsEvent] = []
+    overrides: dict[str, dict[datetime, IcsEvent | None]] = {}
     current: dict[str, tuple[dict[str, str], str]] | None = None
     exdates: list[tuple[dict[str, str], str]] = []
     depth = 0
@@ -116,8 +118,18 @@ def parse_ics(text: str, zone: tzinfo) -> list[IcsEvent]:
         if name == "BEGIN":
             depth += 1  # A nested VALARM, whose properties are not the event's.
         elif name == "END" and value.upper() == "VEVENT":
-            event = _event(current, exdates, zone)
-            if event is not None:
+            cancelled = current.get("STATUS", ({}, ""))[1].strip().upper() == "CANCELLED"
+            event = None if cancelled else _event(current, exdates, zone)
+            uid = current.get("UID", ({}, ""))[1].strip()
+            if uid and "RECURRENCE-ID" in current and (event is not None or cancelled):
+                parameters, value = current["RECURRENCE-ID"]
+                try:
+                    original = parse_value(value, parameters, zone)[0].astimezone(UTC)
+                except ValueError:
+                    pass  # An unreadable exception must not hide an ordinary appointment.
+                else:
+                    overrides.setdefault(uid, {})[original] = event
+            elif event is not None:
                 events.append(event)
             current = None
         elif name == "END":
@@ -127,6 +139,13 @@ def parse_ics(text: str, zone: tzinfo) -> list[IcsEvent]:
                 exdates.append((parameters, value))
             elif name not in current:
                 current[name] = (parameters, value)
+    # Exceptions can precede their series. Skip the original start even for a cancellation
+    # without DTSTART, and store any replacement as its own appointment.
+    for index, event in enumerate(events):
+        if event.rrule and (changes := overrides.get(event.uid)):
+            events[index] = replace(event, exdates=(*event.exdates, *changes))
+    for changes in overrides.values():
+        events.extend(moved for moved in changes.values() if moved is not None)
     return events
 
 
@@ -135,16 +154,13 @@ def _event(
 ) -> IcsEvent | None:
     if "DTSTART" not in props:
         return None
-    status = props.get("STATUS", ({}, ""))[1].strip().upper()
-    if status == "CANCELLED":
-        return None
     try:
         start, all_day = parse_value(props["DTSTART"][1], props["DTSTART"][0], zone)
         end: datetime | None = None
         if "DTEND" in props:
             end = parse_value(props["DTEND"][1], props["DTEND"][0], zone)[0]
         elif "DURATION" in props and (duration := parse_duration(props["DURATION"][1])) is not None:
-            end = start + duration
+            end = start + duration if all_day else (start.astimezone(UTC) + duration).astimezone(start.tzinfo)
         elif all_day:
             end = start + timedelta(days=1)
         skipped: list[datetime] = []
