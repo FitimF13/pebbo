@@ -16,7 +16,7 @@ Every phone belongs to exactly one person. Only the owner pairs phones, in the c
 How it works:
 
 - The QR code contains a link `pebbo://pair?address=http://192.168.1.20:8100&code=123456`. It is drawn in the browser by [uqr](https://github.com/unjs/uqr). No QR service is contacted.
-- The code is valid for ten minutes and only once. Creating a new code for the same person ends the earlier one. After five wrong codes every open code ends, so the six digits cannot be guessed.
+- The code is valid for ten minutes and only once. Creating a new code for the same person ends the earlier one. After five wrong codes every open code ends, so the six digits cannot be guessed. See [when a code ends](#when-a-code-ends).
 - The phone exchanges the code once at `POST /api/app/pair` for its own random token (256 bit). The token is kept in the Keychain on iOS and the Keystore on Android (expo-secure-store, only on this device and not in backups). The core stores only a SHA-256 hash of the token and of the code.
 - The app forgets a token only for the pairing it belongs to. An answer that arrives after unpairing, for example from a chat that took long, does not touch a new pairing.
 - Every request of the app carries the token. The core looks it up on every request, so **Entkoppeln** in the control centre ends the phone's access at once. Removing a person removes their phones. [Restoring a backup](backup.md#restore-a-backup) ends every pairing. **Entkoppeln** in the app's settings removes the phone on the core too.
@@ -24,6 +24,46 @@ How it works:
 - The app connects only to a Pebbo on the local network, for a typed address as well as for a scanned one. It accepts private and loopback addresses (`192.168.x.x`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `127.x.x.x`, IPv6 `fc00::/7` and `::1`), names without a dot such as `pebbo`, and names ending in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.localhost`, with `http://` or `https://`. It refuses everything else before it sends anything, does not follow redirects, and drops a stored address that does not fit. The rule is `localAddress` in [`packages/contracts/src/phone.ts`](../packages/contracts/src/phone.ts).
 - iOS allows plain HTTP only to IP addresses, names without a dot and `.local` names. Under another local name, such as `pebbo.lan`, an iPhone needs HTTPS or the IP address.
 - A phone acts only for its person. It sees only that person's memories and reminders, and Pebbo answers it with that person's context. The person and the permissions are checked by the core, never by the app.
+
+### When a code ends
+
+The core alone decides whether a code is valid and how long it still is (decision 163). The control centre shows the remaining time the core reports and asks again every three seconds. The clock of the browser or the phone plays no part.
+
+A code that is over never becomes valid again: not after a refresh, a lost connection or a restart, and not when the computer's clock is changed. The ten minutes are measured by the time that really passes. A clock set forward past the end can end a code early, a clock set back gives it no more time. There is one exception: if the computer sleeps and its clock is set back meanwhile, the time asleep may not count. The code then lasts longer, but never more than ten minutes in which the computer runs. If the core restarts, every open code ends, because the core cannot tell how long it was off.
+
+The control centre says in German or English for whom a code was and why it is over, and has the form for a new one below. It never creates one by itself. The core names an end for ten minutes, counted from when it notices it, for example when a page asks. So the message is there on every page of the control centre that is open or opened in that time, and goes by itself. It can be closed earlier. Only the end of each person's newest code is named: once there is a newer one, open or used, an earlier end is no news, also if a phone that used the earlier code is removed only later. People with the same reason share one message. If the core no longer knows why the code on the page ended, for example because the page could not reach it for a while, the page says only that the code is not valid any more, also for ten minutes at most.
+
+| Reason | Meaning |
+| --- | --- |
+| `used` | A phone used the code. |
+| `expired` | The ten minutes are over. |
+| `replaced` | There is a newer code for this person. Only the page that showed the earlier code says so, until the newer one ends as well. |
+| `locked` | Five wrong codes were entered. Every open code ended. |
+| `cancelled` | Someone ended it in the control centre. |
+| `restarted` | The core was restarted. |
+| `unfinished` | A phone used the code but did not confirm its pairing in time. It is not paired. |
+
+- **After loading the page again** the digits are gone, because the core gives them out only once. The control centre then names the person, the remaining time and **Code beenden** (**End code**).
+- **While the core does not answer** the code stays on the screen, with a note that it is not known whether it is still valid.
+- **The reasons** are kept in memory, at most the latest 50. After a restart the core names the codes that were open and the phones that had not confirmed their pairing, again only for each person's newest code. It no longer knows what ended before.
+- **Removing a person** ends their code as well, without a reason: there is nobody left to name.
+- **Trying a code again** that ended in the last ten minutes does not count as a wrong code, so someone who taps **Koppeln** several times after a lost answer does not end the codes of others. After that, or after a restart, it counts like any wrong code.
+
+The phone is told less: a code is wrong or no longer valid, in the same words whatever became of it, and no remaining time. Before pairing, anyone on the home network can ask, and an exact reason would tell them that a code existed, or that someone is pairing a phone right now. The core does not even out how long its answer takes, so someone who measures it exactly might still notice that a code is open. It does not help to guess the code.
+
+### When the connection breaks off while pairing
+
+A pairing stands from the first request the phone makes with its token. The app makes it right after storing the token. Without it, the core removes the phone after two minutes, or when it restarts. Until then the control centre lists the phone as not confirmed yet, and the phone does not count as one to [confirm a request](approvals.md) on. If the core removes it, the control centre says for whom the pairing was not completed, unless that person has a newer code by then.
+
+| What got lost | What the app says | What is left |
+| --- | --- | --- |
+| The code never arrived | Not paired, try again | The code is still valid |
+| The answer with the token | Not paired, try again. The code is then refused, with the hint to create a new one. | Nobody has the token. The core removes the phone. |
+| The answer to the confirmation | That the pairing is not confirmed, with **Nochmals prüfen** (**Check again**) | The phone keeps its token. The check completes the pairing or finds out that it stands. After two minutes without a confirmation the app says that the phone is not paired, and forgets the token. |
+
+If the app is closed before the check, it opens as usual next time. Its first request completes the pairing, or leads back to pairing with the message that the phone is no longer paired. Pairing with another code gives up the unconfirmed pairing first. If Pebbo cannot be reached at that moment and had already counted the phone as paired, it stays listed and has to be removed in the control centre. Its token is gone.
+
+A phone that was paired with an earlier version and has never made a request since counts as unconfirmed too, and has to be paired again.
 
 ## Using the app
 
@@ -85,7 +125,9 @@ Pebbo itself answers in German for now (decision 90 brings English). Its answers
 | The connection is checked in the settings | That it is connecting, then the result. **Verbindung prüfen** (**Check connection**) is off while a check is under way. An answer that has not arrived completely after 15 seconds (45 for a decision, 90 in the chat) counts as too late, also if it had begun. |
 | A message was not answered | The reason under the message and **Nochmals senden** (**Send again**) |
 | The language model is not running | What to check on the computer |
-| The phone was removed in the control centre | Pairing, with the reason |
+| The phone was removed in the control centre | Pairing, with the message that the phone is no longer paired |
+| A code is wrong or no longer valid | One sentence for both, with the hint to create a new code in the control centre |
+| The connection breaks off while pairing | Whether the phone is paired, and what to do, see [above](#when-the-connection-breaks-off-while-pairing) |
 | The phone's secure storage fails | Pairing, with what to do |
 | A QR code with an address outside the home network | Pairing, with the hint to choose the address on the home Wi-Fi in the control centre or to type it. Nothing is sent. |
 | A QR code that is incomplete | Pairing, with the hint to create a new one |
@@ -141,7 +183,7 @@ All routes are under `/api/app/` and, except pairing, need `Authorization: Beare
 
 | Route | Purpose |
 | --- | --- |
-| `POST /pair` `{code, name}` | Exchange a pairing code for a token. Returns `{token, phone, person}`. |
+| `POST /pair` `{code, name}` | Exchange a pairing code for a token. Returns `{token, phone, person}`. The first request with the token completes the pairing. `404` for every code that cannot be used, without the reason. |
 | `GET /me` | The phone's person, the phone and the core's version |
 | `DELETE /me` | Unpair this phone |
 | `GET /reminders`, `DELETE /reminders/{id}` | The person's open reminders, cancel one |
@@ -153,7 +195,7 @@ All routes are under `/api/app/` and, except pairing, need `Authorization: Beare
 | `GET /approvals` | The [approvals](approvals.md) the person asked for or is to decide |
 | `POST /approvals/{id}` `{approve}` | Approve, turn down or withdraw one. The core checks this pairing, the person and their role again, also right before the call starts, and runs only the call it stored. |
 
-The control centre manages phones with `GET /api/control/phones`, `POST /api/control/phones/pairings` `{person_id}`, `DELETE /api/control/phones/pairings/{id}` and `DELETE /api/control/phones/{id}`. These routes, like the rest of the control centre, answer only on the computer that runs the core.
+The control centre manages phones with `GET /api/control/phones`, `POST /api/control/phones/pairings` `{person_id}`, `DELETE /api/control/phones/pairings/{id}` and `DELETE /api/control/phones/{id}`. The first lists the phones, the open codes with `seconds_left` and the `ended` ones with their [reason](#when-a-code-ends). The number of a code is random and never given to another one, so a page that was left open cannot end a newer code. These routes, like the rest of the control centre, answer only on the computer that runs the core.
 
 Ids that no database row can have and an `until` that is not a finite number are refused with `422`.
 
@@ -281,13 +323,15 @@ Also not in this first version: talking to Pebbo by voice in the app, the owner'
 ## Tests
 
 - Core (`core/tests/test_phones.py`, offline with the network guard): pairing, single-use and expiring codes, wrong-code limit, hashed storage, token checks, immediate revocation, the access policy (app API from the home network yes, from public addresses no, control centre from the home network no), chat with a fake model including tools, history and model errors, and scoping of one person's data. The outbox, acknowledgements and delivery settings are covered in `core/tests/test_delivery.py`.
+- Codes and broken pairings (`core/tests/test_phone_invitations.py`): the remaining time, a clock set forward and back before and after the end, restarts, every reason, that a phone hears the same for all of them, numbers of old codes, and a phone that never got or never confirmed its access.
 - Core (`core/tests/test_chat_pairing.py`, offline with a fake model): a chat ends with its pairing however it ends, reused phone and person numbers start an empty chat, a pairing that ends while Pebbo decides or answers stops the action and the answer, routine drafts, the chat's own check of the pairing, and invalid tokens, messages, and ids.
 - Routines in the chat (`core/tests/test_routine_chat.py`, against a scripted model on 127.0.0.1 and a simulated home): teaching to deletion, questions and unclear answers, several phones and people, stale questions, approvals, and failures of every model request.
 - Approvals (`core/tests/test_approvals.py`): which phone may see, approve, turn down or withdraw a request, also after a role changed or the phone was removed.
 - The app's types (`core/tests/test_app_contracts.py`): real answers of the routes for approvals and delivery settings against the types in `approvals.ts` and `delivery.ts` of the contracts package, field by field, with every status the core knows and the error codes the app reads.
-- Control centre (`apps/web/src/control/Phones.test.tsx`): creating a pairing with code and local QR code, the warning when the core only listens locally, closing the code once used, and removing a phone.
+- Control centre (`apps/web/src/control/Phones.test.tsx`): creating a pairing with code and local QR code, the warning when the core only listens locally, every reason for the end of a code in both languages, a wrong browser clock, a core that does not answer, a page that was loaded again, the end of a code this page never showed, and removing a phone.
 - App (`apps/mobile/src`, offline with the network guard and synthetic data):
   - The whole app on react-native-web with a synthetic Pebbo (`App.test.tsx`): pairing, switching the language, chat, reminders, memories, settings and signing out, with their empty, error and offline states and what a screen reader is told. The stand-in for the native buttons must take a tap as soon as it looks free. A `Pressable` of react-native-web does not, because it learns about `disabled` only in an effect after the render, and tests then fail on a busy computer. `onceShown` in `test/phone.tsx` acts in exactly that moment.
+  - Pairing that breaks off (`App.pairing.test.tsx`): a lost answer to the code or to the confirmation, a pairing the core has dropped, another code after it, and an app closed in between, in both languages.
   - Late answers (`App.late.test.tsx`), held back until the test releases them: a change of language in both directions, another tab, the background, unpairing, also when it fails, removal, a new pairing and a QR code scanned during an attempt, with what is shown, what a screen reader is told and how the phone vibrates.
   - Approvals (`App.approvals.test.tsx`, `approvalText.test.ts`): what a request shows, the order of the core, only the allowed buttons, the second question, double taps, a list that moves or is replaced while someone decides, every refusal and reason, answers that are lost and made up for later, a second decision after a lost answer, unpairing during a decision, and an older core.
   - Delivery settings (`App.delivery.test.tsx`): away, saying out loud, waiting time and quiet hours, each also after an error, with an answer that was lost and with a late one. A stand-in keeps what was tapped, as the picker on iOS does.

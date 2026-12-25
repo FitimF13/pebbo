@@ -133,11 +133,11 @@ On the PC, Pebbo stays asleep during this card, so that it does not say the remi
 
    Pebbo confirms it. Keep the app open. When it is due, a card **Erinnerung / Reminder** appears at the top of the chat. The open app asks for news about every 15 seconds, so it may come a little later. Tap **Gesehen / Got it**. The card disappears and should not return.
 4. **Lose the connection.** Turn off the phone's Wi-Fi, and mobile data too. Under **Einstellungen / Settings** choose **Verbindung prüfen / Check connection**. The app should say **Nicht verbunden / Not connected** and not pretend that all is well. Turn Wi-Fi on again and repeat the check. It should be connected without pairing again.
-5. **Lock the phone out.** In the control centre choose **Entkoppeln / Unpair** for this phone and confirm. Keep the app open. At its next request it returns to the pairing page and says that the phone was unpaired in the control centre.
+5. **Lock the phone out.** In the control centre choose **Entkoppeln / Unpair** for this phone and confirm. Keep the app open. At its next request it returns to the pairing page and says that the phone is no longer paired.
 
 **Clean up, also after a stop:**
 
-1. If a code is still shown, choose **Abbrechen / Cancel**. A code you can no longer see ends by itself after ten minutes.
+1. If a code is still shown, choose **Abbrechen / Cancel**. A code you can no longer see is listed with **Code beenden / End code**, and ends by itself after ten minutes.
 2. If the reminder is not due yet, delete it under **Erinnerungen / Reminders**. Delete only the one about the test card.
 3. If the phone you paired is still listed under **Handys / Phones**, choose **Entkoppeln / Unpair** and confirm. Check that it is gone. If the control centre does not answer, choose **Entkoppeln / Unpair** in the app under **Einstellungen / Settings**. That removes the access from the phone.
 4. Turn Wi-Fi and mobile data back to how they were.
