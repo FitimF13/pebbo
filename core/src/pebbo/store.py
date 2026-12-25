@@ -267,6 +267,10 @@ class Store:
         self._ended_pairings: dict[int, EndedPairing] = {}
         # The number of each person's newest pairing since the start, however long ago it ended.
         self._newest_pairings: dict[int, int] = {}
+        # Services of this instance that know the database, themselves or through who uses them, by
+        # name. They end with it. A table in their module would keep both for good, even one with
+        # weak keys, because its values hold the key.
+        self.services: dict[str, object] = {}
         # Before an introduction is transcribed we cannot know which name it will mention.
         self._people_revision = 0
         with self._lock:
