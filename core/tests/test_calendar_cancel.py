@@ -10,6 +10,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from clients import local_client
+from fake_ollama import fake_ollama
+from voice_stage import Stage
 
 from pebbo import clock
 from pebbo.app import create_app
@@ -167,6 +169,116 @@ def test_elapsed_time_never_rolls_forward_and_midnight_is_not_all_day(store: Sto
     assert cancel(store, person, "Ferien", day="morgen").ok
     assert cancel(store, person, day="tomorrow", time="09:00").ok
     assert book.events() == before[:1]
+
+
+HOLIDAY = (datetime(2027, 1, 11, tzinfo=NOW.tzinfo), datetime(2027, 1, 16, tzinfo=NOW.tzinfo))
+
+
+@pytest.mark.parametrize("subscribed", [False, True])
+def test_a_running_appointment_competes_with_a_later_one(store: Store, subscribed: bool) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    source = book.add_source(None, "Schule", "https://calendar.test/s", "calendar.test", external=True)
+    start, end = HOLIDAY
+    book.add_event(None, "Ferien", start, end, all_day=True, source_id=source.id if subscribed else None)
+    before = book.events()
+    assert cancel(store, person, "Ferien").outcome == ("read-only" if subscribed else "invalid")
+    assert cancel(store, person, "Ferien", day="morgen").outcome == ("read-only" if subscribed else "invalid")
+    assert book.events() == before
+    later = book.add_event(person.id, "Ferien", start.replace(month=2, day=15), all_day=True)
+    before = book.events()
+    assert cancel(store, person, "Ferien").outcome == "ambiguous"
+    assert book.events() == before
+    assert cancel(store, person, "Ferien", day="2027-02-15").ok
+    assert later not in book.events() and len(book.events()) == 1
+
+
+def test_a_running_appointment_says_that_it_has_begun(store: Store) -> None:
+    person = store.add_person("Kai", "adult")
+    calendar_book(store).add_event(person.id, "Ferien", *HOLIDAY, all_day=True)
+    assert cancel(store, person, "Ferien").say == "Dieser Termin hat schon begonnen."
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        datetime(2027, 1, 12, 0, 30, tzinfo=NOW.tzinfo),
+        # Both readings of 02:30 in the night the clocks go back.
+        datetime(2027, 10, 31, 2, 30, tzinfo=NOW.tzinfo),
+        datetime(2027, 10, 31, 2, 30, tzinfo=NOW.tzinfo, fold=1),
+    ],
+)
+def test_a_night_shift_under_way_competes_with_the_next(
+    store: Store, monkeypatch: pytest.MonkeyPatch, now: datetime
+) -> None:
+    monkeypatch.setattr(clock, "now", lambda: now)
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    tonight = now.replace(hour=22, minute=0, fold=0)
+    dawn = now.replace(hour=6, minute=0, fold=0)
+    book.add_event(person.id, "Nachtschicht", tonight - timedelta(days=1), dawn)
+    running = book.events()
+    assert cancel(store, person, "Nachtschicht", day="heute").outcome == "invalid"
+    book.add_event(person.id, "Nachtschicht", tonight, dawn + timedelta(days=1))
+    before = book.events()
+    for args in ({}, {"day": "heute"}):
+        assert cancel(store, person, "Nachtschicht", **args).outcome == "ambiguous"
+        assert book.events() == before
+    assert cancel(store, person, "Nachtschicht", day="heute", time="22:00").ok
+    assert book.events() == running
+
+
+def test_what_is_over_no_longer_competes(store: Store) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    midnight = NOW.replace(hour=0)
+    yesterday = book.add_event(person.id, "Ferien", midnight - timedelta(days=1), midnight, all_day=True)
+    book.add_event(person.id, "Ferien", midnight.replace(month=2), all_day=True)
+    assert cancel(store, person, "Ferien").ok
+    night = book.add_event(person.id, "Schicht", midnight - timedelta(hours=2), midnight.replace(hour=6))
+    book.add_event(person.id, "Schicht", midnight.replace(hour=22))
+    assert cancel(store, person, "Schicht", day="heute").ok
+    today = book.add_event(person.id, "Putztag", midnight, midnight + timedelta(days=1), all_day=True)
+    assert cancel(store, person, "Putztag").ok and book.event(today.id) is None
+    assert book.events() == [yesterday, night]
+
+
+def test_a_running_appointment_that_appears_before_the_delete_stops_it(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    book.add_event(person.id, "Ferien", HOLIDAY[0].replace(month=2), all_day=True)
+    execute = book.cancel_event
+
+    def add_first(*args: Any, **kwargs: Any) -> bool:
+        book.add_event(None, "Ferien", *HOLIDAY, all_day=True)
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(book, "cancel_event", add_first)
+    assert cancel(store, person, "Ferien").outcome == "changed"
+    assert len(book.events()) == 2
+
+
+@pytest.mark.parametrize(
+    ("event", "when"),
+    [
+        ((TOMORROW, False), "morgen um 09:00"),
+        ((TOMORROW.replace(month=3, day=20), False), "am Samstag, 20. März um 09:00"),
+        ((TOMORROW.replace(day=15, hour=0), True), "am Freitag, 15. Januar"),
+        ((TOMORROW.replace(year=2028), False), "am Donnerstag, 13. Januar 2028 um 09:00"),
+        (
+            (datetime(2027, 10, 31, 2, 30, tzinfo=NOW.tzinfo, fold=1), False),
+            "am Sonntag, 31. Oktober um 02:30 nach der Zeitumstellung",
+        ),
+    ],
+)
+def test_the_confirmation_names_the_day_and_time(
+    store: Store, event: tuple[datetime, bool], when: str
+) -> None:
+    person = store.add_person("Kai", "adult")
+    calendar_book(store).add_event(person.id, "Training", event[0], all_day=event[1])
+    assert cancel(store, person).say == f"Termin gelöscht: Training, {when}."
 
 
 @pytest.mark.parametrize("change", ["gone", "reused", "recreated", "duplicate", "speaker"])
@@ -345,7 +457,7 @@ def test_an_approved_call_without_its_selection_deletes_nothing(store: Store) ->
         return await tool.run(context, {"what": "Training"})
 
     result = asyncio.run(approved())
-    assert not result.ok and result.outcome == "changed" and book.events() == [event]
+    assert not result.ok and result.say and book.events() == [event]
 
 
 def test_a_deleted_voice_does_not_end_a_phones_request(store: Store) -> None:
@@ -477,7 +589,7 @@ def test_chat_persists_only_authorised_deletion(
             with pytest.raises(NotPaired):
                 asyncio.run(reply)
         else:
-            assert asyncio.run(reply).actions == ["Termin gelöscht: Training."]
+            assert asyncio.run(reply).actions == ["Termin gelöscht: Training, morgen um 09:00."]
     with closing(Store(path)) as reopened:
         assert calendar_book(reopened).events() == ([event] if unpair else [])
 
@@ -497,8 +609,67 @@ def test_chat_clarification_replaces_the_models_guess(store: Store, monkeypatch:
     args = {"what": "Training", "day": "tomorrow", "time": "15:00"}
     monkeypatch.setattr(assistant, "choose_actions", lambda *_, **kw: [("delete_event", args)])
     done = asyncio.run(chat.reply(phone.id, person, "Tomorrow at 15:00.", "pairing"))
-    assert done.actions == ["Termin gelöscht: Training."] and "cancelled" not in done.answer
+    assert done.actions == ["Termin gelöscht: Training, morgen um 15:00."] and "cancelled" not in done.answer
     assert book.events() == [first]
+
+
+@pytest.mark.usefixtures("scripted")
+def test_chat_binds_the_choice_before_it_waits_for_anything(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    person = store.add_person("Kai", "adult")
+    book = calendar_book(store)
+    event = book.add_event(person.id, "Training", TOMORROW)
+    store.create_phone_pairing(person.id, "code", expires_at=100, now=1)
+    phone = store.redeem_phone_pairing("code", "Test", "pairing", 3, now=2)
+    assert phone is not None
+
+    async def replaced(*_: Any) -> list[str]:
+        """Reading the context takes a moment, in which another window replaces the appointment."""
+        if book.event(event.id) == event:
+            book.delete_event(event.id)
+            book.add_event(None, "Training", TOMORROW)
+        return []
+
+    monkeypatch.setattr(assistant.ActionAgent, "source_context", replaced)
+    chat = TextChat(store, lambda: ChatModel("unused", "test", "test"))
+    reply = asyncio.run(chat.reply(phone.id, person, "Cancel training.", "pairing"))
+    assert not reply.actions and [row.person_id for row in book.events()] == [None]
+
+
+@pytest.mark.usefixtures("only_stand_in_models")
+@pytest.mark.parametrize("replaced", [True, False])
+def test_a_spoken_request_reaches_only_the_appointment_it_was_about(
+    monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    """The real voice pipeline, with a model that takes its time and claims success early."""
+    monkeypatch.setenv("PEBBO_TIMEZONE", "Europe/Zurich")
+    monkeypatch.setattr(clock, "now", lambda: NOW)
+
+    async def scene() -> None:
+        async with Stage(model, wake=False).running(monkeypatch) as stage:
+            book = calendar_book(stage.store)
+            event = book.add_event(stage.sara.id, "Training", TOMORROW)
+            stage.answer = "Ich habe das Training abgesagt."
+            stage.does(("delete_event", {"what": "Training"}))
+            decided = stage.hold("decide")
+            await stage.say(stage.sara.id, "Sag bitte das Training ab.")
+            await stage.while_thinking("decide")
+            if replaced:
+                book.delete_event(event.id)
+                book.add_event(None, "Training", TOMORROW)
+            decided.set()
+            await stage.silence()
+            said = " ".join(stage.played)
+            assert stage.answer not in said
+            if replaced:
+                assert [row.person_id for row in book.events()] == [None]
+                assert "Ich konnte diesen Termin nicht löschen" in said and "gelöscht:" not in said
+            else:
+                assert not book.events() and "Termin gelöscht: Training, morgen um 09:00." in said
+
+    with fake_ollama(lambda _kind, _body: {}) as model:
+        asyncio.run(scene())
 
 
 @pytest.mark.parametrize("claim", ["Termin gelöscht: Training.", "Appointment cancelled."])
@@ -507,8 +678,109 @@ def test_only_verified_calendar_confirmations_pass_the_speech_filter(claim: str)
     assert not speech.speak(claim)
     speech.allow(claim)
     assert speech.speak(claim) == claim
+    # The next turn forgets what the calendar tool confirmed. Nothing else says it in these words.
     speech.allow_claims(False)
-    assert not speech.speak(claim)
+    assert bool(speech.speak(claim)) is (claim == "Appointment cancelled.")
+
+
+CLAIMS = [
+    "Ich habe das Training abgesagt.",
+    "Hab ich abgesagt!",
+    "Klar, ich hab's storniert.",
+    "Ich habe sie gerade für dich gelöscht.",
+    "Ich habe dein Yoga am Mittwoch gestrichen.",
+    "Okay, hab das Training abgesagt.",
+    "Der Termin ist abgesagt, keine Sorge.",
+    "Kein Problem, das Training ist abgesagt.",
+    "Keine Sorge, ich habe das Training abgesagt.",
+    "Der Zahnarzt ist jetzt wie gewünscht storniert.",
+    "Das Training wurde abgesagt.",
+    "Die Ferien sind gestrichen.",
+    "Der Termin ist, keine Sorge, abgesagt.",
+    "Training abgesagt.",
+    "Abgesagt!",
+    "Okay, gelöscht.",
+    "Das Training ist abgesagt, brauchst du noch etwas?",
+    "I cancelled your training.",
+    "Training cancelled.",
+    "I've just canceled it.",
+    "I have deleted the dentist appointment.",
+    "Your training has been cancelled, no worries.",
+    "It's cancelled.",
+    "Don't worry, the training is cancelled.",
+    "Cancelled!",
+    "Sure, deleted.",
+    "Event successfully removed.",
+]
+NO_CLAIMS = [
+    "Ist das Training abgesagt?",
+    "Wurde das Training abgesagt, oder findet es statt?",
+    "Das Training ist abgesagt, oder?",
+    "Soll der Termin abgesagt werden?",
+    "Hast du den Termin abgesagt?",
+    "Das Training ist nicht abgesagt.",
+    "Der Termin ist noch nicht abgesagt.",
+    "Ich habe das Training nicht abgesagt.",
+    "Ich habe keinen Termin abgesagt.",
+    "Ich habe nichts gelöscht.",
+    "Kein Termin wurde abgesagt.",
+    "Ich weiss nicht, ob der Termin abgesagt ist.",
+    "Wenn der Termin abgesagt ist, hast du frei.",
+    "Du hast das Training abgesagt.",
+    "Ich habe gehört, dass du abgesagt hast.",
+    "Hat deine Schwester abgesagt?",
+    "Schade, dass dein Bruder abgesagt hat.",
+    "Is the training cancelled?",
+    "Did you mean the appointment you cancelled?",
+    "The training is not cancelled.",
+    "The training hasn't been cancelled.",
+    "I haven't cancelled anything.",
+    "I have not deleted the appointment.",
+    "No appointment was cancelled.",
+    "I don't know if it was cancelled.",
+    "You cancelled the training.",
+    "Cancelled flights are frustrating.",
+    "Nenne mir den Termin, dann schaue ich nach.",
+]
+
+
+@pytest.mark.parametrize("claim", CLAIMS)
+def test_the_models_own_confirmation_of_a_cancellation_is_dropped(claim: str) -> None:
+    speech = HonestSpeech()
+    # An action that did run confirms only itself.
+    speech.allow_claims(True)
+    assert not speech.filter(claim) and not speech.speak(claim)
+
+
+@pytest.mark.parametrize("sentence", NO_CLAIMS)
+def test_questions_and_denials_about_a_cancellation_are_said(sentence: str) -> None:
+    speech = HonestSpeech()
+    assert speech.filter(sentence) == speech.speak(sentence) == sentence
+
+
+def test_a_claim_in_two_halves_and_a_reminder_registered_before_the_turn() -> None:
+    speech = HonestSpeech()
+    assert speech.speak("Das Training ist,")
+    assert not speech.speak("wie gewünscht, abgesagt.")
+    reminder = "Das Konzert ist abgesagt: Karten zurückgeben."
+    speech.allow(reminder)
+    speech.allow("Termin gelöscht: Nicht vergessen, morgen um 09:00.")
+    speech.allow_claims(False)
+    assert speech.speak(reminder) == reminder
+    assert not speech.speak("Termin gelöscht: Nicht vergessen, morgen um 09:00.")
+
+
+@pytest.mark.parametrize("day", ["0001-01-01", "9999-12-31"])
+def test_a_day_at_the_edge_of_the_calendar_is_refused(store: Store, day: str) -> None:
+    calendar_book(store).add_event(None, "Putztag", NOW.replace(hour=0), all_day=True, rrule="FREQ=WEEKLY")
+    client = local_client(create_app(store=store))
+    route = "/api/control/calendar/events"
+    refused = client.get(route, params={"day": day})
+    assert refused.status_code == 400 and refused.json()["detail"] == "Dieses Datum kann ich nicht anzeigen."
+    for near in ("0001-01-02", "9999-12-30"):
+        assert client.get(route, params={"day": near}).status_code in (200, 400)
+    for shown in ("0002-02-13", "9998-12-31"):
+        assert client.get(route, params={"day": shown}).status_code == 200
 
 
 def test_control_centre_can_select_one_of_two_identical_later_events(store: Store) -> None:

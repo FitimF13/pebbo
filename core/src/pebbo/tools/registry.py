@@ -8,9 +8,10 @@ teaching new phrases. The registry, not the model, checks who may use a tool.
 Every tool returns a :class:`ToolResult`. Its ``say`` is a short factual sentence spoken
 after Pebbo's answer, so Pebbo never has to claim an action itself.
 
-Tools that act on the home set ``consent``: before one runs in a conversation, the person's
-sentence is read a second time to check that they want exactly this now. A question about a
-lamp is no wish to switch it, whatever the action agent picked. If in doubt, nothing happens.
+Tools that act on the home or cancel an appointment set ``consent``: before one runs in a
+conversation, the person's sentence is read a second time to check that they want exactly this
+now. A question about a lamp is no wish to switch it, whatever the action agent picked. If in
+doubt, nothing happens.
 Such a tool is also not started once the person has spoken again or the conversation has ended
 since their sentence. If someone is speaking when it is about to start, Pebbo first waits for what
 they say and then checks everything again. What was already sent to a device stays done.
@@ -394,8 +395,11 @@ class Tool:
     # What the tool says to a voice that is nobody's for sure, in place of the general sentence.
     # It gets no person and must neither read nor change anything of one.
     unsure: Callable[[ToolContext], ToolResult] | None = None
-    # Bind a selection before consent or the guard can wait. Retries keep that same choice.
+    # Bind a selection before consent or the guard can wait. Retries keep that same choice. An
+    # approval stores the words of a call and not the selection, so it cannot cover such a tool.
     prepare: Callable[[ToolContext], None] | None = None
+    # What Pebbo says instead of asking for an approval, if a rule wants one for such a tool.
+    not_approvable: str = "Das geht nur im Kontrollzentrum."
 
     def schema(self) -> dict[str, Any]:
         """The tool in the OpenAI function format that Ollama understands."""

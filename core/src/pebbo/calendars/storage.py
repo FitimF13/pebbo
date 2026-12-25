@@ -74,6 +74,11 @@ class CalendarEvent:
         """Bind the control centre's confirmation to the local row it displayed."""
         return hashlib.sha256(repr(self).encode()).hexdigest()
 
+    def begun(self, now: datetime) -> bool:
+        """Whether it is too late to cancel it. A whole day can be cancelled until it is over."""
+        since = _midnight(now) if self.all_day else now
+        return self.starts_at < since.timestamp()
+
 
 @dataclass(frozen=True)
 class Occurrence:
@@ -209,11 +214,12 @@ class CalendarBook:
 
     def _view(self, person: Person) -> CalendarView:
         now = clock.now()
-        today = datetime.combine(now.date(), wall_time(), now.tzinfo)
+        today = _midnight(now).timestamp()
+        # What began before today and still runs can be the one that was meant.
         rows = self._db.execute(
             "SELECT * FROM calendar_events WHERE (person_id = ? OR person_id IS NULL) "
-            "AND (starts_at >= ? OR rrule IS NOT NULL) ORDER BY id",
-            (person.id, today.timestamp()),
+            "AND (starts_at >= ? OR ends_at > ? OR rrule IS NOT NULL) ORDER BY id",
+            (person.id, today, today),
         )
         return CalendarView(now, person, tuple(rows))
 
@@ -230,19 +236,14 @@ class CalendarBook:
             self._db.execute("BEGIN IMMEDIATE")
             if origin.startswith("phone:"):
                 # A chat belongs to its pairing. Deleting the person's voice does not end it.
-                phone = self._db.execute(
-                    "SELECT id FROM phones WHERE person_id = ? AND token_hash = ?",
-                    (seen.person.id, pairing),
-                ).fetchone()
-                if phone is None or origin != f"phone:{phone['id']}":
-                    raise LookupError("The pairing this was asked through has ended.")
+                store.check_pairing_locked(seen.person.id, origin, pairing)
             else:
                 store.check_voice_epoch_locked(seen.person.id, seen.person.voice_epoch)
             current = self._view(seen.person)
             if (
                 current.named(event.title) != candidates
                 or current.reference.date() != seen.reference.date()
-                or (not event.all_day and event.starts_at < current.reference.timestamp())
+                or event.begun(current.reference)
             ):
                 return False
             return self._delete_local(event)
@@ -385,6 +386,10 @@ class CalendarBook:
             last_error=row["last_error"],
             locked=locked,
         )
+
+
+def _midnight(moment: datetime) -> datetime:
+    return datetime.combine(moment.date(), wall_time(), moment.tzinfo)
 
 
 def _local_occurrences(

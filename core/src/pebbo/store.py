@@ -898,6 +898,17 @@ class Store:
             row = self._db.execute("SELECT * FROM phones WHERE token_hash = ?", (token_hash,)).fetchone()
         return self._phone(row) if row else None
 
+    def check_pairing_locked(self, person_id: int, origin: str, token_hash: str) -> None:
+        """Call it with the lock held, in the same transaction as what a phone's request writes.
+
+        ``origin`` names the phone as ``phone:<id>``. Raises ``LookupError`` once its pairing ended.
+        """
+        row = self._db.execute(
+            "SELECT id FROM phones WHERE person_id = ? AND token_hash = ?", (person_id, token_hash)
+        ).fetchone()
+        if row is None or origin != f"phone:{row['id']}":
+            raise LookupError("The pairing this was asked through has ended.")
+
     def phones(self) -> list[Phone]:
         with self._lock:
             rows = self._db.execute("SELECT * FROM phones ORDER BY id").fetchall()

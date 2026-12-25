@@ -36,7 +36,7 @@ class ZoneOut(BaseModel):
 class EventIn(BaseModel):
     person_id: int | None
     title: str = Field(min_length=1, max_length=200)
-    # Local date (JJJJ-MM-TT) for a whole day, or local date and time (JJJJ-MM-TTTHH:MM).
+    # Local date (YYYY-MM-DD) for a whole day, or local date and time (YYYY-MM-DDTHH:MM).
     start: str = Field(min_length=10, max_length=32)
     end: str | None = Field(default=None, max_length=32)
 
@@ -122,9 +122,13 @@ def calendar_router(store: Store, sync: CalendarSync) -> APIRouter:
     def events(days: int = 14, day: date | None = None) -> list[OccurrenceOut]:
         if day in (date.min, date.max):
             raise HTTPException(400, "Dieses Datum kann ich nicht anzeigen.")
-        start = datetime.combine(day or clock.now().date(), time(), clock.timezone())
-        end = start + timedelta(days=1 if day else max(1, min(days, 366)))
-        return [_occurrence(o) for o in book.occurrences(start, end)]
+        try:
+            start = datetime.combine(day or clock.now().date(), time(), clock.timezone())
+            end = start + timedelta(days=1 if day else max(1, min(days, 366)))
+            return [_occurrence(o) for o in book.occurrences(start, end)]
+        except OverflowError as error:
+            # Next to the first and last day there is, times in UTC leave the calendar.
+            raise HTTPException(400, "Dieses Datum kann ich nicht anzeigen.") from error
 
     @router.post("/events", status_code=201)
     def add_event(body: EventIn) -> OccurrenceOut:

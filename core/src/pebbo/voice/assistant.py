@@ -566,6 +566,9 @@ class ActionAgent:
         sentence about a routine only does that (see :func:`pebbo.routines.tools.one_step`);
         anything else the agent picked is left out, noted as :data:`LEFT_OUT`.
 
+        ``calendar`` is the appointments a cancellation may choose from. Left out, they are read
+        here, before anything is waited for.
+
         A person who was removed or whose voice was deleted gets nothing done from then on, and what
         was already found out for them is not said.
         """
@@ -603,7 +606,7 @@ class ActionAgent:
         return results if allowed() else []
 
     def acted(self, results: list[tuple[str, ToolResult]]) -> bool:
-        """Whether a tool that acts on the home or a routine ran."""
+        """Whether a tool that acts on the home ran, a routine changed or an appointment was cancelled."""
         done = [(name, self._registry.get(name)) for name, result in results if result.ok]
         return any(name in ROUTINE_TOOLS or (tool is not None and tool.consent) for name, tool in done)
 
@@ -905,7 +908,6 @@ class PersonalContext(FrameProcessor):
                     cuts=cuts,
                     lost=lost,
                     word_missing=word_missing,
-                    calendar=calendar_book(self._state.store).view(self._speaker) if self._speaker else None,
                 )
             )
             self._acting = task
@@ -1127,7 +1129,6 @@ class PersonalContext(FrameProcessor):
         cuts: int,
         lost: int | None,
         word_missing: bool,
-        calendar: CalendarView | None,
     ) -> None:
         # A task scheduled just before the end must not start with the next turn's context.
         if self._state.turn_count != turn_count:
@@ -1142,7 +1143,6 @@ class PersonalContext(FrameProcessor):
                 cuts=cuts,
                 lost=lost,
                 word_missing=word_missing,
-                calendar=calendar,
             )
         finally:
             say = confirmation(results)

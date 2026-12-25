@@ -214,7 +214,8 @@ def test_calendar_tools_add_list_and_delete(store: Store, monkeypatch: pytest.Mo
     assert listed.say == "Morgen hast du 2 Termine: ganztägig Grillfest und um 09:00 Zahnarzt."
     assert "Yoga" not in listed.say
     assert run_tool(store, None, "list_events", day="morgen").outcome == "denied"
-    assert run_tool(store, alex, "delete_event", what="Zahnarzt").say == "Termin gelöscht: Zahnarzt."
+    deleted = run_tool(store, alex, "delete_event", what="Zahnarzt")
+    assert deleted.say == "Termin gelöscht: Zahnarzt, morgen um 09:00."
     assert run_tool(store, alex, "list_events", day="heute").say == "Heute hast du keine Termine."
 
 

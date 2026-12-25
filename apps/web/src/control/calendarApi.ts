@@ -31,7 +31,7 @@ export interface CalendarSource {
 export const calendarApi = {
   /** The household's time zone. The browser can be in another one. */
   zone: () => request<{ time_zone: string }>('/calendar/zone'),
-  /** The next two weeks, or one day (JJJJ-MM-TT) however far away. */
+  /** The next two weeks, or one day (YYYY-MM-DD) however far away. */
   events: (day = '') =>
     request<CalendarOccurrence[]>(day ? `/calendar/events?day=${encodeURIComponent(day)}` : '/calendar/events?days=14'),
   addEvent: (personId: number | null, title: string, start: string, end?: string) =>

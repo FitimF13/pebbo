@@ -18,36 +18,101 @@ from __future__ import annotations
 import re
 from collections import deque
 
-_CALENDAR_CLAIM = re.compile(
-    r"\b(?:termin(?:e)?|appointments?|events?)\b[^.!?]{0,60}"
-    r"\b(?:abgesagt|storniert|gelöscht|entfernt|cancelled|canceled|deleted|removed)\b"
-    r"|\bi(?:['’]ve| have)?\s+(?:cancelled|canceled|deleted|removed)\s+"
-    r"[^.!?]{0,40}\b(?:appointments?|events?)\b",
+# Something was cancelled or deleted. Only the tool that did it says so, with the entry's name and
+# time, so the model's own confirmation is dropped, also when an action did run.
+_GONE = r"(?:abgesagt|storniert|gestrichen|gelöscht|entfernt)\b"
+_GONE_EN = r"(?:cancelled|canceled|deleted|removed|called\s+off)\b"
+# "..., dass du abgesagt hast" is about somebody else.
+_NOT_PEBBO = r"(?!\s+(?:zu|hast|hat|habt|haben|hatte|hatten|hattest|wird|werden)\b)"
+# Within one sentence, also past the dot of "am 13. Januar", but not into what someone else did.
+_WITHIN = r"(?:(?!\b(?:du|er|wir|hast|hat|dass|wann|ob|wenn|falls)\b)(?:[^.!?]|(?<=\d)\.)){0,60}?"
+_WITHIN_EN = r"(?:,?\s+(?!(?:you|they|he|she|we|be|if|when)\b)[\w'’]+){0,3},?\s+"
+_AGREEING = (
+    r"^\W*(?:(?:ok|okay|alles\s+klar|klar|ja|gut|gern|gerne|erledigt|sure|done|yes|of\s+course|all\s+right)"
+    r"\W+)*"
+)
+_CANCELLATIONS = [
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        # "Ich habe das Training abgesagt", "Hab ich storniert"
+        rf"\bhab(?:e|['’]?s)?\b{_WITHIN}\b{_GONE}{_NOT_PEBBO}",
+        # "Das Training ist jetzt abgesagt", "wurde gestrichen"
+        rf"\b(?:ist|sind|wurde|wurden)\b{_WITHIN}\b{_GONE}{_NOT_PEBBO}",
+        rf"\btermine?\b{_WITHIN}\b{_GONE}{_NOT_PEBBO}",
+        # "Training abgesagt."
+        rf"{_AGREEING}(?:(?!(?:du|er|sie|wir|ihr|hast|hat|habt|haben|wird|werden)\b)[\w«»\"'’-]+\s+){{1,5}}"
+        rf"{_GONE}(?=\W*$)",
+        # "Training cancelled."
+        rf"{_AGREEING}(?:(?!(?:you|he|she|they|we|who|someone|somebody|everyone|everybody)\b)"
+        rf"[\w«»\"'’-]+\s+){{1,4}}{_GONE_EN}(?=\W*$)",
+        # "Abgesagt!", "Sure, deleted."
+        rf"{_AGREEING}(?:{_GONE}|{_GONE_EN})(?=\s*(?:[.!,;:…–—]|$))",
+        rf"\bi(?:['’]ve|\s+have)?(?:\s+(?:just|now|already|also|successfully|gone\s+ahead\s+and)){{0,3}}\s+{_GONE_EN}",
+        rf"(?:\b(?:is|are|was|were|has\s+been|have\s+been)|\b\w+['’]s(?:\s+been)?)\b{_WITHIN_EN}{_GONE_EN}",
+        rf"\b(?:appointments?|events?)\b{_WITHIN_EN}{_GONE_EN}",
+    )
+]
+_COMFORT = re.compile(
+    r"\bkein\w*\s+(?:sorgen?|problem|stress|panik|thema|ding)\b|\bno\s+(?:problem|worries|worry|stress)\b"
+    r"|\bdon['’]t\s+worry\b|\bnicht\s+nur\b|\bnot\s+only\b",
+    re.IGNORECASE,
+)
+_NOT_DONE = re.compile(
+    r"\b(?:nicht|nichts|nie|niemals|niemand|kein\w*|not|never|no|none|nothing)\b|n['’]t\b"
+    # Said of a case, not of what happened.
+    r"|\b(?:wenn|falls|ob|sobald|solange|bevor|if|when|whether|unless|once|before)\b",
+    re.IGNORECASE,
+)
+_CLAUSES = re.compile(r"[,;:]\s|\s[–—-]\s")
+_ASKS = re.compile(
+    r"\W*(?:(?:und|oder|also|aber|and|or|so|but)\s+)?(?:ist|sind|wurden?|habe?|hat|hast|soll\w*|is|are|was|were|has|"
+    r"have|did|do|does|should|wann|warum|wieso|wer|wie|welche\w*|why|when|who|what|which|how)\b",
+    re.IGNORECASE,
+)
+_TAG_QUESTION = re.compile(
+    r"\W*(?:oder(?:\s+(?:nicht|doch))?|richtig|nicht\s+wahr|stimmt['’]?s?|gell|ja|right|correct|"
+    r"(?:is|has|was)n['’]t\s+it)\W*",
     re.IGNORECASE,
 )
 
 
-def _calendar_claim(text: str) -> bool:
-    return bool(
-        _CALENDAR_CLAIM.search(text)
-        and "?" not in text
-        and not re.search(r"\b(?:nicht|nie|kein\w*|not|never)\b|n['’]t\b", text, re.IGNORECASE)
+def claims_cancellation(sentence: str) -> bool:
+    """Whether a sentence says that something was cancelled or deleted, and neither asks nor denies it."""
+    text = _COMFORT.sub("", sentence)
+    return any(_states(text, match) for pattern in _CANCELLATIONS for match in pattern.finditer(text))
+
+
+def _states(text: str, match: re.Match[str]) -> bool:
+    # A "nicht" or "keine" in another clause does not take it back.
+    before = [clause.end() for clause in _CLAUSES.finditer(text, 0, match.start())]
+    said = text[before[-1] if before else 0 : match.end()]
+    if _NOT_DONE.search(said):
+        return False
+    question, asked, _rest = text[match.end() :].partition("?")
+    if not asked:
+        return True
+    # "Es ist abgesagt, brauchst du noch etwas?" says it. "Es ist abgesagt, oder?" does not.
+    another = _CLAUSES.search(question)
+    return (
+        another is not None
+        and _ASKS.match(said) is None
+        and _TAG_QUESTION.fullmatch(question[another.end() :]) is None
     )
 
 
 _CLAIMS = [
-    # "Ich hab's mir gemerkt", "Habe ich notiert", "hab das gelöscht"
+    # "Ich hab's mir gemerkt", "Habe ich notiert"
     r"\b(?:hab|habe|hab's|habs|hab ich|habe ich)\b.{0,30}?"
-    r"\b(?:gemerkt|notiert|gespeichert|abgespeichert|gelöscht|vergessen|eingetragen|eingeplant|vermerkt)\b",
+    r"\b(?:gemerkt|notiert|gespeichert|abgespeichert|vergessen|eingetragen|eingeplant|vermerkt)\b",
     # "Ich merke mir das", "merk ich mir", "Das merke ich mir"
     r"\b(?:ich\s+merke?(?:['’]?s)?\s+(?:mir|es|das|dir)|merke?\s+ich\s+mir)\b",
     # "Alles gemerkt!", "ich notier's mir", "notiere ich"
     r"\balles\s+(?:klar,?\s+)?(?:gemerkt|notiert|gespeichert)\b",
     r"\bnotier(?:e|'|’)?s?\s+(?:ich\s+)?(?:mir|es|das)\b|\bnotiere\s+ich\b",
     # "Gemerkt!", "Notiert.", "Erledigt, gespeichert."
-    r"^\W*(?:gemerkt|notiert|gespeichert|vermerkt|gelöscht|eingetragen)\b",
-    # "Ist notiert", "ist gespeichert", "ist gelöscht"
-    r"\b(?:ist|sind|wurde|wurden)\s+(?:jetzt\s+|nun\s+)?(?:gemerkt|notiert|gespeichert|gelöscht|vergessen|eingetragen)\b",
+    r"^\W*(?:gemerkt|notiert|gespeichert|vermerkt|eingetragen)\b",
+    # "Ist notiert", "ist gespeichert"
+    r"\b(?:ist|sind|wurde|wurden)\s+(?:jetzt\s+|nun\s+)?(?:gemerkt|notiert|gespeichert|vergessen|eingetragen)\b",
     # "Ich erinnere dich morgen um sieben", "erinnere ich dich"
     r"\b(?:ich\s+erinnere\s+dich|erinnere\s+ich\s+dich|ich\s+sag\s+dir\s+(?:dann\s+)?bescheid)\b",
     # "Die Erinnerung ist gesetzt", "Erinnerung gestellt"
@@ -105,7 +170,7 @@ _CLAUSE_END = re.compile(r"(?:[,:]|\s[–—-])\s*$")
 
 def claims_action(sentence: str) -> bool:
     """Whether a sentence claims that Pebbo remembered, forgot or planned something."""
-    return bool(_CLAIM.search(sentence))
+    return bool(_CLAIM.search(sentence)) or claims_cancellation(sentence)
 
 
 def promises(answer: str) -> bool:
@@ -141,9 +206,10 @@ class HonestSpeech:
 
         Called before each answer, so a clause of an interrupted answer is forgotten too.
         """
-        # A confirmation for an earlier appointment cannot authorise a new turn.
+        # The confirmation of an earlier cancellation cannot authorise a new turn. A reminder that
+        # is still to be said stays, whatever its text is about.
         self._allowed = deque(
-            (s for s in self._allowed if not _calendar_claim(s)), maxlen=self._allowed.maxlen
+            (s for s in self._allowed if "termin gelöscht:" not in s), maxlen=self._allowed.maxlen
         )
         self._claims_allowed = allowed
         self._clause = ("", False)
@@ -178,7 +244,9 @@ class HonestSpeech:
 
     def _claims(self, text: str) -> bool:
         return (
-            _calendar_claim(text) or claims_to_eat(text) or (claims_action(text) and not self._claims_allowed)
+            claims_cancellation(text)
+            or claims_to_eat(text)
+            or (claims_action(text) and not self._claims_allowed)
         )
 
     async def transform(self, text: str, _text_type: object) -> str:

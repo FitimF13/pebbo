@@ -310,6 +310,35 @@ test.each([
   expect(alert.querySelector('[lang]')).toBeNull();
 });
 
+test.each(['de', 'en'] as const)('explains in %s that a whole series needs a confirmation', async (language) => {
+  const { common } = MESSAGES[language];
+  const event = { event_id: 6, version: 'old', person_id: 1, source_id: null, title: 'Training', start: 1802509200, end: null, all_day: false, recurring: false };
+  const core = mockCore({ '/calendar/events?days=14': [event] });
+  // The appointment became a series after this page had shown it.
+  core.answers['DELETE /calendar/events/6?version=old'] = refuse(400, 'Bitte bestätige das Löschen der ganzen Serie.');
+  renderPanel(<Calendar people={people} />, language);
+  fireEvent.click(await screen.findByRole('button', { name: `${common.delete}: Training` }));
+  confirm(common.delete);
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toBe(
+    { de: 'Kalender: Bitte bestätige das Löschen der ganzen Serie.', en: 'Calendar: Please confirm that the whole series is to be deleted.' }[language],
+  );
+  expect(alert.querySelector('[lang]')).toBeNull();
+});
+
+test('a day the core refuses shows no appointments of another day', async () => {
+  const core = mockCore(responses);
+  core.answers['/calendar/events?day=0001-01-01'] = refuse(400, 'Dieses Datum kann ich nicht anzeigen.');
+  renderPanel(<Calendar people={people} />);
+  await screen.findByText('Zahnarzt');
+  fireEvent.change(screen.getByLabelText('Tag anzeigen'), { target: { value: '0001-01-01' } });
+  expect(await screen.findByText(new RegExp(MESSAGES.de.common.notRefreshed))).toBeDefined();
+  expect(screen.queryByText('Zahnarzt')).toBeNull();
+  // The way back stays.
+  fireEvent.change(screen.getByLabelText('Tag anzeigen'), { target: { value: '' } });
+  expect(await screen.findByText('Zahnarzt')).toBeDefined();
+});
+
 describe('the agenda in a browser outside the household time zone', () => {
   const at = (moment: string) => Date.parse(moment) / 1000;
   let id = 0;

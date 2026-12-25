@@ -73,6 +73,8 @@ REFUSED = "Das darf ich nicht."
 UNKNOWN_DEVICE = "Dieses Gerät finde ich nicht."
 GUEST = "Das geht nur mit einer Freigabe, und dafür muss ich dich kennen."
 NO_APPROVER = "Das braucht eine Freigabe, und gerade kann sie niemand geben."
+# The reason in the log for a tool whose selection an approval cannot store (``Tool.prepare``).
+NOT_APPROVABLE = "not approvable"
 TOO_MANY = "Es warten schon zu viele Freigaben von dir. Entscheide zuerst die offenen."
 
 
@@ -156,6 +158,10 @@ class Approvals:
             self._refused(tool, verdict, person_id, context.origin, verdict.reason)
             say = UNKNOWN_DEVICE if verdict.reason == "unknown target" else REFUSED
             return ToolResult(say, ok=False, outcome="refused")
+        if tool.prepare is not None:
+            # Nobody could approve what was selected, so nothing is asked for that cannot happen.
+            self._refused(tool, verdict, person_id, context.origin, NOT_APPROVABLE)
+            return ToolResult(tool.not_approvable, ok=False, outcome="refused")
         if actor is None or requester is None:
             self._refused(tool, verdict, None, context.origin, "guest")
             return ToolResult(GUEST, ok=False, outcome="refused")
@@ -377,6 +383,8 @@ class Approvals:
         """
         if tool is None or tool is not listed:
             return "tool"
+        if tool.prepare is not None:
+            return NOT_APPROVABLE
         if actor is None or requester is None:
             return "person"
         if approval.pairing:

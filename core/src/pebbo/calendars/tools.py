@@ -13,6 +13,7 @@ from pebbo.store import Person, Store
 from pebbo.tools.memory import similarity
 from pebbo.tools.registry import Tool, ToolContext, ToolRegistry, ToolResult, speaker, text_argument
 
+ONLY_IN_CONTROL_CENTRE = "Diesen Termin kannst du nur im Kontrollzentrum löschen."
 _RELATIVE_DAYS = {"heute": 0, "today": 0, "morgen": 1, "tomorrow": 1, "übermorgen": 2, "uebermorgen": 2}
 
 
@@ -134,11 +135,21 @@ def _matching_events(
         # No horizon can prove a series has no later occurrence. Ask for a date when one competes.
         return list(events)
     zone = reference.tzinfo or clock.timezone()
+    now = reference.timestamp()
     matches = []
     for item in CalendarBook.expand(events, *day_window(day, zone), require_complete=True):
         # A series can fall into the hour the clocks leave out. The agenda shows the time it moves to.
         start = item.start.astimezone(UTC).astimezone(zone)
-        if start.date() == day and (at is None or (not item.all_day and start.time() == at)):
+        # Without a time, "today" can also mean the night shift that began yesterday and still runs.
+        ends = item.end.timestamp() if item.end is not None else now
+        if not item.event.rrule and item.event.ends_at is not None:
+            ends = item.event.ends_at
+        running = start.timestamp() < now < ends
+        if at is not None:
+            matching = start.date() == day and not item.all_day and start.time() == at
+        else:
+            matching = start.date() == day or running
+        if matching:
             matches.append(item.event)
     return matches
 
@@ -147,8 +158,8 @@ async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolR
     person = speaker(context)
     seen = context.calendar
     if seen is None or seen.person.id != person.id:
-        # An approval keeps only the words of a call, not the entry that was meant by them.
-        return ToolResult(ok=False, outcome="changed")
+        # Run without the registry, so nothing says which entry was meant by these words.
+        return ToolResult(ONLY_IN_CONTROL_CENTRE, ok=False, outcome="changed")
     reference = seen.reference
     what = arguments.get("what")
     household = arguments.get("household")
@@ -212,7 +223,7 @@ async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolR
         return ToolResult(
             "Einzelne Termine einer Serie kann ich nicht löschen.", ok=False, outcome="recurring"
         )
-    if not item.all_day and item.starts_at < reference.timestamp():
+    if item.begun(reference):
         return ToolResult("Dieser Termin hat schon begonnen.", ok=False, outcome="invalid")
     try:
         deleted = calendar_book(context.store).cancel_event(
@@ -226,7 +237,16 @@ async def delete_event(context: ToolContext, arguments: dict[str, Any]) -> ToolR
             ok=False,
             outcome="changed",
         )
-    return ToolResult(f"Termin gelöscht: {item.title}.", outcome="deleted", data={"title": item.title})
+    # The day and time let the person notice if it was not the one they meant.
+    start = datetime.fromtimestamp(item.starts_at, reference.tzinfo)
+    when = spoken_day(start.date(), reference)
+    if start.year != reference.year and (start.date() - reference.date()).days > 2:
+        when += f" {start.year}"
+    if not item.all_day:
+        when += f" um {spoken_time(start)}"
+    return ToolResult(
+        f"Termin gelöscht: {item.title}, {when}.", outcome="deleted", data={"title": item.title}
+    )
 
 
 def register_calendar_tools(registry: ToolRegistry) -> None:
@@ -301,6 +321,7 @@ def register_calendar_tools(registry: ToolRegistry) -> None:
             },
             consent=True,
             prepare=_prepare_cancellation,
+            not_approvable=ONLY_IN_CONTROL_CENTRE,
             run=delete_event,
         )
     )
