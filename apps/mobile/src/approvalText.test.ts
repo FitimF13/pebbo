@@ -43,13 +43,6 @@ describe('what a request would do', () => {
     expect(action('constructor', device('Haustür', 'lock'))).toBe('«constructor» ausführen');
   });
 
-  test('says in plain words that an appointment is deleted, but not of another server', () => {
-    const own = request({ tool: 'delete_event', source: 'pebbo' });
-    expect(actionOf(own, de.approvals)).toBe('Einen Termin löschen');
-    expect(actionOf(own, en.approvals)).toBe('Delete an appointment');
-    expect(action('delete_event')).toBe('«delete_event» ausführen');
-  });
-
   test('shows the call word for word', () => {
     const call = request({ tool: 'zuhause_script', arguments: { laut: true, raum: ['Flur', 'Bad'], text: 'Gute Nacht' } });
     expect(callOf(call, de.approvals).map(({ label, value }) => `${label}=${value}`)).toEqual([
@@ -85,13 +78,6 @@ describe('what became of it', () => {
   ])('invalid because of "%s"', (outcome, text) => {
     expect(stateOf(request({ status: 'invalid', outcome }), de.approvals)).toMatch(text);
     expect(stateOf(request({ status: 'invalid', outcome }), de.approvals)).toMatch(/Es ist nichts passiert/);
-  });
-
-  test('what cannot be approved is not to be asked for again', () => {
-    const ended = request({ status: 'invalid', outcome: 'not approvable' });
-    expect(stateOf(ended, de.approvals)).toMatch(/Es ist nichts passiert\. Mach es im Kontrollzentrum\.$/);
-    expect(stateOf(ended, en.approvals)).toMatch(/Nothing happened\. Do it in the control centre\.$/);
-    expect(stateOf(ended, de.approvals)).not.toMatch(/nochmals/);
   });
 
   test('a status, a reason or an origin of a later version gets no wrong sentence', () => {

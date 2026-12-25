@@ -158,7 +158,6 @@ export const de = {
     action: (device: string, verb: string) => `${device} ${verb}`,
     devices: (count: number) => `${count} Geräte auf einmal steuern`,
     use: (tool: string) => `«${tool}» ausführen`,
-    cancelAppointment: 'Einen Termin löschen',
     verbs: {
       on: 'einschalten',
       off: 'ausschalten',
@@ -209,7 +208,6 @@ export const de = {
       permission: 'Die Person, die gefragt hat, darf das nicht mehr. Es ist nichts passiert.',
       changed: 'Seit der Anfrage hat sich eine Regel, eine Rolle, ein Gerät oder eine Einstellung geändert. Es ist nichts passiert. Frag Pebbo nochmals.',
       expired: 'Die fünf Minuten waren um, bevor Pebbo es ausführen konnte. Es ist nichts passiert. Frag Pebbo nochmals.',
-      'not approvable': 'Das geht nicht über eine Freigabe, weil Pebbo dabei etwas Falsches treffen könnte. Es ist nichts passiert. Mach es im Kontrollzentrum.',
       other: 'Seit der Anfrage hat sich etwas geändert, zum Beispiel eine Regel, ein Gerät oder eine Kopplung. Es ist nichts passiert. Frag Pebbo nochmals.',
     },
     /** What to say when the core did not answer a decision with the request. */

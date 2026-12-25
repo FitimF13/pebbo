@@ -624,6 +624,10 @@ def test_an_answer_that_is_dropped_whole_does_not_leave_silence(
     claim = "[happy] Ich habe das Training abgesagt! Der Termin ist gelöscht."
 
     assert conversation.say("Sag das Training ab", [], answer=claim) == [assistant.EMPTY_ANSWER]
+    # The voice says nothing of these either, so there is one sentence and not two, and no silence.
+    for answer in ("Got it—cancelled!", "Okay... abgesagt!"):
+        assert not HonestSpeech().speak(answer)
+        assert conversation.say("Sag das Training ab", [], answer=answer) == [assistant.EMPTY_ANSWER]
     # Something of the answer is said, or the model had nothing to say, for example after a stop.
     for answer in (f"Schade! {claim}", "", "[neutral]", "..."):
         assert conversation.say("Sag das Training ab", [], answer=answer) == []

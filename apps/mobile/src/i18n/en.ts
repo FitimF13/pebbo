@@ -148,7 +148,6 @@ export const en: Strings = {
     action: (device, verb) => `${verb}: ${device}`,
     devices: (count) => `Control ${count} devices at once`,
     use: (tool) => `Run “${tool}”`,
-    cancelAppointment: 'Delete an appointment',
     verbs: {
       on: 'Switch on',
       off: 'Switch off',
@@ -198,7 +197,6 @@ export const en: Strings = {
       permission: 'The person who asked may no longer do this. Nothing happened.',
       changed: 'A rule, a role, a device or a setting has changed since the request. Nothing happened. Ask Pebbo again.',
       expired: 'The five minutes were over before Pebbo could do it. Nothing happened. Ask Pebbo again.',
-      'not approvable': 'This cannot be done through a request, because Pebbo could then act on the wrong thing. Nothing happened. Do it in the control centre.',
       other: 'Something has changed since the request, such as a rule, a device or a pairing. Nothing happened. Ask Pebbo again.',
     },
     refused: {

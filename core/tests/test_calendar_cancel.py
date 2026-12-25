@@ -783,6 +783,30 @@ CLAIMS = [
     "Ich habe das Training, das du morgen hast, abgesagt.",
     "Ich habe die Erinnerung, die deine Schwester gesetzt hat, entfernt.",
     "Das Training ist, falls du das meinst, abgesagt.",
+    # The model's own punctuation, as the voice gets it.
+    "Got it—cancelled!",
+    "Done—training cancelled!",
+    "Klar—abgesagt!",
+    "Klar –abgesagt!",
+    "Okay, „Training“ abgesagt.",
+    "Okay, *Training* abgesagt.",
+    "Okay... abgesagt!",
+    "Okay… abgesagt!",
+    "Okay… Abgesagt!",
+    "Super, Training um 18:30 abgesagt.",
+    "Super, Training am 13. Januar um 18.30 Uhr abgesagt.",
+    "Done, training at 6:30 pm cancelled.",
+    # The time of an appointment is not a distance.
+    "Ich habe den Termin in 30 Minuten entfernt.",
+    "Ich habe den Termin in 30 Minuten mit Anna entfernt.",
+    "Ich habe den Termin in 30 Minuten vom Kalender entfernt.",
+    "Ich habe den Termin vom Kalender entfernt.",
+    "Der Termin in 30 Minuten ist vom Kalender entfernt.",
+    "Dein Termin ist seit zwei Minuten entfernt.",
+    # What someone has is not what someone did.
+    "Du hast recht, abgesagt!",
+    "Du hast morgen einen freien Abend, Training abgesagt!",
+    "You have a free evening, training cancelled!",
 ]
 NO_CLAIMS = [
     "Ist das Training abgesagt?",
@@ -826,6 +850,7 @@ NO_CLAIMS = [
     "Anna hat angerufen, dann abgesagt.",
     "Ich habe mit Anna gesprochen, sie hat das Training abgesagt.",
     "Ich habe den Termin, den du genannt hast, nicht gelöscht.",
+    "Ich habe den Termin nicht, wie gewünscht, gelöscht.",
     "Your sister has, as far as I know, cancelled.",
     "Anna has cancelled.",
     "She's cancelled her trip.",
@@ -858,6 +883,7 @@ EVERYDAY = [
     "Ich habe nachgesehen, der Bahnhof liegt 500 Meter von hier entfernt.",
     "Dein Zahnarzttermin ist zehn Minuten zu Fuss entfernt.",
     "Dein Termin ist zehn Minuten mit dem Velo entfernt.",
+    "Dein Termin ist in Bern, zwanzig Minuten entfernt.",
     "That is far removed from the truth.",
     "The event was far removed from everyday life.",
     "The seeds are removed first.",
@@ -873,24 +899,30 @@ def test_the_models_own_confirmation_of_a_cancellation_is_dropped(claim: str) ->
     # An action that did run confirms only itself.
     speech.allow_claims(True)
     assert not speech.filter(claim) and not speech.speak(claim)
+    # The gate that replaces a dropped answer sees it the same way. It hears "Den Termin am 13." first.
+    assert speech.drops_all(claim) == ("13. " not in claim)
 
 
 @pytest.mark.parametrize("sentence", NO_CLAIMS)
 def test_questions_and_denials_about_a_cancellation_are_said(sentence: str) -> None:
     speech = HonestSpeech()
     assert speech.filter(sentence) == speech.speak(sentence) == sentence
+    assert not speech.drops_all(sentence)
 
 
 @pytest.mark.parametrize("sentence", EVERYDAY)
 def test_everyday_sentences_with_the_same_words_are_said(sentence: str) -> None:
     speech = HonestSpeech()
     assert speech.filter(sentence) == speech.speak(sentence) == sentence
+    assert not speech.drops_all(sentence)
 
 
 def test_a_claim_in_two_halves_and_a_reminder_registered_before_the_turn() -> None:
     speech = HonestSpeech()
     assert speech.speak("Das Training ist,")
     assert not speech.speak("wie gewünscht, abgesagt.")
+    assert speech.speak("Alles klar für dich —")
+    assert not speech.speak("Training abgesagt!")
     reminder = "Das Konzert ist abgesagt: Karten zurückgeben."
     speech.allow(reminder)
     speech.allow("Termin gelöscht: Nicht vergessen, morgen um 09:00.")

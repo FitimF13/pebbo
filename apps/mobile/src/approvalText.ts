@@ -34,9 +34,7 @@ function verbOf(tool: string, { domain }: ApprovalTarget): Verb | undefined {
 export const isObscure = ({ tool, targets: [target] }: AppApproval) => !target || !verbOf(tool, target);
 
 /** The whole request in a few words, as a title and in every sentence about it. */
-export function actionOf({ tool, source, targets }: AppApproval, texts: Texts): string {
-  // Pebbo's own tool. A server's tool can have the same name and do something else.
-  if (source === 'pebbo' && tool === 'delete_event') return texts.cancelAppointment;
+export function actionOf({ tool, targets }: AppApproval, texts: Texts): string {
   const [target, ...others] = targets;
   const verb = target && verbOf(tool, target);
   if (!target || !verb) return texts.use(tool);
