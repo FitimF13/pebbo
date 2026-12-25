@@ -83,6 +83,7 @@ void esp_system_abort(const char* reason) {
 }
 
 void esp_restart() {
+    sim_before_restart();
     sim_event("restart");
     sim_exit(42);
 }
@@ -248,7 +249,7 @@ struct TimerTask {
             auto args = next->args;
             lock.unlock();
             if (std::string_view(args.name) == "pebbo_pulse") {
-                sim_pulse([&args] { args.callback(args.arg); });
+                sim_pulse([args] { args.callback(args.arg); });
             } else {
                 args.callback(args.arg);
             }
@@ -618,7 +619,10 @@ void sim_press(int event) {
     }
 }
 void sim_button(int event) {
-    sim_in_timer_task([event] { sim_press(event); });
+    sim_in_timer_task([event] {
+        sim_press(event);
+        sim_event("pressed");
+    });
 }
 
 struct SimBus {
@@ -1029,6 +1033,12 @@ public:
     }
 
     int Send(const std::string& data) override {
+        if (sim_box.stall) {
+            sim_event("stalled");
+            while (sim_box.stall && connected_) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
         size_t sent = 0;
         while (connected_ && sent < data.size()) {
             int count = sim_send(socket_, data.data() + sent, data.size() - sent);

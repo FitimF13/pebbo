@@ -4,7 +4,8 @@
 // - a warm WS2812B light chain (ring, wings, cap) on the bracket's PMOD header;
 // - Pebbo listens all the time once it is connected, because the core recognises
 //   "Hey Pebbo" itself. The BOOT button pauses and resumes listening, and a pause
-//   lasts until it is pressed again, also over a restart;
+//   lasts until it is pressed again, also over a restart. Held for five seconds it opens
+//   the Wi-Fi setup;
 // - light, face and text show when Pebbo is paused or cannot reach the core;
 // - light and screen are dimmed at night, by the time that the core sends;
 // - a tap on the screen makes Pebbo laugh;
@@ -18,6 +19,7 @@
 #include "display/lcd_display.h"
 #include "esp_lcd_ili9341.h"
 #include "application.h"
+#include "assets/lang_config.h"
 #include "button.h"
 #include "config.h"
 #include "core_only_network.h"
@@ -65,6 +67,7 @@ constexpr int kNightStartHour = 22;
 constexpr int kNightEndHour = 7;
 constexpr int kNightBrightness = 10;
 constexpr int64_t kLaughMs = 2000;
+constexpr int kHoldForSetupMs = 5000;
 // Seconds before the next attempt to open the conversation. The first is doubled with every
 // attempt that failed. A conversation that did not last is a failed attempt, too.
 constexpr int kFirstWaitSeconds = 2;
@@ -96,11 +99,6 @@ bool IsSettingUp(DeviceState state) {
     return state != kDeviceStateIdle && state != kDeviceStateConnecting &&
            state != kDeviceStateListening && state != kDeviceStateSpeaking &&
            state != kDeviceStateNotifying;
-}
-
-bool IsInConversation(DeviceState state) {
-    return state == kDeviceStateConnecting || state == kDeviceStateListening ||
-           state == kDeviceStateSpeaking;
 }
 
 // Pebbo's light: a warm glow like the concept, never the default red and green.
@@ -333,8 +331,9 @@ private:
         if (state == kDeviceStateListening || state == kDeviceStateSpeaking) {
             has_talked_ = true;
             refusals_ = 0;
-            if (++talk_seconds_ >= kSteadySeconds) {
+            if (++talk_seconds_ == kSteadySeconds) {
                 failures_ = 0;
+                ESP_LOGI(TAG, "The conversation lasts");
             }
         }
         if (state != kDeviceStateIdle) {
@@ -388,8 +387,14 @@ private:
         refusals_ = 0;
     }
 
-    // In the task of the button. The pause itself counts at once, even if the main task is busy
-    // for a while; the rest follows there.
+    // In the task of the button. The pause counts and is saved at once, because the main task may
+    // be busy for a while or never get to it: before a restart, or when the power is cut. The
+    // same task takes every click, so the last one also has the last word in the flash.
+    //
+    // That task is esp_timer's, with a stack of 3.5 KB in internal memory, as writing to the
+    // flash requires. The deepest way from here through NVS to the flash driver needs about 2 KB
+    // (frames added up in the program for the target). Other boards of this firmware save the
+    // volume in the same place.
     void TogglePause() {
         auto& app = Application::GetInstance();
         if (IsSettingUp(app.GetDeviceState())) {
@@ -397,12 +402,20 @@ private:
         }
         bool paused = !app.IsPaused();
         app.SetPaused(paused);
+        Settings("pebbo", true).SetInt("paused", paused);
         app.Schedule([this, paused]() {
-            Settings("pebbo", true).SetInt("paused", paused);
             ForgetAttempts();
             display_->Pause(paused);
             Glow()->Show(paused, false, night_);
         });
+    }
+
+    // In the task of the button. The restart leads to the setup from everything the body can be
+    // doing, also while it waits for a core that is not in this network. See StartNetwork().
+    void RestartIntoSetup() {
+        GetDisplay()->ShowNotification(Lang::Strings::ENTERING_WIFI_CONFIG_MODE);
+        Settings("pebbo", true).SetInt("setup", 1);
+        Application::GetInstance().Schedule([]() { Application::GetInstance().Reboot(); });
     }
 
     void CheckTouch() {
@@ -449,24 +462,10 @@ private:
     }
 
     void InitializeButtons() {
-        boot_button_.OnClick([this]() {
-            auto& app = Application::GetInstance();
-            if (app.GetDeviceState() == kDeviceStateStarting) {
-                EnterWifiConfigMode();
-                return;
-            }
-            // A click pauses listening, the next one resumes it.
-            TogglePause();
-        });
-
-#if CONFIG_USE_DEVICE_AEC
-        boot_button_.OnDoubleClick([this]() {
-            auto& app = Application::GetInstance();
-            if (app.GetDeviceState() == kDeviceStateIdle) {
-                app.SetAecMode(app.GetAecMode() == kAecOff ? kAecOnDeviceSide : kAecOff);
-            }
-        });
-#endif
+        // A click pauses listening, the next one resumes it. A double click does nothing: in the
+        // original it switches the echo cancellation, without which Pebbo hears itself.
+        boot_button_.OnClick([this]() { TogglePause(); });
+        boot_button_.OnLongPress([this]() { RestartIntoSetup(); });
     }
 
     void InitializeIli9341Display() {
@@ -512,7 +511,7 @@ private:
     }
 
 public:
-    PebboBox3Board() : boot_button_(BOOT_BUTTON_GPIO) {
+    PebboBox3Board() : boot_button_(BOOT_BUTTON_GPIO, false, kHoldForSetupMs) {
         CoreOnlyNetwork::ForgetOtherServers();
         InitializeI2c();
         InitializeSpi();
@@ -524,6 +523,16 @@ public:
         Application::GetInstance().SetPaused(paused);
         display_->StartPaused(paused);
         InitializeTimers();
+    }
+
+    virtual void StartNetwork() override {
+        WifiBoard::StartNetwork();
+        bool setup = Settings("pebbo").GetInt("setup") != 0;
+        if (setup) {
+            // Once only: switched off and on, the body looks for its saved Wi-Fi again.
+            Settings("pebbo", true).EraseKey("setup");
+            EnterWifiConfigMode();
+        }
     }
 
     virtual NetworkInterface* GetNetwork() override {

@@ -4,7 +4,8 @@ It compiles the sources that build_firmware.py has prepared, so what runs here i
 the image: the application, its protocol, audio path, HTTP and WebSocket clients, Pebbo's board
 and the network guard. These are fakes (sim_idf.h and the files next to it):
 
-- ESP-IDF, the chip's own libraries and the hardware, with display/lcd_display.cc;
+- ESP-IDF, the chip's own libraries and the hardware, with display/lcd_display.cc and the
+  wake word of the chip, wake_words/custom_wake_word.h (switched off in Pebbo's firmware);
 - the firmware's Assets (packed faces and font) and SystemInfo (memory, MAC address);
 - the TCP connection below the network guard, EspTcp: HostTcp opens a loopback socket instead;
 - the settings of the build (sdkconfig): the few that matter are set by hand in sim_idf.h, with
@@ -15,7 +16,9 @@ and the network guard. These are fakes (sim_idf.h and the files next to it):
 
 The build stops if the sources are not those of build_firmware.py: another commit, a missing or
 older patch, changed or additional files, other components. It does not look at the folders that
-git ignores, except for the two components it compiles.
+git ignores, except for the two components it compiles, nor at what build_firmware.py puts there
+besides the patch: sdkconfig.pebbo and main/idf_component.yml, which it does not use, and the
+folder of the board, whose code it takes from this repository.
 
 It needs a C++23 compiler and was built with "zig c++" on Windows so far. The result is
 simulator/build/simulator, which the tests start: see docs/development.md.
@@ -175,11 +178,16 @@ def sounds(source: Path) -> str:
 def used_files(rules: str) -> list[str]:
     """The files in the rule that a compiler writes with -MMD, in the syntax of make."""
     _, _, names = rules.replace("\\\r\n", " ").replace("\\\n", " ").partition(": ")
-    return [name.replace("\\ ", " ").replace("$$", "$") for name in re.findall(r"(?:\\ |\S)+", names)]
+    found = []
+    for name in re.findall(r"(?:\\ |\S)+", names):
+        # A backslash in front of a space also doubles those before it.
+        name = re.sub(r"(\\*)\\ ", lambda match: "\\" * (len(match[1]) // 2) + " ", name)
+        found.append(name.replace("\\#", "#").replace("$$", "$"))
+    return found
 
 
 def fingerprint(command: list[str], compiler: str, files: list[str]) -> str | None:
-    """Of everything that an object is made from, or None if a file is gone."""
+    """Of everything that an object is made from, or None if a file cannot be read."""
     try:
         contents = {file: digest(Path(file).read_bytes()) for file in files}
     except OSError:
@@ -190,12 +198,13 @@ def fingerprint(command: list[str], compiler: str, files: list[str]) -> str | No
 def compile_unit(command: list[str], compiler: str, path: Path, result: Path) -> str:
     """Compile one file unless its object is still that of the same command, compiler and files.
 
-    Returns what the compiler said if it failed."""
+    ``compiler`` is its version, with the headers it can find: a new one may hide another that
+    an object was made from. Returns what the compiler said if it failed."""
     rules, stamp = result.with_suffix(".d"), result.with_suffix(".stamp")
     command = [*command, "-MMD", "-MF", str(rules), "-c", str(path), "-o", str(result)]
     if result.exists() and stamp.exists():
         files, made = json.loads(stamp.read_text(encoding="utf-8"))
-        if made == fingerprint(command, compiler, files):
+        if made is not None and made == fingerprint(command, compiler, files):
             return ""
     for old in (result, rules, stamp):
         old.unlink(missing_ok=True)
@@ -271,10 +280,14 @@ def build(source: Path, out: Path, compiler: list[str], jobs: int) -> Path:
     if version.returncode:
         raise SystemExit(f"{' '.join(compiler)} --version failed: {version.stderr.strip()}")
 
+    folders = [HERE, fakes, BOARD_CODE, main, network / "include", json_library]
+    headers = sorted(str(path) for folder in folders for path in folder.rglob("*.h*"))
+    compiler_state = json.dumps([version.stdout, headers])
+
     def compile_one(unit: tuple[Path, list[str]]) -> tuple[Path, str]:
         path, options = unit
         result = objects / (path.name + ".o")
-        return result, compile_unit([*compiler, *flags, *options], version.stdout, path, result)
+        return result, compile_unit([*compiler, *flags, *options], compiler_state, path, result)
 
     with ThreadPoolExecutor(jobs) as pool:
         results = list(pool.map(compile_one, units))

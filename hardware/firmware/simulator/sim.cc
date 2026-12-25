@@ -34,12 +34,19 @@ static void look() {
     sim_box.peak = 0;
 }
 
-// The board looks after its conversation once a second (its "pulse"). This lets a click arrive
-// together with a pulse, so that the main task takes both at once and in this order, or right
-// after the main task has dealt with the pulse and before it does anything else. By chance that
-// happens once in a long while; a test must not wait for it.
-static std::atomic<int> click_with_pulse = 0;  // The pulse to wait for, or 0.
-static std::atomic<bool> click_after_pulse = false;
+// The board looks after its conversation once a second (its "pulse"). A test can stop that and
+// ask for one pulse at a time, alone or with a click in the worst moment: together with the
+// pulse, so that the main task takes both at once and in this order, or right after the main
+// task has dealt with the pulse and before it does anything else.
+static std::atomic<bool> pulses_off = false;
+static std::function<void()> board_pulse;  // Used by the timer task only.
+
+void sim_pulse(std::function<void()> pulse) {
+    board_pulse = std::move(pulse);
+    if (!pulses_off) {
+        board_pulse();
+    }
+}
 
 // Stops the main task when it gets here, until release() is called.
 class Hold {
@@ -58,29 +65,40 @@ private:
     std::promise<void> released_;
 };
 
-void sim_pulse(const std::function<void()>& pulse) {
-    static int idle = 0;  // Pulses in a row that found the body idle.
-    auto& app = Application::GetInstance();
-    idle = app.GetDeviceState() == kDeviceStateIdle ? idle + 1 : 0;
-    if (click_with_pulse == 0 || idle < click_with_pulse) {
-        pulse();
-        return;
-    }
-    click_with_pulse = 0;
+static void one_pulse(const std::string& click) {
     Hold before;
-    before.wait();
-    pulse();
-    if (click_after_pulse) {
+    before.wait();  // Also no earlier pulse is waiting now, so the board does not skip this one.
+    board_pulse();
+    if (click == "after") {
         Hold after;
         before.release();
         after.wait();
         sim_press(BUTTON_SINGLE_CLICK);
         after.release();
     } else {
-        sim_press(BUTTON_SINGLE_CLICK);
+        if (click == "with") {
+            sim_press(BUTTON_SINGLE_CLICK);
+        }
         before.release();
     }
-    sim_event("clicked");
+    Hold done;
+    done.wait();
+    done.release();
+    sim_event("pulse");
+}
+
+// The last moment before a restart, in which somebody may press the button.
+static std::atomic<bool> click_before_restart = false;
+
+void sim_before_restart() {
+    if (click_before_restart) {
+        std::promise<void> pressed;
+        sim_in_timer_task([&pressed] {
+            sim_press(BUTTON_SINGLE_CLICK);
+            pressed.set_value();
+        });
+        pressed.get_future().wait();
+    }
 }
 
 // Asks the firmware's own network for something it must not reach.
@@ -117,9 +135,16 @@ static void obey() {
             look();
         } else if (command == "click") {
             sim_button(BUTTON_SINGLE_CLICK);
-        } else if (command == "click-with-pulse" || command == "click-after-pulse") {
-            click_after_pulse = command == "click-after-pulse";
-            click_with_pulse = std::stoi(argument);
+        } else if (command == "hold") {
+            sim_button(BUTTON_LONG_PRESS_START);
+        } else if (command == "click-before-restart") {
+            click_before_restart = true;
+        } else if (command == "pulses") {
+            pulses_off = argument == "off";
+        } else if (command == "pulse") {
+            sim_in_timer_task([argument] { one_pulse(argument); });
+        } else if (command == "stall") {
+            sim_box.stall = argument == "on";
         } else if (command == "tap") {
             std::lock_guard lock(sim_box.mutex);
             sim_box.touched = true;

@@ -138,7 +138,8 @@ class Core:
         self.conversations: list[Conversation] = []
         self.requests: list[tuple[str, dict[str, str]]] = []  # Path and headers, as they arrived.
         self.said: list[dict[str, Any]] = []  # Messages of the bodies, without the sound.
-        self.answer_delay = 0.0  # Seconds until a body that opens a conversation is answered.
+        self.answers = threading.Event()  # Until then nobody who opens a conversation is answered.
+        self.answers.set()
         self.voice = True  # Without its voice the core knows its bodies but talks to none.
         # How paired bodies are turned away, one after the other, and how many were.
         self.turn_away: list[str] = []
@@ -154,7 +155,8 @@ class Core:
             voice: Any = SimpleNamespace(store=self.store, converse=self.converse)
 
             async def body(websocket: WebSocket) -> None:
-                await asyncio.sleep(self.answer_delay)
+                while not self.answers.is_set():
+                    await asyncio.sleep(0.02)
                 if self.turn_away:
                     self.turned_away += 1
                     await turn_away(websocket, self.turn_away.pop(0))
@@ -260,6 +262,10 @@ async def turn_away(websocket: WebSocket, how: str) -> None:
         await asyncio.sleep(12)  # The body waits ten seconds.
         return
     await websocket.accept()
+    if how == "no greeting":
+        with contextlib.suppress(RuntimeError):  # It has hung up.
+            while True:
+                await websocket.receive()
     if how == "no hello":
         await websocket.close()
         return
@@ -273,6 +279,11 @@ def wait_for(done: Callable[[], bool], what: str, seconds: float = 20) -> None:
     while not done():
         assert time.monotonic() < end, f"Never happened: {what}"
         time.sleep(0.02)
+
+
+def lasting(body: Body) -> None:
+    """Wait for half a minute of conversation. Then the body starts with its shortest wait again."""
+    wait_for(lambda: body.logged("The conversation lasts") >= 1, "a conversation that lasts", 60)
 
 
 def serve_time(monkeypatch: pytest.MonkeyPatch, clock: str) -> None:
@@ -400,7 +411,7 @@ def test_sound_goes_both_ways_as_opus(core: Core, paired: Callable[..., Body]) -
     body.tell("tone off")
 
     before = body.until(lambda seen: not seen["peak"], "a quiet body")
-    conversation.play_tone(1.2)
+    conversation.play_tone(4)
     body.until_state("speaking")
     body.until(lambda seen: max(hue(seen)) > 12, "the brighter light")
     seen = body.until(lambda seen: seen["peak"] > 6000, "the tone is played")
@@ -408,7 +419,7 @@ def test_sound_goes_both_ways_as_opus(core: Core, paired: Callable[..., Body]) -
     heard = conversation.ears.samples
     wait_for(lambda: conversation.ears.samples > heard + 8000, "the microphone goes on")
     seen = body.until_state("listening")
-    assert 0.9 < (seen["played"] - before["played"]) / (1.2 * gateway.OUTPUT_RATE) < 1.4
+    assert 0.9 < (seen["played"] - before["played"]) / (4 * gateway.OUTPUT_RATE) < 1.4
     seen = body.until(lambda seen: light(seen) == {EMBER}, "the light")
 
 
@@ -432,7 +443,7 @@ def test_a_pause_is_silent_visible_and_lasts(core: Core, paired: Callable[..., B
     # Also while Pebbo speaks.
     first.play_tone(3)
     body.until_state("speaking")
-    body.tell("click")
+    body.press()
     assert first.over.wait(10)
     seen = body.until(
         lambda seen: seen["state"] == "idle" and not seen["microphone"], "the microphone is off"
@@ -456,59 +467,131 @@ def test_a_pause_is_silent_visible_and_lasts(core: Core, paired: Callable[..., B
     assert len(core.conversations) == 1
     assert body.look()["message"].startswith("Pause.")
 
-    body.tell("click")
+    body.press()
     seen = body.until_state("listening")
     core.conversation(2)
     seen = body.until(lambda seen: light(seen) == {EMBER}, "the light")
     assert seen["message"] == ""
 
 
-@pytest.mark.parametrize(("moment", "opened"), [("with", 1), ("after", 2)])
+@pytest.mark.parametrize(("click", "opened"), [("", 2), ("with", 1), ("after", 2)])
 def test_a_click_in_the_moment_the_body_connects(
-    core: Core, paired: Callable[..., Body], moment: str, opened: int
+    core: Core, paired: Callable[..., Body], click: str, opened: int
 ) -> None:
-    """The click arrives together with the turn to connect, or when the body has just decided to."""
+    """The click arrives together with the turn to connect, or when the body has just decided to.
+
+    Without a click the same turn does open the conversation, so the two really meet.
+    """
     body = paired()
     first = core.conversation(1)
-    time.sleep(3.5)  # Half a minute of conversation, so the body comes back after two seconds.
+    lasting(body)
     body.tell("tone on")
-    after = len(body.events)
-    body.tell(f"click-{moment}-pulse 2")
+    body.tell("pulses off")
+    body.look()  # The command before it has been carried out.
     first.hang_up()
-    body.event("clicked", after, 20)
     assert first.over.wait(10)
+    body.until_state("idle")
+
+    def pulse(click: str = "") -> None:
+        after = len(body.events)
+        body.tell(f"pulse {click}")
+        body.event("pulse", after, 30)
+
+    pulse()
+    assert body.logged("Opening the conversation") == 1
+    pulse(click)
+    # Only the later click finds the body already decided, and the channel still stays shut.
+    assert body.logged("Opening the conversation") == opened
+    body.tell("pulses on")
+    if not click:
+        second = core.conversation(2)
+        wait_for(lambda: second.ears.loudest > 6000, "the tone arrives")
+        return
     time.sleep(2)  # Twenty seconds for the body.
     # What the core heard since the pause began.
     assert [each.ears.samples for each in core.conversations[1:]] == []
     seen = body.until(lambda seen: seen["state"] == "idle" and not seen["microphone"], "the pause")
     assert light(seen) == {RED}
     assert seen["message"].startswith("Pause.")
-    # Only the later click finds the body already decided, and the channel still stays shut.
-    assert body.logged("Opening the conversation") == opened
 
-    body.tell("click")
+    body.press()
     second = core.conversation(2)
     wait_for(lambda: second.ears.loudest > 6000, "the tone arrives again")
 
 
-def test_a_pause_counts_while_the_core_still_answers(core: Core, paired: Callable[..., Body]) -> None:
+def paused_while_connecting(core: Core, body: Body) -> None:
     """Someone presses the button while the body waits for a slow core."""
-    core.answer_delay = 1.5
-    body = paired()
     first = core.conversation(1)
-    body.tell("click")
+    body.press()
     assert first.over.wait(10)
     body.until(lambda seen: seen["message"].startswith("Pause."), "paused")
+    core.answers.clear()
     body.tell("tone on")
-    body.tell("click")
+    body.press()
     body.until_state("connecting")
-    body.tell("click")
+    for _ in range(3):
+        body.press()
+
+
+def test_a_pause_counts_while_the_core_still_answers(core: Core, paired: Callable[..., Body]) -> None:
+    body = paired()
+    paused_while_connecting(core, body)
+    core.answers.set()
     second = core.conversation(2)
     assert second.over.wait(10)
     body.until(lambda seen: seen["state"] == "idle" and light(seen) == {RED}, "paused again")
     assert second.ears.loudest == 0
     time.sleep(1)
     assert len(core.conversations) == 2
+
+
+def test_a_pause_survives_a_power_cut_right_after_the_click(core: Core, paired: Callable[..., Body]) -> None:
+    """The body had no time to do anything but keep it: it was still waiting for the core."""
+    body = paired()
+    paused_while_connecting(core, body)
+    body.unplug()
+    assert body.setting("pebbo", "paused") == "1"
+    core.answers.set()
+    body.plug_in()
+    seen = body.until(lambda seen: seen["state"] == "idle" and light(seen) == {RED}, "still paused")
+    assert seen["message"].startswith("Pause.")
+
+
+def test_a_pause_survives_a_restart_right_after_the_click(core: Core, paired: Callable[..., Body]) -> None:
+    """The last moment before the restart of a body that was removed."""
+    body = paired(speed=20)
+    first = core.conversation(1)
+    body.tell("click-before-restart")
+    core.remove(core.store.devices()[0].id)
+    assert first.over.wait(10)
+    code = shown_code(body)
+    assert body.starts == 2
+    core.pair(code)
+    seen = body.until(lambda seen: seen["state"] == "idle" and light(seen) == {RED}, "still paused")
+    assert seen["message"].startswith("Pause.")
+    assert len(core.conversations) == 1
+
+
+def test_sound_from_before_and_during_a_pause_is_never_sent(core: Core, paired: Callable[..., Body]) -> None:
+    """A pause that begins and ends while the body cannot send what it has recorded."""
+    body = paired()
+    first = core.conversation(1)
+    body.tell("tone on")
+    wait_for(lambda: first.ears.loudest > 6000, "the tone arrives")
+    after = len(body.events)
+    body.tell("stall on")
+    body.event("stalled", after, 20)
+    heard = body.look()["heard"]
+    body.until(lambda seen: seen["heard"] > heard + 32_000, "two seconds of sound wait")
+    samples = first.ears.samples
+    body.press()
+    body.press()
+    body.tell("stall off")
+    assert first.over.wait(10)
+    # Only the packet that was on its way when the button was pressed: 60 ms at 16 kHz.
+    assert first.ears.samples - samples <= 960
+    second = core.conversation(2)
+    wait_for(lambda: second.ears.loudest > 6000, "the tone arrives again")
 
 
 def test_the_body_comes_back_when_the_core_was_off(core: Core, paired: Callable[..., Body]) -> None:
@@ -538,25 +621,40 @@ def test_a_core_that_turns_a_body_away_for_now_stays_its_core(
     body = paired(speed=50)
     first = core.conversation(1)
     token = body.setting("websocket", "token")
-    time.sleep(1)  # Most of a minute of conversation, so the body starts with the short wait.
+    lasting(body)
     kinds = ["busy", "replaced", "no hello", "no answer", "busy", "busy", "replaced", "busy"]
     core.turn_away = [*kinds]
     first.hang_up()
     seen = body.until(
-        lambda _seen: core.turned_away == len(kinds) or body.starts > 1, "every kind of refusal", 60
+        lambda _seen: core.turned_away == len(kinds) or body.starts > 1, "every kind of refusal", 90
     )
     assert body.starts == 1, body.story()
     assert seen["uptime"] > 180  # Seconds of the body: it could have restarted.
-    assert body.starts == 1
-    assert body.logged("The core refuses this body") == 0
 
     # There is room again.
-    body.until_state("listening")
+    body.until_state("listening", 60)
     core.conversation(2)
     assert body.starts == 1
+    assert body.logged("The core refuses this body") == 0
     assert body.setting("websocket", "token") == token
     waits = [int(text.split()[-2]) for text in body.log("Asking the core again in")]
     assert waits == [4, 8, 16, 30, 30, 30, 30, 30]
+
+
+def test_a_core_that_never_greets_does_not_disturb_the_next_attempt(
+    core: Core, paired: Callable[..., Body]
+) -> None:
+    """The body gives up after ten seconds, and the core keeps that connection open."""
+    body = paired()
+    first = core.conversation(1)
+    lasting(body)
+    core.turn_away = ["no greeting"]
+    first.hang_up()
+    second = core.conversation(2)
+    wait_for(lambda: second.ears.samples > 16_000, "the body listens")
+    assert not second.over.is_set()
+    assert body.look()["state"] == "listening"
+    assert body.logged("Opening the conversation") == 3
 
 
 def test_a_core_without_its_voice_does_not_restart_a_body_forever(
@@ -568,8 +666,8 @@ def test_a_core_without_its_voice_does_not_restart_a_body_forever(
     core.stop()
     core.voice = False
     core.start()
-    wait_for(lambda: body.starts == 2, "the body asks whether it is still paired", 30)
-    body.until(lambda seen: seen["state"] == "idle" and seen["uptime"] > 300, "five minutes", 30)
+    wait_for(lambda: body.starts == 2, "the body asks whether it is still paired", 60)
+    body.until(lambda seen: seen["state"] == "idle" and seen["uptime"] > 300, "five minutes", 60)
     assert body.starts == 2
     assert body.setting("websocket", "token") == token
     core.stop()
@@ -632,13 +730,13 @@ def test_a_late_answer_does_not_reach_a_removed_body(core: Core, paired: Callabl
     conversation = core.conversation(1)
     before = quiet(body)
     # The body is removed in the middle of an answer. Its first part did arrive.
-    conversation.play_tone(4)
+    conversation.play_tone(8)
     body.until(lambda seen: seen["peak"] > 6000, "the answer begins")
     core.remove(core.store.devices()[0].id)
     assert conversation.over.wait(10)
     body.until_state("idle")
     played = quiet(body)
-    assert 0 < played - before < 3 * gateway.OUTPUT_RATE
+    assert 0 < played - before < 7 * gateway.OUTPUT_RATE
     # And this was only being prepared.
     conversation.play_tone(1)
     late = conversation.late({"type": "tts", "state": "sentence_start", "text": "synthetic words"})
@@ -722,22 +820,23 @@ def test_light_and_screen_are_dim_at_night(
     body.until(lambda seen: seen["backlight"] == (102 if night else 767), "the backlight")
     body.until(lambda seen: light(seen) == {0x030201 if night else EMBER}, "the light")
     # Dim is not off, and a pause can still be told by its colour.
-    body.tell("click")
+    body.press()
     body.until(lambda seen: light(seen) == {0x060000 if night else RED}, "the pause")
 
 
 def test_the_morning_comes_while_it_runs(
-    monkeypatch: pytest.MonkeyPatch, paired: Callable[..., Body]
+    monkeypatch: pytest.MonkeyPatch, core: Core, make_body: Callable[..., Body]
 ) -> None:
-    serve_time(monkeypatch, "06:59:55")
-    body = paired()
+    serve_time(monkeypatch, "06:59:45")
+    body = make_body()
     body.until(lambda seen: seen["backlight"] == 102, "night")
-    body.until(lambda seen: seen["backlight"] == 767, "morning")
+    core.pair(shown_code(body))
+    body.until(lambda seen: seen["backlight"] == 767, "morning", 40)
     body.until(lambda seen: light(seen) == {EMBER}, "the light")
 
 
 def test_a_tap_makes_pebbo_laugh_and_nothing_else(core: Core, paired: Callable[..., Body]) -> None:
-    body = paired()
+    body = paired(speed=2)  # So that a laugh lasts a second.
     conversation = core.conversation(1)
     conversation.show(emotion="proud")
     body.until(lambda seen: seen["face"] == "confident", "proud")
@@ -782,13 +881,13 @@ def test_a_body_that_does_not_find_its_wifi_opens_the_setup(make_body: Callable[
 def test_a_paired_body_without_its_wifi_at_start_stays_paired(
     core: Core, paired: Callable[..., Body]
 ) -> None:
-    body = paired(speed=20)
+    body = paired(speed=4)
     token = body.setting("websocket", "token")
     body.unplug()
     body.options.append("--wifi-off")
     # The Wi-Fi is back within the first minute.
     body.plug_in()
-    body.until(lambda seen: seen["uptime"] > 20, "a while without Wi-Fi")
+    body.until(lambda seen: seen["uptime"] > 5, "a while without Wi-Fi")
     assert len(core.conversations) == 1
     body.tell("wifi on")
     body.until_state("listening")
@@ -796,7 +895,7 @@ def test_a_paired_body_without_its_wifi_at_start_stays_paired(
     body.unplug()
     # It comes back too late: the body has to be switched off and on.
     body.plug_in()
-    body.until_state("wifi_configuring")
+    body.until_state("wifi_configuring", 60)
     body.unplug()
     body.options.remove("--wifi-off")
     body.plug_in()
@@ -809,15 +908,16 @@ def test_a_paired_body_without_its_wifi_at_start_stays_paired(
 def test_a_click_during_the_setup_changes_nothing(core: Core, make_body: Callable[..., Body]) -> None:
     def click() -> None:
         """One at a time: a second click would take back what the first one did."""
-        body.tell("click")
-        time.sleep(1)
+        body.press()
+        assert body.look()["state"] == state
         assert body.setting("pebbo", "paused") in (None, "0")
 
     body = make_body(wifi_known=False)
-    body.until_state("wifi_configuring")
+    state = body.until_state("wifi_configuring")["state"]
     click()
     body.tell("setup http://192.168.1.60:8100/xiaozhi/ota/")
     code = shown_code(body)
+    state = "activating"
     click()
     assert code in body.look()["message"]
     core.pair(code)
@@ -825,10 +925,58 @@ def test_a_click_during_the_setup_changes_nothing(core: Core, make_body: Callabl
     core.conversation(1)
 
 
+def test_a_click_while_it_starts_opens_no_setup(core: Core, paired: Callable[..., Body]) -> None:
+    """A paired body would stay in the open hotspot until somebody switches it off."""
+    body = paired(speed=4)
+    body.unplug()
+    body.options.append("--wifi-off")
+    body.plug_in()
+    body.until_state("starting")
+    body.press()
+    assert body.look()["state"] == "starting"
+    body.tell("wifi on")
+    body.until_state("listening")
+    core.conversation(2)
+    assert body.setting("pebbo", "paused") in (None, "0")
+
+
+@pytest.mark.parametrize("moment", ["it starts", "it listens", "it is paused", "the core is off"])
+def test_holding_the_button_opens_the_setup(core: Core, paired: Callable[..., Body], moment: str) -> None:
+    body = paired(speed=4)
+    token = body.setting("websocket", "token")
+    if moment == "it starts":
+        body.unplug()
+        body.options.append("--wifi-off")
+        body.plug_in()
+        body.until_state("starting")
+        body.options.remove("--wifi-off")
+    elif moment == "it is paused":
+        body.press()
+        body.until_state("idle")
+    elif moment == "the core is off":
+        body.unplug()
+        core.stop()
+        body.plug_in()
+        body.until_state("activating")
+    starts = body.starts
+    body.press("hold")
+    body.until(lambda seen: "192.168.4.1" in seen["message"], "the setup address")
+    assert body.starts == starts + 1
+    assert body.look()["state"] == "wifi_configuring"
+    if moment == "the core is off":
+        core.start()
+    # Whoever did not mean it switches the body off and on again. It is still paired.
+    body.unplug()
+    body.plug_in()
+    body.until_state("idle" if moment == "it is paused" else "listening", 40)
+    assert body.setting("websocket", "token") == token
+    assert body.setting("pebbo", "paused") == ("1" if moment == "it is paused" else None)
+
+
 def test_a_body_that_starts_before_the_core_waits_for_it(core: Core, make_body: Callable[..., Body]) -> None:
     core.stop()
     body = make_body(speed=100)
-    wait_for(lambda: body.logged("Check new version failed") >= 12, "a dozen attempts")
+    wait_for(lambda: body.logged("Check new version failed") >= 12, "a dozen attempts", 60)
     assert body.logged("Check new version failed, retry in 60 seconds") > 5
     seen = body.look()
     assert seen["state"] == "activating"

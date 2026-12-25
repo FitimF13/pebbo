@@ -1,6 +1,7 @@
 // The fake body around the firmware: what the tests can see and do. See sim_idf.cc.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -34,6 +35,7 @@ struct SimBox {
     int peak = 0;          // and the loudest of them since the last look.
     // Network.
     bool wifi = true;
+    std::atomic<bool> stall = false;  // Nothing can be sent, as if the core did not take it.
     // Touch: a contact that was not read yet.
     bool touched = false;
 };
@@ -44,10 +46,12 @@ void sim_event(const std::string& name, const std::string& fields = "");
 std::string sim_json(const std::string& text);
 // Runs in the task of the timers, as button and touch callbacks do.
 void sim_in_timer_task(std::function<void()> function);
+// A press of the button, and the event "pressed" as soon as the firmware's callback is back.
 void sim_button(int event);
-void sim_press(int event);  // Only from that task.
+void sim_press(int event);  // Only from that task, without the event.
 // Stands around the call of the board's timer that runs once a second.
-void sim_pulse(const std::function<void()>& pulse);
+void sim_pulse(std::function<void()> pulse);
+void sim_before_restart();
 void sim_wifi(bool on);
 // The setup page: someone enters the home network, and a server that the page did not ask for.
 void sim_wifi_setup(const std::string& server);

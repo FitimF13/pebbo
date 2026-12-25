@@ -29,8 +29,7 @@ target.write_text("synthetic")
 if "-c" not in arguments:
     sys.exit()
 source = Path(arguments[arguments.index("-c") + 1])
-with (here / "compiled.txt").open("a") as log:
-    log.write(source.name + "\n")
+(here / "compiled" / source.name).touch()
 folders = [Path(each[2:]) for each in arguments if each.startswith("-I")]
 used, open_files = [], [source]
 while open_files:
@@ -43,7 +42,8 @@ while open_files:
                     open_files.append(folder / name)
                 break
 if "-MF" in arguments:
-    names = " \\\n ".join(str(each).replace(" ", "\\ ") for each in used)
+    escapes = str.maketrans({" ": "\\ ", "#": "\\#", "$": "$$"})
+    names = " \\\n ".join(str(each).translate(escapes) for each in used)
     Path(arguments[arguments.index("-MF") + 1]).write_text(f"{target}: {names}\n", encoding="utf-8")
 """
 
@@ -84,15 +84,18 @@ def compile_again(
     """Builds with the synthetic compiler and returns what it had to compile."""
     monkeypatch.setattr(simulator, "check_source", lambda source: None)
     folder = tmp_path / "a compiler"
+    compiled = folder / "compiled"
+    compiled.mkdir(parents=True)
     write(folder / "compiler.py", COMPILER)
     write(folder / "version.txt", "1.0")
     synthetic_sources(simulator, tmp_path / "source")
 
     def run(source: str = "source") -> list[str]:
-        write(folder / "compiled.txt")
+        for old in compiled.iterdir():
+            old.unlink()
         command = [sys.executable, str(folder / "compiler.py")]
         simulator.build(tmp_path / source, tmp_path / "out", command, 2)
-        return sorted((folder / "compiled.txt").read_text(encoding="utf-8").split())
+        return sorted(each.name for each in compiled.iterdir())
 
     return run
 
@@ -134,6 +137,55 @@ def test_other_sources_compilers_and_options_start_afresh(
     assert compile_again("other") == []
 
 
+def test_a_new_header_that_hides_another_starts_afresh(
+    compile_again: Callable[..., list[str]],
+    simulator: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A fake that is added stands in front of the firmware's own header of that name."""
+    write(tmp_path / "source" / "main" / "audio" / "synthetic.h", "// the real one\n")
+    write(tmp_path / "source" / "main" / "application.cc", '#include "synthetic.h"\n')
+    compile_again()
+    assert compile_again() == []
+    monkeypatch.setattr(simulator, "FAKE_HEADERS", [*simulator.FAKE_HEADERS, "synthetic.h"])
+    assert "application.cc" in compile_again()
+    assert compile_again() == []
+
+
+@pytest.mark.parametrize("folder", ["with a space", "with#a hash", "with $ a dollar"])
+def test_a_header_with_an_unusual_path_is_followed(
+    compile_again: Callable[..., list[str]], tmp_path: Path, folder: str
+) -> None:
+    source = f"sources {folder}"
+    renamed = tmp_path / source
+    (tmp_path / "source").rename(renamed)
+    write(renamed / "main" / "settings.cc", '#include "synthetic.h"\n')
+    write(renamed / "main" / "synthetic.h", "// first\n")
+    compile_again(source)
+    assert compile_again(source) == []
+    write(renamed / "main" / "synthetic.h", "// second\n")
+    assert compile_again(source) == ["settings.cc"]
+
+
+def test_an_object_from_an_unknown_file_is_never_reused(simulator: ModuleType, tmp_path: Path) -> None:
+    """Whatever a compiler may write that is not understood: rather compile once too often."""
+    source, result = tmp_path / "one.cc", tmp_path / "one.cc.o"
+    write(source)
+    rule = "import sys; a = sys.argv; open(a[a.index('-o') + 1], 'w').close()"
+    rule += "; open(a[a.index('-MF') + 1], 'w').write('one.cc.o: no-such-header.h')"
+    compiler = [sys.executable, "-c", rule]
+    for _ in range(2):
+        assert simulator.compile_unit(compiler, "1.0", source, result) == ""
+        assert result.read_text(encoding="utf-8") == ""
+        write(result, "of an earlier build")
+
+
+def test_the_rule_of_a_compiler_is_read_as_make_does(simulator: ModuleType) -> None:
+    rule = "one.o: C:\\\\dir\\ one\\\\\\ two\\a.h \\\n  /b\\#c/$$d.h\n"
+    assert simulator.used_files(rule) == ["C:\\\\dir one\\ two\\a.h", "/b#c/$d.h"]
+
+
 def test_a_file_that_does_not_compile_is_tried_again(simulator: ModuleType, tmp_path: Path) -> None:
     source, result = tmp_path / "one.cc", tmp_path / "one.cc.o"
     write(source)
@@ -144,15 +196,15 @@ def test_a_file_that_does_not_compile_is_tried_again(simulator: ModuleType, tmp_
         assert not result.exists()
 
 
-def test_the_compiler_may_have_a_windows_path(simulator: ModuleType, tmp_path: Path) -> None:
-    program = Path(sys.executable)
-    assert simulator.compiler_command(f'"{program}" c++') == [str(program), "c++"]
-    if os.name == "nt":
-        assert "\\" in str(program)
-        assert simulator.compiler_command(f"{program} c++")[-1] == "c++"
+def test_the_compiler_may_have_a_windows_path(simulator: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     for missing in ("no-such-compiler-here c++", ""):
         with pytest.raises(SystemExit, match="was not found"):
             simulator.compiler_command(missing)
+    program = sys.executable
+    assert simulator.compiler_command(f'"{program}" c++') == [program, "c++"]
+    if os.name == "nt":
+        monkeypatch.setattr(simulator.shutil, "which", lambda name: name)
+        assert simulator.compiler_command(r"C:\tools\zig.exe c++") == [r"C:\tools\zig.exe", "c++"]
 
 
 COMPONENT = "synthetic/network"

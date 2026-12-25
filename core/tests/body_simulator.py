@@ -105,6 +105,12 @@ class Body:
         self._process.stdin.write(command + "\n")
         self._process.stdin.flush()
 
+    def press(self, command: str = "click") -> None:
+        """Press the button, and return when the firmware is done with the press itself."""
+        after = len(self.events)
+        self.tell(command)
+        self.event("pressed", after, 30)
+
     def event(self, name: str, after: int, seconds: float = 10) -> dict[str, Any]:
         """The first event of this name after the given number of events."""
         found: dict[str, Any] = {}
