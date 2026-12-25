@@ -14,6 +14,8 @@ Pebbo learns only from complete stretches that individually match the person. To
 
 A new speech start cancels the proposal even before another transcript arrives. Pebbo does not yet know the name at speech start, so it records one revision number for all people and voices. All stretches must have the same revision, checked again when saving the proposal. Even an unrelated change to a name or a stored voice can mean the speaker needs to introduce themselves again. This condition applies only to introductions.
 
+A turn that is nobody's for sure is not a guest's. While a voice of the turn is still being recognised, also in the first sentence of a conversation, Pebbo asks to hear the request again and does not claim that it does not know the person (decision 177). Only a voice that was recognised in time as unknown gets the guest's answer.
+
 ## Late and discarded words
 
 Speech detection can report another voice while a transcript marked as final is still in the queue. Pebbo's speech recogniser attaches the start of the corresponding stretch to each transcript. Just before aggregation, Pebbo checks whether another stretch has started. An older transcript cannot answer for a newer voice or rule out a pending “Stopp”. A transcript that the recogniser cannot associate with any stretch gives no personal rights.

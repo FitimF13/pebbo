@@ -116,6 +116,9 @@ class SpokenTurn:
     # Whether it held words from before the last conversation ended when Pebbo handled it. Then it
     # counts for nothing that is kept about anyone, also if it asks to forget something.
     leftovers: bool = False
+    # Whether a known person may have spoken it although nobody was surely recognised. Then it is
+    # nobody's, and Pebbo asks to hear it again instead of taking the speaker for a guest.
+    doubtful: bool = False
     acts_for: int | None = None
     surely_from: int | None = None
     # Its place in the order of what was said, from the moment it is handled.
@@ -155,6 +158,10 @@ class SpokenTurn:
             return False
         said = words_of(voice.said or "")
         return not said or f" {said} " in f" {words_of(str(self.message.get('content')))} "
+
+    def _undecided(self) -> bool:
+        """Whether a voice whose words may be in this turn is still spoken or being recognised."""
+        return any(not voice.done and self._may_hold(voice) for voice in (*self.late, *self.voices))
 
     def holds_leftovers(self) -> bool:
         """Whether words from before the last conversation ended may be in this turn."""
@@ -221,6 +228,7 @@ class SpokenTurn:
         if self.settled:
             return
         self.settled, self.leftovers = True, self.holds_leftovers()
+        self.doubtful = self.leftovers or self._undecided()
         if person_id is not None and self.confirms(person_id):
             self.acts_for = person_id
             self.surely_from = person_id if self.spoken_by(person_id) else None
@@ -453,7 +461,7 @@ class ConversationState:
             if self._speaking:
                 # The turn arrives while its speech is still being heard. That audio is not
                 # part of what was identified, so the turn is nobody's for sure.
-                voices.append(Voice(self._heard, fresh=False, whole=False, done=True, worded=True))
+                voices.append(Voice(self._heard, fresh=False, whole=False, worded=True))
             self.turns.append(SpokenTurn(message, voices, late=self._late))
             self.turn_speech = self.newest_speech
             self._late = [*self._late, *voices] if self._behind else []

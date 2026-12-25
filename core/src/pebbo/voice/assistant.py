@@ -1100,7 +1100,8 @@ class PersonalContext(FrameProcessor):
             self._speaker = confirmed(person, spoken)
             # Words from before the last conversation ended are not a guest's in this one either.
             leftovers = spoken is not None and spoken.leftovers
-            self._unsure = self._speaker is None and (person is not None or leftovers)
+            doubtful = spoken is not None and spoken.doubtful
+            self._unsure = self._speaker is None and (person is not None or doubtful)
             if self._unsure:
                 logger.info("The voice of this turn is not surely the person's, nothing personal is used")
             self._part = _NOBODY if self._unsure else _GUESTS
