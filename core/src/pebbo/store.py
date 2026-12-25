@@ -769,11 +769,7 @@ class Store:
         person = seen.person
         with self._lock, self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            if origin.startswith("phone:"):
-                # A chat belongs to its pairing. Deleting the person's voice does not end it.
-                self.check_pairing_locked(person.id, origin, pairing)
-            else:
-                self.check_voice_epoch_locked(person.id, person.voice_epoch)
+            self.check_asker_locked(person, origin, pairing)
             rows = self._db.execute(
                 "SELECT * FROM reminders WHERE person_id = ? AND status = 'pending'", (person.id,)
             )
@@ -1214,6 +1210,17 @@ class Store:
         ).fetchone()
         if row is None or origin != f"phone:{row['id']}":
             raise LookupError("The pairing this was asked through has ended.")
+
+    def check_asker_locked(self, person: Person, origin: str, pairing: str) -> None:
+        """Whether the pairing or the voice a request came from still stands, else ``LookupError``.
+
+        Call it with the lock held. ``person`` is as the request saw them.
+        """
+        if origin.startswith("phone:"):
+            # A chat belongs to its pairing. Deleting the person's voice does not end it.
+            self.check_pairing_locked(person.id, origin, pairing)
+        else:
+            self.check_voice_epoch_locked(person.id, person.voice_epoch)
 
     def phones(self) -> list[Phone]:
         """All paired phones, also those that still have time to use their token for the first time.

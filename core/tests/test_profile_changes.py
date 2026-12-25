@@ -578,7 +578,7 @@ def test_cancelling_in_the_repeated_hour_needs_the_voice_that_asked(
     monkeypatch.setattr(store, "cancel_selected_reminder", end_first)
     result = asyncio.run(registry.call("cancel_reminder", {"what": "Tee", "time": "01:57"}, context))
     if how == "nothing":
-        assert result.say == "Erinnerung gelöscht: Tee."
+        assert result.say == "Erinnerung gelöscht: Tee, heute um 01:57 vor der Zeitumstellung."
         assert store.reminders(alex.id) == both[1:]
         house.at(first)
         assert house.home.run() == []

@@ -329,7 +329,7 @@ def test_a_removed_body_cancels_nothing(monkeypatch: pytest.MonkeyPatch, moment:
             await stage.silence()
             said = " ".join(stage.played)
             if moment == "never":
-                assert not stage.store.reminders() and "Erinnerung gelöscht: Tee." in said
+                assert not stage.store.reminders() and "Erinnerung gelöscht: Tee, morgen um 08:00." in said
             else:
                 assert stage.store.reminders() == [task] and "gelöscht" not in said
 
@@ -370,7 +370,7 @@ def test_chat_asks_then_cancels_the_named_day_only(
         assert "Welche Erinnerung" in ask.answer and "Cancelled" not in ask.answer and not ask.actions
         assert store.reminders(mia.id) == [earlier, chosen]
         done = asyncio.run(chat.reply(phone.id, mia, second, "pairing"))
-        assert done.actions == [f"Erinnerung gelöscht: {task}."] and not done.answer
+        assert done.actions == [f"Erinnerung gelöscht: {task}, übermorgen um 08:00."] and not done.answer
         assert "2027-01-14" in model.asked("consent")[-1]["messages"][-1]["content"]
     with closing(Store(tmp_path / "home.db")) as reopened:
         assert reopened.reminders() == [earlier, other]
@@ -432,7 +432,7 @@ def test_voice_only_speaks_the_actual_result(
     async def scene() -> None:
         async with Stage(model, wake=False).running(monkeypatch) as stage:
             first = stage.store.add_reminder(stage.sara.id, "Tee", due(13))
-            second = stage.store.add_reminder(stage.sara.id, "Tee", due(14))
+            second = stage.store.add_reminder(stage.sara.id, "Tee", due(20))
             stage.answer = claim
             stage.does(("cancel_reminder", {"what": "Tee"}), consent="bitte")
             await stage.say(stage.sara.id, request_text)
@@ -440,12 +440,12 @@ def test_voice_only_speaks_the_actual_result(
             assert stage.store.reminders() == [first, second]
             assert "Welche Erinnerung" in " ".join(stage.played) and claim not in stage.played
             stage.played.clear()
-            selector = {"what": "Tee", "day": "2027-01-14"}
+            selector = {"what": "Tee", "day": "2027-01-20"}
             stage.does(("cancel_reminder", selector), consent="bitte")
-            await stage.say(stage.sara.id, "Sag die Erinnerung für Tee am vierzehnten Januar ab.")
+            await stage.say(stage.sara.id, "Sag die Erinnerung für Tee am zwanzigsten Januar ab.")
             await stage.silence()
             assert stage.store.reminders() == [first]
-            assert stage.played == ["Erinnerung gelöscht: Tee."]
+            assert stage.played == ["Erinnerung gelöscht: Tee, am Mittwoch, 20. Januar um 08:00."]
 
     with fake_ollama(lambda _kind, _body: {}) as model:
         asyncio.run(scene())
@@ -459,6 +459,7 @@ def test_cancellation_claims_and_ordinary_conversation() -> None:
         "Ich habe die Erinnerung an Tee abgesagt.",
         "Abgesagt!",
         "Erinnerung gelöscht: Tee.",
+        "Erinnerung gelöscht: Tee, am Mittwoch, 20. Januar um 08:00.",
         "Canceled.",
         "Cancelled!",
         "I've cancelled your reminder.",
@@ -486,7 +487,34 @@ def test_cancellation_claims_and_ordinary_conversation() -> None:
         assert speech.speak(answer) == speech.filter(answer) == answer
 
 
-@pytest.mark.parametrize("done", ["Erinnerung gelöscht: Tee.", "Termin gelöscht: Tee, morgen um 09:00."])
+@pytest.mark.parametrize(
+    ("moment", "when"),
+    [
+        ("2027-01-12T08:00", "heute um 08:00"),  # Due already, but not said yet.
+        ("2027-01-12T18:30", "heute um 18:30"),
+        ("2027-01-13T08:00", "morgen um 08:00"),
+        ("2027-01-20T08:00", "am Mittwoch, 20. Januar um 08:00"),
+        ("2028-01-10T08:00", "am Montag, 10. Januar 2028 um 08:00"),
+        ("2027-10-31T02:30:00+01:00", "am Sonntag, 31. Oktober um 02:30 nach der Zeitumstellung"),
+    ],
+)
+def test_the_confirmation_names_the_day_and_time(store: Store, moment: str, when: str) -> None:
+    mia = store.add_person("Mia", "adult")
+    at = datetime.fromisoformat(moment)
+    store.add_reminder(mia.id, "Tee", (at if at.tzinfo else at.replace(tzinfo=clock.timezone())).timestamp())
+    context = ToolContext(store, mia)
+    assert cancel(context, what="Tee").say == f"Erinnerung gelöscht: Tee, {when}."
+    assert store.reminders() == []
+
+
+@pytest.mark.parametrize(
+    "done",
+    [
+        "Erinnerung gelöscht: Tee, morgen um 08:00.",
+        "Erinnerung gelöscht: Tee, am Mittwoch, 20. Januar um 08:00.",
+        "Termin gelöscht: Tee, morgen um 09:00.",
+    ],
+)
 def test_a_real_confirmation_cannot_authorise_a_later_guess(done: str) -> None:
     speech = HonestSpeech()
     both = f"Ich erinnere dich morgen um 08:00: Brot. {done}"

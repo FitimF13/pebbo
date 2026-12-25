@@ -170,7 +170,7 @@ def test_a_yes_to_an_answer_from_outside_cancels_no_reminder(
     tools[:] = [("cancel_reminder", {"what": "Tee"})]
     actions = chat.write(text).actions
     assert chat.store.reminders() == ([] if gone else [reminder])
-    assert ("Erinnerung gelöscht: Tee." in actions) is gone
+    assert any(action.startswith("Erinnerung gelöscht: Tee, ") for action in actions) is gone
 
 
 # Speaking ------------------------------------------------------------------------------

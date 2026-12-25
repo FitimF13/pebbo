@@ -9,6 +9,7 @@ from math import isnan
 from typing import Any
 
 from pebbo import clock
+from pebbo.calendars.times import spoken_when
 from pebbo.store import Reminder
 from pebbo.tools.memory import similarity
 from pebbo.tools.registry import (
@@ -171,7 +172,11 @@ async def cancel_reminder(context: ToolContext, arguments: dict[str, Any]) -> To
         return ToolResult(ok=False, outcome="revoked")
     if not cancelled:
         return ToolResult(TOOL_CHANGED, ok=False, outcome="changed")
-    return ToolResult(f"{REMINDER_DELETED} {selected.text}.", outcome="deleted", data={"text": selected.text})
+    # The day and time let the person notice if it was not the one they meant.
+    when = spoken_when(datetime.fromtimestamp(selected.due_at, zone), clock.now())
+    return ToolResult(
+        f"{REMINDER_DELETED} {selected.text}, {when}.", outcome="deleted", data={"text": selected.text}
+    )
 
 
 def register_reminder_tools(registry: ToolRegistry) -> None:
