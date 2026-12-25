@@ -19,7 +19,7 @@ import tempfile
 from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -37,11 +37,13 @@ class SettingsError(ValueError):
     ``unusable`` names the stored settings whose value is not accepted, by an earlier version's
     rules perhaps, or lacks its other half. ``pebbo setup`` can replace or remove exactly those.
     It is empty if something else is wrong with the file as well: setup then refuses every change.
+    ``instead`` is what to do if the file is not wrong at all, so that nobody corrects it.
     """
 
-    def __init__(self, problems: Iterable[str], unusable: Iterable[str] = ()) -> None:
+    def __init__(self, problems: Iterable[str], unusable: Iterable[str] = (), instead: str = "") -> None:
         self.problems = list(problems)
         self.unusable = list(unusable)
+        self.instead = instead
         super().__init__(" ".join(self.problems))
 
 
@@ -209,6 +211,36 @@ SETTINGS = {
 }
 
 
+# The only settings that are valid together or not at all. Every other one is checked by itself.
+PAIR = ("latitude", "longitude")
+
+
+Action = Literal["set", "unset"]
+
+
+def asked_for(changes: Iterable[str], unset: Iterable[str]) -> dict[str, Action]:
+    """What the ``--set`` and ``--unset`` arguments of a call do to the settings Pebbo knows."""
+    asked: dict[str, Action] = {_normalised(name): "unset" for name in unset}
+    asked |= {_normalised(pair.partition("=")[0]): "set" for pair in changes}
+    return {name: action for name, action in asked.items() if name in SETTINGS}
+
+
+def correction(unusable: Collection[str], asked: Mapping[str, Action], action: Action) -> dict[str, Action]:
+    """The whole call that corrects ``unusable`` with ``action`` and still does what was ``asked``.
+
+    It names both halves of the pair or none. Storing both always leaves a pair and removing both
+    leaves none, while naming one can leave half a pair.
+    """
+    call = {**dict.fromkeys(unusable, action), **asked}
+    if halves := [asked[name] for name in PAIR if name in asked]:
+        agreed = len(halves) == len(PAIR) and len(set(halves)) == 1
+        wanted: Action = "set" if "set" in halves else "unset"
+        call |= dict.fromkeys(PAIR, wanted if agreed or not set(PAIR) & set(unusable) else action)
+    elif set(PAIR) & set(unusable):
+        call |= dict.fromkeys(PAIR, action)
+    return {name: call[name] for name in SETTINGS if name in call}
+
+
 def _normalised(name: str) -> str:
     """Accept a setting by its own name and by its variable, in any case."""
     return name.strip().lower().removeprefix("pebbo_")
@@ -293,8 +325,13 @@ def load(data_dir: Path, replacing: Iterable[str] = ()) -> SettingsFile:
     except FileNotFoundError:
         return SettingsFile(path)
     except OSError as error:
-        raise SettingsError([f"{FILE_NAME} cannot be read ({type(error).__name__})."]) from None
+        raise unreadable(path, error) from None
     return parse(path, content, replacing)
+
+
+def unreadable(path: Path, error: OSError) -> SettingsError:
+    problem = f"{FILE_NAME} cannot be read ({type(error).__name__})."
+    return SettingsError([problem], instead=f"Let your user read {path}.")
 
 
 def parse(path: Path, content: bytes, replacing: Iterable[str] = ()) -> SettingsFile:
@@ -316,8 +353,11 @@ def _parsed(path: Path, document: Any, exists: bool, replacing: Collection[str] 
     if not isinstance(stored, dict):
         raise SettingsError([f"{FILE_NAME} must be a JSON object with an object named settings."])
     version = document.get("version", VERSION)
-    if not isinstance(version, int) or version > VERSION:
-        raise SettingsError([f"{FILE_NAME} was written by a newer Pebbo. Update Pebbo first."])
+    if not isinstance(version, int):
+        raise SettingsError([f"The version in {FILE_NAME} must be a whole number."])
+    if version > VERSION:
+        update = "Update Pebbo first."
+        raise SettingsError([f"{FILE_NAME} was written by a newer Pebbo. {update}"], instead=update)
     values: dict[str, str] = {}
     problems: list[str] = []
     unusable: list[str] = []
@@ -339,12 +379,11 @@ def _parsed(path: Path, document: Any, exists: bool, replacing: Collection[str] 
                 unusable.append(name)
     # Whether both are stored, not whether both are accepted: an unusable half has its own problem
     # above. While the owner replaces or removes one of them, only the result has to be a pair.
-    pair = ("latitude", "longitude")
-    if ("latitude" in stored) != ("longitude" in stored) and not any(name in replacing for name in pair):
-        problems.append("latitude and longitude must be set together.")
+    if sum(name in stored for name in PAIR) == 1 and not any(name in replacing for name in PAIR):
+        problems.append(f"{' and '.join(PAIR)} must be set together.")
         # The half that is there cannot be used alone. Setup completes or removes it like the others,
         # unless it was written by hand as something no version stored.
-        unusable += [name for name in pair if name in values and name not in unusable]
+        unusable += [name for name in PAIR if name in values and name not in unusable]
     if problems:
         raise SettingsError(problems, () if by_hand else unusable)
     return SettingsFile(path, exists, document, values, [name for name in stored if name not in SETTINGS])

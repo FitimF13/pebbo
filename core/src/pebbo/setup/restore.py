@@ -605,7 +605,7 @@ def _guarded(work: Callable[[], None], data_dir: Path, report: Report) -> None:
         work()
     except settings.SettingsError as error:
         message = f"The settings cannot be used, so they cannot be reviewed: {error} {_NOT_RELEASED}"
-        by_hand = f"Correct {data_dir / settings.FILE_NAME}, or let your user read it."
+        by_hand = f"Correct {data_dir / settings.FILE_NAME}."
         fix = f"{replace_unusable(error, data_dir, 'held', by_hand)} Then repeat the command."
         report.items.append(Item("settings", "failed", message, fix))
     except OSError as error:
@@ -670,8 +670,7 @@ def _read_settings(path: Path) -> bytes | None:
     except FileNotFoundError:
         return None
     except OSError as error:
-        problem = f"{settings.FILE_NAME} cannot be read ({type(error).__name__})."
-        raise settings.SettingsError([problem]) from None
+        raise settings.unreadable(path, error) from None
 
 
 def _review(db: sqlite3.Connection, data_dir: Path, mark: str) -> _Review:

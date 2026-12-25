@@ -316,7 +316,7 @@ def test_an_unusable_speech_setting_is_removed_by_naming_it(
     # Nothing reports German, the usual model or the usual voice in its place, and nothing starts.
     code, items, printed = run_doctor(instance, capsys)
     nothing_was_checked(code, items, printed, probes)
-    assert name in items["settings"]["message"] and "setup --set NAME=VALUE" in items["settings"]["fix"]
+    assert name in items["settings"]["message"] and f"setup --set {name}=VALUE" in items["settings"]["fix"]
     for words in (["serve"], ["download-models"], ["setup"], ["setup", "--set", "port=8124"]):
         code, printed = run(capsys, *words, "--data-dir", instance)
         assert code == 2 and name in printed and SECRET not in printed and ELSEWHERE not in printed
@@ -353,7 +353,7 @@ REPAIRS: list[tuple[dict[str, Any], list[str], dict[str, Any] | None]] = [
     ({"latitude": "x", "longitude": "8"}, PAIR, {"latitude": "47", "longitude": "8"}),
     ({"latitude": "x", "longitude": "8"}, BOTH, {}),
     ({"latitude": "47", "longitude": "x"}, BOTH, {}),
-    # Removing only the unusable half would leave half a pair.
+    # Removing only the unusable half would leave half a pair. The advice names both, as above.
     ({"latitude": "x", "longitude": "8"}, ["--unset", "latitude"], None),
     # The call names the other half, so the unusable one still stops it.
     ({"latitude": "x", "longitude": "8"}, ["--set", "longitude=9"], None),
@@ -419,20 +419,29 @@ def test_the_message_for_half_a_pair_names_what_to_do(
     assert main(["serve", "--data-dir", str(tmp_path)]) == 2
     said = capsys.readouterr().err
     # Only the half that is wrong, and the way out. Not a second problem that does not exist.
-    assert "latitude must be" in said and "set together" not in said and "--unset NAME" in said
+    assert "latitude must be" in said and "set together" not in said
+    both = ("setup --set latitude=VALUE --set longitude=VALUE", "setup --unset latitude --unset longitude")
+    assert not [call for call in both if call not in said]
+
+    # The refusal of a call that names one half says the same, and does not send the owner in a circle.
+    for words in (["--unset", "latitude"], ["--unset", "longitude"], ["--set", "longitude=9"]):
+        code, _report, printed = setup(tmp_path, capsys, *words)
+        assert code == 2 and not [call for call in both if call not in printed], words
 
     # A half that is stored alone is completed or removed with the same two commands.
     store(tmp_path, longitude="8")
     assert main(["serve", "--data-dir", str(tmp_path)]) == 2
     said = capsys.readouterr().err
-    assert "latitude and longitude must be set together" in said and "--unset NAME" in said
+    assert "latitude and longitude must be set together" in said and not [
+        call for call in both if call not in said
+    ]
     _code, items, _printed = run_doctor(tmp_path, capsys)
-    assert "setup --set NAME=VALUE" in items["settings"]["fix"] and "--unset NAME" in items["settings"]["fix"]
+    assert not [call for call in both if call not in items["settings"]["fix"]]
 
     # Written by hand as something no version stored, it is corrected by hand, and nothing says otherwise.
     store(tmp_path, longitude=["8"])
     assert main(["serve", "--data-dir", str(tmp_path)]) == 2
-    assert "--unset NAME" not in capsys.readouterr().err
+    assert "--unset" not in capsys.readouterr().err
     _code, items, _printed = run_doctor(tmp_path, capsys)
     assert "setup --set" not in items["settings"]["fix"]
 

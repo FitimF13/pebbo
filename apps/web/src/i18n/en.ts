@@ -264,7 +264,7 @@ export const en: Messages = {
       changed: 'not carried out, the tool has just changed',
       unknown: 'not carried out, the tool is not there at the moment',
       answered: 'answered',
-      'no person': 'person not found',
+      'no person': 'not carried out, a person of the routine or their voice was removed',
       'quiet hours': 'quiet hours, nothing said',
       'no Pebbo connected': 'no Pebbo connected',
     },

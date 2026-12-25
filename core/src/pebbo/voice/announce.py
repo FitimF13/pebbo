@@ -3,7 +3,8 @@
 A due reminder is for one person. Between the moment the delivery router decides to say it
 and its first word, an answer may still be playing, another reminder may be waiting and
 someone else may walk in. Once it is being said, someone may start to speak. So a private
-announcement takes this path, one announcement at a time per conversation:
+announcement takes this path, one announcement at a time per conversation. The sentences of a
+short timer (``pebbo.timers``) take it as well: they are nobody's, but are said once in the same way:
 
 1. :class:`AnnouncementGate`, right before speech synthesis, asks whether it may still be
    said and hands it to speech synthesis between two marks. It is kept out of the model's

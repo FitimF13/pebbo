@@ -272,7 +272,7 @@ export const de = {
       changed: 'nicht ausgeführt, das Werkzeug hat sich gerade geändert',
       unknown: 'nicht ausgeführt, das Werkzeug gibt es gerade nicht',
       answered: 'beantwortet',
-      'no person': 'Person nicht gefunden',
+      'no person': 'nicht ausgeführt, eine Person der Routine oder ihre Stimme wurde entfernt',
       'quiet hours': 'Ruhezeit, nichts gesagt',
       'no Pebbo connected': 'kein Pebbo verbunden',
     } as Record<string, string>,

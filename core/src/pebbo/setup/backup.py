@@ -38,7 +38,7 @@ from typing import TextIO
 from pebbo import archive, restored, settings, vault
 from pebbo.setup import credentials
 from pebbo.setup.home import SetupError
-from pebbo.setup.install import DATABASE, replace_unusable
+from pebbo.setup.install import DATABASE, prepare, replace_unusable
 from pebbo.setup.report import Item, Report, command, shell_path
 
 _NOTHING = "No backup was made."
@@ -61,7 +61,7 @@ def create(
     database = data_dir / DATABASE
     target = _target(file, data_dir)
     if not database.exists():
-        fix = command("setup", data_dir)
+        fix = prepare(data_dir)
         report.items.append(Item("database", "failed", f"There is no database yet. {_NOTHING}", fix))
         return report
     try:
