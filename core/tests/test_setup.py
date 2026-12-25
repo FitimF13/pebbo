@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
 import sys
+import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -146,6 +149,44 @@ def test_owner_customisations_survive(setup: Run, data_dir: Path) -> None:
     }
     assert json.loads((data_dir / "settings.json.bak").read_text("utf-8")) == custom
     assert [person.name for person in Store(data_dir / "pebbo.sqlite3").people()] == ["Sara"]
+
+
+def test_setup_waits_for_a_program_that_reads_the_settings(tmp_path: Path) -> None:
+    """Windows replaces no file that another program has open, such as a virus scanner."""
+    file = settings.load(tmp_path).changed({"port": "8300"})
+    file.save()
+    with ThreadPoolExecutor() as pool:
+        with file.path.open(encoding="utf-8"):
+            saved = pool.submit(file.changed({"port": "8301"}).save)
+            time.sleep(0.5)
+        saved.result(timeout=30)
+    assert settings.load(tmp_path).values == {"port": "8301"}
+
+
+@pytest.mark.parametrize("refusals", [2, None])
+def test_a_settings_file_is_replaced_later_or_stays_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusals: int | None
+) -> None:
+    """The same on every system: a refusal that passes, and one that does not."""
+    file = settings.load(tmp_path).changed({"port": "8300"})
+    file.save()
+    replace = os.replace
+    refused: list[str] = []
+
+    def busy(source: str, target: Path) -> None:
+        if refusals is None or len(refused) < refusals:
+            refused.append(source)
+            raise PermissionError
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", busy)
+    if refusals is None:
+        monkeypatch.setattr(settings, "REPLACE_SECONDS", 0.5)
+    changed = file.changed({"port": "8301"})
+    with contextlib.nullcontext() if refusals else pytest.raises(PermissionError):
+        changed.save()
+    assert settings.load(tmp_path).values == {"port": "8301" if refusals else "8300"}
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["settings.json", "settings.json.bak"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
