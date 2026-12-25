@@ -370,10 +370,13 @@ _FUNCTION_WORDS = (
     )
 )  # fmt: skip
 _ENDINGS = frozenset(["", *["e", "en", "es", "em", "et", "est", "st", "t", "n", "s"]])
+# "roter" is a form of "rot", but "Fussballer" is none of "Fussball", and nothing tells the two apart. So
+# words that differ in "-er" belong together loosely: enough to ask about a fact, not to prefer it.
+_LOOSE_ENDINGS = _ENDINGS | {"er", "ers", "ern", "ert"}
 _ENDING = re.compile(r"(?:en|es|em|st|e|t|n|s)$")
-# "-er" makes a person of a thing ("Fussballer", "footballer") or a plural ("Kinder", "Lieder"). A German
-# plural in "-er" changes a, o and u to ä, ö and ü ("Häuser"), and otherwise it follows an e or i and
-# mostly d, t or b. English has no plural in "-er".
+# "-er" makes a person of a thing ("Fussballer", "footballer") or a plural ("Kinder", "Lieder"). It counts
+# as a plural after a d, t or b that follows an e, i, ä, ö or ü. Others, such as "Männer" and "Häuser",
+# are no form of their singular here, because the vowel changes as well. English has no such plural.
 _WITH_ER = re.compile(r"(?P<stem>\w{2,}?)er(?:n|s)?$")
 _PLURAL_IN_ER = re.compile(r"[eiäöü][^aeiouyäöü]*[dtb]$")
 
@@ -949,6 +952,10 @@ class Request:
         """Whether the sentence says that a fact is no longer true: "Ich trinke keinen Kaffee mehr"."""
         return _is_no_longer(self.statement, fact)
 
+    def outdates(self, fact: str) -> bool:
+        """The same if it says more besides: "Ich wohne nicht mehr in Bern, sondern in Basel"."""
+        return any(_is_no_longer(statement, fact) for statement in self.statements)
+
     def covers(self, fact: str) -> frozenset[str]:
         """The words of a stored fact that the sentence names outside of what it spares."""
         words = content_words(fact)
@@ -1190,7 +1197,7 @@ def _closeness(word: str, others: Iterable[str]) -> int:
 def _same(first: str, second: str) -> bool:
     """Whether two words belong together, like "cat" and "cats", "Kaffee" and "Kaffeevorliebe" or
     "Allergie" and "allergisch"."""
-    if first.removesuffix("s") == second.removesuffix("s"):
+    if first.removesuffix("s") == second.removesuffix("s") or _inflected(first, second, _LOOSE_ENDINGS):
         return True
     shorter = min(len(first), len(second))
     if shorter < 5:
@@ -1307,10 +1314,10 @@ def _plain_words(text: str) -> list[str]:
     return [_HAVE_OR_BE.get(word, word) for word in _WORD.findall(words)]
 
 
-def _inflected(first: str, second: str) -> bool:
+def _inflected(first: str, second: str, endings: frozenset[str] = _ENDINGS) -> bool:
     """Whether two words only differ in their ending. "Tennis" and "Tischtennis" do not."""
     stem = sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], zip(first, second, strict=False)))
-    return first == second or (stem >= 3 and first[stem:] in _ENDINGS and second[stem:] in _ENDINGS)
+    return first == second or (stem >= 3 and first[stem:] in endings and second[stem:] in endings)
 
 
 def says_only_that(text: str) -> bool:
@@ -1493,6 +1500,5 @@ def is_outdated(quote: str, old: str, new: str) -> bool:
     about the same things ("Kaffee" and "Zucker", when only "mit" became "ohne").
     """
     said, before = content_words(quote), content_words(old)
-    return bool(said & (before - content_words(new))) or (
-        bool(before) and len(said & before) >= min(2, len(before))
-    )
+    again = {word for word in before if any(_inflected(word, other, _LOOSE_ENDINGS) for other in said)}
+    return bool(again - content_words(new)) or (bool(before) and len(again) >= min(2, len(before)))

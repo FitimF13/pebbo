@@ -621,8 +621,13 @@ def test_the_same_person_hears_that_only_a_part_was_left_undone(play: Play, done
         assert len(stage.state.timers.status()) + len(stage.store.reminders()) + len(kept) == 1
         assert stage.lit() == 0
         assert LEFT_UNDONE not in " ".join(stage.played)
-        # Nobody heard what was stored, so that is said first. A timer is heard by itself.
         assert stage.played[-1].endswith(PARTLY_UNDONE)
+        # Nobody heard what was stored, so that is said first. If the second sentence was decided on
+        # sooner, it waits for the next answer. A timer is heard by itself.
+        if FROM_BEFORE not in stage.played[-1]:
+            stage.does()
+            await stage.say(stage.sara.id, "Und wie wird es denn übermorgen?")
+            await stage.silence()
         assert stage.played[-1].startswith(FROM_BEFORE) is (done is not TIMER)
 
     play(scene)

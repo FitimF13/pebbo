@@ -424,12 +424,16 @@ class ToolContext:
         # Together, because "Moment ... doch nicht" can be two turns.
         return mine, " ".join(said.text for said in mine if said.text)
 
-    def words_are_new(self) -> bool:
-        """Whether something was said, or is being said, that a revocable call was not checked for."""
+    def words_are_new(self, *, careful: bool) -> bool:
+        """Whether something was said, or is being said, that a revocable call was not checked for.
+
+        ``careful`` if words that nobody understood count as well."""
         if self.floor is not None and self.floor.open and not self.gave_up:
             return True
         said, words = self.said_since()
-        return words != self.settled_words or any(s.stop and not s.text for s in said)
+        return words != self.settled_words or any(
+            (s.stop and not s.text) or (careful and s.unclear) for s in said
+        )
 
     def stopped(self) -> ToolResult | None:
         """The result if whoever asked lost the right to, or spoke again or left, else ``None``."""
@@ -678,24 +682,37 @@ class ToolRegistry:
         """The result of not running a revocable tool because the person took the request back since
         their sentence, else ``None`` (decision 176).
 
-        Hears out whoever is speaking. The end of the conversation takes nothing back. Asks no
-        model unless something was said. :meth:`_withdrawn` checks right before the tool runs that
-        nothing was said after this.
+        Hears out whoever is speaking and waits a moment to learn who it was. The end of the
+        conversation takes nothing back. Asks no model unless something was said. :meth:`_withdrawn`
+        checks right before the tool runs that nothing was said after this.
+
+        In doubt, a ``careful`` tool is not run and any other one is. ``unsure`` in the result says
+        that the words may be someone else's, so the person has to hear that nothing was done.
         """
         if not tool.revocable or context.second_thoughts is None:
             return None
         careful = tool.revocable == "careful"
-        dropped = ToolResult(ok=False, outcome="unwanted" if passive(arguments) else CUT_OFF)
-        if context.floor is not None and not await context.floor.understood(context.lost):
-            if careful:
-                return context.not_heard()
-            context.gave_up = True  # Noise, or words nobody understood.
+        if context.floor is not None and careful and not await context.floor.understood(context.lost):
+            return context.not_heard()
+        if context.floor is not None and not careful and not context.gave_up:
+            # What was lost before does not matter here, but whoever is speaking now may take it back.
+            context.gave_up = not await context.floor.understood()
+        if context.talk is not None:
+            await context.talk.speakers_known(context.cuts or 0)
         said, words = context.said_since()
+        hers = context.person is not None and any(s.speaker == context.person.id for s in said)
+        dropped = ToolResult(ok=False, outcome="unwanted" if passive(arguments) else CUT_OFF)
         if any(s.stop and not s.text for s in said):
             return dropped
+        if careful and any(s.unclear for s in said):
+            return context.not_heard()
+        if not hers and not passive(arguments):
+            dropped.data["unsure"] = True
         if words != context.settled_words and context.second_thoughts is not None:
             meant = await context.second_thoughts(self._plan(tool, arguments), words)
             doubtful = meant == "failed" and (careful or any(s.stop for s in said))
+            if doubtful:
+                dropped.data["unchecked"] = True
             if meant in ("refused", "change") or doubtful:
                 return dropped
         context.settled_words = words
@@ -731,8 +748,10 @@ class ToolRegistry:
         if context.still_free is not None and (ended := context.still_free()) is not None:
             # A rule, the source's settings or a device changed, or the approval of the routine ended.
             return ended
-        if tool.revocable and context.second_thoughts is not None and context.words_are_new():
-            return LISTEN_FIRST
+        if tool.revocable and context.second_thoughts is not None:
+            careful = tool.revocable == "careful"
+            if context.words_are_new(careful=careful):
+                return LISTEN_FIRST
         return context.interrupted() if tool.consent else None
 
     async def call(self, name: str, arguments: dict[str, Any], context: ToolContext) -> ToolResult:

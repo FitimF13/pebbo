@@ -9,15 +9,20 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from clients import local_client
 from fake_ollama import Call
 from test_fact_corrections import Runner, beside, changed
 from test_routine_chat import Home, home, sara, store
 from test_turn_speakers import GUEST, Decisions, Room, decisions, scene
 
+from pebbo.app import create_app
+from pebbo.config import VoiceConfig
 from pebbo.store import Person, Store
 from pebbo.tools.corrections import names_differ
+from pebbo.voice.pipeline import VoiceServices
 
 __all__ = ["decisions", "home", "sara", "store"]  # Fixtures.
 
@@ -180,6 +185,46 @@ def test_someone_else_s_guess_does_not_count(path: Path) -> None:
 )
 def test_what_counts_as_another_name(first: str, second: str, differ: bool) -> None:
     assert names_differ(first, second) is names_differ(second, first) is differ
+
+
+PLACES = [
+    ("Wohnt in Bern", "Wohnt in Basel", "Ich wohne nicht mehr in Bern, sondern in Basel"),
+    ("Lives in Bern", "Lives in Basel", "I don't live in Bern any more, I live in Basel"),
+]
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["the model names it", "only she says so"])
+@pytest.mark.parametrize(("old", "new", "said"), PLACES)
+def test_what_she_says_is_outdated_is_replaced(
+    home: Home, sara: Person, old: str, new: str, said: str, named: bool
+) -> None:
+    for fact in (old, "Mag Tee"):
+        home.store.add_memory(sara.id, "fact", fact)
+    call = remember(new)
+    if named:
+        call[1]["replaces"] = old
+    assert home.phone(sara).says(said, call).endswith(changed(new))
+    assert sorted(memory.text for memory in home.store.facts(sara.id)) == sorted([new, "Mag Tee"])
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("Wohnt in Bern", "Wohnt in Basel"), ("Hat am 12. Mai Geburtstag", "Hat am 12. Juni Geburtstag")],
+)
+def test_another_place_or_month_alone_keeps_both(home: Home, sara: Person, old: str, new: str) -> None:
+    home.store.add_memory(sara.id, "fact", old)
+    assert home.phone(sara).says(f"Merk dir: {new}", remember(new)).endswith(beside(new))
+    assert sorted(memory.text for memory in home.store.facts(sara.id)) == sorted([old, new])
+
+
+@pytest.mark.parametrize("language", ["de", "en"])
+def test_the_chat_speaks_the_language_of_the_core(home: Home, sara: Person, language: str) -> None:
+    config = VoiceConfig(language=language, llm_base_url=f"{home.ollama.url}/v1", llm_model="test")
+    services = VoiceServices(config, home.store, Mock(), registry=home.registry)
+    home.client = local_client(create_app(voice=services))
+    home.store.add_memory(sara.id, "fact", SWEET)
+    said = home.phone(sara).says("Ich trinke Kaffee ohne Zucker", remember(PLAIN))
+    assert said.endswith(guessed(PLAIN, SWEET, language))
 
 
 def remember(text: str) -> Call:

@@ -18,7 +18,7 @@ from test_taken_back import COFFEE, FORGET, KEEP, UNCLEAR, Weighing, after_resta
 from test_turn_speakers import GUEST, Room, scene
 
 from pebbo.store import Person, Store
-from pebbo.voice.assistant import FORGOT_TOO_LATE, FROM_BEFORE
+from pebbo.voice.assistant import FORGOT_TOO_LATE, FORGOTTEN_BEFORE, FROM_BEFORE
 from pebbo.voice.untold import Untold, untold_for
 
 __all__ = ["home", "path", "sara", "slow", "store"]  # Fixtures.
@@ -116,7 +116,7 @@ def test_the_note_ends_with_the_voice(slow: Weighing, how: str) -> None:
                 assert new.id == sara.id
                 room.voices.enrol(room.store, new)
         assert await answer(room, sara.id) == []
-        assert not untold_for(room.store)._too_late
+        assert not untold_for(room.store)._not_done
 
     scene(play, slow)
 
@@ -146,10 +146,10 @@ def test_a_new_request_leaves_nothing_to_say_about_the_last(slow: Weighing, when
 @pytest.mark.parametrize("text", ["Vergiss das mit dem Kaffee", "Wie wird das Wetter?"])
 def test_the_chat_drops_it_only_if_she_asks_again(home: Home, sara: Person, text: str) -> None:
     home.store.add_memory(sara.id, "fact", COFFEE)
-    untold_for(home.store).too_late(sara)
+    untold_for(home.store).not_done(sara, "forgot too late")
     calls = [forget("Kaffee")] if "Vergiss" in text else []
     assert "zu spät" not in home.phone(sara).says(text, *calls)
-    assert untold_for(home.store).take_too_late(sara) is ("Vergiss" not in text)
+    assert bool(untold_for(home.store).take_not_done(sara)) is ("Vergiss" not in text)
 
 
 def test_what_was_still_forgotten_is_said_instead(slow: Weighing) -> None:
@@ -157,7 +157,7 @@ def test_what_was_still_forgotten_is_said_instead(slow: Weighing) -> None:
         room.store.add_memory(room.sara.id, "fact", COFFEE)
         await too_late(room, slow, "Vergiss, dass ich Kaffee trinke", FORGET)
         assert COFFEE not in room.facts(room.sara)
-        assert await answer(room, room.sara.id) == [f"{FROM_BEFORE} Okay, vergessen: {COFFEE}."]
+        assert await answer(room, room.sara.id) == [f"{FROM_BEFORE} {FORGOTTEN_BEFORE}"]
 
     scene(play, slow)
 
@@ -215,7 +215,9 @@ def test_the_note_is_gone_after_a_restart(slow: Weighing, path: Path) -> None:
         room.store.add_memory(room.sara.id, "fact", COFFEE)
         before = rows(path)
         await too_late(room, slow, "Vergiss das", forget("zuletzt"))
-        assert untold_for(room.store)._too_late == {(room.sara.id, room.sara.voice_epoch)}
+        assert untold_for(room.store)._not_done == {
+            (room.sara.id, room.sara.voice_epoch): {"forgot too late"}
+        }
         assert rows(path) == before
 
     room = scene(play, slow)

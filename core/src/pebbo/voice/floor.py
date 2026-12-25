@@ -113,7 +113,7 @@ class Floor:
 
     def cut(self, *, stop: bool, text: str = "") -> None:
         """The person spoke again. ``stop`` if they want Pebbo to stop rather than something else.
-        ``text`` is what they said, unless it is dropped."""
+        ``text`` is what they said, unless it is dropped. Without either, nobody knows what they said."""
         self.on_cut(stop, text)
 
     async def understood(self, since: int | None = None) -> bool:

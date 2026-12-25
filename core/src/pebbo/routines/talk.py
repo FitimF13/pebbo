@@ -13,6 +13,7 @@ question counts only once it was played to its end, so one that was never heard 
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
@@ -72,8 +73,15 @@ class Said:
     speaker: int | None = None
     # Whether it is a whole turn. Until its turn is handled, the pieces of a sentence stand alone.
     turn: bool = False
+    # Whether the voice was looked at. If ``speaker`` is ``None`` then, nobody will ever know.
+    placed: bool = False
+    # Words over a private announcement. Nobody knows what the person said and what Pebbo did.
+    unclear: bool = False
 
 
+# How long an effect waits to learn who said something: the pause after which a sentence counts as
+# finished, and the identification of the voice.
+SPEAKER_SECONDS = 5.0
 # How much of it is kept. A decision takes seconds.
 _KEPT = 20
 
@@ -93,6 +101,7 @@ class RoutineTalk:
     cuts: int = 0
     # What was said with these cuts, oldest first, as far as Pebbo understood it.
     since: list[Said] = field(default_factory=list)
+    _placed: asyncio.Event = field(default_factory=asyncio.Event, repr=False, compare=False)
     # A voice conversation: a question can be answered only after :meth:`heard`.
     aloud: bool = False
     # The question that is still to be spoken.
@@ -147,23 +156,45 @@ class RoutineTalk:
             if self.unspoken is before:
                 self.unspoken = None
 
-    def cut_off(self, text: str = "", *, stop: bool = False, turn: bool = False) -> Said | None:
+    def cut_off(
+        self, text: str = "", *, stop: bool = False, turn: bool = False, unclear: bool = False
+    ) -> Said | None:
         """Someone spoke, or the conversation ended, before Pebbo had finished thinking and speaking.
 
         ``text`` is what they said, if it is known, ``stop`` whether it holds a stop word and ``turn``
-        whether it is all of their turn. It then takes the place of its pieces. Returns the entry, so
-        that who said it can be filled in.
+        whether it is all of their turn. It then takes the place of its pieces. ``unclear`` words are
+        noted without their text. Returns the entry, so that who said it can be filled in.
         """
         self.cuts += 1
         self.unheard()
         if turn:
             stop = stop or any(said.stop for said in self.since if said.text and not said.turn)
             self.since = [said for said in self.since if said.turn or not said.text]
-        if not text and not stop:
+        if not text and not stop and not unclear:
             return None
-        said = Said(self.cuts, text, stop, turn=turn)
+        said = Said(self.cuts, text, stop, turn=turn, unclear=unclear)
         self.since = [*self.since, said][-_KEPT:]
         return said
+
+    def said_by(self, said: Said, speaker: int | None) -> None:
+        """The voice of a turn was looked at. ``None`` if it is nobody's for sure."""
+        said.speaker, said.placed = speaker, True
+        self._placed.set()
+
+    async def speakers_known(self, after: int) -> None:
+        """Wait until it is known who said what came after this cut, but only for a moment.
+
+        A transcript is there before the voice is looked at. After the end nobody does that any more.
+        """
+        try:
+            async with asyncio.timeout(SPEAKER_SECONDS):
+                while not self.ended and any(
+                    said.text and not said.placed and said.cut > after for said in self.since
+                ):
+                    self._placed.clear()
+                    await self._placed.wait()
+        except TimeoutError:
+            return
 
     def spoke_of_something_else(self, *, asked: bool) -> None:
         """Pebbo says something else, which a bare yes may now be about.
@@ -186,6 +217,7 @@ class RoutineTalk:
         """The conversation is over, and with it everything Pebbo asked in it."""
         self.cut_off()
         self.question, self.ended = None, True
+        self._placed.set()
 
     def unsure_block(self) -> str:
         """What the action agent learns in a turn that is nobody's for sure: that a question

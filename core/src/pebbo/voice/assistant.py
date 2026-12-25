@@ -66,7 +66,7 @@ from pebbo.voice.persona import SYSTEM_PROMPT
 from pebbo.voice.sentences import begin
 from pebbo.voice.session import ConversationState, SpokenTurn, confirmed
 from pebbo.voice.summary import quotes_of, withdraw_if_asked
-from pebbo.voice.untold import untold_for
+from pebbo.voice.untold import NotDone, untold_for
 
 CONTEXT_MARKER = "[Pebbo-Kontext]"
 # Transcripts are personal. They are logged only when the owner turns this on for troubleshooting.
@@ -154,6 +154,19 @@ FORGOT_TOO_LATE = {
     "de": "Deine letzte Bitte, etwas zu vergessen, kam zu spät. Gelöscht habe ich nichts. Was meintest du?",
     "en": "Your last request to forget something came too late. I deleted nothing. What did you mean?",
 }
+# Said once with the person's next answer if something they asked for was dropped because of words that
+# nobody could place, and they did not hear so. It never says what it was.
+LEFT_UNDONE_BEFORE = {
+    "de": "Etwas, das du vorhin wolltest, habe ich nicht gemacht. Sag es mir noch einmal, wenn du es noch "
+    "möchtest.",
+    "en": "I did not do something you asked for earlier. Tell me again if you still want it.",
+}
+_NOT_DONE_BEFORE: dict[NotDone, dict[str, str]] = {
+    "forgot too late": FORGOT_TOO_LATE,
+    "left undone": LEFT_UNDONE_BEFORE,
+}
+# Said later instead of the entry that was forgotten: nobody asked for it to be said aloud then.
+FORGOTTEN_BEFORE = "Was du vergessen haben wolltest, ist gelöscht."
 # What these tools did is said later if nobody heard it. A timer is heard by itself.
 _SAID_LATER = frozenset({"set_reminder", "remember", "forget"})
 # Tools that do something without a second look. What one of them did is not undone with the rest.
@@ -301,6 +314,17 @@ def user_texts(context: LLMContext) -> list[str]:
 def confirmation(results: list[tuple[str, ToolResult]]) -> str:
     """What Pebbo says after its tools ran: their sentences, with a correction said as one."""
     return " ".join(confirmation_sentences(results))
+
+
+def _said_later(results: list[tuple[str, ToolResult]]) -> str:
+    """What took effect, for the next answer if nobody hears it now. Not what was forgotten."""
+    return confirmation(
+        [
+            (name, replace(r, say=FORGOTTEN_BEFORE) if r.outcome == "deleted" else r)
+            for name, r in results
+            if r.ok and name in _SAID_LATER
+        ]
+    )
 
 
 def confirmation_sentences(results: list[tuple[str, ToolResult]]) -> list[str]:
@@ -1028,9 +1052,8 @@ class PersonalContext(FrameProcessor):
         self._left_undone = ""
         self._acted = False
         self._leaving = leaving
-        # What took effect and is being said, to whom, and whether Pebbo also says that a request to
-        # forget came too late. Gone once it was played.
-        self._telling: tuple[Person, str, bool] | None = None
+        # What took effect and what did not, to whom it is being said. Gone once it was played.
+        self._telling: tuple[Person, str, list[NotDone]] | None = None
         # Which part of the conversation each message in the context belongs to. Kept with the
         # message itself, so the number it is filed under stays its own.
         self._parts: dict[int, tuple[Any, _Part]] = {}
@@ -1108,8 +1131,9 @@ class PersonalContext(FrameProcessor):
             self._part = _NOBODY if self._unsure else _GUESTS
             if self._speaker is not None:
                 self._part = (self._speaker.id, self._speaker.voice_epoch)
-            if said_now is not None and not self._unsure:
-                said_now.speaker = self._speaker.id if self._speaker is not None else 0
+            if said_now is not None:
+                known = self._speaker.id if self._speaker is not None else 0
+                self._state.routines.said_by(said_now, None if self._unsure else known)
             self._not_heard()
             self._note_what_pebbo_said()
             self._restore_interrupted_answer(context)
@@ -1120,8 +1144,7 @@ class PersonalContext(FrameProcessor):
                 # Also when the voice was unclear: not using a quote any more is the safe side.
                 withdraw_if_asked(self._state.store, person, self._turn["content"])
                 if self._speaker is not None and read_request(str(self._turn["content"])).asks:
-                    # Asked again, so nothing is left to say about the last time.
-                    untold_for(self._state.store).take_too_late(self._speaker)
+                    untold_for(self._state.store).asked_again(self._speaker)
             self._busy = True
             turn = self._gate.begin() if self._gate is not None else self._number + 1
             before, self._number = self._part_before, turn
@@ -1159,6 +1182,9 @@ class PersonalContext(FrameProcessor):
                     lost=lost,
                     word_missing=word_missing,
                     after_foreign=after_foreign,
+                    answers=self._speaker is not None
+                    and self._state.routines.to_forget(self._speaker.id) is not None
+                    and only_agrees(str(self._turn["content"]) if self._turn is not None else ""),
                 )
             )
             self._acting = task
@@ -1303,12 +1329,11 @@ class PersonalContext(FrameProcessor):
     def _not_heard(self) -> None:
         """What took effect was not said to its end, so the next answer to the person mentions it."""
         if self._telling is not None:
-            speaker, done, too_late = self._telling
+            speaker, done, not_done = self._telling
             untold = untold_for(self._state.store)
             if done:
                 untold.done(speaker, done)
-            if too_late:
-                untold.too_late(speaker)
+            untold.not_done(speaker, *not_done)
             self._telling = None
 
     def _cut_off(self, stop: bool, text: str = "") -> None:
@@ -1316,7 +1341,7 @@ class PersonalContext(FrameProcessor):
         if stop:
             self._stopped, self._left_undone = self._number, ""
         if self._unfinished():
-            self._state.routines.cut_off(text, stop=stop)
+            self._state.routines.cut_off(text, stop=stop, unclear=not stop and not text)
             if self._gate is not None:
                 self._gate.drop()
 
@@ -1423,12 +1448,14 @@ class PersonalContext(FrameProcessor):
         lost: int | None,
         word_missing: bool,
         after_foreign: bool,
+        answers: bool,
     ) -> None:
+        """``answers`` whether the sentence is a mere yes to the question whether to forget a fact."""
         # A task scheduled just before the end must not start with the next turn's context.
         if self._state.turn_count != turn_count:
             if spoken is not None and spoken.sentence is not None:
                 spoken.sentence.settle(failed=True)
-            self._note_too_late(speaker, spoken, [])
+            self._note_too_late(speaker, spoken, [], answers=answers)
             return
         results: list[tuple[str, ToolResult]] = []
         talk = self._state.routines
@@ -1445,7 +1472,11 @@ class PersonalContext(FrameProcessor):
             )
         finally:
             say = confirmation(results)
-            done = confirmation([(name, r) for name, r in results if r.ok and name in _SAID_LATER])
+            done = _said_later(results)
+            # Sara's request was dropped because of what may be someone else's words, or because of
+            # words nobody understood. The second is said now, if anyone hears it.
+            unsure = any(r.data.get("unsure") for _name, r in results)
+            unheard = any(name in _SAID_LATER and r.outcome == "not heard" for name, r in results)
             untold = untold_for(self._state.store)
             if turn == self._number:
                 self._acted = self._agent.acted(results)
@@ -1456,14 +1487,20 @@ class PersonalContext(FrameProcessor):
                     if earlier := untold.take(speaker):
                         say, done = f"{FROM_BEFORE} {earlier} {say}".strip(), f"{earlier} {done}".strip()
                     # A question to someone who is leaving would get no answer. It waits.
-                    too_late = not self._leaving() and untold.take_too_late(speaker)
-                    if too_late:
-                        language = self._state.language
-                        say = f"{say} {FORGOT_TOO_LATE.get(language, FORGOT_TOO_LATE['de'])}".strip()
-                    self._telling = (speaker, done, too_late) if done or too_late else None
-            elif speaker is not None and done:
-                untold.done(speaker, done)
-            self._note_too_late(speaker, spoken, results)
+                    not_done = [] if self._leaving() else untold.take_not_done(speaker)
+                    for what in not_done:
+                        texts = _NOT_DONE_BEFORE[what]
+                        say = f"{say} {texts.get(self._state.language, texts['de'])}".strip()
+                    if unheard and "left undone" not in not_done:
+                        not_done.append("left undone")
+                    self._telling = (speaker, done, not_done) if done or not_done else None
+            elif speaker is not None:
+                if done:
+                    untold.done(speaker, done)
+                unsure = unsure or unheard or any(r.data.get("unchecked") for _name, r in results)
+            too_late = self._note_too_late(speaker, spoken, results, answers=answers)
+            if speaker is not None and unsure and not too_late and self._stands(speaker):
+                untold.not_done(speaker, "left undone")
             undecided = any(result is UNDECIDED for _name, result in results)
             if_dropped = NOT_DONE if undecided else EMPTY_ANSWER
             if speaker is None or any(result.outcome == CUT_OFF_OUTCOME for _name, result in results):
@@ -1484,29 +1521,38 @@ class PersonalContext(FrameProcessor):
                 await self._tell_left_undone(turn, speaker, results)
 
     def _note_too_late(
-        self, speaker: Person | None, spoken: SpokenTurn | None, results: list[tuple[str, ToolResult]]
-    ) -> None:
-        """Note that a request to forget deleted nothing because its conversation ended first.
+        self,
+        speaker: Person | None,
+        spoken: SpokenTurn | None,
+        results: list[tuple[str, ToolResult]],
+        *,
+        answers: bool,
+    ) -> bool:
+        """Note that a request to forget, or the yes to one, deleted nothing because its conversation
+        ended first. Whether that was so.
 
         Only for a voice that was surely recognised. Not if the person took the request back, asked
         again since, or if it was about something that another tool did, such as a reminder.
         """
         sentence = spoken.sentence if spoken is not None else None
         if speaker is None or sentence is None or not sentence.over or not self._stands(speaker):
-            return
-        if not read_request(sentence.text).asks:
-            return
+            return False
         forgets = [result for name, result in results if name == "forget"]
+        ended = any(result.data.get("ended") for result in forgets)
+        if not (answers or ended or read_request(sentence.text).asks):
+            return False
         settled = any(
             result.outcome in ("deleted", "replaced", "kept", "unwanted")
             or (result.outcome == CUT_OFF_OUTCOME and not result.data.get("ended"))
             for result in forgets
         )
         if settled or (not forgets and self._agent.acted(results)):
-            return
+            return False
         later = (s for s in self._state.sentences if s.began > sentence.began and s.person_id == speaker.id)
-        if not any(read_request(other.text).asks for other in later):
-            untold_for(self._state.store).too_late(speaker)
+        if any(read_request(other.text).asks for other in later):
+            return False
+        untold_for(self._state.store).not_done(speaker, "forgot too late")
+        return True
 
     def _stands(self, speaker: Person | None) -> bool:
         """Whether what was found out for the speaker may still be said (decision 160)."""
@@ -1538,6 +1584,8 @@ class PersonalContext(FrameProcessor):
         outcomes = [result.outcome for _name, result in results]
         if CUT_OFF_OUTCOME not in outcomes or "not heard" in outcomes:
             return
+        if any(result.data.get("unsure") for _name, result in results):
+            return  # The person's next answer says it, see ``pebbo.voice.untold``.
         if turn <= self._stopped or turn < self._alone_since:
             return
         note = PARTLY_UNDONE if self._agent.did_a_part(results) else LEFT_UNDONE

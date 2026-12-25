@@ -152,7 +152,7 @@ async def remember(context: ToolContext, arguments: dict[str, Any]) -> ToolResul
     store = context.store
     # Every fact, not only those a prompt shows: the fact that is meant may be older than these.
     facts = store.facts(person.id)
-    old = memory_text(text_argument(arguments, "replaces"))
+    old = memory_text(text_argument(arguments, "replaces")) or _no_longer(context.utterance, facts, fact)
     view = context.facts_in_view()
     context.remembers.append(fact)
     # What else this decision remembers, new or stored before. A call may name one of these as outdated.
@@ -287,6 +287,18 @@ def _rules(facts: list[Memory], new: str, old: str = "") -> Settled:
         # Two cats, or one with a new name. Nothing goes, also no neighbour that is less alike.
         return Settled(unclear=True)
     return Settled(replaced=variant)
+
+
+def _no_longer(sentence: str, facts: list[Memory], new: str) -> str:
+    """The fact that the sentence itself says is outdated, if only another name keeps ``new`` from
+    replacing it: "Ich wohne nicht mehr in Bern, sondern in Basel" (decision 176)."""
+    request = read_request(sentence)
+    outdated = {
+        memory_text(m.text)
+        for m in facts
+        if _variant([m], new) is not None and names_differ(m.text, new) and request.outdates(m.text)
+    }
+    return outdated.pop() if len(outdated) == 1 else ""
 
 
 def _in_view(

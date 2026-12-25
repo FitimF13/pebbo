@@ -12,7 +12,7 @@ from pebbo import phones
 from pebbo.app import create_app
 from pebbo.store import Memory, MemoryChanged, Store
 from pebbo.tools import builtin_tools
-from pebbo.tools.corrections import names_differ, only_numbers_differ, same_text
+from pebbo.tools.corrections import only_numbers_differ, same_text
 from pebbo.tools.memory import ALMOST_SAME, Settled, memory_text, same_fact, settle, similarity
 from pebbo.tools.registry import GUEST_UNKNOWN, Consent, ToolContext, ToolResult
 from pebbo.voice import assistant
@@ -292,17 +292,17 @@ def test_a_fact_that_is_almost_one_of_several_replaces_none(
 
 
 @pytest.mark.parametrize(
-    ("standing", "forgotten", "new"),
+    ("standing", "forgotten", "new", "still_there"),
     [
-        ("Drinks coffee without sugar", "Drinks tea with sugar", "Drinks tea without sugar"),
-        ("Tochter Lena mag Pferde", "Tochter Anna mag Pferde", "Tochter Anne mag Pferde"),
+        ("Drinks coffee without sugar", "Drinks tea with sugar", "Drinks tea without sugar", False),
+        ("Tochter Lena mag Pferde", "Tochter Anna mag Pferde", "Tochter Anne mag Pferde", True),
         # Less alike than the one that stands, but with these very words and another number.
-        ("Holt 12 Bier", "Holt 6 Eier", "Holt 12 Eier"),
-        ("Buys 12 kegs", "Buys 6 eggs", "Buys 12 eggs"),
+        ("Holt 12 Bier", "Holt 6 Eier", "Holt 12 Eier", True),
+        ("Buys 12 kegs", "Buys 6 eggs", "Buys 12 eggs", False),
     ],
 )
 def test_a_fact_that_is_almost_a_forgotten_one_replaces_no_other(
-    store: Store, standing: str, forgotten: str, new: str
+    store: Store, standing: str, forgotten: str, new: str, still_there: bool
 ) -> None:
     runner = Runner(store)
     alex = runner.state.person = store.add_person("Alex", "owner")
@@ -317,7 +317,7 @@ def test_a_fact_that_is_almost_a_forgotten_one_replaces_no_other(
     result = decision.remember(new)
 
     # With another name in the one that stands, Pebbo says that it is still there.
-    say = beside(new) if names_differ(standing, new) else stored(new)
+    say = beside(new) if still_there else stored(new)
     assert (result.outcome, result.say) == ("stored", say)
     assert texts(store, alex.id) == sorted([standing, new])
 

@@ -185,11 +185,18 @@ class TextChat:
     """Pebbo's text answers for paired phones, one short conversation per phone."""
 
     def __init__(
-        self, store: Store, model: Callable[[], ChatModel], registry: ToolRegistry | None = None
+        self,
+        store: Store,
+        model: Callable[[], ChatModel],
+        registry: ToolRegistry | None = None,
+        *,
+        language: str = "de",
     ) -> None:
+        """``language`` is the one the core speaks, for the sentences Pebbo has in both."""
         self._store = store
         self._model = model
         self._registry = registry
+        self._language = language
         self._sessions: dict[int, _Session] = {}
 
     def forget(self, phone_id: int) -> None:
@@ -231,7 +238,7 @@ class TextChat:
         session = self._sessions.get(phone_id)
         if session is None or session.pairing != pairing:
             self.forget(phone_id)
-            state = ConversationState(self._store, recognizer=None, by_phone=True)
+            state = ConversationState(self._store, recognizer=None, by_phone=True, language=self._language)
             session = _Session(state, pairing)
             self._sessions[phone_id] = session
 
@@ -266,7 +273,7 @@ class TextChat:
             logger.log(TRANSCRIPT_LEVEL, "App message: {}", text)
             withdraw_if_asked(self._store, person, text)
             if read_request(text).asks:
-                untold_for(self._store).take_too_late(person)  # Asked again, so nothing is left to say.
+                untold_for(self._store).asked_again(person)
             turn = {"role": "user", "content": text}
             messages = [*session.history, turn]
             model = self._model()
