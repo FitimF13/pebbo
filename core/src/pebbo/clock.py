@@ -178,7 +178,11 @@ def _fold_offset_change(local: datetime) -> timedelta:
 
 
 def parse_clock_time(value: str) -> tuple[int, int]:
-    """Read a time of day such as "07:30", "7 Uhr" or "2026-11-22T07:30" as ``(hour, minute)``."""
+    """Read a time of day such as "07:30", "7 Uhr" or "2026-11-22T07:30" as ``(hour, minute)``.
+
+    For the quiet hours in the settings, whose format is HH:MM. It takes the first digits it finds,
+    so what a person or a model says goes through ``pebbo.routines.model.parse_time_of_day``.
+    """
     text = value.strip()
     if "T" in text:
         text = text.split("T", 1)[1]
