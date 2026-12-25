@@ -16,7 +16,6 @@ from __future__ import annotations
 import os
 import threading
 import time
-import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -117,6 +116,12 @@ class PresenceService:
             self._drop_ended()
             return set(self._near)
 
+    def near_voices(self) -> dict[int, int]:
+        """The people who are near, each with the voice epoch they were heard under."""
+        with self._lock:
+            self._drop_ended()
+            return {person_id: self._epochs[person_id] for person_id in self._near}
+
     def last_heard(self, person_id: int) -> float | None:
         with self._lock:
             self._drop_ended()
@@ -135,16 +140,14 @@ class PresenceService:
             listener(event)
 
 
-_services: weakref.WeakKeyDictionary[Store, PresenceService] = weakref.WeakKeyDictionary()
+_SERVICE = "presence"
 _services_lock = threading.Lock()
 
 
 def presence_for(store: Store) -> PresenceService:
     """The presence service of the Pebbo instance that owns this database."""
     with _services_lock:
-        service = _services.get(store)
-        if service is None:
-            # Weak, so this registry never keeps a closed database alive.
-            owner: Store = weakref.proxy(store)
-            service = _services[store] = PresenceService(epoch_of=lambda who: owner.voice_epoch(who))
+        service = store.services.get(_SERVICE)
+        if not isinstance(service, PresenceService):
+            service = store.services[_SERVICE] = PresenceService(epoch_of=store.voice_epoch)
         return service

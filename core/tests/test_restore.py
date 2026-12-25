@@ -230,6 +230,8 @@ def lived_in(database: Path, services: Services) -> SimpleNamespace:
             reason="",
             origin="chat",
             pairing="",
+            routine="",
+            voices=[],
             actor_id=mia.id,
             requester_id=mia.id,
             approver_id=alex.id,
@@ -237,7 +239,6 @@ def lived_in(database: Path, services: Services) -> SimpleNamespace:
             now=now,
             expires_at=now + 9000,
             max_open=5,
-            voice_epoch=None,
         )
         assert approval is not None
         return approval.id
@@ -982,6 +983,26 @@ def test_the_database_of_an_earlier_pebbo_is_brought_up_to_date(
     assert [entry.reminder_id for entry in delivery_for(store).book.outbox(owner.id)] == [told.id]
     store.close()
     assert credentials.run("migrate", into).ok
+
+
+def test_a_held_step_from_before_its_routine_had_a_version_comes_back_closed(
+    database: Path, data_dir: Path, target: Path, into: Path, cli: Cli, services: Services
+) -> None:
+    old = lived_in(database, services)
+    origin = f"routine:{old.active.id}"
+    sql(database, "UPDATE approvals SET origin = ? WHERE id = ?", origin, old.pending)
+    # The table as it was before a request named the version of its routine and the voices behind it.
+    sql(database, "ALTER TABLE approvals DROP COLUMN routine")
+    sql(database, "ALTER TABLE approvals DROP COLUMN voices")
+
+    store = Store(restored_from(cli, data_dir, target, into))
+    found = approval_book(store).approval(old.pending)
+    assert found is not None and (found.origin, found.routine) == (origin, "")
+    assert (found.status, found.arguments) == ("invalid", {})
+    client = local_client(create_app(store=store))
+    url = f"/api/control/approvals/{old.pending}"
+    assert client.post(url, json={"approve": True}).status_code == 409
+    store.close()
 
 
 def test_every_table_of_pebbo_is_known_to_the_restore() -> None:

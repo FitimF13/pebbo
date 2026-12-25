@@ -13,12 +13,11 @@ import contextlib
 import sqlite3
 import threading
 import time
-import weakref
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from loguru import logger
 
@@ -59,7 +58,7 @@ class StateSource(Protocol):
     def subscribe(self, listener: Callable[[StateChange], None]) -> None: ...
 
 
-_sources: weakref.WeakKeyDictionary[Store, list[StateSource]] = weakref.WeakKeyDictionary()
+_SERVICE = "state sources"
 _sources_lock = threading.Lock()
 
 
@@ -69,7 +68,7 @@ def state_sources(store: Store) -> list[StateSource]:
     Shared by the scheduler and the teaching tools, so a dry run sees the same states.
     """
     with _sources_lock:
-        return _sources.setdefault(store, [])
+        return cast(list[StateSource], store.services.setdefault(_SERVICE, []))
 
 
 def approved(store: Store, routine: Routine) -> bool:
@@ -89,11 +88,15 @@ class Firing:
     # Whether the clock alone started it: a time, sunrise or sunset. An owner's approval of a
     # routine covers only such runs, see ``Approvals._routine_covers``.
     by_clock: bool = False
+    # Whose voice made it start, see ``ToolContext.voices``.
+    voices: list[dict[int, int]] = field(default_factory=list)
 
 
 @dataclass
 class _Outcome:
     conditions: list[dict[str, Any]] = field(default_factory=list)
+    # The voices that let the routine run: the one that started it, and those of each condition.
+    voices: list[dict[int, int]] = field(default_factory=list)
     actions: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -151,6 +154,20 @@ class RoutineEngine:
             return state is not None and state.lower() == str(condition["state"]).lower()
         return False
 
+    def _heard(self, condition: dict[str, Any]) -> dict[int, int] | None:
+        """The voices that each fulfil a condition about people at home on their own, with their
+        epochs, or ``None`` for any other condition.
+
+        Ask before checking the condition. Whoever is heard in between is then not among them, and
+        without any voice the condition counts as one whose voices are gone.
+        """
+        if condition["type"] == "someone_home":
+            return self.presence.near_voices()
+        if condition["type"] == "person_home":
+            near, who = self.presence.near_voices(), int(condition["who"])
+            return {who: near[who]} if who in near else {}
+        return None
+
     def runner(self, routine: Routine) -> Person | None:
         """Whose permissions the actions use: the approving owner, otherwise the person who taught it."""
         if routine.approved_by is not None:
@@ -199,9 +216,12 @@ class RoutineEngine:
         """
         moment = moment or clock.now()
         names = Names(self.store, self.store.person(routine.person_id))
-        outcome = _Outcome()
+        outcome = _Outcome(voices=list(firing.voices))
         met = True
         for condition in routine.conditions:
+            heard = self._heard(condition)
+            if heard is not None:
+                outcome.voices.append(heard)
             ok = await self.check(condition, moment)
             outcome.conditions.append({"text": describe_condition(condition, names), "ok": ok})
             met = met and ok
@@ -338,6 +358,7 @@ class RoutineEngine:
                     allowed=allowed,
                     by_clock=firing.by_clock,
                     routine_version=routine.version,
+                    voices=outcome.voices,
                 )
                 result = await self.registry.call(action["tool"], dict(action.get("arguments", {})), context)
                 ended = "no person" if result.outcome == "revoked" else result.outcome
@@ -500,7 +521,8 @@ class RoutineScheduler:
             return None
         person = self.engine.store.person(event.person_id)
         name = person.name if person else "Jemand"
-        return Firing(f"{name} {'kommt' if event.kind == 'arrive' else 'geht'}", event.person_id)
+        text = f"{name} {'kommt' if event.kind == 'arrive' else 'geht'}"
+        return Firing(text, event.person_id, voices=[{event.person_id: event.epoch}])
 
     async def _run(self) -> None:
         while True:

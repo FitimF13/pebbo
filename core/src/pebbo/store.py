@@ -254,6 +254,8 @@ class Store:
         self._lock = threading.Lock()
         # In memory only, like the conversations that compare them.
         self._voice_epochs: dict[int, int] = {}
+        # What else ends with a voice, see ``when_a_voice_ends``.
+        self._voice_ended: list[Callable[[], None]] = []
         # The voice requests rejected since the core started, with the person each one named.
         self._rejected_claims: dict[int, int | None] = {}
         self._memory_generations: dict[int, int] = {}
@@ -265,6 +267,10 @@ class Store:
         self._ended_pairings: dict[int, EndedPairing] = {}
         # The number of each person's newest pairing since the start, however long ago it ended.
         self._newest_pairings: dict[int, int] = {}
+        # Services of this instance that know the database, themselves or through who uses them, by
+        # name. They end with it. A table in their module would keep both for good, even one with
+        # weak keys, because its values hold the key.
+        self.services: dict[str, object] = {}
         # Before an introduction is transcribed we cannot know which name it will mention.
         self._people_revision = 0
         with self._lock:
@@ -429,7 +435,19 @@ class Store:
     def voice_epoch(self, person_id: int) -> int:
         """The voice epoch of a number (see ``Person``), also if nobody has it right now."""
         with self._lock:
-            return self._voice_epochs.get(person_id, 0)
+            return self.voice_epoch_locked(person_id)
+
+    def voice_epoch_locked(self, person_id: int) -> int:
+        """See :meth:`voice_epoch`. Call it with the lock held."""
+        return self._voice_epochs.get(person_id, 0)
+
+    def when_a_voice_ends(self, end: Callable[[], None]) -> None:
+        """Have ``end`` called whenever a voice is deleted, once its epoch is over.
+
+        It is called with the lock held, in the transaction that deletes the voice, so what it
+        ends in the database ends in the same step.
+        """
+        self._voice_ended.append(end)
 
     def reset_voice(self, person_id: int) -> None:
         with self._lock, self._db:
@@ -451,6 +469,8 @@ class Store:
         self._rejected_claims = {
             number: named for number, named in self._rejected_claims.items() if named != person_id
         }
+        for end in self._voice_ended:
+            end()
 
     def add_voice_claim(
         self, claimed_name: str, embedding: np.ndarray, *, revision: int | None = None

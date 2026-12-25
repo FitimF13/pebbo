@@ -149,4 +149,4 @@ An entry that an earlier version stored with such an address stays as it is. Peb
 | Diese Adresse erreicht in Home Assistant alle Entitäten. | The home's Home Assistant has the address `/api/mcp`, or had it when **Als Home Assistant führen** was withdrawn. Change it to end in `/api/mcp/assist` with **Adresse ändern**, then choose **Als Home Assistant führen** again. |
 | Der gespeicherte Zugangstoken gilt nur für die bisherige Adresse. | The address was changed without a token for the new one. Type the token for the new address into the second field of **Adresse ändern**. |
 
-Pebbo logs tool calls with their arguments only at `DEBUG` and never logs tokens.
+At `DEBUG`, Pebbo logs that a tool of an integration is called, with the number of the server and the name of the tool. It never logs the arguments of a call, what the server answered or a token, at any level: an argument can be a code or a name, and an answer the state of a device. An error of a call is logged with its kind only, and errors that the MCP client library reports show their kind and their place in the code, also at `DEBUG`.

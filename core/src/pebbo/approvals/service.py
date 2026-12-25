@@ -22,6 +22,16 @@ the clock alone starts is covered: presence comes from recognised voices and a d
 switched by one, and a voice never approves anything. Approving a routine never hands out the
 owner's rights.
 
+A step of a routine that is held belongs to the run that asked for it. Its request names the
+version of the routine that ran, and counts only while the routine with that number is active in
+exactly that version: not after it was paused, resumed, approved again, changed, deleted or
+replaced by one that got its number. That is checked when the request is made and, with
+everything else an approval is bound to, when a decision arrives and right before the call is sent.
+
+A request that a voice caused, by asking aloud or by its presence letting a routine run, ends with
+that voice: in the database step that deletes it, or at the last check if it was approved already.
+If any of several voices was enough, it ends with the last of them.
+
 An open request ends when the core stops, so a restored backup never brings one back.
 
 The log keeps who asked, who decided and what happened, with the tool and the names of the
@@ -55,7 +65,17 @@ from pebbo.approvals.policy import (
     names,
     tool_default,
 )
-from pebbo.approvals.storage import Approval, ApprovalBook, AuditEntry, Policy, Rule, Status, approval_book
+from pebbo.approvals.storage import (
+    Approval,
+    ApprovalBook,
+    AuditEntry,
+    Policy,
+    Rule,
+    Status,
+    Voices,
+    approval_book,
+    voices_stand,
+)
 from pebbo.routines.model import CLOCK_CONDITIONS, CLOCK_TRIGGERS
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import Person, Store
@@ -180,7 +200,17 @@ class Approvals:
         if actor is None or requester is None:
             self._refused(tool, verdict, None, context.origin, "guest")
             return ToolResult(GUEST, ok=False, outcome="refused")
-        binding = self._bind(tool, arguments, verdict, actor, requester, context.origin, context.pairing)
+        version = context.routine_version if _of_routine(context.origin) else ""
+        # Whose voice is behind it: the person's who asked aloud, or those that let a routine run.
+        voices = context.voices if context.voice_epoch is None else [{actor.id: context.voice_epoch}]
+        if not self._routine_stands(context.origin, version):
+            # The run belongs to a routine that was paused, changed, deleted or replaced since it
+            # started. Nobody could say yes to a request in its name, so none is made.
+            self._refused(tool, verdict, requester.id, context.origin, "routine")
+            return ToolResult(ok=False, outcome="refused")
+        binding = self._bind(
+            tool, arguments, verdict, actor, requester, context.origin, context.pairing, version, voices
+        )
         if binding.approver is None:
             self._refused(tool, verdict, requester.id, context.origin, "no approver")
             return ToolResult(NO_APPROVER, ok=False, outcome="refused")
@@ -196,6 +226,8 @@ class Approvals:
                 reason=verdict.reason,
                 origin=context.origin,
                 pairing=context.pairing,
+                routine=version,
+                voices=voices,
                 actor_id=actor.id,
                 requester_id=requester.id,
                 approver_id=binding.approver.id,
@@ -203,7 +235,6 @@ class Approvals:
                 now=now,
                 expires_at=now + self._lifetime,
                 max_open=MAX_OPEN,
-                voice_epoch=context.voice_epoch,
             )
         except LookupError:
             return ToolResult(ok=False, outcome=REVOKED)
@@ -427,12 +458,26 @@ class Approvals:
             return "person"
         if not self._pairing_stands(approval, requester):
             return "pairing"
+        if not voices_stand(approval.voices, self.store.voice_epoch):
+            # The voice that asked, or all that let the routine run, were deleted since.
+            return "voice"
+        if not self._routine_stands(approval.origin, approval.routine):
+            # Asked for by a run of a routine: that routine must still be active as it ran.
+            return "routine"
         verdict = self._verdict(tool, approval.arguments, devices)
         if verdict.policy != approval.policy:
             # Someone else may be meant to approve now, but only because the call needs something else.
             return "changed"
         binding = self._bind(
-            tool, approval.arguments, verdict, actor, requester, approval.origin, approval.pairing
+            tool,
+            approval.arguments,
+            verdict,
+            actor,
+            requester,
+            approval.origin,
+            approval.pairing,
+            approval.routine,
+            approval.voices,
         )
         if binding.approver is None or binding.approver.id != decider.id:
             return "approver"
@@ -655,6 +700,22 @@ class Approvals:
     def _person(self, person: Person | None) -> Person | None:
         return self.store.person(person.id) if person is not None else None
 
+    def _routine_stands(self, origin: str, version: str) -> bool:
+        """Whether a request from ``origin`` still has behind it what asked for it.
+
+        Always, unless a routine asked. Then the routine with that number must be active and be
+        the version whose run asked. Its number alone could be another routine's by now, and the
+        same routine can have been paused, resumed, approved again or changed since. Without a
+        version nobody can tell, which counts as no.
+        """
+        if not _of_routine(origin):
+            return True
+        number = origin.partition(":")[2]
+        if not version or not number.isdigit():
+            return False
+        routine = routine_book(self.store).routine(int(number))
+        return routine is not None and routine.status == "active" and routine.version == version
+
     def _approver(self, policy: Policy, actor: Person, requester: Person) -> Person | None:
         """Who is meant to approve: the person who asked, if a rule allows that, otherwise the owner.
 
@@ -679,9 +740,11 @@ class Approvals:
         requester: Person,
         origin: str,
         pairing: str,
+        routine: str,
+        voices: Voices,
     ) -> _Binding:
         approver = self._approver(verdict.policy, actor, requester)
-        bound = {
+        bound: dict[str, Any] = {
             "tool": tool.name,
             "source": tool.source,
             "definition": definition(tool, self._info(tool)),
@@ -694,14 +757,24 @@ class Approvals:
             "requester": [requester.id, requester.role],
             "approver": [approver.id, approver.role] if approver is not None else None,
         }
+        if routine:
+            bound["routine"] = routine
+        if voices:
+            bound["voices"] = [sorted(group.items()) for group in voices]
         text = json.dumps(bound, sort_keys=True, ensure_ascii=False, default=str)
         return _Binding(verdict, actor, requester, approver, hashlib.sha256(text.encode()).hexdigest())
 
     # Log ------------------------------------------------------------------
 
     def _expire(self, now: float) -> None:
+        """Close what nobody can approve any more: requests whose time is up, and those of a
+        routine that is no longer active as it ran."""
         for approval in self.book.expire(now):
             self._log("expired", approval)
+        for approval in self.book.pending_of_routines():
+            stands = self._routine_stands(approval.origin, approval.routine)
+            if not stands and self.book.close(approval.id, "invalid", now, outcome="routine"):
+                self._log("invalid", approval, detail="routine")
 
     def _refuse(self, tool: Tool, verdict: Verdict, person: Person | None, origin: str) -> ToolResult:
         """Log a call that is refused and answer it. A call a rule forbids always gets the same answer."""
@@ -732,6 +805,11 @@ class Approvals:
             detail=detail,
             now=self._now(),
         )
+
+
+def _of_routine(origin: str) -> bool:
+    """Whether a call comes from a routine, going by where the code that carried it out says."""
+    return origin.partition(":")[0] == "routine"
 
 
 def _only_by_clock(routine: Routine) -> bool:
