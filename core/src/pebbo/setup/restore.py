@@ -605,7 +605,7 @@ def _guarded(work: Callable[[], None], data_dir: Path, report: Report) -> None:
         work()
     except settings.SettingsError as error:
         message = f"The settings cannot be used, so they cannot be reviewed: {error} {_NOT_RELEASED}"
-        by_hand = f"Correct {data_dir / settings.FILE_NAME}, or let your user read it."
+        by_hand = f"Correct {data_dir / settings.FILE_NAME}."
         fix = f"{replace_unusable(error, data_dir, 'held', by_hand)} Then repeat the command."
         report.items.append(Item("settings", "failed", message, fix))
     except OSError as error:

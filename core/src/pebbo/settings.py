@@ -353,7 +353,9 @@ def _parsed(path: Path, document: Any, exists: bool, replacing: Collection[str] 
     if not isinstance(stored, dict):
         raise SettingsError([f"{FILE_NAME} must be a JSON object with an object named settings."])
     version = document.get("version", VERSION)
-    if not isinstance(version, int) or version > VERSION:
+    if not isinstance(version, int):
+        raise SettingsError([f"The version in {FILE_NAME} must be a whole number."])
+    if version > VERSION:
         update = "Update Pebbo first."
         raise SettingsError([f"{FILE_NAME} was written by a newer Pebbo. {update}"], instead=update)
     values: dict[str, str] = {}
