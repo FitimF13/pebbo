@@ -228,7 +228,7 @@ Pebbo deletes nothing here. `settings.json.bak` is always the file as it was bef
 | `PEBBO_PUBLIC_URL` | `http://<host>:<port>`, with `PEBBO_HOST=0.0.0.0` the detected home network address | Address another instance uses to reach this one |
 | `PEBBO_TIMEZONE` | `Europe/Zurich` | Time zone of the household, for reminders, routines and the calendar |
 | `PEBBO_DECISION_MODEL` | same as `PEBBO_LLM_MODEL` | Ollama model of the action agent that picks tools after every sentence |
-| `PEBBO_QUIET_HOURS` | `22:00-07:00` | Quiet hours: routines do not speak in this window, and reminders go to the phone unless they are urgent or the person set other hours |
+| `PEBBO_QUIET_HOURS` | `22:00-07:00` | Quiet hours: routines do not speak in this window, and reminders go to the phone unless they are urgent or the person set other hours. The only format is `HH:MM-HH:MM` in 24 hours. Other spellings can be read wrongly: `10 pm-7 am` counts as 10:00 to 07:00 |
 | `PEBBO_PRESENCE_AWAY_MINUTES` | `60` | Minutes without hearing a person after which they count as away, for "when I leave" routines, and no longer as at home for reminders |
 | `PEBBO_PRESENCE_NEAR_MINUTES` | `10` | Minutes after a recognised voice during which Pebbo may say that person's reminders out loud, and during which another voice keeps them silent |
 | `PEBBO_LATITUDE`, `PEBBO_LONGITUDE` | none | Location for sunrise and sunset routines, computed locally |
