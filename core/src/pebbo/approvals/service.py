@@ -650,11 +650,13 @@ class Approvals:
         """Who is meant to approve: the person who asked, if a rule allows that, otherwise the owner.
 
         A person confirms their own request only when it runs with their own permissions, their
-        role allows it and they have a phone to confirm on. The owner can use the control centre.
+        role allows it and they have a phone to confirm on, one that has used its access. The owner
+        can use the control centre.
         """
         own = policy == "confirm" and requester.id == actor.id and requester.role in CONFIRMING_ROLES
         if own and (
-            requester.role == "owner" or any(p.person_id == requester.id for p in self.store.phones())
+            requester.role == "owner"
+            or any(p.person_id == requester.id and p.last_seen_at is not None for p in self.store.phones())
         ):
             return requester
         return next((person for person in self.store.people() if person.role == "owner"), None)

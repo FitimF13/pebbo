@@ -16,7 +16,10 @@ export interface PhoneInfo {
   name: string;
 }
 
-/** `POST /api/app/pair`: the phone exchanges the code once for its own token. */
+/**
+ * `POST /api/app/pair`: the phone exchanges the code once for its own token. The pairing stands from
+ * the first request with that token. Without one, the core drops it after two minutes.
+ */
 export interface PairRequest {
   code: string;
   name: string;
@@ -74,19 +77,31 @@ export interface AppNotification {
 }
 
 /** Control centre: `POST /api/control/phones/pairings` */
-export interface NewPhonePairing {
-  id: number;
-  person_id: number;
-  expires_at: number;
+export interface NewPhonePairing extends PhonePairing {
   code: string;
   addresses: string[];
   reachable: boolean;
 }
 
+/** A code that can still be used. */
 export interface PhonePairing {
+  /** Never given to another code. */
   id: number;
   person_id: number;
-  expires_at: number;
+  /** How long the code is still valid, by the core's own measure and not by a clock someone can set. */
+  seconds_left: number;
+}
+
+/**
+ * Why a code is over. `restarted`: the core was restarted. `unfinished`: a phone used the code, but
+ * never confirmed that it got its access, so it is not paired.
+ */
+export type PairingEnd = 'used' | 'expired' | 'replaced' | 'locked' | 'cancelled' | 'restarted' | 'unfinished';
+
+export interface EndedPhonePairing {
+  id: number;
+  person_id: number;
+  reason: PairingEnd;
 }
 
 export interface PairedPhone {
@@ -94,6 +109,7 @@ export interface PairedPhone {
   person_id: number;
   name: string;
   created_at: number;
+  /** `null` until the phone confirmed its pairing with a first request. */
   last_seen_at: number | null;
 }
 
@@ -101,6 +117,8 @@ export interface PairedPhone {
 export interface PhonesResponse {
   phones: PairedPhone[];
   pairings: PhonePairing[];
+  /** The codes that ended in the last minutes, the latest one last: each person's newest code, and replaced ones. */
+  ended: EndedPhonePairing[];
 }
 
 export const DEFAULT_PORT = 8100;

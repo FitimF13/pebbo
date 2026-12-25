@@ -289,11 +289,13 @@ def pairing_of(person: Person, number: int = 1) -> str:
     return f"synthetic-token-{person.id}-{number}"
 
 
-def give_phone(store: Store, person: Person, number: int = 1) -> int:
+def give_phone(store: Store, person: Person, number: int = 1, *, confirmed: bool = True) -> int:
     code = f"synthetic-code-{person.id}-{number}"
     store.create_phone_pairing(person.id, code, time.time() + 60)
     phone = store.redeem_phone_pairing(code, "Testhandy", pairing_of(person, number), 5)
     assert phone is not None
+    if confirmed:
+        store.touch_phone(phone.id)
     return phone.id
 
 
@@ -811,6 +813,18 @@ def test_the_log_and_closed_approvals_hold_no_arguments(world: World, sara: Pers
 
 
 # The owner's rules --------------------------------------------------------------
+
+
+def test_a_phone_that_is_not_confirmed_yet_is_no_phone_to_confirm_on(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    # Its access may have got lost on the way. Then only the owner can still answer.
+    world.rule("confirm", device="Küchenlicht")
+    phone = give_phone(world.store, jonas, confirmed=False)
+    for call, approver in ((ON, sara), (OFF, jonas)):
+        waiting = world.approvals.book.approval(held(world.call(call, {"name": "Küchenlicht"}, person=jonas)))
+        assert waiting is not None and waiting.approver_id == approver.id
+        world.store.touch_phone(phone)
 
 
 def test_a_rule_lets_people_confirm_on_their_own_phone(
@@ -1807,7 +1821,10 @@ class Served:
         pairing = self.control.post("/api/control/phones/pairings", json={"person_id": person.id}).json()
         reply = self.control.post("/api/app/pair", json={"code": pairing["code"], "name": "Testhandy"})
         assert reply.status_code == 200, reply.text
-        return {"Authorization": f"Bearer {reply.json()['token']}"}
+        headers = {"Authorization": f"Bearer {reply.json()['token']}"}
+        # The app does this at once. Until then the phone is none to confirm on.
+        assert self.control.get("/api/app/me", headers=headers).status_code == 200
+        return headers
 
     def network(self, address: str = "192.168.1.40") -> TestClient:
         return TestClient(self.app, client=(address, 50000))

@@ -24,7 +24,7 @@ const household = {
   '/reminders': [
     { id: 9, person_id: 1, text: 'Paket mitnehmen', due_at: new Date(2030, 0, 2, 7, 30).getTime() / 1000, due_text: 'morgen um 07:30' },
   ],
-  '/phones': { phones: [], pairings: [] },
+  '/phones': { phones: [], pairings: [], ended: [] },
   '/devices': [
     { id: 3, name: 'Wohnzimmer', board: 'esp-box-3', status: 'paired', online: true, last_seen_at: 0 },
     { id: 4, name: 'Pebbo', board: 'esp-box-3', status: 'pending', online: false, last_seen_at: null },
@@ -497,7 +497,7 @@ describe('when something goes wrong', () => {
   test('errors of different areas are shown together, each with its own way back', async () => {
     mockCore({
       ...household,
-      '/phones': { phones: [{ id: 5, person_id: 1, name: 'Testhandy', created_at: 0, last_seen_at: null }], pairings: [] },
+      '/phones': { phones: [{ id: 5, person_id: 1, name: 'Testhandy', created_at: 0, last_seen_at: null }], pairings: [], ended: [] },
       'DELETE /devices/3': refuse(500),
       'DELETE /phones/5': refuse(404),
     });

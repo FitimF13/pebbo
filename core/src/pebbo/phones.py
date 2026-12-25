@@ -4,6 +4,7 @@
    six-digit code and a QR code with its address on the home network and the code.
 2. The phone sends the code once to ``POST /api/app/pair`` and gets its own token, bound to
    that person. Only a hash of the token is stored.
+   The first request with this token completes the pairing. Without one, it ends by itself.
 3. Every other ``/api/app/`` route needs ``Authorization: Bearer <token>``. The token is
    checked on every request, so removing a phone in the control centre takes effect at once.
 
@@ -14,6 +15,7 @@ only on this computer. Details: docs/phone.md.
 # No "from __future__ import annotations": FastAPI must see the local Session dependency type.
 import hashlib
 import ipaddress
+import math
 import os
 import secrets
 import socket
@@ -32,7 +34,7 @@ from pebbo.config import ServerConfig
 from pebbo.control_api import MemoryOut, ReminderOut, _memory, _reminder
 from pebbo.delivery import NotPaired, delivery_for
 from pebbo.delivery.api import OutboxItemOut, ReminderNumber, delivery_routes, outbox_item
-from pebbo.store import Person, Phone, Role, Store
+from pebbo.store import PairingEnd, Person, Phone, PhonePairing, Role, Store
 
 if TYPE_CHECKING:
     from pebbo.approvals.service import Approvals
@@ -112,7 +114,14 @@ class PairingIn(BaseModel):
 class PairingOut(BaseModel):
     id: int
     person_id: int
-    expires_at: float
+    # Measured by the core, so the page does not need a clock (decision 163).
+    seconds_left: int
+
+
+class EndedPairingOut(BaseModel):
+    id: int
+    person_id: int
+    reason: PairingEnd
 
 
 class NewPairingOut(PairingOut):
@@ -134,6 +143,8 @@ class PhoneOut(BaseModel):
 class PhonesOut(BaseModel):
     phones: list[PhoneOut]
     pairings: list[PairingOut]
+    # Those that ended in the last minutes, the latest one last. A phone never learns the reason.
+    ended: list[EndedPairingOut]
 
 
 def _phone(phone: Phone) -> PhoneOut:
@@ -146,17 +157,25 @@ def _phone(phone: Phone) -> PhoneOut:
     )
 
 
+def _pairing(pairing: PhonePairing) -> PairingOut:
+    return PairingOut(
+        id=pairing.id, person_id=pairing.person_id, seconds_left=max(0, math.ceil(pairing.seconds_left))
+    )
+
+
 def phone_control_router(store: Store, chat: TextChat | None = None) -> APIRouter:
     """Pairing and removing phones, for the control centre on this computer."""
     router = APIRouter(prefix="/api/control/phones")
 
     @router.get("")
     def phones() -> PhonesOut:
+        # The reasons last, so that whatever these two just ended is among them.
         return PhonesOut(
             phones=[_phone(phone) for phone in store.phones()],
-            pairings=[
-                PairingOut(id=p.id, person_id=p.person_id, expires_at=p.expires_at)
-                for p in store.phone_pairings()
+            pairings=[_pairing(pairing) for pairing in store.phone_pairings()],
+            ended=[
+                EndedPairingOut(id=ended.id, person_id=ended.person_id, reason=ended.reason)
+                for ended in store.ended_phone_pairings()
             ],
         )
 
@@ -171,9 +190,7 @@ def phone_control_router(store: Store, chat: TextChat | None = None) -> APIRoute
         pairing = store.create_phone_pairing(body.person_id, token_hash(code), time.time() + PAIRING_SECONDS)
         addresses, reachable = app_addresses(ServerConfig())
         return NewPairingOut(
-            id=pairing.id,
-            person_id=pairing.person_id,
-            expires_at=pairing.expires_at,
+            **_pairing(pairing).model_dump(),
             code=code,
             addresses=addresses,
             reachable=reachable,
@@ -276,8 +293,10 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
         if phone is None or person is None:
             raise not_paired()
         now = time.time()
-        if phone.last_seen_at is None or now - phone.last_seen_at > _TOUCH_SECONDS:
-            store.touch_phone(phone.id, now)
+        due = phone.last_seen_at is None or now - phone.last_seen_at > _TOUCH_SECONDS
+        # The first request completes a new pairing, unless it ended in this very moment.
+        if due and not store.touch_phone(phone.id, now):
+            raise not_paired()
         # A request with a valid token is a sign of where the phone is (pebbo.delivery).
         reach.app_seen(phone, request)
         return AppSession(phone, person, hashed)
@@ -292,8 +311,11 @@ def app_router(store: Store, chat: TextChat | None = None, approvals: "Approvals
         )
         person = store.person(phone.person_id) if phone is not None else None
         if phone is None or person is None:
+            # The same answer whatever became of the code. Anyone on the home network can ask here,
+            # and must not be told whether a code exists or existed. How long the answer takes is
+            # not evened out: a wrong code is only written down while another one is open.
             raise HTTPException(
-                404, "Dieser Code stimmt nicht oder ist abgelaufen. Erstelle im Kontrollzentrum einen neuen."
+                404, "Dieser Code stimmt nicht oder gilt nicht mehr. Erstelle im Kontrollzentrum einen neuen."
             )
         logger.info("Phone {} paired", phone.id)
         return PairOut(
