@@ -58,7 +58,7 @@ from pebbo.store import QUOTED_SUMMARY, Memory, Person, Reminder, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.memory import SAME_TOPIC, similarity
 from pebbo.tools.registry import GUEST_UNKNOWN, ContextSource, Tool, ToolContext, ToolRegistry, ToolResult
-from pebbo.voice import assistant, summary
+from pebbo.voice import assistant, sentences, summary
 from pebbo.voice.summary import keep_summary
 
 __all__ = ["decisions", "play"]  # Fixtures.
@@ -735,7 +735,7 @@ def test_forget_does_not_report_a_deletion_when_the_fact_changed(monkeypatch: py
 
     monkeypatch.setattr(store, "facts", read)
     context = ToolContext(store, alex)
-    result = asyncio.run(builtin_tools().call("forget", {"what": "Kaffee"}, context))
+    result = asyncio.run(builtin_tools().call("forget", {"what": "Trinkt Kaffee"}, context))
     assert not result.ok and result.outcome != "deleted" and old.text not in result.say
     assert [memory.text for memory in facts(alex.id)] == ["Trinkt Tee"]
 
@@ -1113,7 +1113,7 @@ def test_a_fact_someone_else_stores_under_the_same_words_makes_the_correction_un
         store.add_memory(room.alex.id, "fact", SWEET)
         context = ToolContext(store, room.alex, room.state, origin="voice")
         context.facts_at_decision = store.facts(room.alex.id)
-        assert asyncio.run(registry.call("forget", {"what": "Kaffee"}, context)).ok
+        assert asyncio.run(registry.call("forget", {"what": SWEET}, context)).ok
     store.add_memory(room.alex.id, "fact", SWEET)  # In the control centre, right afterwards.
     before = store.facts(room.alex.id)
     result = asyncio.run(registry.call(*fact(MILK, NAMES[names]), context))
@@ -1229,7 +1229,7 @@ def test_only_a_forgotten_fact_keeps_a_similar_one_from_being_replaced(
     if removed == "replaced":
         assert asyncio.run(registry.call(*fact(NO_HONEY, HONEY), begun[0])).ok
     else:
-        assert asyncio.run(registry.call("forget", {"what": "Honig"}, begun[0])).ok
+        assert asyncio.run(registry.call("forget", {"what": HONEY}, begun[0])).ok
     result = asyncio.run(registry.call(*fact(MILK, HONEY if named else ""), begun[-1]))
     assert result.outcome == "stored"
     if removed == "forgotten":
@@ -1247,7 +1247,7 @@ CINNAMON, NO_CINNAMON = "Trinkt Kaffee mit Zimt", "Trinkt Kaffee ohne Zimt"
 # Three things one decision does: correct the cinnamon, forget the honey, and store the milk.
 THREE_CALLS = {
     "correct": fact(NO_CINNAMON, CINNAMON),
-    "forget": ("forget", {"what": "Honig"}),
+    "forget": ("forget", {"what": HONEY}),
     "milk": fact(MILK),
 }
 
@@ -1283,7 +1283,7 @@ def test_a_fact_the_conversation_forgot_has_no_successor() -> None:
         store.add_memory(room.alex.id, "fact", text)
     context = ToolContext(store, room.alex, room.state, origin="voice")
     context.facts_at_decision = store.facts(room.alex.id)
-    assert asyncio.run(registry.call("forget", {"what": "Kaffee"}, context)).ok
+    assert asyncio.run(registry.call("forget", {"what": SWEET}, context)).ok
     for text in (PLAIN, MILK):
         assert asyncio.run(registry.call(*fact(text, SWEET), context)).outcome == "stored"
     assert sorted(room.facts(room.alex)) == [MILK, PLAIN, SWEET_TEA]
@@ -1361,8 +1361,9 @@ def test_a_sentence_forgets_what_the_one_before_it_stored_meanwhile(decisions: D
         said = await overtaken(room, decisions, [fact(SWEET)], [("forget", {"what": what})])
         name, known = decisions.told[-1]
         assert name == "Alex" and SWEET not in known, "decided before the coffee was stored"
+        assert said == [f"Soll ich «{SWEET}» vergessen?"]
+        assert await room.agree_to_forget(room.alex.id, SWEET) == [f"Okay, vergessen: {SWEET}."]
         assert room.facts(room.alex) == ["Spielt Tennis"], "said before the coffee, and not meant"
-        assert said == [f"Okay, vergessen: {SWEET}."]
 
     scene(talk, decisions)
 
@@ -1881,9 +1882,10 @@ def test_forget_the_last_one_respects_edits_before_the_request(
     before = store.facts(room.alex.id)
     result = asyncio.run(registry.call("forget", {"what": "zuletzt"}, asking))
     if change == "edited before":
-        assert result.ok and result.data == {"text": "Mag Tee"} and not store.facts(room.alex.id)
+        assert result.say == "Soll ich «Mag Tee» vergessen?"
     else:
-        assert not result.ok and store.facts(room.alex.id) == before
+        assert not result.ok and result.outcome != "asked"
+    assert store.facts(room.alex.id) == before
 
 
 @pytest.mark.parametrize("deleted", [False, True])
@@ -1903,17 +1905,22 @@ def test_forget_the_last_one_cannot_take_a_newer_fact(deleted: bool) -> None:
     new = remember("Spielt Tennis")
     assert (old.id == new.id) is deleted
     result = asyncio.run(registry.call("forget", {"what": "zuletzt"}, asking))
-    assert result.ok is not deleted
-    assert room.store.facts(room.sara.id) == [new]
+    if deleted:
+        assert not result.ok and result.outcome != "asked"
+    else:
+        assert result.say == "Soll ich «Mag Kaffee» vergessen?"
+    assert room.store.facts(room.sara.id) == ([new] if deleted else [new, old])
 
 
 def test_removing_someone_else_keeps_the_last_fact_to_forget(decisions: Decisions) -> None:
     async def talk(room: Room) -> None:
         await room.ask(room.alex.id, TENNIS, [])
-        await room.ask(room.sara.id, COFFEE, REMEMBER)
+        await room.ask(room.sara.id, "Merk dir, ich trinke gern Pfefferminztee", REMEMBER)
         assert "Trinkt gern Pfefferminztee" in room.facts(room.sara)
         room.store.remove_person(room.alex.id)
-        await room.ask(room.sara.id, "Vergiss das zuletzt Gespeicherte", [("forget", {"what": "zuletzt"})])
+        said = await room.ask(room.sara.id, "Vergiss das bitte wieder", [("forget", {"what": "zuletzt"})])
+        assert said == ["Soll ich «Trinkt gern Pfefferminztee» vergessen?"]
+        await room.agree_to_forget(room.sara.id, "Trinkt gern Pfefferminztee")
         assert "Trinkt gern Pfefferminztee" not in room.facts(room.sara)
 
     scene(talk, decisions)
@@ -1933,13 +1940,15 @@ def test_a_decision_of_an_ended_conversation_leaves_the_facts_of_the_next_one_al
         room.end()
         # The next conversation has a fact and a sentence of its own.
         fact = room.store.add_memory(room.sara.id, "fact", "Mag Nelkenfalter")
-        room.state.created_memories.append(fact)
+        said = sentences.begin(room.state.sentences, "Merk dir das", room.sara.id)
+        said.note(fact)
+        said.settle()
         turn = room.state.begin_turn({"role": "user", "content": TENNIS})
         deciding.set()
         await room.personal.wait_for_decisions()
         assert "Mag Nelkenfalter" in room.facts(room.sara), "not the last thing they meant"
         assert "Trinkt gern Pfefferminztee" in room.facts(room.sara), "asked for before the end"
-        assert room.state.created_memories == [fact] and not turn.forgets
+        assert said.memories == [fact] and not turn.forgets
 
     scene(talk, decisions)
 

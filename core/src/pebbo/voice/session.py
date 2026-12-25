@@ -24,8 +24,9 @@ from pebbo.people.speaker import (
 )
 from pebbo.presence import presence_for
 from pebbo.routines.talk import RoutineTalk
-from pebbo.store import Memory, Person, Store, VoiceClaim
+from pebbo.store import Person, Store, VoiceClaim
 from pebbo.timers import LocalTimers
+from pebbo.voice.sentences import Sentence, carried_over
 from pebbo.voice.wake import only_a_call, words_of
 
 if TYPE_CHECKING:
@@ -105,8 +106,11 @@ class SpokenTurn:
     voices: list[Voice]
     # Voices of the turn before whose words may have come too late for it, and be in this one.
     late: list[Voice] = field(default_factory=list)
-    # Whether the forget tool ran for this turn.
+    # Whether the forget tool ran for this turn: nothing said until then may be quoted.
     forgets: bool = False
+    # Facts that were corrected in this turn, each as it was before and as it is now. What was said
+    # about them until then is not quoted.
+    corrected: list[tuple[str, str]] = field(default_factory=list)
     # Whom the turn was from when Pebbo handled it, see :meth:`settle`.
     settled: bool = False
     # Whether it held words from before the last conversation ended when Pebbo handled it. Then it
@@ -114,6 +118,8 @@ class SpokenTurn:
     leftovers: bool = False
     acts_for: int | None = None
     surely_from: int | None = None
+    # Its place in the order of what was said, from the moment it is handled.
+    sentence: Sentence | None = None
     # Whether it was given up because the client's session had ended. Then it is never quoted.
     dropped: bool = False
 
@@ -198,6 +204,13 @@ class SpokenTurn:
             return None
         return normalise(np.sum(vectors, axis=0))
 
+    def introduction(self) -> tuple[np.ndarray | None, int | None]:
+        """One unknown voice and the same people throughout every stretch of its introduction."""
+        revisions = {voice.people_revision for voice in (*self.late, *self.voices)}
+        if len(revisions) == 1 and None not in revisions:
+            return self.unknown_voice(), revisions.pop()
+        return None, None
+
     def settle(self, person_id: int | None) -> None:
         """Decide once whom the turn is from, with what is known about its voices right now.
 
@@ -227,13 +240,14 @@ def confirmed(person: Person | None, turn: SpokenTurn | None) -> Person | None:
 
 @dataclass
 class ConversationState:
-    """Tracks the current speaker and the memories created during the conversation."""
+    """Tracks the current speaker and what was said and stored during the conversation."""
 
     store: Store
     recognizer: SpeakerRecognizer | None
     person: Person | None = None
     score: float = 0.0
-    created_memories: list[Memory] = field(default_factory=list)
+    # What was said, in this order, with the memories stored because of it.
+    sentences: list[Sentence] = field(default_factory=list)
     # What the memory tools stored and removed in this conversation, oldest first.
     memory_changes: list[MemoryChange] = field(default_factory=list)
     people_in_conversation: set[int] = field(default_factory=set)
@@ -358,9 +372,13 @@ class ConversationState:
             self.person, self.score = None, 0.0
         if self.history_owner in ended:
             self.history_owner = None
+        # Their sentences stay as nobody's, so that "das" does not skip them and mean something older.
+        for sentence in self.sentences:
+            if sentence.person_id in ended:
+                sentence.person_id = None
         # Numbers of deleted facts come back as well.
-        self.created_memories = [m for m in self.created_memories if m.person_id not in ended]
-        self.memory_changes = [c for c in self.memory_changes if c.person_id not in ended]
+        # In place, because the decisions under way hold this list.
+        self.memory_changes[:] = [c for c in self.memory_changes if c.person_id not in ended]
 
     def awaits_confirmation(self) -> bool:
         """Whether a voice request made in this conversation is still open."""
@@ -428,15 +446,6 @@ class ConversationState:
         if latest:
             self._voices, self._late = [], []
 
-    def introduction(self) -> tuple[np.ndarray | None, int | None]:
-        """One unknown voice and the same people throughout every stretch of its introduction."""
-        if self.turns:
-            turn = self.turns[-1]
-            revisions = {voice.people_revision for voice in (*turn.late, *turn.voices)}
-            if len(revisions) == 1 and None not in revisions:
-                return turn.unknown_voice(), revisions.pop()
-        return None, None
-
     def begin_turn(self, message: dict[str, Any]) -> SpokenTurn:
         """Tie the voices heard since the last turn to this one."""
         if not (self.turns and self.turns[-1].message is message):
@@ -473,6 +482,7 @@ class ConversationState:
                     continue
                 copy["confirmed"] = turn is not None and not turn.dropped and turn.spoken_by(person_id)
                 copy["forgets"] = turn is not None and turn.forgets
+                copy["corrected"] = list(turn.corrected) if turn is not None else []
             marked.append(copy)
         return marked[::-1]
 
@@ -694,9 +704,12 @@ class ConversationState:
         if self.person is not None:
             since.add(self.person.id)
         self.people_in_conversation &= since
-        self._epochs = {person_id: epoch for person_id, epoch in self._epochs.items() if person_id in since}
-        self.created_memories.clear()
-        self.memory_changes.clear()
+        self.sentences = carried_over(self.sentences)
+        # Whose sentences are still open: deleting their voice from now on also ends those.
+        kept = since | {sentence.person_id for sentence in self.sentences}
+        self._epochs = {person_id: epoch for person_id, epoch in self._epochs.items() if person_id in kept}
+        # A new list: the decisions still under way keep the one of their own conversation.
+        self.memory_changes = []
         self.claims.clear()
         self.last_utterance = ""
         self.history_owner = None

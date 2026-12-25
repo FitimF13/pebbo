@@ -124,7 +124,7 @@ A reminder is said to one person, and whoever speaks next may be someone else. S
   - With any other stop word ("nein", "warte", "stopp"), however long the text is, Pebbo stops what it was doing.
   - With other words nobody knows who said what. Pebbo then gives up an action that was not sent yet, and asks for the whole sentence again if a request follows within 5 seconds.
 
-  What someone says over a reminder without its words is an ordinary turn of theirs. Speech that never got a transcript counts as speech over the reminder until nobody has spoken for 5 seconds.
+  Stopping the reminder does not interrupt the handling of what the person says, also if the stop gets through late on a busy computer. A very late one can still cut off an answer that Pebbo has begun by then. The person's words stay in the conversation. What someone says over a reminder without its words is an ordinary turn of theirs. Speech that never got a transcript counts as speech over the reminder until nobody has spoken for 5 seconds.
 - When speech synthesis fails, the connected PC app is told "Speech synthesis failed" and, where it is known, the type of the error, never its message.
 
 ### Restarts and failures
@@ -197,7 +197,7 @@ Push notifications are not built yet. The router reports every change of an outb
 
 ## Tests
 
-`core/tests/test_private_speech.py` runs reminders through the whole conversation pipeline, while Pebbo answers early and an action, a confirmation or a question is still to come. It also covers a stop, a yes or other words mixed with the reminder's echo, a reminder that holds a stop word itself, transcripts that come late and noise that never gets one.
+`core/tests/test_private_speech.py` runs reminders through the whole conversation pipeline, while Pebbo answers early and an action, a confirmation or a question is still to come. It also covers a stop, a yes or other words mixed with the reminder's echo, a reminder that holds a stop word itself, transcripts that come late, a stop that comes late and noise that never gets a transcript.
 
 `core/tests/test_reminder_time.py` sets reminders through the tool registry around changes of the clocks by an hour and by half an hour, and follows them through the database, a restart and the router with a fake clock. It checks how each occurrence of a repeated time is confirmed and how close reminders on either side are kept separate. It also covers refused times, offsets, both ends of the range, invalid input, guests and cancelling.
 

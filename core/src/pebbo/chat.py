@@ -150,14 +150,18 @@ def _answers(name: str, result: ToolResult) -> bool:
         return False
     if name in ("delete_event", "cancel_reminder"):
         return not result.ok
+    if name == "forget":
+        return result.outcome == "asked"
     return name in ROUTINE_TOOLS or (result.ok and result.outcome in ANSWERING_OUTCOMES)
 
 
 def _open_note(state: ConversationState, person: Person) -> str:
-    """Says that a routine still waits for a yes, so silence is never mistaken for success."""
+    """Says that something still waits for a yes, so silence is never mistaken for success."""
     question = state.routines.open(person.id)
     if question is None:
         return ""
+    if question.kind == "forget":
+        return f"Den Eintrag «{question.text}» habe ich nicht vergessen."
     if question.kind == "delete":
         return f"Die Routine «{question.name}» ist nicht gelöscht."
     return f"Die Routine «{question.name}» ist noch nicht gespeichert."
