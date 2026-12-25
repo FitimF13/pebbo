@@ -280,24 +280,29 @@ class ToolContext:
         control centre is not what this sentence was about. A decision that outlasts its
         conversation still goes by that conversation, never by the next one.
         """
-        if self.person is None:
-            return []
-        voice = (self.person.id, self.person.voice_epoch)
         return [
             change
             for change in self._changes
-            if self._taken_up < change.at
-            and change.asked <= self._taken_up
-            and (change.person_id, change.epoch) == voice
+            if self._taken_up < change.at and change.asked <= self._taken_up and self._same_voice(change)
         ]
 
-    def replaced_here(self) -> list[Memory]:
-        """The facts this very decision has already put another one in the place of."""
-        return [
-            change.removed
-            for change in self._own_changes()
-            if change.asked == self._taken_up and change.stored is not None and change.removed is not None
-        ]
+    def replaced(self) -> tuple[list[Memory], list[Memory]]:
+        """The speaker's facts that this conversation put another one in the place of: those that this
+        very decision replaced, and those of the sentences before it."""
+        here: list[Memory] = []
+        before: list[Memory] = []
+        for change in self._changes:
+            if change.stored is None or change.removed is None or not self._same_voice(change):
+                continue
+            if change.asked == self._taken_up:
+                here.append(change.removed)
+            elif change.asked < self._taken_up:
+                before.append(change.removed)
+        return here, before
+
+    def _same_voice(self, change: MemoryChange) -> bool:
+        person = self.person
+        return person is not None and (change.person_id, change.epoch) == (person.id, person.voice_epoch)
 
     def facts_in_view(self) -> tuple[list[Memory], list[Memory]] | None:
         """The facts this decision may take for known, newest first, and those the conversation

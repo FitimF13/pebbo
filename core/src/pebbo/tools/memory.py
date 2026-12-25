@@ -26,6 +26,10 @@ NOTHING_FORGOTTEN = "Aus deinem Gedächtnis habe ich nichts gelöscht."
 ONE_AT_A_TIME = "Sag mir bitte in einem eigenen Satz, was ich vergessen soll."
 # Added when an earlier sentence may be meant that was not stored (yet), so the same words do not help.
 ASK_FIRST = "Frag mich, was ich über dich weiss, und sag mir dann mit diesen Worten, was ich vergessen soll."
+# Said when the sentence asks to forget a statement that was corrected in this conversation.
+ALREADY_REPLACED = "Das habe ich in diesem Gespräch schon ersetzt."
+# Said when it asks to forget a statement, and what is stored about it says the opposite.
+NOT_STORED_SO = "Das habe ich so nicht gespeichert."
 # Said when a stored fact may no longer hold, but it is not clear that it does or which one. It is
 # just as true when the person meant no correction, and beside what else happened in the turn.
 UNCLEAR_OLD_FACT = "Dafür habe ich keinen bisherigen Eintrag geändert."
@@ -317,12 +321,13 @@ def _to_delete(
     ``gone`` are facts that the same decision has already corrected. They can still be the ones that
     are meant, and of two that fit equally they are. ``remembers`` is what it remembers, stored by
     now or not. None of that is meant, and no fact that fits the words less well goes in its place.
+    The same holds for a fact that says the opposite of what is to be forgotten (decision 167).
     """
     facts = [m for m in (*gone, *facts) if request.permits(m.text)]
     about = [m for m in facts if request.covers(m.text)]
     named_in_sentence = request.names_topic and not request.everything
     fitting = about if about or named_in_sentence else facts
-    candidates = [m for m in fitting if not _said(m, remembers)]
+    candidates = [m for m in fitting if not _said(m, remembers) and not request.contradicts(m.text)]
     if last is not None:
         best = last if last in candidates else None
     else:
@@ -349,6 +354,20 @@ def _to_delete(
     if request.protects(best.text) or any(covered < request.covers(m.text) for m in about):
         return None
     return best
+
+
+def _was_replaced(request: Request, replaced: Sequence[Memory], target: Memory | None) -> bool:
+    """Whether the sentence means a fact that was corrected before it rather than ``target``.
+
+    The words the agent chose do not count here. It only sees what stands now.
+    """
+    rival = request.covers(target.text) if target is not None else frozenset[str]()
+    return any(
+        rival < request.covers(old.text)
+        and request.means(old.text)
+        and not (request.contradicts(old.text) or request.protects(old.text))
+        for old in replaced
+    )
 
 
 def _withdraw_quotes(context: ToolContext, person: Person) -> None:
@@ -384,7 +403,8 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         facts = view[0] if view is not None else store.facts(person.id)
         # What the same decision remembers is not to be forgotten, unless the call gives its very text.
         remembers = [text for text in context.remembers if not same_fact(text, what)]
-        gone = [m for m in context.replaced_here() if not _said(m, [fact.text for fact in facts])]
+        standing = [fact.text for fact in facts]
+        gone, before = ([m for m in some if not _said(m, standing)] for some in context.replaced())
         last, certain = context.last_stored()
         bare = what.lower() in _LAST or not subject_words(what)
         if bare:
@@ -400,6 +420,10 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
                 certain = certain and target == last
             else:
                 certain = target is None or not context.sentence.may_mean_newer(person.id, target, request)
+        if target not in gone and _was_replaced(request, before, target):
+            return ToolResult(ALREADY_REPLACED, ok=False, outcome="missing", data={"what": what})
+        if target is None and any(request.contradicts(m.text) for m in facts):
+            return ToolResult(NOT_STORED_SO, ok=False, outcome="missing", data={"what": what})
         if target is None or not certain:
             if target is not None and request.means(target.text):
                 return _nothing_forgotten(what, ASK_FIRST)
