@@ -39,15 +39,17 @@ def _serve() -> int:
     from pebbo.access import SERVER_OPTIONS
     from pebbo.app import create_app
     from pebbo.config import ServerConfig, VoiceConfig
+    from pebbo.languages import DEFAULT
     from pebbo.logs import configure_logging
     from pebbo.models_router import ComputeDevice, ModelRouter
     from pebbo.people.speaker import MODEL_FILE, SpeakerRecognizer
     from pebbo.reminders import ReminderScheduler
+    from pebbo.restored import NotReleased
     from pebbo.runtime import disable_onnxruntime_telemetry
     from pebbo.setup.report import redact
     from pebbo.store import Store, default_data_dir
     from pebbo.voice import actions, assistant, models
-    from pebbo.voice.models import preload
+    from pebbo.voice.models import UnusableSpeechModelError, preload
     from pebbo.voice.ollama_setup import warm_up
     from pebbo.voice.pipeline import VoiceServices
 
@@ -60,6 +62,9 @@ def _serve() -> int:
     data_dir = default_data_dir()
     try:
         store = Store(data_dir / "pebbo.sqlite3")
+    except NotReleased as error:
+        logger.error("{}", error)
+        return 1
     except (OSError, sqlite3.Error) as error:
         logger.error("Pebbo cannot open its database ({}). Run 'pebbo doctor'.", type(error).__name__)
         return 1
@@ -78,11 +83,18 @@ def _serve() -> int:
     router.refresh()
     services = VoiceServices(voice_config, store, ReminderScheduler(store), recognizer, router=router)
     logger.info("Data is stored in {}", data_dir)
+    language = voice_config.speech_language
+    if language.code != DEFAULT:
+        logger.warning("Speech is set to {}, but Pebbo still answers in German.", language.name)
     logger.info("Loading speech models and the language model")
     try:
-        preload(*services.speech, "german")
+        preload(services.speech, language, voice_config.tts_voice)
         device = router.current()
         warm_up(device.base_url, device.model)
+    except UnusableSpeechModelError as error:
+        logger.error("{}", error)
+        store.close()
+        return 1
     except Exception as error:
         logger.debug("Loading the models failed\n{}", redact(traceback.format_exc()))
         logger.error("Pebbo cannot load its models ({}). Run 'pebbo doctor'.", type(error).__name__)
@@ -90,7 +102,7 @@ def _serve() -> int:
         return 1
     logger.info("Warming up, so the first answer is as fast as the next")
     try:
-        models.warm_up(services.speech, voice_config.language, "german", voice_config.tts_voice)
+        models.warm_up(services.speech, language, voice_config.tts_voice)
         # The same model decides and answers on another compute device (see run_conversation).
         decider = (voice_config.decision_model if device.id == 0 else "") or device.model
         actions.warm_up(device.base_url, decider, services.registry.schemas())
@@ -124,6 +136,10 @@ def _download_models() -> int:
     from pebbo.store import default_data_dir
 
     config, data_dir = VoiceConfig(), default_data_dir()
+    _check_speech_choice(config)
+
+    from pebbo.voice.models import UnusableSpeechModelError
+
     try:
         _download_speech_models(config)
         target = data_dir / "models" / MODEL_FILE
@@ -131,6 +147,9 @@ def _download_models() -> int:
             print("Downloading the speaker recognition model (CAM++, Apache-2.0) from GitHub ...")
             netguard.allow(SPEAKER_MODEL_HOSTS)
             download(MODEL_URL, target)
+    except UnusableSpeechModelError as error:
+        print(error)
+        return 1
     except Exception as error:
         # The message could quote paths or addresses, so only name the kind of error.
         print(
@@ -147,20 +166,32 @@ def _download_models() -> int:
     return 0
 
 
-def _download_speech_models(config: VoiceConfig) -> None:
-    from pebbo.setup.report import redact
-    from pebbo.voice.models import preload, speech_model
+def _speech(config: VoiceConfig) -> tuple[str, str, str]:
+    from pebbo.hardware import speech_model
 
-    speech = speech_model(
+    return speech_model(
         config.whisper_model, config.whisper_device, config.whisper_compute_type, config.whisper_cpu_model
     )
+
+
+def _check_speech_choice(config: VoiceConfig) -> None:
+    """Refuse a model or voice that does not fit the language before anything is downloaded."""
+    from pebbo.setup.home import SetupError
+    from pebbo.setup.speech import mismatch
+
+    if problem := mismatch(config.speech_language, _speech(config), config.tts_voice, download=True):
+        message, setting = problem
+        raise SetupError(f"{message} Nothing was downloaded. Choose another one, for example {setting}.")
+
+
+def _download_speech_models(config: VoiceConfig) -> None:
+    from pebbo.setup.report import redact
+    from pebbo.voice.models import preload
+
+    speech, language = _speech(config), config.speech_language
     whisper = redact(speech[0])
-    print(f"Downloading Whisper '{whisper}' and the German Pocket TTS model from Hugging Face ...")
-    preload(*speech, "german")
-
-    from pocket_tts import TTSModel
-
-    TTSModel.load_model(language="german").get_state_for_audio_prompt(config.tts_voice)
+    print(f"Downloading Whisper '{whisper}' and the {language.name} Pocket TTS model from Hugging Face ...")
+    preload(speech, language, config.tts_voice)
 
 
 def _setup(arguments: argparse.Namespace, data_dir: Path) -> int:
@@ -186,15 +217,18 @@ def _setup(arguments: argparse.Namespace, data_dir: Path) -> int:
 
 def _doctor(arguments: argparse.Namespace, data_dir: Path) -> int:
     _local_only()
-    from pebbo import settings
+    from pebbo import restored, settings
     from pebbo.setup.doctor import run_doctor
     from pebbo.setup.home import managed_home_stack
 
     invalid = settings.invalid_variables(os.environ)
-    for variable in invalid:  # Reported, and set aside so the other checks can still run.
+    for variable in invalid:  # Reported, and set aside so the configuration can be read at all.
         del os.environ[variable]
-    with contextlib.suppress(settings.SettingsError):  # The doctor reports it and uses the defaults.
-        settings.apply(settings.load(data_dir).values, os.environ)
+    if not restored.is_work_directory(data_dir):
+        # The doctor reports unusable settings. It then checks nothing that depends on a setting,
+        # so the defaults that are left here stand in for nothing the owner configured.
+        with contextlib.suppress(settings.SettingsError):
+            settings.apply(settings.load(data_dir).values, os.environ)
     report = run_doctor(data_dir, os.environ, list(invalid.values()), managed_home_stack())
     print(report.as_json() if arguments.json else report.as_text())
     return 0 if report.ok else 1
@@ -211,16 +245,51 @@ def _secrets(arguments: argparse.Namespace, data_dir: Path) -> int:
 
 def _backup(arguments: argparse.Namespace, data_dir: Path) -> int:
     _local_only()
-    from pebbo.setup import backup
+    from pebbo.setup import backup, restore
 
-    if arguments.action == "create":
-        report = backup.create(
-            data_dir, arguments.file, os.environ, arguments.password_file, dry_run=arguments.dry_run
-        )
+    action, file = arguments.action, arguments.file
+    _check_backup_arguments(arguments)
+    if action == "create":
+        report = backup.create(data_dir, file, os.environ, arguments.password_file, dry_run=arguments.dry_run)
+    elif action == "verify":
+        report = backup.verify(data_dir, file, arguments.password_file)
+    elif action == "restore":
+        report = restore.restore(file, arguments.into, arguments.password_file, dry_run=arguments.dry_run)
+    elif action == "review":
+        if not (backup.at_terminal(sys.stdin) and backup.at_terminal(sys.stdout)):
+            from pebbo.setup.home import SetupError
+
+            raise SetupError(
+                "This review is private. The owner must run it in their own terminal without redirection. "
+                "Do not send the report or the release code to a chat or an agent."
+            )
+        report = restore.review(data_dir, os.environ)
     else:
-        report = backup.verify(data_dir, arguments.file, arguments.password_file)
+        report = restore.release(data_dir, arguments.reviewed, arguments.without)
     print(report.as_json() if arguments.json else report.as_text())
     return 0 if report.ok else 1
+
+
+def _check_backup_arguments(arguments: argparse.Namespace) -> None:
+    """Refuse an option that the action would ignore, and name the one it needs."""
+    from pebbo.setup.home import SetupError
+
+    action = arguments.action
+    on_file = action in ("create", "verify", "restore")
+    if on_file and arguments.file is None:
+        raise SetupError(f"{action} needs the backup file.")
+    if not on_file and arguments.file is not None:
+        raise SetupError(f"{action} takes no file. Name the restored directory with --data-dir.")
+    if action == "restore" and (arguments.into is None or arguments.data_dir is not None):
+        raise SetupError("restore needs --into with a new directory, and never writes to --data-dir.")
+    if action == "release" and arguments.reviewed is None:
+        raise SetupError("release needs --reviewed with the code that 'pebbo backup review' shows.")
+    if action != "restore" and arguments.into is not None:
+        raise SetupError("--into belongs to restore.")
+    if action != "release" and (arguments.reviewed is not None or arguments.without):
+        raise SetupError("--reviewed and --without belong to release.")
+    if not on_file and (arguments.password_file is not None or arguments.dry_run):
+        raise SetupError(f"{action} takes neither --password-file nor --dry-run.")
 
 
 def _check_configuration() -> None:
@@ -304,17 +373,28 @@ def _parser() -> argparse.ArgumentParser:
         help="migrate: back up, then encrypt credentials stored by an earlier version. rotate: use a new key",
     )
     secrets.add_argument("--dry-run", action="store_true", help="Show what would change and stop")
-    backup = commands.add_parser("backup", help="Make an encrypted backup of this instance or check one")
+    backup = commands.add_parser("backup", help="Make, check or restore an encrypted backup")
     backup.add_argument(
         "action",
-        choices=("create", "verify"),
-        help="create: write a new backup file. verify: check a backup file and change nothing",
+        choices=("create", "verify", "restore", "review", "release"),
+        help="create: write a new backup file. verify: check a backup file and change nothing. "
+        "restore: put a backup into a new directory. review: show what to look at in a restored "
+        "instance. release: let it be used after the review",
     )
-    backup.add_argument("file", type=Path, metavar="FILE", help="The backup file")
+    backup.add_argument(
+        "file", type=Path, nargs="?", metavar="FILE", help="The backup file (create, verify, restore)"
+    )
+    backup.add_argument("--into", type=Path, metavar="DIR", help="New directory for restore")
+    backup.add_argument("--reviewed", metavar="CODE", help="The code that review shows, for release")
+    backup.add_argument(
+        "--without", action="append", default=[], metavar="ENTRY", help="Entry of the review to leave out"
+    )
     backup.add_argument(
         "--password-file", type=Path, metavar="FILE", help="File with the password, instead of typing it"
     )
-    backup.add_argument("--dry-run", action="store_true", help="Show what create would do and stop")
+    backup.add_argument(
+        "--dry-run", action="store_true", help="Show what create or restore would do and stop"
+    )
     serve = commands.add_parser("serve", help="Run the core with the voice pipeline")
     download = commands.add_parser("download-models", help="Download speech models once (needs internet)")
     for command in (setup, doctor, secrets, backup):
@@ -329,8 +409,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         # A Windows console may not know every character of an instance name.
         sys.stdout.reconfigure(errors="backslashreplace")
     arguments = _parser().parse_args(argv)
-    from pebbo import settings
+    from pebbo import restored, settings
     from pebbo.setup.home import SetupError
+    from pebbo.setup.install import DATABASE, after_refusal
     from pebbo.setup.report import redact
     from pebbo.store import default_data_dir
 
@@ -344,12 +425,48 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _secrets(arguments, data_dir)
         if arguments.command == "backup":
             return _backup(arguments, data_dir)
+        database = data_dir / DATABASE
+        new_place = not data_dir.exists()
+        standing = restored.standing(database)
+        # Even checking web_dist can reach another computer. Recover before loading any old settings.
+        if arguments.command == "serve" and standing in ("interrupted", "unreadable"):
+            if standing == "interrupted":
+                standing = restored.standing(database, recover=True)
+            if standing != "free":
+                print(f"pebbo serve: {restored.why_not(standing)}", file=sys.stderr)
+                return 1
+        if standing != "free":
+            raise SetupError(restored.why_not(standing))
+        # Read before this directory becomes the usual one, so what a refusal advises still names it.
+        stored = settings.load(data_dir).values if not new_place else {}
         os.environ["PEBBO_DATA_DIR"] = str(data_dir)
-        settings.apply(settings.load(data_dir).values, os.environ)
+        if new_place:
+            taken = "The data directory appeared during startup. Run 'pebbo doctor' first."
+            if data_dir.exists():
+                raise SetupError(taken)
+        else:
+            settings.apply(stored, os.environ)
         _check_configuration()
+        if new_place:
+            # A restore cannot replace a directory. Claim the name before any download or startup
+            # work, even when the first operation (such as fetching speech models) uses only a cache.
+            try:
+                data_dir.mkdir(mode=0o700, parents=True)
+            except FileExistsError:
+                raise SetupError(taken) from None
+            except OSError:
+                raise SetupError(
+                    "Cannot create the data directory. Check its parent and permissions."
+                ) from None
         return _serve() if arguments.command == "serve" else _download_models()
     except (settings.SettingsError, SetupError) as error:
-        problems, code = getattr(error, "problems", [str(error)]), 2
+        problems, code = list(getattr(error, "problems", [str(error)])), 2
+        if isinstance(error, settings.SettingsError):
+            call = getattr(arguments, "set", ()), getattr(arguments, "unset", ())
+            preview = bool(getattr(arguments, "dry_run", False))
+            advice = after_refusal(error, data_dir, *call, preview=preview)
+            if advice not in str(error):  # Some problems already say it, and there may be none.
+                problems.append(advice)
     except Exception as error:
         if arguments.command not in ("setup", "doctor", "secrets", "backup"):
             raise

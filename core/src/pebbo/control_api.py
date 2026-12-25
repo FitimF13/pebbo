@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from pebbo import clock
 from pebbo.delivery import delivery_for
 from pebbo.people.speaker import merged
-from pebbo.store import Device, Memory, Person, Reminder, Role, Store, VoiceClaim
+from pebbo.store import ClaimAnswer, Device, Memory, Person, Reminder, Role, Store, VoiceClaim
 
 
 class PersonOut(BaseModel):
@@ -133,6 +133,19 @@ def _claim(claim: VoiceClaim) -> VoiceClaimOut:
     )
 
 
+# Why a voice was not linked. The control centre translates these (``apps/web/src/i18n/core.ts``).
+_CLAIM_REFUSED: dict[ClaimAnswer, tuple[int, str]] = {
+    "no_person": (404, "Diese Person gibt es nicht."),
+    "gone": (404, "Diese Anfrage gibt es nicht mehr."),
+    "other_person": (409, "Diese Anfrage gilt für eine andere Person."),
+    "outdated": (
+        409,
+        "Diese Anfrage ist zu alt. Lehne sie ab. Die Person stellt sich danach einfach noch einmal vor.",
+    ),
+    "voice_off": (400, "Stimmerkennung ist für diese Person ausgeschaltet."),
+}
+
+
 def _device(device: Device) -> DeviceOut:
     from pebbo.devices.gateway import is_online
 
@@ -214,23 +227,10 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
 
     @router.post("/voice-claims/{claim_id}/confirm", status_code=204)
     def confirm_claim(claim_id: int, body: ConfirmClaim) -> None:
-        # The store decides in one step with what it holds then. What this page showed, which
-        # person had the number before and what was switched on again in between count for nothing.
+        # The store decides by what it holds at that moment, not by what the page showed.
         answer = store.confirm_voice_claim(claim_id, body.person_id, merged)
-        if answer == "no_person":
-            raise HTTPException(404, "Diese Person gibt es nicht.")
-        if answer == "voice_off":
-            raise HTTPException(400, "Stimmerkennung ist für diese Person ausgeschaltet.")
-        if answer == "gone":
-            raise HTTPException(404, "Diese Anfrage gibt es nicht mehr.")
-        if answer == "other_person":
-            raise HTTPException(409, "Diese Anfrage gilt für eine andere Person.")
-        if answer == "outdated":
-            raise HTTPException(
-                409,
-                "Diese Anfrage gilt für diese Person nicht mehr. Wer es war, stellt sich Pebbo bitte "
-                "noch einmal vor.",
-            )
+        if answer != "linked":
+            raise HTTPException(*_CLAIM_REFUSED[answer])
 
     @router.delete("/voice-claims/{claim_id}", status_code=204)
     def reject_claim(claim_id: int) -> None:

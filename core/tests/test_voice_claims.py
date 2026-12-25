@@ -1,9 +1,10 @@
 """Open requests to link a voice end with the consent they were made under (decision 129).
 
-A voice that is reset, switched off or removed with its profile takes every request for that
-person with it, and nothing brings one back: no page that still shows it, no late confirmation,
-no number the database gave away again, no switching on again and no restart. All people are
-made up, every voice is a vector of made-up numbers, and each database is created by its test.
+A voice that is reset, switched off or removed with its profile takes every request with it that
+could be confirmed for that person, and nothing brings one back: no page that still shows it, no
+late confirmation, no number the database gave away again, no switching on again and no restart.
+All people are made up, every voice is a vector of made-up numbers, and each database is created
+by its test.
 """
 
 import asyncio
@@ -17,13 +18,12 @@ import pytest
 from clients import local_client
 from fastapi.testclient import TestClient
 
-import pebbo.store
 from pebbo.app import create_app
 from pebbo.people.speaker import merged, normalise
-from pebbo.store import Person, Store
+from pebbo.store import EARLIER_CLAIMS, Person, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext, ToolResult
-from pebbo.voice.session import ConversationState
+from pebbo.voice.session import ConversationState, SpokenTurn, Voice
 
 # How a person's consent to their stored voice can end. "replaced" removes the profile and gives
 # its number to someone new, "off and on" switches voice recognition back on right away.
@@ -31,7 +31,7 @@ WAYS = ["voice reset", "voice off", "off and on", "removed", "replaced"]
 CLAIMS = "/api/control/voice-claims"
 PEOPLE = "/api/control/people"
 
-# The schema of an instance from before withdrawals were counted, reduced to the tables used here.
+# The tables of an earlier version that this file uses. They are the same today.
 EARLIER_SCHEMA = """
 CREATE TABLE people (
     id INTEGER PRIMARY KEY,
@@ -92,13 +92,6 @@ def confirm(store: Store, claim_id: int, person_id: int) -> str:
     return store.confirm_voice_claim(claim_id, person_id, merged)
 
 
-def refusal(now: Person | None, how: str, otherwise: str) -> str:
-    """Why a confirmation for the number is refused after its voice ended in this way."""
-    if now is None:
-        return "no_person"
-    return "voice_off" if how == "voice off" else otherwise
-
-
 def samples(store: Store, person_id: int) -> int:
     """How many voice samples the database holds for this number, also while recognition is off."""
     database, lock = store.extension("")
@@ -133,39 +126,27 @@ def open_names(store: Store) -> list[str]:
 
 
 @pytest.mark.parametrize("how", WAYS)
-def test_a_withdrawn_voice_takes_its_open_requests_along(store: Store, how: str) -> None:
+def test_a_withdrawn_voice_takes_every_request_along_that_could_be_hers(store: Store, how: str) -> None:
     alex = store.add_person("Alex", "owner")
     sara = store.add_person("Sara", "adult")
     hers = store.add_voice_claim("Sara", voice(1))
     his = store.add_voice_claim("Alex", voice(2))
+    # Nobody is called Kim, so the control centre lets someone choose the profile, also Sara's.
     nobodys = store.add_voice_claim("Kim", voice(3))
     assert hers.person_id == sara.id and nobodys.person_id is None
 
     now = end(store, sara, how)
 
-    assert open_names(store) == ["Alex", "Kim"], "only her own request is gone"
-    # A page that still shows the request, or a confirmation that arrives late, names its number.
-    assert confirm(store, hers.id, sara.id) == refusal(now, how, "gone")
-    assert samples(store, sara.id) == 0
-    # The others are untouched: a request counts for the person it was made for.
+    assert open_names(store) == ["Alex"]
+    # A page that still shows the requests, or a confirmation that arrives late, names a number.
+    for claim in (hers, nobodys):
+        for person in (sara, alex):
+            gone = "no_person" if now is None and person is sara else "gone"
+            assert confirm(store, claim.id, person.id) == gone
+    assert samples(store, sara.id) == samples(store, alex.id) == 0
+    # A request in someone else's name is untouched. It can never become hers.
+    assert confirm(store, his.id, sara.id) == ("no_person" if now is None else "other_person")
     assert confirm(store, his.id, alex.id) == "linked" and samples(store, alex.id) == 1
-    assert open_names(store) == ["Kim"]
-
-
-@pytest.mark.parametrize("how", WAYS)
-def test_an_earlier_request_never_reaches_the_number_whoever_is_chosen(store: Store, how: str) -> None:
-    alex = store.add_person("Alex", "owner")
-    sara = store.add_person("Sara", "adult")
-    # Nobody is called Kim, so the control centre lets someone choose the profile.
-    earlier = store.add_voice_claim("Kim", voice(3))
-
-    now = end(store, sara, how)
-
-    # Choosing the profile on purpose does not help, and neither does who has the number now.
-    assert confirm(store, earlier.id, sara.id) == refusal(now, how, "outdated")
-    assert samples(store, sara.id) == 0 and open_names(store) == ["Kim"], "nothing changed"
-    # For a profile whose consent never ended in between, the request still counts.
-    assert confirm(store, earlier.id, alex.id) == "linked" and samples(store, alex.id) == 1
 
 
 @pytest.mark.parametrize("how", WAYS)
@@ -188,31 +169,6 @@ def test_a_new_introduction_enrols_again(store: Store, how: str) -> None:
     stored, count = store.voiceprints()[now.id]
     assert count == 1 and np.allclose(stored, voice(4))
     assert store.voice_claims() == []
-
-
-def test_a_request_under_a_name_that_means_the_person_goes_too(store: Store) -> None:
-    store.add_person("Alex", "owner")
-    # Both introduced themselves before anyone of that name existed, so the requests name nobody.
-    store.add_voice_claim("Sarah", voice(1))
-    store.add_voice_claim("Kim", voice(3))
-    sara = store.add_person("Sara", "adult")
-    assert [claim.person_id for claim in store.voice_claims()] == [None, None]
-
-    store.reset_voice(sara.id)
-
-    # "Sarah" would be linked to Sara if it were said now, so it was most likely her voice.
-    assert open_names(store) == ["Kim"]
-
-
-def test_one_persons_withdrawal_leaves_the_others_alone(store: Store) -> None:
-    alex = store.add_person("Alex", "owner")
-    sara = store.add_person("Sara", "adult")
-    his = store.add_voice_claim("Alex", voice(2))
-
-    store.reset_voice(sara.id)
-    store.update_person(sara.id, voice_enabled=False)
-
-    assert confirm(store, his.id, alex.id) == "linked"
 
 
 # What a confirmation needs ----------------------------------------------------
@@ -259,25 +215,18 @@ def test_missing_people_and_requests_change_nothing(store: Store) -> None:
     assert open_names(store) == ["Alex"] and samples(store, alex.id) == 0
 
 
-def test_a_decided_number_never_names_another_request(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_decided_number_never_names_another_request(store: Store) -> None:
     alex = store.add_person("Alex", "owner")
     numbers = set()
     for _ in range(20):
         claim = store.add_voice_claim("Alex", voice(2))
-        assert 1 <= claim.id < 2**53, "JavaScript reads it exactly"
+        assert EARLIER_CLAIMS <= claim.id < 2**53, "JavaScript reads it exactly"
         numbers.add(claim.id)
         # Decided: the highest number is free again, which the database would hand out next.
         assert store.take_voice_claim(claim.id) is not None
     assert len(numbers) == 20
     for number in numbers:
         assert confirm(store, number, alex.id) == "gone"
-
-    # A number that is drawn twice by chance is not used twice either.
-    open_claim = store.add_voice_claim("Alex", voice(2))
-    drawn = iter([open_claim.id, open_claim.id, 77])
-    monkeypatch.setattr(pebbo.store, "_claim_number", lambda: next(drawn))
-    assert store.add_voice_claim("Kim", voice(3)).id == 77
-    assert open_names(store) == ["Alex", "Kim"]
 
 
 def test_requests_are_listed_in_the_order_they_were_made(store: Store) -> None:
@@ -405,17 +354,21 @@ def test_a_restart_brings_nothing_back(tmp_path: Path, how: str) -> None:
 
     store = Store(path)
     try:
-        assert open_names(store) == ["Kim"]
-        assert confirm(store, hers.id, sara.id) == refusal(now, how, "gone")
-        assert confirm(store, earlier.id, sara.id) == refusal(now, how, "outdated")
-        assert samples(store, sara.id) == 0
-        # What is counted survives the restart too: the next withdrawal is later than everything.
+        assert store.voice_claims() == []
         if now is None:
             now = store.add_person("Sara", "adult")
+            assert now.id == sara.id
         store.update_person(now.id, voice_enabled=True)
-        between = store.add_voice_claim("Lea", voice(5))
+        for claim in (hers, earlier):
+            assert confirm(store, claim.id, now.id) == "gone"
+        assert samples(store, now.id) == 0
+        # A request that no withdrawal reached survives the restart, and so does this rule.
+        open_one = store.add_voice_claim("Lea", voice(5))
+        store.close()
+        store = Store(path)
+        assert store.voice_claims() == [open_one]
         store.reset_voice(now.id)
-        assert confirm(store, between.id, now.id) == "outdated"
+        assert confirm(store, open_one.id, now.id) == "gone"
         fresh = store.add_voice_claim(now.name, voice(4))
         assert confirm(store, fresh.id, now.id) == "linked" and samples(store, now.id) == 1
     finally:
@@ -470,15 +423,15 @@ def test_requests_of_an_earlier_version_are_kept_but_link_nobody(tmp_path: Path)
         # recorded, so the request counts for nobody, whoever is chosen.
         assert confirm(store, 1, 2) == "outdated"
         assert confirm(store, 2, 2) == "outdated" and confirm(store, 2, 1) == "outdated"
-        assert confirm(store, 3, 3) == "voice_off"
+        assert confirm(store, 3, 3) == "outdated"
         store.update_person(3, voice_enabled=True)
         assert confirm(store, 3, 3) == "outdated"
         assert samples(store, 2) == 0 and samples(store, 3) == 0 and samples(store, 1) == 7
         assert len(store.voice_claims()) == 3, "they stay until someone rejects them"
 
-        # They can be rejected, they end with the person's consent like any other, and a new
-        # introduction works.
-        assert store.take_voice_claim(2) is not None
+        # They can be rejected, they end with a withdrawal like any other, and a new introduction
+        # works.
+        assert store.take_voice_claim(1) is not None
         store.reset_voice(2)
         assert [c.id for c in store.voice_claims()] == [3]
         fresh = store.add_voice_claim("Sara", voice(4))
@@ -491,29 +444,6 @@ def test_requests_of_an_earlier_version_are_kept_but_link_nobody(tmp_path: Path)
     try:
         assert [c.id for c in store.voice_claims()] == [3] and confirm(store, 3, 3) == "outdated"
         assert samples(store, 2) == 1 and samples(store, 1) == 7
-    finally:
-        store.close()
-
-
-def test_a_request_written_without_the_count_links_nobody(tmp_path: Path) -> None:
-    """An earlier version that runs on the database for a while writes requests as it always did."""
-    path = tmp_path / "pebbo.sqlite3"
-    store = Store(path)
-    sara = store.add_person("Sara", "owner")
-    store.close()
-    database = sqlite3.connect(str(path))
-    database.execute(
-        "INSERT INTO voice_claims (claimed_name, person_id, embedding, created_at) "
-        "VALUES ('Sara', ?, ?, 1.0)",
-        (sara.id, voice(1).tobytes()),
-    )
-    database.commit()
-    database.close()
-
-    store = Store(path)
-    try:
-        (claim,) = store.voice_claims()
-        assert confirm(store, claim.id, sara.id) == "outdated" and samples(store, sara.id) == 0
     finally:
         store.close()
 
@@ -564,12 +494,11 @@ def test_a_page_that_still_shows_a_request_cannot_confirm_it(store: Store, how: 
     if how == "removed":
         assert late.status_code == 404 and late.json()["detail"] == "Diese Person gibt es nicht."
         assert chosen.status_code == 404
-    elif how == "voice off":
-        assert late.status_code == 400 and chosen.status_code == 400
     else:
-        assert late.status_code == 404 and late.json()["detail"] == "Diese Anfrage gibt es nicht mehr."
-        assert chosen.status_code == 409 and "noch einmal vor" in chosen.json()["detail"]
-    assert [claim["claimed_name"] for claim in client.get(CLAIMS).json()] == ["Kim"]
+        for answer in (late, chosen):
+            assert answer.status_code == 404
+            assert answer.json()["detail"] == "Diese Anfrage gibt es nicht mehr."
+    assert client.get(CLAIMS).json() == []
     assert set(voice_samples(client).values()) == {0}, "nobody got a voice"
 
     # A new introduction is a new request, and it works.
@@ -581,6 +510,23 @@ def test_a_page_that_still_shows_a_request_cannot_confirm_it(store: Store, how: 
     fresh = store.add_voice_claim(name, voice(4))
     assert client.post(f"{CLAIMS}/{fresh.id}/confirm", json={"person_id": sara}).status_code == 204
     assert voice_samples(client) == {"Alex": 0, name: 1}
+
+
+def test_the_api_refuses_a_request_of_an_earlier_version(tmp_path: Path) -> None:
+    path = tmp_path / "pebbo.sqlite3"
+    earlier_database(path)
+    store = Store(path)
+    try:
+        client = local_client(create_app(store=store))
+        answer = client.post(f"{CLAIMS}/1/confirm", json={"person_id": 2})
+        assert answer.status_code == 409
+        assert answer.json()["detail"] == (
+            "Diese Anfrage ist zu alt. Lehne sie ab. Die Person stellt sich danach einfach noch einmal vor."
+        )
+        assert voice_samples(client) == {"Alex": 7, "Sara": 0, "Noah": 0}
+        assert client.delete(f"{CLAIMS}/1").status_code == 204
+    finally:
+        store.close()
 
 
 def test_the_api_names_why_a_confirmation_is_refused(store: Store) -> None:
@@ -622,7 +568,7 @@ def test_a_restarted_core_refuses_what_was_withdrawn_before(tmp_path: Path) -> N
         client = local_client(create_app(store=store))
         target = {"person_id": numbers["Sara"]}
         assert client.post(f"{CLAIMS}/{hers.id}/confirm", json=target).status_code == 404
-        assert client.post(f"{CLAIMS}/{earlier.id}/confirm", json=target).status_code == 409
+        assert client.post(f"{CLAIMS}/{earlier.id}/confirm", json=target).status_code == 404
         assert voice_samples(client) == {"Alex": 0, "Sara": 0}
     finally:
         store.close()
@@ -632,6 +578,10 @@ def test_a_restarted_core_refuses_what_was_withdrawn_before(tmp_path: Path) -> N
 
 
 def introduce(store: Store, state: ConversationState, name: str) -> ToolResult:
+    """A voice nobody knows says its name in a whole sentence."""
+    revision, _epochs = store.voice_snapshot()
+    heard = Voice(1, fresh=True, done=True, unknown_print=voice(1), people_revision=revision)
+    state.turns = [SpokenTurn({"role": "user"}, [heard])]
     state.last_utterance = f"Hey Pebbo, ich bin {name}."
     return asyncio.run(builtin_tools().call("introduce", {"name": name}, ToolContext(store, None, state)))
 
@@ -639,7 +589,6 @@ def introduce(store: Store, state: ConversationState, name: str) -> ToolResult:
 def test_the_same_conversation_can_introduce_the_person_again(store: Store) -> None:
     sara = store.add_person("Sara", "owner")
     state = ConversationState(store, recognizer=None)
-    state.unknown_embedding = voice(1)
 
     assert introduce(store, state, "Sara").outcome == "claimed"
     assert introduce(store, state, "Sara").outcome == "pending", "one request is enough"
