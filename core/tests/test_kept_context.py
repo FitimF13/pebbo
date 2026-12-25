@@ -449,7 +449,7 @@ def test_a_fact_that_only_partly_fits_is_not_deleted(chat: Chat) -> None:
     [
         ("Lösch den Timer, die Erinnerung und alles über mich.", "Zahnarzt", DENTIST),
         ("Lösch die Erinnerung und die Adresse von Tom.", "Adresse von Tom", "Tom hat die Adresse Seeweg 1"),
-        ("Vergiss meine Abneigung gegen laute Musik.", "laute Musik", "Mag keine laute Musik"),
+        ("Vergiss das mit der lauten Musik.", "laute Musik", "Mag keine laute Musik"),
         ("Forget my alarm code.", "alarm code", "The alarm code is on the fridge"),
         ("Vergiss, dass ich Angst vor dem Zahnarzt habe.", "Angst vor dem Zahnarzt", DENTIST),
     ],

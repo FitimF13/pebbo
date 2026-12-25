@@ -428,7 +428,11 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
                 certain = certain and target == last
             else:
                 certain = target is None or not context.sentence.may_mean_newer(person.id, target, request)
-        others = [m for m in facts if _says_otherwise(request, m)] if target is None else []
+        others = (
+            [m for m in facts if _says_otherwise(request, m)]
+            if target is None and not request.is_bare
+            else []
+        )
         meant = any(request.means(m.text) and m not in others for m in facts)
         if any(context.sentence.may_mean_newer(person.id, m, request) for m in others):
             # What is meant may still be stored, or was lost. It is too early to say that it is not there.

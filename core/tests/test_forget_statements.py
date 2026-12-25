@@ -16,7 +16,7 @@ from test_turn_speakers import Decisions, Room, decisions, scene
 
 from pebbo.store import QUOTED_SUMMARY, Person, Store
 from pebbo.tools import builtin_tools
-from pebbo.tools.memory import ALREADY_REPLACED, ASK_FIRST, NOT_STORED_SO
+from pebbo.tools.memory import ALREADY_REPLACED, ASK_FIRST, NOT_STORED_SO, ONE_AT_A_TIME
 from pebbo.tools.registry import ToolContext, ToolResult
 from pebbo.voice import sentences
 from pebbo.voice.forgetting import read_request
@@ -165,6 +165,11 @@ def test_a_similar_fact_does_not_go_instead(what: str) -> None:
         ("Wohnt in Bern", "Wohnt in Basel", "Vergiss, dass ich in Bern wohne"),
         ("Mag Tee", "Mag Kakao", "Vergiss das mit dem Tee"),
         ("Lives in Bern", "Lives in Basel", "Forget that I live in Bern"),
+        (
+            "Trinkt Kaffee mit viel Zucker",
+            "Trinkt Kaffee mit wenig Zucker",
+            "Vergiss, dass ich Kaffee mit viel Zucker trinke",
+        ),
     ],
 )
 @pytest.mark.parametrize("named", ["the old fact", "the new fact"])
@@ -190,7 +195,6 @@ def test_other_words_that_were_replaced_in_the_conversation_do_not_mean_the_new_
         ("Forget what I said about the Kaffee", PLAIN),
         # The fact in its own words, and inflected.
         ("Vergiss, dass ich Kaffee ohne Zucker trinke", PLAIN),
-        ("Vergiss, dass ich den Kaffee immer ohne Zucker getrunken habe", PLAIN),
         # Less than the fact says, and no more.
         ("Vergiss, dass ich Kaffee trinke", PLAIN),
     ],
@@ -251,11 +255,12 @@ ASKED = [
         ("Forget that I don't like dogs", "Does not like dogs", True),
         ("Forget that I drink coffee with no sugar", "Drinks coffee without sugar", True),
         # A "nicht" of one half does not reach the other, but one before "oder" does.
-        ("Vergiss, dass ich Tee trinke", "Trinkt Tee, aber keinen Kaffee", True),
+        ("Vergiss, dass ich Tee, aber keinen Kaffee trinke", "Trinkt Tee, aber keinen Kaffee", True),
         ("Vergiss, dass ich Kaffee trinke", "Trinkt Tee, aber keinen Kaffee", False),
         ("Vergiss, dass ich Fisch esse", "Isst kein Fleisch oder Fisch", False),
         # Numbers: one of two, none, the same ones of other things, and one of them as a word.
-        ("Vergiss, dass ich um 8 Uhr Ibuprofen nehme", "Nimmt um 8 und um 20 Uhr Ibuprofen", True),
+        ("Vergiss, dass ich um 8 und um 20 Uhr Ibuprofen nehme", "Nimmt um 8 und um 20 Uhr Ibuprofen", True),
+        ("Vergiss, dass ich um 8 Uhr Ibuprofen nehme", "Nimmt um 8 und um 20 Uhr Ibuprofen", False),
         ("Vergiss, dass ich Ibuprofen nehme", "Nimmt um 8 Uhr Ibuprofen", True),
         ("Vergiss, dass ich um 8 Uhr 2 Tabletten nehme", "Nimmt um 2 Uhr 8 Tabletten", False),
         ("Vergiss, dass ich um neun Uhr Ibuprofen nehme", "Nimmt um 8 Uhr Ibuprofen", False),
@@ -341,13 +346,71 @@ OTHER_WORDS = [
     ("Tom likes coffee", "Forget Tom likes tea"),
     ("Tom plays football", "Forget Tom plays tennis"),
     ("Tom has a cat", "Forget Tom has a dog"),
+    ("Tom lives in Bern", "Forget Tom lives in Bern with Anna"),
+    # Names and things that differ in no more than an ending.
+    ("Simone trinkt Tee", "Vergiss, dass Simon Tee trinkt"),
+    ("Simon trinkt Tee", "Vergiss, dass Simone Tee trinkt"),
+    ("Schwester heisst Jane", "Vergiss, dass mein Bruder Jan heisst"),
+    ("Freund heisst Jan", "Vergiss, dass mein Freund Jane heisst"),
+    ("Julian trinkt Tee", "Vergiss, dass Julia Tee trinkt"),
+    ("Andreas mag Tee", "Vergiss, dass Andrea Tee mag"),
+    ("Mag Reisen", "Vergiss, dass ich Reis mag"),
+    ("Mag Reis", "Vergiss, dass ich Reisen mag"),
+    ("Jane likes tea", "Forget that Jan likes tea"),
+    ("Hat einen Hund", "Vergiss, dass ich Hunde habe"),
+    ("Hat Schmerzen in der Schulter", "Vergiss, dass ich Schmerzen in der Schule habe"),
+    ("Mag die neue Küche", "Vergiss, dass ich Kuchen mag"),
+    ("Liegt im Spital", "Vergiss, dass ich gelogen habe"),
+    # Small words that make another statement of it.
+    ("Nimmt die Tabletten nach dem Essen", "Vergiss, dass ich die Tabletten vor dem Essen nehme"),
+    ("Takes the pills after lunch", "Forget that I take the pills before lunch"),
+    ("Trinkt Kaffee mit wenig Zucker", "Vergiss, dass ich Kaffee mit viel Zucker trinke"),
+    ("Ist gegen die Initiative", "Vergiss, dass ich für die Initiative bin"),
+    ("Spielt Tennis", "Vergiss, dass ich heute Tennis spiele"),
+    ("Spielt Tennis", "Vergiss, dass ich morgen Tennis spiele"),
+    ("Plays tennis", "Forget that I play tennis today"),
+    ("Trinkt Kaffee mit Zucker", "Vergiss, dass ich gestern Kaffee getrunken habe"),
+    ("Trinkt Kaffee", "Vergiss, dass ich Kaffee getrunken habe"),
+    ("Wohnt in Bern", "Vergiss, dass ich in Bern gewohnt habe"),
+    ("Wohnt in Bern", "Vergiss, dass ich gestern in Bern war"),
+    ("Lives in Bern", "Forget that I was in Bern yesterday"),
+    # Another verb.
+    ("Ist allergisch gegen Ibuprofen", "Vergiss, dass ich Ibuprofen nehme"),
+    ("Is allergic to ibuprofen", "Forget that I take ibuprofen"),
+    ("Ist allergisch gegen Katzen", "Vergiss, dass ich eine Katze habe"),
+    ("Is allergic to cats", "Forget that I have a cat"),
+    ("Hat Angst vor Hunden", "Vergiss, dass ich einen Hund habe"),
+    ("Lernt Französisch", "Vergiss, dass ich Französisch kann"),
+    ("Hat eine Lehrerin", "Vergiss, dass ich Lehrerin bin"),
+    ("Tochter ist krank", "Vergiss, dass ich eine Tochter habe"),
+    # Somebody else.
+    ("Bruder wohnt in Bern", "Vergiss, dass ich in Bern wohne"),
+    ("Brother lives in Bern", "Forget that I live in Bern"),
+    ("Wohnt in Bern", "Vergiss, dass mein Bruder in Bern wohnt"),
+    ("Tochter Mia hat eine Nussallergie", "Vergiss, dass ich eine Nussallergie habe"),
+    ("Anna mag Tom", "Vergiss, dass Tom Anna mag"),
+    ("Anna likes Tom", "Forget that Tom likes Anna"),
+    ("Tom mag Pizza", "Vergiss, dass ich Tom mag"),
+    ("Tom likes pizza", "Forget that I like Tom"),
+    # One is not two.
+    ("Hat zwei Kinder", "Vergiss, dass ich ein Kind habe"),
+    ("Hat 2 Katzen", "Vergiss, dass ich eine Katze habe"),
+    ("Has two dogs", "Forget that I have a dog"),
+    # The fact lists more than what is to be forgotten.
+    ("Hat einen Hund und eine Katze", "Vergiss, dass ich einen Hund habe"),
+    ("Hat einen Hund und eine Katze", "Vergiss, dass ich eine Katze habe"),
+    ("Mag Tee, Kaffee und Milch", "Vergiss, dass ich Tee und Kaffee mag"),
+    ("Trinkt Tee sowie Kaffee", "Vergiss, dass ich Tee trinke"),
+    ("Has a dog and a cat", "Forget that I have a dog"),
+    ("Tom likes tea and coffee", "Forget Tom likes tea"),
 ]
 
 
 @pytest.mark.parametrize(("fact", "text"), OTHER_WORDS)
 @pytest.mark.parametrize("named", ["the fact", "the request", "das"])
 def test_a_fact_that_says_something_else_stays(fact: str, text: str, named: str) -> None:
-    talk = Talk(fact)
+    talk = Talk()
+    talk.say("Merk dir das.", remember(fact))
     result = talk.forget(text, {"the fact": fact, "the request": text, "das": "das"}[named])
     assert talk.facts == {fact}
     assert not result.ok and "vergessen:" not in result.say
@@ -383,9 +446,70 @@ def test_a_correction_from_an_earlier_conversation_stays(
     talk.store.close()
 
 
+# (what was stored last, a request that means something else, one that means it). The agent names the fact.
 OTHER_FACTS = [
     ("Wohnt in Basel", "Vergiss, dass ich in Bern wohne.", "Vergiss, dass ich in Basel wohne."),
     ("Hat einen Hund", "Vergiss, dass ich Angst vor Hunden habe.", "Vergiss, dass ich einen Hund habe."),
+    # "Das" is what the sentence itself says.
+    ("Hat einen Hund", "Ich habe Angst vor Hunden. Vergiss das.", "Ich habe einen Hund. Vergiss das."),
+    ("Hat einen Hund", "Vergiss das, ich habe Angst vor Hunden.", "Vergiss das."),
+    ("Wohnt in Bern", "Ich war gestern in Bern. Vergiss das.", "Ich wohne in Bern. Vergiss das."),
+    ("Bruder heisst Martin", "Meine Schwester heisst Martina. Vergiss das.", "Vergiss das bitte."),
+    (
+        "Hat eine Katze",
+        "Ich habe Angst vor Hunden und Katzen. Vergiss das.",
+        "Ich habe eine Katze. Vergiss das.",
+    ),
+    ("Has a dog", "I'm afraid of dogs. Forget that.", "I have a dog. Forget that."),
+    # What a topic is about stands in front of "vor" or "beim".
+    ("Hat einen Hund", "Vergiss meine Angst vor Hunden.", "Vergiss meinen Hund."),
+    ("Hat einen Hund", "Vergiss das mit meiner Angst vor Hunden.", "Vergiss das mit den Hunden."),
+    ("Hat eine Katze", "Vergiss meine Angst vor Hunden und Katzen.", "Vergiss das mit der Katze."),
+    ("Zahnarzt heisst Meier", "Vergiss den Termin beim Zahnarzt.", "Vergiss das mit dem Zahnarzt."),
+    ("Trinkt Milch", "Vergiss das mit dem Kaffee mit Milch.", "Vergiss das mit der Milch."),
+    (
+        "Schwester heisst Mia",
+        "Vergiss den Geburtstag meiner Schwester.",
+        "Vergiss, wie meine Schwester heisst.",
+    ),
+    ("Sister is called Mia", "Forget my sister's birthday.", "Forget what my sister is called."),
+    ("Hat Schmerzen in der Schulter", "Vergiss das mit der Schule.", "Vergiss das mit der Schulter."),
+    ("Chefin heisst Müller", "Vergiss das mit dem Müll.", "Vergiss das mit der Chefin."),
+    ("Has a dog", "Forget my fear of dogs.", "Forget my dog."),
+    ("Has a dog", "Forget what I said about my fear of dogs.", "Forget what I said about my dog."),
+    # Names and things that differ in no more than an ending.
+    ("Simone trinkt Tee", "Vergiss, dass Simon Tee trinkt.", "Vergiss, dass Simone Tee trinkt."),
+    ("Simone trinkt Tee", "Vergiss das mit Simon.", "Vergiss das mit Simone."),
+    ("Jan likes tea", "Forget what I said about Jane.", "Forget what I said about Jan."),
+    ("Mag Reisen", "Vergiss, dass ich Reis mag.", "Vergiss, dass ich Reisen mag."),
+    ("Tom lives in Bern", "Forget Tom lives in Bern with Anna.", "Forget Tom lives in Bern."),
+    # The fact lists more.
+    (
+        "Hat einen Hund und eine Katze",
+        "Vergiss, dass ich einen Hund habe.",
+        "Vergiss, dass ich einen Hund und eine Katze habe.",
+    ),
+    (
+        "Hat einen Hund und eine Katze",
+        "Vergiss das mit dem Hund.",
+        "Vergiss das mit dem Hund und der Katze.",
+    ),
+    # A small word, another verb, somebody else.
+    (
+        "Nimmt die Tabletten nach dem Essen",
+        "Vergiss, dass ich die Tabletten vor dem Essen nehme.",
+        "Vergiss, dass ich die Tabletten nach dem Essen nehme.",
+    ),
+    (
+        "Ist allergisch gegen Ibuprofen",
+        "Vergiss, dass ich Ibuprofen nehme.",
+        "Vergiss, dass ich allergisch gegen Ibuprofen bin.",
+    ),
+    (
+        "Bruder wohnt in Bern",
+        "Vergiss, dass ich in Bern wohne.",
+        "Vergiss, dass mein Bruder in Bern wohnt.",
+    ),
 ]
 
 
@@ -394,10 +518,11 @@ def test_a_spoken_request_about_something_else_deletes_nothing(
     decisions: Decisions, fact: str, other: str, same: str
 ) -> None:
     async def play(room: Room) -> None:
-        room.store.add_memory(room.sara.id, "fact", fact)
+        await room.ask(room.sara.id, "Merk dir das.", [remember(fact)])
         calls = [("forget", {"what": fact})]
-        assert await room.ask(room.sara.id, other, calls) == [f"{NOT_STORED_SO} {ASK_FIRST}"]
-        assert fact in room.facts(room.sara)
+        (said,) = await room.ask(room.sara.id, other, calls)
+        assert said.endswith((ASK_FIRST, ONE_AT_A_TIME)) and fact in room.facts(room.sara)
+        await room.ask(room.sara.id, "Merk dir das.", [remember(fact)])
         assert await room.ask(room.sara.id, same, calls) == [f"Okay, vergessen: {fact}."]
 
     scene(play, decisions)
@@ -407,12 +532,64 @@ def test_a_spoken_request_about_something_else_deletes_nothing(
 def test_a_written_request_about_something_else_deletes_nothing(
     chat: Chat, fact: str, other: str, same: str
 ) -> None:
-    chat.store.add_memory(chat.sara.id, "fact", fact)
+    def facts() -> list[str]:
+        return [m.text for m in chat.store.facts(chat.sara.id)]
+
     call = ("forget", {"what": fact})
+    chat.write("Merk dir das.", remember(fact))
     chat.write(other, call)
-    assert [m.text for m in chat.store.facts(chat.sara.id)] == [fact]
+    assert facts() == [fact]
+    chat.write("Merk dir das.", remember(fact))
     chat.write(same, call)
-    assert chat.store.facts(chat.sara.id) == []
+    assert facts() == []
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize(("fact", "other", "_same"), OTHER_FACTS)
+def test_nothing_else_is_deleted_in_a_later_conversation(
+    tmp_path: Path, fact: str, other: str, _same: str, restart: bool
+) -> None:
+    talk = Talk(path=tmp_path / "pebbo.db")
+    talk.say("Merk dir das.", remember(fact))
+    if restart:
+        talk.store.close()
+        talk = Talk(path=tmp_path / "pebbo.db")
+    else:
+        talk.state.reset()
+    assert not talk.forget(other, fact).ok and not talk.forget(other, "das").ok
+    assert talk.facts == {fact}
+    talk.store.close()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Vergiss das.",
+        "Forget that.",
+        "Nein, falsch. Vergiss das.",
+        "Tut mir leid, vergiss das.",
+        # What is said about it, or why, is not what is to be forgotten.
+        "Das stimmt nicht. Vergiss das.",
+        "Das war ein Witz. Vergiss das.",
+        "Es war gelogen, vergiss das.",
+        "Das ist falsch, vergiss das bitte.",
+        "Vergiss das, das war ein Witz.",
+        "Vergiss das, ich habe mich versprochen.",
+        "Ich habe mich versprochen. Vergiss das.",
+        "Vergiss das, ich war müde.",
+        "That was a joke. Forget that.",
+        "It's wrong, forget that.",
+        "Forget that, I was wrong.",
+        # The fact itself.
+        "Ich habe einen Hund. Vergiss das.",
+        "Vergiss: Hat einen Hund.",
+    ],
+)
+@pytest.mark.parametrize("what", ["das", "Hat einen Hund"])
+def test_das_still_means_what_was_stored_last(text: str, what: str) -> None:
+    talk = Talk()
+    talk.say("Ich habe einen Hund.", remember("Hat einen Hund"))
+    assert talk.forget(text, what).say == "Okay, vergessen: Hat einen Hund."
 
 
 @pytest.mark.parametrize(
@@ -428,7 +605,10 @@ def test_a_written_request_about_something_else_deletes_nothing(
         ("Isst gern Fisch am Freitag", "Vergiss, dass ich gern Fisch esse"),
         ("Fährt mit dem Zug zur Arbeit", "Vergiss, dass ich mit dem Zug fahre"),
         ("Liest abends Krimis", "Vergiss, dass ich Krimis lese"),
-        ("Trinkt morgens Tee", "Vergiss, dass ich immer Tee getrunken habe"),
+        ("Trinkt morgens Tee", "Vergiss, dass ich Tee trinke"),
+        ("Arbeitet als Lehrer", "Vergiss, dass ich als Lehrer arbeite"),
+        ("Sammelt alte Briefmarken", "Vergiss, dass ich Briefmarken sammle"),
+        ("Fürchtet sich vor Hunden", "Vergiss, dass ich mich vor Hunden fürchte"),
         ("Hilft Tom im Garten", "Vergiss, dass ich Tom helfe"),
         ("Trägt eine Brille zum Lesen", "Vergiss, dass ich eine Brille trage"),
         # Several things at once.
@@ -436,7 +616,15 @@ def test_a_written_request_about_something_else_deletes_nothing(
         ("Hat eine Katze", "Vergiss, dass ich einen Hund und eine Katze habe"),
         ("Trinkt Tee", "Vergiss, dass ich Kaffee, Tee und Milch trinke"),
         ("Hat Angst vor Hunden", "Vergiss, dass ich krank bin und Angst vor Hunden habe"),
-        ("Isst gern Äpfel und Nüsse", "Vergiss, dass ich gern eine Nuss esse"),
+        ("Isst gern Nüsse", "Vergiss, dass ich gern Nüsse esse"),
+        ("Nimmt um 8 Uhr Ibuprofen", "Vergiss, dass ich um 8 Uhr Ibuprofen nehme"),
+        ("Has a peanut allergy", "Forget my peanut allergy"),
+        ("Hat einen Hund und eine Katze", "Vergiss, dass ich einen Hund und eine Katze habe"),
+        ("Hat einen Hund und eine Katze", "Vergiss, dass ich eine Katze habe und dass ich einen Hund habe"),
+        ("Hat Angst vor grossen Hunden", "Vergiss, dass ich vor Hunden Angst habe"),
+        ("Arbeitet im Garten", "Vergiss, dass ich im Garten arbeite"),
+        ("Simone trinkt Tee", "Vergiss, dass Simone Tee trinkt"),
+        ("Watches crime series", "Forget that I watch crime series"),
         ("Geburtstag ist am 12. Mai", "Vergiss, dass ich am 12. Mai Geburtstag habe"),
         ("Studies law", "Forget that I study law"),
         ("War in den Ferien", "Vergiss, dass wir in den Ferien waren"),
@@ -463,7 +651,10 @@ def test_a_statement_about_the_same_is_still_forgotten(fact: str, text: str) -> 
         ("Trinkt Kaffee", "Vergiss, dass ich Kaffee mit Zucker trinke"),
         # What several people or places have in common may be more than what one of them does.
         ("Tochter Mia spielt Fussball", "Vergiss, dass meine Tochter Mia und mein Sohn Tim Fussball spielen"),
-        ("Wohnt in Bern", "Vergiss, dass ich in Bern, Basel und Wien gewohnt habe"),
+        ("Wohnt in Bern", "Vergiss, dass ich in Bern, Basel und Wien wohne"),
+        ("Spielt Fussball", "Vergiss, dass ich gern Fussball spiele"),
+        ("Isst gern Nüsse", "Vergiss, dass ich gern eine Nuss esse"),
+        ("Mag Kaffee ohne Zucker", "Vergiss, dass ich Kaffee ohne Zucker trinke"),
         # As speech recognition may write it: that could be another word or name just as well.
         ("Trinkt Kaffee ohne Zucker", "Vergiss dass ich Kaffe ohne Zuker trinke"),
         ("Ist allergisch gegen Nüsse", "Vergiss, dass ich eine Allergie gegen Nüsse habe"),
@@ -497,6 +688,44 @@ def test_a_wrongly_named_fact_does_not_lead_to_a_wrong_answer() -> None:
         ("Mag den Nachbarn", "Vergiss das mit den Nachbarn", True),
         ("Spielt Fussball", "Vergiss das mit dem Fussballtraining", True),
         ("Hat am Dienstag Fussballtraining", "Vergiss das mit dem Fussball", True),
+        # Without "der" or "mein" it may be a name, and only the same word counts.
+        ("Schwester heisst Simone", "Vergiss das mit Simon", False),
+        ("Bruder heisst Jan", "Forget what I said about Jane", False),
+        ("Mag Reisen", "Vergiss das mit Reis", False),
+        ("Hat am Dienstag Fussballtraining", "Vergiss das mit Fussball", True),
+        ("Hat einen Hund", "Vergiss das mit den Hunden", True),
+        ("Hat einen Hund", "Vergiss das mit dem kleinen Hund", True),
+        # What it is about, and not what comes after "vor" or "beim".
+        ("Hat einen Hund", "Vergiss meine Angst vor Hunden", False),
+        ("Hat eine Katze", "Vergiss meine Angst vor dem Hund und der Katze", False),
+        ("Zahnarzt heisst Meier", "Vergiss den Termin beim Zahnarzt", False),
+        ("Mag Milch", "Vergiss das mit dem Kaffee mit Milch", False),
+        ("Trinkt Kaffee", "Vergiss das mit dem Kaffee mit Milch", True),
+        ("Hat Angst vor Hunden", "Vergiss meine Angst vor Hunden", True),
+        ("Hat am Montag einen Termin beim Zahnarzt", "Vergiss den Termin beim Zahnarzt", True),
+        ("Hat eine Katze", "Vergiss das mit dem Hund und der Katze", True),
+        ("Schwester heisst Mia", "Vergiss den Geburtstag meiner Schwester", False),
+        ("Schwester hat am 3. Mai Geburtstag", "Vergiss den Geburtstag meiner Schwester", True),
+        ("Sister is called Mia", "Forget my sister's birthday", False),
+        ("Sister's birthday is on May 3", "Forget my sister's birthday", True),
+        # The whole word, not what is left of it without its ending.
+        ("Hat Schmerzen in der Schulter", "Vergiss das mit der Schule", False),
+        ("Chefin heisst Müller", "Vergiss das mit dem Müll", False),
+        ("Raucht", "Vergiss das mit dem Rauchen", True),
+        # The fact lists more than the topic, unless it is all about that.
+        ("Hat einen Hund und eine Katze", "Vergiss das mit dem Hund", False),
+        ("Has a dog and a cat", "Forget about my dog", False),
+        ("Hat einen Hund und eine Katze", "Vergiss das mit dem Hund und der Katze", True),
+        ("Trinkt Tee und Kaffee", "Vergiss das mit dem Tee und dem Kaffee", True),
+        ("Adresse ist Seeweg 1, 3000 Bern", "Vergiss meine Adresse", True),
+        ("Tom's address is Seeweg 1, Bern", "Forget Tom's address", True),
+        ("Hund ist alt und Katze ist jung", "Vergiss das mit dem Hund", False),
+        ("Hund und Katze sind alt", "Vergiss das mit der Katze", False),
+        # A topic that only comes with a feeling about it is another topic.
+        ("Mag keine laute Musik", "Vergiss meine Abneigung gegen laute Musik", False),
+        ("Telefonnummer ist 4711", "Vergiss meine Adresse in Bern und meine Telefonnummer", True),
+        ("Hat einen Hund", "Vergiss alles über meinen Hund", True),
+        ("Hat einen Hund", "Vergiss die Sache mit dem Hund", True),
     ],
 )
 def test_a_topic_needs_more_than_a_similar_word(fact: str, text: str, gone: bool) -> None:
