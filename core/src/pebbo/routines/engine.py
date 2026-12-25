@@ -17,7 +17,7 @@ import weakref
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Protocol
 
 from loguru import logger
@@ -25,15 +25,13 @@ from loguru import logger
 from pebbo import clock
 from pebbo.presence import PresenceEvent, PresenceService, presence_for
 from pebbo.routines.model import Names, describe_action, describe_condition, describe_trigger
+from pebbo.routines.schedule import occurrence
 from pebbo.routines.storage import Routine, RoutineBook, RoutineRun, RunResult, routine_book
-from pebbo.routines.sun import location, sun_times
 from pebbo.store import Person, Store
 from pebbo.tools.registry import ToolContext, ToolRegistry
 
 # Says a text in every connected conversation and returns in how many.
-Speak = Callable[[str], Awaitable[int]]
-# A time trigger missed by more than this, for example while the computer slept, is skipped.
-CATCH_UP = timedelta(minutes=10)
+Speak = Callable[[str, Callable[[], bool]], Awaitable[int]]
 # A draft nobody said yes to is removed after this long. Its question is stale much earlier.
 DRAFT_SECONDS = 60 * 60
 NOT_APPROVED = "der Besitzer die Routine freigegeben hat"
@@ -213,6 +211,10 @@ class RoutineEngine:
         if missing:
             outcome.conditions.append({"text": missing, "ok": False})
             met = False
+        # The people first, the routine after them. It goes with the person who taught it and loses its
+        # approval with the owner who gave it. If both still stand, nobody else has their number.
+        person, teacher = self.runner(routine), self.store.person(routine.person_id)
+        current = self._unchanged(routine)
         result: RunResult
         if dry_run:
             outcome.actions = [
@@ -220,7 +222,7 @@ class RoutineEngine:
                 for action in routine.actions
             ]
             result = "test"
-        elif self._unchanged(routine) is None:
+        elif current is None or (met and current.approved_by != routine.approved_by):
             # Checking devices took a moment. From here until the first action is called nothing is
             # awaited. The action itself may wait, for example a tool call for the approvals: they
             # compare the version again for a step that rests on the owner's approval.
@@ -228,9 +230,26 @@ class RoutineEngine:
         elif not met:
             result = "skipped"
         else:
-            await self._act(routine, firing, moment, outcome)
-            failures = sum(1 for action in outcome.actions if not action["ok"])
-            result = "done" if failures == 0 else "failed" if failures == len(outcome.actions) else "partial"
+            try:
+                await self._act(routine, person, teacher, firing, moment, outcome)
+            except BaseException:
+                # A step raised an error, or the core stops in the middle of it. Whether that step
+                # took effect is not known. The log says so and keeps what ran before it, so the
+                # cooldown and the daily limit count this run. The error goes on to the caller.
+                if len(outcome.actions) < len(routine.actions):
+                    step = describe_action(routine.actions[len(outcome.actions)], True)
+                    outcome.actions.append({"text": step, "ok": False, "outcome": "interrupted"})
+                with contextlib.suppress(sqlite3.Error):
+                    self.book.record_run(
+                        routine,
+                        firing.text,
+                        outcome.conditions,
+                        outcome.actions,
+                        _result(outcome.actions),
+                        started_at=moment.timestamp(),
+                    )
+                raise
+            result = _result(outcome.actions)
         run = self.book.record_run(
             routine,
             firing.text,
@@ -257,96 +276,94 @@ class RoutineEngine:
             same = not plan.problem and call.get("guarded") and call.get("spoken") == plan.text
             if plan.needs_owner and not same:
                 return CHANGED
-        # The person who approved it may no longer be the owner.
-        return "" if approved(self.store, routine) else NOT_APPROVED
+        # The person who approved it may no longer be the owner, or may be gone, which leaves the
+        # version of the routine as it was. Their number may be someone else's.
+        return "" if approved(self.store, self._unchanged(routine) or routine) else NOT_APPROVED
 
-    async def _act(self, routine: Routine, firing: Firing, moment: datetime, outcome: _Outcome) -> None:
-        person = self.runner(routine)
+    def _still_here(self, *people: Person | None) -> bool:
+        """Whether these are still the same people, not someone who got a number that became free.
+
+        Deleting a voice counts like removing its person: both change the same counter.
+        """
+        for person in people:
+            now = self.store.person(person.id) if person is not None else None
+            if now is None or person is None or now.voice_epoch != person.voice_epoch:
+                return False
+        return True
+
+    async def _act(
+        self,
+        routine: Routine,
+        person: Person | None,
+        teacher: Person | None,
+        firing: Firing,
+        moment: datetime,
+        outcome: _Outcome,
+    ) -> None:
+        """Carry out the actions for ``person``, whose permissions they use, as ``teacher`` taught them.
+
+        Each may take a while. If one of the two was removed meanwhile, nothing more is done, said
+        or planned: the words are theirs, and their number may already be someone else's.
+        """
+
+        def allowed() -> bool:
+            return self._still_here(person, teacher)
+
         reports: list[str] = []
         for action in routine.actions:
             entry: dict[str, Any] = {"text": describe_action(action, True)}
             kind = action["type"]
-            if kind == "say":
-                entry.update(await self._say(action["text"], moment))
+            if person is None or not allowed():
+                entry.update(ok=False, outcome="no person")
+            elif kind == "say":
+                entry.update(await self._say(action["text"], moment, allowed))
             elif kind == "remind":
-                if person is None:
+                due = moment.timestamp() + int(action.get("in_minutes", 0)) * 60
+                try:
+                    self.store.add_reminder(person.id, action["text"], due, epoch=person.voice_epoch)
+                    entry.update(ok=True, outcome="planned")
+                except (LookupError, sqlite3.IntegrityError):
+                    # The person was removed in this very moment.
                     entry.update(ok=False, outcome="no person")
-                else:
-                    due = moment.timestamp() + int(action.get("in_minutes", 0)) * 60
-                    try:
-                        self.store.add_reminder(person.id, action["text"], due)
-                        entry.update(ok=True, outcome="planned")
-                    except sqlite3.IntegrityError:
-                        # The person was removed while an earlier action of this run took its time.
-                        entry.update(ok=False, outcome="no person")
             else:
                 # The call uses the runner's permissions, but it stays the request of the person who
-                # taught the routine. A call that needs an approval is held like any other.
+                # taught the routine. A call that needs an approval is held like any other. It ends
+                # with either of them, also while the tool still connects.
                 context = ToolContext(
                     self.store,
                     person,
                     None,
                     origin=f"routine:{routine.id}",
-                    requester=self.store.person(routine.person_id),
+                    requester=teacher,
+                    allowed=allowed,
                     by_clock=firing.by_clock,
                     routine_version=routine.version,
                 )
                 result = await self.registry.call(action["tool"], dict(action.get("arguments", {})), context)
-                entry.update(ok=result.ok, outcome=result.outcome or ("done" if result.ok else "failed"))
+                ended = "no person" if result.outcome == "revoked" else result.outcome
+                entry.update(ok=result.ok, outcome=ended or ("done" if result.ok else "failed"))
                 if result.say:
                     entry["say"] = result.say
                     if result.ok:
                         reports.append(result.say)
             outcome.actions.append(entry)
-        if routine.report and reports:
-            await self._say(" ".join(reports), moment)
+        if routine.report and reports and allowed():
+            await self._say(" ".join(reports), moment, allowed)
 
-    async def _say(self, text: str, moment: datetime) -> dict[str, Any]:
+    async def _say(self, text: str, moment: datetime, allowed: Callable[[], bool]) -> dict[str, Any]:
         if clock.in_quiet_hours(moment):
             return {"ok": True, "outcome": "quiet hours"}
         if self.speak is None:
             return {"ok": False, "outcome": "no Pebbo connected"}
-        heard = await self.speak(text)
-        return {"ok": heard > 0, "outcome": "spoken" if heard else "no Pebbo connected"}
+        heard = await self.speak(text, allowed)
+        if heard:
+            return {"ok": True, "outcome": "spoken"}
+        return {"ok": False, "outcome": "no Pebbo connected" if allowed() else "no person"}
 
 
-def _scheduled(routine: Routine, day: datetime) -> datetime | None:
-    """When a time or sun routine is due on the day of ``day``, or ``None``."""
-    trigger = routine.trigger
-    weekdays = trigger.get("weekdays") or []
-    if weekdays and day.weekday() not in weekdays:
-        return None
-    if trigger["type"] == "time":
-        hour, minute = (int(part) for part in trigger["at"].split(":"))
-        return day.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    place = location()
-    if place is None or day.tzinfo is None:
-        return None
-    sunrise, sunset = sun_times(day.date(), place[0], place[1], day.tzinfo)
-    moment = sunrise if trigger["type"] == "sunrise" else sunset
-    if moment is None:
-        return None
-    return (moment + timedelta(minutes=int(trigger.get("offset_minutes", 0)))).replace(
-        second=0, microsecond=0
-    )
-
-
-def due_between(routine: Routine, after: datetime, until: datetime) -> datetime | None:
-    """The scheduled moment of a time or sun routine in ``(after, until]``, if any."""
-    day = after
-    while day.date() <= until.date():
-        moment = _scheduled(routine, day)
-        if moment is not None and after < moment <= until:
-            return moment
-        day = (day + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    return None
-
-
-def scheduled_today(routine: Routine, reference: datetime) -> datetime | None:
-    """When an active time or sun routine runs on the day of ``reference``."""
-    if routine.trigger["type"] not in ("time", "sunrise", "sunset"):
-        return None
-    return _scheduled(routine, reference)
+def _result(actions: list[dict[str, Any]]) -> RunResult:
+    failures = sum(1 for action in actions if not action["ok"])
+    return "done" if failures == 0 else "failed" if failures == len(actions) else "partial"
 
 
 class RoutineScheduler:
@@ -370,6 +387,8 @@ class RoutineScheduler:
         self._events: deque[tuple[PresenceEvent | StateChange, frozenset[str]]] = deque(maxlen=200)
         self._events_lock = threading.Lock()
         self._last_tick: datetime | None = None
+        # From where the next check looks again, after a start could not be reserved.
+        self._look_again: datetime | None = None
         self._task: asyncio.Task[None] | None = None
         self.engine.presence.subscribe(self._queue)
 
@@ -426,16 +445,28 @@ class RoutineScheduler:
                     runs.append(await self._fire(routine, firing, now))
         previous, self._last_tick = self._last_tick, now
         if previous is not None:
+            # Looking at an earlier time again starts nothing twice: what started is reserved.
+            # Compared as instants: when the clock went back, the later one shows the earlier time.
+            since = min(previous, self._look_again or previous, key=datetime.timestamp)
+            failed = False
             for routine in active:
-                if routine.trigger["type"] in ("time", "sunrise", "sunset"):
-                    # The last check can be a while ago. What was due before the routine became what
-                    # it is now was not for this version.
-                    changed = datetime.fromtimestamp(routine.changed_at, now.tzinfo)
-                    moment = due_between(routine, max(previous, now - CATCH_UP, changed), now)
-                    if moment is not None:
-                        text = describe_trigger(routine.trigger, Names(self.engine.store, None))[0]
-                        firing = Firing(text[:1].upper() + text[1:], by_clock=True)
-                        runs.append(await self._fire(routine, firing, now))
+                try:
+                    due = occurrence(routine, now, previous=since, backup_at=self.book.backup_at)
+                    # Reserved before the routine can do anything. Whatever becomes of this start, no
+                    # later or overlapping check and no restart gives the same planned time another.
+                    reserved = due is not None and self.book.reserve(routine, due.start)
+                except Exception as error:
+                    # For example the database was locked for too long. Without a reservation
+                    # the routine does not start. The others still do, and the next checks look
+                    # at this time again for as long as a missed time is made up for.
+                    logger.error("Routine {} could not be reserved: {}", routine.id, type(error).__name__)
+                    failed = True
+                    continue
+                if reserved:
+                    text = describe_trigger(routine.trigger, Names(self.engine.store, None))[0]
+                    firing = Firing(text[:1].upper() + text[1:], by_clock=True)
+                    runs.append(await self._fire(routine, firing, now))
+            self._look_again = since if failed else None
         return [run for run in runs if run is not None]
 
     async def _fire(self, routine: Routine, firing: Firing, now: datetime) -> RoutineRun | None:

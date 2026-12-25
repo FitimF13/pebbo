@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from pebbo.tools.memory import register_memory_tools
 from pebbo.tools.registry import ToolRegistry
 from pebbo.tools.reminders import register_reminder_tools
+from pebbo.tools.timers import register_timer_tools
 
 if TYPE_CHECKING:
     from pebbo.routines.structure import Structurer
@@ -25,6 +26,7 @@ def builtin_tools(structure: Structurer | None = None) -> ToolRegistry:
     registry = ToolRegistry()
     register_memory_tools(registry)
     register_reminder_tools(registry)
+    register_timer_tools(registry)
     register_calendar_tools(registry)
     register_briefing_tools(registry)
     register_routine_tools(registry, structure)

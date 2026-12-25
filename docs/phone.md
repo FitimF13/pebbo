@@ -2,7 +2,7 @@
 
 The phone app is the daily companion to Pebbo (decision 42): chat with Pebbo, see and cancel your reminders, see and delete what Pebbo knows about you, and get due reminders while the app is open. It is a native iOS and Android app built with Expo and React Native (decision 29) in [`apps/mobile`](../apps/mobile). Everything else stays in the web control centre.
 
-This is the first part of phase 4 of the [roadmap](roadmap.md). The app speaks German and English and uses the platforms' own tab bar, headers and buttons (decision 102). It works on the home network without any external account. Push notifications, the relay for use away from home and the App Store release are still open, see [what is still open](#what-is-still-open).
+This is the first part of phase 4 of the [roadmap](roadmap.md). The app speaks German and English and uses the platforms' own tab bar, headers and buttons (decision 102). It works on the home network without any external account. Push notifications, the relay for use away from home and the App Store release are still open, see [what is still open](#what-is-still-open). Without a Pebbo, the app can be tried in a [demo](#trying-the-app-without-a-pebbo).
 
 ## Pairing a phone
 
@@ -20,7 +20,7 @@ How it works:
 - The phone exchanges the code once at `POST /api/app/pair` for its own random token (256 bit). The token is kept in the Keychain on iOS and the Keystore on Android (expo-secure-store, only on this device and not in backups). The core stores only a SHA-256 hash of the token and of the code.
 - The app forgets a token only for the pairing it belongs to. An answer that arrives after unpairing, for example from a chat that took long, does not touch a new pairing.
 - Every request of the app carries the token. The core looks it up on every request, so **Entkoppeln** in the control centre ends the phone's access at once. Removing a person removes their phones. [Restoring a backup](backup.md#restore-a-backup) ends every pairing. **Entkoppeln** in the app's settings removes the phone on the core too.
-- A chat belongs to the pairing it was written in (decision 151). Unpairing, removing the phone or removing its person drops the chat at once, and a new pairing starts with an empty one, whichever phone and person it is for. If the pairing ends while Pebbo is still answering a message, no further action runs, nothing is kept and the answer is `401` like any other request without a pairing.
+- A chat belongs to the pairing it was written in (decisions 138 and 151). Unpairing, removing the phone or removing its person drops the chat at once, and a new pairing starts with an empty one, whichever phone and person it is for. If the pairing ends while Pebbo is still answering a message, no further action starts, the chat keeps no record of the exchange and the answer is `401` like any other request without a pairing.
 - The app connects only to a Pebbo on the local network, for a typed address as well as for a scanned one. It accepts private and loopback addresses (`192.168.x.x`, `10.x.x.x`, `172.16.x.x` to `172.31.x.x`, `127.x.x.x`, IPv6 `fc00::/7` and `::1`), names without a dot such as `pebbo`, and names ending in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal` or `.localhost`, with `http://` or `https://`. It refuses everything else before it sends anything, does not follow redirects, and drops a stored address that does not fit. The rule is `localAddress` in [`packages/contracts/src/phone.ts`](../packages/contracts/src/phone.ts).
 - iOS allows plain HTTP only to IP addresses, names without a dot and `.local` names. Under another local name, such as `pebbo.lan`, an iPhone needs HTTPS or the IP address.
 - A phone acts only for its person. It sees only that person's memories and reminders, and Pebbo answers it with that person's context. The person and the permissions are checked by the core, never by the app.
@@ -33,6 +33,16 @@ How it works:
 - **Einstellungen:** who this phone belongs to, the Pebbo it talks to and whether it answers, the language, and **Entkoppeln**. If Pebbo cannot be reached while unpairing, the phone still forgets its access, and the app says to remove the phone in the control centre too.
 - **Due reminders:** while the app is open, it asks Pebbo every 15 seconds for its person's outbox: the due reminders Pebbo could not say out loud, and those it said a few minutes ago (see [delivering reminders](delivery.md)). They appear at the top of the chat, the phone vibrates, and **Gesehen** acknowledges the reminders that are shown, for all phones of the person. They wait in the outbox until then, also while the app is closed, because push notifications are not built yet.
 - Light and dark mode follow the phone's setting.
+
+### Trying the app without a Pebbo
+
+**Ohne Pebbo ausprobieren** (**Try it without a Pebbo**) below the pairing form opens a demo with made-up data (decision 162). It is there for curious people and for [store reviews](store.md#notes-for-the-review).
+
+- **What it shows:** chat, reminders, memory and settings. The three suggestions in the chat have prepared answers, marked as examples: one says what is on today, one adds a reminder and one a memory. They stay at hand below the conversation. To anything else the chat says that no language model runs in the demo. A first reminder becomes due about 15 seconds after the start, to be acknowledged with **Gesehen** (**Got it**).
+- **What it leaves alone:** it sends nothing, asks for no permission and uses neither the stored pairing nor the stored language. The demo is offered on the pairing screen: to a phone without a pairing, and also when the phone's secure storage cannot be read. In that case a pairing may still be stored, and the demo leaves it as it is.
+- **Leaving:** a bar at the bottom of every tab says that the data is made up and has **Demo beenden** (**Leave demo**). The settings have it too. A scanned pairing code also ends the demo and leads to pairing. A code that cannot be used does the same and says why.
+- **Afterwards** everything from the demo is gone, also a language chosen in it. It does not survive a restart of the app.
+- **Screen readers** hear that the demo has started, that nothing in it is real and where to leave it, and that it has ended. After a pairing code they hear only what became of the code, so that two sentences do not interrupt each other. Why the phone is back at pairing still stands there after a visit to the demo, but is not said again.
 
 ### Languages
 
@@ -91,6 +101,10 @@ Pebbo writes its answer while the action agent decides, as in a voice conversati
 
 The chat thinks on the same compute device as a new voice conversation (see [compute](compute.md)). It keeps the last ten messages per pairing in the core's memory, so "das" in "vergiss das" refers to the right thing. They are not stored in the database and are gone when the core restarts. Text chats are not summarised yet.
 
+The core checks the original token and reloads the person with their role and voice after waiting for an earlier message and again after reading device states (decision 138). If the role changed during that reading, the core discards those states. Both model requests check the pairing and role when a worker becomes available and after connecting, including any TLS handshake, before sending HTTP data. If the role changes during model work, the chat drops that exchange and the phone gets a notice instead of the answer: "Deine Rolle hat sich geändert. Ich kann die Antwort nicht zeigen. Was ich schon getan habe, bleibt bestehen." (Your role has changed. I cannot show the answer. What I have already done still stands.)
+
+A request already sent to a model cannot be recalled. If the pairing ends while the model is working, the core discards the result, starts no further action and returns `401`. An action already carried out still stands even if the unpaired phone sees only `401`. Even if the next pairing gets the same phone number, its chat stays separate.
+
 Pebbo is asked to keep everyday answers to one or two short sentences, as when it speaks. Only closing phrases such as "Wie kann ich dir helfen?" are removed from longer answers, nothing else is cut (decision 101).
 
 A question Pebbo asked, such as "Soll ich die Routine so speichern?", also belongs to one phone and its person and waits ten minutes ([when a yes counts](routines.md#when-a-yes-counts)). Removing a phone ends its conversation at once, also while Pebbo is still thinking about a message. When Pebbo could not decide whether to do something, or only did part of it, the reply says what was not done. If only the written answer fails after a tool ran, the reply still tells what the tool did.
@@ -124,6 +138,31 @@ The core answers `/api/app/` and the body endpoints `/xiaozhi/` from private add
 `PEBBO_APP_ADDRESS` overrides the address put into the QR code, for example `http://pebbo.local:8100`. The app accepts only [local addresses](#pairing-a-phone). With any other address here, it refuses the QR code and says why.
 
 On the home network the app talks to the core over plain HTTP. The Wi-Fi encryption protects it from outside, but other devices on the same network could read the traffic, including the token. Encrypted connections come with the relay (decision 38). Until then, pair phones only on a home network you trust.
+
+### Identity for encrypted connections (prepared)
+
+Not in use yet: the app and the core still talk as described above, and nothing listens with what follows. The core already contains the part by which a phone will recognise its own instance before it sends a code or a token, also in a foreign Wi-Fi where another device has the same address, and behind a relay that only passes bytes on (`pebbo.identity`, decision 143).
+
+An instance's identity is a certificate of its own, the anchor. A paired phone trusts exactly this certificate, for this instance only. Below it the core issues the certificates its servers answer with. Connections are standard TLS 1.3, and the usual check of the chain, the validity and the name stays in force.
+
+| Part | Lasts | Renewed |
+| --- | --- | --- |
+| Anchor | 10 years | Only by the owner, with a code. Every phone is paired again. |
+| Server certificate | 30 days, starting a day early for clocks that differ, never longer than the anchor | By the core, from 10 days before its end or when its addresses and names change, each time with a new key. Phones notice nothing. The last one of an anchor is kept until the anchor ends. |
+| Code for a new identity | 10 minutes and one attempt | By requesting the change again. |
+
+- **Where it is.** In `identity/` of the data directory, for the instance's user only. The place is fixed, and no setting names another. A server certificate's key is never stored: it reaches the disk only encrypted, for the moment in which the TLS library loads it. If the system refuses to remove that file, for example while another program has it open, the certificate is used all the same and the file stays: nobody can read its key, because the password no longer exists. Every later loading tries to remove it once it is an hour old. Before each loading the directory is checked as before a change: a certificate is not loaded through a link, in a directory that is open to others, or where there is no identity directory, and nothing is written or removed there.
+- **Only the instance's own files.** The directory is always `identity/` next to the instance's database. If the database or that directory is a link, also a junction on Windows, Pebbo refuses it before it reads, uses up, writes or removes anything there: the link could lead into another instance or into the directory of another program. This one check stands before every use of the directory. A link in the place of the identity file counts as a damaged identity and is not read.
+- **Not in a backup.** `pebbo backup` does not contain the identity, so an instance built from a backup has none and its phones are paired again. While a [restored instance waits for its release](backup.md#restore-a-backup), it uses no identity and gets none, also if someone puts the earlier one into its directory. After the release an identity file that is there counts, without a code. Whoever copies the data directory itself copies the identity file with it, like the key for the stored credentials.
+- **Only in a directory closed to others.** The directory is created for the instance's user only. If the file system does not keep it that way, or if it takes its rights over from the directory above, as a copy on Windows does, the identity in it is not used, none is written there, and no request in it is used up or removed. A directory that Pebbo has just created and that turns out not to be private is removed again. Pebbo never changes the rights of a directory that exists: close it to other users or remove it, then request a new identity.
+- **Never on its own.** The core creates no identity by itself and replaces none, also not a missing or damaged one: it reports that and stays without. A new identity needs a request, which returns a code for exactly what is in place then, and the code. There is one request at most: a new one first withdraws the one before it, so the earlier code is worth nothing also if the new request cannot be stored. A request file that was changed by hand so that it never ends, or ends later than ten minutes from now, is refused.
+- **One change at a time.** A request and its confirmation hold the write lock of the instance's database, as a change of the key for the stored credentials does. Two changes therefore happen one after the other, and nothing is written to the database. An instance that has never run has no database and gets no identity.
+- **What a failure leaves.** A change that fails says so: the identity is as it was. Only if the new identity is already in place and the disk did not confirm it, the message says exactly that, and which identity the instance has must be checked before a phone is paired. If the new identity is in place and only the file it was written to could not be removed, the message says that as well: on systems where a first identity takes its place under a second name, that file leads to the key of the identity in use until the next request or confirmation removes it. An attempt that was refused before it could use the directory (the database in use, missing or a link, the instance not released, the directory a link or open to others) leaves an open request valid. A request whose file cannot be removed or taken, for example while another program has it open, is not reported as withdrawn or missing: the message says that its code can still be used until it is ten minutes old. Files that a failed or killed step began are removed. If one cannot be removed either, for example the key of a new identity that could not take its place, the message says that as well: the file stays in the identity directory, for the instance's user only. Every later request or confirmation tries to remove it before anything else, also a confirmation with a code that is used up. As long as that fails, because another program still keeps the file open, the attempt ends there, changes nothing, and says again that the file is there, whether it can hold a key and whether a request stays open; where nobody can tell whether a request is open, it says that and counts it as open. No message names the file or its path.
+- **After a power failure.** The identity file is replaced in one step, so the instance has the earlier identity or the new one and never half of one; if the disk did not confirm the new one, the message says so. After what a request or a confirmation wrote or removed, Pebbo asks the disk to confirm it, but Windows cannot do that for a directory, and the file a server certificate was loaded from is not confirmed: a request that was withdrawn or used up shortly before a power failure can be open again afterwards, until its ten minutes are over, and a file that had been removed can be back and is then removed by the next request or confirmation. Where the disk refused to confirm a withdrawal, the message says that too.
+- **Withdrawing.** There is no list of withdrawn certificates and no service to ask, because checking a certificate must not send a request anywhere. To withdraw an identity, change it. A copied server certificate is accepted by phones for 31 days at most, and by no phone that was paired after the change.
+- **Addresses and names.** A server certificate is issued for addresses a computer at home can have, by the same list as requests to services at home (decision 152): this computer, the private and link-local ranges and the range of private VPNs. No other address gets one, and host names only without wildcards.
+
+Still to come, each as a step of its own: the command for the owner, a listener, the anchor in the pairing link, the check in the app on iOS and Android, which has to be proved on devices, and the relay.
 
 ## Building the app
 
@@ -173,9 +212,11 @@ A debug build loads its code from Metro on the computer, so the phone and that c
 
 ### Release builds
 
-- **Android:** `pnpm native --platform android`, then `cd android && ./gradlew assembleRelease`. Sign the APK with your own key and install it. The app allows plain HTTP (`usesCleartextTraffic`), because the core on the home network has no TLS yet.
+- **Android:** `pnpm native --platform android`, then `cd android && ./gradlew assembleRelease`. The generated project signs with a debug key everyone has, so [put in your own](store.md#android) before you pass the APK on. The app allows plain HTTP (`usesCleartextTraffic`), because the core on the home network has no TLS yet.
 - **iOS:** `pnpm ios --device --configuration Release` as above, or `pnpm native --platform ios` (expo prebuild), open `ios/Pebbo.xcworkspace` in Xcode, choose your team and archive. The app may use plain HTTP only to local addresses (`NSAllowsLocalNetworking`) and asks once for access to the local network.
 - **Cloud builds:** decision 29 chose Codemagic. EAS Build works as well. Both need an account and are not set up yet.
+
+The steps for a store release, and what is known about building on the development PC, are in the [release checklist](store.md#build-and-sign).
 
 ### What the app contacts
 
@@ -188,11 +229,14 @@ Only the Pebbo it was paired with. It has no analytics, no crash reporting, no u
 | Tabs and headers | `src/navigation.tsx` | The platforms' own: `UITabBarController` and `UINavigationBar` on iOS, Material's bottom navigation and toolbar on Android, through React Navigation and react-native-screens. A new area is one more entry in `TABS`. React Navigation still exports its native tabs as `unstable`, so `@react-navigation/bottom-tabs` stays on 7.21.x until someone checks a newer version. |
 | Buttons and the language switch | `src/components/NativeButton.*.tsx`, `@expo/ui` | SwiftUI on iOS, Jetpack Compose (Material 3) on Android. `NativeButton.tsx` is a stand-in that only the tests use. |
 | Icons | `src/components/platformIcons.ts` | SF Symbols on iOS. On Android, images in `assets/icons/` drawn from the paths in `Icons.tsx`. |
+| Safe area of a tab | `src/components/Screen.tsx` | Every tab is built in it. In the demo it carries the bar that says so. |
 | Texts | `src/i18n/` | `de.ts` defines which texts exist and `en.ts` must have the same ones, or the type check fails. `locales/` holds the system's own question for access to the local network. |
 | Errors | `src/errors.ts` | Codes that are translated when they are shown |
 | Services | `src/App.tsx` | `Services` is everything the app needs from outside: `fetch` and the stores for the credentials and the language |
+| Session | `src/session.tsx` | The Pebbo the screens talk to: the client for the core with its pairing, or the made-up one of the demo |
+| Demo | `src/demo/` | `client.ts` answers in place of the core, from memory. It gets nothing of `Services`. |
 
-Later parts of phase 4 connect here: a demo mode for the store review passes its own `Services` to `App`, push notifications feed `NotificationsProvider` (`src/notifications.tsx`), several instances become several sessions (`src/session.tsx`), approvals are one more tab, and the relay extends `localAddress`.
+Later parts of phase 4 connect here: push notifications feed `NotificationsProvider` (`src/notifications.tsx`), several instances become several sessions (`src/session.tsx`), approvals are one more tab, and the relay extends `localAddress`.
 
 ## What is still open
 
@@ -200,7 +244,7 @@ These parts of phase 4 need external accounts or services and are not built yet:
 
 - **Push notifications while the app is closed:** the push gateway for the App Store app, Apple Push Notification service, UnifiedPush or Firebase Cloud Messaging, and the end-to-end encryption of notifications (see [architecture](architecture.md#network-and-outbound-policy)). The gateway's own rules exist as a separate package that is checked against stand-in providers only and is not used by the core or the app (see [push gateway](push-gateway.md)). Until then, due reminders reach the phone only while the app is open.
 - **Away from home:** the relay on the VPS (decision 38). The app works only on the home network.
-- **App Store release** and signed builds through Codemagic (decision 29), with a demo mode for the review (phase 8).
+- **App Store release** and signed builds, also through Codemagic (decision 29). The texts, the notes for the review and the list of what is missing are in [store listing and release checklist](store.md).
 - **Delivery settings in the app:** the core decides between speaking and the phone outbox by where the person is (decision 108), but the app has no screens for the delivery settings, the away switch and urgency yet.
 
 Also not in this first version: talking to Pebbo by voice in the app, a screen for approvals (the core's routes exist, see [approvals](approvals.md), but the app does not use them and their types are not in the contracts package yet), routines, switching between home and office, widgets and quick actions, and summaries of text chats. The chat can teach and manage routines, but the app has no list of them yet.
@@ -215,6 +259,8 @@ Also not in this first version: talking to Pebbo by voice in the app, a screen f
 - App (`apps/mobile/src`, offline with the network guard and synthetic data):
   - The whole app on react-native-web with a synthetic Pebbo (`App.test.tsx`): pairing, switching the language, chat, reminders, memories, settings and signing out, with their empty, error and offline states and what a screen reader is told. The stand-in for the native buttons must take a tap as soon as it looks free. A `Pressable` of react-native-web does not, because it learns about `disabled` only in an effect after the render, and tests then fail on a busy computer. `onceShown` in `test/phone.tsx` acts in exactly that moment.
   - Late answers (`App.late.test.tsx`), held back until the test releases them: a change of language in both directions, another tab, the background, unpairing, also when it fails, removal, a new pairing and a QR code scanned during an attempt, with what is shown, what a screen reader is told and how the phone vibrates.
+  - The demo (`App.demo.test.tsx`, `demo/client.test.ts`): what it says on every tab, that it makes no request and uses no store, leaving, a restart, pairing codes during it, late answers of an earlier pairing, and what is said on the way back to pairing after signing out and after a removal.
+  - The [store listing](store.md) (`store.test.ts`): the length of its texts, the question for the local network, and that the permissions switched off in `app.json` are those the page lists.
   - What the native buttons hand to SwiftUI and Compose (`NativeButton.test.tsx`), with stand-ins for the native views.
   - The API client, stored credentials, the choice of language, dates, complete texts in both languages and the contrast of the colours.
 - Contracts (`packages/contracts/src/phone.test.ts`): the pairing link and which addresses count as local.
@@ -224,7 +270,7 @@ Also not in this first version: talking to Pebbo by voice in the app, a screen f
 
 The tests do not compile or run any native view. The native tab bar, headers, buttons and language switch have not been built and checked on a device or simulator yet. Before a release, go through this list with synthetic data on one iPhone and one Android phone, in German and in English:
 
-1. Pair with the QR code from the camera app and with a typed address. Allow access to the local network; the question appears in the phone's language.
+1. Pair with the QR code from the camera app and with a typed address. Allow access to the local network; the question appears in the phone's language. On Android 17, check that a release build reaches Pebbo at all ([why](store.md#switched-off), [issue 150](https://github.com/FitimF13/pebbo/issues/150)).
 2. All four tabs: the bar and the headers look like the platform's own, content scrolls clear of both, and the badge shows a due reminder.
 3. Chat with the keyboard open: the input stays visible, there is no gap above the keyboard, and Return sends.
 4. Turn off Wi-Fi: every tab says so, and works again afterwards.
@@ -234,3 +280,5 @@ The tests do not compile or run any native view. The native tab bar, headers, bu
 8. Reduced motion, dark mode, and a tablet or landscape window.
 9. Unpair with Pebbo running and with Pebbo off.
 10. Change the language with VoiceOver and TalkBack on while an answer in the chat is on its way, and unpair during another one: the first is announced in the new language, the second not at all.
+11. The demo in flight mode, on a freshly installed app: no question for a permission appears. The bar stands between the content and the tab bar on every tab, without a gap, at the largest text size too, and the last entry of a list can be scrolled above it. In the chat it stays between the input and the open keyboard.
+12. VoiceOver and TalkBack on the way back to pairing, one after the other: unpair, unpair with Pebbo off, remove the phone in the control centre, and leave the demo. The reason is heard completely, once, and before or after the new screen is read, not cut off by it. Only a device shows this: the tests see what is handed to the screen reader, not what it says. The same for the sentence when the demo starts.

@@ -618,9 +618,10 @@ def test_only_the_owners_word_makes_a_server_the_homes_home_assistant(store: Sto
     assert client.patch(path, json={"home_assistant": True}).json()["home_assistant"]
     # Other changes leave the owner's word alone, a new address does not inherit it.
     assert client.patch(path, json={"permission": "owner"}).json()["home_assistant"]
-    moved = client.patch(path, json={"url": server_url.replace("/mcp", "/other")}).json()
-    assert not moved["home_assistant"]
-    assert client.patch(path, json={"url": server_url, "home_assistant": True}).json()["home_assistant"]
+    other = {"url": server_url.replace("/mcp", "/other"), "token": TOKEN}
+    assert not client.patch(path, json=other).json()["home_assistant"]
+    back = {"url": server_url, "token": TOKEN, "home_assistant": True}
+    assert client.patch(path, json=back).json()["home_assistant"]
     assert not client.patch(path, json={"home_assistant": False}).json()["home_assistant"]
 
     # A removed entry leaves no word behind for one that gets its number later.

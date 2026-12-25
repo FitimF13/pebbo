@@ -10,7 +10,9 @@ permissions the call uses, the person who asked, the person meant to approve, th
 three, where the request came from, the tool's definition and the settings of its source. When
 the approver says yes, all of that is worked out again from the current state. If anything
 differs, the approval is invalid and nothing runs. Otherwise the approval is used up in one
-step and the stored call runs once, at that moment.
+step and the stored call runs once, at that moment. A tool that has to connect first asks again
+right before it sends. A call that is stopped there was not carried out, and its approval is
+used up all the same.
 
 When the owner approves a routine, Pebbo remembers each step it spelled out together with the
 devices the step reaches, what they need and the rules that apply at that moment. A run is
@@ -146,9 +148,21 @@ class Approvals:
         if denied is not None:
             return ToolResult(ok=False, outcome="denied") if passive(arguments) else denied
         verdict = self._verdict(tool, arguments, devices)
+        # Without an approval of its own a call runs because of the rules or a routine's approval.
+        # Both can end while the tool still connects.
+        context.still_free = lambda: self._free(tool, arguments, devices, context)
         if verdict.policy == "allow":
             return None
-        if verdict.policy != "refuse" and self._routine_covers(tool, arguments, verdict, context):
+        if (approver := self._routine_covers(tool, arguments, verdict, context)) is not None:
+            self.book.log(
+                "covered",
+                tool=tool.name,
+                targets=_names(verdict.targets),
+                person_id=approver.id,
+                via=context.origin,
+                detail=verdict.reason,
+                now=self._now(),
+            )
             return None
         if passive(arguments):
             # Something the agent chose on its own is not worth a request or a refusal.
@@ -205,10 +219,23 @@ class Approvals:
             say = ASK_OWNER_YOURSELF if requester.role == "owner" else ASK_YOURSELF
         return ToolResult(say, ok=False, outcome="held", data={"approval_id": approval.id})
 
+    def _free(
+        self,
+        tool: Tool,
+        arguments: dict[str, Any],
+        devices: list[dict[str, str]] | None,
+        context: ToolContext,
+    ) -> bool:
+        """Whether a call that was let through still needs no approval of its own."""
+        verdict = self._verdict(tool, arguments, devices)
+        return verdict.policy == "allow" or (
+            self._routine_covers(tool, arguments, verdict, context) is not None
+        )
+
     def _routine_covers(
         self, tool: Tool, arguments: dict[str, Any], verdict: Verdict, context: ToolContext
-    ) -> bool:
-        """Whether the owner approved exactly this call as a step of the routine it comes from.
+    ) -> Person | None:
+        """The owner who approved exactly this call as a step of the routine it comes from, if any.
 
         The routine must still be the version that runs, active and approved by someone who is
         the owner now, and the step must be what was remembered at that approval
@@ -218,30 +245,20 @@ class Approvals:
         that something else than the clock started, or that a presence or device condition let
         through.
         """
-        origin = context.origin
-        kind, _, number = origin.partition(":")
+        kind, _, number = context.origin.partition(":")
         if kind != "routine" or not number.isdigit() or not context.by_clock or not verdict.targets:
-            return False
+            return None
+        if verdict.policy == "refuse":
+            return None
         routine, approver = self._approved_routine(int(number))
         if routine is None or approver is None or not _only_by_clock(routine):
-            return False
+            return None
         if routine.version != context.routine_version:
             # The run belongs to a routine that was changed or replaced since it started. What the
             # owner approved with the one that has this number now is not for this run.
-            return False
+            return None
         step = self._step(routine, tool, arguments, verdict)
-        covered = step in self.book.granted(routine.id, approver.id)
-        if covered:
-            self.book.log(
-                "covered",
-                tool=tool.name,
-                targets=_names(verdict.targets),
-                person_id=approver.id,
-                via=origin,
-                detail=verdict.reason,
-                now=self._now(),
-            )
-        return covered
+        return approver if step in self.book.granted(routine.id, approver.id) else None
 
     def _approved_routine(self, routine_id: int) -> tuple[Routine | None, Person | None]:
         """An active routine that needs the owner, with the person who approved it if still the owner."""
@@ -363,7 +380,20 @@ class Approvals:
             raise ApprovalError("closed")
         self._log("approved", approval, person_id=decider.id, via=via)
         logger.info("Approval {} given, running {}", approval.id, tool.name)
-        await self._run(tool, approval, actor, requester)
+
+        def ended() -> str:
+            """Why the approved call must not be sent any more, or "". Waits for nothing."""
+            if self.book.approval(approval.id) is None:
+                # It went with one of its people, whose number may be someone else's by now.
+                return "person"
+            decider = self._decider(by, pairing)
+            if decider is None:
+                return "approver"
+            actor, requester = self.store.person(approval.actor_id), self.store.person(approval.requester_id)
+            current = self.registry.get(approval.tool)
+            return self._changed(approval, current, tool, devices, decider, actor, requester)
+
+        await self._run(tool, approval, actor, requester, ended)
         return self._closed(approval.id)
 
     def _changed(
@@ -406,9 +436,34 @@ class Approvals:
             return "permission"
         return ""
 
-    async def _run(self, tool: Tool, approval: Approval, actor: Person, requester: Person) -> None:
-        """Run the approved call once. A failure is final: the approval is used up either way."""
-        context = ToolContext(self.store, actor, origin=f"approval:{approval.id}", requester=requester)
+    async def _run(
+        self,
+        tool: Tool,
+        approval: Approval,
+        actor: Person,
+        requester: Person,
+        problem: Callable[[], str],
+    ) -> None:
+        """Run the approved call once. A failure is final: the approval is used up either way.
+
+        A tool that waits before it acts asks ``problem`` again. If that stops the call, it was
+        not sent, and the approval ends as invalid rather than failed.
+        """
+        stopped, reason = ToolResult(ok=False, outcome="revoked"), ""
+
+        def still_stands() -> ToolResult | None:
+            nonlocal reason
+            reason = problem()
+            return stopped if reason else None
+
+        context = ToolContext(
+            self.store,
+            actor,
+            origin=f"approval:{approval.id}",
+            requester=requester,
+            allowed=lambda: not problem(),
+        )
+        context.still_stands = still_stands
         try:
             result = await tool.run(context, dict(approval.arguments))
         except asyncio.CancelledError:
@@ -420,6 +475,11 @@ class Approvals:
             # No traceback and no message: either could repeat the arguments.
             logger.warning("Approved call {} failed: {}", approval.id, type(error).__name__)
             result = ToolResult(ok=False, outcome="failed")
+        if result is stopped:
+            self.book.finish(approval.id, "invalid", reason)
+            self._log("invalid", approval, person_id=approval.approver_id, detail=reason)
+            logger.info("Approval {} ended before {} was sent", approval.id, tool.name)
+            return
         outcome = result.outcome or ("done" if result.ok else "failed")
         self.book.finish(approval.id, "done" if result.ok else "failed", outcome)
         self._log("executed" if result.ok else "failed", approval, person_id=actor.id, detail=outcome)

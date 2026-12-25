@@ -165,6 +165,8 @@ _CLAIMS = [
     # "*Erinnerung bestätigt: ...", "Eintrag gespeichert": the system's confirmations, imitated
     r"\b(?:eintrag|notiz|stimme)\b.{0,20}\b(?:bestätigt|gespeichert|gesetzt|erstellt)\b",
     r"\b(?:erinnerung|timer|wecker|alarm)\b.{0,20}\b(?:aktiviert|gestartet|eingestellt|programmiert|geplant)\b",
+    # "Timer gestellt: 5 Minuten", "Der Timer ist gesetzt": only the timer tools know that.
+    r"\b(?:timer|countdown)\b[^.!?]{0,20}\b(?:gestellt|gesetzt|geändert|abgebrochen)\b",
     # "(Nach der Antwort: ...": the prompt's wording, imitated as a note
     r"\bnach\s+(?:der|meiner)\s+antwort\b",
     # "Ich schick dir gleich eine Erinnerung"

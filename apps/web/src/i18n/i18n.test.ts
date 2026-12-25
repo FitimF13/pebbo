@@ -72,6 +72,10 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
       ...texts(t.errors, name).map(([key, text]): [string, string] => [`error.${label}.${key}`, `${label}: ${text}`]),
     ]),
     ['calendar.synced', syncedCount(7)],
+    // The field that gets the focus, with the address that is in it. A host can be called anything.
+    ['integrations.address', `${integrations.newAddress}, http://${name}.local:8123/api/mcp/assist`],
+    // The field for a new token gets the focus too. It is empty then.
+    ['integrations.token', integrations.newToken],
     // The focus goes back to such a button after "no".
     ...[common.remove, common.delete, phones.unpair, instances.disconnect].map((action): [string, string] => [
       `button.${action}`,
@@ -103,7 +107,7 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
           stillNotConnected: integrations.stillNotConnected,
           question: integrations.removeQuestion,
         },
-        compute: { added: compute.added, movedUp: compute.movedUp, question: compute.removeQuestion },
+        compute: { added: compute.added, movedUp: compute.movedUp, addressSaved: compute.addressSaved, question: compute.removeQuestion },
         instances: { ...instances, empty: '', list: '' },
       },
       name,
@@ -240,6 +244,24 @@ describe('errors of the core', () => {
     expect(errorMessage('de', de, error)).toEqual({ kind: 'generic', text: german });
   });
 
+  // Every reason of the core not to link a voice.
+  test.each([
+    'Diese Person gibt es nicht.',
+    'Diese Anfrage gibt es nicht mehr.',
+    'Diese Anfrage gilt für eine andere Person.',
+    'Diese Anfrage ist zu alt. Lehne sie ab. Die Person stellt sich danach einfach noch einmal vor.',
+    'Stimmerkennung ist für diese Person ausgeschaltet.',
+  ])('about a new voice are translated and do not wake Pebbo: %s', (message) => {
+    for (const [language, texts] of [['de', de], ['en', en]] as const) {
+      const said = errorMessage(language, texts, new CoreError(409, message));
+      expect(said.original).toBeUndefined();
+      if (language === 'de') expect(said.text).toBe(message);
+      else expect(said.text).not.toBe(message);
+      const alert = `${texts.claims.label}: ${said.text}`;
+      expect(wakesPebbo(alert), alert).toBe(false);
+    }
+  });
+
   // Every reason of the core to refuse a local appointment time.
   test.each([
     'Bitte gib Datum und Uhrzeit als JJJJ-MM-TTTHH:MM an.',
@@ -267,6 +289,24 @@ describe('errors of the core', () => {
       expect(alert).not.toContain('UTC');
       if (language === 'en') expect(said.text).not.toBe(message);
     }
+  });
+
+  // What the core asks when it cannot read a time or a number of a routine.
+  test.each([
+    'Die Uhrzeit habe ich nicht verstanden. Wann genau soll die Routine laufen? Sag es bitte so: um 14 Uhr 30.',
+    'Von wann bis wann soll das gelten? Sag es bitte so: von 14 Uhr 30 bis 18 Uhr.',
+    'Meinst du Mitternacht am Anfang oder am Ende des Tages? Sag mir bitte den Tag mit 0 Uhr, zum Beispiel: Samstag um 0 Uhr.',
+    'Wie viele Minuten vor oder nach Sonnenaufgang soll die Routine laufen? Höchstens 720.',
+    'Wie viele Minuten vor oder nach Sonnenuntergang soll die Routine laufen? Höchstens 720.',
+    'Wie viele Minuten später soll ich dich erinnern? Höchstens 1440.',
+    'Wie viele Minuten sollen zwischen zwei Läufen mindestens vergehen? Höchstens 10080, das ist eine Woche.',
+    'Wie oft am Tag soll die Routine höchstens laufen? Möglich ist 1- bis 100-mal.',
+  ])('about times and numbers of a routine are translated: %s', (message) => {
+    const error = new CoreError(400, message);
+    expect(errorMessage('de', de, error)).toEqual({ kind: 'generic', text: message });
+    const said = errorMessage('en', en, error);
+    expect(said.original).toBeUndefined();
+    expect(said.text).not.toBe(message);
   });
 
   test('say who did not confirm a handoff', () => {

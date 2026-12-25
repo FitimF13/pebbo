@@ -43,6 +43,7 @@ from pebbo.approvals.service import (
     Approvals,
 )
 from pebbo.approvals.storage import Approval, Policy
+from pebbo.calendars import tools as calendar_tools
 from pebbo.calendars.storage import calendar_book
 from pebbo.calendars.tools import register_calendar_tools
 from pebbo.delivery import delivery_for
@@ -863,6 +864,45 @@ def test_a_call_bound_to_a_selection_is_never_held_for_an_approval(
     assert forbidden.say == REFUSED and book.events() == [event]
 
 
+@pytest.mark.parametrize("change", ["confirm", "refuse", "removed", "unpaired"])
+def test_what_ends_a_call_right_before_the_deletion_stops_it(
+    world: World, jonas: Person, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """The guard let the call through. What changes while the entry is looked up still counts."""
+    register_calendar_tools(world.registry)
+    book = calendar_book(world.store)
+    event = book.add_event(None, "Training", clock.now() + timedelta(days=1))
+    pairing = world.pairing(jonas)
+    phone = world.store.phone_by_token_hash(pairing)
+    assert phone is not None
+    look_up = calendar_tools._matching_events
+
+    def meanwhile(*args: Any) -> Any:
+        if change == "removed":
+            world.store.remove_person(jonas.id)
+        elif change == "unpaired":
+            world.store.remove_phone(phone.id)
+        else:
+            policy: Policy = "confirm" if change == "confirm" else "refuse"
+            world.approvals.book.set_rule("delete_event", "", policy, "", "", "")
+        return look_up(*args)
+
+    monkeypatch.setattr(calendar_tools, "_matching_events", meanwhile)
+    result = world.call(
+        "delete_event",
+        {"what": "Training"},
+        person=jonas,
+        origin=f"phone:{phone.id}",
+        pairing=pairing,
+        allowed=lambda: world.store.phone_by_token_hash(pairing) is not None,
+    )
+    assert (result.ok, result.outcome) == (
+        False,
+        "changed" if change in ("confirm", "refuse") else "revoked",
+    )
+    assert book.events() == [event] and not world.waiting()
+
+
 def test_a_stored_request_for_such_a_call_ends_with_a_reason(world: World, sara: Person) -> None:
     register_calendar_tools(world.registry)
     tool = world.registry.get("delete_event")
@@ -1367,12 +1407,17 @@ def tomorrow_evening() -> datetime:
     return clock.now().replace(hour=18, minute=0, second=0, microsecond=0) + timedelta(days=1)
 
 
-def live(world: World, happens: Callable[[PresenceService, Sensors], object]) -> list[RoutineRun]:
-    """Let the real scheduler see tomorrow evening from 17:59 to 18:00, in which something happens."""
+def live(
+    world: World, happens: Callable[[PresenceService, Sensors], object], days: int = 0
+) -> list[RoutineRun]:
+    """Let the real scheduler see tomorrow evening from 17:59 to 18:00, in which something happens.
+
+    Or a later evening: the clock starts a routine once for a planned time.
+    """
     presence, sensors = PresenceService(away_after=60), Sensors()
     scheduler = RoutineScheduler(world.store, world.registry, presence=presence)
     scheduler.add_state_source(sensors)
-    evening = tomorrow_evening()
+    evening = tomorrow_evening() + timedelta(days=days)
 
     async def pass_by() -> list[RoutineRun]:
         await scheduler.tick(evening - timedelta(minutes=1))
@@ -1509,10 +1554,11 @@ def test_an_approval_for_a_routine_a_voice_starts_is_none_for_one_the_clock_star
     assert world.home.calls == [] and len(world.waiting()) == 1
     assert world.decide(world.waiting()[0].id, approve=False, by=sara).status == "denied"
 
-    # Approved again as it is now, it runs.
+    # Approved again as it is now, it runs: not once more for that evening, but on the next.
     assert world.approve_routine(routine, sara)
-    routine_book(world.store).record_run(world.routine(routine), "", [], [], "done", started_at=0)
     live(world, nothing)
+    assert world.home.calls == []
+    live(world, nothing, days=1)
     assert world.home.calls == [(ON, LOCK)]
 
 
@@ -1694,6 +1740,31 @@ def test_a_call_that_is_cut_off_counts_as_used(world: World, sara: Person, jonas
     assert world.log()[-1] == ("failed", "interrupted")
     # Nobody knows how far it got, so it is not tried again.
     assert world.refused(approval, by=sara) == "closed" and world.home.calls == [(ON, LOCK)]
+
+
+def test_an_approved_tool_that_waits_can_ask_whether_it_may_still_act(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    done: list[str] = []
+    phone = give_phone(world.store, jonas)
+
+    async def slow(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
+        await asyncio.sleep(0)
+        if arguments["lose"]:
+            world.store.remove_phone(phone)
+        if not context.stands():
+            return ToolResult(ok=False, outcome="cut off")
+        done.append("acted")
+        return ToolResult("Erledigt.")
+
+    world.registry.register(Tool("langsam", "Takes its time.", {"type": "object"}, slow))
+    world.rule("owner", tool="langsam")
+    asked: dict[str, Any] = {"person": jonas, "origin": f"phone:{phone}", "pairing": pairing_of(jonas)}
+
+    assert world.decide(held(world.call("langsam", {"lose": False}, **asked)), by=sara).status == "done"
+    assert done == ["acted"]
+    after = world.decide(held(world.call("langsam", {"lose": True}, **asked)), by=sara)
+    assert (after.status, after.outcome) == ("failed", "cut off") and done == ["acted"]
 
 
 def test_what_someone_told_pebbos_own_tool_is_not_shown_to_the_owner(

@@ -48,6 +48,9 @@ class RoutineTalk:
     # The routine talked about last, for "probier sie jetzt" and "pausier sie", by its ``uid``. Its number
     # can be another routine's by now, and its version changes when it is approved elsewhere.
     last: str | None = None
+    # Why the last routine the model filled in was refused, for its next attempt. One of Pebbo's own
+    # fixed questions, never what someone said.
+    refused: str = ""
     # Grows whenever Pebbo is cut off, so a yes still being thought about is no longer taken.
     cuts: int = 0
     # A voice conversation: a question can be answered only after :meth:`heard`.

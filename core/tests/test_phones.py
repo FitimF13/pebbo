@@ -1,19 +1,26 @@
 """Paired phones: pairing, tokens, revocation, network access and the app API with text chat."""
 
+import io
+import json
+import socket
 import sqlite3
+import ssl
+import threading
 import time
 import urllib.error
 from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from clients import local_client
 from fastapi.testclient import TestClient
 
-from pebbo import clock, phones
+from pebbo import clock, local_http, phones
 from pebbo.access import allowed
 from pebbo.app import create_app
 from pebbo.calendars.storage import calendar_book
+from pebbo.chat import ChatModel, TextChat
 from pebbo.config import ServerConfig
 from pebbo.store import QUOTED_SUMMARY, WITHDRAWN_SUMMARY, Store
 from pebbo.voice import assistant
@@ -233,7 +240,7 @@ class FakeModel:
         self.prompts: list[list[dict[str, Any]]] = []
         self.decided: list[list[dict[str, Any]]] = []
 
-        def complete(_base_url: str, _model: str, messages: list[dict[str, Any]]) -> str:
+        def complete(_base_url: str, _model: str, messages: list[dict[str, Any]], **_options: Any) -> str:
             self.prompts.append(messages)
             if not self.answers:
                 raise urllib.error.URLError("no model")
@@ -380,6 +387,64 @@ def test_chat_reports_when_the_model_is_not_running(store: Store, monkeypatch: p
     reply = client.post("/api/app/chat", json={"text": "Hallo"}, headers=bearer(token))
     assert reply.status_code == 503 and "Ollama" in reply.json()["detail"]
     assert client.post("/api/app/chat", json={"text": ""}, headers=bearer(token)).status_code == 422
+
+
+@pytest.mark.usefixtures("only_stand_in_models")
+@pytest.mark.parametrize("change", ["unpair", "replace", "none"])
+def test_both_chat_requests_check_the_pairing_after_tls(
+    store: Store, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    alex = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", "Mag Tulpen")
+    chat = TextChat(store, lambda: ChatModel("https://127.0.0.1:1/v1", "answer", "decision"))
+    client = local_client(create_app(store=store, chat=chat))
+    paired = pair(client, alex.id)
+    phone = paired["phone"]["id"]
+
+    def during_handshake() -> None:
+        if change == "unpair":
+            assert client.delete(f"/api/control/phones/{phone}").status_code == 204
+        elif change == "replace":
+            # Reuse the number without notifying the chat. Only the original token counts.
+            assert store.remove_phone(phone)
+            assert pair(client, alex.id)["phone"]["id"] == phone
+
+    # Both requests have connected but neither has finished the TLS handshake.
+    ready = threading.Barrier(2, action=during_handshake, timeout=5)
+    connections: list[Mock] = []
+
+    def connect(_addresses: list[local_http.Address], _timeout: float) -> Mock:
+        connection = Mock(spec=socket.socket)
+        connection.makefile.return_value = io.BytesIO(
+            b'HTTP/1.0 200 OK\r\n\r\n{"choices":[{"message":{"content":"Gern."}}]}'
+        )
+        connections.append(connection)
+        return connection
+
+    def wrap(sock: socket.socket, *, server_hostname: str) -> socket.socket:
+        ready.wait()
+        return sock
+
+    tls = Mock()
+    tls.wrap_socket.side_effect = wrap
+    monkeypatch.setattr(local_http, "_connect", connect)
+    monkeypatch.setattr(ssl, "create_default_context", lambda: tls)
+    reply = client.post("/api/app/chat", headers=bearer(paired["token"]), json={"text": "Was mag ich?"})
+    assert len(connections) == 2 and not ready.broken
+    assert all(connection.close.called for connection in connections)
+    if change != "none":
+        assert reply.status_code == 401
+        assert all(not connection.sendall.called for connection in connections)
+        assert chat.history(phone) == []
+        return
+
+    assert reply.status_code == 200 and reply.json()["answer"] == "Gern."
+    requests = [b"".join(call.args[0] for call in conn.sendall.call_args_list) for conn in connections]
+    assert {json.loads(request.split(b"\r\n\r\n", 1)[1])["model"] for request in requests} == {
+        "answer",
+        "decision",
+    }
+    assert all(b"Mag Tulpen" in request for request in requests)
 
 
 def test_the_chat_model_must_be_at_home() -> None:

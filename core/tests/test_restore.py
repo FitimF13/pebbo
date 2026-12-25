@@ -445,7 +445,7 @@ def test_nothing_a_client_kept_from_before_works_at_the_same_address(
             assert (answer.status_code, answer.json()) == (409, {"detail": restored.OLD_PAGE}), path
             assert answer.headers[HEADER] == current
     # Even one that somehow has today's mark finds none of the old questions.
-    for (method, path, body), expected in zip(writes[:7], (409, 409, 404, 409, 400, 404, 400), strict=True):
+    for (method, path, body), expected in zip(writes[:7], (409, 409, 404, 409, 400, 404, 404), strict=True):
         answer = client.request(method, f"/api/control/{path}", json=body, headers={HEADER: current})
         assert answer.status_code == expected, (path, answer.text)
 
@@ -962,7 +962,7 @@ def test_the_database_of_an_earlier_pebbo_is_brought_up_to_date(
     # The table as it was then: the same without what follows the comment about versions.
     [(schema,)] = sql(database, "SELECT sql FROM sqlite_master WHERE name = 'routines'")
     earlier = schema.replace("TABLE routines", "TABLE earlier").split("    -- Drawn again")[0]
-    names = ", ".join(row[1] for row in sql(database, "PRAGMA table_info(routines)")[:-3])
+    names = ", ".join(row[1] for row in sql(database, "PRAGMA table_info(routines)")[:-4])
     sql(database, earlier.rstrip().removesuffix(",") + ")")
     sql(database, f"INSERT INTO earlier SELECT {names} FROM routines")  # noqa: S608
     sql(database, "DROP TABLE routines")
@@ -1908,7 +1908,7 @@ def test_the_release_forgets_a_home_whose_address_changed_since_the_restore(
 
 
 def test_without_its_key_a_held_instance_is_not_released(
-    held: tuple[Path, SimpleNamespace], cli: Cli
+    held: tuple[Path, SimpleNamespace], cli: Cli, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     into, _old = held
     code = reviewed(cli, into)
@@ -1916,6 +1916,16 @@ def test_without_its_key_a_held_instance_is_not_released(
     for arguments in (("review",), ("release", "--reviewed", code)):
         status, report = cli(*arguments, "--data-dir", into)
         assert status == 1 and items(report) == {"credentials": "failed"}
+        assert "Restore the backup again" in report["items"][0]["fix"]
+
+    # The control centre does not start before the release, so nothing sends the owner there.
+    for words in (["doctor"], ["secrets", "migrate"], ["secrets", "rotate"]):
+        assert main([*words, "--json", "--data-dir", str(into)]) == 1
+        report = json.loads(capsys.readouterr().out)
+        [found] = [item for item in report["items"] if item["id"] == "credentials"]
+        assert "control centre" not in found["fix"] and "Restore the backup again" in found["fix"], words
+    status, report = cli("create", tmp_path / "another.backup", "--data-dir", into)
+    assert status == 1 and "Restore the backup again" in report["items"][0]["fix"]
 
 
 def test_the_review_shows_what_matters_and_nothing_can_hide_in_it(

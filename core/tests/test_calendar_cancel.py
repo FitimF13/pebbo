@@ -551,7 +551,7 @@ def test_a_series_moved_by_the_clock_change_still_competes(store: Store) -> None
 
 @pytest.fixture
 def scripted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("pebbo.chat.complete", lambda *_: "Appointment cancelled.")
+    monkeypatch.setattr("pebbo.chat.complete", lambda *_, **kw: "Appointment cancelled.")
     monkeypatch.setattr(assistant, "check_consent", lambda *_, **kw: "given")
     monkeypatch.setattr(
         assistant, "choose_actions", lambda *_, **kw: [("delete_event", {"what": "Training"})]
