@@ -2,11 +2,20 @@
 
 It compiles the sources that build_firmware.py has prepared, so what runs here is the code of
 the image: the application, its protocol, audio path, HTTP and WebSocket clients, Pebbo's board
-and the network guard. Only ESP-IDF, the chip's own libraries and the hardware are fakes
-(sim_idf.h and the files next to it).
+and the network guard. These are fakes (sim_idf.h and the files next to it):
+
+- ESP-IDF, the chip's own libraries and the hardware, with display/lcd_display.cc;
+- the firmware's Assets (packed faces and font) and SystemInfo (memory, MAC address);
+- the TCP connection below the network guard, EspTcp: HostTcp opens a loopback socket instead;
+- the settings of the build (sdkconfig): the few that matter are set by hand in sim_idf.h, with
+  a message style that needs no LVGL.
 
     python build_firmware.py --core http://127.0.0.1:8100          (once, for the sources)
     python simulator/build_simulator.py --cxx "g++"
+
+The build stops if the sources are not those of build_firmware.py: another commit, a missing or
+older patch, changed or additional files, other components. It does not look at the folders that
+git ignores, except for the two components it compiles.
 
 It needs a C++23 compiler and was built with "zig c++" on Windows so far. The result is
 simulator/build/simulator, which the tests start: see docs/development.md.
@@ -15,16 +24,21 @@ simulator/build/simulator, which the tests start: see docs/development.md.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
+import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from build_firmware import BOARD_CODE, COMMIT, OVERLAY  # noqa: E402
+from build_firmware import BOARD, BOARD_CODE, COMMIT, OVERLAY  # noqa: E402
 
 PATCH = OVERLAY / "pebbo.patch"
 LANGUAGE = "de-DE"
@@ -38,6 +52,9 @@ FIRMWARE = """
     display/display.cc display/text_glyph.cc led/circular_strip.cc notify/notify_player.cc
     protocols/protocol.cc protocols/text_glyph_payload.cc protocols/websocket_protocol.cc
 """.split()
+# The components with code that the simulator compiles.
+COMPONENTS = ("78/esp-ml307", "espressif/cjson")
+CODE = {".c", ".cc", ".cpp", ".h", ".hpp"}
 NETWORK = ("http_client.cc", "network_error.cc", "web_socket.cc")
 INCLUDES = """
     . audio audio/demuxer audio/engines audio/wake_words boards boards/common display display/lvgl_display led notify protocols
@@ -64,16 +81,67 @@ FAKE_PARTS = {
 }
 
 
+def digest(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
 def check_source(source: Path) -> None:
-    """The firmware sources must be the pinned commit with today's patch, not those of an old build."""
-    git = ["git", "-c", "core.autocrlf=false", "-C", str(source)]
-    head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True)
-    if head.returncode or head.stdout.strip() != COMMIT:
+    """The firmware sources must be the pinned commit with today's patch, and nothing else."""
+    git = ["git", "-c", "core.autocrlf=false", "-c", "core.fsmonitor=false", "-C", str(source)]
+    head = subprocess.run([*git, "rev-parse", "--show-prefix", "HEAD"], capture_output=True, text=True)
+    if head.returncode or head.stdout.splitlines() != ["", COMMIT]:  # No prefix: a repository of its own.
         raise SystemExit(f"The sources in {source} are not the pinned commit {COMMIT}.")
-    # Taking the patch away again is only possible where exactly this patch was applied.
-    patch = ["apply", "--check", "--reverse", "--whitespace=nowarn", str(PATCH)]
-    if subprocess.run([*git, *patch], capture_output=True).returncode:
-        raise SystemExit(f"{source} does not have the current pebbo.patch. Run build_firmware.py again.")
+
+    # The commit with the patch, put together in an index of its own. The sources stay untouched.
+    with tempfile.TemporaryDirectory() as folder:
+        objects = subprocess.run(
+            [*git, "rev-parse", "--git-path", "objects"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        (Path(folder) / "objects").mkdir()
+        env = os.environ | {
+            "GIT_INDEX_FILE": str(Path(folder) / "index"),
+            "GIT_OBJECT_DIRECTORY": str(Path(folder) / "objects"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str((source / objects).resolve()),
+        }
+        subprocess.run([*git, "read-tree", "HEAD"], check=True, env=env)
+        patch = [*git, "apply", "--cached", "--whitespace=nowarn", str(PATCH)]
+        if subprocess.run(patch, capture_output=True, env=env).returncode:
+            raise SystemExit(f"pebbo.patch does not fit the pinned commit in {source}.")
+        status = [*git, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"]
+        listed = subprocess.run(status, capture_output=True, check=True, env=env).stdout.decode()
+    # The second letter compares the files with that index.
+    changed = {entry[3:] for entry in listed.split("\0") if entry and entry[1] != " "}
+    # What install_overlay() of build_firmware.py puts there. The board code is compiled from
+    # this repository.
+    allowed = {"main/idf_component.yml", "sdkconfig.pebbo"}
+    if other := sorted(name for name in changed - allowed if not name.startswith(f"{BOARD}/")):
+        raise SystemExit(
+            f"{source} is not the pinned commit with the current pebbo.patch. Run build_firmware.py again. "
+            f"Different: {', '.join(other[:5])}"
+        )
+    check_components(source)
+
+
+def check_components(source: Path) -> None:
+    """The two components that the simulator compiles must be those of dependencies.lock."""
+    lock = (OVERLAY / "dependencies.lock").read_text(encoding="utf-8")
+    copied = source / "dependencies.lock"
+    if not copied.is_file() or copied.read_text(encoding="utf-8") != lock:
+        raise SystemExit(f"{copied} is not the dependencies.lock of this repository.")
+    for name in COMPONENTS:
+        folder = source / "managed_components" / name.replace("/", "__")
+        wanted = re.search(rf"^  {re.escape(name)}:\n    component_hash: (\w+)$", lock, re.MULTILINE)
+        stated = folder / ".component_hash"
+        if wanted is None or not stated.is_file() or stated.read_text(encoding="utf-8").strip() != wanted[1]:
+            raise SystemExit(f"{folder} is not the version of {name} in dependencies.lock.")
+        # The list that came with the component.
+        listed = json.loads((folder / "CHECKSUMS.json").read_text(encoding="utf-8"))["files"]
+        expected = {entry["path"]: entry["hash"] for entry in listed}
+        code = {path.relative_to(folder).as_posix(): path for path in folder.rglob("*") if path.suffix in CODE}
+        if code.keys() != {file for file in expected if Path(file).suffix in CODE} or any(
+            digest(path.read_bytes()) != expected[file] for file, path in code.items()
+        ):
+            raise SystemExit(f"The files of {name} in {folder} are not those of the package.")
 
 
 def write_if_new(path: Path, text: str) -> None:
@@ -90,6 +158,8 @@ def sounds(source: Path) -> str:
     files |= {path.stem: path for path in (assets / "locales" / LANGUAGE).glob("*.ogg")}
     lines = [".section .rodata" if os.name != "nt" else ".section .rdata"]
     for name, path in sorted(files.items()):
+        # So that another sound also means another text, which is what decides about compiling.
+        lines.append(f"/* {digest(path.read_bytes())} */")
         lines += [f".global _binary_{name}_ogg_start", f".global _binary_{name}_ogg_end"]
         lines += [
             f"_binary_{name}_ogg_start:",
@@ -102,6 +172,52 @@ def sounds(source: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+def used_files(rules: str) -> list[str]:
+    """The files in the rule that a compiler writes with -MMD, in the syntax of make."""
+    _, _, names = rules.replace("\\\r\n", " ").replace("\\\n", " ").partition(": ")
+    return [name.replace("\\ ", " ").replace("$$", "$") for name in re.findall(r"(?:\\ |\S)+", names)]
+
+
+def fingerprint(command: list[str], compiler: str, files: list[str]) -> str | None:
+    """Of everything that an object is made from, or None if a file is gone."""
+    try:
+        contents = {file: digest(Path(file).read_bytes()) for file in files}
+    except OSError:
+        return None
+    return digest(json.dumps([compiler, command, contents], sort_keys=True).encode())
+
+
+def compile_unit(command: list[str], compiler: str, path: Path, result: Path) -> str:
+    """Compile one file unless its object is still that of the same command, compiler and files.
+
+    Returns what the compiler said if it failed."""
+    rules, stamp = result.with_suffix(".d"), result.with_suffix(".stamp")
+    command = [*command, "-MMD", "-MF", str(rules), "-c", str(path), "-o", str(result)]
+    if result.exists() and stamp.exists():
+        files, made = json.loads(stamp.read_text(encoding="utf-8"))
+        if made == fingerprint(command, compiler, files):
+            return ""
+    for old in (result, rules, stamp):
+        old.unlink(missing_ok=True)
+    done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if done.returncode:
+        return done.stderr or f"The compiler failed for {path}."
+    files = sorted({str(path), *used_files(rules.read_text(encoding="utf-8"))})
+    stamp.write_text(json.dumps([files, fingerprint(command, compiler, files)]), encoding="utf-8")
+    return ""
+
+
+def compiler_command(text: str) -> list[str]:
+    """The command from --cxx or CXX, for example 'zig c++' or a path with spaces in quotes."""
+    if os.name == "nt":  # There a backslash is part of a path.
+        command = [part.strip('"') for part in re.findall(r'(?:"[^"]*"|\S)+', text)]
+    else:
+        command = shlex.split(text)
+    if not command or shutil.which(command[0]) is None:
+        raise SystemExit(f"No C++23 compiler: {text or 'nothing'} was not found. Name one with --cxx.")
+    return command
+
+
 def build(source: Path, out: Path, compiler: list[str], jobs: int) -> Path:
     main = source / "main"
     components = source / "managed_components"
@@ -112,9 +228,11 @@ def build(source: Path, out: Path, compiler: list[str], jobs: int) -> Path:
     check_source(source)
 
     fakes = out / "include"
-    for name in FAKE_HEADERS:
-        write_if_new(fakes / name, '#include "sim_idf.h"\n')
-    for name, part in FAKE_PARTS.items():
+    parts = dict.fromkeys(FAKE_HEADERS, "sim_idf.h") | FAKE_PARTS
+    for old in fakes.rglob("*.h"):  # One that is no longer a fake must not hide the real one.
+        if old.relative_to(fakes).as_posix() not in parts:
+            old.unlink()
+    for name, part in parts.items():
         write_if_new(fakes / name, f'#include "{part}"\n')
     write_if_new(out / "sounds.S", sounds(source))
     language = main / "assets" / "lang_config.h"
@@ -149,20 +267,17 @@ def build(source: Path, out: Path, compiler: list[str], jobs: int) -> Path:
 
     objects = out / "objects"
     objects.mkdir(parents=True, exist_ok=True)
-    shared = [Path(__file__), *HERE.glob("*.h"), *BOARD_CODE.glob("*.h")]
-    newest_shared = max(path.stat().st_mtime for path in shared)
+    version = subprocess.run([*compiler, "--version"], capture_output=True, text=True)
+    if version.returncode:
+        raise SystemExit(f"{' '.join(compiler)} --version failed: {version.stderr.strip()}")
 
-    def compile_unit(unit: tuple[Path, list[str]]) -> tuple[Path, str]:
+    def compile_one(unit: tuple[Path, list[str]]) -> tuple[Path, str]:
         path, options = unit
         result = objects / (path.name + ".o")
-        if result.exists() and result.stat().st_mtime > max(newest_shared, path.stat().st_mtime):
-            return result, ""
-        command = [*compiler, *flags, *options, "-c", str(path), "-o", str(result)]
-        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        return result, done.stderr if done.returncode else ""
+        return result, compile_unit([*compiler, *flags, *options], version.stdout, path, result)
 
     with ThreadPoolExecutor(jobs) as pool:
-        results = list(pool.map(compile_unit, units))
+        results = list(pool.map(compile_one, units))
     errors = [text for _, text in results if text]
     if errors:
         raise SystemExit("\n".join(errors))
@@ -188,7 +303,8 @@ def main() -> None:
     )
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
     options = parser.parse_args()
-    print(build(options.source.resolve(), options.out.resolve(), shlex.split(options.cxx), options.jobs))
+    compiler = compiler_command(options.cxx)
+    print(build(options.source.resolve(), options.out.resolve(), compiler, options.jobs))
 
 
 if __name__ == "__main__":
