@@ -239,6 +239,14 @@ def test_a_link_to_a_folder_is_refused(compiled: Any, source: Path, tmp_path: Pa
         compiled()
 
 
+def test_a_component_that_is_a_link_is_refused(compiled: Any, source: Path, tmp_path: Path) -> None:
+    portal = source / "managed_components" / PORTAL
+    portal.replace(tmp_path / "portal")
+    make_link(portal, tmp_path / "portal")
+    with pytest.raises(SystemExit, match="link"):
+        compiled()
+
+
 def test_a_lock_without_a_checksum_is_refused(builder: ModuleType, compiled: Any, source: Path) -> None:
     lock = (builder.OVERLAY / "dependencies.lock").read_text(encoding="utf-8")
     shorter = re.sub(r"    component_hash: \w+\n", "", lock, count=1)
@@ -415,84 +423,147 @@ def make_link(link: Path, folder: Path) -> None:
         link.symlink_to(folder, target_is_directory=True)
 
 
-@pytest.mark.parametrize(
-    "case",
-    ["other files", "own clone", "file", "link", "link in its own folder", "in the sources", "around them"],
-)
-def test_a_build_touches_no_folder_that_is_not_its_own(
+def linked(link: Path, elsewhere: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    make_link(link, elsewhere)
+
+
+def synthetic_git(folder: Path, *command: str) -> None:
+    subprocess.run(["git", *command], cwd=folder, check=True)  # noqa: S603, S607
+
+
+def own_clone(work: Path, _elsewhere: Path) -> None:
+    write(work / "xiaozhi" / "main.cc", "int main;\n")
+    synthetic_git(work / "xiaozhi", "init", "-q")
+    write(work / "xiaozhi" / "main.cc", "int my_change;\n")
+
+
+def other_working_tree(work: Path, elsewhere: Path) -> None:
+    own_clone(work, elsewhere)
+    synthetic_git(work / "xiaozhi", "config", "core.worktree", elsewhere.as_posix())
+
+
+def git_elsewhere(work: Path, elsewhere: Path) -> None:
+    synthetic_git(elsewhere, "init", "-q")
+    linked(work / "xiaozhi" / ".git", elsewhere / ".git")
+
+
+FOREIGN: dict[str, Callable[[Path, Path], None]] = {
+    "other files": lambda work, _: write(work / "notes.txt", "not saved elsewhere\n"),
+    "an own clone": own_clone,
+    "a file": lambda work, _: write(work, "a file\n"),
+    "a link": linked,
+    "a link to the sources": lambda work, there: linked(work / "xiaozhi", there),
+    "a link in the sources": lambda work, there: linked(work / "xiaozhi" / "main", there),
+    "a link as .git": git_elsewhere,
+    "a file as .git": lambda work, there: write(work / "xiaozhi" / ".git", f"gitdir: {there.as_posix()}\n"),
+    "another working tree": other_working_tree,
+    "a link to the storage": lambda work, there: linked(work / "component-storage", there),
+}
+
+
+@pytest.mark.parametrize("looks_like_a_build", [False, True])
+@pytest.mark.parametrize("what", FOREIGN)
+def test_a_build_works_only_in_a_new_folder(
     builder: ModuleType,
     source: Path,
     processes: list[Any],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    case: str,
+    what: str,
+    looks_like_a_build: bool,
 ) -> None:
-    work, sources = tmp_path / "mine", source.parent
-    if case == "other files":
-        write(work / "xiaozhi" / "notes.txt", "not saved elsewhere\n")
-    elif case == "own clone":
-        clone = work / "xiaozhi"
-        write(clone / "main.cc", "int main;\n")
-        subprocess.run(["git", "init", "-q"], cwd=clone, check=True)  # noqa: S607
-        write(clone / "main.cc", "int my_change;\n")
-    elif case == "file":
-        write(work, "a file\n")
-    elif case.startswith("link"):
-        write(tmp_path / "elsewhere" / "notes.txt", "not saved elsewhere\n")
-        work.mkdir()
-        if case == "link in its own folder":
-            builder.claim(work)
-        make_link(work / "xiaozhi", tmp_path / "elsewhere")
-    elif case == "in the sources":
-        work = sources / "next"
+    work, elsewhere = tmp_path / "mine", tmp_path / "elsewhere"
+    if what == "a link":
+        elsewhere.mkdir()  # Empty, but it is not the folder that was named.
     else:
-        work = tmp_path
+        write(elsewhere / "main.cc", "not saved elsewhere\n")
+    FOREIGN[what](work, elsewhere)
+    if looks_like_a_build and work.is_dir() and what != "a link":
+        write(work / ".pebbo-firmware-build", "")
+        write(work / "component-cache" / "left.txt", "from a build\n")
     # The result of an earlier build stays where it is, too.
     write(tmp_path / "out" / "pebbo-box-3-check.bin", "earlier\n")
     processes.clear()
     before = contents(tmp_path)
     monkeypatch.setattr(builder, "HERE", tmp_path)
-    options = ["--core", "127.0.0.1", "--work", str(work), "--from", str(sources)]
+    options = ["--core", "127.0.0.1", "--work", str(work), "--from", str(source.parent)]
     monkeypatch.setattr(sys, "argv", ["build_firmware.py", *options])
-    with pytest.raises(SystemExit, match="--work"):
+    with pytest.raises(SystemExit, match="Name a new folder with --work, or delete this one first"):
         builder.main()
     assert contents(tmp_path) == before
     assert processes == []
 
 
-def test_a_build_uses_its_own_folder_again(builder: ModuleType, source: Path, tmp_path: Path) -> None:
-    for work in (tmp_path / "new", tmp_path / "empty"):
-        if work.name == "empty":
-            work.mkdir()
-        builder.check_work(work, source.parent)
-        builder.claim(work)
-        write(work / "xiaozhi" / "build" / "left.txt", "from the last build\n")
-        builder.check_work(work, source.parent)
-    # Being the folder of a build says nothing about its components.
-    with pytest.raises(SystemExit, match=r"fetch_firmware\.py"):
-        builder.check_sources(tmp_path / "new")
+def test_the_work_folder_may_be_new_or_empty(builder: ModuleType, source: Path, tmp_path: Path) -> None:
+    (tmp_path / "empty").mkdir()
+    for name in ("empty", "new"):
+        builder.check_work(tmp_path / name, source.parent)
 
 
-def test_checking_out_never_starts_in_a_foreign_folder(
+@pytest.mark.parametrize("place", ["the same", "inside", "around"])
+def test_the_work_folder_and_the_sources_are_apart(
+    builder: ModuleType, source: Path, tmp_path: Path, place: str
+) -> None:
+    sources = source.parent
+    work = {"the same": sources, "inside": sources / "next", "around": tmp_path}[place]
+    before = contents(tmp_path)
+    with pytest.raises(SystemExit, match="another folder than --from"):
+        builder.check_work(work, sources)
+    assert contents(tmp_path) == before
+
+
+def test_checking_out_never_starts_in_a_folder_that_exists(
     builder: ModuleType, processes: list[Any], tmp_path: Path
 ) -> None:
     write(tmp_path / "mine" / "xiaozhi" / "notes.txt", "not saved elsewhere\n")
     before = contents(tmp_path / "mine")
-    with pytest.raises(SystemExit, match="--work"):
+    with pytest.raises(FileExistsError):
         builder.checkout(tmp_path / "mine", "anywhere", dict(os.environ))
     assert contents(tmp_path / "mine") == before
     assert processes == []
 
 
-def test_a_build_does_not_work_in_the_folder_it_takes_from(
-    builder: ModuleType, source: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_build_inherits_nothing_that_could_change_it(
+    builder: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(builder, "HERE", tmp_path)
-    options = ["--core", "127.0.0.1", "--work", str(source.parent), "--from", str(source.parent)]
-    monkeypatch.setattr(sys, "argv", ["build_firmware.py", *options])
-    with pytest.raises(SystemExit, match="another folder"):
-        builder.main()
-    assert (source / "managed_components" / PORTAL / "src/one.c").exists()
+    """Variables with which ESP-IDF, CMake, the compiler, Python and git load code or settings."""
+    foreign = [
+        "IDF_EXTRA_ACTIONS_PATH",
+        "SDKCONFIG_DEFAULTS",
+        "IDF_TARGET",
+        "IDF_TOOLCHAIN",
+        "IDF_COMPONENT_MANAGER",
+        "EXTRA_CFLAGS",
+        "EXTRA_CXXFLAGS",
+        "EXTRA_CPPFLAGS",
+        "CFLAGS",
+        "LDFLAGS",
+        "CC",
+        "CPATH",
+        "GCC_EXEC_PREFIX",
+        "CMAKE_TOOLCHAIN_FILE",
+        "CMAKE_GENERATOR",
+        "KCONFIG_CONFIG",
+        "KCONFIG_FUNCTIONS",
+        "COMPONENT_KCONFIGS",
+        "ESPTOOL_WRAPPER",
+        "ESPTOOL_CFGFILE",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_CONFIG_COUNT",
+        "HTTPS_PROXY",
+        "SYNTHETIC_NEW_ONE",
+    ]
+    for name in foreign:
+        monkeypatch.setenv(name, "synthetic")
+    monkeypatch.setenv("IDF_PATH", "the idf")
+    for env in (builder.own_environment(), builder.build_environment(tmp_path, tmp_path / "storage")):
+        assert not [name for name in foreign if env.get(name) == "synthetic"]
+        assert env["IDF_PATH"] == "the idf"
+        assert env["PATH"] == os.environ["PATH"]
 
 
 # -- fetching them, from a stand-in on this computer
@@ -639,6 +710,13 @@ def test_fetched_sources_are_checked_and_can_be_built_from(
     # What is there is never replaced.
     with pytest.raises(SystemExit, match="exists"):
         fetcher.fetch(folder)
+
+
+def test_a_header_that_would_fill_the_memory_is_not_read(fetcher: ModuleType, tmp_path: Path) -> None:
+    entry = tarfile.TarInfo("./src/three.c")
+    entry.pax_headers = {"comment": "x" * 2**21}
+    with pytest.raises(fetcher.Refused, match="too long"):
+        fetcher.unpack(io.BytesIO(archive(*GOOD, (entry.name, entry))), tmp_path / "component")
 
 
 OUTSIDE = "../../../../outside.txt"

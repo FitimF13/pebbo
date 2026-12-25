@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import gzip
 import http.client
 import json
 import os
@@ -108,10 +109,19 @@ def place(name: str) -> PurePosixPath:
     return path
 
 
+class Unzipped(gzip.GzipFile):
+    """tarfile reads the extra header of an entry at once, however long the archive says it is."""
+
+    def read(self, size: int | None = -1) -> bytes:
+        if size is None or not 0 <= size <= 2**20:
+            raise Refused("its archive has a header that is too long")
+        return super().read(size)
+
+
 def unpack(archive: IO[bytes], folder: Path) -> None:
     """Unpack files and folders, and nothing else."""
     size = 0
-    with tarfile.open(fileobj=archive, mode="r:gz") as tar:
+    with Unzipped(fileobj=archive) as unzipped, tarfile.open(fileobj=unzipped, mode="r:") as tar:
         for number, entry in enumerate(tar):
             path = folder / place(entry.name)
             size += entry.size

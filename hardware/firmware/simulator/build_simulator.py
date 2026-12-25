@@ -58,6 +58,8 @@ FIRMWARE = """
 """.split()
 # The components with code that the simulator compiles.
 COMPONENTS = ("78/esp-ml307", "espressif/cjson")
+# What the last build wrote into its folder, with checksums.
+WRITTEN = ".pebbo-simulator-files.json"
 NETWORK = ("http_client.cc", "network_error.cc", "web_socket.cc")
 INCLUDES = """
     . audio audio/demuxer audio/engines audio/wake_words boards boards/common display display/lvgl_display led notify protocols
@@ -132,6 +134,49 @@ def check_components(source: Path) -> None:
     if not copied.is_file() or copied.read_text(encoding="utf-8") != lock:
         raise SystemExit(f"{copied} is not the dependencies.lock of this repository.")
     component_files.check(source / "managed_components", OVERLAY, only=COMPONENTS)
+
+
+def check_own(out: Path) -> None:
+    """Everything in the folder must be what the last build here wrote. Only then may it be replaced."""
+    try:
+        own = json.loads((out / WRITTEN).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        own = {}
+    for path in (out, *out.rglob("*")):  # A folder comes before what is in it, so no link is followed.
+        if not os.path.lexists(path):
+            return
+        name = path.relative_to(out).as_posix()
+        if component_files.is_link(path):
+            problem = "is a link"
+        elif path.is_dir() or (name == WRITTEN and own):
+            continue
+        elif not path.is_file() or path.stat().st_nlink > 1 or digest(path.read_bytes()) != own.get(name):
+            problem = "was not written by the last build here"
+        else:
+            continue
+        raise SystemExit(f"{path} {problem}. Name a new folder with --out, or delete this one first.")
+
+
+def note_own(out: Path) -> None:
+    files = {path.relative_to(out).as_posix(): path for path in out.rglob("*") if path.is_file()}
+    files.pop(WRITTEN, None)
+    listed = {name: digest(path.read_bytes()) for name, path in sorted(files.items())}
+    (out / WRITTEN).write_text(json.dumps(listed, indent=1), encoding="utf-8")
+
+
+def language_header(source: Path) -> str:
+    """The firmware's texts and sounds of the language, made by its own script from a copy."""
+    assets = source / "main" / "assets"
+    with tempfile.TemporaryDirectory() as folder:
+        made = Path(folder) / "assets" / "lang_config.h"
+        shutil.copytree(assets, made.parent, ignore=shutil.ignore_patterns(made.name))
+        script = [sys.executable, "-I", str(source / "scripts" / "gen_lang.py")]
+        subprocess.run([*script, "--language", LANGUAGE, "--output", made], check=True, stdout=subprocess.DEVNULL)
+        text = made.read_text(encoding="utf-8")
+    there = assets / made.name  # From the firmware build, which makes it too. The compiler finds it first.
+    if there.exists() and there.read_text(encoding="utf-8") != text:
+        raise SystemExit(f"{there} is not the one for {LANGUAGE}. Run build_firmware.py again.")
+    return text
 
 
 def write_if_new(path: Path, text: str) -> None:
@@ -214,36 +259,32 @@ def compiler_command(text: str) -> list[str]:
 
 
 def build(source: Path, out: Path, compiler: list[str], jobs: int) -> Path:
+    if not (source / "main" / "application.cc").exists() or not (source / "managed_components").exists():
+        raise SystemExit(f"No prepared firmware sources in {source}. Run build_firmware.py first.")
+    check_source(source)
+    check_own(out)
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        return build_own(source, out, compiler, jobs)
+    finally:
+        note_own(out)
+
+
+def build_own(source: Path, out: Path, compiler: list[str], jobs: int) -> Path:
+    """Build in a folder in which everything is from this script."""
     main = source / "main"
     components = source / "managed_components"
     network = components / "78__esp-ml307"
     json_library = components / "espressif__cjson" / "cJSON"
-    if not (main / "application.cc").exists() or not network.exists():
-        raise SystemExit(f"No prepared firmware sources in {source}. Run build_firmware.py first.")
-    check_source(source)
-
     fakes = out / "include"
     parts = dict.fromkeys(FAKE_HEADERS, "sim_idf.h") | FAKE_PARTS
     for old in fakes.rglob("*.h"):  # One that is no longer a fake must not hide the real one.
-        if old.relative_to(fakes).as_posix() not in parts:
+        if old.relative_to(fakes).as_posix() not in (*parts, "assets/lang_config.h"):
             old.unlink()
     for name, part in parts.items():
         write_if_new(fakes / name, f'#include "{part}"\n')
     write_if_new(out / "sounds.S", sounds(source))
-    language = main / "assets" / "lang_config.h"
-    subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            str(source / "scripts" / "gen_lang.py"),
-            "--language",
-            LANGUAGE,
-            "--output",
-            language,
-        ],
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
+    write_if_new(fakes / "assets" / "lang_config.h", language_header(source))
 
     flags = ["-O1", "-g0", "-w", '-DBOARD_TYPE="esp-box-3"', '-DBOARD_NAME="pebbo-box-3"']
     flags += ['-DBOARD_MANUFACTURER="espressif"', f"-I{HERE}", f"-I{fakes}", f"-I{BOARD_CODE}"]
@@ -304,7 +345,7 @@ def main() -> None:
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
     options = parser.parse_args()
     compiler = compiler_command(options.cxx)
-    print(build(options.source.resolve(), options.out.resolve(), compiler, options.jobs))
+    print(build(options.source.resolve(), Path(os.path.abspath(options.out)), compiler, options.jobs))
 
 
 if __name__ == "__main__":

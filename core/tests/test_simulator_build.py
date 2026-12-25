@@ -315,3 +315,118 @@ def test_checking_leaves_the_sources_as_they_were(simulator: ModuleType, prepare
     before = state()
     simulator.check_source(prepared)
     assert state() == before
+
+
+# -- the folder it writes into
+
+
+def contents(folder: Path) -> dict[str, bytes | None]:
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes() if path.is_file() else None
+        for path in folder.rglob("*")
+    }
+
+
+def make_link(link: Path, folder: Path) -> None:
+    """To a folder. On Windows a junction, which needs no rights."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(folder), str(link))
+    else:
+        link.symlink_to(folder, target_is_directory=True)
+
+
+def own_project(out: Path, _elsewhere: Path) -> None:
+    write(out / "include" / "mine.h", "not saved elsewhere\n")
+
+
+def own_sounds(out: Path, _elsewhere: Path) -> None:
+    write(out / "sounds.S", "not saved elsewhere\n")
+
+
+def linked_folder(out: Path, elsewhere: Path) -> None:
+    make_link(out, elsewhere)
+
+
+def linked_headers(out: Path, elsewhere: Path) -> None:
+    make_link(out / "include" / "more", elsewhere)
+
+
+def linked_objects(out: Path, elsewhere: Path) -> None:
+    make_link(out / "objects" / "more", elsewhere)
+
+
+def second_name(out: Path, elsewhere: Path) -> None:
+    """Writing to one name of a file changes it under the other one, too."""
+    (elsewhere / "sounds.S").write_bytes((out / "sounds.S").read_bytes())
+    (out / "sounds.S").unlink()
+    os.link(elsewhere / "sounds.S", out / "sounds.S")
+
+
+def changed_by_hand(out: Path, _elsewhere: Path) -> None:
+    write(out / "include" / "sim_new.h", "not saved elsewhere\n")
+
+
+@pytest.mark.parametrize(
+    ("built_before", "damage"),
+    [
+        (False, own_project),
+        (False, own_sounds),
+        (False, linked_folder),
+        (True, own_project),
+        (True, linked_headers),
+        (True, linked_objects),
+        (True, second_name),
+        (True, changed_by_hand),
+    ],
+)
+def test_nothing_is_touched_that_the_build_did_not_write(
+    compile_again: Callable[..., list[str]],
+    tmp_path: Path,
+    built_before: bool,
+    damage: Callable[[Path, Path], None],
+) -> None:
+    out, elsewhere = tmp_path / "out", tmp_path / "elsewhere"
+    write(elsewhere / "mine.h", "not saved elsewhere\n")
+    if built_before:
+        compile_again()
+        write(tmp_path / "source" / "main" / "settings.cc", "// changed\n")
+    damage(out, elsewhere)
+    before = contents(tmp_path)
+    with pytest.raises(SystemExit, match="Name a new folder with --out, or delete this one first"):
+        compile_again()
+    after = contents(tmp_path)
+    assert {name: after[name] for name in before if not name.startswith("a compiler/")} == {
+        name: before[name] for name in before if not name.startswith("a compiler/")
+    }
+    assert not set(after) - set(before)
+
+
+def test_a_failed_build_can_be_repeated(
+    compile_again: Callable[..., list[str]],
+    simulator: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    everything = compile_again()
+    monkeypatch.setattr(simulator, "compile_unit", lambda *_unit: "synthetic failure")
+    with pytest.raises(SystemExit, match="synthetic failure"):
+        compile_again()
+    monkeypatch.undo()
+    monkeypatch.setattr(simulator, "check_source", lambda source: None)
+    assert set(compile_again()) <= set(everything)
+
+
+def test_the_sources_are_only_read(compile_again: Callable[..., list[str]], tmp_path: Path) -> None:
+    language = tmp_path / "source" / "main" / "assets" / "lang_config.h"
+    before = contents(tmp_path / "source")
+    compile_again()
+    assert contents(tmp_path / "source") == before
+    # The firmware build leaves the same text there. Another one would be compiled instead.
+    write(language, "")
+    compile_again()
+    write(language, "// another language\n")
+    with pytest.raises(SystemExit, match="lang_config"):
+        compile_again()
+    assert language.read_text() == "// another language\n"

@@ -75,7 +75,7 @@ python hardware/firmware/notices.py --build hardware/firmware/build/xiaozhi
 python hardware/firmware/read_build.py --build hardware/firmware/build/xiaozhi --check
 ```
 
-The build needs checked sources and is set up to use no network. `python hardware/firmware/fetch_firmware.py` fetches them once, and `--from <work folder of an earlier build>` with another `--work` uses those of an earlier build, see [building the firmware](devices.md#building-the-firmware).
+The build needs checked sources and is set up to use no network. `python hardware/firmware/fetch_firmware.py` fetches them once, and `--from <work folder of an earlier build>` uses those of an earlier build. Every build needs a new or empty folder: name it with `--work`, or delete `hardware/firmware/build` first, see [building the firmware](devices.md#building-the-firmware).
 
 The second command compares the build offline with the image for which the [licence notices](../hardware/firmware/notices/README.md) were checked. It stops at every new object file. The third reads the build's own records again and stops if the headers read, those with code in the image, or the wording of a licence text differ, or if the notice of a source file is not in the entry of its object. Before an image is passed on, both `read_build.py --build ... --check` and `notices.py --build ... --release` must succeed for its build. Neither runs the other. The latter fails while a point is open or a licence is only recorded as a finding. Accepting a finding or choosing between offered licences needs a decision and a change of the check.
 
@@ -93,7 +93,7 @@ cd core
 PEBBO_BODY_SIMULATOR=../hardware/firmware/simulator/build/simulator uv run pytest tests/test_firmware_simulator.py
 ```
 
-On Windows the program is called `simulator.exe`. Add `--source` if the firmware was built with `--work`: the sources are in its folder `xiaozhi`. After a change of `pebbo.patch`, run the firmware build again first; the simulator's build refuses sources that do not match. It compiles only what changed, and everything after a change of the compiler, its options or the source folder, or when a header was added, removed or renamed. The checks of the build script itself (`test_simulator_build.py`) need no compiler and run in CI. Without `PEBBO_BODY_SIMULATOR` the tests of the body are skipped, also in CI, so run them after every change in `hardware/firmware/` or in the core's gateway for bodies.
+On Windows the program is called `simulator.exe`. Add `--source` if the firmware was built with `--work`: the sources are in its folder `xiaozhi`. After a change of `pebbo.patch`, run the firmware build again first; the simulator's build refuses sources that do not match. It writes into `hardware/firmware/simulator/build` or the folder named with `--out`, and stops if there is anything in it that the last build there did not write. It compiles only what changed, and everything after a change of the compiler, its options or the source folder, or when a header was added, removed or renamed. The checks of the build script itself (`test_simulator_build.py`) need no compiler and run in CI. Without `PEBBO_BODY_SIMULATOR` the tests of the body are skipped, also in CI, so run them after every change in `hardware/firmware/` or in the core's gateway for bodies.
 
 Each test starts bodies and a core of its own, with files in its own temporary folder. The core keeps its port while a test has switched it off, so the tests can also share [several processes](#python-tests-in-several-processes).
 

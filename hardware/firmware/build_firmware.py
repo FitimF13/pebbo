@@ -8,7 +8,8 @@ unless it is told not to, see docs/devices.md.
     python build_firmware.py --core http://192.168.1.50:8100
 
 The first command is needed once. It loads xiaozhi-esp32 and the components and checks them. The
-build takes them from there, or with --from from another such folder or an earlier build.
+build takes them from there, or with --from from another such folder or an earlier build. Every
+build needs a new folder: name one with --work, or delete the last one first.
 
 What it does:
 1. Checks the address of the core, moves the result of an earlier build to out/earlier/ and
@@ -55,14 +56,20 @@ BOARD_CODE = HERE / "pebbo-box-3"
 COMMIT = "831ffd14188553cc887408b75396ae38618538e0"  # 2.6.0 and 13 commits, 2026-11-19
 BOARD = "main/boards/espressif/esp32-s3-box-3"
 IDF_COMMIT = "fff9895c82d744c7237be8847347bdd1b07c6643"  # ESP-IDF v6.1, 2026-08-25
+INHERITED = set(
+    """
+    PATH PATHEXT SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC TEMP TMP TMPDIR HOME USERPROFILE HOMEDRIVE HOMEPATH APPDATA
+    LOCALAPPDATA PROGRAMDATA PROGRAMFILES PROGRAMFILES(X86) COMMONPROGRAMFILES OS NUMBER_OF_PROCESSORS
+    PROCESSOR_ARCHITECTURE LANG LC_ALL LC_CTYPE
+    IDF_PATH IDF_TOOLS_PATH IDF_PYTHON_ENV_PATH ESP_IDF_VERSION ESP_ROM_ELF_DIR
+    """.split()
+)
 COMPILER = "esp-15.2.0_20251204"
 
 ASSETS_OFFSET = 0x800000  # the "assets" partition in partitions/v2/16m.csv, the last one
 ASSETS_SIZE = 0x800000
 # Nothing answers there. Whatever would use the network while building ends here.
 NOWHERE = "http://127.0.0.1:9"
-# In the work folder of a build. It says only that the folder may be written to.
-MARK = ".pebbo-firmware-build"
 FONT = "managed_components/78__xiaozhi-fonts/cbin/font_noto_sans_common_20_4.bin"
 
 HOME_NETWORKS = tuple(
@@ -81,8 +88,18 @@ def run(command: list[str], cwd: Path, env: dict[str, str] | None = None) -> Non
     subprocess.run(command, cwd=cwd, env=env, check=True)
 
 
-def output(command: list[str], cwd: Path | None = None) -> str:
-    return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+def output(command: list[str], cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
+    return subprocess.run(command, cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def own_environment() -> dict[str, str]:
+    """What the build inherits: only what the system and the tools of ESP-IDF need to be found.
+
+    ESP-IDF, CMake, the compiler, Python and git read many more variables. Some name code to run
+    (IDF_EXTRA_ACTIONS_PATH, PYTHONPATH, KCONFIG_FUNCTIONS) or settings to use (SDKCONFIG_DEFAULTS,
+    EXTRA_CFLAGS), so everything that is not in the list stays out.
+    """
+    return {name: value for name, value in os.environ.items() if name.upper() in INHERITED}
 
 
 # -- the address of the core -------------------------------------------------------------
@@ -121,9 +138,10 @@ def check_idf() -> Path:
     if not os.environ.get("IDF_PATH"):
         raise SystemExit("Run this inside an ESP-IDF 6.1 environment (IDF_PATH is not set).")
     idf = Path(os.environ["IDF_PATH"])
-    if output(["git", "rev-parse", "HEAD"], idf) != IDF_COMMIT:
+    env = own_environment()
+    if output(["git", "rev-parse", "HEAD"], idf, env) != IDF_COMMIT:
         raise SystemExit(f"ESP-IDF must be v6.1 at commit {IDF_COMMIT}.")
-    if output(["git", "status", "--porcelain", "--untracked-files=all"], idf):
+    if output(["git", "status", "--porcelain", "--untracked-files=all"], idf, env):
         raise SystemExit("ESP-IDF has changed or additional files; build with an unchanged copy.")
     if COMPILER not in output(["xtensa-esp32s3-elf-gcc", "--version"]):
         raise SystemExit(f"The compiler must be {COMPILER}, as installed by ESP-IDF v6.1.")
@@ -141,53 +159,27 @@ def check_sources(folder: Path) -> None:
     component_files.check(folder / "xiaozhi" / "managed_components", OVERLAY)
 
 
-def is_link(path: Path) -> bool:
-    """Windows has two kinds of links, and only one of them is a symbolic link."""
-    expected = os.path.join(os.path.realpath(path.parent), path.name)
-    return path.is_symlink() or os.path.normcase(os.path.realpath(path)) != os.path.normcase(expected)
-
-
-def check_own(work: Path) -> None:
-    """A build replaces everything below its work folder, so that must be a new one or its own."""
-    if is_link(work / "xiaozhi"):
-        raise SystemExit(f"{work / 'xiaozhi'} is a link. Name a new folder with --work.")
-    if not os.path.lexists(work):
-        return
-    if work.is_dir() and ((work / MARK).is_file() or not any(work.iterdir())):
-        return
-    raise SystemExit(f"{work} was not made by this script, so nothing in it is touched. Name a new folder with --work.")
-
-
 def check_work(work: Path, sources: Path) -> None:
+    """The build replaces and deletes nothing that is there, so it starts only in an empty place."""
+    there = work.resolve()
     for other in (sources, (sources / "xiaozhi").resolve()):
-        if work == other or work in other.parents or other in work.parents:
+        if there == other or there in other.parents or other in there.parents:
             raise SystemExit("--work must name another folder than --from, and neither may be inside the other.")
-    check_own(work)
-
-
-def claim(work: Path) -> None:
-    """Mark the folder as one of this script, before anything else is written into it."""
-    check_own(work)
-    work.mkdir(parents=True, exist_ok=True)
-    if not (work / MARK).exists():
-        with (work / MARK).open("x", encoding="utf-8") as file:
-            file.write("build_firmware.py made this folder. The next build here replaces what is in it.\n")
+    empty = not os.path.lexists(work) or (work.is_dir() and not any(work.iterdir()))
+    if not empty or component_files.is_link(work):
+        raise SystemExit(f"{work} is not empty or a link. Name a new folder with --work, or delete this one first.")
 
 
 def checkout(work: Path, origin: str, env: dict[str, str], run_fetch: Callable[..., None] | None = None) -> Path:
-    """xiaozhi-esp32 at exactly the pinned commit, with nothing left from an earlier build."""
+    """xiaozhi-esp32 at exactly the pinned commit, in a new folder."""
     source = work / "xiaozhi"
-    if os.path.lexists(source):
-        check_own(work)
-    if not (source / ".git").exists():
-        source.mkdir(parents=True, exist_ok=True)
-        run(["git", "init", "--quiet", "--template="], source, env)
+    source.mkdir(parents=True)
     # The same bytes on every system, and no scripts and no redirects from outside.
     git = ["git", "-c", "core.autocrlf=false", "-c", f"core.hooksPath={os.devnull}", "-c", "http.followRedirects=false"]
+    run(["git", "init", "--quiet", "--template="], source, env)
     (run_fetch or run)([*git, "fetch", "--quiet", "--depth=1", origin, COMMIT], source, env)
-    run([*git, "checkout", "--quiet", "--force", "--detach", COMMIT], source, env)
-    run([*git, "clean", "-ffdxq"], source, env)
-    if output(["git", "rev-parse", "HEAD"], source) != COMMIT:
+    run([*git, "checkout", "--quiet", "--detach", COMMIT], source, env)
+    if output(["git", "rev-parse", "HEAD"], source, env) != COMMIT:
         raise SystemExit("The firmware sources are not the pinned commit.")
     return source
 
@@ -243,13 +235,7 @@ def build_environment(work: Path, storage: Path) -> dict[str, str]:
     The component manager asks the local ``storage``. The registry stays named, because the
     lock names it too.
     """
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if not name.startswith("IDF_COMPONENT_") and not name.upper().endswith("_PROXY")
-    }
-    env.pop("MSYSTEM", None)  # idf.py does nothing in Git Bash, and reports success
-    return env | {
+    return own_environment() | {
         "HTTP_PROXY": NOWHERE,
         "HTTPS_PROXY": NOWHERE,
         "ALL_PROXY": NOWHERE,
@@ -388,7 +374,7 @@ def save(path: Path, content: bytes) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--core", required=True, help="address of the Pebbo core on the home network")
-    parser.add_argument("--work", type=Path, default=HERE / "build", help="where to build: a new folder, or one of an earlier build")
+    parser.add_argument("--work", type=Path, default=HERE / "build", help="where to build: a new or empty folder")
     parser.add_argument(
         "--from",
         dest="sources",
@@ -400,7 +386,7 @@ def main() -> None:
     arguments = parser.parse_args()
 
     ota_url = ota_address(arguments.core)
-    work = arguments.work.resolve()
+    work = Path(os.path.abspath(arguments.work))  # Links in it are looked at, not followed.
     sources = arguments.sources.resolve()
     check_work(work, sources)
     checking = ipaddress.ip_address(urlsplit(ota_url).hostname or "").is_loopback
@@ -410,8 +396,7 @@ def main() -> None:
     set_aside(out, name)
     check_sources(sources)
     idf = check_idf()
-    claim(work)
-    source = checkout(work, str(sources / "xiaozhi"), {**os.environ, "GIT_ALLOW_PROTOCOL": "file"})
+    source = checkout(work, str(sources / "xiaozhi"), {**own_environment(), "GIT_ALLOW_PROTOCOL": "file"})
     install_overlay(source, ota_url)
     storage = work / "component-storage"
     take_components(sources / "xiaozhi", source, storage)

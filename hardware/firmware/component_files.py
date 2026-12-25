@@ -52,8 +52,16 @@ def folder_name(component: str) -> str:
     return component.replace("/", "__")
 
 
+def is_link(path: Path) -> bool:
+    """Windows has two kinds of links, and only one of them is a symbolic link."""
+    expected = os.path.join(os.path.realpath(path.parent), path.name)
+    return path.is_symlink() or os.path.normcase(os.path.realpath(path)) != os.path.normcase(expected)
+
+
 def differences(name: str, folder: Path, checksum: str, not_in_lock: dict[str, str]) -> list[str]:
     """What speaks against this folder being the component in the lock."""
+    if is_link(folder):
+        return [f"{name}: {folder} is a link"]
     if not folder.is_dir():
         return [f"{name}: {folder} is missing"]
     files = {}
