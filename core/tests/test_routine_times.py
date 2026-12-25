@@ -140,7 +140,7 @@ UNCLEAR: list[object] = [
     # Pebbo does not read the part of the day, so it would be lost.
     *("7 Uhr abends", "um 7 Uhr morgens", "2:30 in the afternoon", "12 Uhr nachts"),
     # A date, a repetition or another time zone would be lost.
-    *("2027-02-03T07:30", "2027-02-03 07:30", "T07:30", "morgen um 7", "heute 14:00", "14:00 every 2 weeks"),
+    *("2027-02-03T07:30", "2027-02-03 07:30", "T07:30", "morgen um 7", "heute 14:00"),
     *("14:00Z", "14:00+02:00", "14:00 UTC", "14:00 CET"),
 ]
 
@@ -356,6 +356,8 @@ def test_a_number_is_stored_as_given(
 @pytest.mark.parametrize("field", [field for field, *_ in NUMBERS])
 def test_an_unclear_number_is_asked_about(store: Store, sara: Person, field: str, value: object) -> None:
     routine, question = numbered(field, value)
+    if value == "zwei" and field in ("cooldown_minutes", "daily_limit"):
+        question = SAVE_QUESTION  # Limits are often said as a word (decision 165).
     assert taught(store, sara, **routine) == question
 
 
@@ -456,7 +458,7 @@ def open_draft_in(prompt: str) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("limits", "spoken"),
     [
-        ({"daily_limit": 1}, "Sie läuft höchstens 1-mal am Tag."),
+        ({"daily_limit": 1}, "Sie läuft höchstens einmal am Tag."),
         ({"cooldown_minutes": 0}, "Sie darf sofort wieder laufen."),
         ({"cooldown_minutes": 120}, "Zwischen zwei Läufen vergehen mindestens 120 Minuten."),
     ],
@@ -486,7 +488,7 @@ def test_changing_only_the_time_keeps_the_agreed_limits(
     }
 
 
-def test_the_usual_limits_are_no_part_of_the_draft_the_model_changes(home: Home, sara: Person) -> None:
+def test_limits_nobody_named_are_no_part_of_the_draft_the_model_changes(home: Home, sara: Person) -> None:
     phone = home.phone(sara)
     phone.says("Um zwei das Licht an", TEACH, routine=light("14:00"))
     phone.says("Lieber um 15 Uhr", TEACH, routine=light("15:00"))

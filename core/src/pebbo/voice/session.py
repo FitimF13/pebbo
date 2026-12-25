@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from itertools import combinations
 from typing import TYPE_CHECKING, Any
@@ -120,6 +120,8 @@ class SpokenTurn:
     surely_from: int | None = None
     # Its place in the order of what was said, from the moment it is handled.
     sentence: Sentence | None = None
+    # Whether it was given up because the client's session had ended. Then it is never quoted.
+    dropped: bool = False
 
     def spoken_by(self, person_id: int) -> bool:
         """Whether the person's own voice, and no other, was recognised in this turn.
@@ -276,6 +278,11 @@ class ConversationState:
     # The short timers of the PC app or body this conversation runs on (pebbo.timers). They
     # outlast the conversation and end with the connection. A phone's chat has none.
     timers: LocalTimers | None = field(default=None, repr=False, compare=False)
+    # Whether speech that ends now, and speech that was heard out before, may still say who is
+    # there (``run_conversation``). ``None``, as for the PC app: always. The first also decides
+    # whether a question may still go to a provider (``pebbo.providers.voice``).
+    allowed: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
+    heard_out: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
     _voices: list[Voice] = field(default_factory=list)
     _heard: int = 0
     _applied: int = 0
@@ -473,11 +480,17 @@ class ConversationState:
                     old = turn.follows_leftovers()
                 if turn.leftovers if turn is not None else old:
                     continue
-                copy["confirmed"] = turn is not None and turn.spoken_by(person_id)
+                copy["confirmed"] = turn is not None and not turn.dropped and turn.spoken_by(person_id)
                 copy["forgets"] = turn is not None and turn.forgets
                 copy["corrected"] = list(turn.corrected) if turn is not None else []
             marked.append(copy)
         return marked[::-1]
+
+    def drop_turn(self, message: dict[str, Any]) -> None:
+        """The client's session ended before this turn was handled."""
+        for turn in self.turns:
+            if turn.message is message:
+                turn.dropped = True
 
     def speech_dropped(self, ticket: int) -> None:
         """Nobody will learn whose speech it was: the conversation ended in the middle of it."""
@@ -510,7 +523,7 @@ class ConversationState:
         heard = delivery_for(self.store).whereabouts
         if ticket is not None:
             heard.voice_ended(ticket)
-        if self.recognizer is None:
+        if self.recognizer is None or (self.allowed is not None and not self.allowed()):
             if ticket is not None:
                 heard.voice_unclear(ticket)
             return
@@ -595,6 +608,11 @@ class ConversationState:
         finally:
             # Also after a failure: an open identification would otherwise look like a running one.
             voice.done = True
+        if self.heard_out is not None and not self.heard_out():
+            # The client was removed or replaced meanwhile. Nothing it heard is noted about anyone.
+            voice.whole = False
+            self._report(ticket, None)
+            return
         valid = self.drop_ended()
         matched = {r.person_id for r in (result, own) if r is not None and r.person_id is not None}
         if any((person_id, before.get(person_id)) not in valid for person_id in matched):

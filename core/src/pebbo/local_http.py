@@ -119,11 +119,13 @@ class _Connection(http.client.HTTPConnection):
         timeout: float,
         secure: bool,
         allowed: Callable[[], bool] | None,
+        tls: ssl.SSLContext | None = None,
     ) -> None:
+        """``tls`` checks the certificate instead of the computer's usual list, if ``secure``."""
         super().__init__(host, port, timeout=timeout)
         self._allowed = allowed
         self._addresses = addresses
-        self._tls = ssl.create_default_context() if secure else None
+        self._tls = (tls or ssl.create_default_context()) if secure else None
         if secure:
             self.default_port = 443  # Only decides whether the Host header names the port.
 

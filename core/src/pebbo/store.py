@@ -6,6 +6,7 @@ fingerprints are stored as numeric embeddings, never as recordings.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 import sqlite3
@@ -183,6 +184,11 @@ def default_data_dir() -> Path:
     if sys.platform == "win32":
         return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Pebbo"
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "pebbo"
+
+
+def hash_of_token(token: str) -> str:
+    """Names a pairing without giving away its token. Tokens are random, so a fast hash is enough."""
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def _vector(blob: bytes) -> np.ndarray:
@@ -820,9 +826,30 @@ class Store:
         with self._lock, self._db:
             self._db.execute("UPDATE devices SET name = ? WHERE id = ?", (name.strip(), row_id))
 
-    def touch_device(self, row_id: int) -> None:
+    def is_paired(self, device: Device) -> bool:
+        """Whether exactly this pairing still stands, not just a device with the same number."""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT 1 FROM devices WHERE id = ? AND device_id = ? AND client_id = ? AND token = ? "
+                "AND status = 'paired'",
+                (device.id, device.device_id, device.client_id, device.token),
+            ).fetchone()
+        return row is not None
+
+    def is_paired_by_hash(self, token_hash: str) -> bool:
+        """Whether the pairing whose token has this hash still stands."""
+        return any(
+            device.status == "paired" and device.token and hash_of_token(device.token) == token_hash
+            for device in self.devices()
+        )
+
+    def touch_device(self, device: Device) -> None:
+        """Note that a paired device was here. A later device with its number is not touched."""
         with self._lock, self._db:
-            self._db.execute("UPDATE devices SET last_seen_at = ? WHERE id = ?", (time.time(), row_id))
+            self._db.execute(
+                "UPDATE devices SET last_seen_at = ? WHERE id = ? AND token = ?",
+                (time.time(), device.id, device.token),
+            )
 
     def remove_device(self, row_id: int) -> bool:
         with self._lock, self._db:
@@ -1131,6 +1158,17 @@ class Store:
                 self._end_unconfirmed_phones()
                 row = self._db.execute(find, (token_hash,)).fetchone()
         return self._phone(row) if row else None
+
+    def check_pairing_locked(self, person_id: int, origin: str, token_hash: str) -> None:
+        """Call it with the lock held, in the same transaction as what a phone's request writes.
+
+        ``origin`` names the phone as ``phone:<id>``. Raises ``LookupError`` once its pairing ended.
+        """
+        row = self._db.execute(
+            "SELECT id FROM phones WHERE person_id = ? AND token_hash = ?", (person_id, token_hash)
+        ).fetchone()
+        if row is None or origin != f"phone:{row['id']}":
+            raise LookupError("The pairing this was asked through has ended.")
 
     def phones(self) -> list[Phone]:
         """All paired phones, also those that still have time to use their token for the first time.

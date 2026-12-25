@@ -1,8 +1,8 @@
 """Encryption at rest for the credentials an instance must be able to use again.
 
-Access tokens of integrations, private calendar addresses and the token for calling another
-instance are stored encrypted (decision 109). Tokens that are only checked, such as a phone's,
-stay hashes and never come here.
+Access tokens of integrations, private calendar addresses, the token for calling another
+instance and each person's key for a provider are stored encrypted (decisions 109 and 166).
+Tokens that are only checked, such as a phone's, stay hashes and never come here.
 
 - Values are encrypted and authenticated with Fernet from the ``cryptography`` library. Nothing
   here designs cryptography: this module only decides which key a value gets and where keys live.
@@ -54,7 +54,12 @@ PREFIX = "sealed-v1:"
 # Every column with a secret the core must read back. The tables belong to different modules and
 # may not exist yet. A new secret column must be added here, so migration, rotation and the
 # checks cover it.
-SECRET_COLUMNS = (("mcp_servers", "token"), ("calendar_sources", "url"), ("peers", "outgoing_token"))
+SECRET_COLUMNS = (
+    ("mcp_servers", "token"),
+    ("calendar_sources", "url"),
+    ("peers", "outgoing_token"),
+    ("provider_consents", "key"),
+)
 # This empty table exists from the moment earlier values are encrypted until the database file was
 # rewritten without the places that held them (``pebbo secrets migrate``).
 RESIDUE_TABLE = "credentials_cleanup_pending"

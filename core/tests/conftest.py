@@ -2,7 +2,8 @@
 
 pytest-socket patches ``socket.socket.connect`` for individual tests. Keep the same two
 hosts in force from collection through shutdown, including ``connect_ex`` and the Windows
-asyncio event loop, which connects and sends datagrams through the IOCP proactor.
+asyncio event loop, which connects and sends datagrams through the IOCP proactor. The names of
+other hosts are not looked up either: a query already leaves the computer before any connection.
 
 Loopback is allowed, and a developer's computer may run a real model server there. Tests bring
 their own stand-in on another port, so the port a model server listens on by default is refused
@@ -10,6 +11,7 @@ for every test, as on a computer without one.
 """
 
 import errno
+import ipaddress
 import socket
 import sys
 from collections.abc import Iterator
@@ -65,6 +67,67 @@ def _guarded_connect_ex(inst: socket.socket, address: Any) -> int:
 pytest_socket._true_connect = _guarded_connect  # type: ignore[assignment]
 socket.socket.connect = _guarded_connect  # type: ignore[method-assign,assignment]
 socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[method-assign,assignment]
+
+# A look-up of a name asks a server outside, and with it says what a test is about. Addresses and
+# localhost need none. Python and its libraries look these functions up in the module each time.
+_getaddrinfo = socket.getaddrinfo
+_gethostbyname = socket.gethostbyname
+_gethostbyname_ex = socket.gethostbyname_ex
+_gethostbyaddr = socket.gethostbyaddr
+_getnameinfo = socket.getnameinfo
+
+
+def _is_address(host: Any, *, loopback: bool = False) -> bool:
+    text = host.decode("ascii", "replace") if isinstance(host, bytes) else host
+    if text in (None, "", "localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(str(text))
+    except ValueError:
+        return False
+    return ip.is_loopback or not loopback
+
+
+def _guarded_getaddrinfo(
+    host: Any, port: Any, family: int = 0, type: int = 0, proto: int = 0, flags: int = 0
+) -> Any:
+    if not _is_address(host):
+        # The system still reads other spellings of an address, and refuses a name without asking anyone.
+        flags |= socket.AI_NUMERICHOST
+    return _getaddrinfo(host, port, family, type, proto, flags)
+
+
+def _refuse_look_up(host: Any, *, loopback: bool = False) -> None:
+    if not _is_address(host, loopback=loopback):
+        raise socket.gaierror(socket.EAI_NONAME, "Tests never look up the names of other hosts")
+
+
+def _guarded_gethostbyname(host: Any) -> Any:
+    _refuse_look_up(host)
+    return _gethostbyname(host)
+
+
+def _guarded_gethostbyname_ex(host: Any) -> Any:
+    _refuse_look_up(host)
+    return _gethostbyname_ex(host)
+
+
+def _guarded_gethostbyaddr(host: Any) -> Any:
+    _refuse_look_up(host, loopback=True)
+    return _gethostbyaddr(host)
+
+
+def _guarded_getnameinfo(address: Any, flags: int) -> Any:
+    if not flags & socket.NI_NUMERICHOST:
+        _refuse_look_up(address[0], loopback=True)
+    return _getnameinfo(address, flags)
+
+
+socket.getaddrinfo = _guarded_getaddrinfo
+socket.gethostbyname = _guarded_gethostbyname
+socket.gethostbyname_ex = _guarded_gethostbyname_ex
+socket.gethostbyaddr = _guarded_gethostbyaddr
+socket.getnameinfo = _guarded_getnameinfo
 
 
 @pytest.fixture

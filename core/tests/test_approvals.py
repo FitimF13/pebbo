@@ -13,7 +13,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -42,11 +42,14 @@ from pebbo.approvals.service import (
     Approvals,
 )
 from pebbo.approvals.storage import Approval, Policy
+from pebbo.calendars import tools as calendar_tools
+from pebbo.calendars.storage import calendar_book
+from pebbo.calendars.tools import register_calendar_tools
 from pebbo.delivery import delivery_for
 from pebbo.presence import PresenceService
 from pebbo.routines.engine import Firing, RoutineScheduler, StateChange
 from pebbo.routines.storage import Routine, RoutineRun, routine_book
-from pebbo.store import Person, Store
+from pebbo.store import Person, Store, hash_of_token
 from pebbo.tools.mcp import device_preview
 from pebbo.tools.registry import (
     OWNER_ONLY,
@@ -626,7 +629,7 @@ def test_an_approval_covers_only_what_was_asked_for(
     change(world, {"sara": sara, "jonas": jonas})
     after = world.decide(approval, by=sara)
 
-    assert (after.status, after.arguments) == ("invalid", {})
+    assert (after.status, after.outcome, after.arguments) == ("invalid", why, {})
     assert world.home.calls == [] and world.log()[-1] == ("invalid", why)
     assert world.refused(approval, by=sara) == "closed"
 
@@ -847,6 +850,82 @@ def test_a_rule_lets_people_confirm_on_their_own_phone(
     assert world.home.calls == [(OFF, light)]
     # Other devices are untouched by the rule.
     assert world.call(ON, {"name": "Flurlicht"}, person=jonas).ok
+
+
+@pytest.mark.parametrize("policy", ["confirm", "owner"])
+@pytest.mark.parametrize("channel", ["voice", "phone"])
+def test_a_call_bound_to_a_selection_is_never_held_for_an_approval(
+    world: World, sara: Person, jonas: Person, channel: str, policy: Policy
+) -> None:
+    """An approval stores the words of a call, so it could not carry the selected entry along."""
+    register_calendar_tools(world.registry)
+    book = calendar_book(world.store)
+    tomorrow = clock.now() + timedelta(days=1)
+    event = book.add_event(jonas.id, "Training", tomorrow)
+    world.rule(policy, tool="delete_event")
+    pairing = world.pairing(jonas) if channel == "phone" else ""
+    phone = world.store.phone_by_token_hash(pairing)
+    origin = f"phone:{phone.id}" if phone is not None else "voice"
+    result = world.call("delete_event", {"what": "Training"}, person=jonas, origin=origin, pairing=pairing)
+    assert (result.ok, result.outcome) == (False, "refused")
+    assert result.say == "Diesen Termin kannst du nur im Kontrollzentrum löschen."
+    assert not world.waiting() and book.events() == [event]
+    assert world.log()[-1] == ("refused", "not approvable") and "Training" not in world.stored()
+
+    world.rule("refuse", tool="delete_event")
+    forbidden = world.call("delete_event", {"what": "Training"}, person=jonas, origin=origin, pairing=pairing)
+    assert forbidden.say == REFUSED and book.events() == [event]
+
+
+@pytest.mark.parametrize("change", ["confirm", "refuse", "removed", "unpaired"])
+def test_what_ends_a_call_right_before_the_deletion_stops_it(
+    world: World, jonas: Person, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """The guard let the call through. What changes while the entry is looked up still counts."""
+    register_calendar_tools(world.registry)
+    book = calendar_book(world.store)
+    event = book.add_event(None, "Training", clock.now() + timedelta(days=1))
+    pairing = world.pairing(jonas)
+    phone = world.store.phone_by_token_hash(pairing)
+    assert phone is not None
+    look_up = calendar_tools._matching_events
+
+    def meanwhile(*args: Any) -> Any:
+        if change == "removed":
+            world.store.remove_person(jonas.id)
+        elif change == "unpaired":
+            world.store.remove_phone(phone.id)
+        else:
+            policy: Policy = "confirm" if change == "confirm" else "refuse"
+            world.approvals.book.set_rule("delete_event", "", policy, "", "", "")
+        return look_up(*args)
+
+    monkeypatch.setattr(calendar_tools, "_matching_events", meanwhile)
+    result = world.call(
+        "delete_event",
+        {"what": "Training"},
+        person=jonas,
+        origin=f"phone:{phone.id}",
+        pairing=pairing,
+        allowed=lambda: world.store.phone_by_token_hash(pairing) is not None,
+    )
+    outcomes = {"confirm": "changed", "refuse": "refused"}
+    assert (result.ok, result.outcome) == (False, outcomes.get(change, "revoked"))
+    assert book.events() == [event] and not world.waiting()
+
+
+def test_a_stored_request_for_such_a_call_ends_with_a_reason(world: World, sara: Person) -> None:
+    register_calendar_tools(world.registry)
+    tool = world.registry.get("delete_event")
+    assert tool is not None
+    book = calendar_book(world.store)
+    event = book.add_event(sara.id, "Training", clock.now() + timedelta(days=1))
+    world.rule("owner", tool="delete_event")
+    world.registry.register(replace(tool, prepare=None))
+    waiting = held(world.call("delete_event", {"what": "Training"}, person=sara))
+    world.registry.register(tool)
+    assert world.decide(waiting, by=sara).status == "invalid"
+    assert world.log()[-1] == ("invalid", "not approvable") and book.events() == [event]
 
 
 def test_a_request_made_for_someone_else_is_not_confirmed_by_the_one_who_runs_it(
@@ -1616,7 +1695,7 @@ def test_a_request_ends_with_the_pairing_of_the_phone_it_came_from(
     give_phone(world.store, jonas, 2)
     after = world.decide(approval.id, by=sara)
 
-    assert after.status == "invalid" and world.log()[-1] == ("invalid", "pairing")
+    assert (after.status, after.outcome) == world.log()[-1] == ("invalid", "pairing")
     assert world.home.calls == []
     # While the pairing stands, the same request runs.
     asked["pairing"] = pairing_of(jonas, 2)
@@ -1625,6 +1704,45 @@ def test_a_request_ends_with_the_pairing_of_the_phone_it_came_from(
     asked["pairing"] = world.pairing(sara)
     assert world.decide(held(world.call(ON, LOCK, **asked)), by=sara).status == "invalid"
     assert world.home.calls == [(ON, LOCK)]
+
+
+def test_a_request_ends_with_the_pairing_of_the_body_it_came_from(
+    world: World, sara: Person, jonas: Person
+) -> None:
+    def pair(number: int) -> tuple[int, str]:
+        world.store.request_pairing(f"02:00:00:00:00:{number:02x}", "client", "box", f"{number:06d}", 1e12)
+        body = world.store.pair_device(f"{number:06d}", f"synthetic-body-{number}")
+        assert body is not None and body.token is not None
+        return body.id, hash_of_token(body.token)
+
+    body, pairing = pair(1)
+    lost = held(world.call(ON, LOCK, person=jonas, pairing=pairing))
+    world.store.remove_device(body)
+    again, other = pair(2)
+    assert again == body, "another body has the number now"
+    ended = world.decide(lost, by=sara)
+    assert (ended.status, ended.outcome) == world.log()[-1] == ("invalid", "pairing")
+    assert world.home.calls == []
+
+    # Which connection the body has at the moment does not matter, the owner decides on the call.
+    assert world.decide(held(world.call(ON, LOCK, person=jonas, pairing=other)), by=sara).status == "done"
+    assert world.home.calls == [(ON, LOCK)]
+
+    # The approved call asks again right before it is sent, as reaching the device takes a moment.
+    asked: list[ToolResult | None] = []
+
+    async def run(context: ToolContext, _arguments: dict[str, Any]) -> ToolResult:
+        assert context.still_stands is not None
+        asked.append(context.still_stands())
+        world.store.remove_device(again)
+        asked.append(context.still_stands())
+        return asked[-1] or ToolResult("Erledigt.")
+
+    tool = world.registry.get(ON)
+    assert tool is not None
+    tool.run = run
+    late = world.decide(held(world.call(ON, LOCK, person=jonas, pairing=other)), by=sara)
+    assert asked[0] is None and (late.status, late.outcome) == ("invalid", "pairing")
 
 
 def test_a_phone_unpaired_while_pebbo_looks_gets_nothing_done_or_asked_for(

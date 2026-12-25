@@ -59,7 +59,7 @@ from pebbo.approvals.storage import Approval, ApprovalBook, AuditEntry, Policy, 
 from pebbo.routines.model import CLOCK_CONDITIONS, CLOCK_TRIGGERS
 from pebbo.routines.storage import Routine, routine_book
 from pebbo.store import Person, Store
-from pebbo.tools.registry import TOOL_CHANGED, Tool, ToolContext, ToolRegistry, ToolResult, passive
+from pebbo.tools.registry import REVOKED, TOOL_CHANGED, Tool, ToolContext, ToolRegistry, ToolResult, passive
 
 # How long an approval can be given. After that the request is gone and must be made again.
 APPROVAL_SECONDS = 5 * 60
@@ -75,6 +75,8 @@ STILL_WAITING = "Die Freigabe dafür ist noch offen."
 REFUSED = "Das darf ich nicht."
 GUEST = "Das geht nur mit einer Freigabe, und dafür muss ich dich kennen."
 NO_APPROVER = "Das braucht eine Freigabe, und gerade kann sie niemand geben."
+# The reason in the log for a tool whose selection an approval cannot store (``Tool.prepare``).
+NOT_APPROVABLE = "not approvable"
 TOO_MANY = "Es warten schon zu viele Freigaben von dir. Entscheide zuerst die offenen."
 
 
@@ -140,9 +142,9 @@ class Approvals:
         if tool.consent and (interrupted := context.interrupted()) is not None:
             # The person spoke again while the devices were read. Nothing is asked for in their name.
             return interrupted
-        if context.allowed is not None and not context.allowed():
-            # The phone the request came from was unpaired in the meantime.
-            return ToolResult(ok=False, outcome="revoked")
+        if not context.stands():
+            # The phone or body the request came from was unpaired in the meantime.
+            return ToolResult(ok=False, outcome=REVOKED)
         actor = context.person = self._person(context.person)
         requester = self._person(context.requester) if context.requester is not None else actor
         denied = self.registry.denial(tool, context)
@@ -170,6 +172,11 @@ class Approvals:
             return ToolResult(ok=False, outcome="denied")
         if verdict.policy == "refuse":
             return self._refuse(tool, verdict, requester, context.origin)
+        if tool.prepare is not None:
+            # Nobody could approve what was selected, so nothing is asked for that cannot happen.
+            person_id = requester.id if requester else None
+            self._refused(tool, verdict, person_id, context.origin, NOT_APPROVABLE)
+            return ToolResult(tool.not_approvable, ok=False, outcome="refused")
         if actor is None or requester is None:
             self._refused(tool, verdict, None, context.origin, "guest")
             return ToolResult(GUEST, ok=False, outcome="refused")
@@ -199,7 +206,7 @@ class Approvals:
                 voice_epoch=context.voice_epoch,
             )
         except LookupError:
-            return ToolResult(ok=False, outcome="revoked")
+            return ToolResult(ok=False, outcome=REVOKED)
         if approval is None:
             self._refused(tool, verdict, requester.id, context.origin, "too many")
             return ToolResult(TOO_MANY, ok=False, outcome="refused")
@@ -369,7 +376,7 @@ class Approvals:
         actor, requester = self.store.person(approval.actor_id), self.store.person(approval.requester_id)
         problem = self._changed(approval, tool, listed, devices, decider, actor, requester)
         if problem or tool is None or actor is None or requester is None:
-            if not self.book.close(approval.id, "invalid", self._now(), decider.id, via):
+            if not self.book.close(approval.id, "invalid", self._now(), decider.id, via, problem):
                 raise ApprovalError("closed")
             self._log("invalid", approval, person_id=decider.id, via=via, detail=problem)
             return self._closed(approval.id)
@@ -414,15 +421,12 @@ class Approvals:
         """
         if tool is None or tool is not listed:
             return "tool"
+        if tool.prepare is not None:
+            return NOT_APPROVABLE
         if actor is None or requester is None:
             return "person"
-        if approval.pairing:
-            # Asked for through a phone: that pairing must still stand, for the same person. It
-            # is found by the hash of its token, never by the phone's number, which a later
-            # phone may get.
-            phone = self.store.phone_by_token_hash(approval.pairing)
-            if phone is None or phone.person_id != requester.id:
-                return "pairing"
+        if not self._pairing_stands(approval, requester):
+            return "pairing"
         verdict = self._verdict(tool, approval.arguments, devices)
         if verdict.policy != approval.policy:
             # Someone else may be meant to approve now, but only because the call needs something else.
@@ -437,6 +441,20 @@ class Approvals:
         if self.registry.denial(tool, ToolContext(self.store, actor)) is not None:
             return "permission"
         return ""
+
+    def _pairing_stands(self, approval: Approval, requester: Person) -> bool:
+        """Whether the phone or body the approval was asked for through is still paired.
+
+        It is found by the hash of its token, never by its number, which a later one may get. A
+        phone must also still be the same person's. A body is nobody's: it only has to be paired,
+        and may have connected again since.
+        """
+        if not approval.pairing:
+            return True
+        if approval.origin == "voice":
+            return self.store.is_paired_by_hash(approval.pairing)
+        phone = self.store.phone_by_token_hash(approval.pairing)
+        return phone is not None and phone.person_id == requester.id
 
     async def _run(
         self,
@@ -453,7 +471,7 @@ class Approvals:
         ``problem`` again, with the devices if it read them again. If that stops the call, it was
         not sent, and the approval ends as invalid rather than failed.
         """
-        stopped, reason = ToolResult(ok=False, outcome="revoked"), ""
+        stopped, reason = ToolResult(ok=False, outcome=REVOKED), ""
 
         def still_stands() -> ToolResult | None:
             nonlocal reason

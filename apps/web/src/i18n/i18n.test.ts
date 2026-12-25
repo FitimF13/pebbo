@@ -50,7 +50,7 @@ test('both languages have every text with the same values', () => {
  * of a title, area or button.
  */
 function readOut(t: Messages, spoken: { title: string; area: string; button: string }, name: string): [string, string][] {
-  const { claims, people, memories, reminders, routines, calendar, devices, phones, integrations, compute, instances } = t;
+  const { claims, people, memories, reminders, routines, calendar, devices, phones, integrations, compute, providers, instances } = t;
   const { actionOn, ...common } = t.common;
   const { syncedCount, hint: _, ...calendarTexts } = calendar;
   const { list: __, hint: ___, voiceKnown: ____, ...peopleTexts } = people;
@@ -58,6 +58,8 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
     claims: claims.label,
     bodies: devices.title,
     phones: phones.title,
+    providers: providers.title,
+    providerLog: providers.log,
     sources: calendar.sources,
     approvals: instances.approvals,
     handoffs: instances.handoffs,
@@ -108,6 +110,17 @@ function readOut(t: Messages, spoken: { title: string; area: string; button: str
           question: integrations.removeQuestion,
         },
         compute: { added: compute.added, movedUp: compute.movedUp, addressSaved: compute.addressSaved, question: compute.removeQuestion },
+        providers: {
+          turnedOn: providers.turnedOn,
+          turnedOff: providers.turnedOff,
+          byItselfOn: providers.byItselfOn,
+          byItselfOff: providers.byItselfOff,
+          withdrawn: providers.withdrawn,
+          question: providers.removeQuestion,
+          added: providers.added,
+          previewReady: providers.previewReady,
+          agreed: providers.agreed,
+        },
         instances: { ...instances, empty: '', list: '' },
       },
       name,
@@ -290,6 +303,11 @@ describe('errors of the core', () => {
     'Diesen Tag gibt es in dieser Zeitzone nicht.',
     'Das Ende muss nach dem Beginn liegen.',
     'Datum oder Uhrzeit liegen ausserhalb des gültigen Bereichs.',
+    // Showing a day and deleting an appointment.
+    'Dieses Datum kann ich nicht anzeigen.',
+    'Dieser Termin hat sich geändert. Bitte prüfe ihn noch einmal.',
+    'Bitte bestätige das Löschen der ganzen Serie.',
+    'Diesen Termin kannst du nur im Kontrollzentrum löschen.',
   ])('about appointment times are translated and do not wake Pebbo: %s', (message) => {
     for (const [language, texts] of [['de', de], ['en', en]] as const) {
       const said = errorMessage(language, texts, new CoreError(400, message));
@@ -317,6 +335,18 @@ describe('errors of the core', () => {
     const error = new CoreError(400, message);
     expect(errorMessage('de', de, error)).toEqual({ kind: 'generic', text: message });
     const said = errorMessage('en', en, error);
+    expect(said.original).toBeUndefined();
+    expect(said.text).not.toBe(message);
+  });
+
+  // What the format of a routine cannot hold yet.
+  test.each([
+    'Eine Grenze pro Woche kann ich noch nicht. Ein kleineres Tageslimit geht, zum Beispiel einmal am Tag. Wie oft am Tag soll die Routine höchstens laufen?',
+    'Abstände wie «jeden zweiten Montag» oder «alle zwei Stunden» kann ich noch nicht. Feste Wochentage gehen, zum Beispiel jeden Montag. Wann soll die Routine laufen?',
+    'Feiertage, Ferien und einzelne Kalendertage kenne ich noch nicht. Feste Wochentage gehen, zum Beispiel Montag bis Freitag. Wann soll die Routine laufen?',
+    'Eine Bedingung habe ich nicht verstanden.',
+  ])('about intervals and holidays are translated: %s', (message) => {
+    const said = errorMessage('en', en, new CoreError(400, message));
     expect(said.original).toBeUndefined();
     expect(said.text).not.toBe(message);
   });

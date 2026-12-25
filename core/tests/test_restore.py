@@ -962,7 +962,7 @@ def test_the_database_of_an_earlier_pebbo_is_brought_up_to_date(
     # The table as it was then: the same without what follows the comment about versions.
     [(schema,)] = sql(database, "SELECT sql FROM sqlite_master WHERE name = 'routines'")
     earlier = schema.replace("TABLE routines", "TABLE earlier").split("    -- Drawn again")[0]
-    names = ", ".join(row[1] for row in sql(database, "PRAGMA table_info(routines)")[:-4])
+    names = ", ".join(row[1] for row in sql(database, "PRAGMA table_info(routines)")[:-5])
     sql(database, earlier.rstrip().removesuffix(",") + ")")
     sql(database, f"INSERT INTO earlier SELECT {names} FROM routines")  # noqa: S608
     sql(database, "DROP TABLE routines")
@@ -997,13 +997,15 @@ def test_every_table_of_pebbo_is_known_to_the_restore() -> None:
         restore._bring_up_to_date(db)
         known = set(restore._tables(db))
     ended = {"phones", "phone_pairings", "devices", "peers", "peer_invites", "voiceprints", "voice_claims"}
-    ended |= {"approval_grants", "served_deliveries", "handoff_people"}
+    ended |= {"approval_grants", "served_deliveries", "handoff_people", "provider_consents"}
     changed = {"approvals", "approval_audit", "handoffs", "routines", "open_deliveries", "urgent_reminders"}
+    changed |= {"providers"}
     shown = {"people", "approval_rules", "approval_homes", "mcp_servers", "calendar_sources"}
     shown |= {"compute_devices"}
     # What people told Pebbo, and what follows from it.
     kept = {"memories", "reminders", "routine_runs", "calendar_events", "delivery_settings"}
     kept |= {"delivery_steps", "briefing_offers", "handoff_ids", restored.TABLE}
+    kept |= {"provider_requests"}
     assert known == ended | changed | shown | kept
     assert named <= known
 

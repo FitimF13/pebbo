@@ -112,6 +112,13 @@ def model_available(base_url: str, model: str, timeout: float = _TIMEOUT) -> boo
         return False
 
 
+def computer_names(store: Store) -> list[str]:
+    """The names of the added computers, as stored."""
+    db, lock = store.extension(SCHEMA)
+    with lock:
+        return [row["name"] for row in db.execute("SELECT name FROM compute_devices").fetchall()]
+
+
 class ModelRouter:
     """Keeps track of reachable compute devices and picks the one to use."""
 
