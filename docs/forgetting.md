@@ -40,7 +40,7 @@ If the sentence says a whole statement, a fact that says the opposite stays, how
 | "Vergiss, dass ich um 8 Uhr Ibuprofen nehme" | "Nimmt um 9 Uhr Ibuprofen" |
 | "Forget that I like dogs" | "Does not like dogs" |
 
-"Vergiss das mit dem Kaffee" and "Vergiss, was ich über Zucker gesagt habe" only name a topic and delete either version. If the statement was corrected earlier in the conversation, Pebbo says that it has already replaced it. This also holds for other words: after a correction from Bern to Basel, "Vergiss, dass ich in Bern wohne" leaves Basel. Otherwise it says that it has not stored it like that. The quotes are withdrawn in both cases.
+"Vergiss das mit dem Kaffee" and "Vergiss, was ich über Zucker gesagt habe" only name a topic and delete either version. If the statement was corrected earlier in the conversation, Pebbo says that it has already replaced it. This also holds for other words: after a correction from Bern to Basel, "Vergiss, dass ich in Bern wohne" leaves Basel. Otherwise it says that it has not stored it like that. If an earlier sentence that may say it is still being stored, or could not be stored, it deletes nothing and asks. The quotes are withdrawn in all of these cases.
 
 A fact also stays if Pebbo is asked to remember it in the same sentence, unless the `forget` tool is given its very text ([corrections](voices.md)), and if it shares a word only with another request in the sentence, with the reason for it or with what is to be kept ("..., aber nicht meine Adresse").
 

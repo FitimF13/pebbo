@@ -29,7 +29,7 @@ from pebbo.routines.structure import RoutineRequest
 from pebbo.routines.tools import question_about, routine_text
 from pebbo.store import WITHDRAWN_SUMMARY
 from pebbo.tools import builtin_tools
-from pebbo.tools.memory import ASK_FIRST, NOTHING_FORGOTTEN, ONE_AT_A_TIME
+from pebbo.tools.memory import ALREADY_REPLACED, ASK_FIRST, NOT_STORED_SO, NOTHING_FORGOTTEN, ONE_AT_A_TIME
 from pebbo.tools.registry import Consent, ToolContext
 from pebbo.voice import sentences
 from pebbo.voice.assistant import ActionAgent
@@ -600,6 +600,32 @@ def test_after_a_failure_the_words_of_the_request_decide_which_one_is_meant(
             said = await asks(room, slow, text, fact)
             assert said == [f"Okay, vergessen: {fact}." if gone else f"{NOTHING_FORGOTTEN} {ASK_FIRST}"]
         assert (fact in room.facts(room.sara)) is not gone
+
+    scene(play, slow)
+
+
+@pytest.mark.parametrize("corrected", [False, True])
+def test_a_statement_still_being_stored_is_not_said_to_be_missing(slow: Slow, corrected: bool) -> None:
+    """What is known says the opposite, and what the request means is only about to be stored."""
+    sweet, plain = "Trinkt Kaffee mit Zucker", "Trinkt Kaffee ohne Zucker"
+
+    async def play(room: Room) -> None:
+        if corrected:
+            await remember(room, slow, room.sara.id, sweet)
+        await remember(room, slow, room.sara.id, plain)
+        assert plain in room.facts(room.sara) and sweet not in room.facts(room.sara)
+        actions: Actions = [("remember", {"text": sweet, "explicit": True})]
+        storing = await begin(room, slow, room.sara.id, "Ich trinke Kaffee wieder mit Zucker.", actions)
+        deciding = await begin(
+            room, slow, room.sara.id, "Vergiss, dass ich Kaffee mit Zucker trinke.", forget(plain), 4.0
+        )
+        room.frames.clear()
+        await decided(slow, deciding)
+        assert plain in room.facts(room.sara)
+        storing.set()
+        said = await room.acted()
+        assert f"{NOTHING_FORGOTTEN} {ASK_FIRST}" in said
+        assert not {ALREADY_REPLACED, NOT_STORED_SO} & set(said)
 
     scene(play, slow)
 

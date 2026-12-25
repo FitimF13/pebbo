@@ -420,9 +420,13 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
                 certain = certain and target == last
             else:
                 certain = target is None or not context.sentence.may_mean_newer(person.id, target, request)
+        opposite = [m for m in facts if request.contradicts(m.text)] if target is None else []
+        if any(context.sentence.may_mean_newer(person.id, m, request) for m in opposite):
+            # What is meant may still be stored, or was lost. It is too early to say that it is not there.
+            return _nothing_forgotten(what, ASK_FIRST)
         if target not in gone and _was_replaced(request, before, target):
             return ToolResult(ALREADY_REPLACED, ok=False, outcome="missing", data={"what": what})
-        if target is None and any(request.contradicts(m.text) for m in facts):
+        if opposite:
             return ToolResult(NOT_STORED_SO, ok=False, outcome="missing", data={"what": what})
         if target is None or not certain:
             if target is not None and request.means(target.text):
