@@ -51,6 +51,7 @@ from pebbo.routines.engine import Firing, RoutineScheduler, StateChange
 from pebbo.routines.storage import Routine, RoutineRun, routine_book
 from pebbo.store import Person, Store, hash_of_token
 from pebbo.tools.mcp import device_preview
+from pebbo.tools.memory import register_memory_tools
 from pebbo.tools.registry import (
     OWNER_ONLY,
     TOOL_CHANGED,
@@ -890,6 +891,43 @@ def test_a_reminder_is_never_cancelled_through_an_approval(
     assert result.say == "Diese Erinnerung kannst du nur in der App oder im Kontrollzentrum absagen."
     assert not world.waiting() and world.store.reminders() == [reminder]
     assert world.log()[-1] == ("refused", "not approvable")
+
+
+@pytest.mark.parametrize("policy", ["confirm", "owner"])
+@pytest.mark.parametrize("sentence", ["Lösch die Erinnerung an den Zahnarzt.", "Vergiss den Zahnarzt.", ""])
+def test_forgetting_cannot_be_deferred_to_another_turn_or_person(
+    world: World, sara: Person, jonas: Person, policy: Policy, sentence: str
+) -> None:
+    register_memory_tools(world.registry)
+    world.rule(policy, tool="forget")
+    world.pairing(jonas)
+    fact = world.store.add_memory(jonas.id, "fact", "Mein Zahnarzt ist in Bern.")
+    other = world.store.add_memory(sara.id, "fact", "Mein Zahnarzt ist in Basel.")
+    context = ToolContext(world.store, jonas, utterance=sentence)
+    result = asyncio.run(world.registry.call("forget", {"what": "Zahnarzt"}, context))
+    assert (result.ok, result.outcome) == (False, "refused")
+    assert "in der App" in result.say
+    assert world.log()[-1] == ("refused", "not approvable")
+    assert not world.waiting() and "Zahnarzt" not in world.stored()
+    assert world.store.facts(jonas.id) == [fact] and world.store.facts(sara.id) == [other]
+
+
+def test_a_late_yes_cannot_forget_a_changed_fact(world: World, sara: Person, jonas: Person) -> None:
+    register_memory_tools(world.registry)
+    tool = world.registry.get("forget")
+    assert tool is not None
+    world.rule("owner", tool="forget")
+    fact = world.store.add_memory(jonas.id, "fact", "Mein Zahnarzt ist in Bern.")
+    # A pending request from a definition that did allow deferral.
+    world.registry.register(replace(tool, requires_turn=False))
+    request = held(world.call("forget", {"what": fact.text}, person=jonas))
+    world.registry.register(tool)
+    world.store.update_memory(fact.id, "Mein Zahnarzt ist in Basel.")
+    other = world.store.add_memory(sara.id, "fact", fact.text)
+    assert world.decide(request, by=sara).status == "invalid"
+    assert world.log()[-1] == ("invalid", "not approvable")
+    assert [entry.text for entry in world.store.facts(jonas.id)] == ["Mein Zahnarzt ist in Basel."]
+    assert world.store.facts(sara.id) == [other] and "Zahnarzt" not in world.stored()
 
 
 @pytest.mark.parametrize("change", ["confirm", "refuse", "removed", "unpaired"])

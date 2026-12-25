@@ -480,6 +480,12 @@ class Tool:
     prepare: Callable[[ToolContext], None] | None = None
     # What Pebbo says instead of asking for an approval, if a rule wants one for such a tool.
     not_approvable: str = "Das geht nur im Kontrollzentrum."
+    # The original sentence is part of the authority to act and cannot be replayed later.
+    requires_turn: bool = False
+
+    @property
+    def can_defer(self) -> bool:
+        return self.prepare is None and not self.requires_turn
 
     def schema(self) -> dict[str, Any]:
         """The tool in the OpenAI function format that Ollama understands."""

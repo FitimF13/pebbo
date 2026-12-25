@@ -697,6 +697,8 @@ def register_memory_tools(registry: ToolRegistry) -> None:
             },
             run=forget,
             unsure=_unsure_yes,
+            requires_turn=True,
+            not_approvable="Das kann ich nicht später freigeben lassen. Bitte lösch den Eintrag in der App.",
         )
     )
     registry.register(

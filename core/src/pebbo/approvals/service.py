@@ -192,7 +192,7 @@ class Approvals:
             return ToolResult(ok=False, outcome="denied")
         if verdict.policy == "refuse":
             return self._refuse(tool, verdict, requester, context.origin)
-        if tool.prepare is not None:
+        if not tool.can_defer:
             # Nobody could approve what was selected, so nothing is asked for that cannot happen.
             person_id = requester.id if requester else None
             self._refused(tool, verdict, person_id, context.origin, NOT_APPROVABLE)
@@ -452,7 +452,7 @@ class Approvals:
         """
         if tool is None or tool is not listed:
             return "tool"
-        if tool.prepare is not None:
+        if not tool.can_defer:
             return NOT_APPROVABLE
         if actor is None or requester is None:
             return "person"

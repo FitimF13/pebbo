@@ -74,6 +74,8 @@ An approval belongs to a person, not to one of their phones: any phone paired fo
 
 Some tools select an entry when the person asks, such as the appointment or the reminder to cancel. A request stores the words of a call and not that selection, so an approval could later reach another entry. If a rule asks for `confirm` or `owner` for such a tool (`Tool.prepare`), Pebbo makes no request. It refuses the call and says where it can be done: "Diesen Termin kannst du nur im Kontrollzentrum löschen." or "Diese Erinnerung kannst du nur in der App oder im Kontrollzentrum absagen." The rule stays in force, and `refuse` still refuses.
 
+The same applies to `forget`. A request has neither the sentence that authorised forgetting nor the exact version of the fact. Pebbo asks you to delete it in the app yourself. It stores no extra sentence and shows no request to anyone else. Forgetting in the same turn still follows the [usual checks](forgetting.md) when no rule requires approval.
+
 What a person told one of Pebbo's own tools, such as the text of a reminder, is shown only to that person. If the owner made a rule that holds such a tool, the owner decides whether it runs without reading what it was given.
 
 ## Deciding in the control centre
