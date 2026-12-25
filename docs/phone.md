@@ -211,7 +211,7 @@ On the home network the app talks to the core over plain HTTP. The Wi-Fi encrypt
 
 ### Identity for encrypted connections (prepared)
 
-Not in use yet: the app and the core still talk as described above, and nothing listens with what follows. The core already contains the part by which a phone will recognise its own instance before it sends a code or a token, also in a foreign Wi-Fi where another device has the same address, and behind a relay that only passes bytes on (`pebbo.identity`, decision 143).
+Not in use yet: the app and the core still talk as described above, and nothing listens with what follows. The [relay](relay.md) is to be its first use: a phone gets the fingerprint with the QR code (`identity=` in the pairing link, which no Pebbo adds yet) and accepts only a session that this identity signed (decision 169). The core already contains the part by which a phone will recognise its own instance before it sends a code or a token, also in a foreign Wi-Fi where another device has the same address, and behind a relay that only passes bytes on (`pebbo.identity`, decision 143).
 
 An instance's identity is a certificate of its own, the anchor. A paired phone trusts exactly this certificate, for this instance only. Below it the core issues the certificates its servers answer with. Connections are standard TLS 1.3, and the usual check of the chain, the validity and the name stays in force.
 
@@ -316,7 +316,7 @@ Later parts of phase 4 connect here: push notifications feed `NotificationsProvi
 These parts of phase 4 need external accounts or services and are not built yet:
 
 - **Push notifications while the app is closed:** the push gateway for the App Store app, Apple Push Notification service, UnifiedPush or Firebase Cloud Messaging, and the end-to-end encryption of notifications (see [architecture](architecture.md#network-and-outbound-policy)). The gateway's own rules exist as a separate package that is checked against stand-in providers only and is not used by the core or the app (see [push gateway](push-gateway.md)). Until then, due reminders reach the phone only while the app is open.
-- **Away from home:** the relay on the VPS (decision 38). The app works only on the home network.
+- **Away from home:** the relay (decision 38). The app works only on the home network. The [protocol](relay.md) between phone and core is fixed, the service and both connections to it are open.
 - **App Store release** and signed builds, also through Codemagic (decision 29). The texts, the notes for the review and the list of what is missing are in [store listing and release checklist](store.md).
 - **Urgent reminders:** the core has a route to mark a reminder urgent, but the app does not offer it yet.
 

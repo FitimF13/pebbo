@@ -1,0 +1,117 @@
+# Relay
+
+The relay lets a paired phone reach its own Pebbo away from home, without an open port on the home router (decisions 12, 38 and 169). The core and the phone both connect outwards to it, and it passes frames between them that it cannot read.
+
+**Nothing uses it yet.** What exists is the protocol on this page, its types, fixed examples and the core's side of a session. There is no relay service, nothing connects anywhere, and phones still talk to the core on the home network as [phone app](phone.md) describes.
+
+| Exists | Follows |
+| --- | --- |
+| Version 1 of the protocol between phone and core | The relay service `pebbo.relay` and its connection to the core |
+| Types, limits and bytes in [`packages/contracts/src/relay.ts`](../packages/contracts/src/relay.ts) | The owner's switch, the address of the relay and the connection from the core, off by default |
+| Fixed examples in [`packages/contracts/vectors/relay-v1.json`](../packages/contracts/vectors/relay-v1.json), checked by the core and by the contracts package | Which requests may come over the relay, and the end of a session when a phone is removed |
+| The core's side of a session in `pebbo.remote.session` | The phone's side in the app ([issue 73](https://github.com/FitimF13/pebbo/issues/73)) and how to run a relay |
+
+## Who trusts whom
+
+- **The relay is not trusted.** It may read, drop, delay, change, repeat and swap frames and send its own. The worst it can do is to keep a phone and its Pebbo apart.
+- **The phone trusts one instance,** by the SHA-256 of its [identity](phone.md#identity-for-encrypted-connections-prepared) (decision 143). It gets this fingerprint only from the pairing link in the QR code (`identity=`, 64 hex digits), which it reads from the owner's own screen. A fingerprint that came over the network would prove nothing. A phone that was paired by typing the address, or before this existed, has none and cannot use a relay until it is paired again with the QR code.
+- **The core trusts a phone's token,** as at home. The token travels only inside the encryption, and only after the phone has checked the instance.
+
+## The way to the core
+
+The part between phone and relay is fixed here for the app. The part between relay and core comes with the service.
+
+1. At home the phone gets its `RelayAccess` from the core: the relay's address, a random name for the instance (`route`) and a random key of its own (`access`). The core never gives it out over the relay. The access admits the phone at the relay and opens nothing in Pebbo.
+2. Away from home the phone opens a WebSocket to `<address>/v1/phone`. The address begins with `wss://`. `ws://` is allowed only for this computer itself, for tests. The certificate is checked as usual, and no redirect is followed.
+3. Its first frame is text: `{"v":1,"route":"…","access":"…"}`. Both values stay out of the address and the headers, which servers often log.
+4. The relay answers with the text frame `{"v":1,"ready":true}`, or closes the connection. From here on every frame is binary and passes unchanged.
+
+The relay closes with one of the codes in `RELAY_CLOSED`. For an unknown route, a wrong access and a core that is not connected it is the same one. **A close code comes from the relay, so it is only a hint.** Whatever it says, the phone keeps its pairing.
+
+## A session
+
+One connection carries one session.
+
+| Step | Frame | Content after the version (`01`) and the kind |
+| --- | --- | --- |
+| 1. Phone | Hello, `01` | The phone's public key for this session, 65 bytes |
+| 2. Core | Offer, `02` | How long the session takes requests, in seconds (2 bytes, big-endian), the core's public key for this session (65), the signature (64), the anchor certificate as DER (the rest) |
+| 3. Both | Sealed, `03` | `enc` (65) and the ciphertext with its tag, as HPKE returns them |
+
+Both keys are new P-256 keys for this one session, as uncompressed points. Both sides forget theirs when it ends.
+
+**What is signed.** The transcript is the version (1 byte), the SHA-256 of the anchor certificate (32), the phone's key (65), the core's key (65) and the seconds (2). The SHA-256 of the transcript is the name of the session. The anchor's key signs 64 spaces, `Pebbo relay v1, core offer`, a zero byte and that name, with ECDSA, P-256 and SHA-256. The signature is r and s with 32 bytes each. s can be in the upper half, so a library that insists on a low s must be told not to.
+
+**What the phone checks, in this order.** One failure ends the connection, and nothing was sent but the hello.
+
+1. The frame is an offer of version 1 and lasts at most 600 seconds.
+2. The SHA-256 of the anchor certificate is the fingerprint from the pairing.
+3. The signature is valid for the key in that certificate and for the transcript with **the phone's own** key. `relayAnchorKey` takes the key out of the certificate. It needs no parser for certificates, because step 2 has already shown that every byte comes from the owner's Pebbo.
+
+**Messages.** Each one is sealed by a single call of HPKE (RFC 9180) in base mode with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, without `aad`, for the other side's key of this session. `info` is `Pebbo relay v1, phone` or `Pebbo relay v1, core` for the side that sends, a zero byte, the name of the session (32 bytes) and the number of the message (8 bytes, big-endian). Each side counts its own messages from 0. The number is not sent: the receiver uses the one it expects.
+
+The plaintext is JSON in UTF-8, filled up with spaces to a multiple of 256 bytes.
+
+| From | Message | Content |
+| --- | --- | --- |
+| Phone, always first | `open` | `token`, and a `secret` of 32 random bytes as base64url that is new for this session |
+| Core | `opened` | The token is valid |
+| Phone | `request` | `method`, `path` below `/api/app/`, `body` as JSON text or `null` |
+| Core | `answer` | `to`, the number of the phone's message that asked, `status` and `body`. Answers may come in another order than their requests |
+| Core | `ended` | `reason`: `unpaired`, `expired` or `stopped`. Nothing follows |
+
+**Every message of both sides repeats the `secret`.** A message without it is refused like one that does not open.
+
+**Any mistake ends the session.** Whoever receives a frame that does not fit closes the connection. Nothing is skipped, asked for again or sent in the clear instead.
+
+### Rules for the phone
+
+- It forgets its pairing only after an `ended` with `unpaired`, or an `answer` with status 401, that opened and repeated the secret. Never after a close code, a timeout or a broken session.
+- Before the session's time or its messages are used up, it connects anew, with new keys and a new secret. It counts the seconds from the arrival of the offer with a clock nobody can set.
+- If a connection breaks, nobody knows whether an open request was carried out. The phone may ask again for something it only reads. It never repeats anything else by itself.
+
+### Limits
+
+| Limit | Value |
+| --- | --- |
+| Time in which a session takes requests | 600 seconds |
+| Messages per direction and session | 1000 |
+| Largest frame from the phone | 65 536 bytes |
+| Largest frame from the core | 1 048 576 bytes |
+
+An answer to a request that was accepted in time may still arrive after the 600 seconds.
+
+## Why this way
+
+The parts are standards from libraries: HPKE seals, ECDSA signs, and the signature covers both session keys as in TLS 1.3. What Pebbo adds is what RFC 9180 leaves to the application, and each addition answers one attack.
+
+| Attack by the relay | What stops it |
+| --- | --- |
+| It pretends to be the instance, or puts its own key in between | The signature of the pinned anchor covers both keys |
+| It repeats an offer from earlier | The offer is valid only for the phone's key of this connection |
+| It repeats, swaps, drops or reflects frames, or moves them to another session | Number, direction and session are part of `info`, so the frame does not open. This is the order that HPKE's own contexts keep with their counter (RFC 9180, sections 5.2 and 9.7) |
+| It seals a message of its own. The public keys pass through its hands, and base mode does not say who sealed (RFC 9180, section 9.1) | It does not know the secret, which was only ever sent inside the encryption |
+| It learns a key later | The session keys are gone. The identity only signs, so a stolen identity opens no recorded session. It would let someone pretend to be the instance from then on, until the owner changes it |
+
+**Why one call per message and not a context.** RFC 9180 also has contexts for many messages, an export of keys for answers, and modes that prove the sender. The core's library, `cryptography` 50, offers none of them, only the single call. Building them from smaller parts would be cryptography of our own. The single call is also what a notification needs later ([issue 72](https://github.com/FitimF13/pebbo/issues/72)), under a purpose of its own in `info`. The price is one key agreement per message. On a PC that takes about 0.1 ms. On a phone it was not measured.
+
+**Why not TLS inside the relay's connection.** It would be the first choice, but React Native lets an app neither run TLS over a WebSocket nor trust a certificate of its own without native code for each platform.
+
+## What the relay still sees
+
+- Which route and which phone's access are connected, from which network address, when, and how many frames of which size. The spaces hide small differences only.
+- The anchor certificate and the public keys. The certificate has a random name that says nothing about the instance, but it is the same in every session.
+- It can refuse service at any time. At home nothing depends on it.
+
+## Tests
+
+- `core/tests/test_relay_session.py`: the fixed examples, and sessions between two made-up instances and made-up phones in which the relay changes, repeats, swaps, drops and makes up frames. No network is involved.
+- `packages/contracts/src/relay.test.ts`: the same examples against the bytes of `relay.ts`. They are opened there a second time, step by step as in RFC 9180 with Web Crypto, so the examples do not rest on one library alone.
+
+`refused_offers` and `refused_frames` in the examples are what a client has to refuse. All keys in them are made up. They are written with `uv run python tools/relay_vectors.py ../packages/contracts/vectors/relay-v1.json` in `core/`. The numbers change each time, so this is done only to add a case, never to make a failing test pass. A change of the bytes is a new version.
+
+## Limits of this part
+
+- Nobody outside the project has reviewed the protocol.
+- It was not tried on a phone, and with no JavaScript library for HPKE yet.
+- Whether a token is valid, which paths are open, and that a session ends when its phone is removed is not part of a session. The connection from the core brings these checks, and nothing may use a session before.
