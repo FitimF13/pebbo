@@ -852,6 +852,11 @@ class PersonalContext(FrameProcessor):
         self._context: LLMContext | None = None
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        if isinstance(frame, AnnouncementStopFrame):
+            # It ends here: whoever spoke has not cut Pebbo off. An interruption also cancels what a
+            # processor is working on. From here on up that is what the person says, and a stop that
+            # comes late on a busy computer would cut the handling of their words short.
+            return
         await super().process_frame(frame, direction)
         if isinstance(frame, (BotStartedSpeakingFrame, BotStoppedSpeakingFrame)):
             self._busy = self._speaking = isinstance(frame, BotStartedSpeakingFrame)
@@ -860,8 +865,6 @@ class PersonalContext(FrameProcessor):
                 # the turn after.
                 self._note_what_pebbo_said()
                 self._said_in, self._answers = self._answers, None
-        elif isinstance(frame, AnnouncementStopFrame):
-            pass  # Whoever spoke has not cut Pebbo off. What they said is sorted once it is understood.
         elif isinstance(frame, InterruptionFrame) and self._unfinished():
             self._state.routines.cut_off()
         if isinstance(frame, LLMContextFrame):
