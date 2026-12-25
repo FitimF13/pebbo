@@ -666,6 +666,9 @@
   flex: 1 1 8rem;
   min-width: 0;
 }
+.tray-errors a {
+  color: inherit;
+}
 .tray-errors .icon-button {
   margin-left: auto;
 }

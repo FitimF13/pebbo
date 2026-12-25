@@ -119,11 +119,11 @@ pnpm --filter @pebbo/web build
 node apps/web/tools/layout-check.mjs --browser <path to a Chromium> --screenshots <folder>
 ```
 
-It fills every section with synthetic names of 60 characters without a space, long addresses and long errors, and reports everything that leaves the page sideways, scrolls sideways or does not fit into its own box. It then goes through the controls with the Tab key and back again, and reports each one that is covered or outside the window when it gets the focus. The states are: loaded, a question, an error, two errors with a notice, nothing loaded, empty, a pairing code, an open list to choose from, the open menu, and the bar with the mute button. For approvals: one that can only be turned down, two with an unclear answer, deciding anew, and both warnings in another section. These approval states were added after the measurement below and have not been measured yet. At the end it removes an entry behind an open question and checks where the focus goes.
+It fills every section with synthetic names of 60 characters without a space, long addresses and long errors, and reports everything that leaves the page sideways, scrolls sideways or does not fit into its own box. It then goes through the controls with the Tab key and back again, and reports each one that is covered or outside the window when it gets the focus. The states are: loaded, a question, an error, two errors with a notice, nothing loaded, empty, a pairing code, an open list to choose from, the open menu, and the bar with the mute button. For approvals: one that can only be turned down, two with an unclear answer, deciding anew, and both warnings in another section. At the end it removes an entry behind an open question and checks where the focus goes.
 
 Two more runs, 700 and 840 pixels wide, press the first button below the open menu with a real mouse and touch sequence and check that this button gets the click. Then the Tab key must close the menu exactly when it leaves it. If the menu closed as soon as the focus moved, the button would jump up by more than 400 pixels between pressing and letting go, and something else would get the click.
 
-Measured on 2026-12-24 with Chromium 159 on Windows, in German and English, without a finding:
+Measured on 2026-12-24, and again with the approvals on 2026-12-25, with Chromium 159 on Windows, in German and English, without a finding:
 
 | Window in CSS pixels | Text | Colours |
 | --- | --- | --- |
