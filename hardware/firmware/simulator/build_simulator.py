@@ -186,25 +186,24 @@ def used_files(rules: str) -> list[str]:
     return found
 
 
-def fingerprint(command: list[str], compiler: str, files: list[str]) -> str | None:
+def fingerprint(command: list[str], compiler_state: str, files: list[str]) -> str | None:
     """Of everything that an object is made from, or None if a file cannot be read."""
     try:
         contents = {file: digest(Path(file).read_bytes()) for file in files}
     except OSError:
         return None
-    return digest(json.dumps([compiler, command, contents], sort_keys=True).encode())
+    return digest(json.dumps([compiler_state, command, contents], sort_keys=True).encode())
 
 
-def compile_unit(command: list[str], compiler: str, path: Path, result: Path) -> str:
+def compile_unit(command: list[str], compiler_state: str, path: Path, result: Path) -> str:
     """Compile one file unless its object is still that of the same command, compiler and files.
 
-    ``compiler`` is its version, with the headers it can find: a new one may hide another that
-    an object was made from. Returns what the compiler said if it failed."""
+    Returns what the compiler said if it failed."""
     rules, stamp = result.with_suffix(".d"), result.with_suffix(".stamp")
     command = [*command, "-MMD", "-MF", str(rules), "-c", str(path), "-o", str(result)]
     if result.exists() and stamp.exists():
         files, made = json.loads(stamp.read_text(encoding="utf-8"))
-        if made is not None and made == fingerprint(command, compiler, files):
+        if made is not None and made == fingerprint(command, compiler_state, files):
             return ""
     for old in (result, rules, stamp):
         old.unlink(missing_ok=True)
@@ -212,7 +211,7 @@ def compile_unit(command: list[str], compiler: str, path: Path, result: Path) ->
     if done.returncode:
         return done.stderr or f"The compiler failed for {path}."
     files = sorted({str(path), *used_files(rules.read_text(encoding="utf-8"))})
-    stamp.write_text(json.dumps([files, fingerprint(command, compiler, files)]), encoding="utf-8")
+    stamp.write_text(json.dumps([files, fingerprint(command, compiler_state, files)]), encoding="utf-8")
     return ""
 
 
@@ -280,6 +279,7 @@ def build(source: Path, out: Path, compiler: list[str], jobs: int) -> Path:
     if version.returncode:
         raise SystemExit(f"{' '.join(compiler)} --version failed: {version.stderr.strip()}")
 
+    # A new header may hide another that an object was made from, so their names count as well.
     folders = [HERE, fakes, BOARD_CODE, main, network / "include", json_library]
     headers = sorted(str(path) for folder in folders for path in folder.rglob("*.h*"))
     compiler_state = json.dumps([version.stdout, headers])

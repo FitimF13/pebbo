@@ -96,9 +96,7 @@ bool IsNight() {
 
 // While Pebbo is being set up, its codes and hints matter more than a pause.
 bool IsSettingUp(DeviceState state) {
-    return state != kDeviceStateIdle && state != kDeviceStateConnecting &&
-           state != kDeviceStateListening && state != kDeviceStateSpeaking &&
-           state != kDeviceStateNotifying;
+    return !IsInConversation(state) && state != kDeviceStateIdle && state != kDeviceStateNotifying;
 }
 
 // Pebbo's light: a warm glow like the concept, never the default red and green.
@@ -106,7 +104,14 @@ class PebboGlow : public CircularStrip {
 public:
     PebboGlow(gpio_num_t gpio, uint16_t count) : CircularStrip(gpio, count) {}
 
-    // Called in the main task, as OnStateChanged is.
+    // Called in the task of the button, so that a pause shows even while the main task is busy.
+    // The strip has a lock of its own, and its timer changes the colours in the same task.
+    void Pause(bool paused) {
+        paused_ = paused;
+        OnStateChanged();
+    }
+
+    // Called in the main task, as the firmware calls OnStateChanged.
     void Show(bool paused, bool unreachable, bool night) {
         if (paused != paused_ || unreachable != unreachable_ || night != night_) {
             paused_ = paused;
@@ -168,9 +173,9 @@ private:
         return {dim(color.red), dim(color.green), dim(color.blue)};
     }
 
-    bool paused_ = false;
-    bool unreachable_ = false;
-    bool night_ = false;
+    std::atomic<bool> paused_ = false;
+    std::atomic<bool> unreachable_ = false;
+    std::atomic<bool> night_ = false;
 };
 
 // Pebbo's screen: remembers the face, so that it comes back after a laugh, and shows a pause
@@ -245,7 +250,7 @@ private:
     i2c_master_bus_handle_t i2c_bus_;
     Button boot_button_;
     PebboScreen* display_;
-    PebboGlow* glow_ = nullptr;
+    PebboGlow* glow_;
     TouchPanel* touch_ = nullptr;
     esp_timer_handle_t pulse_timer_ = nullptr;
     esp_timer_handle_t touch_timer_ = nullptr;
@@ -263,13 +268,6 @@ private:
 
     // Used by the timer task only.
     int64_t laugh_until_ = 0;
-
-    PebboGlow* Glow() {
-        if (glow_ == nullptr) {
-            glow_ = new PebboGlow(PEBBO_LED_GPIO, PEBBO_LED_COUNT);
-        }
-        return glow_;
-    }
 
     void StartTimer(esp_timer_handle_t* timer, const char* name, int interval_ms, void (*callback)(void*)) {
         esp_timer_create_args_t args = {
@@ -302,7 +300,7 @@ private:
     void Pulse() {
         CheckNight();
         CheckListening();
-        Glow()->Show(Application::GetInstance().IsPaused(), failures_ >= 2, night_);
+        glow_->Show(Application::GetInstance().IsPaused(), failures_ >= 2, night_);
     }
 
     void CheckNight() {
@@ -392,9 +390,9 @@ private:
     // same task takes every click, so the last one also has the last word in the flash.
     //
     // That task is esp_timer's, with a stack of 3.5 KB in internal memory, as writing to the
-    // flash requires. The deepest way from here through NVS to the flash driver needs about 2 KB
-    // (frames added up in the program for the target). Other boards of this firmware save the
-    // volume in the same place.
+    // flash requires. The deepest way from here through NVS to the flash driver needs about 2 KB.
+    // That is an estimate, not a measurement: the frames of an earlier image added up. Saving
+    // holds up the other timers for a moment, as in other boards, which save the volume here.
     void TogglePause() {
         auto& app = Application::GetInstance();
         if (IsSettingUp(app.GetDeviceState())) {
@@ -403,10 +401,14 @@ private:
         bool paused = !app.IsPaused();
         app.SetPaused(paused);
         Settings("pebbo", true).SetInt("paused", paused);
-        app.Schedule([this, paused]() {
+        glow_->Pause(paused);
+        app.Schedule([this]() {
+            bool paused = Application::GetInstance().IsPaused();  // Of the last click.
             ForgetAttempts();
             display_->Pause(paused);
-            Glow()->Show(paused, false, night_);
+            glow_->Show(paused, false, night_);
+            // Also without news: this task may have changed the colour during the click.
+            glow_->OnStateChanged();
         });
     }
 
@@ -516,6 +518,7 @@ public:
         InitializeI2c();
         InitializeSpi();
         InitializeIli9341Display();
+        glow_ = new PebboGlow(PEBBO_LED_GPIO, PEBBO_LED_COUNT);
         InitializeButtons();
         GetBacklight()->RestoreBrightness();
         touch_ = new TouchPanel(i2c_bus_);
@@ -541,7 +544,7 @@ public:
     }
 
     virtual Led* GetLed() override {
-        return Glow();
+        return glow_;
     }
 
     virtual AudioCodec* GetAudioCodec() override {

@@ -87,7 +87,7 @@ cd core
 PEBBO_BODY_SIMULATOR=../hardware/firmware/simulator/build/simulator uv run pytest tests/test_firmware_simulator.py
 ```
 
-On Windows the program is called `simulator.exe`. Add `--source` if the firmware was built with `--work`: the sources are in its folder `xiaozhi`. After a change of `pebbo.patch`, run the firmware build again first; the simulator's build refuses sources that do not match. It compiles only what changed, and everything after a change of the compiler, its options or the source folder. The checks of the build script itself (`test_simulator_build.py`) need no compiler and run in CI. Without `PEBBO_BODY_SIMULATOR` the tests of the body are skipped, also in CI, so run them after every change in `hardware/firmware/` or in the core's gateway for bodies.
+On Windows the program is called `simulator.exe`. Add `--source` if the firmware was built with `--work`: the sources are in its folder `xiaozhi`. After a change of `pebbo.patch`, run the firmware build again first; the simulator's build refuses sources that do not match. It compiles only what changed, and everything after a change of the compiler, its options or the source folder, or when a header was added, removed or renamed. The checks of the build script itself (`test_simulator_build.py`) need no compiler and run in CI. Without `PEBBO_BODY_SIMULATOR` the tests of the body are skipped, also in CI, so run them after every change in `hardware/firmware/` or in the core's gateway for bodies.
 
 Each test starts bodies and a core of its own, with files in its own temporary folder. The core keeps its port while a test has switched it off, so the tests can also share [several processes](#python-tests-in-several-processes).
 

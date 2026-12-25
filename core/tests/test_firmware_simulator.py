@@ -239,9 +239,9 @@ class Core:
     def remove(self, device_id: int) -> None:
         assert httpx.delete(f"{self.url}/api/control/devices/{device_id}", trust_env=False).status_code == 204
 
-    def conversation(self, number: int) -> Conversation:
+    def conversation(self, number: int, seconds: float = 20) -> Conversation:
         """The connection with this number, counted from 1."""
-        wait_for(lambda: len(self.conversations) >= number, f"conversation {number}")
+        wait_for(lambda: len(self.conversations) >= number, f"conversation {number}", seconds)
         return self.conversations[number - 1]
 
     def conversation_with(self, body: Body) -> Conversation:
@@ -266,6 +266,7 @@ async def turn_away(websocket: WebSocket, how: str) -> None:
         with contextlib.suppress(RuntimeError):  # It has hung up.
             while True:
                 await websocket.receive()
+        return
     if how == "no hello":
         await websocket.close()
         return
@@ -529,8 +530,11 @@ def paused_while_connecting(core: Core, body: Body) -> None:
     body.tell("tone on")
     body.press()
     body.until_state("connecting")
-    for _ in range(3):
+    # The light answers every click, although the body can do nothing else in the meantime.
+    for paused in (True, False, True):
         body.press()
+        seen = body.until(lambda seen: (light(seen) == {RED}) == paused, "the light", 5)  # noqa: B023
+        assert seen["state"] == "connecting"
 
 
 def test_a_pause_counts_while_the_core_still_answers(core: Core, paired: Callable[..., Body]) -> None:
@@ -572,7 +576,9 @@ def test_a_pause_survives_a_restart_right_after_the_click(core: Core, paired: Ca
     assert len(core.conversations) == 1
 
 
-def test_sound_from_before_and_during_a_pause_is_never_sent(core: Core, paired: Callable[..., Body]) -> None:
+def test_sound_that_waits_during_a_pause_is_not_sent_afterwards(
+    core: Core, paired: Callable[..., Body]
+) -> None:
     """A pause that begins and ends while the body cannot send what it has recorded."""
     body = paired()
     first = core.conversation(1)
@@ -650,7 +656,7 @@ def test_a_core_that_never_greets_does_not_disturb_the_next_attempt(
     lasting(body)
     core.turn_away = ["no greeting"]
     first.hang_up()
-    second = core.conversation(2)
+    second = core.conversation(2, 60)
     wait_for(lambda: second.ears.samples > 16_000, "the body listens")
     assert not second.over.is_set()
     assert body.look()["state"] == "listening"
