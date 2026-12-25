@@ -32,7 +32,7 @@ Everything else keeps the fact:
 
 Words are compared without their endings. In English that can put a person and a thing together: "footballers" and "football" count as the same word, so "Forget about the footballers" can delete "Plays football".
 
-A fact also stays if it shares a word only with another request in the sentence, with the reason for it or with what is to be kept ("..., aber nicht meine Adresse").
+A fact also stays if Pebbo is asked to remember it in the same sentence, unless the `forget` tool is given its very text ([corrections](voices.md)), and if it shares a word only with another request in the sentence, with the reason for it or with what is to be kept ("..., aber nicht meine Adresse").
 
 In doubt Pebbo deletes nothing, says so and asks to hear in a sentence of its own what to forget, or suggests asking first what it knows if an earlier sentence may be meant ([below](#what-das-means)). Every fact can also be deleted in the control centre.
 

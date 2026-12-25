@@ -298,18 +298,31 @@ def _variant(facts: list[Memory], new: str) -> Memory | None:
     return max(variants, key=lambda m: similarity(m.text, new), default=None)
 
 
-def _to_delete(request: Request, what: str, facts: list[Memory], last: Memory | None = None) -> Memory | None:
+def _to_delete(
+    request: Request,
+    what: str,
+    facts: list[Memory],
+    last: Memory | None = None,
+    *,
+    gone: Sequence[Memory] = (),
+    remembers: Sequence[str] = (),
+) -> Memory | None:
     """The stored fact that ``what`` means, or ``last`` if it is still stored as it was, if the
     sentence allows deleting exactly that one.
 
     The agent sees all facts and may name the wrong one, or more than was asked for. So the fact
     itself is held against the sentence: if the sentence says what is to be forgotten, the fact must
     be about that, and about nothing that belongs to another request or is to be kept.
+
+    ``gone`` are facts that the same decision has already corrected. They can still be the ones that
+    are meant, and of two that fit equally they are. ``remembers`` is what it remembers, stored by
+    now or not. None of that is meant, and no fact that fits the words less well goes in its place.
     """
-    facts = [m for m in facts if request.permits(m.text)]
+    facts = [m for m in (*gone, *facts) if request.permits(m.text)]
     about = [m for m in facts if request.covers(m.text)]
     named_in_sentence = request.names_topic and not request.everything
-    candidates = about if about or named_in_sentence else facts
+    fitting = about if about or named_in_sentence else facts
+    candidates = [m for m in fitting if not _said(m, remembers)]
     if last is not None:
         best = last if last in candidates else None
     else:
@@ -319,9 +332,17 @@ def _to_delete(request: Request, what: str, facts: list[Memory], last: Memory | 
         ]
         best = max(
             candidates,
-            key=lambda m: (len(content_words(m.text) & named), similarity(m.text, what)),
+            key=lambda m: (
+                same_fact(m.text, what),
+                len(content_words(m.text) & named),
+                m in gone,
+                similarity(m.text, what),
+            ),
             default=None,
         )
+        shared = len(content_words(best.text) & named) if best is not None else 0
+        if any(len(content_words(text) & named) > shared for text in remembers):
+            return None
     if best is None:
         return None
     covered = request.covers(best.text)
@@ -361,13 +382,19 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
         # fact someone else changed since stays in view, so that no other one is taken in its place.
         view = context.facts_in_view()
         facts = view[0] if view is not None else store.facts(person.id)
+        # What the same decision remembers is not to be forgotten, unless the call gives its very text.
+        remembers = [text for text in context.remembers if not same_fact(text, what)]
+        gone = [m for m in context.replaced_here() if not _said(m, [fact.text for fact in facts])]
         last, certain = context.last_stored()
         bare = what.lower() in _LAST or not subject_words(what)
         if bare:
             # Without a memory before it there is nothing "das gerade" could mean, whatever facts contain.
-            target = _to_delete(request, what, facts, last) if last is not None else None
+            if last is None or last in gone:
+                target = last
+            else:
+                target = _to_delete(request, what, facts, last, gone=gone, remembers=remembers)
         else:
-            target = _to_delete(request, what, facts)
+            target = _to_delete(request, what, facts, gone=gone, remembers=remembers)
             if target is not None and not request.means(target.text):
                 # The sentence only says "das". The agent may have picked any fact for it.
                 certain = certain and target == last
@@ -379,6 +406,10 @@ async def forget(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
             if not certain or any(bare or content_words(m.text) & subject_words(what) for m in facts):
                 return _nothing_forgotten(what, ONE_AT_A_TIME)
             return ToolResult("Dazu hatte ich nichts gespeichert.", ok=False, outcome="missing")
+        if target in gone:
+            # The correction in the same decision was this very request. It has said so itself.
+            _withdraw_quotes(context, person)
+            return ToolResult(outcome="replaced", data={"what": what})
         if not store.forget_memory(target, epoch=person.voice_epoch):
             return ToolResult("Der Eintrag hat sich inzwischen geändert.", ok=False, outcome="changed")
         _withdraw_quotes(context, person)

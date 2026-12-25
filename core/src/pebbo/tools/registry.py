@@ -291,6 +291,14 @@ class ToolContext:
             and (change.person_id, change.epoch) == voice
         ]
 
+    def replaced_here(self) -> list[Memory]:
+        """The facts this very decision has already put another one in the place of."""
+        return [
+            change.removed
+            for change in self._own_changes()
+            if change.asked == self._taken_up and change.stored is not None and change.removed is not None
+        ]
+
     def facts_in_view(self) -> tuple[list[Memory], list[Memory]] | None:
         """The facts this decision may take for known, newest first, and those the conversation
         itself removed since. ``None`` without a decision, such as in a routine.

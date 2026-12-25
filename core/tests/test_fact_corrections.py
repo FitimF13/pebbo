@@ -13,7 +13,7 @@ from pebbo.app import create_app
 from pebbo.store import Memory, MemoryChanged, Store
 from pebbo.tools import builtin_tools
 from pebbo.tools.corrections import only_numbers_differ, same_text
-from pebbo.tools.memory import ALMOST_SAME, Settled, memory_text, settle, similarity
+from pebbo.tools.memory import ALMOST_SAME, Settled, memory_text, same_fact, settle, similarity
 from pebbo.tools.registry import GUEST_UNKNOWN, ToolContext, ToolResult
 from pebbo.voice import assistant
 from pebbo.voice.session import ConversationState
@@ -1714,6 +1714,153 @@ def test_settling_names_what_is_corrected_or_that_nothing_is() -> None:
     assert settle([twelfth, nineteenth], "Termin am 26. Mai") == unclear
     assert settle([nineteenth], "Termin am 26. Mai") == corrects(nineteenth)
     assert settle([fact(11, "Code 1234")], "Code 9876") == unclear
+
+
+# A correction and a request to forget in one decision -------------------------------------------
+
+# (language, the old fact, the new one, a similar one that nobody mentions, what is said)
+FORGET_AND_CORRECT = [
+    (SWEET, PLAIN, MILK, "Vergiss, dass ich Kaffee mit Zucker trinke. Ich trinke ihn ohne Zucker."),
+    (SWEET, PLAIN, MILK, "Vergiss das mit dem Kaffee, ich trinke ihn jetzt ohne Zucker"),
+    (
+        "Drinks coffee with sugar",
+        "Drinks coffee without sugar",
+        "Drinks coffee with milk",
+        "Forget that I drink coffee with sugar. I drink it without sugar.",
+    ),
+    (
+        "Drinks coffee with sugar",
+        "Drinks coffee without sugar",
+        "Drinks coffee with milk",
+        "Forget about the coffee, I drink it without sugar now",
+    ),
+]
+
+
+def in_order(decision: Decision, calls: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, ToolResult]]:
+    """Run the calls of one decision as the action agent does, which knows all of them before."""
+    decision.context.remembers = [arguments["text"] for name, arguments in calls if name == "remember"]
+    return [
+        (name, asyncio.run(decision.registry.call(name, arguments, decision.context)))
+        for name, arguments in calls
+    ]
+
+
+@pytest.mark.parametrize(("old", "new", "neighbour", "said"), FORGET_AND_CORRECT)
+@pytest.mark.parametrize("first", ["remember", "forget"])
+@pytest.mark.parametrize("named", [True, False], ids=["names the old fact", "names none"])
+@pytest.mark.parametrize("newest", ["old", "neighbour"])
+def test_forgetting_what_the_same_decision_corrects_never_deletes_the_new_fact(
+    store: Store, old: str, new: str, neighbour: str, said: str, first: str, named: bool, newest: str
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    for text in (neighbour, old) if newest == "old" else (old, neighbour):
+        store.add_memory(alex.id, "fact", text)
+    remember = {"text": new, "explicit": True, "replaces": old if named else ""}
+    calls: list[tuple[str, dict[str, Any]]] = [("remember", remember), ("forget", {"what": old})]
+
+    results = in_order(Decision(runner, said), calls if first == "remember" else calls[::-1])
+
+    # The old fact is gone either way, and Pebbo says what happened, as one change if it was one.
+    assert texts(store, alex.id) == sorted([neighbour, new])
+    apart = not named and first == "remember" and almost_same(old, new)
+    # Without a name for it, a fact that is almost the same stays (decision 148) until it is forgotten.
+    said_so = [beside(new), f"Okay, vergessen: {old}."] if apart else [changed(new)]
+    assert assistant.confirmation_sentences(results) == said_so
+
+
+@pytest.mark.parametrize(("old", "new", "neighbour", "said"), FORGET_AND_CORRECT)
+@pytest.mark.parametrize("first", ["remember", "forget"])
+@pytest.mark.parametrize("known", [True, False])
+def test_forgetting_what_was_never_stored_takes_neither_the_new_fact_nor_its_neighbour(
+    store: Store, old: str, new: str, neighbour: str, said: str, first: str, known: bool
+) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    # The new fact was known before, or this decision stores it.
+    before = [neighbour, new] if known else [neighbour]
+    for text in before:
+        store.add_memory(alex.id, "fact", text)
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("remember", {"text": new, "explicit": True, "replaces": old}),
+        ("forget", {"what": old}),
+    ]
+
+    results = in_order(Decision(runner, said), calls if first == "remember" else calls[::-1])
+
+    assert texts(store, alex.id) == sorted([neighbour, new])
+    assert not any(result.outcome == "deleted" for _name, result in results)
+
+
+@pytest.mark.parametrize(
+    "what", [PLAIN, "Die Person trinkt Kaffee ohne Zucker.", SWEET, "Kaffee ohne Zucker"]
+)
+def test_only_its_very_text_forgets_a_fact_of_the_same_decision(store: Store, what: str) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", MILK)
+    decision = Decision(runner, "Vergiss das mit dem Kaffee ohne Zucker")
+
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("remember", {"text": PLAIN, "explicit": True, "replaces": SWEET}),
+        ("forget", {"what": what}),
+    ]
+    _stored, (_name, result) = in_order(decision, calls)
+
+    exact = same_fact(what, PLAIN)
+    assert (result.outcome == "deleted") == exact
+    assert texts(store, alex.id) == ([MILK] if exact else sorted([MILK, PLAIN]))
+
+
+@pytest.mark.parametrize("what", ["das", "zuletzt"])
+def test_forgetting_the_last_fact_that_the_same_decision_corrected_is_done(store: Store, what: str) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", MILK)
+    assert runner.remember("Mag Tee").outcome == "stored"
+    decision = Decision(runner, "Vergiss das. Ich mag Kakao.")
+
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("remember", {"text": "Mag Kakao", "explicit": True, "replaces": "Mag Tee"}),
+        ("forget", {"what": what}),
+    ]
+    results = in_order(decision, calls)
+
+    assert texts(store, alex.id) == sorted([MILK, "Mag Kakao"])
+    assert assistant.confirmation_sentences(results) == [changed("Mag Kakao")]
+
+
+def test_another_request_to_forget_beside_a_correction_is_still_carried_out(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    for text in (SWEET, MILK, UNRELATED):
+        store.add_memory(alex.id, "fact", text)
+    decision = Decision(runner, "Ich trinke Kaffee ohne Zucker. Vergiss das mit der Gitarre.")
+
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("remember", {"text": PLAIN, "explicit": True, "replaces": SWEET}),
+        ("forget", {"what": UNRELATED}),
+    ]
+    results = in_order(decision, calls)
+
+    assert texts(store, alex.id) == sorted([PLAIN, MILK])
+    assert assistant.confirmation_sentences(results) == [changed(PLAIN), f"Okay, vergessen: {UNRELATED}."]
+
+
+def test_an_old_fact_that_someone_stored_again_is_not_taken_for_gone(store: Store) -> None:
+    runner = Runner(store)
+    alex = runner.state.person = store.add_person("Alex", "owner")
+    store.add_memory(alex.id, "fact", SWEET)
+    first = Decision(runner)
+    assert first.remember(PLAIN, replaces=SWEET).outcome == "stored"
+    again = store.add_memory(alex.id, "fact", SWEET, source="control centre")
+
+    # This decision corrected nothing itself. What stands is what it goes by.
+    result = Decision(runner, "Vergiss, dass ich Kaffee mit Zucker trinke").forget(SWEET)
+
+    assert result.outcome == "deleted" and again not in store.facts(alex.id)
+    assert texts(store, alex.id) == [PLAIN]
 
 
 class FakeModel:
