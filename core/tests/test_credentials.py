@@ -1438,6 +1438,29 @@ def test_a_copy_that_was_cut_off_is_no_backup_and_is_reported(
     assert {"unfinished_copies", COPIES} <= set(check(database))
 
 
+def test_every_name_is_told_that_a_failed_copy_with_credentials_still_has(
+    database: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    legacy_instance(database)
+    names: list[str] = []
+
+    def both_names(source: Path, target: Path, *_: object) -> None:
+        # As outside Windows, where the copy has two names until the first one is gone.
+        shutil.copyfile(source, target)
+        names.extend((source.name, target.name))
+        # From here on nothing works any more.
+        monkeypatch.setattr(vault, "sync_directory", refuse)
+        monkeypatch.setattr(Path, "unlink", refuse)
+
+    def refuse(*_: object, **__: object) -> None:
+        raise OSError("synthetic")
+
+    monkeypatch.setattr("pebbo.files.give_name", both_names)
+    with pytest.raises(vault.VaultError) as raised:
+        credentials.snapshot(database, "test")
+    assert len(names) == 2 and all(f"{name}," in f"{raised.value}," for name in names)
+
+
 @pytest.mark.parametrize("removable", [True, False])
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), sqlite3.OperationalError("disk full")])
 def test_a_copy_that_fails_or_is_stopped_is_removed_or_named(
@@ -1455,7 +1478,7 @@ def test_a_copy_that_fails_or_is_stopped_is_removed_or_named(
             raise PermissionError
         unlink(self, missing_ok=missing_ok)
 
-    monkeypatch.setattr(os, "rename", fail)
+    monkeypatch.setattr("pebbo.files.give_name", fail)
     if not removable:
         monkeypatch.setattr(Path, "unlink", refuse)
     report = credentials.run("migrate", data_dir)
@@ -1484,7 +1507,7 @@ def test_the_migration_clears_earlier_calendar_errors_only_with_a_copy(
     code, preview = run("secrets", "migrate", "--dry-run")
     assert code == 0 and "calendar_errors" in [item["id"] for item in preview["items"]]
     with monkeypatch.context() as broken:
-        broken.setattr(os, "rename", lambda *_: (_ for _ in ()).throw(OSError()))
+        broken.setattr("pebbo.files.give_name", lambda *_: (_ for _ in ()).throw(OSError()))
         assert run("secrets", "migrate")[0] == 1
     assert errors(database) == [quoted]
 

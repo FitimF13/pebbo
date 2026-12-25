@@ -45,6 +45,8 @@ from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from pebbo import files
+
 KEY_DIR = "keys"
 KEY_FILE = "keyring.json"
 VERSION = 1
@@ -227,9 +229,9 @@ def load_keyring(key_dir: Path) -> Keyring | None:
     return Keyring.parse(document)
 
 
-def create_keyring(key_dir: Path) -> Keyring:
+def create_keyring(key_dir: Path, wait: files.FileWait | None = None) -> Keyring:
     """Give an instance its first key, unless another process just did. Never replaces a file."""
-    return _write_new(key_dir, Keyring.generate())
+    return _write_new(key_dir, Keyring.generate(), wait)
 
 
 def export_keyring(key_dir: Path) -> bytes | None:
@@ -266,11 +268,39 @@ def replace_keyring(key_dir: Path, keyring: Keyring) -> None:
     target = key_dir / KEY_FILE
     temporary = _temporary(key_dir, keyring)
     try:
-        os.replace(temporary, target)
+        files.replace(temporary, target)
         sync_directory(key_dir)
     except OSError:
-        temporary.unlink(missing_ok=True)
-        raise VaultError("The new key could not be saved.") from None
+        raise _cleaned(VaultError("The new key could not be saved."), temporary) from None
+    except BaseException:  # Stopped, for example while it waits.
+        _discard(temporary)
+        raise
+
+
+def _discard(path: Path) -> bool:
+    """Remove one of this module's own unfinished files. Returns whether it is gone."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
+
+
+def _cleaned(error: VaultError, temporary: Path) -> VaultError:
+    """The error of a step that failed, after removing the file it began.
+
+    A program that has the file open often keeps it from being removed as well. Then the error names it.
+    """
+    if not _discard(temporary):
+        error.args = (f"{error} {_left(temporary)}",)
+    return error
+
+
+def _left(temporary: Path) -> str:
+    return (
+        f"A file with a key could not be removed: {temporary.parent.name}/{temporary.name} in the data "
+        "directory. Delete it once no other program has it open."
+    )
 
 
 def _temporary(key_dir: Path, keyring: Keyring) -> Path:
@@ -286,24 +316,35 @@ def _temporary(key_dir: Path, keyring: Keyring) -> Path:
     return Path(name)
 
 
-def _write_new(key_dir: Path, keyring: Keyring) -> Keyring:
-    """Create the key file completely or not at all. Returns the keyring that is in place then."""
+def _write_new(key_dir: Path, keyring: Keyring, wait: files.FileWait | None = None) -> Keyring:
+    """Create the key file completely or not at all. Returns the keyring that is in place then.
+
+    Raises:
+        VaultError: The key file could not be created or read. Or it is in place, and only the file
+            it was written to is left. The error names that file.
+    """
     temporary = _temporary(key_dir, keyring)
     target = key_dir / KEY_FILE
+    existing = None
     try:
-        if sys.platform == "win32":
-            os.rename(temporary, target)  # Fails on Windows if the target exists.
-        else:
-            os.link(temporary, target)  # A rename would silently replace the target here.
+        files.give_name(temporary, target, wait)
     except FileExistsError:
-        existing = load_keyring(key_dir)
+        try:
+            existing = load_keyring(key_dir)
+        except VaultError as error:
+            raise _cleaned(error, temporary) from None
         if existing is None:
-            raise KeyDamaged from None
-        return existing
+            raise _cleaned(KeyDamaged(), temporary) from None
     except OSError:
-        raise VaultError("The key could not be saved in the data directory.") from None
-    finally:
-        temporary.unlink(missing_ok=True)
+        unsaved = VaultError("The key could not be saved in the data directory.")
+        raise _cleaned(unsaved, temporary) from None
+    except BaseException:  # Stopped, for example while it waits.
+        _discard(temporary)
+        raise
+    if not _discard(temporary):
+        raise VaultError(f"A key is in place, and the next attempt uses it. {_left(temporary)}")
+    if existing is not None:
+        return existing
     try:
         sync_directory(key_dir)
     except OSError:
@@ -617,7 +658,9 @@ class Vault:
             if stored:
                 return None  # Unencrypted values from before: encrypted together by an explicit migration.
             assert self._key_dir is not None  # noqa: S101 - a database in memory always has a keyring
-            keyring = self._keyring = create_keyring(self._key_dir)
+            # Not a moment of waiting for a program that has the new file open: this holds the lock of
+            # the store, which the event loop needs as well. The owner can store the value again.
+            keyring = self._keyring = create_keyring(self._key_dir, files.FileWait(0))
         elif not sealed <= keyring.ids:
             # A new value under this key would be lost once the right key is back.
             raise WrongKey
