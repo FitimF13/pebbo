@@ -457,8 +457,8 @@ def refuse_lost_limits(routine: dict[str, Any], tool_fields: ToolFields) -> None
 
 
 def _refuse_other_limits(routine: dict[str, Any], tool_fields: ToolFields, days: set[int]) -> None:
-    for place in ("trigger", "conditions"):
-        kinds = {_action_kind(part) for part in _parts_of(routine, place)} - set(READ_FIELDS[place])
+    for part_of in ("trigger", "conditions"):
+        kinds = {_action_kind(part) for part in _parts_of(routine, part_of)} - set(READ_FIELDS[part_of])
         if any(names_a_rhythm(kind) for kind in kinds):
             raise UnclearField(_NO_INTERVAL)
     kinds = {_action_kind(part) for part in _parts_of(routine, "trigger")}
@@ -471,8 +471,12 @@ def _refuse_other_limits(routine: dict[str, Any], tool_fields: ToolFields, days:
             # The clock starts a routine once a day at its time, whatever gap or daily limit it has.
             if kind == "interval" or (kind in ("gap", "times a day") and not by_event):
                 raise UnclearField(_NO_INTERVAL)
-            if kind == "weekly":
-                _refuse_more_a_week(routine, number, days, by_event)
+            if kind == "weekly" or (kind == "days a week" and number is not None):
+                # Without a number any days hold a rhythm of weeks, but not all seven.
+                if len(days) > (6 if number is None else number):
+                    raise UnclearField(_NO_INTERVAL)
+            elif kind == "times a week":
+                _refuse_more_a_week(routine, number or 0, days, by_event)
             elif kind == "exception":
                 raise UnclearField(_NO_EXCEPTION)
             elif kind == "other exception":
@@ -489,14 +493,16 @@ def _refuse_other_limits(routine: dict[str, Any], tool_fields: ToolFields, days:
                 raise UnclearField(_ASK_DAILY_LIMIT)
 
 
-def _refuse_more_a_week(routine: dict[str, Any], number: int | None, days: set[int], by_event: bool) -> None:
-    """Ask unless the days hold the routine to ``number`` runs a week, or to a rhythm of weeks if ``None``."""
-    if number is None:
-        number = 6
-    elif by_event and len(days) <= number < len(days) * limits(None, routine.get("daily_limit"))[1]:
-        raise UnclearField(_ASK_DAILY_LIMIT)
-    if len(days) > number:
-        raise UnclearField(_NO_INTERVAL)
+def _refuse_more_a_week(routine: dict[str, Any], number: int, days: set[int], by_event: bool) -> None:
+    """Ask unless the days allow at most ``number`` runs a week, for an event with the daily limit."""
+    daily = routine.get("daily_limit")
+    if len(days) <= number:
+        if not by_event or len(days) * limits(None, daily)[1] <= number:
+            return
+        # A daily limit helps only once: another one would bring the same question back.
+        if _blank(daily):
+            raise UnclearField(_ASK_DAILY_LIMIT)
+    raise UnclearField(_NO_INTERVAL)
 
 
 def _repeats_limit(routine: dict[str, Any], field: str, number: int | None) -> bool:
@@ -518,10 +524,7 @@ def _searched(routine: dict[str, Any], tool_fields: ToolFields) -> Iterator[tupl
         if field in ("name", _LEFTOVERS):
             yield "routine", "", value, "speech" if field == "name" else "when"
         elif field in LIMITS:
-            # Its words may say how often a day. Only "once every two weeks" is something else.
-            found = limit_in("", value)
-            if found and found.kind in ("interval", "weekly", "exception"):
-                yield "routine", "", value, "field"
+            yield "routine", "", value, "own limit"
         elif field not in ("trigger", "conditions", "actions", "text"):
             yield "routine", "" if field in ROUTINE_FIELDS else field, value, "field"
     for place, kinds in READ_FIELDS.items():

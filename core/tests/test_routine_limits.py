@@ -1,6 +1,7 @@
 """What someone says as a limit of a routine holds, is read back or leads to a question."""
 
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from test_routine_weekdays import (
 
 from pebbo.routines.storage import RoutineBook, routine_book
 from pebbo.routines.tools import NOTHING_OPEN, SAVE_QUESTION
+from pebbo.routines.wording import Place, limit_in
 from pebbo.store import Person, Store
 
 __all__ = ["door", "home", "mia", "monday", "sara", "store"]
@@ -294,6 +296,17 @@ EXCEPTIONS: list[dict[str, Any]] = [
     {"note": "nicht an Pfingsten"},
     {"note": "Kein Licht an Feiertagen"},
     {"note": "Do not run on holidays"},
+    {"note": "nicht Weihnachten-Neujahr"},
+    {"note": "nur Juni-August"},
+    {"note": "nicht im Jan."},
+    {"note": "only in May"},
+    {"note": "not on 5 May"},
+    {"month": "May"},
+    {"note": "ausser wenn Ferien sind"},
+    {"note": "wenn kein Feiertag ist"},
+    {"note": "nicht in den Oster-Ferien"},
+    {"note": "unless it's a holiday"},
+    {"note": "if it's not a holiday"},
 ]
 
 
@@ -345,6 +358,7 @@ def test_an_interval_or_exception_is_named_wherever_the_model_puts_it(
         ({"trigger": MONDAY, "not_possible": "24. 12."}, NO_EXCEPTION),
         ({"trigger": MONDAY, "not_possible": "Sportferien"}, NO_EXCEPTION),
         ({"trigger": MONDAY, "not_possible": "nur im August"}, NO_EXCEPTION),
+        ({"trigger": MONDAY, "not_possible": "nur Juni-August"}, NO_EXCEPTION),
         ({"trigger": MONDAY, "not_possible": "monthly runs"}, NO_INTERVAL),
         (
             {
@@ -381,6 +395,8 @@ def test_an_interval_or_exception_in_a_field_of_the_format_is_named_too(
         (ARRIVE, {"note": "höchstens einmal am Tag"}, ASK_LIMIT),
         (ARRIVE, {"note": "at most once a day"}, ASK_LIMIT),
         (MONDAY, {"max_runs_per_day": 2}, ASK_LIMIT),
+        (MONDAY, {"tageslimit": 3}, ASK_LIMIT),
+        (ARRIVE, {"cooldown_seconds": 900}, ASK_GAP),
     ],
     ids=str,
 )
@@ -428,6 +444,46 @@ def test_a_number_of_runs_a_week_has_to_fit_the_days(store: Store, sara: Person)
         assert taught(store, sara, **fits) == SAVE_QUESTION
         for draft in routine_book(store).routines():
             assert routine_book(store).delete(draft)
+
+
+def test_a_number_of_days_a_week_is_no_number_of_runs(store: Store, sara: Person) -> None:
+    """How often someone comes home on these days is another matter, so nobody is asked about it."""
+    workdays = [{"type": "weekday", "days": ["Mo-Fr"]}]
+    five = {"trigger": ARRIVE, "note": "fünf Tage die Woche"}
+    assert taught(store, sara, **five) == NO_INTERVAL
+    for fits in (
+        five | {"conditions": workdays},
+        five | {"conditions": workdays, "note": "5 days a week"},
+        five | {"note": "sieben Tage die Woche"},
+        five | {"trigger": CLOCKS[0], "note": "seven days a week"},
+    ):
+        assert taught(store, sara, **fits) == SAVE_QUESTION
+        for draft in routine_book(store).routines():
+            assert routine_book(store).delete(draft)
+
+
+def test_the_question_about_the_daily_limit_does_not_come_back_after_its_answer(
+    store: Store, sara: Person
+) -> None:
+    ten = {
+        "trigger": ARRIVE,
+        "conditions": [{"type": "weekday", "days": ["Mo-Fr"]}],
+        "note": "höchstens zehnmal pro Woche",
+    }
+    assert taught(store, sara, **ten) == ASK_LIMIT
+    # Three times on five days can be more than ten, and the format cannot hold that.
+    assert taught(store, sara, **ten, daily_limit=3) == NO_INTERVAL
+    assert taught(store, sara, **ten, daily_limit=2) == SAVE_QUESTION
+
+
+@pytest.mark.parametrize("place", ["when", "field", "speech"])
+def test_a_long_text_does_not_block_the_core(place: Place) -> None:
+    for words in ("mo fr ", "an den ", "nicht an ", "1. und 2. ", "a", "max ", "jeden 2. und ", "ab dem 1. "):
+        for times in (20, 1000):
+            started = time.perf_counter()
+            limit_in("note", f"nicht {words * times}", place)
+            limit_in(f"max {words * times}", "x", place)
+            assert time.perf_counter() - started < 2, (words, times)
 
 
 def test_once_a_week_as_the_daily_limit_is_not_possible(store: Store, sara: Person) -> None:
@@ -501,6 +557,9 @@ def test_a_limit_on_an_action_is_not_dropped(store: Store, sara: Person) -> None
         ({"note": "höchstens alle zwei Stunden"}, {"cooldown_minutes": 120}),
         ({"cooldown": 120}, {"cooldown_minutes": 120}),
         ({"interval_hours": 2}, {"cooldown_minutes": 120}),
+        ({"cooldown_seconds": 900}, {"cooldown_minutes": 15}),
+        ({"note": "mindestens 900 Sekunden Abstand"}, {"cooldown_minutes": 15}),
+        ({"tageslimit": 3}, {"daily_limit": 3}),
         ({"note": "jede halbe Stunde"}, {"cooldown_minutes": "30"}),
     ],
     ids=str,
@@ -513,7 +572,12 @@ def test_repeating_a_limit_that_is_understood_needs_no_question(
 
 
 def test_another_number_is_another_limit(store: Store, sara: Person) -> None:
-    for extra in ({"interval_hours": 2}, {"note": "höchstens alle zwei Stunden"}):
+    for extra in (
+        {"interval_hours": 2},
+        {"note": "höchstens alle zwei Stunden"},
+        {"cooldown_seconds": 900},
+        {"note": "mindestens 900 Sekunden Abstand"},
+    ):
         assert taught(store, sara, trigger=ARRIVE, cooldown_minutes=60, **extra) == ASK_GAP
     twice = {"note": "höchstens zweimal am Tag"}
     assert taught(store, sara, trigger=ARRIVE, daily_limit=3, **twice) == ASK_LIMIT
@@ -572,6 +636,17 @@ ORDINARY: list[dict[str, Any]] = [
     {"device": "Winter lamp"},
     {"date": None},
     {"month": ""},
+    {"note": "The light may not be too bright"},
+    {"note": "Guests may only use the lamp in the hall"},
+    {"note": "The dog may never be alone in the garden"},
+    {"note": "Only 2 may stay on"},
+    {"note": "Unless Mia may stay up"},
+    {"note": "Nur Jan wecken"},
+    {"note": "Nicht die Januar-Rechnung"},
+    {"note": "Licht um halb acht täglich"},
+    {"note": "um 14 Uhr 30 täglich"},
+    {"note": "zwischen acht und neun täglich"},
+    {"note": "Not a holiday photo"},
 ]
 # What a routine is called and what it says about a tool is speech. Only a whole phrase limits there.
 ORDINARY_SPEECH = [
@@ -587,6 +662,9 @@ ORDINARY_SPEECH = [
     *("Geburtstag am 24. Dezember", "Countdown bis Weihnachten", "Ferien planen", "August anrufen"),
     *("Geschenke an Weihnachten nicht vergessen", "Don't forget the milk", "Nicht zu spät ins Bett"),
     *("Fotos nicht in den Ferien-Ordner legen", "Alle Termine ausser Ferien vorlesen", "Nur Mia wecken"),
+    *("Kalender ohne Feiertage anzeigen", "Alle Termine ausser Feiertage und Ferien vorlesen"),
+    *("The dog may not come in", "Licht um halb acht täglich", "Licht um 14 Uhr 30 täglich"),
+    *("Wenn Mia heimkommt, Ferien-Ordner öffnen", "Feiertage vorlesen", "Nur Jan wecken"),
     *("Lohnabrechnung Dezember", "Homework for the holidays", "Every lamp in the hall", "Schulferien Mia"),
 ]
 
@@ -629,6 +707,12 @@ def test_an_ordinary_name_or_description_needs_no_question(store: Store, sara: P
         ("Nur im Winter heizen", NO_EXCEPTION),
         ("Nur am 24. Dezember", NO_EXCEPTION),
         ("Im August nicht giessen", NO_EXCEPTION),
+        ("Licht täglich ausser Feiertage und Ferien", NO_EXCEPTION),
+        ("Wecker Montag bis Freitag, Feiertage ausgenommen", NO_EXCEPTION),
+        ("Wecker ohne Feiertage", NO_EXCEPTION),
+        ("Wecker, wenn kein Feiertag ist", NO_EXCEPTION),
+        ("Alarm if it's not a holiday", NO_EXCEPTION),
+        ("Alarm unless it's a holiday", NO_EXCEPTION),
     ],
 )
 def test_a_whole_phrase_in_a_name_or_description_is_a_limit(
