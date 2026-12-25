@@ -277,6 +277,8 @@ describe('answers to a session that has ended', () => {
     await unpairNow();
     await screen.findByText('Hoi! Ich bin Pebbo.');
     await pairAgain(pebbo);
+    // The new pairing asks for due reminders at once. Its own answer must not be the refusal below.
+    await settle();
     const vibrated = [...vibrations];
 
     pebbo.status = status;
