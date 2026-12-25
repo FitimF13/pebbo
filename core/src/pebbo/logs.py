@@ -55,8 +55,8 @@ _patched = False
 # The modules that turn text into speech, by the names their log lines carry.
 _POCKET_TTS = "pocket_tts"
 _SPEECH = (_POCKET_TTS, "pipecat.services.pocket_tts", "pipecat.services.tts_service")
-# The client library that talks to integrations, likewise.
-_INTEGRATIONS = ("mcp",)
+# The client library that talks to integrations, likewise. Its session logs as "client".
+_INTEGRATIONS = ("mcp", "client")
 
 
 def keep_out_of_logs(text: str) -> None:

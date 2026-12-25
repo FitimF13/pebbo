@@ -227,6 +227,7 @@ class Approvals:
                 origin=context.origin,
                 pairing=context.pairing,
                 routine=version,
+                voices=voices,
                 actor_id=actor.id,
                 requester_id=requester.id,
                 approver_id=binding.approver.id,
@@ -234,7 +235,6 @@ class Approvals:
                 now=now,
                 expires_at=now + self._lifetime,
                 max_open=MAX_OPEN,
-                voices=voices,
             )
         except LookupError:
             return ToolResult(ok=False, outcome=REVOKED)

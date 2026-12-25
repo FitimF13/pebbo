@@ -201,7 +201,7 @@ export const en: Strings = {
       body: 'The Pebbo body the request came from is no longer paired. Nothing happened.',
       approver: 'Whoever approved it may no longer do so, or their phone is no longer paired. Nothing happened.',
       routine: 'The routine has been changed, paused or deleted since the request. Nothing happened. When it runs again, it asks again.',
-      voice: 'The voice that led to the request was deleted from Pebbo. Nothing happened.',
+      voice: 'A voice that the request relied on was deleted from Pebbo. Nothing happened.',
       person: 'Someone involved is no longer in Pebbo. Nothing happened.',
       tool: 'The tool has changed since the request or is gone. Nothing happened. Ask Pebbo again.',
       permission: 'The person who asked may no longer do this. Nothing happened.',
@@ -210,7 +210,7 @@ export const en: Strings = {
       other: 'Something has changed since the request, such as a rule, a device or a pairing. Nothing happened. Ask Pebbo again.',
     },
     refused: {
-      closed: 'This request had already been decided or had expired. Your answer set nothing off.',
+      closed: 'This request was no longer open. Your answer set nothing off.',
       missing: 'This request no longer exists for this phone. I do not know whether your answer still set something off. Check if in doubt.',
       forbidden: 'You may not approve this request. Your answer set nothing off.',
       rejected: 'Pebbo did not accept your answer. It set nothing off.',

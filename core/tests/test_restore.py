@@ -230,6 +230,8 @@ def lived_in(database: Path, services: Services) -> SimpleNamespace:
             reason="",
             origin="chat",
             pairing="",
+            routine="",
+            voices=[],
             actor_id=mia.id,
             requester_id=mia.id,
             approver_id=alex.id,

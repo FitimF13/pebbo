@@ -332,7 +332,8 @@ class ApprovalBook:
         reason: str,
         origin: str,
         pairing: str,
-        routine: str = "",
+        routine: str,
+        voices: Voices,
         actor_id: int,
         requester_id: int,
         approver_id: int,
@@ -340,7 +341,6 @@ class ApprovalBook:
         now: float,
         expires_at: float,
         max_open: int,
-        voices: Voices | None = None,
     ) -> tuple[Approval | None, bool]:
         """Open an approval. Returns it and whether it is new.
 
@@ -349,7 +349,7 @@ class ApprovalBook:
         """
         with self._lock, self._db:
             # The control API can reset a voice on another thread. Both writes share this lock.
-            if not voices_stand(voices or [], self._store.voice_epoch_locked):
+            if not voices_stand(voices, self._store.voice_epoch_locked):
                 raise LookupError("The voice this was recognised by was deleted.")
             row = self._db.execute(
                 "SELECT * FROM approvals WHERE digest = ? AND status = 'pending' AND expires_at > ?",
@@ -380,7 +380,7 @@ class ApprovalBook:
                     origin,
                     pairing,
                     routine,
-                    json.dumps(voices or []),
+                    json.dumps(voices),
                     actor_id,
                     requester_id,
                     approver_id,
