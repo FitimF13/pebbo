@@ -49,6 +49,14 @@ export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }
   const latest = useLatestStrings();
   const latestTarget = useRef(target);
   latestTarget.current = target;
+  const left = useRef(false);
+
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!target) return;
@@ -74,6 +82,8 @@ export function PairingScreen({ target, notice, fetch, store, onPaired, onDemo }
       announce(latest.current.pairing.done(credentials.person.name));
       onPaired(credentials);
     } catch (cause) {
+      // The demo was opened in the same moment. It must not hear of an attempt that failed.
+      if (left.current) return;
       setBusy(false);
       // Another code scanned meanwhile is in the form now, and it is not the one that failed. The
       // same one scanned again is, and every scan is a new object.

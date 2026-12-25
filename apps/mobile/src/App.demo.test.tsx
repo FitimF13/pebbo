@@ -238,6 +238,26 @@ describe('between the demo and a real Pebbo', () => {
     expect(screen.queryByText(de.demo.bar)).toBeNull();
   });
 
+  test('hears nothing of a pairing that began in the same moment and failed', async () => {
+    const { pebbo, services } = await startApp({ paired: false });
+    const answer = later();
+    pebbo.gate = answer.promise;
+    type('Adresse von Pebbo', '192.168.1.20');
+    type('Code', '111111');
+    act(() => {
+      button('Koppeln').click();
+      button(de.demo.start).click();
+    });
+    await waitFor(() => expect(announced).toEqual([de.demo.started]));
+    expect(pebbo.calls).toEqual(['POST /pair']);
+    await answer.arrive();
+    await settle();
+    expect(screen.getByText('Hoi Testperson!')).toBeDefined();
+    expect(announced).toEqual([de.demo.started]);
+    expect(vibrations).toEqual([]);
+    expect(services.credentials.value).toBeNull();
+  });
+
   test('does not come back after a pairing that began in the same moment', async () => {
     const { pebbo } = await startApp({ paired: false });
     type('Adresse von Pebbo', '192.168.1.20');

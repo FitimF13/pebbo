@@ -176,7 +176,7 @@ The build tools and packages bring these along, and the app uses none of them. `
 
 How far this is proven: the manifests of all installed packages were searched, and those for release builds declare nothing else. Libraries that Gradle downloads, such as `androidx.biometric`, are not installed with the packages, so their manifests could not be read. Only the merged manifest of a real release build shows the complete list, see [step 4 for Android](#android).
 
-Debug builds also declare `SYSTEM_ALERT_WINDOW` and `ACCESS_LOCAL_NETWORK`, from React Native's own debug manifest, to reach the development server. Release builds do not. According to the same sources, Android 17 (SDK 37) keeps apps away from the local network until this permission is granted. The app targets SDK 36 and does not ask for it. **Check before submitting:** whether a release build reaches a Pebbo on Android 17. If not, the app has to declare the permission and ask for it when pairing.
+Debug builds also declare `SYSTEM_ALERT_WINDOW`, from the debug manifests of React Native and of Expo's project template, and `ACCESS_LOCAL_NETWORK`, from the one of React Native, to reach the development server. Release builds do not. According to React Native's source, Android 17 (SDK 37) keeps apps away from the local network until this permission is granted. The app targets SDK 36 and does not ask for it. **Check before submitting:** whether a release build reaches a Pebbo on Android 17. If not, the app has to declare the permission and ask for it when pairing ([issue 150](https://github.com/FitimF13/pebbo/issues/150)).
 
 ## Privacy and data use
 
