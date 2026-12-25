@@ -1019,6 +1019,30 @@ describe('outside the details', () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  test('the focus on the row of a request stays near when the answer closes it before the list is read', async () => {
+    const core = coreWith(door, script);
+    let answer = () => {};
+    core.answers[`POST /approvals/${door.id}`] = () => new Promise((done) => (answer = () => done(core.store(closed(door, 'done', 'done')))));
+    await open();
+    look();
+    await settle();
+    press(texts.approve);
+    await wait();
+    const row = screen.getByRole('button', { name: new RegExp(`^Ansehen: .*: ${door.tool}$`) });
+    row.focus();
+    let list = () => {};
+    core.answers['/approvals'] = () => new Promise((done) => (list = () => done(core.state.requests)));
+    answer();
+    await wait();
+    // The answer alone took the row away.
+    expect(row.isConnected).toBe(false);
+    expect(document.activeElement).not.toBe(document.body);
+    const place = document.activeElement;
+    list();
+    await wait();
+    expect(document.activeElement).toBe(place);
+  });
+
   // The browser reports a blur when someone goes to another window, but the focus stays where it is.
   test('the focus on the hint goes to the title also while another window is in front', async () => {
     coreWith({ ...door, expires_at: seconds + 2 });

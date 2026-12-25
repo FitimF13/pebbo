@@ -115,8 +115,11 @@ export function useApprovals(): ApprovalsState {
       const send = async () => {
         try {
           const answer = await approvalsApi.decide(id, approve);
+          // The answer can close the row someone has gone to since, before the list is read again.
+          const settleFocus = holdFocus({ onlyIfGone: true });
           setAnswers((now) => new Map(now).set(id, answer));
           setAnnounced((now) => new Set(now).add(id));
+          settleFocus();
           announce(`${nameOf(id)}: ${resultOf(answer, t)}`, id);
         } catch (error) {
           blocked.current.add(id);
@@ -135,7 +138,7 @@ export function useApprovals(): ApprovalsState {
       };
       void send();
     },
-    [announce, nameOf, reload, t],
+    [announce, holdFocus, nameOf, reload, t],
   );
 
   // After a problem, the core still knows what became of the request, perhaps only much later.
