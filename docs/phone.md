@@ -45,7 +45,7 @@ The control centre says in German or English for whom a code was and why it is o
 
 - **After loading the page again** the digits are gone, because the core gives them out only once. The control centre then names the person, the remaining time and **Code beenden** (**End code**).
 - **While the core does not answer** the code stays on the screen, with a note that it is not known whether it is still valid.
-- **The reasons** are kept in memory, at most the latest 50. After a restart the core names the codes that were open and the phones that had not confirmed their pairing. It no longer knows what ended before.
+- **The reasons** are kept in memory, at most the latest 50. After a restart the core names the codes that were open and the phones that had not confirmed their pairing, again only for each person's newest code. It no longer knows what ended before.
 - **Removing a person** ends their code as well, without a reason: there is nobody left to name.
 - **Trying a code again** that ended in the last ten minutes does not count as a wrong code, so someone who taps **Koppeln** several times after a lost answer does not end the codes of others. After that, or after a restart, it counts like any wrong code.
 

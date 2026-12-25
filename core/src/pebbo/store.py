@@ -247,7 +247,7 @@ class Store:
         self._unconfirmed_phones: dict[int, _Unconfirmed] = {}
         # The latest pairings that ended, the last one at the end.
         self._ended_pairings: dict[int, EndedPairing] = {}
-        # The number of each person's newest pairing, however long ago it ended.
+        # The number of each person's newest pairing since the start, however long ago it ended.
         self._newest_pairings: dict[int, int] = {}
         # Before an introduction is transcribed we cannot know which name it will mention.
         self._people_revision = 0

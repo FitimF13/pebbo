@@ -317,6 +317,16 @@ describe('a code the core does not know any more', () => {
     expect(message()).toBe(de.phones.codeEnded.locked('Alex'));
   });
 
+  test('does not hide what became of a code of someone else', async () => {
+    const { core } = await forgotten();
+    core.state.pairings = [{ id: 20, person_id: 2, seconds_left: 600 }];
+    await nextRefresh();
+    core.end('locked', 20);
+    await nextRefresh();
+    const messages = [...document.querySelectorAll('.panel .message p')].map((item) => item.textContent);
+    expect(messages).toEqual([de.phones.codeEnded.locked(people[1]!.name), de.phones.codeEnded.gone('Alex')]);
+  });
+
   test('is not named for someone else who got the number of the person', async () => {
     const { rerender } = await forgotten();
     rerender(

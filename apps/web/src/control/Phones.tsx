@@ -76,7 +76,7 @@ export function Phones({ people }: { people: Person[] }) {
     data &&
     ![...data.pairings, ...data.ended].some((item) => item.person_id === gone.person_id) &&
     people.some((person) => person.id === gone.person_id && person.name === shownHere?.name);
-  const known = data && worthSaying(goneCounts ? [gone] : data.ended, shownHere?.id);
+  const known = data && worthSaying(goneCounts ? [...data.ended, gone] : data.ended, shownHere?.id);
   // The core names an end only for a while, so the messages go by themselves.
   const ends = (known ?? []).filter((end) => !dismissed.includes(keyOf(end)) && people.some((person) => person.id === end.person_id));
   const messages = [...new Set(ends.map((end) => end.reason))].map((reason) => {
