@@ -2,16 +2,17 @@
  * A phone for the screen tests: the whole app on react-native-web, with a synthetic Pebbo behind
  * `fetch`, stores in memory and stand-ins for the native parts. Import it before the app.
  */
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AccessibilityInfo, Alert, Linking, type AlertButton } from 'react-native';
-import { afterEach, vi } from 'vitest';
-import type { AppMemory, AppNotification, AppReminder } from '@pebbo/contracts';
+import { afterEach, expect, vi } from 'vitest';
+import type { AppApproval, AppMemory, AppNotification, AppReminder, DeliveryView } from '@pebbo/contracts';
 import { App, type Services } from '../App';
 import type { ValueStore } from '../storage';
 
 const native = vi.hoisted(() => ({
   locales: [{ languageTag: 'de-CH', languageCode: 'de' }] as { languageTag: string; languageCode: string }[],
   localeListeners: new Set<() => void>(),
+  vibrations: [] as string[],
 }));
 
 vi.mock('expo-localization', async () => {
@@ -29,7 +30,7 @@ vi.mock('expo-localization', async () => {
 });
 vi.mock('expo-haptics', () => ({
   impactAsync: async () => undefined,
-  notificationAsync: async () => undefined,
+  notificationAsync: async (type: string) => void native.vibrations.push(type),
   ImpactFeedbackStyle: { Light: 'light' },
   NotificationFeedbackType: { Success: 'success', Warning: 'warning', Error: 'error' },
 }));
@@ -78,6 +79,12 @@ export function setPhoneLanguage(...tags: string[]): void {
   });
 }
 
+/** Put the app into the background, or bring it back. */
+export function setInBackground(hidden: boolean): void {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+  act(() => void document.dispatchEvent(new Event('visibilitychange')));
+}
+
 export type MemoryStore = ValueStore & { value: string | null };
 
 export function memoryStore(value: string | null = null): MemoryStore {
@@ -98,6 +105,33 @@ export const ADDRESS = 'http://192.168.1.20:8100';
 const PERSON = { id: 2, name: 'Sara', role: 'adult' };
 export const CREDENTIALS = { address: ADDRESS, token: 'tok', phoneId: 7, phoneName: 'Testhandy', person: PERSON };
 
+/** A request as the core sends it: Jonas asked by voice to unlock the front door, and Sara decides. */
+export function approval(id: number, changes: Partial<AppApproval> = {}): AppApproval {
+  const jonas = { id: 3, name: 'Jonas' };
+  const waits = (changes.status ?? 'pending') === 'pending';
+  return {
+    id,
+    tool: 'zuhause_HassTurnOff',
+    source: 'mcp:zuhause',
+    arguments: waits ? { name: 'Haustür' } : {},
+    targets: [{ name: 'Haustür', domain: 'lock', area: 'Flur', kind: '' }],
+    policy: 'owner',
+    reason: 'guarded device',
+    origin: 'voice',
+    actor: jonas,
+    requester: jonas,
+    approver: { id: PERSON.id, name: PERSON.name },
+    status: 'pending',
+    outcome: '',
+    created_at: 1_800_000_000,
+    expires_at: 1_800_000_300,
+    decided_at: waits ? null : 1_800_000_100,
+    can_approve: waits,
+    can_deny: waits,
+    ...changes,
+  };
+}
+
 /** Rejects when the app gives up on a request, as `fetch` does. */
 function givenUp(signal: AbortSignal | null | undefined): Promise<never> {
   return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new TypeError('Aborted'))));
@@ -108,6 +142,30 @@ export class FakePebbo {
   reminders: AppReminder[] = [];
   memories: AppMemory[] = [];
   notifications: AppNotification[] = [];
+  /** In the order of the core. `undefined` is a core from before approvals reached the phone. */
+  approvals: AppApproval[] | undefined = [];
+  /** Whether the list of approvals gets an answer. */
+  lists = true;
+  /** Every decision that arrived. */
+  decided: [id: number, approve: boolean][] = [];
+  /** What a decision is answered with, instead of carrying it out. */
+  decision: (() => Response | Promise<Response>) | undefined;
+  /** `undefined` is a core from before the delivery settings. */
+  delivery: DeliveryView | undefined = {
+    settings: {
+      speak: true,
+      quiet: { mode: 'household', start: '22:00', end: '07:00' },
+      escalate_seconds: 180,
+      away: false,
+      away_until: null,
+    },
+    presence: { place: 'home', signals: [] },
+    urgent_reminders: [],
+  };
+  /** What happens to a change of the delivery settings: stored, stored without an answer, or never arrived. */
+  change: 'answered' | 'unanswered' | 'lost' = 'answered';
+  /** The bodies of the changes to the delivery settings. */
+  changes: object[] = [];
   /** What each acknowledgement named. */
   acknowledged: number[][] = [];
   offline = false;
@@ -118,23 +176,32 @@ export class FakePebbo {
   /** Answer every request with this status. */
   status: number | undefined;
   calls: string[] = [];
+  /** The tokens of phones that were unpaired. Like the core, it refuses them from then on. */
+  private readonly revoked = new Set<string>();
   chat: (text: string) => object | Promise<object> = (text) => ({ answer: `Echo: ${text}`, emotion: 'happy', actions: [] });
 
   fetch: Services['fetch'] = async (url, init) => {
     const method = init?.method ?? 'GET';
     const path = url.replace(`${ADDRESS}/api/app`, '');
     this.calls.push(`${method} ${path}`);
+    const token = new Headers(init?.headers).get('Authorization') ?? '';
+    const refused = this.revoked.has(token);
     await (this.gate && Promise.race([this.gate, givenUp(init?.signal)]));
     if (this.offline) throw new TypeError('Network request failed');
     if (this.status) return Response.json({ detail: 'Eine Meldung vom Core.' }, { status: this.status });
+    if (refused) return Response.json({ detail: 'Dieses Handy ist nicht gekoppelt.' }, { status: 401 });
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, string>) : {};
     const done = new Response(null, { status: 204 });
     const id = Number(path.split('/')[2]);
+    const unknownRoute = () => Response.json({ detail: 'Not Found' }, { status: 404 });
     switch (`${method} ${path.replace(/\/\d+$/, '')}`) {
       case 'POST /pair':
         return body.code === '042817'
           ? Response.json({ token: this.token, phone: { id: 7, name: body.name }, person: PERSON })
           : Response.json({ detail: 'Falscher Code.' }, { status: 404 });
+      case 'DELETE /me':
+        this.revoked.add(token);
+        return done;
       case 'GET /me':
         return Response.json({ person: PERSON, phone: { id: 7, name: 'Testhandy' }, version: '9.8.7' });
       case 'GET /reminders':
@@ -156,6 +223,27 @@ export class FakePebbo {
         this.notifications = this.notifications.filter((notification) => !ids.includes(notification.id));
         return done;
       }
+      case 'GET /approvals':
+        if (!this.lists) throw new TypeError('Network request failed');
+        return this.approvals ? Response.json(this.approvals) : unknownRoute();
+      case 'POST /approvals': {
+        const approve = (JSON.parse(String(init?.body)) as { approve: boolean }).approve;
+        this.decided.push([id, approve]);
+        return this.decision ? this.decision() : this.carryOut(id, approve);
+      }
+      case 'GET /delivery':
+        return this.delivery ? Response.json(this.delivery) : unknownRoute();
+      case 'PUT /delivery/settings':
+      case 'PUT /delivery/away': {
+        if (!this.delivery) return unknownRoute();
+        const { minutes, ...change } = JSON.parse(String(init?.body)) as { minutes?: number };
+        if (this.change === 'lost') throw new TypeError('Network request failed');
+        this.changes.push({ ...change, ...(minutes ? { minutes } : {}) });
+        const until = path.endsWith('away') ? { away_until: minutes ? Date.now() / 1000 + minutes * 60 : null } : {};
+        this.delivery = { ...this.delivery, settings: { ...this.delivery.settings, ...change, ...until } };
+        if (this.change === 'unanswered') throw new TypeError('Network request failed');
+        return Response.json(this.delivery);
+      }
       case 'POST /chat': {
         const reply = await this.chat(body.text ?? '');
         return reply instanceof Response ? reply : Response.json(reply);
@@ -164,6 +252,18 @@ export class FakePebbo {
         return done;
     }
   };
+
+  /** Like the core: a request is decided once, and its arguments are gone afterwards. */
+  carryOut(id: number, approve: boolean): Response {
+    const found = this.approvals?.find((entry) => entry.id === id);
+    if (!found) return Response.json({ detail: 'Diese Freigabe gibt es nicht.' }, { status: 404 });
+    if (found.status !== 'pending') return Response.json({ detail: 'Nicht mehr offen.' }, { status: 409 });
+    const own = found.requester.id === PERSON.id && found.approver.id !== PERSON.id;
+    const status = approve ? 'done' : own ? 'revoked' : 'denied';
+    const ended = approval(id, { ...found, status, arguments: {}, decided_at: 1_800_000_100, can_approve: false, can_deny: false });
+    this.approvals = this.approvals?.map((entry) => (entry.id === id ? ended : entry));
+    return Response.json(ended);
+  }
 }
 
 /** A gate for `FakePebbo.gate`, or an answer that arrives when the test says so. */
@@ -186,8 +286,28 @@ export function onceShown(label: string, action: () => void): void {
   observer.observe(document.body, { attributes: true, childList: true, subtree: true });
 }
 
+/** Tap a button as soon as it takes a tap. */
+export async function tapOnceFree(name: string): Promise<void> {
+  await waitFor(() => expect(button(name).getAttribute('aria-disabled')).not.toBe('true'), { timeout: 5000 });
+  fireEvent.click(button(name));
+}
+
+export const button = (name: string) => screen.getByRole('button', { name });
+export const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+/** A tab, with or without a number on it. */
+export const tab = (name: string) => new RegExp(`^(\\d+ ?)?${name}`);
+export const openTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name: tab(name) }));
+
+/** Let everything that has arrived take effect, before checking that nothing happened. */
+export const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+
+/** The link in the QR code of the synthetic Pebbo. */
+export const QR = 'pebbo://pair?address=http://192.168.1.20:8100&code=042817';
+
 /** What the screen reader was asked to say. */
 export const announced: string[] = [];
+/** How the phone vibrated for a success, a warning or an error. */
+export const vibrations = native.vibrations;
 /** The last native dialog. */
 export const dialog: { title: string; text: string; buttons: AlertButton[] } = { title: '', text: '', buttons: [] };
 let openLink: ((event: { url: string }) => void) | undefined;
@@ -237,6 +357,8 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   announced.length = 0;
+  vibrations.length = 0;
+  Reflect.deleteProperty(document, 'visibilityState');
   Object.assign(dialog, { title: '', text: '', buttons: [] });
   native.locales = [{ languageTag: 'de-CH', languageCode: 'de' }];
 });

@@ -30,7 +30,8 @@ POLICIES: tuple[Policy, ...] = ("allow", "confirm", "owner", "refuse")
 
 # pending: waits for the approver. executing: approved and running, which uses the approval up.
 # done and failed: it ran. denied: the approver or the owner said no. revoked: the person who
-# asked withdrew it. expired: nobody decided in time. invalid: something it was bound to changed.
+# asked withdrew it. expired: nobody decided in time. invalid: something it was bound to changed
+# before the call was sent, so nothing ran.
 Status = Literal["pending", "executing", "done", "failed", "denied", "revoked", "expired", "invalid"]
 CLOSED: tuple[Status, ...] = ("done", "failed", "denied", "revoked", "expired", "invalid")
 
@@ -62,7 +63,7 @@ CREATE TABLE IF NOT EXISTS approvals (
     policy TEXT NOT NULL CHECK (policy IN ('confirm', 'owner')),
     reason TEXT NOT NULL,
     origin TEXT NOT NULL,
-    -- The hash of the token of the phone the request came from, or ''. Never the token.
+    -- The hash of the token of the phone or body the request came from, or ''. Never the token.
     pairing TEXT NOT NULL DEFAULT '',
     -- The version of the routine whose run asked, or ''. See Approval.routine.
     routine TEXT NOT NULL DEFAULT '',
@@ -153,7 +154,7 @@ class Approval:
     reason: str
     # Where the request came from: "voice", "phone:<id>", "routine:<id>" or "".
     origin: str
-    # The hash of the token of the phone the request came from, or "". It names that one
+    # The hash of the token of the phone or body the request came from, or "". It names that one
     # pairing: when it ends, the request ends with it.
     pairing: str
     # The version of the routine whose run asked, or "" (``Routine.version``). The number in
@@ -195,6 +196,7 @@ class ApprovalBook:
     """Thread-safe access to the approval tables."""
 
     def __init__(self, store: Store) -> None:
+        self._store: Store = weakref.proxy(store)
         self._db, self._lock = store.extension(SCHEMA)
         with self._lock, self._db:
             add_missing_columns(self._db)
@@ -306,13 +308,16 @@ class ApprovalBook:
         now: float,
         expires_at: float,
         max_open: int,
+        voice_epoch: int | None,
     ) -> tuple[Approval | None, bool]:
         """Open an approval. Returns it and whether it is new.
 
         The same call that is still waiting is returned instead of a second one. ``None`` means
-        the person already has ``max_open`` requests waiting.
+        the person already has ``max_open`` requests waiting. A revoked voice raises ``LookupError``.
         """
         with self._lock, self._db:
+            # The control API can reset a voice on another thread. Both writes share this lock.
+            self._store.check_voice_epoch_locked(actor_id, voice_epoch)
             row = self._db.execute(
                 "SELECT * FROM approvals WHERE digest = ? AND status = 'pending' AND expires_at > ?",
                 (digest, now),
@@ -382,15 +387,21 @@ class ApprovalBook:
             )
 
     def close(
-        self, approval_id: int, status: Status, now: float, decided_by: int | None = None, via: str = ""
+        self,
+        approval_id: int,
+        status: Status,
+        now: float,
+        decided_by: int | None = None,
+        via: str = "",
+        outcome: str = "",
     ) -> bool:
         """End a waiting approval without running it. ``False`` if it was no longer waiting."""
         with self._lock, self._db:
             return (
                 self._db.execute(
                     "UPDATE approvals SET status = ?, arguments = '{}', decided_at = ?, decided_by = ?, "
-                    "decided_via = ? WHERE id = ? AND status = 'pending'",
-                    (status, now, decided_by, via, approval_id),
+                    "decided_via = ?, outcome = ? WHERE id = ? AND status = 'pending'",
+                    (status, now, decided_by, via, outcome, approval_id),
                 ).rowcount
                 > 0
             )
@@ -404,7 +415,7 @@ class ApprovalBook:
         return [_approval(row) for row in rows]
 
     def finish(self, approval_id: int, status: Status, outcome: str) -> None:
-        """Record how an approved call went, or that it was not sent after all (``invalid``).
+        """Record how an approved call went, or why it was not sent after all (``invalid``).
         Its arguments are no longer needed."""
         with self._lock, self._db:
             self._db.execute(
@@ -440,23 +451,7 @@ class ApprovalBook:
         a restored backup, and what is waiting in it may have been denied or used since.
         """
         with self._lock, self._db:
-            rows = self._db.execute(
-                "SELECT id FROM approvals WHERE status IN ('pending', 'executing') ORDER BY seq"
-            ).fetchall()
-            self._db.execute(
-                "UPDATE approvals SET status = 'failed', outcome = 'interrupted', arguments = '{}' "
-                "WHERE status = 'executing'"
-            )
-            self._db.execute(
-                "UPDATE approvals SET status = 'invalid', outcome = 'restart', arguments = '{}', "
-                "decided_at = ? WHERE status = 'pending'",
-                (now,),
-            )
-            closed = [
-                self._db.execute("SELECT * FROM approvals WHERE id = ?", (row["id"],)).fetchone()
-                for row in rows
-            ]
-        return [_approval(row) for row in closed]
+            return end_open_in(self._db, now)
 
     # Audit ----------------------------------------------------------------
 
@@ -497,25 +492,8 @@ class ApprovalBook:
         now: float | None = None,
     ) -> None:
         """Add an entry within the caller's transaction."""
-        self._db.execute(
-            "INSERT INTO approval_audit (at, event, approval_id, tool, targets, person_id, via, detail) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                time.time() if now is None else now,
-                event,
-                approval_id,
-                tool,
-                targets,
-                person_id,
-                via,
-                detail,
-            ),
-        )
-        self._db.execute(
-            "DELETE FROM approval_audit WHERE id NOT IN "
-            "(SELECT id FROM approval_audit ORDER BY id DESC LIMIT ?)",
-            (KEEP_AUDIT,),
-        )
+        at = time.time() if now is None else now
+        add_log_in(self._db, (at, event, approval_id, tool, targets, person_id, via, detail))
 
     def audit(self, limit: int = 100) -> list[AuditEntry]:
         """The newest entries first."""
@@ -548,6 +526,60 @@ def add_missing_columns(db: sqlite3.Connection) -> None:
     columns = [row["name"] for row in db.execute("PRAGMA table_info(approvals)")]
     if "routine" not in columns:
         db.execute("ALTER TABLE approvals ADD COLUMN routine TEXT NOT NULL DEFAULT ''")
+
+
+def add_log_in(
+    db: sqlite3.Connection, entry: tuple[float, str, int | None, str, str, int | None, str, str]
+) -> None:
+    """Add a log entry, as the columns of the table after its number, within the caller's transaction."""
+    db.execute(
+        "INSERT INTO approval_audit (at, event, approval_id, tool, targets, person_id, via, detail) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        entry,
+    )
+    db.execute(
+        "DELETE FROM approval_audit WHERE id NOT IN (SELECT id FROM approval_audit ORDER BY id DESC LIMIT ?)",
+        (KEEP_AUDIT,),
+    )
+
+
+def end_open_in(db: sqlite3.Connection, now: float) -> list[Approval]:
+    """See :meth:`ApprovalBook.end_open`. Within the caller's transaction."""
+    rows = db.execute(
+        "SELECT id FROM approvals WHERE status IN ('pending', 'executing') ORDER BY seq"
+    ).fetchall()
+    db.execute(
+        "UPDATE approvals SET status = 'failed', outcome = 'interrupted', arguments = '{}' "
+        "WHERE status = 'executing'"
+    )
+    db.execute(
+        "UPDATE approvals SET status = 'invalid', outcome = 'restart', arguments = '{}', "
+        "decided_at = ? WHERE status = 'pending'",
+        (now,),
+    )
+    return [
+        _approval(db.execute("SELECT * FROM approvals WHERE id = ?", (row["id"],)).fetchone()) for row in rows
+    ]
+
+
+def void_in(db: sqlite3.Connection, now: float) -> int:
+    """End what a restored database still holds of earlier decisions. Returns how many calls were open.
+
+    Waiting requests, calls that were running and everything approved with a routine. The owner's
+    rules stay for the owner to review, but get new numbers, so a page from before the restore
+    cannot remove one.
+    """
+    ended = end_open_in(db, now)
+    for approval in ended:
+        names = "; ".join(target["name"] for target in approval.targets)
+        entry = (now, approval.status, approval.id, approval.tool, names, None, "", approval.outcome)
+        add_log_in(db, entry)
+    db.execute("DELETE FROM approval_grants")
+    rules = db.execute("SELECT seq FROM approval_rules").fetchall()
+    db.executemany(
+        "UPDATE approval_rules SET id = ? WHERE seq = ?", [(new_id(), row["seq"]) for row in rules]
+    )
+    return len(ended)
 
 
 def _rule(row: sqlite3.Row) -> Rule:

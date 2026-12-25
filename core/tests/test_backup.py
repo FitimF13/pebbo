@@ -78,11 +78,12 @@ Run = Callable[..., tuple[int, dict[str, Any]]]
 
 
 @pytest.fixture(autouse=True)
-def clean_process(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def clean_process(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
     """Commands change the environment and install the guard for their whole process."""
     before = dict(os.environ)
     for name in [name for name in os.environ if name.startswith("PEBBO_")]:
         del os.environ[name]
+    os.environ["PEBBO_DATA_DIR"] = str(tmp_path / "unused")
     # The real cost of a password guess is tested once, in the test of the file format.
     monkeypatch.setattr(archive, "MEMORY_KIB", 64)
     yield
@@ -140,7 +141,11 @@ class Services:
         class Handler(BaseHTTPRequestHandler):
             def _answer(self, status: int, body: bytes) -> None:
                 calls.append((self.path, self.headers.get("Authorization", "").removeprefix("Bearer ")))
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                request = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if self.path == "/api/peer/v2/handoff":
+                    body = json.dumps(
+                        {"status": "received", "delivery": json.loads(request)["delivery"]}
+                    ).encode()
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -150,9 +155,9 @@ class Services:
                 self._answer(200, FEED.encode()) if self.path == FEED_PATH else self._answer(404, b"")
 
             def do_POST(self) -> None:
-                peer = self.path.startswith("/api/peer/")
+                peer = self.path == "/api/peer/v2/handoff"
                 # An integration only has to see the token. Its tools are tested in test_mcp.py.
-                self._answer(200, b'{"status": "received"}') if peer else self._answer(403, b"")
+                self._answer(200 if peer else 403, b"")
 
             def log_message(self, *_arguments: Any) -> None:
                 pass
@@ -193,7 +198,7 @@ LINKED = {
     "/light/mcp": LIGHT_TOKEN,
     "/music/mcp": MUSIC_TOKEN,
     FEED_PATH: "",
-    "/api/peer/handoff": PEER_TOKEN,
+    "/api/peer/v2/handoff": PEER_TOKEN,
 }
 
 
@@ -212,7 +217,7 @@ def linked_instance(database: Path, services: Services) -> None:
 
 
 def rebuilt(contents: archive.Contents, directory: Path) -> Path:
-    """What a restore does with the checked content, in a new directory. Nothing is started."""
+    """The files of a backup exactly as they are, in a new directory. See also test_restore.py."""
     directory.mkdir(mode=0o700)
     if contents.keyring is not None:
         vault.install_keyring(directory / "keys", contents.keyring)
@@ -271,7 +276,7 @@ def test_a_routine_comes_back_as_itself_but_with_a_version_nobody_was_shown(
 ) -> None:
     protected_instance(database)
     store = Store(database)
-    alex = store.add_person("Alex", "owner")
+    [alex] = store.people()
     book, approvals = RoutineBook(store), ApprovalBook(store)
     draft = book.add(
         alex.id, "Licht", "Licht aus", {"type": "time"}, [], [], cooldown_minutes=0, daily_limit=5
@@ -292,7 +297,7 @@ def test_a_routine_comes_back_as_itself_but_with_a_version_nobody_was_shown(
         assert (routine.uid, routine.changed_at, routine.status) == (shown.uid, shown.changed_at, "active")
         # What someone saw before the restore decides nothing any more.
         assert routine.version != shown.version and book.set_status(shown, "paused") is None
-        # The approval comes along. Removing it is up to the restore, see docs/approvals.md.
+        # The approval comes along in the file. Restoring removes it, see test_restore.py.
         assert approvals.granted(routine.id, alex.id) == {"synthetic-digest"}
     finally:
         restored.close()
@@ -393,7 +398,7 @@ def test_a_database_with_a_write_ahead_log_is_backed_up_with_what_is_in_the_log(
         assert run("create")[0] == 0
 
     with closing(archive.open_database(archive.read(target, PASSWORD).database)) as copy:
-        assert copy.execute("SELECT name FROM people").fetchall() == [("Sara",)]
+        assert copy.execute("SELECT name FROM people ORDER BY id").fetchall() == [("Alex",), ("Sara",)]
 
 
 def test_credentials_from_before_encryption_are_backed_up_and_pointed_out(
@@ -1074,7 +1079,7 @@ def test_what_goes_wrong_after_the_disk_confirmed_the_backup_never_takes_it_away
         if moment == "confirmed":
             broken.setattr(Path, "unlink", fail_once)
         else:
-            broken.setattr(backup, "_describe", fail)
+            broken.setattr(backup, "describe", fail)
         code, report = run("create")
 
     assert code == 0 and items(report) == {"backup": "created", "after_backup": "warning"}
@@ -1249,7 +1254,7 @@ def test_the_password_is_typed_twice_or_read_from_a_file_and_never_an_argument(
     monkeypatch.setattr(sys, "stdin", io.StringIO(PASSWORD))
     assert main(command) == 2 and "--password-file" in capsys.readouterr().err
 
-    monkeypatch.setattr(backup, "_at_terminal", lambda: True)
+    monkeypatch.setattr(backup, "at_terminal", lambda stream: True)
     for answers in (["short"], [PASSWORD, PASSWORD + "x"]):
         typed[:] = answers
         assert main(command) == 2 and not target.exists()
@@ -1287,7 +1292,7 @@ def test_a_password_with_a_character_nobody_can_see_is_explained(
     character: str,
 ) -> None:
     protected_instance(database)
-    monkeypatch.setattr(backup, "_at_terminal", lambda: True)
+    monkeypatch.setattr(backup, "at_terminal", lambda stream: True)
     monkeypatch.setattr(getpass, "getpass", lambda _prompt: PASSWORD + character)
 
     assert main(["backup", "create", str(target), "--data-dir", str(data_dir)]) == 2

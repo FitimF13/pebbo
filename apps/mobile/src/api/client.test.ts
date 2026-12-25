@@ -141,6 +141,32 @@ describe('createClient', () => {
     await expect(redirected.reminders()).rejects.toMatchObject({ code: 'failed' });
   });
 
+  test('sends a decision once, waits longer for it, and takes only an answer about that request', async () => {
+    vi.useFakeTimers();
+    let sent = 0;
+    const silent = clientFor((_, init) => {
+      sent += 1;
+      return new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('Aborted'))));
+    });
+    const settled: string[] = [];
+    const decision = silent.decide(5, true).catch((error: ApiError) => settled.push(`${error.code} ${error.status}`));
+    await vi.advanceTimersByTimeAsync(44_000);
+    expect(settled).toEqual([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await decision;
+    expect([settled, sent]).toEqual([['timeout 0'], 1]);
+    await expect(answering(() => Response.json({ id: 6, status: 'done' })).decide(5, true)).rejects.toMatchObject({ status: 0 });
+  });
+
+  test('tells a core that is too old from one where something is gone', async () => {
+    const old = answering(() => Response.json({ detail: 'Not Found' }, { status: 404 }));
+    const questions = [old.approvals(), old.delivery(), old.setAway({ away: true }), old.changeDelivery({ speak: false })];
+    for (const question of questions) await expect(question).rejects.toMatchObject({ code: 'outdated' });
+    await expect(old.decide(5, true)).rejects.toMatchObject({ code: 'failed', status: 404 });
+    // Something else than a Pebbo can answer with JSON as well.
+    await expect(answering(() => Response.json({})).approvals()).rejects.toMatchObject({ code: 'failed' });
+  });
+
   test('an entry that is already gone counts as deleted', async () => {
     const gone = answering(() => Response.json({ detail: 'x' }, { status: 404 }));
     await expect(gone.deleteMemory(5)).resolves.toBeUndefined();

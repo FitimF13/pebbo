@@ -13,9 +13,8 @@ from pebbo.tools import builtin_tools
 from pebbo.tools.memory import memory_text
 from pebbo.tools.registry import GUEST_UNCONFIRMED, GUEST_UNKNOWN, OWNER_ONLY, Tool, ToolContext, ToolResult
 from pebbo.tools.reminders import reminder_task
-from pebbo.voice.assistant import ActionAgent
 from pebbo.voice.honesty import HonestSpeech, claims_action
-from pebbo.voice.session import ConversationState
+from pebbo.voice.session import ConversationState, SpokenTurn, Voice
 
 
 @pytest.fixture
@@ -51,7 +50,8 @@ def test_guests_cannot_store_anything_and_hear_why(store: Store) -> None:
 
     assert runner.call("remember", text="Mag Pizza", explicit=True).say == GUEST_UNKNOWN
     assert runner.call("remember", text="Mag Pizza", explicit=False).say == ""
-    runner.state.claimed_names.add("Sara")
+    hear_unknown_voice(runner.state)
+    assert runner.call("introduce", name="Sara").outcome == "claimed"
     assert runner.call("set_reminder", text="Training", due=in_days(1)).say == GUEST_UNCONFIRMED
     assert store.all_memories() == [] and store.reminders() == []
 
@@ -100,8 +100,11 @@ def test_remember_forget_and_duplicates(store: Store) -> None:
         "Mag Kaffee ohne Zucker": "said",
         "Spielt Gitarre": "learned",
     }
-    assert runner.call("forget", what="zuletzt").say == "Okay, vergessen: Spielt Gitarre."
-    assert runner.call("forget", what="Kaffee").outcome == "deleted"
+    # Without a sentence the caller answers for it, so it has to give the very text of the fact.
+    assert runner.call("forget", what="zuletzt").say == "Soll ich «Spielt Gitarre» vergessen?"
+    assert runner.call("forget", what="Spielt Gitarre").say == "Okay, vergessen: Spielt Gitarre."
+    assert runner.call("forget", what="Kaffee").say == "Soll ich «Mag Kaffee ohne Zucker» vergessen?"
+    assert runner.call("forget", what="Mag Kaffee ohne Zucker").outcome == "deleted"
     assert runner.call("forget", what="Tennis").say == "Dazu hatte ich nichts gespeichert."
 
 
@@ -114,10 +117,22 @@ def test_reminders_are_validated_deduplicated_and_cancelled(store: Store) -> Non
     assert planned.outcome == "planned" and planned.say.endswith(": Paket mitnehmen.")
     assert runner.call("set_reminder", text="Paket mitnehmen", due=in_days(2, 1)).outcome == "known"
     assert runner.call("set_reminder", text="Paket mitnehmen", due=in_days(3)).outcome == "planned"
-    assert len(store.reminders()) == 2
-    assert runner.call("cancel_reminder", what="Paket").outcome == "deleted"
-    assert runner.call("cancel_reminder", what="Zahnarzt").outcome == "deleted"
+    first, second = store.reminders()
+    assert runner.call("cancel_reminder", what="Paket").outcome == "ambiguous"
+    assert store.reminders() == [first, second]
+    assert runner.call("cancel_reminder", what="Paket", day=in_days(3)[:10]).outcome == "deleted"
     assert runner.call("cancel_reminder", what="Zahnarzt").outcome == "missing"
+    assert store.reminders() == [first]
+    assert runner.call("cancel_reminder", what="Paket mitnehmen").outcome == "deleted"
+    assert store.reminders() == []
+
+
+def hear_unknown_voice(state: ConversationState) -> None:
+    """A turn in which one unknown voice spoke long enough."""
+    print_vector = np.ones(8, dtype=np.float32)
+    revision, _ = state.store.voice_snapshot()
+    voice = Voice(1, fresh=True, done=True, unknown_print=print_vector, people_revision=revision)
+    state.turns = [SpokenTurn({"role": "user"}, [voice])]
 
 
 def test_introductions_claim_the_voice_after_enough_speech(store: Store) -> None:
@@ -125,19 +140,19 @@ def test_introductions_claim_the_voice_after_enough_speech(store: Store) -> None
     runner = Runner(store)
 
     waiting = runner.call("introduce", name="alexandar")
-    assert waiting.outcome == "waiting" and "noch einen Satz" in waiting.say
-    assert store.voice_claims() == [] and runner.state.pending_name == "Alexander"
+    assert waiting.outcome == "waiting" and "noch einmal in einem ganzen Satz" in waiting.say
+    assert store.voice_claims() == []
 
-    runner.state.unknown_embedding = np.ones(8, dtype=np.float32)
-    pending = ActionAgent(runner.state)._claim_pending_name(ToolContext(store, None, runner.state))
-    assert pending is not None and "Kontrollzentrum" in pending.say
+    hear_unknown_voice(runner.state)
+    claimed = runner.call("introduce", name="alexandar")
+    assert claimed.outcome == "claimed" and "Kontrollzentrum" in claimed.say
     assert [c.claimed_name for c in store.voice_claims()] == ["Alexander"]
     assert runner.call("introduce", name="Alexander").outcome == "pending"
 
 
 def test_introductions_from_known_voices_or_of_pebbo_are_ignored(store: Store) -> None:
     runner = Runner(store)
-    runner.state.unknown_embedding = np.ones(8, dtype=np.float32)
+    hear_unknown_voice(runner.state)
 
     assert runner.call("introduce", name="Pebbo").outcome == "ignored"
     stranger = runner.call("introduce", name="tom")
@@ -149,7 +164,7 @@ def test_introductions_from_known_voices_or_of_pebbo_are_ignored(store: Store) -
 def test_only_a_self_introduction_claims_the_voice(store: Store) -> None:
     store.add_person("Sara", "owner")
     runner = Runner(store)
-    runner.state.unknown_embedding = np.ones(8, dtype=np.float32)
+    hear_unknown_voice(runner.state)
 
     # A guest who talks about Sara must not claim Sara's name for their own voice.
     for about_someone in ["Pebbo, wie trinkt die Sarah ihren Kaffee?", "Welche Erinnerungen hat Sara?"]:
@@ -163,7 +178,7 @@ def test_only_a_self_introduction_claims_the_voice(store: Store) -> None:
     introductions = ["Hey Pebbo, ich bin Sara.", "Hallo, Sara hier.", "Mein Name ist Sara", "Ich heisse Sara"]
     for introduction in introductions:
         runner.state.last_utterance = introduction
-        runner.state.claimed_names.clear()
+        runner.state.claims.clear()
         assert runner.call("introduce", name="Sara").outcome == "claimed", introduction
 
 

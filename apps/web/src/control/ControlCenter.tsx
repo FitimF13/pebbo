@@ -8,7 +8,7 @@ import { setReducedMotion, useMotion } from '../motion';
 import { addressOf, HOME, SECTION_GROUPS, type Section, type SectionGroup } from '../route';
 import { statusOf } from '../Stage';
 import type { Pebbo } from '../voice/usePebbo';
-import { controlApi, type Person } from './api';
+import { controlApi, type Person, type VoiceClaim } from './api';
 import { Calendar } from './Calendar';
 import { Compute } from './Compute';
 import { Devices } from './Devices';
@@ -18,6 +18,7 @@ import { Integrations } from './Integrations';
 import { Memories } from './Memories';
 import { OwnerSetup, People, VoiceClaims } from './People';
 import { Phones } from './Phones';
+import { Providers } from './Providers';
 import { Reminders } from './Reminders';
 import { Routines } from './Routines';
 import { Shell } from './shell';
@@ -78,7 +79,7 @@ function Frame({ section, pebbo }: ControlCenterProps) {
             ) : (
               <>
                 <VoiceClaims claims={claims} people={people} run={household.run} />
-                <SectionContent section={section} people={people} run={household.run} />
+                <SectionContent section={section} people={people} claims={claims} run={household.run} />
               </>
             )
           }
@@ -88,10 +89,17 @@ function Frame({ section, pebbo }: ControlCenterProps) {
   );
 }
 
-function SectionContent({ section, people, run }: { section: Section; people: Person[]; run: Run }) {
+interface SectionContentProps {
+  section: Section;
+  people: Person[];
+  claims: VoiceClaim[];
+  run: Run;
+}
+
+function SectionContent({ section, people, claims, run }: SectionContentProps) {
   switch (section) {
     case 'people':
-      return <People people={people} run={run} />;
+      return <People people={people} claims={claims} run={run} />;
     case 'memories':
       return <Memories people={people} />;
     case 'reminders':
@@ -110,7 +118,12 @@ function SectionContent({ section, people, run }: { section: Section; people: Pe
     case 'integrations':
       return <Integrations />;
     case 'compute':
-      return <Compute />;
+      return (
+        <>
+          <Compute />
+          <Providers people={people} />
+        </>
+      );
     case 'instances':
       return <Instances />;
   }

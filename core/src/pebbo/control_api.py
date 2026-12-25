@@ -16,7 +16,8 @@ from pydantic import BaseModel, Field
 from pebbo import clock
 from pebbo.delivery import delivery_for
 from pebbo.people.speaker import merged
-from pebbo.store import Device, Memory, Person, Reminder, Role, Store, VoiceClaim
+from pebbo.store import ClaimAnswer, Device, Memory, Person, Reminder, Role, Store, VoiceClaim
+from pebbo.voice.summary import withdraw_outdated
 
 
 class PersonOut(BaseModel):
@@ -44,8 +45,8 @@ class MemoryOut(BaseModel):
     text: str
     # Where the memory comes from: "said" (asked to remember), "learned" (in passing),
     # "quoted" (conversation summary in the person's words), "withdrawn" (such a summary from before
-    # the person asked to forget something) or "summary" (written by the model in older versions),
-    # both no longer used in answers, or "control centre" (added there).
+    # the person asked to forget something or a fact was corrected) or "summary" (written by the
+    # model in older versions), both no longer used in answers, or "control centre" (added there).
     source: str
     created_at: float
 
@@ -72,6 +73,8 @@ class VoiceClaimOut(BaseModel):
     claimed_name: str
     person_id: int | None
     created_at: float
+    # From an earlier version: it links nobody and can only be rejected.
+    outdated: bool
 
 
 class ConfirmClaim(BaseModel):
@@ -129,11 +132,28 @@ def _reminder(reminder: Reminder) -> ReminderOut:
 
 def _claim(claim: VoiceClaim) -> VoiceClaimOut:
     return VoiceClaimOut(
-        id=claim.id, claimed_name=claim.claimed_name, person_id=claim.person_id, created_at=claim.created_at
+        id=claim.id,
+        claimed_name=claim.claimed_name,
+        person_id=claim.person_id,
+        created_at=claim.created_at,
+        outdated=claim.outdated,
     )
 
 
-def _device(device: Device) -> DeviceOut:
+# Why a voice was not linked. The control centre translates these (``apps/web/src/i18n/core.ts``).
+_CLAIM_REFUSED: dict[ClaimAnswer, tuple[int, str]] = {
+    "no_person": (404, "Diese Person gibt es nicht."),
+    "gone": (404, "Diese Anfrage gibt es nicht mehr."),
+    "other_person": (409, "Diese Anfrage gilt für eine andere Person."),
+    "outdated": (
+        409,
+        "Diese Anfrage ist zu alt. Lehne sie ab. Die Person stellt sich danach einfach noch einmal vor.",
+    ),
+    "voice_off": (400, "Stimmerkennung ist für diese Person ausgeschaltet."),
+}
+
+
+def _device(store: Store, device: Device) -> DeviceOut:
     from pebbo.devices.gateway import is_online
 
     return DeviceOut(
@@ -141,7 +161,7 @@ def _device(device: Device) -> DeviceOut:
         name=device.name,
         board=device.board,
         status="paired" if device.status == "paired" else "pending",
-        online=is_online(device.id),
+        online=is_online(store, device),
         last_seen_at=device.last_seen_at,
     )
 
@@ -214,19 +234,14 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
 
     @router.post("/voice-claims/{claim_id}/confirm", status_code=204)
     def confirm_claim(claim_id: int, body: ConfirmClaim) -> None:
-        person = require_person(body.person_id)
-        if not person.voice_enabled:
-            raise HTTPException(400, "Stimmerkennung ist für diese Person ausgeschaltet.")
-        taken = store.take_voice_claim(claim_id)
-        if taken is None:
-            raise HTTPException(404, "Diese Anfrage gibt es nicht mehr.")
-        current = store.voiceprints().get(person.id)
-        vector, samples = merged(current[0] if current else None, current[1] if current else 0, taken[1])
-        store.save_voiceprint(person.id, vector, samples)
+        # The store decides by what it holds at that moment, not by what the page showed.
+        answer = store.confirm_voice_claim(claim_id, body.person_id, merged)
+        if answer != "linked":
+            raise HTTPException(*_CLAIM_REFUSED[answer])
 
     @router.delete("/voice-claims/{claim_id}", status_code=204)
     def reject_claim(claim_id: int) -> None:
-        if store.take_voice_claim(claim_id) is None:
+        if not store.reject_voice_claim(claim_id):
             raise HTTPException(404, "Diese Anfrage gibt es nicht mehr.")
 
     @router.get("/memories")
@@ -241,7 +256,14 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
 
     @router.patch("/memories/{memory_id}", status_code=204)
     def update_memory(memory_id: int, body: MemoryPatch) -> None:
+        before = store.memory_by_id(memory_id)
         store.update_memory(memory_id, body.text)
+        after = store.memory_by_id(memory_id)
+        if before is None or after is None or before.text == after.text:
+            return
+        if before.person_id is not None and before.kind != "summary":
+            # An old quote must not bring back what was just corrected.
+            withdraw_outdated(store, before.person_id, before.text, after.text)
 
     @router.delete("/memories/{memory_id}", status_code=204)
     def delete_memory(memory_id: int) -> None:
@@ -262,7 +284,7 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
 
     @router.get("/devices")
     def devices() -> list[DeviceOut]:
-        return [_device(device) for device in store.devices()]
+        return [_device(store, device) for device in store.devices()]
 
     @router.post("/devices/pair")
     def pair_device(body: PairDevice) -> DeviceOut:
@@ -271,7 +293,7 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
         device = pair(store, body.code)
         if device is None:
             raise HTTPException(404, "Kein Gerät zeigt diesen Code. Prüfe ihn oder starte das Gerät neu.")
-        return _device(device)
+        return _device(store, device)
 
     @router.patch("/devices/{device_id}")
     def rename_device(device_id: int, body: DevicePatch) -> DeviceOut:
@@ -281,14 +303,15 @@ def control_router(store: Store, on_person_removed: Callable[[], None] | None = 
         device = store.device_by_id(device_id)
         if device is None:
             raise HTTPException(404, "Dieses Gerät gibt es nicht.")
-        return _device(device)
+        return _device(store, device)
 
     @router.delete("/devices/{device_id}", status_code=204)
     async def remove_device(device_id: int) -> None:
-        from pebbo.devices.gateway import disconnect
+        from pebbo.devices.gateway import end_unpaired
 
+        # Runs in the event loop of the conversations, so nothing of theirs comes in between.
         if not store.remove_device(device_id):
             raise HTTPException(404, "Dieses Gerät gibt es nicht.")
-        await disconnect(device_id)
+        end_unpaired(store)
 
     return router

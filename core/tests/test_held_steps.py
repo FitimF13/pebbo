@@ -14,8 +14,6 @@ import logging
 import secrets
 import sqlite3
 import sys
-import threading
-import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
@@ -23,13 +21,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import uvicorn
 from clients import local_client
 from loguru import logger
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult
+from mcp_server import mcp_url
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
-from test_mcp import TOKEN, RequireToken, free_port
+from test_mcp import TOKEN, RequireToken
 
 from pebbo import clock, phones
 from pebbo.app import create_app
@@ -71,6 +69,8 @@ class StandIn:
         self.fails = False
         # Answer a call with something that is no MCP answer, see Garbled.
         self.garbles = False
+        # What happens when a call for the lock has arrived and is not answered yet.
+        self.arrived: Callable[[], None] = lambda: None
         self.server = MCPServer("Stand-in home")
 
         @self.server.tool(name="HassTurnOn", description="Turns on/opens/presses a device or entity.")
@@ -79,6 +79,7 @@ class StandIn:
                 speech = {"plain": {"speech": f"Code {code} does not fit {name}, which reads {READING}"}}
                 return json.dumps({"speech": speech, "response_type": "error", "data": {"code": code}})
             self.locked.append(name)
+            self.arrived()
             done = {"targets": [], "success": [{"name": name, "type": "entity"}], "failed": []}
             return json.dumps({"speech": {}, "response_type": "action_done", "data": done})
 
@@ -124,20 +125,10 @@ class Garbled:
 @pytest.fixture(scope="module")
 def running() -> Iterator[StandIn]:
     stand_in = StandIn()
-    port = free_port()
     home = stand_in.server.streamable_http_app(stateless_http=True, json_response=True)
-    app = RequireToken(Garbled(home, stand_in))
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 10
-    while not server.started and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert server.started
-    stand_in.url = f"http://127.0.0.1:{port}/mcp"
-    yield stand_in
-    server.should_exit = True
-    thread.join(5)
+    with mcp_url(RequireToken(Garbled(home, stand_in))) as url:
+        stand_in.url = url
+        yield stand_in
 
 
 @pytest.fixture
@@ -151,7 +142,8 @@ class Moments:
     """Lets something happen once at a moment of a decision, and can lose the home's answer.
 
     ``listing``: while the devices are read for the decision. ``connected``: the core has
-    connected for the approved call and has not sent it. ``sending``: the call is on its way.
+    connected for the approved call and has not sent it. ``arrived``: the home has the call and has
+    not answered it.
     """
 
     def __init__(self) -> None:
@@ -167,7 +159,7 @@ class Moments:
         """Let the connection for the approved call of the next decision fail."""
         self.refusal, self.listed = refusal, False
 
-    def _now(self, moment: str) -> None:
+    def now(self, moment: str) -> None:
         happens = self.happens.pop(moment, None)
         if happens is not None:
             happens()
@@ -179,16 +171,15 @@ class Moments:
         async with open_session(server) as client:
             if self.listed:
                 # The devices were read for this decision, so this connection is for the call.
-                self._now("connected")
+                self.now("connected")
             send = client.call_tool
 
             async def call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
                 if name == "GetLiveContext":
-                    self._now("listing")
+                    self.now("listing")
                     devices = await send(name, arguments)
                     self.listed = True
                     return devices
-                self._now("sending")
                 answer = await send(name, arguments)
                 if self.lose_answer:
                     raise ConnectionError("The answer of the stand-in got lost.")
@@ -203,6 +194,7 @@ class House:
 
     def __init__(self, store: Store, stand_in: StandIn, monkeypatch: pytest.MonkeyPatch) -> None:
         self.store, self.stand_in, self.moments = store, stand_in, Moments()
+        stand_in.arrived = lambda: self.moments.now("arrived")
         # The core connects like always. The test only looks on and lets things happen meanwhile.
         monkeypatch.setattr(
             mcp, "McpTools", lambda store, registry: McpTools(store, registry, self.moments.session)
@@ -234,6 +226,9 @@ class House:
         pairing = self.client.post("/api/control/phones/pairings", json={"person_id": person.id}).json()
         paired = self.client.post("/api/app/pair", json={"code": pairing["code"], "name": "Testhandy"})
         self.token, self.phone = paired.json()["token"], paired.json()["phone"]["id"]
+        # The app confirms that its token arrived. Without that the pairing ends with the core.
+        me = self.client.get("/api/app/me", headers={"Authorization": f"Bearer {self.token}"})
+        assert me.is_success, me.text
 
     def teach(self, teacher: Person, owner: Person, *, in_control_centre: bool = True) -> Routine:
         """A routine that locks the front door at four if nobody is home, approved by the owner.
@@ -403,7 +398,8 @@ Change = Callable[[House], None]
 def nothing_ran(house: House, number: int, via: str) -> None:
     """The request is closed as invalid, nothing reached the home, and no later yes changes that."""
     request = house.request(number)
-    assert (request["status"], request["arguments"], request["can_approve"]) == ("invalid", {}, False)
+    assert (request["status"], request["outcome"]) == ("invalid", "routine")
+    assert (request["arguments"], request["can_approve"]) == ({}, False)
     assert house.decide(number, via).status_code == 409
     assert house.decide(number, CONTROL if via == PHONE else PHONE).status_code == 409
     assert house.stand_in.locked == []
@@ -432,7 +428,8 @@ def test_a_change_while_the_devices_are_read_makes_the_yes_invalid(
 
     reply = house.decide(number, via)
 
-    assert reply.status_code == 200 and (reply.json()["status"], reply.json()["outcome"]) == ("invalid", "")
+    assert reply.status_code == 200
+    assert (reply.json()["status"], reply.json()["outcome"]) == ("invalid", "routine")
     assert house.log(number) == [("requested", "guarded device"), ("invalid", "routine")]
     nothing_ran(house, number, via)
 
@@ -447,9 +444,9 @@ def test_a_change_while_connecting_keeps_the_approved_call_from_being_sent(
 
     reply = house.decide(number, via)
 
-    # The yes was valid when it came. What it approved was never sent, and the log says so.
+    # The yes was valid when it came. What it approved was never sent, and the answer says why.
     assert reply.status_code == 200
-    assert (reply.json()["status"], reply.json()["outcome"]) == ("invalid", "not sent")
+    assert (reply.json()["status"], reply.json()["outcome"]) == ("invalid", "routine")
     assert house.log(number) == [("requested", "guarded device"), ("approved", ""), ("invalid", "routine")]
     nothing_ran(house, number, via)
 
@@ -473,7 +470,7 @@ def test_an_unchanged_request_runs_its_step_exactly_once(house: House, via: str)
 @pytest.mark.parametrize("change", [paused, deleted, replaced])
 def test_a_call_that_is_on_its_way_stays_sent(house: House, change: Change, via: str) -> None:
     number = house.held()
-    house.moments.at("sending", lambda: change(house))
+    house.moments.at("arrived", lambda: change(house))
 
     reply = house.decide(number, via)
 
@@ -618,8 +615,9 @@ def owner_replaced(house: House) -> None:
 @pytest.mark.parametrize(
     ("via", "change", "why"),
     [
-        (PHONE, phone_removed, "decider"),
-        (CONTROL, owner_replaced, "decider"),
+        (PHONE, phone_removed, "approver"),
+        # The control centre now acts for the new owner, but the request was meant for the old one.
+        (CONTROL, owner_replaced, "changed"),
         (PHONE, owner_replaced, "approver"),
     ],
 )
@@ -634,7 +632,7 @@ def test_whoever_said_yes_must_still_be_allowed_to_when_the_call_is_sent(
     # The phone the yes came from, or the owner the control centre acts for, is checked as it is
     # after connecting, not only whoever asked. Nothing was sent yet, so nothing is.
     assert reply.status_code == 200
-    assert (reply.json()["status"], reply.json()["outcome"]) == ("invalid", "not sent")
+    assert (reply.json()["status"], reply.json()["outcome"]) == ("invalid", why)
     assert house.log(number)[-2:] == [("approved", ""), ("invalid", why)]
     assert house.decide(number, CONTROL).status_code == 409 and house.stand_in.locked == []
 
@@ -644,7 +642,7 @@ def test_a_right_that_ends_after_the_call_left_takes_nothing_back(
     house: House, via: str, change: Change
 ) -> None:
     number = house.held()
-    house.moments.at("sending", lambda: change(house))
+    house.moments.at("arrived", lambda: change(house))
 
     reply = house.decide(number, via)
 
@@ -693,7 +691,7 @@ def answer_nobody_can_read(house: House) -> None:
 ENDINGS: list[tuple[Change, tuple[str, str], list[str]]] = [
     (goes_through, ("done", "done"), ["Haustür"]),
     (connection_refused, ("failed", "failed"), []),
-    (stopped_before_sending, ("invalid", "not sent"), []),
+    (stopped_before_sending, ("invalid", "routine"), []),
     (error_from_the_home, ("failed", "failed"), []),
     (answer_nobody_can_read, ("failed", "failed"), []),
 ]

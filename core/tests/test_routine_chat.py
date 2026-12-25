@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -25,6 +25,7 @@ from pebbo.chat import (
     NOT_POSSIBLE,
     NOTHING_DONE,
     ONLY_THE_ROUTINE,
+    ROLE_CHANGED,
     TRY_AGAIN,
     ChatModel,
     NotPaired,
@@ -102,7 +103,7 @@ class Home:
         self.scheduler = RoutineScheduler(store, self.registry, self._speak)
         self.book: RoutineBook = routine_book(store)
 
-    async def _speak(self, text: str) -> int:
+    async def _speak(self, text: str, _allowed: Callable[[], bool]) -> int:
         self.spoken.append(text)
         return 1
 
@@ -211,7 +212,9 @@ def demote(store: Store, person: Person, role: str = "adult") -> None:
         db.execute("UPDATE people SET role = ? WHERE id = ?", (role, person.id))
 
 
-def test_a_routine_from_the_first_sentence_to_its_end(home: Home, sara: Person) -> None:
+def test_a_routine_from_the_first_sentence_to_its_end(
+    home: Home, sara: Person, monkeypatch: pytest.MonkeyPatch
+) -> None:
     phone = home.phone(sara)
 
     said = phone.says("Mach jeden Morgen um halb sieben das Küchenlicht an", TEACH, routine=light())
@@ -233,8 +236,14 @@ def test_a_routine_from_the_first_sentence_to_its_end(home: Home, sara: Person) 
     assert "Ja, genau so" in checked and "Jeden Tag um 06:45 werde ich Küchenlicht einschalten." in checked
     assert home.statuses() == ["active"] and not home.switched
 
-    said = phone.says("Probier sie jetzt aus", ("test_routine", {}))
-    assert said == "Wenn «Morgenlicht» jetzt liefe, würde ich Küchenlicht einschalten."
+    noon = clock.now().replace(hour=12)
+    with monkeypatch.context() as patch:
+        patch.setattr(clock, "now", lambda: noon)
+        said = phone.says("Probier sie jetzt aus", ("test_routine", {}))
+    assert said == (
+        "Wenn «Morgenlicht» jetzt liefe, würde ich Küchenlicht einschalten. "
+        "Der nächste Termin ist morgen um 06:45."
+    )
     assert not home.switched, "a dry run switches nothing"
 
     home.at("06:44")
@@ -728,6 +737,10 @@ def test_a_role_lost_after_the_question_counts(home: Home, store: Store, sara: P
         return think(kind, body)
 
     home.ollama.brain = demoted_meanwhile
+    # The message was begun as the owner, so its answer is not shown either (decision 138).
+    assert phone.says("Ja", YES) == ROLE_CHANGED
+    assert home.statuses() == ["active"]
+    # Nor does the yes count when it is said again in the new role.
     assert phone.says("Ja", YES) == NOTHING_OPEN
     assert home.statuses() == ["active"]
 

@@ -40,6 +40,11 @@ class Floor:
         self.on_cut: Callable[[bool], None] = lambda _stop: None
         # How often speech was never understood. Only grows.
         self.lost = 0
+        # How many transcripts were heard and sorted. Only grows.
+        self.transcripts = 0
+        # What ``lost`` was once the newest transcript was sorted. Speech that was lost before
+        # those words is counted by then, so whatever is lost after that came after them.
+        self.lost_by_then = 0
         # Whether a word right before the newest turn was dropped that may have belonged to it.
         self.word_missing = False
         self._speaking = False
@@ -77,6 +82,7 @@ class Floor:
         an earlier one without any never gets it.
         """
         self._given_up = False
+        self.transcripts += 1
         self._unread = max(0, self._unread - 1)
         if last and not self._speaking:
             self.lost += int(self._unread > 0)
@@ -84,7 +90,19 @@ class Floor:
         elif not last and not self._speaking and self._unread == 0:
             # Nobody counted the piece that is still to come, because someone had given up on it.
             self._unread, self._unread_since = 1, time.monotonic()
+        self.lost_by_then = self.lost
         self._changed.set()
+
+    @property
+    def being_sorted(self) -> int:
+        """The number of the transcript that is being sorted. The floor counts it only after that."""
+        return self.transcripts + 1
+
+    async def nothing_after(self, transcript: int) -> bool:
+        """Wait for words that were begun. Whether nothing was said after ``transcript``, which must
+        have been sorted by now, or may have been: speech that was never understood counts, but only
+        if it was lost after that transcript."""
+        return await self.understood(self.lost_by_then) and self.transcripts == transcript
 
     def _give_up(self) -> None:
         """No transcript came. Whoever else waits for it has to know as well."""

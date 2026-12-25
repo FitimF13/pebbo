@@ -7,6 +7,7 @@ first words of a transcript.
 
 from __future__ import annotations
 
+import enum
 import re
 import time
 from collections.abc import Callable
@@ -115,6 +116,28 @@ def addresses_pebbo(text: str) -> bool:
     return False
 
 
+def words_of(text: str) -> str:
+    """The words of a text in small letters, without punctuation and digits."""
+    return " ".join(_WORD.findall(text.lower()))
+
+
+def only_a_call(text: str) -> bool:
+    """Return whether a transcript is a greeting, Pebbo's name or both, and nothing else.
+
+    "Okay" is not taken for a greeting here, because on its own it is a yes. Digits and letters
+    of other scripts are words as well, although Pebbo does not look for its name in them.
+    """
+    if any(character.isalnum() for character in _WORD.sub("", text.lower())):
+        return False
+    tokens = _WORD.findall(text.lower())
+    if not tokens:
+        return False
+    index = 1 if tokens[0] in GREETINGS - {"ok", "okay"} else 0
+    if index < len(tokens):
+        index += 1 if greeting_with_name(tokens[index]) else _name_length(tokens, index)
+    return index == len(tokens)
+
+
 def _name_length(tokens: list[str], index: int) -> int:
     """How many words at ``index`` form the name: 1, 2 for a split name such as "Pei Bo", or 0."""
     token = tokens[index]
@@ -175,6 +198,15 @@ def is_fragment(text: str) -> bool:
     return len(_WORD.findall(text.lower())) <= 3
 
 
+class _Goodbye(enum.Enum):
+    """How far a goodbye is, from the person's to the end of the conversation."""
+
+    HEARD = "heard"
+    ANSWERING = "answering"
+    # Pebbo has said its own and still does what was asked for.
+    ANSWERED = "answered"
+
+
 class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
     """Pipecat's wake phrase strategy with phonetic matching of Pebbo's name.
 
@@ -184,8 +216,23 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
     While awake, "Stopp" or "Ruhe" ends the conversation at once without an answer, and a
     goodbye ends it after Pebbo has said goodbye.
 
+    ``owes`` tells whether Pebbo still does what the sentence with the goodbye asked for ("Stell einen
+    Timer, tschüss") or has not said so yet. Then the conversation ends right after that (decision
+    161). ``on_only_work_left`` runs when Pebbo has said goodbye and that is still to come: whoever
+    speaks from then on speaks in the next conversation. Of what is said meanwhile, a transcript that
+    ``changes_nothing`` (a "danke", an echo) is ignored, and everything else ends the conversation at
+    once. What the tools then still do about the sentence before is theirs to decide. A new call
+    begins the next conversation in the same moment, for which ``on_new_call`` ends the one before
+    without waiting.
+
     ``own_voice`` tells whether a transcript is only Pebbo's own voice, whose words count for
-    nothing of this.
+    nothing of this. ``on_stop`` is told the sentence that ended the conversation, after it
+    ended. Nothing said to a sleeping Pebbo gets there. A stop word said to a sleeping Pebbo goes
+    to ``on_stop_again``: it has nothing to stop and wakes nothing, but whoever still waits whether
+    the sentence that ended the conversation goes on learns that it was said once more.
+
+    ``on_dropped`` runs when speech is ignored because Pebbo sleeps, with whether its transcript
+    is of the latest speech.
     """
 
     def __init__(
@@ -194,15 +241,26 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         timeout: float,
         fragment_seconds: float = 4.0,
         own_voice: Callable[[str], bool] = lambda _text: False,
+        on_stop: Callable[[str], object] = lambda _text: None,
+        on_stop_again: Callable[[str], object] = lambda _text: None,
+        on_dropped: Callable[[bool], None] | None = None,
+        owes: Callable[[], bool] = lambda: False,
+        changes_nothing: Callable[[str], bool] = lambda _text: False,
+        on_only_work_left: Callable[[], None] = lambda: None,
+        on_new_call: Callable[[], None] = lambda: None,
     ) -> None:
         super().__init__(phrases=["hey pebbo"], timeout=timeout)
         self._own_voice = own_voice
+        self._on_stop, self._on_stop_again = on_stop, on_stop_again
+        self._on_dropped = on_dropped
+        self._owes, self._changes_nothing = owes, changes_nothing
+        self._on_only_work_left, self._on_new_call = on_only_work_left, on_new_call
         self._fragment = ""
         self._fragment_at = 0.0
         self._fragment_seconds = fragment_seconds
-        # A goodbye is heard first, then Pebbo answers it, then the conversation ends.
-        self._farewell: str | None = None  # None, "heard" or "replying"
-        self._farewell_at = 0.0
+        self._goodbye: _Goodbye | None = None
+        # When it was heard, and once Pebbo has answered it, when that answer ended.
+        self._goodbye_at = 0.0
 
     async def process_frame(self, frame: Frame) -> ProcessFrameResult | None:
         if self.state == _WakeState.AWAKE:
@@ -214,18 +272,61 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
                 await self.broadcast_frame(InterruptionFrame)
                 await self.trigger_reset_aggregation()
                 self.go_to_sleep()
+                self._on_stop(said)
                 return None
-            if is_farewell(said):
-                self._farewell, self._farewell_at = "heard", time.monotonic()
-            elif isinstance(frame, BotStartedSpeakingFrame) and self._farewell == "heard":
-                self._farewell = "replying"
-            elif isinstance(frame, BotStoppedSpeakingFrame) and self._farewell == "replying":
+            if self._goodbye_ends_with(frame, said):
                 self.go_to_sleep()
+                if isinstance(frame, TranscriptionFrame):
+                    # It was no call. Looked at once more, it would be half of one, or its own echo.
+                    await self.trigger_reset_aggregation()
+                    self._dropped(frame)
                 return None
-            elif self._farewell == "heard" and time.monotonic() - self._farewell_at > _FAREWELL_REPLY_SECONDS:
-                self.go_to_sleep()  # No goodbye came, end the conversation anyway.
-                return None
-        return await super().process_frame(frame)
+        elif isinstance(frame, TranscriptionFrame) and is_sleep_command(frame.text):
+            self._on_stop_again(frame.text)
+        result = await super().process_frame(frame)
+        if isinstance(frame, TranscriptionFrame) and self.asleep:
+            self._dropped(frame)
+        return result
+
+    def _dropped(self, frame: TranscriptionFrame) -> None:
+        if self._on_dropped is not None:
+            self._on_dropped(frame.finalized)
+
+    def _goodbye_ends_with(self, frame: Frame, said: str) -> bool:
+        """Follow a goodbye from step to step. Whether the conversation ends with this frame."""
+        late = time.monotonic() - self._goodbye_at > _FAREWELL_REPLY_SECONDS
+        if self._goodbye is _Goodbye.ANSWERED:
+            waits = self._owes() and not late
+            if not isinstance(frame, TranscriptionFrame):
+                return not waits
+            if self._calls(frame.text):
+                self._begin_anew()
+                return False
+            return not waits or not self._changes_nothing(frame.text)
+        answering = self._goodbye is _Goodbye.ANSWERING
+        if is_farewell(said) and not (answering and self._changes_nothing(said)):
+            self._goodbye, self._goodbye_at = _Goodbye.HEARD, time.monotonic()
+        elif isinstance(frame, BotStartedSpeakingFrame) and self._goodbye is _Goodbye.HEARD:
+            self._goodbye = _Goodbye.ANSWERING
+        elif isinstance(frame, BotStoppedSpeakingFrame) and answering:
+            if not self._owes():
+                return True
+            self._goodbye, self._goodbye_at = _Goodbye.ANSWERED, time.monotonic()
+            self._on_only_work_left()
+        else:
+            return self._goodbye is _Goodbye.HEARD and late  # Pebbo never answered it.
+        return False
+
+    def _begin_anew(self) -> None:
+        """Someone calls Pebbo, which only finished what the goodbye's sentence asked for."""
+        logger.debug("A new call after the goodbye")
+        self._goodbye, self._fragment = None, ""
+        self._on_new_call()
+
+    @property
+    def leaving(self) -> bool:
+        """Whether the conversation ends with what Pebbo still says and does."""
+        return self._goodbye is not None
 
     @property
     def asleep(self) -> bool:
@@ -233,26 +334,37 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
 
     def wake_up(self) -> None:
         """Wake Pebbo without the phrase, for example when a body's own wake word fired."""
-        if self.state != _WakeState.AWAKE:
+        if self._goodbye is _Goodbye.ANSWERED:
+            self._begin_anew()
+        elif self.state != _WakeState.AWAKE:
             self._fragment = ""
             self._transition_to_awake("hey pebbo")
 
     def go_to_sleep(self) -> None:
         """End the conversation until the next wake phrase."""
-        self._farewell = None
         if self.state == _WakeState.AWAKE:
             self._transition_to_idle()
 
+    def _transition_to_idle(self) -> None:
+        """Also after a long silence. What was said before is no half of a call after it."""
+        self._goodbye, self._fragment = None, ""
+        super()._transition_to_idle()
+
     def _check_wake_phrase(self, text: str) -> bool:
+        if not self._calls(text):
+            return False
+        logger.debug("Wake phrase detected")
+        self._transition_to_awake("hey pebbo")
+        return True
+
+    def _calls(self, text: str) -> bool:
+        """Whether someone calls Pebbo with ``text``, alone or together with the fragment before it."""
         if self._own_voice(text):
             return False
         now = time.monotonic()
         recent = self._fragment if now - self._fragment_at <= self._fragment_seconds else ""
-        candidate = f"{recent} {text}".strip()
-        if addresses_pebbo(candidate):
+        if addresses_pebbo(text) or addresses_pebbo(f"{recent} {text}".strip()):
             self._fragment = ""
-            logger.debug("Wake phrase detected")
-            self._transition_to_awake("hey pebbo")
             return True
         self._fragment, self._fragment_at = (text, now) if is_fragment(text) else ("", 0.0)
         return False

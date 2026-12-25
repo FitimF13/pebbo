@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
 import sys
+import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -16,12 +19,13 @@ from loguru import logger
 
 from pebbo import netguard, settings
 from pebbo.__main__ import main
+from pebbo.languages import LANGUAGES
 from pebbo.setup import home
 from pebbo.setup.home import HomeConnection, SetupError
 from pebbo.setup.install import SetupOptions, run_setup
 from pebbo.setup.report import Item, redact, shell_path
 from pebbo.store import Store
-from pebbo.tools.mcp import is_home
+from pebbo.tools.mcp import is_home, set_home
 
 TOKEN = "synthetic-home-token"  # noqa: S105 (a fake token)
 OTHER_TOKEN = "another-synthetic-token"  # noqa: S105 (a fake token)
@@ -147,6 +151,45 @@ def test_owner_customisations_survive(setup: Run, data_dir: Path) -> None:
     assert [person.name for person in Store(data_dir / "pebbo.sqlite3").people()] == ["Sara"]
 
 
+def test_setup_waits_for_a_program_that_reads_the_settings(tmp_path: Path) -> None:
+    """Windows replaces no file that another program has open, such as a virus scanner."""
+    file = settings.load(tmp_path).changed({"port": "8300"})
+    file.save()
+    with ThreadPoolExecutor() as pool:
+        with file.path.open(encoding="utf-8"):
+            saved = pool.submit(file.changed({"port": "8301"}).save)
+            time.sleep(0.5)
+        saved.result(timeout=30)
+    assert settings.load(tmp_path).values == {"port": "8301"}
+
+
+@pytest.mark.parametrize("refusals", [2, None])
+def test_a_settings_file_is_replaced_later_or_stays_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusals: int | None
+) -> None:
+    """The same on every system: a refusal that passes, and one that does not."""
+    monkeypatch.setattr("pebbo.files.WAITS", True)
+    file = settings.load(tmp_path).changed({"port": "8300"})
+    file.save()
+    replace = os.replace
+    refused: list[str] = []
+
+    def busy(source: str, target: Path) -> None:
+        if refusals is None or len(refused) < refusals:
+            refused.append(source)
+            raise PermissionError
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", busy)
+    if refusals is None:
+        monkeypatch.setattr("pebbo.files.WAITS", False)
+    changed = file.changed({"port": "8301"})
+    with contextlib.nullcontext() if refusals else pytest.raises(PermissionError):
+        changed.save()
+    assert settings.load(tmp_path).values == {"port": "8301" if refusals else "8300"}
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["settings.json", "settings.json.bak"]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 def test_new_files_are_private(setup: Run, data_dir: Path) -> None:
     setup()
@@ -194,7 +237,10 @@ def test_unusable_settings_are_refused_before_any_change(setup: Run, data_dir: P
         "[]",
         '{"settings": []}',
         '{"version": 2}',
-        '{"settings": {"port": "x"}}',
+        # A value that is not accepted stops setup unless this very setting is replaced or removed,
+        # see the next test. Naming one setting never repairs another.
+        '{"settings": {"timezone": "x"}}',
+        '{"settings": {"port": "x", "timezone": "x"}}',
         '{"settings": {"port": []}}',
     ],
 )
@@ -206,6 +252,24 @@ def test_a_damaged_settings_file_is_kept(setup: Run, data_dir: Path, content: st
 
     assert code == 2 and report["errors"]
     assert snapshot(data_dir) == {"settings.json": content.encode()}
+
+
+def test_a_damaged_port_is_replaced_only_by_a_call_that_names_the_port(setup: Run, data_dir: Path) -> None:
+    content = '{"settings": {"port": "x", "host": "127.0.0.1"}}'
+    data_dir.mkdir()
+    (data_dir / "settings.json").write_text(content, encoding="utf-8")
+
+    # Neither a call without a change nor one for another setting touches the port.
+    for others in ([], ["--set", "host=localhost"], ["--unset", "host"], ["--set", "timezone=Europe/Zurich"]):
+        code, report = setup(*others)
+        assert code == 2 and "port must be" in " ".join(report["errors"])
+        assert snapshot(data_dir) == {"settings.json": content.encode()}
+
+    code, report = setup("--set", "port=8123")
+
+    assert code == 0 and statuses(report)["settings"] == "changed"
+    assert settings.load(data_dir).values == {"port": "8123", "host": "127.0.0.1"}
+    assert (data_dir / "settings.json.bak").read_bytes() == content.encode()
 
 
 def test_data_directory_that_is_a_file(setup: Run, data_dir: Path) -> None:
@@ -440,6 +504,30 @@ def test_setup_names_an_entry_the_owner_had_not_named(setup: Run, data_dir: Path
     assert statuses(setup(*arguments)[1])["home_assistant"] == "unchanged"
 
 
+def test_setup_corrects_an_entry_stored_with_the_address_for_every_entity(setup: Run, data_dir: Path) -> None:
+    """An earlier version accepted /api/mcp for the home's Home Assistant in the control centre."""
+    setup()
+    store = Store(data_dir / "pebbo.sqlite3")
+    server = store.add_mcp_server("Home Assistant", f"{HOME_URL}/api/mcp", TOKEN, "owner")
+    set_home(store, server, True)
+    store.close()
+
+    code, _report = setup("--home-assistant-url", f"{HOME_URL}/api/mcp/")
+    assert code == 2
+    store = Store(data_dir / "pebbo.sqlite3")
+    assert store.mcp_servers() == [server] and is_home(store, server)
+    store.close()
+
+    # The same Home Assistant, so its token stays, and whoever runs setup names the new address.
+    code, report = setup("--home-assistant-url", HOME_URL)
+    assert code == 0 and statuses(report)["home_assistant"] == "changed"
+    store = Store(data_dir / "pebbo.sqlite3")
+    [moved] = store.mcp_servers()
+    assert (moved.url, moved.token, moved.permission) == (ASSIST_URL, TOKEN, "owner")
+    assert is_home(store, moved)
+    store.close()
+
+
 def test_a_stored_token_never_goes_to_another_host(setup: Run, data_dir: Path, token_file: Path) -> None:
     setup("--home-assistant-url", HOME_URL, "--home-assistant-token-file", str(token_file))
 
@@ -572,7 +660,7 @@ def test_serve_uses_the_setup(setup: Run, data_dir: Path, tmp_path: Path, served
 
     assert (served["host"], served["port"]) == ("127.0.0.1", 8123)
     assert served["llm"] == ("http://127.0.0.1:9/v1", "synthetic-model")
-    assert served["speech"] == ("tiny", "cpu", "int8", "german")
+    assert served["speech"] == (("tiny", "cpu", "int8"), LANGUAGES["de"], "vera")
     assert os.environ["PEBBO_TIMEZONE"] == "Europe/Vienna"  # A set variable wins.
     client = TestClient(served["app"], base_url="http://127.0.0.1:8123", client=("127.0.0.1", 50000))
     assert "Synthetic" in client.get("/").text
@@ -586,7 +674,7 @@ def test_serve_points_to_the_doctor_when_models_are_missing(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    def missing(*_model: str) -> None:
+    def missing(*_model: Any) -> None:
         raise OSError(f"no file for {TOKEN}")
 
     setup("--set", "whisper_device=cpu")
@@ -635,6 +723,9 @@ def test_serve_refuses_a_damaged_settings_file(data_dir: Path, served: dict[str,
         ("TTS_PITCH", ""),
         ("WEB_DIST", "/hunter2/none"),
         ("LOG_LEVEL", "hunter2"),
+        ("LANGUAGE", "hunter2"),
+        ("LANGUAGE", "en-US"),
+        ("LANGUAGE", ""),
         ("LLM_BASE_URL", "http://user:hunter2@127.0.0.1:9/v1"),
         ("LLM_BASE_URL", "http://user:1/hunter2@127.0.0.1:9/v1"),
     ],

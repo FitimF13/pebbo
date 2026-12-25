@@ -53,18 +53,21 @@ function Claim({ claim, people, run, decisions: { locked, decide } }: ClaimProps
   const person = match ?? people.find((candidate) => candidate.id === chosen);
   const allowed = person?.voice_enabled ?? false;
   const hintId = `claim-hint-${claim.id}`;
+  let hint = t.claims.onlyIfSure;
+  if (claim.outdated) hint = t.claims.outdated;
+  else if (match && !allowed) hint = t.claims.voiceOff(match.name);
 
   return (
     <div className="request">
       <p>
         <Fill text={t.claims.introduced} values={{ name: <strong>{claim.claimed_name}</strong> }} />
-        {!match && ` ${t.claims.notInvited}`}
+        {!match && !claim.outdated && ` ${t.claims.notInvited}`}
       </p>
       <p id={hintId} className="hint">
-        {match && !allowed ? t.claims.voiceOff(match.name) : t.claims.onlyIfSure}
+        {hint}
       </p>
       <div className="actions">
-        {!match && (
+        {!match && !claim.outdated && (
           <select
             aria-label={t.claims.choose}
             aria-describedby={hintId}
@@ -81,7 +84,7 @@ function Claim({ claim, people, run, decisions: { locked, decide } }: ClaimProps
               ))}
           </select>
         )}
-        {(!match || allowed) && (
+        {!claim.outdated && (!match || allowed) && (
           <button
             type="button"
             className="button button-primary"
@@ -97,6 +100,7 @@ function Claim({ claim, people, run, decisions: { locked, decide } }: ClaimProps
           type="button"
           className="button"
           aria-disabled={locked}
+          aria-describedby={claim.outdated ? hintId : undefined}
           onClick={() => decide(() => run(() => controlApi.rejectClaim(claim.id), t.claims.rejected))}
         >
           {t.claims.reject}
@@ -111,16 +115,21 @@ function voiceStatus(person: Person, t: Messages): string {
   return person.voice_samples === 0 ? t.people.voiceUnknown : t.people.voiceKnown(person.voice_samples);
 }
 
-export function People({ people, run }: { people: Person[]; run: Run }) {
+export function People({ people, claims, run }: { people: Person[]; claims: VoiceClaim[]; run: Run }) {
   const { t } = useI18n();
   const { confirm } = useShell();
   const [name, setName] = useState('');
   const [role, setRole] = useState<Role>('adult');
+  // Taking back anyone's voice also ends the requests that name nobody (decision 129).
+  const endsRequests = claims.some((claim) => claim.person_id === null && !claim.outdated);
+  const question = (...sentences: string[]) => [...sentences, ...(endsRequests ? [t.people.endsRequests] : [])].join(' ');
 
   async function recognise(person: Person, enabled: boolean) {
     // Turning it off deletes the stored voice in the core, so it asks like every other deletion.
-    if (!enabled && person.voice_samples > 0) {
-      const sure = await confirm({ text: t.people.recogniseOffQuestion(person.name), action: t.people.turnOff });
+    const deletes = person.voice_samples > 0 ? [t.people.deletesVoice] : [];
+    if (!enabled && (deletes.length > 0 || endsRequests)) {
+      const text = question(t.people.recogniseOffQuestion(person.name), ...deletes);
+      const sure = await confirm({ text, action: t.people.turnOff });
       if (!sure) return;
     }
     await run(
@@ -150,7 +159,7 @@ export function People({ people, run }: { people: Person[]; run: Run }) {
                   <RemoveButton
                     label={t.people.forgetVoice}
                     item={person.name}
-                    question={t.people.forgetQuestion(person.name)}
+                    question={question(t.people.forgetQuestion(person.name))}
                     onRemove={() => run(() => controlApi.resetVoice(person.id), t.people.forgotten(person.name))}
                   />
                 )}
@@ -158,7 +167,7 @@ export function People({ people, run }: { people: Person[]; run: Run }) {
                   <RemoveButton
                     label={t.common.remove}
                     item={person.name}
-                    question={t.people.removeQuestion(person.name)}
+                    question={question(t.people.removeQuestion(person.name))}
                     onRemove={() => run(() => controlApi.removePerson(person.id), t.people.removed(person.name))}
                   />
                 )}

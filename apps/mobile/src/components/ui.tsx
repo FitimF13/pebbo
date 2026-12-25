@@ -1,8 +1,20 @@
-import type { ReactNode } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View, type StyleProp, type TextProps, type ViewStyle } from 'react-native';
+import type { ReactNode, Ref } from 'react';
+import {
+  ActivityIndicator,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type StyleProp,
+  type TextInputInstance,
+  type TextInputProps,
+  type TextProps,
+  type ViewStyle,
+} from 'react-native';
 import type { Expression } from '@pebbo/contracts';
+import { useLargeText } from '../accessibility';
 import { useLocalisation, useStrings } from '../i18n';
-import { radius, useTheme } from '../theme';
+import { radius, TOUCH, useTheme } from '../theme';
 import { Face } from './Face';
 import { Icon } from './Icons';
 import { NativeButton } from './NativeButton';
@@ -51,12 +63,12 @@ interface Action {
   disabled?: boolean;
 }
 
-/** Something went wrong, with a way out where there is one. */
-export function Notice({ children, action }: { children: ReactNode; action?: Action }) {
+/** Something went wrong, with a way out where there is one. With `good`, something went well. */
+export function Notice({ children, action, good = false }: { children: ReactNode; action?: Action; good?: boolean }) {
   const theme = useTheme();
   return (
-    <View style={[styles.notice, { backgroundColor: theme.danger }]}>
-      <AppText accessibilityRole="alert" style={[styles.noticeText, { color: theme.dangerText }]}>
+    <View style={[styles.notice, { backgroundColor: good ? theme.soft : theme.danger }]}>
+      <AppText accessibilityRole="alert" style={[styles.noticeText, { color: good ? theme.text : theme.dangerText }]}>
         {children}
       </AppText>
       {action && <NativeButton kind="quiet" {...action} />}
@@ -107,6 +119,47 @@ export function Done({ children }: { children: string }) {
   );
 }
 
+/** A label and its value, read as one. With large text the value gets its own line. */
+export function Row({ label, value, dot }: { label: string; value: string; dot?: string }) {
+  const theme = useTheme();
+  const large = useLargeText();
+  return (
+    <View accessible accessibilityLabel={`${label}: ${value}`} style={[styles.row, large && styles.rowLarge]}>
+      <AppText style={[styles.rowLabel, { color: theme.muted }]}>{label}</AppText>
+      <View style={styles.rowValue}>
+        {dot && <View style={[styles.dot, { backgroundColor: dot }]} />}
+        <Text selectable style={[styles.rowText, { color: theme.text, textAlign: large ? 'left' : 'right' }]}>
+          {value}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+/** A labelled input. */
+export function Field({ label, hint, style, ref, ...props }: TextInputProps & { label: string; hint?: string; ref?: Ref<TextInputInstance> }) {
+  const theme = useTheme();
+  return (
+    <View style={styles.field}>
+      {/* The input carries the label for the screen reader, so it is not read twice. */}
+      <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.fieldLabels}>
+        <AppText style={[styles.fieldLabel, { color: theme.text }]}>{label}</AppText>
+        {hint && <Muted>{hint}</Muted>}
+      </View>
+      <TextInput
+        ref={ref}
+        accessibilityLabel={label}
+        {...(hint ? { accessibilityHint: hint } : {})}
+        placeholderTextColor={theme.muted}
+        selectionColor={theme.accent}
+        keyboardAppearance={theme.dark ? 'dark' : 'light'}
+        style={[styles.input, { color: theme.text, backgroundColor: theme.background, borderColor: theme.muted }, style]}
+        {...props}
+      />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   card: { borderRadius: radius.card, borderCurve: 'continuous', borderWidth: StyleSheet.hairlineWidth, padding: 16, gap: 10 },
   muted: { fontSize: 15, lineHeight: 21 },
@@ -125,4 +178,22 @@ const styles = StyleSheet.create({
     borderRadius: radius.bubble,
   },
   doneText: { fontSize: 14, lineHeight: 19, flexShrink: 1 },
+  row: { flexDirection: 'row', justifyContent: 'space-between', gap: 16, paddingVertical: 4 },
+  rowLarge: { flexDirection: 'column', gap: 2 },
+  rowLabel: { fontSize: 16, lineHeight: 22, flexShrink: 1 },
+  rowValue: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
+  rowText: { fontSize: 16, lineHeight: 22, fontWeight: '600', flexShrink: 1 },
+  dot: { width: 10, height: 10, borderRadius: 5 },
+  field: { gap: 6 },
+  fieldLabels: { gap: 1 },
+  fieldLabel: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
+  input: {
+    minHeight: TOUCH,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.field,
+    borderCurve: 'continuous',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 17,
+  },
 });

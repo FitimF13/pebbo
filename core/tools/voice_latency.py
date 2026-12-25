@@ -171,10 +171,11 @@ def prepare(texts: Sequence[tuple[str, str]], folder: Path) -> int:
     if not missing:
         return 0
     import torch
-    from pocket_tts import TTSModel
     from scipy.signal import resample_poly
 
-    model = TTSModel.load_model(language="german")
+    from pebbo.voice.tts_files import load_tts
+
+    model = load_tts("german")
     states: dict[str, Any] = {}
     for voice, text in missing:
         target = clip_path(folder, voice, text)

@@ -16,6 +16,8 @@ import socket
 import threading
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from unittest.mock import patch
 
 from pebbo.homestack.container.gateway import HOME_ASSISTANT, MUSIC_ASSISTANT, Gateway, Origins, Service
 
@@ -132,38 +134,35 @@ class Outside:
         self._listener.close()
 
 
-def _free_ports(count: int) -> list[int]:
-    held = [socket.create_server(("127.0.0.1", 0)) for _ in range(count)]
-    ports = [listener.getsockname()[1] for listener in held]
-    for listener in held:
-        listener.close()
-    return ports
-
-
 @contextlib.contextmanager
 def gateway(home_assistant: int, music_assistant: int, *, guard: bool = True) -> Iterator[Origins]:
     """The real gateway in front of two stand-ins, on ports of its own.
 
     Without ``guard`` the script in front of each page is empty, so only the policies are left.
     """
-    page, home, music = _free_ports(3)
-    origins = Origins.of(page, home, music)
-    services = [
-        Service(HOME_ASSISTANT, home, "127.0.0.1", home_assistant),
-        Service(MUSIC_ASSISTANT, music, "127.0.0.1", music_assistant),
-    ]
-    loop = asyncio.new_event_loop()
-    thread = threading.Thread(target=loop.run_forever, daemon=True)
-    thread.start()
-    ports = {HOME_ASSISTANT: home, MUSIC_ASSISTANT: music}
-    served = Gateway(origins, services)
-    if not guard:
-        served.files["guard.js"] = b""
-    running = served.listen("127.0.0.1", page, ports)
-    servers = asyncio.run_coroutine_threadsafe(running, loop).result(10)
-    try:
-        yield origins
-    finally:
+    with contextlib.ExitStack() as stack:
+        held = [stack.enter_context(socket.create_server(("127.0.0.1", 0))) for _ in range(3)]
+        listeners = {sock.getsockname()[1]: sock for sock in held}
+        page, home, music = listeners
+        origins = Origins.of(page, home, music)
+        services = [
+            Service(HOME_ASSISTANT, home, "127.0.0.1", home_assistant),
+            Service(MUSIC_ASSISTANT, music, "127.0.0.1", music_assistant),
+        ]
+        served = Gateway(origins, services)
+        if not guard:
+            served.files["guard.js"] = b""
+        loop = stack.enter_context(contextlib.closing(asyncio.new_event_loop()))
+        create_server = loop.create_server
+        servers: list[asyncio.Server] = []
+
+        # Only this gateway's event loop takes over the sockets. There is no gap between
+        # choosing the ports for the page's origins and accepting requests on them.
+        async def take_listener(factory: Any, host: str, port: int, **options: Any) -> asyncio.Server:
+            assert host == "127.0.0.1"
+            server = await create_server(factory, sock=listeners.pop(port), **options)
+            servers.append(server)
+            return server
 
         async def end() -> None:
             for server in servers:
@@ -174,7 +173,19 @@ def gateway(home_assistant: int, music_assistant: int, *, guard: bool = True) ->
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
 
-        asyncio.run_coroutine_threadsafe(end(), loop).result(10)
-        loop.call_soon_threadsafe(loop.stop)
-        thread.join(10)
-        loop.close()
+        thread = threading.Thread(target=loop.run_forever, daemon=True)
+        thread.start()
+        try:
+            ports = {HOME_ASSISTANT: home, MUSIC_ASSISTANT: music}
+            with patch.object(loop, "create_server", take_listener):
+                running = served.listen("127.0.0.1", page, ports)
+                asyncio.run_coroutine_threadsafe(running, loop).result(10)
+            assert not listeners
+            yield origins
+        finally:
+            try:
+                asyncio.run_coroutine_threadsafe(end(), loop).result(10)
+            finally:
+                loop.call_soon_threadsafe(loop.stop)
+                thread.join(10)
+                assert not thread.is_alive()

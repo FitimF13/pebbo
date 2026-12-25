@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from fake_ollama import fake_ollama
 from loguru import logger
-from pipecat.frames.frames import Frame, OutputAudioRawFrame
+from pipecat.frames.frames import Frame, OutputAudioRawFrame, TranscriptionFrame
 from pipecat.processors.frame_processor import FrameDirection
 from test_floor import Play, Scene, ask_for_light, question, teach
 from test_routine_chat import YES
@@ -20,10 +21,17 @@ from voice_stage import LIGHT, Stage
 
 from pebbo.routines.tools import SAVE_QUESTION
 from pebbo.tools.mcp import DONE
-from pebbo.voice import backchannel, speaker_tap
-from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame
-from pebbo.voice.assistant import WORD_MISSING, ActionGate, ConfirmationFrame, HeardConfirmation
+from pebbo.voice import backchannel
+from pebbo.voice.announce import AnnouncementEndFrame, AnnouncementStartFrame, AnnouncementStopFrame
+from pebbo.voice.assistant import (
+    WORD_MISSING,
+    ActionGate,
+    ConfirmationFrame,
+    HeardConfirmation,
+    PersonalContext,
+)
 from pebbo.voice.backchannel import Overheard, SpokenTextMemory
+from pebbo.voice.turn_end import TranscriptTurnStopStrategy
 
 pytestmark = pytest.mark.usefixtures("only_stand_in_models")
 
@@ -65,8 +73,6 @@ async def reminded(stage: Stage, seconds: float = 0.6, text: str = REMINDER) -> 
     said = stage.remind(text)
     await stage.until(lambda: stage.announced > before and stage.speaking)
     stage.sentence_seconds = usual
-    # Every part of the pipeline knows by then that Pebbo speaks.
-    await asyncio.sleep(0.1)
     return said  # type: ignore[return-value]
 
 
@@ -81,6 +87,32 @@ def test_a_reminder_while_pebbo_acts_is_played_whole_and_delays_nothing_else(pla
         stage.quiet()
         await stage.say(stage.alex.id, "Wie spät ist es eigentlich?")
         await stage.silence()
+
+    play(scene)
+
+
+def test_das_after_a_reminder_is_asked_about(play: Play) -> None:
+    """It may mean the reminder, which no model knows of, and not the fact stored before it."""
+    fact, forget = "Mag Kaffee", ("forget", {"what": "das"})
+
+    def facts(stage: Stage) -> list[str]:
+        return [memory.text for memory in stage.store.facts(stage.sara.id)]
+
+    async def scene(stage: Stage) -> None:
+        stage.does(("remember", {"text": fact, "explicit": False}))
+        await stage.say(stage.sara.id, "Hey Pebbo, ich mag Kaffee.")
+        await stage.silence()
+        assert facts(stage) == [fact]
+        assert await (await reminded(stage)) == "played"
+        await stage.silence()
+        stage.does(forget)
+        await stage.say(stage.sara.id, "Vergiss das")
+        await stage.silence()
+        assert facts(stage) == [fact] and stage.played[-1] == f"Soll ich «{fact}» vergessen?"
+        stage.does(forget)
+        await stage.say(stage.sara.id, "Ja, vergiss den Eintrag")
+        await stage.silence()
+        assert facts(stage) == [] and stage.played[-1] == f"Okay, vergessen: {fact}."
 
     play(scene)
 
@@ -239,6 +271,31 @@ def test_a_yes_in_the_echo_of_a_reminder_is_no_consent(play: Play, said: str) ->
     play(scene)
 
 
+def pending_save(stage: Stage, *, direct: bool, unspoken: bool = False) -> None:
+    talk = stage.state.routines
+    pending = talk.question
+    assert pending is not None and pending.kind == "save" and pending.person_id == stage.sara.id
+    assert pending.direct is direct and talk.unspoken is (pending if unspoken else None)
+
+
+async def answer_once(stage: Stage, *, ask_again: bool = False) -> None:
+    """One yes reaches the agent once. It either saves one draft or repeats the question."""
+    assert stage.routines() == ["draft"] and question(stage)
+    pending_save(stage, direct=not ask_again)
+    before, questions = len(stage.turns()), str(stage.played).count(SAVE_QUESTION)
+    stage.does(YES)
+    await stage.say(stage.sara.id, "Ja")
+    await stage.silence()
+    assert stage.turns()[before:] == ["Ja"]
+    assert str(stage.played).count(SAVE_QUESTION) == questions + int(ask_again)
+    assert stage.routines() == (["draft"] if ask_again else ["active"])
+    if ask_again:
+        pending_save(stage, direct=True)
+    else:
+        assert stage.state.routines.question is None
+    assert stage.lit() == 0
+
+
 @pytest.mark.parametrize("end", ["played", "lost"])
 def test_words_understood_after_a_reminder_do_not_reopen_the_question_before_it(play: Play, end: str) -> None:
     async def scene(stage: Stage) -> None:
@@ -254,17 +311,12 @@ def test_words_understood_after_a_reminder_do_not_reopen_the_question_before_it(
         if end == "lost":
             stage.hush()
         assert await reminder == end
-        await asyncio.sleep(0.2)  # The stop has passed the whole pipeline.
+        await stage.handled()
         await stage.transcript("Ja, genau, okay")
         await stage.silence()
         assert str(stage.played).count(SAVE_QUESTION) == 1, "it was played, so it is not said again"
-        stage.does(YES)
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["draft"] and str(stage.played).count(SAVE_QUESTION) == 2
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["active"]
+        await answer_once(stage, ask_again=True)
+        await answer_once(stage)
 
     play(scene)
 
@@ -277,10 +329,7 @@ def test_a_question_heard_after_a_reminder_can_be_answered(play: Play) -> None:
         assert await reminder == "played"
         await stage.until(lambda: question(stage) and not stage.speaking)
         await stage.silence()
-        stage.does(YES)
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["active"]
+        await answer_once(stage)
 
     play(scene)
 
@@ -292,20 +341,19 @@ def test_a_question_that_waited_behind_a_reminder_can_be_answered(play: Play) ->
         said, asked = asyncio.Event(), asyncio.Event()
         stage.slow = {"Quittenmus": said, SAVE_QUESTION: asked}
         reminder = stage.remind(REMINDER)
-        await asyncio.sleep(0.1)
+        await stage.until(lambda: "Quittenmus" in stage.started)
         release()
-        await stage.until(lambda: stage.routines() == ["draft"])
-        await asyncio.sleep(0.2)
-        assert stage.announced == 0
+        await stage.until(lambda: SAVE_QUESTION in stage.queued)
+        assert stage.announced == 0 and SAVE_QUESTION not in stage.started
+        pending_save(stage, direct=False, unspoken=True)
         said.set()
         assert await reminder == "played" and not question(stage)
+        await stage.until(lambda: SAVE_QUESTION in stage.started)
+        pending_save(stage, direct=False, unspoken=True)
         asked.set()
         await stage.until(lambda: question(stage) and not stage.speaking)
         await stage.silence()
-        stage.does(YES)
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["active"]
+        await answer_once(stage)
 
     play(scene)
 
@@ -327,23 +375,41 @@ def test_a_cough_over_a_reminder_does_not_make_later_words_its_echo(
     play(scene)
 
 
-def test_a_question_behind_a_stopped_reminder_is_asked_and_can_be_answered(play: Play) -> None:
+def test_a_question_behind_a_stopped_reminder_is_asked_and_can_be_answered(
+    play: Play, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async def scene(stage: Stage) -> None:
         release = await teach(stage)
-        reminder = await reminded(stage, 1.5)
-        release()
-        await stage.until(lambda: stage.routines() == ["draft"])
-        await asyncio.sleep(0.3)
-        assert not question(stage), "it waits behind the reminder"
-        # Someone speaks at another Pebbo.
-        stage.hush()
+        # Hold the loudspeaker mid-reminder however long it takes to prepare the question.
+        paused, resume = asyncio.Event(), asyncio.Event()
+        write = stage._output.write_audio_frame
+        began = False
+
+        async def play_part(frame: OutputAudioRawFrame) -> bool:
+            nonlocal began
+            if any(frame.audio):
+                if began:
+                    paused.set()
+                    await resume.wait()
+                began = True
+            return await write(frame)
+
+        monkeypatch.setattr(stage._output, "write_audio_frame", play_part)
+        stage.slow[SAVE_QUESTION] = resume
+        reminder = stage.remind(REMINDER)
+        try:
+            await stage.until(lambda: paused.is_set() and stage.announced == 1 and stage.speaking)
+            release()
+            await stage.until(lambda: SAVE_QUESTION in stage.queued)
+            pending_save(stage, direct=False, unspoken=True)
+            assert not question(stage) and not reminder.done()
+            stage.hush()  # Someone speaks at another Pebbo.
+        finally:
+            resume.set()
         assert await reminder == "lost"
         await stage.until(lambda: question(stage) and not stage.speaking)
         await stage.silence()
-        stage.does(YES)
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["active"]
+        await answer_once(stage)
 
     play(scene)
 
@@ -356,26 +422,18 @@ def test_a_yes_after_a_reminder_does_not_answer_the_question_before_it(play: Pla
         assert question(stage)
         assert await (await reminded(stage)) == "played"
         await stage.silence()
-        stage.does(YES)
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["draft"] and str(stage.played).count(SAVE_QUESTION) == 2
-        await stage.say(stage.sara.id, "Ja")
-        await stage.silence()
-        assert stage.routines() == ["active"]
+        assert str(stage.played).count(SAVE_QUESTION) == 1
+        await answer_once(stage, ask_again=True)
+        await answer_once(stage)
 
     play(scene)
 
 
 @pytest.mark.parametrize("echo", ["Quittenmus einkochen", "Quittenmus.", "Erinnern Quittenmus einkochen, ja"])
 @pytest.mark.parametrize("remembered", [8.0, 0.0], ids=["", "long reminder"])
-def test_the_echo_of_a_reminder_never_becomes_a_turn(
-    play: Play, monkeypatch: pytest.MonkeyPatch, echo: str, remembered: float
-) -> None:
+def test_the_echo_of_a_reminder_never_becomes_a_turn(play: Play, echo: str, remembered: float) -> None:
     async def scene(stage: Stage) -> None:
         before = len(stage.turns())
-        # What Sara says later is a new utterance, not one with the voice that was heard before.
-        monkeypatch.setattr(speaker_tap, "JOIN_SECONDS", 0.1)
         # What Pebbo said is remembered for a while. A reminder can be longer than that.
         stage.memory_seconds(remembered)
         reminder = await reminded(stage)
@@ -388,6 +446,8 @@ def test_the_echo_of_a_reminder_never_becomes_a_turn(
         await stage.silence()
         assert len(stage.turns()) == before
         # The same words count again once the reminder is over.
+        # A quiet pipeline can still be inside the room's echo window.
+        await stage.until(lambda: not stage.spoken.private)
         stage.does(LIGHT)
         await stage.say(stage.sara.id, "Soll ich dich erinnern?")
         await stage.until(lambda: stage.lit() == 1)
@@ -407,6 +467,63 @@ def test_what_someone_else_says_over_a_reminder_is_their_own_turn(play: Play) ->
         await stage.until(lambda: "Es ist drei Uhr." in stage.played)
         await stage.silence()
         assert stage.turns()[before:] == ["Wie spät ist es eigentlich?"]
+
+    play(scene)
+
+
+class LateStops:
+    """On a busy computer the stop of an announcement is still on its way back when the words are
+    already being sorted."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.stops: list[tuple[PersonalContext, Frame, FrameDirection]] = []
+        self._monkeypatch = monkeypatch
+        self._queue = queue = PersonalContext.queue_frame
+
+        async def on_its_way(
+            context: PersonalContext,
+            frame: Frame,
+            direction: FrameDirection = FrameDirection.DOWNSTREAM,
+            callback: Any = None,
+        ) -> None:
+            if isinstance(frame, AnnouncementStopFrame):
+                self.stops.append((context, frame, direction))
+            else:
+                await queue(context, frame, direction, callback)
+
+        monkeypatch.setattr(PersonalContext, "queue_frame", on_its_way)
+
+    def meet_the_words(self) -> None:
+        """The stops arrive while the next words are handled."""
+        handle = TranscriptTurnStopStrategy._handle_transcription
+
+        async def meets(strategy: TranscriptTurnStopStrategy, frame: TranscriptionFrame) -> None:
+            stops, self.stops = self.stops, []
+            for context, stop, direction in stops:
+                await self._queue(context, stop, direction)
+                await asyncio.sleep(0.1)
+            await handle(strategy, frame)
+
+        self._monkeypatch.setattr(TranscriptTurnStopStrategy, "_handle_transcription", meets)
+
+
+@pytest.mark.parametrize(
+    "said", ["Wie spät ist es eigentlich?", "Quittenmus einkochen"], ids=["turn", "echo"]
+)
+def test_a_late_stop_of_a_reminder_loses_nothing_that_was_said(
+    play: Play, monkeypatch: pytest.MonkeyPatch, said: str
+) -> None:
+    late = LateStops(monkeypatch)
+
+    async def scene(stage: Stage) -> None:
+        before = len(stage.turns())
+        await spoken_over(stage, REMINDER, late=False)
+        await stage.until(lambda: len(late.stops) == 1)
+        late.meet_the_words()
+        await stage.transcript(said)
+        await stage.silence()
+        assert late.stops == []
+        assert stage.turns()[before:] == ([] if "Quittenmus" in said else [said])
 
     play(scene)
 

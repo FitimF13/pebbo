@@ -82,6 +82,7 @@ from pebbo.voice.announce import (
 from pebbo.voice.honesty import HonestSpeech
 from pebbo.voice.session import ConversationState
 from pebbo.voice.speaker_tap import SpeakerTap
+from pebbo.voice.summary import keep_summary
 
 ZONE = ZoneInfo("Europe/Zurich")
 MINUTE = 60.0
@@ -141,7 +142,7 @@ class Voices:
             return Identification(None, 0.5, embedding)
         return Identification(level, 0.9, embedding)
 
-    def learn(self, _person_id: int, _embedding: np.ndarray) -> None:
+    def learn(self, _person: Person, _embedding: np.ndarray) -> None:
         return None
 
 
@@ -329,6 +330,12 @@ class Home:
         people = {person.name: person for person in self.store.people()}
         self.sara = people.get("Sara") or self.store.add_person("Sara", "owner")
         self.alex = people.get("Alex") or self.store.add_person("Alex", "adult")
+        for person in (self.sara, self.alex):
+            if not person.voice_samples:
+                self.enrol(person)
+
+    def enrol(self, person: Person) -> None:
+        self.store.save_voiceprint(person.id, np.eye(4, dtype=np.float32)[person.id], 1)
 
     def desk(self, name: str = "desk") -> Desk:
         return Desk(self, name)
@@ -1491,6 +1498,14 @@ def test_a_reminder_in_a_pipeline_is_played_whole_and_leaves_no_text_behind(log:
             shown = " ".join(stage.before.texts + stage.after.texts)
             assert "Guten Morgen" in shown and "Tee" not in shown and "erinnern" not in shown
             assert "Tee" not in str(stage.context.get_messages())
+            # Nor does a quote of anyone in it, and "Vergiss das" cannot mean the reminder.
+            said = {"role": "user", "content": "Ich gehe am Samstag mit Leon wandern.", "confirmed": True}
+            history: list[Any] = [*stage.context.get_messages(), said]
+            for person in (home.sara, home.alex):
+                keep_summary(home.store, person, history)
+                quotes = [memory.text for memory in home.store.memories(person.id, kind="summary")]
+                assert len(quotes) == 1 and "Leon" in quotes[0] and "Tee" not in quotes[0]
+            assert stage.state.sentences == []
 
     scene(play)
     # The pipeline wrote about the text it synthesised, but not the text.
@@ -2397,7 +2412,8 @@ def test_reminders_a_phone_had_not_acknowledged_before_the_outbox_are_kept(tmp_p
     alex = store.add_person("Alex", "adult")
     code, token = phones.token_hash("123456"), phones.token_hash("geheim")
     store.create_phone_pairing(sara.id, code, NOON + HOUR, now=NOON - 3 * HOUR)
-    assert store.redeem_phone_pairing(code, "Handy", token, 5, now=NOON - 3 * HOUR) is not None
+    phone = store.redeem_phone_pairing(code, "Handy", token, 5, now=NOON - 3 * HOUR)
+    assert phone is not None and store.touch_phone(phone.id, NOON - 2 * HOUR)  # It was in use.
     seen = store.add_reminder(sara.id, "Schon gesehen", NOON - 2 * HOUR)
     said = store.add_reminder(sara.id, "Gesagt, nie bestätigt", NOON - HOUR)
     nobody = store.add_reminder(alex.id, "Ohne Handy", NOON - HOUR)
@@ -2431,7 +2447,8 @@ def test_taking_over_earlier_reminders_happens_whole_or_not_at_all(tmp_path: Pat
     sara = store.add_person("Sara", "owner")
     code, token = phones.token_hash("123456"), phones.token_hash("geheim")
     store.create_phone_pairing(sara.id, code, NOON + HOUR, now=NOON - 3 * HOUR)
-    assert store.redeem_phone_pairing(code, "Handy", token, 5, now=NOON - 3 * HOUR) is not None
+    phone = store.redeem_phone_pairing(code, "Handy", token, 5, now=NOON - 3 * HOUR)
+    assert phone is not None and store.touch_phone(phone.id, NOON - 2 * HOUR)  # It was in use.
     said = store.add_reminder(sara.id, "Gesagt, nie bestätigt", NOON - HOUR)
     store.mark_delivered(said.id)
     # The tables of the outbox are there already, as after a start that stopped half way,
@@ -2523,6 +2540,7 @@ def replace_alex(home: Home, api: Phones | None) -> Person:
         home.delivery.whereabouts.forget_person(home.alex.id)
     kim = home.store.add_person("Kim", "adult")
     assert kim.id == home.alex.id
+    home.enrol(kim)
     return kim
 
 
@@ -2541,7 +2559,9 @@ def test_a_reminder_that_gets_the_number_of_a_removed_one_inherits_nothing(told:
         kim = replace_alex(home, api if told else None)
         new = home.remind(kim, "Neues für Kim")
         assert new.id == old.id
-        # Kim is recognised at the same desk, so a check by number alone would allow both.
+        # Kim is recognised at the same desk, so a check by number alone would allow both. By
+        # then Alex's voice, which is another one in the room, was heard long enough ago.
+        home.clock.advance(home.delivery.whereabouts.near_after + 1)
         await desk.say(kim)
         assert await home.round() == []
         await desk.pebbo_speaks(False)
@@ -2574,6 +2594,8 @@ def test_a_late_report_about_a_removed_reminder_changes_nothing_for_the_next_one
         await asyncio.sleep(0)
         kim = replace_alex(home, None)
         home.remind(kim, "Neues für Kim")
+        # Alex's voice no longer counts as another one in the room.
+        home.clock.advance(home.delivery.whereabouts.near_after + 1)
         await desk.say(kim)
         assert await home.round() == []
         (delivery,) = home.delivery.book.open()

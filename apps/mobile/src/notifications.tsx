@@ -4,14 +4,12 @@
  * Push notifications while the app is closed need the push gateway, which is not built yet
  * (see docs/phone.md and docs/delivery.md).
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AppState } from 'react-native';
+import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as Haptics from 'expo-haptics';
 import type { AppNotification } from '@pebbo/contracts';
 import { useLatestStrings } from './i18n';
+import { useNewestAnswer, usePolling } from './polling';
 import { useSession } from './session';
-
-export const POLL_MS = 15_000;
 
 interface Notifications {
   /** Due and not yet acknowledged. */
@@ -26,16 +24,19 @@ const NotificationsContext = createContext<Notifications>({ pending: [], acknowl
 export const useNotifications = () => useContext(NotificationsContext);
 
 export function NotificationsProvider({ children }: { children: ReactNode }) {
-  const { client, handle, announce } = useSession();
+  const { client, active, handle, announce } = useSession();
   const strings = useLatestStrings();
   const [pending, setPending] = useState<AppNotification[]>([]);
   const [reachable, setReachable] = useState(true);
   const known = useRef(new Set<number>());
   const connected = useRef(true);
+  const { question } = useNewestAnswer(active);
 
   const poll = useCallback(async () => {
+    const counts = question();
     try {
       const due = await client.notifications();
+      if (!counts()) return;
       const fresh = due.filter((notification) => !known.current.has(notification.id));
       if (fresh.length > 0) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
@@ -47,31 +48,16 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
       setReachable(true);
     } catch (error) {
       const code = handle(error);
+      if (!counts()) return;
       const lost = code === 'offline' || code === 'timeout';
       // Said once, not every few seconds.
       if (lost && connected.current) announce(strings.current.errors[code]);
       connected.current = !lost;
       setReachable(!lost);
     }
-  }, [client, handle, announce, strings]);
+  }, [client, question, handle, announce, strings]);
 
-  useEffect(() => {
-    let timer: ReturnType<typeof setInterval> | undefined;
-    const start = () => {
-      void poll();
-      timer ??= setInterval(() => void poll(), POLL_MS);
-    };
-    const stop = () => {
-      if (timer) clearInterval(timer);
-      timer = undefined;
-    };
-    if (AppState.currentState === 'active') start();
-    const subscription = AppState.addEventListener('change', (state) => (state === 'active' ? start() : stop()));
-    return () => {
-      stop();
-      subscription.remove();
-    };
-  }, [poll]);
+  usePolling(poll);
 
   const acknowledge = useCallback(() => {
     // Only what the person saw: an entry that arrived since, or whose answer got lost on

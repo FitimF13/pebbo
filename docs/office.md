@@ -25,14 +25,31 @@ The instances reach each other on the same network or over a private VPN such as
 
 ## Pair them
 
+Give each instance a distinct name and a stable address. Use a trusted network or private VPN. Plain HTTP relies on that network for confidentiality. Only pair cores you trust to enforce approvals. The local control centre has the owner's authority, so protect access to both computers.
+
+Before pairing, set up the owner and the people who will use handoffs on each instance. Use the same full name for the same person on both sides. Check that each name belongs to one person only. The owners must verify the correspondence themselves. A name alone cannot establish that two people in different places are the same person.
+
 1. In the home control centre, section **Büro & Zuhause**, click **Code erzeugen**. The code is valid for ten minutes and disappears once the other instance is connected. After five wrong codes in a row, every open code is withdrawn, so nobody on the network can guess it; just create a new one.
 2. In the office control centre, same section, enter the home address (for example `http://192.168.1.10:8100`) and the code, then **Verbinden**.
 
-Each instance now holds its own token for the other. **Trennen** on either side revokes it at once. The token for calling the other instance is stored encrypted with the instance's own key, and the token the other instance calls with only as a hash (see [stored credentials](running.md#stored-credentials-and-their-key)).
+Each instance now holds its own token for the other. The token for calling the other instance is stored encrypted with the instance's own key, and the token the other instance calls with only as a hash (see [stored credentials](running.md#stored-credentials-and-their-key)). Each side remembers which local people had unique names at pairing. No list of people travels between instances.
+
+**Trennen** immediately ends the pairing on that computer and closes its pending drafts for that peer. A request already on its way cannot be recalled. Disconnect on both computers before pairing again. Do this after adding, renaming or replacing a person who needs handoffs, changing their role or changing the owner, instance name or address. A replacement cannot inherit the earlier person's handoffs, even with the same name and number.
 
 ## Handoffs
 
-- At the office, say for example "Pebbo, mach mir eine Übergabe für zuhause: Offerte für Müller morgen nachfassen." Pebbo prepares the handoff and says that it waits for approval.
-- The office control centre shows the exact content and destination. **Freigeben und senden** sends it, **Ablehnen** discards it. Nothing is sent without this approval. If the other instance does not confirm it, the control centre says so and lists it as "Empfang nicht bestätigt". Pebbo does not send it again, so ask whether it arrived before you prepare a new one.
-- At home the handoff becomes a reminder that is due at once for the person with the same name, so Pebbo says it the next time it can speak. Without a matching person it is kept as a household note.
-- Both control centres list every handoff with its direction and status as an audit log.
+1. At the office, say for example "Pebbo, mach mir eine Übergabe für Zuhause: Morgen die Offerte prüfen." Give the full instance name. Only when exactly one peer is paired can you leave it out. An unknown or ambiguous name stops preparation. A message can have up to 2,000 characters.
+2. In **Büro & Zuhause**, check the text, person and destination. The person who asked is also the intended recipient. **Ablehnen** closes the draft. **Freigeben und senden** uses the decision once. A second click or a restart cannot send it again. A draft still waiting for a decision survives an ordinary restart.
+3. At home, Pebbo creates one [private reminder](delivery.md) due immediately for the matching person. A similar name, a missing person or an ambiguous match fails. No household note is made. A receipt confirms that the reminder was saved. It says nothing about whether the person has heard or seen it.
+
+**Empfang nicht bestätigt** (**Not confirmed** in English) means that the sending core has no matching receipt. It does not mean that nothing arrived. The connection could have failed after the reminder was saved. A draft that an upgrade or a restore closed can also have been delivered: an earlier core could stop after sending and before noting it, and a backup can be older than the approval. Check the receiving control centre before preparing a new message. The list says so below its entries. Pebbo never retries automatically. If the receiver refused the person, check both names and pair again. Both control centres show the latest 100 handoffs with their direction and status. Entries closed since private handoffs omit the message and the person. The list then shows **Text nicht gespeichert** (**Text not stored** in English) in place of the text. Entries from an earlier version keep both. A refused recipient leaves no name or text at the receiving end.
+
+## Upgrading both cores
+
+Upgrade both sides, disconnect the old pairing at both ends, then pair again. Pairing and delivery use only `/api/peer/v2/pair` and `/api/peer/v2/handoff`. Older cores cannot confirm a delivery by its identifier and could turn private content into a household note. There is no fallback. Earlier pairings remain listed but cannot authorise new handoffs. Earlier drafts are closed as unconfirmed and keep their text and person for review, also a draft whose pairing was removed before the upgrade. This core never sends them, not even after pairing again with the same name. Check the history and the receiving end before preparing a new draft. The upgrade preserves previous records, reminders and notes, including any household notes created by older versions. Check those separately.
+
+An ordinary restart uses the same database. [Restoring an older backup](backup.md#what-is-in-it) needs additional steps because it can predate a receipt or a revocation. A restore closes all pending handoffs, gives their number in the report of `pebbo backup restore`, removes their draft text and recipient, and retires the pairings. It does this itself, checks the result and stops if anything is left. Handoffs that were closed before the backup stay as they are, including earlier drafts that an upgrade closed with their text. Delivery identifiers stay in the history so that pairing again cannot repeat an earlier delivery.
+
+The core keeps the original history table readable. It stores delivery identifiers separately in `handoff_ids` and revocable links to local people in `handoff_people`. Only the running core installs temporary database triggers on its connection. An archive containing persistent triggers must be refused. If you ran an early development build of v2 that stored triggers, open the original instance with the updated core to migrate it, then make a fresh backup.
+
+Automatic task summaries, office applications and desktop actions are outside this flow.
