@@ -678,8 +678,8 @@ def register_memory_tools(registry: ToolRegistry) -> None:
             name="forget",
             description=(
                 "Löscht etwas Gemerktes der sprechenden Person: wenn sie das möchte, oder wenn ein "
-                "bekannter Eintrag nicht mehr stimmt. Pebbo fragt zuerst, ausser der Satz nennt den "
-                "ganzen Eintrag."
+                "bekannter Eintrag nicht mehr stimmt. Pebbo fragt zuerst, ausser die Bitte selbst "
+                "nennt den ganzen Eintrag."
             ),
             parameters={
                 "type": "object",

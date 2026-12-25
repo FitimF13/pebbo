@@ -27,6 +27,8 @@ _THEN_FORGET_IT = re.compile(
     rf"(?P<said>[^?]+?)[.!;,] (?:(?:bitte|please),? )?{_REQUEST}"
     r" (?:das|es|that|it)(?: (?:bitte|wieder|please|again))*"
 )
+# "Vergiss das, ich trinke Kaffee", in which speech recognition often leaves out the comma.
+_FORGET_THAT_FIRST = re.compile(rf"(?:(?:bitte|please),? )?{_REQUEST},? das .+")
 _NO_LONGER = (
     re.compile(r"(?P<before>.+?) kein(?:e|en|em|er)? (?P<after>.+) mehr"),
     re.compile(r"(?P<before>.+?) nicht(?P<after>.*) mehr"),
@@ -60,8 +62,12 @@ def says_exactly(sentence: str, fact: str) -> bool:
 
 
 def refers_back(sentence: str) -> bool:
-    """Whether the request itself only says "das" or "it" for what stands before it."""
-    return _THEN_FORGET_IT.fullmatch(_plain(sentence)) is not None
+    """Whether the request itself says "das" or "it", which may mean something said before.
+
+    "Das" right after the request can also be an article. Then Pebbo asks once too often.
+    """
+    text = _plain(sentence)
+    return any(pattern.fullmatch(text) for pattern in (_THEN_FORGET_IT, _FORGET_THAT_FIRST))
 
 
 def _plain(text: str) -> str:

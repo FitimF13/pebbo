@@ -769,6 +769,22 @@ NOT_SURE_WHAT_DAS_IS = [
         "Trinkt Kaffee",
     ),
     (
+        ["Trinkt Kaffee"],
+        "Was soll ich trinken?",
+        None,
+        "Wie wäre es mit Tee?",
+        "Vergiss das ich trinke Kaffee",
+        "Trinkt Kaffee",
+    ),
+    (
+        ["Simone trinkt Tee"],
+        "Was soll ich kochen?",
+        None,
+        "Wie wäre es mit Kaffee für Simone?",
+        "Vergiss das Simone trinkt Tee",
+        "Simone trinkt Tee",
+    ),
+    (
         [],
         "I like coffee.",
         ("Likes coffee", ""),

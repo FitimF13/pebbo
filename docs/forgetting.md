@@ -17,7 +17,7 @@ A deleted fact cannot be brought back, and comparing words never tells for sure 
 
 In full means the same words in the same order, with nothing left over on either side. Only articles, "ich", "mein" and "dass" may be missing, the verb after "ich" has the ending of the fact, and in "dass ich Kaffee trinke" it comes last. After "keinen ... mehr" or "no longer" that denial is left out, and because such a sentence asks for nothing, Pebbo does ask if the action agent took it for one about another fact. A number, a small word such as "gern" or "heute", a name or a comma that differs is enough for a question. A tool call without a sentence, which no conversation makes, deletes only the fact whose very text it gives.
 
-**Asked first** is everything else that leads to a fact: a topic ("das mit dem Hund"), a fact or a sentence that says more than the other, similar words, another order, a name with an ending, and every request that only says "das", "es", "that" or "it", also right after the fact ("Merk dir, ich mag Kaffee." – "Vergiss das.") or in the same sentence ("Ich trinke Kaffee. Vergiss das.").
+**Asked first** is everything else that leads to a fact: a topic ("das mit dem Hund"), a fact or a sentence that says more than the other, similar words, another order, a name with an ending, and every request that only says "das", "es", "that" or "it", also right after the fact ("Merk dir, ich mag Kaffee." – "Vergiss das.") or in the same sentence ("Ich trinke Kaffee. Vergiss das." or "Vergiss das, ich trinke Kaffee", with or without the comma).
 
 **Nothing is deleted or asked**
 
@@ -32,7 +32,7 @@ The question is kept like the one before saving or deleting a [routine](routines
 
 - A yes is read a second time, with exactly this entry. Only if that finds a clear yes, and the entry still reads the same, is it deleted.
 - After a no, Pebbo says "Okay, das bleibt." If the answer is unclear or could not be checked, nothing is deleted and Pebbo asks again. "Vergiss es" or "Vergiss das" on its own is no yes, because it may mean "never mind".
-- "Nein, das mit der Katze" is a new request, and Pebbo asks about that fact. The one it had asked about stays, whatever the action agent and the second reading make of the answer.
+- "Nein, das mit der Katze" is a new request, and Pebbo asks about that fact. The one it had asked about then stays, whatever the action agent and the second reading make of the answer. If the answer shares as many words with both facts, it counts like any other answer, and only a clear yes in the second reading deletes the one Pebbo named.
 - With a goodbye in the same sentence ("Vergiss, dass ich Kaffee trinke, tschüss") the request says more than the fact, and nobody is left to say yes. Pebbo does not ask then. It says that it has forgotten nothing and still needed a yes.
 - A yes from another person, a guest, another phone or an uncertain voice, after a restart, after the end of the conversation or after the person's voice was deleted deletes nothing.
 - Once something else was said, if the question was interrupted, or in a voice conversation if it was not spoken to its end, Pebbo asks once more before a yes counts.
@@ -73,5 +73,5 @@ Pebbo never waits for another decision.
 - Speech recognition often leaves out punctuation, so requests and reasons are told apart without it as far as possible. Where that fails, the fact stays, and sometimes the quotes too: "my knee hurts forget that" sounds like "my kids forget that", and "Meine Adresse vergessen" without "bitte" like "Meine Eltern vergessen".
 - Words are compared, not meanings. A request in English does not find a fact stored in German, unless it is the last one and the sentence only says "that".
 - The question can name a fact that was not meant, because it only goes by shared words. Then the answer is no.
-- Two things are deleted at once although they may be meant differently: "Ich trinke keinen Kaffee mehr" can be about this evening only, and two people or things with the same name are the same words. Pebbo's answer names what it deleted.
+- Some things are deleted at once although they may be meant differently: "Ich trinke keinen Kaffee mehr" can be about this evening only, and two people or things with the same name are the same words. "Forget that, I drink coffee" without its comma reads like "Forget that I drink coffee". Pebbo's answer names what it deleted.
 - If one sentence asks to forget several things, only one question is open at a time. Pebbo asks about one of them, and the others need another request.

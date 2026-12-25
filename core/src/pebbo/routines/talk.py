@@ -1,7 +1,7 @@
 """What one conversation waits for an answer to, and the routine meant by "sie".
 
-Pebbo asks whether to save or delete a routine, and whether to forget a fact when it is not certain which
-one is meant (decision 167). There is one open question at a time, and a new one takes its place.
+Pebbo asks whether to save or delete a routine, and whether to forget a fact unless the request itself names
+it in full (decision 167). There is one open question at a time, and a new one takes its place.
 
 A yes is only worth something as the answer to a question. Pebbo keeps the question it asked in
 the conversation it asked it in, one voice conversation or the chat of one phone, and in memory
