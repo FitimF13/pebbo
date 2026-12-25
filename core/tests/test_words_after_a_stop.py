@@ -21,7 +21,7 @@ from pebbo.tools.mcp import DONE
 from pebbo.tools.registry import VOICE_UNSURE
 from pebbo.voice import pipeline
 from pebbo.voice.models import HeardFrame
-from pebbo.voice.speech_order import _SPEECH
+from pebbo.voice.speech_order import _SPEECH, check_order
 
 __all__ = ["play"]  # A fixture.
 
@@ -39,10 +39,9 @@ class Overlap:
         self.stop = self.words = ""
         self._sorting, self._interrupted = asyncio.Event(), asyncio.Event()
         self.met = False
-        check = pipeline.check_order
 
         def watch(user_aggregator: FrameProcessor, *parts: Any) -> None:
-            check(user_aggregator, *parts)
+            check_order(user_aggregator, *parts)
             self._aggregator, self._queue = user_aggregator, user_aggregator.queue_frame
             user_aggregator.add_event_handler("on_before_process_frame", self._before)
             user_aggregator.add_event_handler("on_after_process_frame", self._after)

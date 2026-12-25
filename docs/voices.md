@@ -14,7 +14,7 @@ Pebbo learns only from complete stretches that individually match the person. To
 
 A new speech start cancels the proposal even before another transcript arrives. Pebbo does not yet know the name at speech start, so it records one revision number for all people and voices. All stretches must have the same revision, checked again when saving the proposal. Even an unrelated change to a name or a stored voice can mean the speaker needs to introduce themselves again. This condition applies only to introductions.
 
-A turn that is nobody's for sure is not a guest's. While a voice of the turn is still being recognised, also in the first sentence of a conversation, Pebbo asks to hear the request again and does not claim that it does not know the person (decision 177). Only a voice that was recognised in time as unknown gets the guest's answer.
+A turn that is nobody's for sure is not a guest's. While a voice of the turn is still being recognised, also in the first sentence of a conversation, Pebbo asks to hear the request again and does not claim that it does not know the person (decision 177). The same holds if one stretch of the turn matched a known person on its own, whatever the whole turn sounds like: a clear request followed by a short “bitte” is not a guest's, and the person's part of the conversation goes on. Only a turn whose voices were all recognised in time, none of them as a known person, gets the guest's answer.
 
 ## Late and discarded words
 
@@ -40,7 +40,7 @@ A fact the conversation only forgot is different. If the rules would choose the 
 
 “Forget that I take sugar in my coffee, I drink it without” can lead to two calls in one decision, a correction and a request to forget the sugar, in either order. Once the correction has replaced the sugar, that request is done. It does not go on to the fact that fits its words best now, which would be the one just remembered. A fact that the same decision remembers is deleted only if the request gives its very text, and a similar one, such as coffee with milk, is not deleted in its place. Pebbo then says only that it changed the fact. A request to forget something else in the same decision is carried out as usual (decision 148). If the request comes in a later sentence, it does not delete the new fact either. Pebbo says that it has already replaced the old one, or asks before it forgets the new one ([forgetting and quotes](forgetting.md), decision 167).
 
-Within the same conversation, a request to forget marks the sentence that asked. A later speaker keeps their own quotes. A request from an uncertain voice still stops the use of earlier quotes as a precaution.
+Within the same conversation, a request to forget marks the sentence that asked. A later speaker keeps their own quotes. A request in a turn that is nobody's for sure still stops the use of earlier quotes as a precaution, at once for everyone who was recognised in the turn and for the person the conversation belongs to.
 
 “Forget the last one” refers to the last fact the speaker had Pebbo save before that sentence, in the order things were said ([forgetting and quotes](forgetting.md)). Pebbo names that fact and always asks first. A fact saved for a later sentence is never meant. If the decision on an earlier sentence is still under way when the request is carried out, Pebbo deletes nothing and asks, because an older fact is not what was meant. If the conversation has ended by then, Pebbo deletes nothing and does not ask. Removing someone else leaves that reference intact unless they spoke in between. An edit in the control centre before the request counts as the current wording. A later edit prevents deletion. An in-memory counter distinguishes a new entry even when SQLite reuses the number and the text and timestamp are identical.
 
@@ -70,6 +70,6 @@ SQLite can reuse the number of a removed person. The store keeps an in-memory co
 
 ## Limits
 
-Two voices without a pause produce a single fingerprint. Pebbo cannot distinguish them within that stretch. It can also act only on the words that speech recognition transcribes. Unclear fragments, nearby voices or words still in transit can cost a repeat.
+Two voices without a pause produce a single fingerprint. Pebbo cannot distinguish them within that stretch. It can also act only on the words that speech recognition transcribes. Unclear fragments, nearby voices or words still in transit can cost a repeat. So can a known person and a guest in one turn: Pebbo asks both to say it again, although the guest alone would have been told that Pebbo does not know them. A request to forget in such a turn can also withdraw the quotes of someone who did not ask for it. Their facts stay, and the quotes stay visible in the control centre.
 
 The one-second limit for a call is an estimate. Tests use synthetic voices and real Pipecat aggregation. They do not measure recognition accuracy with people. A voice reset can prevent a reminder up to its first sound. It cannot recall speech already heard, a request already sent to a model or an action already under way.

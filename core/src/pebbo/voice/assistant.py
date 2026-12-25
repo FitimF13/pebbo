@@ -1114,7 +1114,11 @@ class PersonalContext(FrameProcessor):
             self._file_turn(context)
             if self._turn is not None and not leftovers:
                 # Also when the voice was unclear: not using a quote any more is the safe side.
-                withdraw_if_asked(self._state.store, person, self._turn["content"])
+                asking = [self._speaker]
+                if self._unsure and spoken is not None:
+                    asking = [*self._state.may_have_asked(spoken)]
+                for each in asking:
+                    withdraw_if_asked(self._state.store, each, self._turn["content"])
             self._busy = True
             turn = self._gate.begin() if self._gate is not None else self._number + 1
             before, self._number = self._part_before, turn

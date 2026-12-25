@@ -12,12 +12,13 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
-from fake_ollama import fake_ollama
-from test_floor import Play, Scene, ask_for_light
-from test_routine_chat import TEACH, light
+from fake_ollama import Call, fake_ollama
+from test_floor import Play, Scene, ask_for_light, question, teach
+from test_routine_chat import TEACH, YES, light
 from test_turn_speakers import GUEST
 from voice_stage import LIGHT, Stage
 
+from pebbo.routines.tools import SAVE_QUESTION
 from pebbo.tools.mcp import DONE
 from pebbo.tools.registry import ToolContext, ToolResult
 from pebbo.voice import assistant, pipeline, wake
@@ -59,6 +60,49 @@ def test_words_of_someone_else_in_her_turn_switch_nothing(play: Play) -> None:
         await stage.silence()
         assert SWITCH_ON in stage.turns()[-1] and stage.lit() == 0
         await light_goes_on(stage)
+
+    play(scene)
+
+
+async def alex_cuts_in(stage: Stage, *calls: Call, text: str) -> None:
+    """Sara asks something, and Alex speaks before Pebbo has answered her."""
+    thinks = stage.hold("decide")
+    await stage.say(stage.sara.id, "Wie lange dauert mein Quarzlibellenkurs noch?")
+    await stage.while_thinking("decide")
+    stage.does(*calls)
+    await stage.say(stage.alex.id, text)
+    thinks.set()
+
+
+def test_a_direct_change_of_speaker_acts_for_the_second_person_only(play: Play) -> None:
+    async def scene(stage: Stage) -> None:
+        await alex_cuts_in(stage, LIGHT, text="Mach das Küchenlicht an")
+        await stage.until(lambda: stage.lit() == 1)
+        await stage.silence()
+        assert stage.lit() == 1 and stage.played[-1] == DONE
+        prompt = stage.seen[-1]
+        assert "Du sprichst gerade mit Alex" in prompt and "Mach das Küchenlicht an" in prompt
+        assert "Quarzlibellen" not in prompt and "Sara" not in prompt
+
+    play(scene)
+
+
+@pytest.mark.parametrize("between", [False, True], ids=["at once", "after another sentence of hers"])
+def test_the_yes_of_the_second_person_answers_no_question_of_the_first(play: Play, between: bool) -> None:
+    async def scene(stage: Stage) -> None:
+        yes = "Ja, speichere die Routine"  # Said while Pebbo is busy, "Ja" alone starts no turn.
+        release = await teach(stage)
+        release()
+        await stage.until(lambda: question(stage) and not stage.speaking)
+        await stage.silence()
+        if between:
+            await alex_cuts_in(stage, YES, text=yes)
+        else:
+            stage.does(YES)
+            await stage.say(stage.alex.id, yes)
+        await stage.silence()
+        assert stage.routines() == ["draft"] and yes in stage.seen[-1]
+        assert "Quarzlibellen" not in stage.seen[-1] and SAVE_QUESTION not in stage.seen[-1]
 
     play(scene)
 
