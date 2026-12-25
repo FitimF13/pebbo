@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 /** The areas of the control centre in the order of the navigation. */
 export const SECTION_GROUPS = {
   household: ['people', 'memories', 'reminders'],
-  everyday: ['routines', 'calendar'],
+  everyday: ['approvals', 'routines', 'calendar'],
   connections: ['devices', 'integrations', 'compute', 'instances'],
 } as const;
 

@@ -122,10 +122,28 @@ describe('waking up', () => {
   });
 });
 
+test('captions hold the turns Pebbo took up and its sentences, and nothing else that was heard', async () => {
+  mockVoice();
+  const pebbo = await wake();
+  says('user-transcription', { text: 'Zimtstern Vorrat', final: true });
+  says('bot-tts-text', { text: 'Zimtstern Vorrat' });
+  expect(pebbo.current).toMatchObject({ heard: '', says: '' });
+  says('server-message', { type: 'heard', text: 'Wie viele Saturnringe gibt es?' });
+  says('bot-llm-started');
+  says('server-message', { type: 'says', text: 'Sieben' });
+  says('server-message', { type: 'says', text: 'Hauptringe!' });
+  expect(pebbo.current).toMatchObject({ heard: 'Wie viele Saturnringe gibt es?', says: 'Sieben Hauptringe!' });
+  // The next turn takes the place of the last one, and its answer starts anew.
+  says('server-message', { type: 'heard', text: 'Danke' });
+  says('bot-llm-started');
+  expect(pebbo.current).toMatchObject({ heard: 'Danke', says: '' });
+});
+
 test('a lost connection is a failure, and a muted microphone stays muted afterwards', async () => {
   mockVoice();
   const pebbo = await wake();
-  says('user-transcription', { text: 'Hallo', final: true });
+  says('server-message', { type: 'heard', text: 'Hallo' });
+  expect(pebbo.current.heard).toBe('Hallo');
   act(() => pebbo.current.toggleMute());
   act(() => FakePeer.last.breakOff());
   expect(pebbo.current).toMatchObject({ status: 'error', problem: 'lost', heard: '', muted: true });

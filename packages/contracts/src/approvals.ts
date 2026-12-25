@@ -1,7 +1,7 @@
 /**
- * Approvals on the phone (`/api/app/approvals`, see core/src/pebbo/approvals and docs/approvals.md):
- * the calls that wait for a person, and what became of those closed in the last 24 hours. The core
- * decides who sees, approves and ends a request. core/tests/test_app_contracts.py holds these types
+ * Approvals on the phone (`/api/app/approvals`) and in the control centre (`/api/control/approvals`),
+ * see core/src/pebbo/approvals and docs/approvals.md: the calls that wait for a person, and what
+ * became of those closed in the last 24 hours. The core decides who sees, approves and ends a request. core/tests/test_app_contracts.py holds these types
  * against its real answers.
  */
 
@@ -24,7 +24,7 @@ export interface ApprovalTarget {
 }
 
 /**
- * `GET /api/app/approvals` lists the waiting requests first and the newest first in each part. Keep
+ * What both routes send. The phone's `GET /api/app/approvals` lists the waiting requests first and the newest first in each part. Keep
  * that order: `id` is drawn at random, says nothing about age and holds only for this installation.
  */
 export interface AppApproval {
@@ -50,14 +50,14 @@ export interface AppApproval {
   created_at: number;
   expires_at: number;
   decided_at: number | null;
-  /** What this phone's person may do right now. The core checks it again with the decision. */
+  /** What this phone's person, or the owner in the control centre, may do right now. The core checks it again with the decision. */
   can_approve: boolean;
   /** Turn it down, or withdraw it if they asked for it themselves. */
   can_deny: boolean;
 }
 
 /**
- * `POST /api/app/approvals/{id}` answers with the request as it is afterwards. 404: not there, or not
+ * `POST` to one request (`/api/app/approvals/{id}`) answers with the request as it is afterwards. 404: not there, or not
  * this person's to see. 403: not theirs to approve. 409: no longer waiting.
  */
 export interface ApprovalDecision {

@@ -226,7 +226,10 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
     without waiting.
 
     ``own_voice`` tells whether a transcript is only Pebbo's own voice, whose words count for
-    nothing of this. ``on_stop`` is told the sentence that ended the conversation, after it
+    nothing of this. ``overheard`` tells whether a transcript holds something Pebbo said to one
+    person besides other words. Nobody knows who said its name then, so it does not wake Pebbo.
+
+    ``on_stop`` is told the sentence that ended the conversation, after it
     ended. Nothing said to a sleeping Pebbo gets there. A stop word said to a sleeping Pebbo goes
     to ``on_stop_again``: it has nothing to stop and wakes nothing, but whoever still waits whether
     the sentence that ended the conversation goes on learns that it was said once more.
@@ -241,6 +244,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         timeout: float,
         fragment_seconds: float = 4.0,
         own_voice: Callable[[str], bool] = lambda _text: False,
+        overheard: Callable[[str], bool] = lambda _text: False,
         on_stop: Callable[[str], object] = lambda _text: None,
         on_stop_again: Callable[[str], object] = lambda _text: None,
         on_dropped: Callable[[bool], None] | None = None,
@@ -250,7 +254,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
         on_new_call: Callable[[], None] = lambda: None,
     ) -> None:
         super().__init__(phrases=["hey pebbo"], timeout=timeout)
-        self._own_voice = own_voice
+        self._own_voice, self._overheard = own_voice, overheard
         self._on_stop, self._on_stop_again = on_stop, on_stop_again
         self._on_dropped = on_dropped
         self._owes, self._changes_nothing = owes, changes_nothing
@@ -359,7 +363,7 @@ class PebboWakeStrategy(WakePhraseUserTurnStartStrategy):
 
     def _calls(self, text: str) -> bool:
         """Whether someone calls Pebbo with ``text``, alone or together with the fragment before it."""
-        if self._own_voice(text):
+        if self._own_voice(text) or self._overheard(text):
             return False
         now = time.monotonic()
         recent = self._fragment if now - self._fragment_at <= self._fragment_seconds else ""

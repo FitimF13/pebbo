@@ -37,8 +37,8 @@ from pebbo.timers import (
 from pebbo.tools import builtin_tools
 from pebbo.tools.registry import ToolContext, ToolRegistry, ToolResult
 from pebbo.tools.timers import NOT_HERE, NOT_IN_A_ROUTINE
+from pebbo.voice import backchannel, pipeline, timer_stop
 from pebbo.voice import floor as floor_rules
-from pebbo.voice import pipeline, timer_stop
 from pebbo.voice.assistant import LEFT_UNDONE
 from pebbo.voice.floor import Floor
 from pebbo.voice.honesty import HonestSpeech, claims_action
@@ -1642,7 +1642,7 @@ def model_calls(stage: Stage) -> int:
 
 async def faded() -> None:
     """Speech that begins right after a sentence of Pebbo's may hold its echo. Let that moment pass."""
-    await asyncio.sleep(0.8)
+    await asyncio.sleep(backchannel._PRIVATE_FADES_SECONDS + 0.3)
 
 
 async def awake_again(stage: Stage) -> None:
@@ -1683,6 +1683,45 @@ def test_stop_the_timer_stops_pebbo_as_always_and_cancels_the_timer_without_a_mo
         assert stage.announced == (1 if stage.wake else 2)
 
     play(scene)
+
+
+@pipeline_tests
+@pytest.mark.parametrize(
+    ("told", "late", "runs_on"),
+    [
+        pytest.param("Timer abbrechen", False, True, id="a request in time"),
+        pytest.param("Timer stopp", False, True, id="a stop in time"),
+        # A stop word is compared for longer with everything Pebbo said.
+        pytest.param("Timer stopp", True, True, id="a late stop"),
+        pytest.param("Timer abbrechen", True, False, id="a late request"),
+    ],
+)
+def test_the_echo_of_a_reminder_about_the_timer_leaves_it_running(
+    play_by_the_clock: Play, told: str, late: bool, runs_on: bool
+) -> None:
+    """A request in an echo that begins too late to be known is a guest's, and a guest may cancel
+    a timer. That is a documented limit (``docs/delivery.md``), not something wanted."""
+
+    async def scene(stage: Stage, local: Noted, time: Time) -> None:
+        assert local.start(300)[0] == "started"
+        stage.clock.stop()
+        said = stage.remind(f"Sara, ich soll dich erinnern: {told}.")
+        assert await said == "played"
+        await stage.until(lambda: not stage.speaking)
+        # The loudspeaker plays behind. The model would cancel the timer, if it were asked.
+        stage.does(("cancel_timer", {}))
+        before = model_calls(stage)
+        await stage.clock.advance(backchannel.PRIVATE_GONE_SECONDS if late else 1.0)
+        await stage.say(GUEST, told)
+        await stage.settle()
+        await stage.clock.advance(1.3)
+        await local.decided()
+        await stage.silence()
+        assert local.status() == ([(300, 300.0)] if runs_on else [])
+        if runs_on:
+            assert local.told == [] and model_calls(stage) == before and stage.played == []
+
+    play_by_the_clock(scene)
 
 
 @pipeline_tests
