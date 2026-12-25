@@ -13,13 +13,13 @@ const household = {
     { id: 1, name: 'Alex', role: 'owner', voice_enabled: true, voice_samples: 3 },
     { id: 2, name: 'Sara', role: 'adult', voice_enabled: true, voice_samples: 0 },
   ],
-  '/voice-claims': [{ id: 7, claimed_name: 'Sara', person_id: 2, created_at: 0 }],
+  '/voice-claims': [{ id: 7, claimed_name: 'Sara', person_id: 2, created_at: 0, outdated: false }],
   '/memories': [
-    { id: 5, person_id: 1, kind: 'fact', text: 'Mag Kaffee ohne Zucker', source: 'said', created_at: 0 },
-    { id: 6, person_id: 1, kind: 'fact', text: 'Bruder heisst Leon', source: 'learned', created_at: 0 },
-    { id: 7, person_id: 1, kind: 'summary', text: 'Alex mag Zucker.', source: 'summary', created_at: 0 },
-    { id: 8, person_id: 1, kind: 'summary', text: 'Alex sagte: «Ich gehe ins Kino.»', source: 'quoted', created_at: 0 },
-    { id: 10, person_id: 1, kind: 'summary', text: 'Alex sagte: «Ich mag Tee.»', source: 'withdrawn', created_at: 0 },
+    { id: 5, person_id: 1, kind: 'fact', text: 'Mag Kaffee ohne Zucker', source: 'said', created_at: 0, outdated: false },
+    { id: 6, person_id: 1, kind: 'fact', text: 'Bruder heisst Leon', source: 'learned', created_at: 0, outdated: false },
+    { id: 7, person_id: 1, kind: 'summary', text: 'Alex mag Zucker.', source: 'summary', created_at: 0, outdated: false },
+    { id: 8, person_id: 1, kind: 'summary', text: 'Alex sagte: «Ich gehe ins Kino.»', source: 'quoted', created_at: 0, outdated: false },
+    { id: 10, person_id: 1, kind: 'summary', text: 'Alex sagte: «Ich mag Tee.»', source: 'withdrawn', created_at: 0, outdated: false },
   ],
   '/reminders': [
     { id: 9, person_id: 1, text: 'Paket mitnehmen', due_at: new Date(2030, 0, 2, 7, 30).getTime() / 1000, due_text: 'morgen um 07:30' },
@@ -51,7 +51,7 @@ test('suggests nobody for a voice it does not know and assigns it only after a c
   const silent = { id: 3, name: 'Noah', role: 'adult', voice_enabled: false, voice_samples: 0 };
   const core = mockCore({
     '/people': [...household['/people'], silent],
-    '/voice-claims': [{ id: 8, claimed_name: 'Mia', person_id: null, created_at: 0 }],
+    '/voice-claims': [{ id: 8, claimed_name: 'Mia', person_id: null, created_at: 0, outdated: false }],
   });
   open();
   const choice = (await screen.findByLabelText('Person auswählen')) as HTMLSelectElement;
@@ -74,11 +74,30 @@ test('cannot confirm a voice for someone who turned voice recognition off', asyn
   expect(button('Ablehnen')).toBeDefined();
 });
 
+test.each([
+  ['a person whose recognition is off', 2],
+  ['nobody', null],
+])('a request of an earlier version that names %s can only be rejected, and says why', async (_, person_id) => {
+  const core = mockCore({
+    '/people': household['/people'].map((person) => ({ ...person, voice_enabled: person.id !== 2 })),
+    '/voice-claims': [{ id: 3, claimed_name: 'Sara', person_id, created_at: 0, outdated: true }],
+  });
+  open();
+  const request = within(await screen.findByRole('region', { name: 'Neue Stimmen' }));
+  expect(request.getByText(/stammt aus einer früheren Version/)).toBeDefined();
+  // Nothing sends the owner on a detour that ends in a refusal.
+  expect(request.queryByText(/Schalte sie zuerst|noch nicht eingeladen|Ordne die Stimme/)).toBeNull();
+  expect(request.queryByRole('combobox')).toBeNull();
+  expect(request.getAllByRole('button').map((action) => action.textContent)).toEqual(['Ablehnen']);
+  fireEvent.click(button('Ablehnen'));
+  await core.received('DELETE', '/voice-claims/3');
+});
+
 test('a double click does not decide about the next voice', async () => {
   vi.useFakeTimers();
   const claims = [
-    { id: 7, claimed_name: 'Sara', person_id: 2, created_at: 0 },
-    { id: 8, claimed_name: 'Alex', person_id: 1, created_at: 0 },
+    { id: 7, claimed_name: 'Sara', person_id: 2, created_at: 0, outdated: false },
+    { id: 8, claimed_name: 'Alex', person_id: 1, created_at: 0, outdated: false },
   ];
   const core = mockCore({
     ...household,
@@ -166,6 +185,35 @@ test('turning recognition off without a stored voice needs no question', async (
   open();
   fireEvent.click(await screen.findByRole('switch', { name: 'An der Stimme erkennen: Sara' }));
   await core.received('PATCH', '/people/2', { voice_enabled: false });
+});
+
+describe('taking a voice back while a new voice waits for a profile', () => {
+  const WARNING = /ohne Profil, deren Anfrage noch offen ist, müssen sich danach noch einmal vorstellen/;
+  const nameless = { id: 8, claimed_name: 'Mia', person_id: null, created_at: 0, outdated: false };
+  const named = { ...nameless, claimed_name: 'Sara', person_id: 2 };
+  const ways = ['Stimme vergessen: Alex', 'Entfernen: Sara', 'An der Stimme erkennen: Alex'];
+
+  async function ask(way: string, claims: unknown[]) {
+    mockCore({ ...household, '/voice-claims': claims });
+    open();
+    await screen.findByText('Stimme bekannt · 3 Proben');
+    fireEvent.click(screen.queryByRole('switch', { name: way }) ?? button(way));
+    return screen.getByRole('alertdialog').textContent;
+  }
+
+  test.each(ways)('%s says that the new voice has to introduce itself again', async (way) => {
+    expect(await ask(way, [named, nameless])).toMatch(WARNING);
+  });
+
+  test.each(ways)('%s says nothing about it without such a request', async (way) => {
+    expect(await ask(way, [named, { ...nameless, outdated: true }])).not.toMatch(WARNING);
+  });
+
+  test('turning recognition off asks even without a stored voice, but names none', async () => {
+    const text = await ask('An der Stimme erkennen: Sara', [nameless]);
+    expect(text).toMatch(WARNING);
+    expect(text).not.toContain('gespeicherte Stimme');
+  });
 });
 
 test('invites people', async () => {

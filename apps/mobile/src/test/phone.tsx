@@ -2,7 +2,7 @@
  * A phone for the screen tests: the whole app on react-native-web, with a synthetic Pebbo behind
  * `fetch`, stores in memory and stand-ins for the native parts. Import it before the app.
  */
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { AccessibilityInfo, Alert, Linking, type AlertButton } from 'react-native';
 import { afterEach, vi } from 'vitest';
 import type { AppMemory, AppNotification, AppReminder } from '@pebbo/contracts';
@@ -200,6 +200,16 @@ export function onceShown(label: string, action: () => void): void {
   });
   observer.observe(document.body, { attributes: true, childList: true, subtree: true });
 }
+
+export const button = (name: string) => screen.getByRole('button', { name });
+export const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+export const openTab = (name: string) => fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${name}`) }));
+
+/** Let everything that has arrived take effect, before checking that nothing happened. */
+export const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+
+/** The link in the QR code of the synthetic Pebbo. */
+export const QR = 'pebbo://pair?address=http://192.168.1.20:8100&code=042817';
 
 /** What the screen reader was asked to say. */
 export const announced: string[] = [];
