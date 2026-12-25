@@ -96,7 +96,7 @@ What the core cannot do: take back sound that already left it. If the network wa
 Other limits that remain:
 
 - **An answer can get lost.** If the connection ends after a tool ran, the light is on but nobody hears so, and the next connection does not say it later. Someone who then asks again has it done a second time.
-- **An open approval** of a removed body stays in the list until someone decides it or it expires, after five minutes at the latest. A yes makes it invalid and nothing runs.
+- **An open approval** of a removed body stays in the list until someone decides it or it expires, after five minutes at the latest. A yes makes it invalid and nothing runs. The app then says that the body is no longer paired.
 - **The database is asked for every packet of sound.** A query took 0.16 ms on average (99 % under 0.5 ms) for one body after another on a Windows PC, with eight paired bodies and a database file on an SSD. With several bodies speaking at once and a busy database it was not measured.
 - **The limit for unprocessed sound** was tested with stand-ins only, not yet with the real speech recognition and voice. Whether slow recognition can reach it in an ordinary conversation is open.
 

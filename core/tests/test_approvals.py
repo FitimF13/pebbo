@@ -624,7 +624,7 @@ def test_an_approval_covers_only_what_was_asked_for(
     change(world, {"sara": sara, "jonas": jonas})
     after = world.decide(approval, by=sara)
 
-    assert (after.status, after.arguments) == ("invalid", {})
+    assert (after.status, after.outcome, after.arguments) == ("invalid", why, {})
     assert world.home.calls == [] and world.log()[-1] == ("invalid", why)
     assert world.refused(approval, by=sara) == "closed"
 
@@ -1602,7 +1602,7 @@ def test_a_request_ends_with_the_pairing_of_the_phone_it_came_from(
     give_phone(world.store, jonas, 2)
     after = world.decide(approval.id, by=sara)
 
-    assert after.status == "invalid" and world.log()[-1] == ("invalid", "pairing")
+    assert (after.status, after.outcome) == world.log()[-1] == ("invalid", "pairing")
     assert world.home.calls == []
     # While the pairing stands, the same request runs.
     asked["pairing"] = pairing_of(jonas, 2)
@@ -1627,8 +1627,9 @@ def test_a_request_ends_with_the_pairing_of_the_body_it_came_from(
     world.store.remove_device(body)
     again, other = pair(2)
     assert again == body, "another body has the number now"
-    assert world.decide(lost, by=sara).status == "invalid"
-    assert world.log()[-1] == ("invalid", "pairing") and world.home.calls == []
+    ended = world.decide(lost, by=sara)
+    assert (ended.status, ended.outcome) == world.log()[-1] == ("invalid", "pairing")
+    assert world.home.calls == []
 
     # Which connection the body has at the moment does not matter, the owner decides on the call.
     assert world.decide(held(world.call(ON, LOCK, person=jonas, pairing=other)), by=sara).status == "done"

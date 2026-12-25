@@ -376,15 +376,21 @@ class ApprovalBook:
             )
 
     def close(
-        self, approval_id: int, status: Status, now: float, decided_by: int | None = None, via: str = ""
+        self,
+        approval_id: int,
+        status: Status,
+        now: float,
+        decided_by: int | None = None,
+        via: str = "",
+        outcome: str = "",
     ) -> bool:
         """End a waiting approval without running it. ``False`` if it was no longer waiting."""
         with self._lock, self._db:
             return (
                 self._db.execute(
                     "UPDATE approvals SET status = ?, arguments = '{}', decided_at = ?, decided_by = ?, "
-                    "decided_via = ? WHERE id = ? AND status = 'pending'",
-                    (status, now, decided_by, via, approval_id),
+                    "decided_via = ?, outcome = ? WHERE id = ? AND status = 'pending'",
+                    (status, now, decided_by, via, outcome, approval_id),
                 ).rowcount
                 > 0
             )

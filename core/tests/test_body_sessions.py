@@ -1999,7 +1999,8 @@ def test_an_approval_to_play_ends_with_the_body_and_outlasts_a_reconnect(
         [waiting] = players.approvals.visible(None)
         decided = await players.approvals.decide(waiting.id, True, by=None, via="control centre")
         stands = ending in ("replaced", "hung up")
-        assert decided.status == ("done" if stands else "invalid")
+        # The app says why from the outcome.
+        assert (decided.status, decided.outcome) == (("done", "done") if stands else ("invalid", "pairing"))
         assert ("pairing" in [entry.detail for entry in players.approvals.audit()]) is not stands
         assert len(players.sent) == (1 if stands else 0)
         await leave(home)

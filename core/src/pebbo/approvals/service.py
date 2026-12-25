@@ -369,7 +369,7 @@ class Approvals:
         actor, requester = self.store.person(approval.actor_id), self.store.person(approval.requester_id)
         problem = self._changed(approval, tool, listed, devices, decider, actor, requester)
         if problem or tool is None or actor is None or requester is None:
-            if not self.book.close(approval.id, "invalid", self._now(), decider.id, via):
+            if not self.book.close(approval.id, "invalid", self._now(), decider.id, via, problem):
                 raise ApprovalError("closed")
             self._log("invalid", approval, person_id=decider.id, via=via, detail=problem)
             return self._closed(approval.id)
