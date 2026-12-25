@@ -117,10 +117,12 @@ def download(url: str, target: Path) -> None:
     import shutil
     import urllib.request
 
+    from pebbo import files
+
     if not url.startswith("https://"):
         raise ValueError("Models are only downloaded over HTTPS.")
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(target.suffix + ".part")
     with urllib.request.urlopen(url, timeout=120) as response, partial.open("wb") as file:  # noqa: S310
         shutil.copyfileobj(response, file)
-    partial.replace(target)
+    files.replace(partial, target)

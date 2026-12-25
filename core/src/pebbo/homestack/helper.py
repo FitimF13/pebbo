@@ -17,14 +17,12 @@ import json
 import secrets
 import time
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
-from pebbo.homestack.container.snapshot import PERMIT, PERMIT_NAME, give_up, permit_details, taken_by
+from pebbo import files
+from pebbo.homestack.container.snapshot import PERMIT, PERMIT_NAME, permit_details, remove, taken_by
 from pebbo.homestack.layout import publish
-
-# Windows refuses to create a folder for a moment while one of the same name is being removed.
-_ATTEMPTS = 25
-_PAUSE = 0.2
 
 
 @dataclass(frozen=True)
@@ -78,29 +76,24 @@ def withdraw(directory: Path) -> list[Permit]:
     Raises:
         OSError: A permit cannot be taken back, so its container may still begin.
     """
+    patience = files.Patience()
     for permit in left(directory):
         if permit.begun:
             continue
         path = permit.path
-        for attempt in range(_ATTEMPTS):
-            if attempt:
-                time.sleep(_PAUSE)
-            try:
-                taken_by(path).mkdir(mode=0o700)
-            except FileExistsError:
-                break  # Its container began, or an earlier command was ended right here.
-            except PermissionError:
-                continue
-            with contextlib.suppress(OSError):  # As long as the folder is there, nothing can begin.
-                give_up(path)
-            break
-        else:
-            raise PermissionError
+        try:
+            # Refused on Windows for a moment while a folder of the same name is being removed.
+            files.patiently(partial(taken_by(path).mkdir, mode=0o700), patience)
+        except FileExistsError:
+            continue  # Its container began, or an earlier command was ended right here.
+        with contextlib.suppress(OSError):  # As long as the folder is there, nothing can begin.
+            files.patiently(partial(remove, path), patience)
     return left(directory)
 
 
 def clear(permits: list[Permit]) -> None:
     """Remove the permits of containers that are known to have ended."""
+    patience = files.Patience()
     for permit in permits:
         with contextlib.suppress(OSError):
-            give_up(permit.path)
+            files.patiently(partial(remove, permit.path), patience)

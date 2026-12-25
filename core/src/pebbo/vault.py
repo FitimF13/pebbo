@@ -45,6 +45,8 @@ from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from pebbo import files
+
 KEY_DIR = "keys"
 KEY_FILE = "keyring.json"
 VERSION = 1
@@ -227,9 +229,9 @@ def load_keyring(key_dir: Path) -> Keyring | None:
     return Keyring.parse(document)
 
 
-def create_keyring(key_dir: Path) -> Keyring:
+def create_keyring(key_dir: Path, patience: files.Patience | None = None) -> Keyring:
     """Give an instance its first key, unless another process just did. Never replaces a file."""
-    return _write_new(key_dir, Keyring.generate())
+    return _write_new(key_dir, Keyring.generate(), patience)
 
 
 def export_keyring(key_dir: Path) -> bytes | None:
@@ -266,10 +268,12 @@ def replace_keyring(key_dir: Path, keyring: Keyring) -> None:
     target = key_dir / KEY_FILE
     temporary = _temporary(key_dir, keyring)
     try:
-        os.replace(temporary, target)
+        files.replace(temporary, target)
         sync_directory(key_dir)
-    except OSError:
+    except BaseException as error:  # Also when the command is stopped while it waits.
         temporary.unlink(missing_ok=True)
+        if not isinstance(error, OSError):
+            raise
         raise VaultError("The new key could not be saved.") from None
 
 
@@ -286,15 +290,12 @@ def _temporary(key_dir: Path, keyring: Keyring) -> Path:
     return Path(name)
 
 
-def _write_new(key_dir: Path, keyring: Keyring) -> Keyring:
+def _write_new(key_dir: Path, keyring: Keyring, patience: files.Patience | None = None) -> Keyring:
     """Create the key file completely or not at all. Returns the keyring that is in place then."""
     temporary = _temporary(key_dir, keyring)
     target = key_dir / KEY_FILE
     try:
-        if sys.platform == "win32":
-            os.rename(temporary, target)  # Fails on Windows if the target exists.
-        else:
-            os.link(temporary, target)  # A rename would silently replace the target here.
+        files.give_name(temporary, target, patience)
     except FileExistsError:
         existing = load_keyring(key_dir)
         if existing is None:
@@ -617,7 +618,9 @@ class Vault:
             if stored:
                 return None  # Unencrypted values from before: encrypted together by an explicit migration.
             assert self._key_dir is not None  # noqa: S101 - a database in memory always has a keyring
-            keyring = self._keyring = create_keyring(self._key_dir)
+            # Not a moment of waiting for a program that has the new file open: this holds the lock of
+            # the store, which the event loop needs as well. The owner can store the value again.
+            keyring = self._keyring = create_keyring(self._key_dir, files.Patience(0))
         elif not sealed <= keyring.ids:
             # A new value under this key would be lost once the right key is back.
             raise WrongKey

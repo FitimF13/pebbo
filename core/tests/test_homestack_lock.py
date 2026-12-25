@@ -744,7 +744,7 @@ def test_a_permit_that_cannot_be_taken_back_keeps_the_services_stopped(
             raise PermissionError("synthetic")
         real(self, mode, parents, exist_ok)
 
-    monkeypatch.setattr(helper, "_PAUSE", 0.0)
+    monkeypatch.setattr("pebbo.files.WAITS", False)  # A refusal that lasts.
     monkeypatch.setattr(Path, "mkdir", refused)
     with pytest.raises(HomeStackError, match="cannot make sure that it does not begin after all") as raised:
         home.here.start(home.data)

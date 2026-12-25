@@ -37,8 +37,12 @@ DATA_DIRECTORIES = ("homeassistant", "music-assistant")
 SKIPPED = ("music-assistant/.cache",)
 BACKUPS = "backups"
 REPLACED = "replaced"
-# How long the folders wait to be moved, once for the restore and once for undoing it.
+# This tool runs without the rest of Pebbo, so it has its own copy of the wait in ``pebbo.files``. It
+# waits on every system: in the container a refusal of Windows cannot be told from any other.
+# How long a snapshot waits for its name, and the folders to be moved, once for the restore and once
+# for undoing it.
 MOVE_SECONDS = 10.0
+_MOVE_PAUSE = 0.1
 SUFFIX = ".tar.gz"
 _BINARY = getattr(os, "O_BINARY", 0)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
@@ -48,7 +52,9 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 PERMIT = ".helper-"
 PERMIT_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16}")
 TAKEN = ".taken"
+# How often a permit is tried, and how long the tool waits in between: about five seconds.
 _ATTEMPTS = 25
+_PERMIT_PAUSE = 0.2
 
 
 class SnapshotError(Exception):
@@ -88,22 +94,27 @@ def taken_by(permit: Path) -> Path:
     return permit.with_name(permit.name + TAKEN)
 
 
-def give_up(permit: Path) -> None:
+def remove(permit: Path) -> None:
     """Remove a permit that this program decided about.
 
     The file goes first, and the folder stays if that fails: without the folder, a file that is
     still there could be used.
+    """
+    permit.unlink(missing_ok=True)
+    taken_by(permit).rmdir()
+
+
+def give_up(permit: Path) -> None:
+    """Remove a permit, also while another program looks at it.
 
     Windows deletes no file that another program has open, such as one that asks for the status. That
     mostly lasts for a moment, so this waits for it. One that is still refused at the end raises.
     """
     for attempt in range(_ATTEMPTS):
         if attempt:
-            time.sleep(0.2)
+            time.sleep(_PERMIT_PAUSE)
         try:
-            permit.unlink(missing_ok=True)
-            taken_by(permit).rmdir()
-            return
+            return remove(permit)
         except PermissionError:
             if attempt == _ATTEMPTS - 1:
                 raise
@@ -117,7 +128,7 @@ def claim(root: Path, name: str) -> Path:
     permit = root / (PERMIT + name)
     for attempt in range(_ATTEMPTS):
         if attempt:
-            time.sleep(0.2)
+            time.sleep(_PERMIT_PAUSE)
         try:
             taken_by(permit).mkdir(mode=0o700)
         except FileExistsError:
@@ -185,7 +196,7 @@ def create(root: Path, name: str) -> Path:
                 archive.add(root / directory, arcname=directory, filter=_kept)
         _require_source(root)
         os.chmod(partial, 0o600)
-        os.replace(partial, target)
+        move(partial, target, time.monotonic() + MOVE_SECONDS)
     finally:
         partial.unlink(missing_ok=True)
     return target
@@ -207,11 +218,12 @@ def _check_archive(archive: tarfile.TarFile) -> None:
 
 
 def move(source: Path, target: Path, until: float) -> None:
-    """Move a directory, and wait until the monotonic time ``until`` for whoever still reads in it.
+    """Move a file or directory, and wait until the monotonic time ``until`` for whoever reads it.
 
-    On a disk of Windows a directory cannot be moved while another program, such as a virus
-    scanner, has a file in it open. That mostly lasts for a moment, right after the files were
-    written. A refused move changes nothing. One that is still refused at the end raises.
+    On a disk of Windows neither a file that another program has open, such as a virus scanner, nor
+    a directory with such a file in it can be moved. That mostly lasts for a moment, right after the
+    files were written. A refused move changes nothing. One that is still refused at the end raises,
+    and so does one whose target appeared meanwhile.
     """
     while True:
         try:
@@ -220,7 +232,9 @@ def move(source: Path, target: Path, until: float) -> None:
         except PermissionError:
             if time.monotonic() >= until:
                 raise
-        time.sleep(0.1)
+            time.sleep(_MOVE_PAUSE)
+            if os.path.lexists(target):
+                raise
 
 
 def restore(root: Path, name: str, stamp: str) -> list[str]:

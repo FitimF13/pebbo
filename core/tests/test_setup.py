@@ -168,6 +168,7 @@ def test_a_settings_file_is_replaced_later_or_stays_as_it_was(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusals: int | None
 ) -> None:
     """The same on every system: a refusal that passes, and one that does not."""
+    monkeypatch.setattr("pebbo.files.WAITS", True)
     file = settings.load(tmp_path).changed({"port": "8300"})
     file.save()
     replace = os.replace
@@ -181,7 +182,7 @@ def test_a_settings_file_is_replaced_later_or_stays_as_it_was(
 
     monkeypatch.setattr(os, "replace", busy)
     if refusals is None:
-        monkeypatch.setattr(settings, "REPLACE_SECONDS", 0.5)
+        monkeypatch.setattr("pebbo.files.WAITS", False)
     changed = file.changed({"port": "8301"})
     with contextlib.nullcontext() if refusals else pytest.raises(PermissionError):
         changed.save()

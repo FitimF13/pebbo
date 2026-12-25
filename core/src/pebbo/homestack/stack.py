@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from pebbo import files
 from pebbo.homestack import docker as engine
 from pebbo.homestack import helper, images, layout, lock
 from pebbo.homestack.browser import problems as browser_problems
@@ -213,9 +214,12 @@ def _write_secret(path: Path, text: str) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     partial = path.with_name(path.name + ".partial")
     descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as file:
-        file.write(text)
-    os.replace(partial, path)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
+        files.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)  # Still there only after a failure.
 
 
 def _proxies(described: dict[str, Any]) -> list[str]:

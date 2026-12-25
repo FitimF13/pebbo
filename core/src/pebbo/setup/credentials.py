@@ -38,7 +38,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
 
-from pebbo import restored, vault
+from pebbo import files, restored, vault
 from pebbo.setup.install import DATABASE, prepare
 from pebbo.setup.report import Item, Report, command, shell_path
 
@@ -275,7 +275,8 @@ def _migrate(database: Path, report: Report) -> None:
             return
         if state.plain:
             try:
-                backup = snapshot(database, BEFORE_ENCRYPTION, db)
+                patience = files.Patience()  # One for the copy and the key: the database is locked.
+                backup = snapshot(database, BEFORE_ENCRYPTION, db, patience)
             except vault.VaultError as error:
                 report.items.append(Item("backup", "failed", str(error)))
                 return
@@ -284,7 +285,7 @@ def _migrate(database: Path, report: Report) -> None:
             report.notes.append(
                 f"The copy holds the credentials unencrypted. Delete it when you no longer need it: {backup}"
             )
-            keyring = vault.load_keyring(key_dir) or vault.create_keyring(key_dir)
+            keyring = vault.load_keyring(key_dir) or vault.create_keyring(key_dir, patience)
             # In the same transaction: from now on the file is known to need rewriting.
             db.execute(f"CREATE TABLE IF NOT EXISTS {vault.RESIDUE_TABLE} (since REAL)")
             count = _reseal(db, keyring, lambda stored: not vault.is_sealed(stored))
@@ -383,7 +384,12 @@ def _reseal(db: sqlite3.Connection, keyring: vault.Keyring, wanted: Callable[[st
     return count
 
 
-def snapshot(database: Path, label: str, source: sqlite3.Connection | None = None) -> Path:
+def snapshot(
+    database: Path,
+    label: str,
+    source: sqlite3.Connection | None = None,
+    patience: files.Patience | None = None,
+) -> Path:
     """A consistent, checked copy of the database in ``backups``, for this user only.
 
     The copy holds what the database holds, so credentials that are not encrypted in the database
@@ -406,6 +412,7 @@ def snapshot(database: Path, label: str, source: sqlite3.Connection | None = Non
         target, unfinished = _reserve(directory, database, label)
     except OSError:
         raise vault.VaultError("The database could not be copied. Nothing was changed.") from None
+    named = False
     try:
         with closing(vault.read_only(database)) as original, closing(sqlite3.connect(unfinished)) as copy:
             # No journal: a copy that is not finished is thrown away, and nothing else may be left of it.
@@ -418,13 +425,15 @@ def snapshot(database: Path, label: str, source: sqlite3.Connection | None = Non
             same = list(vault.stored_secrets(written)) == expected
         if not (healthy and same):
             raise sqlite3.DatabaseError
-        os.rename(unfinished, target)
+        files.rename(unfinished, target, patience)
+        named = True
         vault.sync_directory(directory)
     except BaseException as error:
         failed = "The database could not be copied. Nothing was changed."
         try:
             unfinished.unlink(missing_ok=True)
-            target.unlink(missing_ok=True)
+            if named:  # Otherwise a file with that name belongs to someone else.
+                target.unlink(missing_ok=True)
         except OSError:
             failed += f" Delete what is left of the copy, it can hold credentials: {unfinished}"
         if isinstance(error, sqlite3.Error | OSError):

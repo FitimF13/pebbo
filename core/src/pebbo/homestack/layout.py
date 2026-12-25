@@ -22,6 +22,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from pebbo import files
 from pebbo.homestack import images, lock
 
 STACK_DIRECTORY = "home-stack"
@@ -123,7 +124,7 @@ def publish(path: Path, text: str) -> None:
             os.fsync(file.fileno())
         if os.path.lexists(path):
             raise FileExistsError(path)
-        partial.rename(path)
+        files.rename(partial, path)
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
@@ -449,18 +450,22 @@ def _prepare(path: Path, text: str, mode: int) -> Path:
     return partial
 
 
-def _write(path: Path, text: str, mode: int) -> None:
-    os.replace(_prepare(path, text, mode), path)
+def _write(path: Path, text: str, mode: int, patience: files.Patience) -> None:
+    prepared = _prepare(path, text, mode)
+    try:
+        files.replace(prepared, path, patience)
+    finally:
+        prepared.unlink(missing_ok=True)
 
 
-def _put(directory: Path, name: str, prepared: Path, stamp: str) -> None:
+def _put(directory: Path, name: str, prepared: Path, stamp: str, patience: files.Patience) -> None:
     """Put a prepared file in its place and keep the one it replaces."""
     target = directory / name
     if target.exists():
         kept = directory / REPLACED / stamp / name
         kept.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(target, kept)
-    os.replace(prepared, target)
+    files.replace(prepared, target, patience)
 
 
 def renew_snapshot_tool(directory: Path, stamp: Callable[[], str]) -> None:
@@ -470,7 +475,11 @@ def renew_snapshot_tool(directory: Path, stamp: Callable[[], str]) -> None:
     """
     text = _script("snapshot.py")
     if _content(directory / SNAPSHOT_TOOL) != text:
-        _put(directory, SNAPSHOT_TOOL, _prepare(directory / SNAPSHOT_TOOL, text, 0o644), f"{stamp()}-tool")
+        prepared = _prepare(directory / SNAPSHOT_TOOL, text, 0o644)
+        try:
+            _put(directory, SNAPSHOT_TOOL, prepared, f"{stamp()}-tool", files.Patience())
+        finally:
+            prepared.unlink(missing_ok=True)
 
 
 def write(directory: Path, settings: Settings, stamp: str, *, data: bool = True) -> list[str]:
@@ -504,19 +513,21 @@ def write(directory: Path, settings: Settings, stamp: str, *, data: bool = True)
     os.chmod(directory / PAGE_DIRECTORY, 0o755)  # noqa: S103 - holds nothing private
     texts = managed_files(settings)
     prepared: dict[str, Path] = {}
+    # One for all files: another command waits for the lock of the installation meanwhile.
+    patience = files.Patience()
     try:
         for name in managed:
             # Read by the containers' unprivileged user.
             prepared[name] = _prepare(directory / name, texts[name], 0o644)
         # The compose file last: it names the scripts, so they are there before it changes.
         for name in sorted(managed, key=lambda name: name == COMPOSE_FILE):
-            _put(directory, name, prepared[name], stamp)
+            _put(directory, name, prepared[name], stamp, patience)
             del prepared[name]
     finally:
         for partial in prepared.values():
             partial.unlink(missing_ok=True)
     for name in seeded:
-        _write(directory / name, seeded_files()[name], 0o644)
+        _write(directory / name, seeded_files()[name], 0o644, patience)
     return [*managed, *seeded]
 
 
@@ -597,9 +608,9 @@ def render(directory: Path, settings: Settings) -> list[str]:
                 raise ValueError(refused)
             if (directory / HOME_ASSISTANT / ".HA_VERSION").exists():
                 raise ValueError(refused)
-        files = {**managed_files(settings), **seeded_files()}
-        for name, text in files.items():
-            _write(directory / name, text, 0o644)
-        return list(files)
+        texts, patience = {**managed_files(settings), **seeded_files()}, files.Patience()
+        for name, text in texts.items():
+            _write(directory / name, text, 0o644, patience)
+        return list(texts)
     finally:
         held.release()

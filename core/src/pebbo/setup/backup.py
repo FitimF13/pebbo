@@ -35,7 +35,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TextIO
 
-from pebbo import archive, restored, settings, vault
+from pebbo import archive, files, restored, settings, vault
 from pebbo.setup import credentials
 from pebbo.setup.home import SetupError
 from pebbo.setup.install import DATABASE, prepare, replace_unusable
@@ -368,7 +368,7 @@ def _renameat2() -> Callable[..., int] | None:
 def rename_new(unfinished: Path, target: Path) -> None:
     """Publish a directory or a file without hard links. Never replace even an empty directory."""
     if sys.platform == "win32":
-        os.rename(unfinished, target)
+        files.rename(unfinished, target)
         return
     _rename_without_links(unfinished, target)
 

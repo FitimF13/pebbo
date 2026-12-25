@@ -79,7 +79,6 @@ import secrets
 import sqlite3
 import ssl
 import stat
-import sys
 import tempfile
 import time
 from collections.abc import Iterable, Iterator
@@ -93,7 +92,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from pebbo import netguard, restored, vault
+from pebbo import files, netguard, restored, vault
 
 IDENTITY_DIR = "identity"
 IDENTITY_FILE = "identity.json"
@@ -719,9 +718,12 @@ def request_change(database: Path, now: float | None = None) -> Change:
             except IdentityError as unwritten:
                 raise _adding(unwritten, "No request is open.") from None
             try:
-                os.replace(temporary, target)
+                files.replace(temporary, target)
             except OSError:
                 raise (unstored if _discard(temporary) else _left(unstored)) from None
+            except BaseException:  # Stopped, for example while it waits.
+                _discard(temporary)
+                raise
             try:
                 vault.sync_directory(directory)
             except OSError:
@@ -789,7 +791,9 @@ def confirm_change(database: Path, code: str, now: float | None = None) -> Ident
         # Before the request is looked for: a repeated attempt finds none and still has to remove
         # the key that the first one could not remove, or say that it is still there.
         _sweep(directory)
-        request = _claim(directory)
+        # One for both steps, because the database stays locked meanwhile.
+        patience = files.Patience()
+        request = _claim(directory, patience)
         try:
             expected, seen = str(request["code"]), str(request["seen"])
             expires_at = float(request["expires_at"])
@@ -818,17 +822,18 @@ def confirm_change(database: Path, code: str, now: float | None = None) -> Ident
             failed: IdentityError | None = None
             try:
                 if seen != "none":
-                    os.replace(temporary, target)
-                elif sys.platform == "win32":
-                    os.rename(temporary, target)  # Fails on Windows if the target exists.
+                    files.replace(temporary, target, patience)
                 else:
-                    os.link(temporary, target)  # A rename would silently replace the target here.
+                    files.give_name(temporary, target, patience)
             except FileExistsError:
                 failed = ChangeRefused("The identity changed after the request. Request the change again.")
             except OSError:
                 failed = IdentityError(
                     "The new identity could not be stored in the data directory. The identity is as it was."
                 )
+            except BaseException:  # Stopped, for example while it waits. The file can hold a key.
+                _discard(temporary)
+                raise
             # Still there after a failure, and as a second name after a link.
             removed = _discard(temporary)
             if failed is not None:
@@ -901,7 +906,7 @@ def _hashed(code: str) -> str:
     return hashlib.sha256(code.strip().lower().encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _claim(directory: Path) -> dict[str, Any]:
+def _claim(directory: Path, patience: files.Patience) -> dict[str, Any]:
     """Take the open request out of the directory, so that it can be used by one attempt only.
 
     Raises:
@@ -912,7 +917,7 @@ def _claim(directory: Path) -> dict[str, Any]:
     """
     claimed = directory / f".claimed-{secrets.token_hex(8)}"
     try:
-        os.rename(directory / CHANGE_FILE, claimed)
+        files.rename(directory / CHANGE_FILE, claimed, patience)
     except FileNotFoundError:
         raise ChangeRefused("No change of the identity was requested.") from None
     except OSError:
