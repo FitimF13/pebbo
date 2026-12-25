@@ -15,6 +15,9 @@ import pytest
 from xdist.scheduler import LoadScheduling  # type: ignore[import-untyped]
 
 MOST_WORKERS = 3
+# How long a worker may take to exit. xdist ends it after ten seconds, although a process that ran many
+# tests can need longer to free its memory. One that hangs is still ended, and then the run fails.
+EXIT_SECONDS = 60
 
 
 def runs_workers(nodeid: str) -> bool:
@@ -85,6 +88,10 @@ class Completeness:
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtestloop(self, session: pytest.Session) -> Generator[None, bool, bool]:
+        # There is none with --collect-only, where xdist starts no workers.
+        distribution = session.config.pluginmanager.get_plugin("dsession")
+        if distribution is not None:
+            distribution.nodemanager.EXIT_TIMEOUT = EXIT_SECONDS
         result = yield
         if self._lost or not self._collected:
             return result
@@ -94,7 +101,6 @@ class Completeness:
             return result
 
         # xdist has received the last reports, but the processes may still be exiting.
-        distribution = session.config.pluginmanager.get_plugin("dsession")
         assert distribution is not None
         distribution.nodemanager.teardown_nodes()
         if any(node.gateway._io.popen.poll() != 0 for node in self._workers):
